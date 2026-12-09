@@ -418,7 +418,7 @@ extension AppModel {
         showToast("已导入 PSD：\(built.count) 个图层")
     }
 
-    static func cgImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {
+    nonisolated static func cgImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {
         guard width > 0, height > 0, rgba.count >= width * height * 4 else { return nil }
         guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,

@@ -164,9 +164,9 @@ struct CanvasOverlay: View {
                 guard !pinchActive, !rotationActive else { return }
                 if vm.tool.isPaintTool {
                     if !vm.inputActive {
-                        vm.toolBegan(at: Vec2(v.startLocation.x, v.startLocation.y), size: size, force: Double(v.force))
+                        vm.toolBegan(at: Vec2(v.startLocation.x, v.startLocation.y), size: size)
                     }
-                    vm.toolChanged(at: Vec2(v.location.x, v.location.y), size: size, force: Double(v.force))
+                    vm.toolChanged(at: Vec2(v.location.x, v.location.y), size: size)
                     return
                 }
                 if !vm.inputActive {
@@ -193,7 +193,7 @@ struct CanvasOverlay: View {
         MagnifyGesture()
             .onChanged { v in
                 if !pinchActive { pinchActive = true; pinchBase = vm.viewZoom }
-                vm.pinch(base: pinchBase, factor: v.magnification, anchor: Vec2(v.location.x, v.location.y), size: size)
+                vm.pinch(base: pinchBase, factor: v.magnification, anchor: Vec2(v.startLocation.x, v.startLocation.y), size: size)
             }
             .onEnded { _ in pinchActive = false }
     }

@@ -68,7 +68,7 @@ struct TimelinePanel: View {
                                         Text(vm.project.audio?.displayName ?? "audio").font(.caption2).foregroundStyle(Theme.text).lineLimit(1)
                                     }
                                     .frame(width: labelW).padding(.leading, 8)
-                                    WaveformStrip(wave: wave, playhead: time / max(0.01, vm.project.duration)).frame(height: 26)
+                                    WaveformStrip(wave: wave, playhead: vm.currentTime / max(0.01, vm.project.duration)).frame(height: 26)
                                 }
                                 Divider2()
                             }
@@ -347,7 +347,7 @@ struct TimelinePanel: View {
             for k in ks {
                 let x = k.time * pps
                 let sel = vm.selectedKeys.contains(row.id + "/" + k.id.uuidString) || (selected?.row == row && selected?.keyID == k.id)
-                let r = CGRect(x: x - 4, y: size.height / 2 - 4, width: 8, height: 8)
+                let r = CGRect(x: CGFloat(x) - 4, y: size.height / 2 - 4, width: 8, height: 8)
                 ctx.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(sel ? Theme.accent : Theme.text))
             }
             let px = vm.currentTime * pps
