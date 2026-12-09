@@ -25,6 +25,7 @@ jobs:
       - name: Archive (unsigned)
         run: |
           set -o pipefail
+          mkdir -p build
           xcodebuild -project Animuse.xcodeproj -scheme Animuse -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
