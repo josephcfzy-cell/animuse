@@ -27,7 +27,7 @@ struct BlendUniforms {
     int mode;               // 0 normal, 1 multiply, 2 screen, 3 add, 4 darken, 5 lighten
 };
 
-static inline float4x4 skinMatrix(const device float4x4* bones, float4 idx, float4 w) {
+static inline float4x4 skinMatrix(constant float4x4* bones, float4 idx, float4 w) {
     float4x4 m = bones[int(idx.x)] * w.x;
     if (w.y > 0.0) { m = m + bones[int(idx.y)] * w.y; }
     if (w.z > 0.0) { m = m + bones[int(idx.z)] * w.z; }
@@ -65,18 +65,15 @@ fragment float4 fragment_textured(VertexOut in [[stage_in]],
     return float4(c.rgb * in.color.rgb, c.a) * in.color.a;
 }
 
-// Blend modes read the destination through programmable blending (Apple GPUs keep the tile in memory).
-struct PixelOut {
-    float4 color [[color(0)]];
-};
-
-fragment PixelOut fragment_blend(VertexOut in [[stage_in]],
-                                 texture2d<float> tex [[texture(0)]],
-                                 texture2d<float> mask [[texture(1)]],
-                                 sampler smp [[sampler(0)]],
-                                 constant BlendUniforms& blend [[buffer(0)]],
-                                 constant LayerUniforms& layer [[buffer(1)]],
-                                 PixelOut dst [[color(0)]]) {
+// Blend modes read the destination through programmable blending (Apple GPUs keep the tile in memory):
+// the current colour attachment is passed in as float4 with the [[color(0)]] attribute.
+fragment float4 fragment_blend(VertexOut in [[stage_in]],
+                               texture2d<float> tex [[texture(0)]],
+                               texture2d<float> mask [[texture(1)]],
+                               sampler smp [[sampler(0)]],
+                               constant BlendUniforms& blend [[buffer(0)]],
+                               constant LayerUniforms& layer [[buffer(1)]],
+                               float4 dstColor [[color(0)]]) {
     float4 c = tex.sample(smp, in.uv);
     float4 src = float4(c.rgb * in.color.rgb, c.a) * in.color.a;
     if (layer.maskRect.w > 0.0) {
@@ -85,7 +82,7 @@ fragment PixelOut fragment_blend(VertexOut in [[stage_in]],
         if (any(muv < 0.0) || any(muv > 1.0)) { src = 0.0; }
         else { float ma = mask.sample(smp, muv).a; src *= ma; }
     }
-    float4 d = dst.color;
+    float4 d = dstColor;
     float sa = src.a, da = d.a;
     float3 outRGB;
     switch (blend.mode) {
@@ -97,7 +94,5 @@ fragment PixelOut fragment_blend(VertexOut in [[stage_in]],
         default: outRGB = src.rgb + d.rgb * (1.0 - sa); break;
     }
     float outA = (blend.mode == 0) ? (sa + da * (1.0 - sa)) : max(sa, da);
-    PixelOut o;
-    o.color = float4(min(outRGB, outA), outA);
-    return o;
+    return float4(min(outRGB, outA), outA);
 }
