@@ -262,7 +262,7 @@ final class Exporter {
         writer.startSession(atSourceTime: .zero)
         for f in 0..<frames {
             try Task.checkCancellation()
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.004) }
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 4_000_000) }
             guard let pool = adaptor.pixelBufferPool else { throw ExportError.setupFailed("no pixel buffer pool") }
             var pb: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)

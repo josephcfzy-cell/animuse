@@ -227,7 +227,8 @@ struct TimelinePanel: View {
         let dt = Double(frames) / Double(max(1, vm.project.fps))
         let entries = selectedEntries()
         vm.mutate(label: "微移关键帧") { p in
-            for (row, k) in entries { applyToTrack(row, in: &p) { $0.retime(id: k.id, to: max(0, min(p.duration, k.time + dt))) } }
+            let dur = p.duration
+            for (row, k) in entries { applyToTrack(row, in: &p) { $0.retime(id: k.id, to: max(0, min(dur, k.time + dt))) } }
         }
     }
 

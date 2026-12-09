@@ -70,10 +70,11 @@ extension AppModel {
         let art = VectorArt(shapes: [shape])
         if brushAppend, let last = project.layers.last(where: { $0.tags.contains("stroke") }), let i = project.layerIndex(last.id) {
             mutate { p in
-                p.layers[i].art?.shapes.append(shape)
-                p.layers[i].art?.bounds = VectorArt.computeBounds(p.layers[i].art?.shapes ?? [])
-                let b = p.layers[i].art?.bounds ?? p.layers[i].bounds
-                p.layers[i].bounds = b
+                guard var art = p.layers[i].art else { return }
+                art.shapes.append(shape)
+                art.bounds = VectorArt.computeBounds(art.shapes)
+                p.layers[i].art = art
+                p.layers[i].bounds = art.bounds
             }
             selection = .layer(last.id)
         } else {
