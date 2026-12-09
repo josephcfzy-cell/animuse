@@ -205,7 +205,7 @@ final class AppModel: ObservableObject {
     @Published var selectedPoint: PointRef?
     @Published var selectedMarker: UUID?
     @Published var cloudAvailable = false
-    @Published private(set) var baking = false
+    @Published var baking = false
     // Undo / clipboard
     @Published private(set) var history = History()
     var clipboard = Clipboard()
@@ -245,6 +245,8 @@ final class AppModel: ObservableObject {
 
     let renderer = Renderer.make()
     var recorder: AudioRecorder?
+    var strokeForces: [Double] = []
+    var forceAtStart: Double = 1
     var audioPlayer: AVAudioPlayer?
     @Published var waveform: [Float]?
     /// `-preview wave|jump|dance|talk|all` launch argument: auto-builds a clip and plays (used by CI screenshots).
@@ -297,7 +299,7 @@ final class AppModel: ObservableObject {
     }
 
     /// nil → restore the last document (or the demo); a doc ID → open that document (new window).
-    private var openDocID: String?
+    var openDocID: String?
 
     init(openDocID: String? = nil) {
         self.openDocID = openDocID

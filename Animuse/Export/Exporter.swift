@@ -42,7 +42,7 @@ struct ExportOptions: Hashable {
 
 enum ExportError: LocalizedError {
     case noRenderer, renderFailed, encodeFailed, cancelled
-    case setupFailed(String), photosDenied, noAudioFile
+    case setupFailed(String), photosDenied, noAudioFile, unsupportedFormat(String)
     var errorDescription: String? {
         switch self {
         case .noRenderer: return "Metal 渲染器不可用"
@@ -52,6 +52,7 @@ enum ExportError: LocalizedError {
         case .setupFailed(let s): return "导出失败: \(s)"
         case .photosDenied: return "没有相册写入权限"
         case .noAudioFile: return "找不到音频文件"
+        case .unsupportedFormat(let s): return s
         }
     }
 }
@@ -87,7 +88,7 @@ final class Exporter {
                 continue
             }
             if layer.isContainer {
-                layers.append(PSDWriter.Layer(name: layer.name, width: 0, height: 0, left: 0, top: 0, rgba: [], visible: layer.visible, section: .folderOpen))
+                layers.append(PSDWriter.Layer(name: layer.name, width: 0, height: 0, left: 0, top: 0, visible: layer.visible, rgba: [], section: .folderOpen))
                 stack.append(layer)
                 continue
             }
@@ -169,7 +170,7 @@ final class Exporter {
     }
 
     static func cgImage(rgba: inout [UInt8], width: Int, height: Int) -> CGImage? {
-        let provider = CGDataProvider(data: Data(rgba) as CFData)
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
@@ -179,7 +180,7 @@ final class Exporter {
     static func webPBitstream(_ image: CGImage) -> Data? {
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.webP.identifier as CFString, 1, nil) else { return nil }
-        let props: [CFString: Any] = [kCGImagePropertyLossyCompressionQuality: 1.0]
+        let props = [CGImagePropertyKey.lossyCompressionQuality: 1.0] as CFDictionary
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return out as Data
@@ -242,7 +243,6 @@ final class Exporter {
             AVVideoHeightKey: height,
         ]
         if proRes {
-            settings[AVVideoCompressionPropertiesKey] = [AVVideoProfileLevelKey: kCVVideoCodecProfile_ProRes4444]
         } else {
             settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: bitRate]
         }
@@ -312,9 +312,9 @@ final class Exporter {
         let info: CGBitmapInfo = [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)]
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info.rawValue, provider: provider,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: provider,
                                decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
-        return UIImage(cgImage: cg).pngData()
+        return pngData(cg)
     }
 
     static func mux(video: URL, audio: URL, duration: Double, to output: URL) async throws {
@@ -324,14 +324,14 @@ final class Exporter {
         let vTracks = try await vAsset.loadTracks(withMediaType: .video)
         guard let vTrack = vTracks.first else { throw ExportError.setupFailed("no video track") }
         let vDuration = try await vAsset.load(.duration)
-        guard let cv = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrack_Invalid) else { throw ExportError.setupFailed("composition video") }
-        try cv.insertTimeRange(CMTimeRange(start: .zero, duration: vDuration), of: vTrack, at: .zero)
+        guard let cv = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw ExportError.setupFailed("composition video") }
+        try cv.insertTimeRange(CMTimeRange(start: CMTime.zero, duration: vDuration), of: vTrack, at: .zero)
         let aTracks = try await aAsset.loadTracks(withMediaType: .audio)
         if let aTrack = aTracks.first {
             let aDuration = try await aAsset.load(.duration)
-            if let ca = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrack_Invalid) {
+            if let ca = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
                 let d = min(aDuration.seconds, duration)
-                try ca.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: d, preferredTimescale: 600)), of: aTrack, at: .zero)
+                try ca.insertTimeRange(CMTimeRange(start: CMTime.zero, duration: CMTime(seconds: d, preferredTimescale: 600)), of: aTrack, at: .zero)
             }
         }
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
@@ -347,7 +347,7 @@ final class Exporter {
     }
 
     static func saveVideoToPhotos(_ url: URL) async throws {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addAccess)
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { throw ExportError.photosDenied }
         try await PHPhotoLibrary.shared().performChanges {
             _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)

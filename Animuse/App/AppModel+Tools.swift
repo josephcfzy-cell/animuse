@@ -4,9 +4,6 @@ import UniformTypeIdentifiers
 extension AppModel {
     // MARK: - Tool dispatch
 
-    var strokeForces: [Double] = []
-    private var forceAtStart: Double = 1
-
     func toolBegan(at p: Vec2, size: CGSize, force: Double = 1) {
         forceAtStart = force > 0.05 ? force : 1
         let st = viewState(pose: pose, size: size)
@@ -395,7 +392,7 @@ extension AppModel {
                 assets.append(asset)
                 let b = Rect(minX: Double(psd.left), minY: Double(psd.top), maxX: Double(psd.left + psd.width), maxY: Double(psd.top + psd.height))
                 union = union.union(b)
-                let l = Layer(name: psd.name, kind: .image, parentID: parentID, order: built.count * 10, visible: psd.visible, assetID: asset.id, pivot: b.center, bounds: b, tags: ["psd"])
+                var l = Layer(name: psd.name, kind: .image, parentID: parentID, order: built.count * 10, visible: psd.visible, assetID: asset.id, pivot: b.center, bounds: b, tags: ["psd"])
                 l.anim.opacity.defaultValue = Double(psd.opacity) / 255
                 built.append(l)
             }
@@ -423,9 +420,9 @@ extension AppModel {
 
     static func cgImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {
         guard width > 0, height > 0, rgba.count >= width * height * 4 else { return nil }
-        let provider = CGDataProvider(data: Data(rgba) as CFData)
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).rawValue,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 

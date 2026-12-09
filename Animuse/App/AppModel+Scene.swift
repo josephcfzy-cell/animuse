@@ -39,7 +39,7 @@ extension AppModel {
         let r = ActionApplier.applyScene(a, project: &project, at: currentTime)
         if let l = project.layers.last(where: { $0.tags.contains("svg") }) { selection = .layer(l.id) }
         changed()
-        showToast(r.map { "已导入 SVG" } ?? "SVG 解析失败", error: r == nil)
+        showToast(r != nil ? "已导入 SVG" : "SVG 解析失败", error: r == nil)
     }
 
     // MARK: - Layer look

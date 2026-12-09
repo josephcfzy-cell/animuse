@@ -19,6 +19,7 @@ struct CanvasOverlay: View {
         .contentShape(Rectangle())
         .gesture(dragGesture)
         .simultaneousGesture(magnify)
+        .simultaneousGesture(rotateGesture)
         .onTapGesture(count: 2) { vm.fitView() }
         .onAppear { vm.canvasSize = size }
         .onChange(of: size) { _, new in vm.canvasSize = new }
@@ -159,10 +160,6 @@ struct CanvasOverlay: View {
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .simultaneousGesture(RotationGesture().onChanged { r in
-                if !rotationActive { rotationActive = true; rotationBase = vm.viewRotation }
-                vm.viewRotation = rotationBase + Double(r)
-            }.onEnded { _ in rotationActive = false })
             .onChanged { v in
                 guard !pinchActive, !rotationActive else { return }
                 if vm.tool.isPaintTool {
@@ -182,11 +179,21 @@ struct CanvasOverlay: View {
             }
     }
 
+    /// Two-finger twist rotates the canvas (simultaneous with pinch and drag).
+    private var rotateGesture: some Gesture {
+        RotationGesture()
+            .onChanged { r in
+                if !rotationActive { rotationActive = true; rotationBase = vm.viewRotation }
+                vm.viewRotation = rotationBase + Double(r.radians)
+            }
+            .onEnded { _ in rotationActive = false }
+    }
+
     private var magnify: some Gesture {
         MagnifyGesture()
             .onChanged { v in
                 if !pinchActive { pinchActive = true; pinchBase = vm.viewZoom }
-                vm.pinch(base: pinchBase, factor: v.magnitude, anchor: Vec2(v.location.x, v.location.y), size: size)
+                vm.pinch(base: pinchBase, factor: v.magnification, anchor: Vec2(v.location.x, v.location.y), size: size)
             }
             .onEnded { _ in pinchActive = false }
     }

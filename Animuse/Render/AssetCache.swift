@@ -153,7 +153,8 @@ enum VectorRasterizer {
             for shape in art.shapes { draw(shape, in: cg, outline: outline) }
             cg.setShadow(offset: .zero, blur: 0, color: nil)
         }
-        var cg = image.cgImage
+        guard let cg0 = image.cgImage else { return nil }
+        var cg = cg0
         if effects.blur > 0, let blurred = Self.blur(cg, radius: effects.blur * s) { cg = blurred }
         return Raster(image: cg, pad: pad, size: Vec2(w, h))
     }
@@ -185,7 +186,8 @@ enum VectorRasterizer {
                 cg.stroke(CGRect(x: pad, y: pad, width: size.x, height: size.y).insetBy(dx: -effects.outlineWidth, dy: -effects.outlineWidth))
             }
         }
-        var cg = img.cgImage
+        guard let cg0 = img.cgImage else { return nil }
+        var cg = cg0
         if effects.blur > 0, let blurred = Self.blur(cg, radius: effects.blur) { cg = blurred }
         return Raster(image: cg, pad: pad, size: size)
     }
@@ -224,7 +226,8 @@ enum VectorRasterizer {
             cg.setShadow(offset: .zero, blur: 0, color: nil)
             str.draw(with: CGRect(x: pad, y: pad, width: size.x, height: size.y), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
-        return Raster(image: img.cgImage, pad: pad, size: size)
+        guard let cg = img.cgImage else { return nil }
+        return Raster(image: cg, pad: pad, size: size)
     }
 
     static func blur(_ image: CGImage, radius: Double) -> CGImage? {

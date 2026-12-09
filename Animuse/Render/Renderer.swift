@@ -52,10 +52,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             library = lib
             let vd = MTLVertexDescriptor()
             func attr(_ i: Int, _ format: MTLVertexFormat, _ key: PartialKeyPath<Vertex>) {
-                let a = vd.attributes[i]
+                let a = MTLVertexAttributeDescriptor()
                 a.format = format
                 a.offset = MemoryLayout<Vertex>.offset(of: key) ?? 0
                 a.bufferIndex = 0
+                vd.attributes[i] = a
             }
             attr(0, .float2, \.position)
             attr(1, .float2, \.uv)
@@ -70,7 +71,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             desc.vertexFunction = vf
             desc.fragmentFunction = ff
             desc.vertexDescriptor = vd
-            let ca = desc.colorAttachments[0]
+            guard let ca = desc.colorAttachments[0] else { setupError = "no colour attachment"; return }
             ca.pixelFormat = .bgra8Unorm
             ca.isBlendingEnabled = true
             ca.sourceRGBBlendFactor = .one
@@ -276,12 +277,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     /// Builds GPU assets for the project off the main thread so the first frame after a big change does not stall.
-    func prewarm(project: Project) {
-        cache.prewarm(project: project, revision: viewModel?.revision ?? 0, device: device, loader: textureLoader)
+    @MainActor func prewarm(project: Project) {
+        cache.prewarm(project: project, revision: 0, device: device, loader: textureLoader)
     }
 
     /// Ghost frames before/after the playhead (Moho onion skin), tinted red (past) / green-blue (future).
-    func encodeOnion(scene project: Project, transform: ViewTransform, time t: Double, into enc: MTLRenderCommandEncoder) {
+    @MainActor func encodeOnion(scene project: Project, transform: ViewTransform, time t: Double, into enc: MTLRenderCommandEncoder) {
         let frame = 1.0 / Double(max(1, project.fps))
         let count = max(1, min(6, viewModel?.onionFrames ?? 2))
         let strength = Float(max(0.05, min(1, viewModel?.onionOpacity ?? 0.3)))
@@ -317,7 +318,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let tex = device.makeTexture(descriptor: desc), let cmd = commandQueue.makeCommandBuffer() else { return nil }
         let rpd = MTLRenderPassDescriptor()
         let bg = project.transparentBackground ? HexColor.RGBA(r: 0, g: 0, b: 0, a: 0) : HexColor.parse(project.backgroundHex)
-        let ca = rpd.colorAttachments[0]
+        guard let ca = rpd.colorAttachments[0] else { return nil }
         ca.texture = tex
         ca.loadAction = .clear
         ca.clearColor = MTLClearColor(red: bg.r, green: bg.g, blue: bg.b, alpha: bg.a)

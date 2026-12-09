@@ -40,7 +40,7 @@ struct ToolOptionsBar: View {
             case .points: pointOptions
             case .weight: weightOptions
             case .scatter: scatterOptions
-            default: EmptyView
+            default: EmptyView()
             }
         }
         .font(.caption2)
@@ -140,8 +140,18 @@ struct CurveEditor: View {
     var others: [(Vec2, Vec2)] = []
     var onChange: (Vec2, Vec2) -> Void
     @State private var dragging: Int = 0
-    @State private var x1 = "", y1 = "", x2 = "", y2 = ""
+    @State private var x1 = ""
+    @State private var y1 = ""
+    @State private var x2 = ""
+    @State private var y2 = ""
     private let side: CGFloat = 150
+
+    init(cp1: Vec2, cp2: Vec2, others: [(Vec2, Vec2)] = [], onChange: @escaping (Vec2, Vec2) -> Void) {
+        self.cp1 = cp1
+        self.cp2 = cp2
+        self.others = others
+        self.onChange = onChange
+    }
 
     private func syncFields() {
         if dragging == 0 {

@@ -106,7 +106,7 @@ extension AppModel {
             return
         }
         let session = AVAudioSession.sharedInstance()
-        let granted = await session.requestRecordPermission()
+        let granted = await AVAudioApplication.requestRecordPermission()
         guard granted else { showToast("需要麦克风权限才能录音", error: true); return }
         do {
             let r = AudioRecorder()

@@ -45,11 +45,11 @@ struct TimelinePanel: View {
             transport
             GeometryReader { geo in
                 let labelW: CGFloat = 112
-                let pps = max(6, (geo.size.width - labelW - 8) / max(0.25, vm.project.duration))
+                let pps: CGFloat = max(6, (geo.size.width - labelW - 8) / CGFloat(max(0.25, vm.project.duration)))
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
                         Text("轨道").font(.caption2).foregroundStyle(Theme.secondary).frame(width: labelW, height: 22, alignment: .leading).padding(.leading, 8)
-                        ruler(pps: pps)
+                        ruler(pps: Double(pps))
                     }
                     Divider2()
                     ScrollView(.vertical, showsIndicators: false) {
@@ -57,7 +57,7 @@ struct TimelinePanel: View {
                             ForEach(rows) { row in
                                 HStack(spacing: 0) {
                                     label(row).frame(width: labelW).frame(height: 26)
-                                    track(row, pps: pps).frame(height: 26)
+                                    track(row, pps: Double(pps)).frame(height: 26)
                                 }
                                 Divider2()
                             }

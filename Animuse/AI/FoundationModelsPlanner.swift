@@ -81,11 +81,12 @@ public final class FoundationModelsPlanner: Planner {
 
     public func plan(prompt: String, context: PlannerContext) async throws -> PlanSpec {
         guard Self.isAvailable else { throw PlannerError.unavailable }
-        let text = PlannerPrompts.shared(context)
+        let instructions = PlannerPrompts.shared(context)
             + "\n\nScene presets (content & look): character (shape blob/robot/cat, color, color2, x, y, size), text (text, size, color), prop (shape, color, x, y, size), particles (shape rain/snow/stars/confetti/bubbles/hearts/fireflies), effect (shape shadow/glow/outline/blur, target layer or empty), gradient (color, color2), camera_push / camera_shake / camera_follow, dynamics (target tag like tail, stiffness, value = damping), smartbone (target bone, switchTo layer, from/to angles, rotate/moveX output), save_action / apply_action (text = name), cycle (repeatCount), bind (auto-rig target layer), remove (target).\n"
-            + "\nUser request: \(prompt)\n"
+            let request = "User request: \(prompt)\n"
             + "Produce the action list. Prefer presets. Keep actions inside the clip length."
-        let result = try await SystemLanguageModel.session.respond(to: text, generating: GeneratedPlan.self)
+        let session = SystemLanguageModel.default.session(instructions: Instructions(instructions))
+        let result = try await session.respond(to: request, generating: GeneratedPlan.self)
         var plan = PlanSpec()
         plan.title = result.title
         plan.clearFirst = result.clearFirst

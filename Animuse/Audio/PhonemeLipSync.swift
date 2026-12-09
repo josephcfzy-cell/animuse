@@ -22,12 +22,12 @@ enum PhonemeLipSync {
 
     static func requestAuthorization() async -> Bool {
         await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            SFSpeechRecognizer.requestAuthorization { status in cont.resume(status == .authorized) }
+            SFSpeechRecognizer.requestAuthorization { status in cont.resume(returning: status == .authorized) }
         }
     }
 
     static func toPinyin(_ text: String) -> String {
-        var s = text.applyingTransform(.mandarinLatin, reverse: false) ?? text
+        var s = text.applyingTransform(.toLatin, reverse: false) ?? text
         s = s.applyingTransform(.stripCombiningMarks, reverse: false) ?? s
         return s.lowercased()
     }
@@ -174,13 +174,15 @@ enum MaskProvider {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        guard w > 0, h > 0 else { return nil }
         let bpr = CVPixelBufferGetBytesPerRow(buffer)
-        var alpha = [UInt8](repeating: 0, count: buffer.width * buffer.height)
-        for y in 0..<buffer.height {
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
             let row = base + y * bpr
-            for x in 0..<buffer.width { alpha[y * buffer.width + x] = row.load(fromByteOffset: x, as: UInt8.self) }
+            for x in 0..<w { alpha[y * w + x] = row.load(fromByteOffset: x, as: UInt8.self) }
         }
-        return ImageMask(width: buffer.width, height: buffer.height, alpha: alpha)
+        return ImageMask(width: w, height: h, alpha: alpha)
     }
 
     /// Vision person segmentation (iOS 15+) rendered into an ImageMask.
@@ -191,19 +193,9 @@ enum MaskProvider {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
             try handler.perform([request])
-            guard let buffer = request.results?.first, buffer.width > 0, buffer.height > 0 else { return nil }
-            CVPixelBufferLockBaseAddress(buffer, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-            let bpr = CVPixelBufferGetBytesPerRow(buffer)
-            var alpha = [UInt8](repeating: 0, count: buffer.width * buffer.height)
-            for y in 0..<buffer.height {
-                let row = base + y * bpr
-                for x in 0..<buffer.width { alpha[y * buffer.width + x] = row.load(fromByteOffset: x, as: UInt8.self) }
-            }
-            return ImageMask(width: buffer.width, height: buffer.height, alpha: alpha)
+            guard let observation = request.results?.first else { return nil }
+            return maskFrom(observation.pixelBuffer)
         } catch {
             return nil
         }
     }
-}

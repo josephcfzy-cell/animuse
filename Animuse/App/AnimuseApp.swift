@@ -10,7 +10,7 @@ struct DocWindow: Codable, Hashable {
 struct AnimuseApp: App {
     var body: some Scene {
         WindowGroup("Animuse", for: DocWindow.self) { $window in
-            WindowRoot(docID: window.wrappedValue?.id)
+            WindowRoot(docID: window?.id)
         }
     }
 }
