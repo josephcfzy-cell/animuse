@@ -1,0 +1,290 @@
+import Foundation
+
+/// Rule-based scene intents for the built-in planner: text, props, particles, effects, gradients,
+/// camera moves, physics, smart bones, action clips, auto-binding and deletion.
+public enum ScenePlanner {
+    public struct SceneMatch {
+        public var range: Range<String.Index>
+        public var spec: ActionSpec
+        /// Seconds the sequential cursor should advance after this action (0 = additive).
+        public var advance: Double
+    }
+
+    static let particles: [(String, String)] = [
+        ("下雨", "rain"), ("雨滴", "rain"), ("雨天", "rain"), ("rain", "rain"),
+        ("下雪", "snow"), ("飘雪", "snow"), ("雪花飘", "snow"), ("snow fall", "snow"), ("snowing", "snow"),
+        ("星星", "stars"), ("繁星", "stars"), ("星空", "stars"), ("stars", "stars"), ("twinkle", "stars"),
+        ("彩纸", "confetti"), ("纸屑", "confetti"), ("confetti", "confetti"),
+        ("气泡上升", "bubbles"), ("上升的气泡", "bubbles"), ("bubbles", "bubbles"),
+        ("飘爱心", "hearts"), ("爱心飘", "hearts"), ("漂浮爱心", "hearts"), ("hearts float", "hearts"),
+        ("萤火", "fireflies"), ("fireflies", "fireflies"),
+    ]
+    static let props: [(String, String)] = [
+        ("星星", "star"), ("star", "star"), ("爱心", "heart"), ("心形", "heart"), ("heart", "heart"),
+        ("箭头", "arrow"), ("arrow", "arrow"), ("对话气泡", "bubble"), ("气泡框", "bubble"), ("speech bubble", "bubble"), ("对话框", "bubble"),
+        ("云朵", "cloud"), ("白云", "cloud"), ("cloud", "cloud"), ("闪电", "bolt"), ("lightning", "bolt"), ("bolt", "bolt"),
+        ("闪光", "sparkle"), ("sparkle", "sparkle"), ("spark", "sparkle"), ("月亮", "moon"), ("moon", "moon"),
+        ("小花", "flower"), ("花朵", "flower"), ("flower", "flower"), ("音符", "note"), ("music note", "note"),
+        ("圆环", "ring"), ("ring", "ring"), ("圆点", "dot"), ("雨滴", "drop"), ("雪花", "snowflake"), ("snowflake", "snowflake"),
+    ]
+    static let effects: [(String, String)] = [
+        ("发光", "glow"), ("光晕", "glow"), ("glow", "glow"), ("阴影", "shadow"), ("投影", "shadow"), ("shadow", "shadow"),
+        ("描边", "outline"), ("轮廓", "outline"), ("outline", "outline"), ("模糊", "blur"), ("blur", "blur"),
+    ]
+    static let gradients: [(String, String, String)] = [
+        ("夜空", "#0B1D3A", "#2B1055"), ("夜晚", "#0B1D3A", "#2B1055"), ("星空背景", "#0B1D3A", "#2B1055"), ("night", "#0B1D3A", "#2B1055"),
+        ("日落", "#FF7E5F", "#FEB47B"), ("夕阳", "#FF7E5F", "#FEB47B"), ("sunset", "#FF7E5F", "#FEB47B"),
+        ("天空", "#7FC8F8", "#E0F4FF"), ("晴空", "#7FC8F8", "#E0F4FF"), ("sky", "#7FC8F8", "#E0F4FF"),
+        ("薄荷", "#0F9B8E", "#D7FFEC"), ("mint", "#0F9B8E", "#D7FFEC"),
+        ("渐变", "#0B1D3A", "#2B1055"), ("gradient", "#0B1D3A", "#2B1055"),
+    ]
+    static let camera: [(String, String, String)] = [
+        ("推镜头", "camera_push", ""), ("镜头推近", "camera_push", ""), ("推近", "camera_push", ""), ("zoom in", "camera_push", ""), ("push in", "camera_push", ""),
+        ("拉远", "camera_push", "out"), ("zoom out", "camera_push", "out"), ("pull back", "camera_push", "out"),
+        ("镜头晃动", "camera_shake", ""), ("镜头震动", "camera_shake", ""), ("晃动镜头", "camera_shake", ""), ("camera shake", "camera_shake", ""), ("手持镜头", "camera_shake", ""),
+        ("镜头跟随", "camera_follow", ""), ("跟拍", "camera_follow", ""), ("跟随角色", "camera_follow", ""), ("camera follow", "camera_follow", ""), ("follow the character", "camera_follow", ""),
+    ]
+
+    public static func matches(original prompt: String, lower text: String, layerNames: [String]) -> [SceneMatch] {
+        var out: [SceneMatch] = []
+        func offset(_ i: String.Index) -> Int { text.distance(from: text.startIndex, to: i) }
+        func all(_ word: String) -> [Range<String.Index>] {
+            var res: [Range<String.Index>] = []
+            var start = text.startIndex
+            while let r = text.range(of: word, range: start..<text.endIndex) { res.append(r); start = r.upperBound }
+            return res
+        }
+        let generic = ["head", "body", "eyes", "mouth", "face", "arms", "legs", "text", "eyes_open", "mouth_open", "mouth_closed"]
+        let layerTarget = layerNames.first { n in !n.isEmpty && !generic.contains(n.lowercased()) && text.contains(n.lowercased()) } ?? ""
+        let color = firstColor(text)
+
+        for (word, kind) in particles { for r in all(word) where !(nearAdd(text, r) && ["星星", "爱心", "雪花", "气泡"].contains(word)) {
+            var a = ActionSpec(); a.preset = "particles"; a.shape = kind; a.color = color ?? ""; a.start = 0; a.duration = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // Mentioning an existing layer's name ("把云朵设成正片叠底") references it – it must not create a second cloud.
+        let knownLayers = Set(layerNames.map { $0.lowercased() })
+        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain"].contains(word)) && !nearScatter(text, r) {
+            var a = ActionSpec(); a.preset = "prop"; a.shape = shape; a.color = color ?? ""; a.duration = 1.5
+            out.append(SceneMatch(range: r, spec: a, advance: 0.4))
+        } }
+        for (word, eff) in effects { for r in all(word) {
+            var a = ActionSpec(); a.preset = "effect"; a.shape = eff; a.target = layerTarget; a.color = color ?? ""
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for (word, c1, c2) in gradients { for r in all(word) {
+            var a = ActionSpec(); a.preset = "gradient"; a.color = c1; a.color2 = c2
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for (word, preset, hint) in camera { for r in all(word) {
+            var a = ActionSpec(); a.preset = preset; a.hint = hint; a.duration = 2
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["惯性", "弹簧", "甩动", "物理", "spring", "dynamics", "inertia", "follow-through"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "dynamics"; a.target = text; a.duration = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["智能骨骼", "smart bone", "smartbone", "随角度切换", "转头切换"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "smartbone"; a.duration = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["单图自动绑骨", "自动识别骨架", "识别骨架", "auto rig", "autorigger", "自动绑骨", "自动绑定", "绑到骨骼", "auto bind", "autobind"] { for r in all(word) {
+            let single = word.contains("单图") || word.contains("识别") || word.contains("auto rig") || (layerTarget.isEmpty && text.range(of: "photo|图|image|照片", options: .regularExpression) != nil)
+            var a = ActionSpec(); a.preset = single ? "autorig" : "bind"; a.target = layerTarget
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // Text: 标题/文字/写上 + quoted or trailing content
+        for word in ["标题", "文字", "写上", "显示", "加字", "title", "text", "caption"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "text"; a.duration = 1
+            a.text = quoted(in: prompt) ?? trailingText(text, after: r.upperBound, stop: ["，", "。", "！", "？", ",", ".", "!", "?", "然后", "再", "并"]) ?? (word == "标题" || word == "title" ? "Animuse" : "Hello")
+            a.color = color ?? ""
+            out.append(SceneMatch(range: r, spec: a, advance: 0.3))
+        } }
+        // Action clips
+        for word in ["保存为动作", "存成动作", "保存动作", "save action"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "save_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["用动作", "使用动作", "再来一次", "apply action", "reuse action"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "apply_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 1))
+        } }
+        // Cycle
+        let cycleRegex = try! NSRegularExpression(pattern: "(循环|loop)\\s*([0-9一二两三四五六七八九十]+)?\\s*(遍|次|times|x)?")
+        for m in cycleRegex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) {
+            let r = Range(m.range, in: text)!
+            var a = ActionSpec(); a.preset = "cycle"; a.duration = 0
+            let num = Range(m.range, in: text).flatMap { numberWord(String(text[$0])) }
+            a.repeatCount = num ?? 2
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        }
+        // Constraints / markers / scatter / weight painting
+        for word in ["角度限制", "角度约束", "限制角度", "angle limit", "constraint"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "constraint"; a.target = layerTarget.isEmpty ? (text.contains("头") || text.contains("head") ? "head" : "") : ""
+            let range = text.range(of: "-?[0-9]+\\s*(到|至|~|-|to)\\s*-?[0-9]+", options: .regularExpression).map { String(text[$0]) } ?? ""
+            let parts = range.split(whereSeparator: { !$0.isNumber && $0 != "-" }).map { Double($0) ?? 0 }
+            if parts.count >= 2 { a.from = min(parts[0], parts[1]); a.to = max(parts[0], parts[1]) } else { a.from = -30; a.to = 30 }
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["做个标记", "加个标记", "打标记", "标记一下", "add marker", "marker"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "marker"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "marker"; a.start = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["撒一些", "撒点", "撒满", "散布", "scatter", "撒"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "scatter"
+            for (pw, ps) in props { if text.contains(pw) { a.shape = ps; break } }
+            if a.shape.isEmpty { a.shape = "star" }
+            a.color = color ?? ""; a.repeatCount = numberNear(text, r) ?? 14; a.start = 0; a.duration = 0
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // Weight painting: "(把)身体(的)上半部分(全部)绑到胸" → weights(layer, bone, band)
+        let weightRegex = try! NSRegularExpression(pattern: "(?:把)?([\\p{Han}A-Za-z_0-9]*?)(?:的)?(上半部分|上半身|上半|下半部分|下半身|下半|顶部|底部)?(?:全部)?(?:绑到|绑在|绑至|绑给)([\\p{Han}A-Za-z_0-9]+)")
+        for m in weightRegex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) {
+            let r = Range(m.range, in: text)!
+            func group(_ i: Int) -> String { Range(m.range(at: i), in: text).map { String(text[$0]) } ?? "" }
+            var a = ActionSpec(); a.preset = "weights"; a.target = group(1).isEmpty ? layerTarget : group(1); a.switchTo = group(3)
+            switch group(2) {
+            case "上半部分", "上半身", "上半": a.from = 0; a.to = 0.5
+            case "下半部分", "下半身", "下半": a.from = 0.5; a.to = 1
+            case "顶部": a.from = 0; a.to = 0.3
+            case "底部": a.from = 0.7; a.to = 1
+            default: a.from = 0; a.to = 1
+            }
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        }
+        // Cloth + templates
+        for word in ["布料网格", "布料绑骨", "做成布料", "当布料", "斗篷", "披风", "cloth", "cape"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "cloth"; a.target = layerTarget
+            if let n = numberNear(text, r), n > 1, n <= 6 { a.x = Double(n); a.y = Double(n) }
+            a.hint = "bake"
+            if text.contains("撕裂") || text.contains("tear") { a.hint += " tear"; a.from = 8 }
+            a.returnToRest = true
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for t in SceneTemplates.all() { for r in all(t.name) {
+            var a = ActionSpec(); a.preset = "template"; a.shape = t.id
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["模板", "template"] { for r in all(word) where !out.contains(where: { $0.spec.preset == "template" && $0.range.lowerBound <= r.lowerBound && $0.range.upperBound >= r.upperBound }) {
+            let tail = String(text[r.upperBound...].prefix(12))
+            var a = ActionSpec(); a.preset = "template"; a.shape = tail.replacingOccurrences(of: " ", with: "")
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // Weight / curve / retime / IK / blend / mask / cutout helpers
+        for word in ["修一下权重", "权重修一下", "平滑权重", "自动权重", "autoweights", "fix weights", "smooth weights"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "autoweights"; a.target = layerTarget; a.value = 2
+            if text.contains("镜像") { a.hint = "mirror" }
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // "(修一下|调整|优化|平滑)…权重" with up to four characters in between (e.g. 修一下身体权重)
+        let weightFixRegex = try! NSRegularExpression(pattern: "(修|调整|优化|平滑|修一下)[^，。]{0,4}权重|权重[^，。]{0,3}(修|平滑|优化)")
+        for m in weightFixRegex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) {
+            guard let r = Range(m.range, in: text) else { continue }
+            if out.contains(where: { $0.spec.preset == "autoweights" && !(r.upperBound <= $0.range.lowerBound || r.lowerBound >= $0.range.upperBound) }) { continue }
+            var a = ActionSpec(); a.preset = "autoweights"; a.target = layerTarget; a.value = 2
+            let windowS = text.index(r.lowerBound, offsetBy: -6, limitedBy: text.startIndex) ?? text.startIndex
+            let windowE = text.index(r.upperBound, offsetBy: 6, limitedBy: text.endIndex) ?? text.endIndex
+            if text[windowS..<windowE].contains("镜像") { a.hint = "mirror" }
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        }
+        for (word, shape) in [("加个往复", "oscillate"), ("往复运动", "oscillate"), ("加个弹跳修饰", "bounce"), ("随机抖动修饰", "noise"), ("曲线平滑一点", "smooth"), ("平滑曲线", "smooth")] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "modifier"; a.shape = shape; a.target = ""; a.switchTo = ""
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        let retimeRegex = try! NSRegularExpression(pattern: "(?:把)?([0-9.]+)\\s*(?:到|至|~|-)\\s*([0-9.]+)\\s*(?:秒|s)?.*?(加快|放慢|提速|加速|慢放|speed up|slow down)\\s*([0-9.]+)?\\s*(?:倍|x)?")
+        for m in retimeRegex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) {
+            let r = Range(m.range, in: text)!
+            func group(_ i: Int) -> String { Range(m.range(at: i), in: text).map { String(text[$0]) } ?? "" }
+            var a = ActionSpec(); a.preset = "retime"; a.from = Double(group(1)) ?? 0; a.to = Double(group(2)) ?? projectHintDuration
+            let faster = group(3).contains("加快") || group(3).contains("提速") || group(3).contains("加速") || group(3).contains("speed")
+            let f = Double(group(4)) ?? 2
+            a.value = faster ? f : 1 / f
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        }
+        for word in ["ik 手柄", "ik手柄", "加个 ik", "ik 目标", "ik target", "ik handle", "加个ik", "ik控制"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "iktarget"; a.target = impliedBoneName(text, after: r.upperBound) ?? ""
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for mode in BlendMode.allCases where mode != .normal { for r in all(mode.displayName) {
+            var a = ActionSpec(); a.preset = "blend"; a.shape = mode.rawValue; a.target = layerTarget
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        for word in ["去背景", "抠图", "抠出来", "remove background", "cutout"] { for r in all(word) {
+            var a = ActionSpec(); a.preset = "cutout"; a.target = layerTarget
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // Deletion: 删掉/删除/去掉 + layer or bone name
+        for word in ["删掉", "删除", "去掉", "移除", "remove", "delete"] { for r in all(word) {
+            let tail = String(text[r.upperBound...].prefix(24))
+            guard !layerTarget.isEmpty, tail.contains(layerTarget) else { continue }
+            var a = ActionSpec(); a.preset = "remove"; a.target = layerTarget
+            out.append(SceneMatch(range: r, spec: a, advance: 0))
+        } }
+        // Drop matches nested inside a longer phrase (any preset): 单图自动绑骨 beats 自动绑骨, 跳个舞 beats 跳.
+        let nested = out.map { m -> Bool in
+            out.contains { o in o.range != m.range && o.range.lowerBound <= m.range.lowerBound && o.range.upperBound >= m.range.upperBound &&
+                text.distance(from: o.range.lowerBound, to: o.range.upperBound) > text.distance(from: m.range.lowerBound, to: m.range.upperBound) }
+        }
+        for i in stride(from: out.count - 1, through: 0, by: -1) where nested[i] { out.remove(at: i) }
+        return out
+    }
+
+    /// "加一颗星星" is a prop; "满天星星" is particles. Only ambiguous words require an "add" verb nearby.
+    static func nearAdd(_ text: String, _ r: Range<String.Index>) -> Bool {
+        let a = text.index(r.lowerBound, offsetBy: -4, limitedBy: text.startIndex) ?? text.startIndex
+        let b = text.index(r.upperBound, offsetBy: 4, limitedBy: text.endIndex) ?? text.endIndex
+        let w = text[a..<b]
+        return ["加", "画", "放", "撒", "散布", "一颗", "一个", "add", "draw", "place", "put", "scatter"].contains { w.contains($0) }
+    }
+
+    static func firstColor(_ text: String) -> String? {
+        for (k, v) in ColorNames.table where text.contains(k) && k.count >= 1 && !["天", "夜"].contains(k) { return v }
+        return nil
+    }
+
+    static func quoted(in s: String) -> String? {
+        for (l, r) in [("“", "”"), ("\"", "\""), ("「", "」"), ("‘", "’")] {
+            if let a = s.firstIndex(of: Character(l)), let b = s.firstIndex(of: Character(r)), a < b {
+                return String(s[s.index(after: a)..<b]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    static func trailingText(_ text: String, after idx: String.Index, stop: [String]) -> String? {
+        var rest = String(text[idx...])
+        for s in stop { if let r = rest.range(of: s) { rest = String(rest[..<r.lowerBound]) } }
+        rest = rest.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ":：，,。"))
+        return rest.isEmpty ? nil : String(rest.prefix(40))
+    }
+
+    /// "撒一些星星" is a scatter field, not a single prop.
+    static func nearScatter(_ text: String, _ r: Range<String.Index>) -> Bool {
+        let a = text.index(r.lowerBound, offsetBy: -5, limitedBy: text.startIndex) ?? text.startIndex
+        let b = text.index(r.upperBound, offsetBy: 4, limitedBy: text.endIndex) ?? text.endIndex
+        let w = text[a..<b]
+        return ["撒", "散布", "scatter", "满天", "飘"].contains { w.contains($0) }
+    }
+
+    static var projectHintDuration: Double { 5 }
+    static func impliedBoneName(_ text: String, after idx: String.Index) -> String? {
+        let tail = String(text[idx...].prefix(10))
+        let words = ["手", "脚", "前臂", "小腿", "手臂", "腿", "头", "arm", "leg", "hand", "foot", "head"]
+        return words.first { tail.contains($0) }
+    }
+
+    static func numberNear(_ text: String, _ r: Range<String.Index>) -> Int? {
+        let a = text.index(r.lowerBound, offsetBy: -6, limitedBy: text.startIndex) ?? text.startIndex
+        let b = text.index(r.upperBound, offsetBy: 8, limitedBy: text.endIndex) ?? text.endIndex
+        let w = String(text[a..<b])
+        if let n = w.range(of: "[0-9]+", options: .regularExpression).flatMap({ Int(w[$0]) }), n > 0 { return n }
+        return numberWord(w)
+    }
+
+    static func numberWord(_ s: String) -> Int? {
+        if let n = s.range(of: "[0-9]+", options: .regularExpression).flatMap({ Int(s[$0]) }) { return n }
+        let table = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
+        for (k, v) in table where s.contains(k) { return v }
+        return nil
+    }
+}

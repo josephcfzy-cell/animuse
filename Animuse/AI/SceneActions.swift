@@ -1,0 +1,456 @@
+import Foundation
+
+/// Colour words (zh/en) → hex, used by AI actions.
+public enum ColorNames {
+    static let table: [(String, String)] = [
+        ("红", "#FF453A"), ("red", "#FF453A"), ("橙", "#FF9F0A"), ("orange", "#FF9F0A"), ("黄", "#FFD60A"), ("yellow", "#FFD60A"),
+        ("绿", "#30D158"), ("green", "#30D158"), ("青", "#64D2FF"), ("cyan", "#64D2FF"), ("蓝", "#0A84FF"), ("blue", "#0A84FF"),
+        ("紫", "#BF5AF2"), ("purple", "#BF5AF2"), ("粉", "#FF6B9A"), ("pink", "#FF6B9A"), ("黑", "#111111"), ("black", "#111111"),
+        ("白", "#FFFFFF"), ("white", "#FFFFFF"), ("灰", "#8E8E93"), ("gray", "#8E8E93"), ("grey", "#8E8E93"), ("棕", "#8B5A2B"), ("brown", "#8B5A2B"),
+        ("金", "#FFD700"), ("gold", "#FFD700"), ("银", "#C7C7CC"), ("silver", "#C7C7CC"), ("肤色", "#FFD5B3"), ("skin", "#FFD5B3"),
+        ("夜", "#0B1D3A"), ("night", "#0B1D3A"), ("天", "#7FC8F8"), ("sky", "#7FC8F8"), ("薄荷", "#0F9B8E"), ("mint", "#0F9B8E"),
+    ]
+    public static func hex(_ text: String, default def: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespaces).lowercased()
+        if t.isEmpty { return def }
+        if let h = SVGParser.colorHexOptional(t) { return h }
+        for (k, v) in table where t.contains(k) { return v }
+        return def
+    }
+    public static func optional(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespaces).lowercased()
+        if t.isEmpty { return nil }
+        return hex(t, default: "")
+    }
+}
+
+public enum TextFactory {
+    /// Rough metrics (no UIKit here): CJK ≈ 1 em, Latin ≈ 0.55 em.
+    public static func estimateBounds(text: String, fontSize: Double, boxWidth: Double = 0) -> Rect {
+        var lines = text.components(separatedBy: "\n")
+        if boxWidth > fontSize {   // wrap by estimated character width
+            var wrapped: [String] = []
+            for line in lines {
+                var cur = ""
+                var w = 0.0
+                for ch in line {
+                    let cw = (ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6) * fontSize * 1.02
+                    if w + cw > boxWidth, !cur.isEmpty { wrapped.append(cur); cur = ""; w = 0 }
+                    cur.append(ch); w += cw
+                }
+                wrapped.append(cur)
+            }
+            lines = wrapped
+        }
+        var maxW = 0.0
+        for line in lines {
+            var w = 0.0
+            for ch in line { w += ch.unicodeScalars.first.map { $0.value > 0x2E80 ? 1.0 : 0.56 } ?? 0.6 }
+            maxW = max(maxW, w)
+        }
+        let w = max(fontSize * 0.8, maxW * fontSize * 1.02 + fontSize * 0.3)
+        let h = Double(lines.count) * fontSize * 1.25 + fontSize * 0.2
+        return Rect(center: .zero, size: Vec2(w, h))
+    }
+}
+
+/// Scene-level AI actions: content creation (characters, text, props, particles, SVG), look
+/// (effects, gradients), rig intelligence (dynamics, smart bones, binding), and clip reuse.
+extension ActionApplier {
+    static let scenePresets = ["character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "save_action", "apply_action", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
+
+    static func templateID(_ name: String) -> String? {
+        let t = SceneTemplates.all()
+        let n = name.lowercased()
+        return t.first { $0.id == n || $0.name == name || $0.name.contains(name) || $0.id.contains(n) }?.id
+    }
+
+    /// Platform hook: the iOS app decodes the layer's PNG into an alpha mask (or a Vision person mask);
+    /// tests install a synthetic provider. nil → the layer cannot be analysed.
+    public static var maskProvider: ((Layer, Project) -> ImageMask?)?
+    /// Platform hook for multi-character images: split the layer into one layer per instance and rig each.
+    public static var multiRigHandler: ((Layer, inout Project) -> Int)?
+    /// Platform hook: background removal for an image layer (Vision mask), name optional.
+    public static var cutoutHandler: ((String, inout Project) -> Void)?
+    static func isScene(_ name: String) -> Bool { scenePresets.contains(name) }
+
+    static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
+        let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
+        switch a.preset {
+
+        case "character":
+            let kind = (a.shape.isEmpty ? a.target : a.shape).lowercased()
+            let preset: CharacterSpec.Preset = (kind.contains("robot") || kind.contains("机器人")) ? .robot : (kind.contains("cat") || kind.contains("猫")) ? .cat : .blob
+            var spec = CharacterSpec(preset: preset, name: a.text.isEmpty ? nil : a.text,
+                                     bodyHex: ColorNames.optional(a.color), accentHex: ColorNames.optional(a.color2),
+                                     scale: a.size > 0 ? a.size / 450 : 1,
+                                     position: Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.78))
+            if !a.color2.isEmpty, ColorNames.optional(a.color2) == nil { spec.accentHex = a.color2 }
+            CharacterFactory.insert(spec, into: &project)
+            return (t0, "added \(spec.name)")
+
+        case "text":
+            let content = a.text.isEmpty ? "Hello" : a.text
+            let fontSize = a.size > 0 ? a.size : 120
+            let pos = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.22)
+            let b = TextFactory.estimateBounds(text: content, fontSize: fontSize)
+            let bounds = b.offsetBy(pos)
+            let layer = Layer(name: a.text.isEmpty ? "text" : String(a.text.prefix(12)), kind: .text, order: project.maxOrder + 10,
+                              pivot: pos, bounds: bounds, bindingMode: .rigid, tags: ["text"],
+                              text: TextSpec(text: content, fontSize: fontSize, colorHex: ColorNames.hex(a.color, default: "#FFFFFF"),
+                                             bold: true, alignment: "center", strokeHex: ColorNames.optional(a.color2)))
+            project.layers.append(layer)
+            if !a.hint.contains("static") {
+                let req = MotionRequest(preset: "pop", targetLayer: layer.id, start: t0, duration: max(0.6, a.duration), repeatCount: 1, intensity: a.intensity, hint: a.hint)
+                _ = MotionLibrary.apply(req, to: &project)
+            }
+            return (t0 + max(0.6, a.duration), "text")
+
+        case "prop":
+            let pos = Vec2(a.x > 0 ? a.x : cx + Double(project.layers.count % 5 - 2) * 160, a.y > 0 ? a.y : cy)
+            let art = PropFactory.art(a.shape.isEmpty ? "star" : a.shape, colorHex: ColorNames.hex(a.color, default: "#FFD60A"))
+            let layer = PropFactory.makeLayer(name: a.text.isEmpty ? (PropFactory.labels[PropFactory.normalized(a.shape)] ?? "prop") : a.text, art: art, position: pos,
+                                              size: a.size > 0 ? a.size : 240, order: project.maxOrder + 10, tags: ["prop", PropFactory.normalized(a.shape)])
+            project.layers.append(layer)
+            if !a.hint.contains("static") {
+                let end = t0 + max(0.8, a.duration)
+                let req = MotionRequest(preset: "pop", targetLayer: layer.id, start: t0, duration: end - t0, repeatCount: 1, intensity: a.intensity, hint: a.hint)
+                _ = MotionLibrary.apply(req, to: &project)
+                let req2 = MotionRequest(preset: "float", targetLayer: layer.id, start: t0 + 0.4, duration: max(0.4, end - t0 - 0.4), repeatCount: 1, intensity: a.intensity, hint: "")
+                _ = MotionLibrary.apply(req2, to: &project)
+                return (end, "prop")
+            }
+            return (t0, "prop")
+
+        case "particles":
+            var ps = ParticleSettings.named(a.shape.isEmpty ? a.target : a.shape, canvas: Vec2(project.canvasWidth, project.canvasHeight))
+            if a.repeatCount > 1 { ps.count = max(4, min(160, a.repeatCount)) }
+            let sprite = PropFactory.particleSprite(kind: ps.kind, colorHex: ColorNames.optional(a.color))
+            let spriteSize = a.size > 0 ? a.size : (ps.kind == "rain" ? 70 : ps.kind == "snow" ? 60 : ps.kind == "bubbles" ? 90 : 64)
+            var layer = PropFactory.makeLayer(name: ps.kind, art: sprite, position: .zero, size: spriteSize, order: project.maxOrder + 10, tags: ["particles", ps.kind])
+            layer.kind = .particle
+            layer.particle = ps
+            layer.pivot = .zero
+            project.layers.append(layer)
+            return (project.duration, "particles: \(ps.kind)")
+
+        case "effect":
+            let name = a.shape.isEmpty ? a.hint : a.shape
+            let color = ColorNames.optional(a.color)
+            var targets: [Layer] = []
+            if !a.target.isEmpty, let l = TargetResolver.layer(a.target, in: project) { targets = [l] }
+            else { targets = project.layers.filter { $0.isRenderable && $0.kind != .particle } }
+            guard !targets.isEmpty else { return (t0, "no layers") }
+            var n = 0
+            for l in targets {
+                guard let i = project.layerIndex(l.id) else { continue }
+                var e = project.layers[i].effectSettings
+                if let named = LayerEffects.named(name, color: color) {
+                    e.shadow = named.shadow || e.shadow; e.glow = named.glow || e.glow; e.outline = named.outline || e.outline
+                    e.blur = max(e.blur, named.blur)
+                    if named.glow, let c = color { e.glowColorHex = c }
+                    if named.shadow, let c = color { e.shadowColorHex = c }
+                    if named.outline, let c = color { e.outlineColorHex = c }
+                } else if let c = color {
+                    e.glow = true; e.glowColorHex = c
+                } else {
+                    e.glow = true
+                }
+                project.layers[i].effects = e
+                n += 1
+            }
+            return (t0, "effect on \(n)")
+
+        case "gradient":
+            project.backgroundGradient = Gradient(fromHex: ColorNames.hex(a.color, default: "#0B1D3A"), toHex: ColorNames.hex(a.color2, default: "#2B1055"), angleDeg: a.value != 0 ? a.value : 90)
+            project.transparentBackground = false
+            return (t0, "gradient")
+
+        case "background":
+            project.backgroundHex = ColorNames.hex(a.color, default: "#1C1C1E")
+            project.backgroundGradient = nil
+            project.transparentBackground = a.color.lowercased().contains("transparent") || a.color.contains("透明")
+            return (t0, "background")
+
+        case "dynamics":
+            let t = (a.target + " " + a.hint).lowercased()
+            var tags: [String] = []
+            if t.contains("尾巴") || t.contains("tail") { tags.append("tail") }
+            if t.contains("头发") || t.contains("hair") { tags.append("hair") }
+            if t.contains("手") || t.contains("arm") { tags.append("forearm") }
+            if t.contains("腿") || t.contains("leg") { tags.append("shin") }
+            if tags.isEmpty { tags = ["tail", "hair", "forearm"] }
+            let collideText = (a.hint + " " + a.target).lowercased()
+            let collide = collideText.contains("碰撞") || collideText.contains("collide") || collideText.contains("互碰")
+            let enabled = PhysicsBaker.enable(on: &project, tags: tags, stiffness: a.stiffness > 0 ? a.stiffness : 140, damping: a.value > 0 ? a.value : 11, wind: a.wind, floorY: a.floorY > 0 ? a.floorY : nil, collide: collide)
+            guard enabled > 0 else { return (t0, "no bones for \(tags)") }
+            let baked = PhysicsBaker.bake(project: &project, fps: project.fps)
+            return (t0, "physics \(baked) bones")
+
+        case "smartbone":
+            let bone = TargetResolver.bone(a.target, in: project) ?? project.bones.first { $0.tags.contains("head") }
+            let layer = TargetResolver.layer(a.switchTo, in: project) ?? project.layers.first { $0.kind == .switchLayer && $0.tags.contains("eyes") }
+            guard let b = bone, let l = layer, l.kind == .switchLayer else { return (t0, "no bone/switch") }
+            let sb = SmartBone(name: a.text.isEmpty ? "\(b.name) → \(l.name)" : a.text, boneID: b.id,
+                               inputMin: a.from != 0 ? a.from : -45, inputMax: a.to != 0 ? a.to : 45,
+                               targets: [SmartBoneTarget(kind: .layerSwitch, targetID: l.id, from: a.rotate, to: a.moveX != 0 ? a.moveX : 1)])
+            project.smartBones = (project.smartBones ?? []) + [sb]
+            return (t0, "smart bone")
+
+        case "save_action":
+            let name = a.text.isEmpty ? "action" : a.text
+            let clip = ActionLibrary.save(project, name: name, from: t0, to: t0 + max(0.2, a.duration))
+            project.actions = (project.actions ?? []).filter { $0.name != name } + [clip]
+            return (t0, "saved \(name)")
+
+        case "apply_action":
+            guard let clip = project.actionList.first(where: { $0.name.lowercased() == a.text.lowercased() }) else { return (t0, "no action \(a.text)") }
+            ActionLibrary.apply(clip, to: &project, at: t0)
+            return (t0 + clip.duration, "applied \(clip.name)")
+
+        case "cycle":
+            let end = ActionLibrary.cycle(&project, from: t0, to: t0 + max(0.2, a.duration), times: max(1, a.repeatCount))
+            return (end, "looped")
+
+        case "svg":
+            let center = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : cy), size = a.size > 0 ? a.size : 400
+            let wantsLayers = a.hint.contains("layers") || a.hint.contains("rig") || (a.hint.contains("auto") && a.svg.contains("<g"))
+            if wantsLayers {
+                let parts = SVGParser.layers(from: a.svg, center: center, size: size, colorHex: ColorNames.hex(a.color, default: "#FF9F0A"), order: project.maxOrder + 10)
+                guard !parts.isEmpty else { return (t0, "svg parse failed") }
+                project.layers.append(contentsOf: parts)
+                var rigCount = 0
+                if a.hint.contains("rig") || project.bones.isEmpty {
+                    rigCount = AutoRigger.insertRig(parts: parts.map { $0.id }, into: &project)
+                } else if let bone = TargetResolver.bone(a.target, in: project) {
+                    for i in project.layers.indices where parts.contains(where: { $0.id == project.layers[i].id }) { project.layers[i].boundBoneIDs = [bone.id] }
+                }
+                return (t0, "svg \(parts.count) parts" + (rigCount > 0 ? ", rig \(rigCount) bones" : ""))
+            }
+            guard let art = SVGParser.art(fromAny: a.svg, center: center, size: size, colorHex: ColorNames.hex(a.color, default: "#FF9F0A")) else { return (t0, "svg parse failed") }
+            let name = a.text.isEmpty ? "svg" : a.text
+            let layer = PropFactory.makeLayer(name: name, art: art, position: art.bounds.center, size: max(art.bounds.width, art.bounds.height), order: project.maxOrder + 10, tags: ["svg"])
+            project.layers.append(layer)
+            if let bone = TargetResolver.bone(a.target, in: project), let i = project.layerIndex(layer.id) {
+                project.layers[i].boundBoneIDs = [bone.id]
+            }
+            if !a.hint.contains("static") {
+                let req = MotionRequest(preset: "pop", targetLayer: layer.id, start: t0, duration: max(0.6, a.duration), repeatCount: 1, intensity: a.intensity, hint: a.hint)
+                _ = MotionLibrary.apply(req, to: &project)
+            }
+            return (t0 + max(0.6, a.duration), "svg")
+
+        case "bind":
+            let layer = TargetResolver.layer(a.target, in: project) ?? project.sortedLayers.last { $0.isRenderable && $0.kind != .particle }
+            guard let l = layer else { return (t0, "no layer") }
+            let n = autoBind(project: &project, layerID: l.id)
+            return (t0, n > 0 ? "bound \(n) bones" : "no bones")
+
+        case "weights":
+            let layer = TargetResolver.layer(a.target, in: project)
+                ?? project.layers.first { $0.tags.contains("body") && !$0.boundBoneIDs.isEmpty }
+                ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty && $0.kind != .particle && $0.parentID == nil }
+            guard let l = layer, let i = project.layerIndex(l.id) else { return (t0, "no layer") }
+            let bone = TargetResolver.bone(a.switchTo, in: project) ?? l.boundBoneIDs.first.flatMap { project.bone($0) }
+            guard let b = bone, l.boundBoneIDs.contains(b.id) || !l.boundBoneIDs.isEmpty else { return (t0, "no bone") }
+            var bid = l.boundBoneIDs
+            if !bid.contains(b.id), bid.count < 60 { bid.append(b.id) }
+            let spec = l.meshSpec(), g = MeshBuilder.grid(bounds: spec.bounds, columns: spec.columns, rows: spec.rows)
+            let f0 = min(a.from, a.to), f1 = max(a.from, a.to)
+            var over = l.weightOverrides ?? [:]
+            var n = 0
+            for (vi, pt) in g.positions.enumerated() {
+                let f = (pt.y - spec.bounds.minY) / max(1, spec.bounds.height)
+                if f >= f0 - 1e-9, f <= f1 + 1e-9 { over[vi] = [b.id: 1]; n += 1 }
+            }
+            project.layers[i].boundBoneIDs = bid
+            if bid.count > 1 { project.layers[i].bindingMode = .smooth }
+            project.layers[i].weightOverrides = over
+            return (t0, "painted \(n) vertices → \(b.name)")
+
+        case "constraint":
+            guard let b = TargetResolver.bone(a.target, in: project), let i = project.boneIndex(b.id) else { return (t0, "no bone") }
+            project.bones[i].constraints = AngleConstraint(minDeg: min(a.from, a.to), maxDeg: max(a.from, a.to))
+            return (t0, "limits \(Int(a.from))…\(Int(a.to))°")
+
+        case "marker":
+            project.addMarker(time: t0, name: a.text.isEmpty ? "marker" : a.text, colorHex: ColorNames.hex(a.color, default: "#FF9F0A"))
+            return (t0, "marker @\(String(format: "%.2f", t0))")
+
+        case "scatter":
+            let sprite = PropFactory.normalized(a.shape)
+            let count = a.repeatCount > 1 ? max(1, min(200, a.repeatCount)) : 14
+            let centerP = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : cy)
+            let radius = a.size > 0 ? a.size : 320
+            let seedText = a.svg + a.shape + a.text + String(format: "%.0f,%.0f,%.0f", a.x, a.y, a.size)
+            var rng = SeededRandom(seed: (seedText.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFFF }) + 7)
+            var points: [Vec2] = []
+            for _ in 0..<count {
+                let ang = rng.next() * 2 * .pi, r = sqrt(rng.next()) * radius
+                points.append(Vec2(centerP.x + cos(ang) * r, centerP.y + sin(ang) * r))
+            }
+            let art = PropFactory.art(sprite, colorHex: ColorNames.hex(a.color, default: "#FFFFFF"))
+            var layer = PropFactory.makeLayer(name: "scatter_\(sprite)", art: art, position: .zero, size: a.value > 0 ? a.value : 90, order: project.maxOrder + 10, tags: ["particles", "scatter", sprite])
+            layer.kind = .particle
+            var ps = ParticleSettings()
+            ps.kind = "scatter"; ps.scatterPoints = points; ps.count = points.count; ps.twinkle = false; ps.spin = 0; ps.areaW = project.canvasWidth; ps.areaH = project.canvasHeight
+            ps.sizeMin = 0.7; ps.sizeMax = 1.3
+            layer.particle = ps
+            layer.pivot = .zero
+            project.layers.append(layer)
+            return (t0, "scatter \(count)× \(sprite)")
+
+        case "autorig":
+            let layer = TargetResolver.layer(a.target, in: project) ?? project.sortedLayers.last { $0.kind == .image }
+            guard let l = layer, l.kind == .image || l.kind == .vector else { return (t0, "no image layer") }
+            if let multi = multiRigHandler {
+                let n = multi(l, &project)
+                if n > 0 { return (t0, "auto-rig \(n) characters") }
+            }
+            guard let provider = maskProvider, let mask = provider(l, project) else {
+                return (t0, a.target.isEmpty ? "no image layer" : "cannot read mask")
+            }
+            guard let plan = MaskAnalyzer.analyze(mask.downsampled(maxSide: 128)) else { return (t0, "mask too small") }
+            let n = MaskAnalyzer.rig(plan, layer: l, into: &project, rootName: project.bones.isEmpty ? "hips" : "auto_\(project.bones.count)")
+            return (t0, "auto-rig \(n) bones, \(plan.limbs.count) limbs")
+
+        case "cloth":
+            let layer = TargetResolver.layer(a.target, in: project) ?? project.sortedLayers.last { $0.isRenderable && $0.kind == .vector && $0.parentID == nil }
+            guard let l = layer else { return (t0, "no layer") }
+            let parent = TargetResolver.bone(a.switchTo, in: project)?.id ?? project.bones.first { $0.tags.contains("spine") }?.id ?? project.bones.first?.id
+            guard let pid = parent else { return (t0, "no bones – add a character first") }
+            let cols = a.x > 0 ? Int(a.x) : 3, rows = a.y > 0 ? Int(a.y) : 3
+            let tear = (a.hint.contains("撕裂") || a.hint.contains("tear")) ? (a.from > 0 ? a.from : 8) : 0
+            let r = ClothRigger.makeGrid(layer: l, parent: pid, into: &project, columns: cols, rows: rows,
+                                         stiffness: a.stiffness > 0 ? a.stiffness : 90, damping: a.value > 0 ? a.value : 7, wind: a.wind > 0 ? a.wind : 1.5, tearDistance: tear)
+            if a.hint.contains("bake") || a.hint.contains("烘焙") || a.returnToRest { _ = PhysicsBaker.bake(project: &project, fps: project.fps) }
+            return (t0, "cloth \(r.columns)×\(r.rows) → \(project.bone(pid)?.name ?? "bone")")
+
+        case "template":
+            let id = templateID(a.shape.isEmpty ? (a.text.isEmpty ? a.target : a.text) : a.shape)
+            guard let tid = id, SceneTemplates.instantiate(tid, into: &project) else { return (t0, "no template \(a.shape.isEmpty ? a.text : a.shape)") }
+            return (project.duration, "template \(tid)")
+
+        case "autoweights":
+            let layer = TargetResolver.layer(a.target, in: project) ?? project.layers.first { $0.tags.contains("body") } ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty }
+            guard let l = layer, !l.boundBoneIDs.isEmpty else { return (t0, "no bound layer") }
+            let passes = a.value > 0 ? Int(a.value) : 2
+            WeightTools.smooth(project: &project, layerID: l.id, passes: passes)
+            WeightTools.normalize(project: &project, layerID: l.id)
+            if a.hint.contains("mirror") || a.hint.contains("镜像") { WeightTools.mirror(project: &project, layerID: l.id) }
+            return (t0, "weights smoothed ×\(passes) → \(l.name)")
+
+        case "modifier":
+            guard let b = TargetResolver.bone(a.target, in: project), let i = project.boneIndex(b.id) else { return (t0, "no bone") }
+            let kind = (a.shape.isEmpty ? a.hint : a.shape).lowercased()
+            let mod: TrackModifier? = kind.contains("osc") || kind.contains("往复") ? .oscillate : kind.contains("bounce") || kind.contains("弹") ? .bounce(decay: a.value > 0 ? a.value : 0.5) : kind.contains("noise") || kind.contains("随机") ? .noise(amplitude: a.intensity * 3, seed: 7) : kind.contains("smooth") || kind.contains("平滑") ? .smooth : nil
+            guard let m = mod else { return (t0, "unknown modifier \(kind)") }
+            let which = a.switchTo.lowercased()
+            let prop: String
+            if which.contains("scale") { project.bones[i].anim.scaleX.modifier = m; project.bones[i].anim.scaleY.modifier = m; prop = "scale" }
+            else if which.contains("x") { project.bones[i].anim.x.modifier = m; prop = "x" }
+            else if which.contains("y") { project.bones[i].anim.y.modifier = m; prop = "y" }
+            else { project.bones[i].anim.rotation.modifier = m; prop = "rotation" }
+            return (t0, "\(m.name) on \(b.name).\(prop)")
+
+        case "retime":
+            // Speed up / slow down everything inside [from, to] by `value` (2 = twice as fast), keys outside stay.
+            let f0 = min(a.from, a.to), f1 = max(a.from, a.to)
+            let factor = a.value > 0 ? a.value : a.intensity
+            guard f1 > f0, factor > 0.05, factor < 20 else { return (t0, "bad retime range") }
+            func retimeTrack(_ track: inout Track) {
+                let inside = track.keys.filter { $0.time >= f0 - 1e-9 && $0.time <= f1 + 1e-9 }
+                guard !inside.isEmpty else { return }
+                track.keys.removeAll { $0.time >= f0 - 1e-9 && $0.time <= f1 + 1e-9 }
+                for k in inside {
+                    let nt = f0 + (k.time - f0) / factor
+                    track.keys.append(Keyframe(id: k.id, time: nt, value: k.value, easing: k.easing, cp1: k.cp1, cp2: k.cp2))
+                }
+                track.keys.sort { $0.time < $1.time }
+                // Keys after the range shift so nothing lands on top of the retimed block.
+                let shift = (f1 - f0) / factor - (f1 - f0)
+                if shift < 0 { for j in track.keys.indices where track.keys[j].time > f1 + 1e-6 { track.keys[j].time += shift } }
+            }
+            for i in project.bones.indices {
+                retimeTrack(&project.bones[i].anim.rotation)
+                retimeTrack(&project.bones[i].anim.x)
+                retimeTrack(&project.bones[i].anim.y)
+                retimeTrack(&project.bones[i].anim.scaleX)
+                retimeTrack(&project.bones[i].anim.scaleY)
+            }
+            for i in project.layers.indices {
+                retimeTrack(&project.layers[i].anim.x)
+                retimeTrack(&project.layers[i].anim.y)
+                retimeTrack(&project.layers[i].anim.rotation)
+                retimeTrack(&project.layers[i].anim.scaleX)
+                retimeTrack(&project.layers[i].anim.scaleY)
+                retimeTrack(&project.layers[i].anim.opacity)
+                retimeTrack(&project.layers[i].anim.switchIndex)
+            }
+            retimeTrack(&project.camera.zoom)
+            retimeTrack(&project.camera.x)
+            retimeTrack(&project.camera.y)
+            return (t0, "retime \(String(format: "%.1f", f0))–\(String(format: "%.1f", f1)) ×\(String(format: "%.2f", factor))")
+
+        case "iktarget":
+            guard let b = TargetResolver.bone(a.target, in: project), let i = project.boneIndex(b.id), b.parentID != nil else { return (t0, "no bone") }
+            if project.bones[i].ikTargetID != nil { return (t0, "already has IK target") }
+            let tip = Pose(project: project, time: t0).boneTail(b)
+            var target = Bone(name: b.name + "_ik", parentID: nil, head: tip, length: 18, restAngle: -90, colorHex: "#FF2D55", tags: ["ik", "target"])
+            target.isIKTarget = true
+            project.bones.append(target)
+            project.bones[i].ikTargetID = target.id
+            return (t0, "IK handle for \(b.name)")
+
+        case "blend":
+            let layer = TargetResolver.layer(a.target, in: project) ?? project.sortedLayers.last { $0.isRenderable }
+            guard let l = layer, let i = project.layerIndex(l.id) else { return (t0, "no layer") }
+            let mode = BlendMode.allCases.first { m in a.shape.lowercased().contains(m.rawValue) || (m == .add && a.shape.lowercased().contains("linear dodge")) } ?? .normal
+            project.layers[i].blendMode = mode == .normal ? nil : mode
+            return (t0, "blend \(mode.rawValue)")
+
+        case "mask":
+            guard let l = TargetResolver.layer(a.target, in: project), let m = TargetResolver.layer(a.switchTo, in: project), let i = project.layerIndex(l.id) else { return (t0, "no layer") }
+            project.layers[i].maskLayerID = m.id
+            if let mi = project.layerIndex(m.id) { project.layers[mi].visible = false }
+            return (t0, "\(l.name) masked by \(m.name)")
+
+        case "cutout":
+            ActionApplier.cutoutHandler?(a.target, &project)
+            return (t0, "cutout requested")
+
+        case "remove":
+            if let b = TargetResolver.bone(a.target, in: project) { project.removeBone(b.id); return (t0, "removed bone") }
+            if let l = TargetResolver.layer(a.target, in: project) { project.removeLayer(l.id); return (t0, "removed layer") }
+            return (t0, "target not found")
+
+        default:
+            return nil
+        }
+    }
+
+    /// Binds a layer to the bones whose rest segments lie closest to the layer's bounds.
+    @discardableResult
+    public static func autoBind(project: inout Project, layerID: UUID, maxBones: Int = 3) -> Int {
+        guard let layer = project.layer(layerID), layer.isRenderable else { return 0 }
+        let pose = Pose(project: project, time: 0)
+        let center = layer.bounds.center
+        let diag = max(layer.bounds.width, layer.bounds.height)
+        let reach = max(420, diag * 1.6)
+        var scored: [(UUID, Double)] = []
+        for b in project.bones {
+            let a = pose.restHead(b), t = pose.restTail(b)
+            let d = center.distanceToSegment(a, t)
+            // Only bones near the art are eligible; bones that cross the bounds are preferred.
+            guard d < reach else { continue }
+            let inside = layer.bounds.contains(a) || layer.bounds.contains(t) || d < diag * 0.25
+            scored.append((b.id, d - (inside ? diag : 0)))
+        }
+        scored.sort { $0.1 < $1.1 }
+        let chosen = scored.prefix(maxBones).map { $0.0 }
+        guard !chosen.isEmpty, let i = project.layerIndex(layerID) else { return 0 }
+        project.layers[i].boundBoneIDs = Array(chosen)
+        project.layers[i].bindingMode = chosen.count > 1 ? .smooth : .rigid
+        return chosen.count
+    }
+}

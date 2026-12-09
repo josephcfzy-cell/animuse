@@ -1,0 +1,117 @@
+# Animuse — AI Animation Studio for iOS
+
+把 Moho / Spine 那套「矢量图层 + 骨骼绑定 + 关键帧时间轴」做成 iPhone / iPad 上的触屏 App，再加一层 AI：
+**用一句话描述动作，直接生成可编辑的关键帧**。全部代码是 Swift + Metal + SwiftUI，无第三方依赖。
+
+> Animuse = **anim**ate + **Muse**（缪斯，艺术的灵感女神）：AI 是缪斯，你的一句话成为每一帧。思路借鉴 Moho / Spine 的骨骼绑定工作流，与 Lost Marble 无关，不包含其代码。
+
+> *An AI muse for every frame.*
+
+## 功能（v1.6）
+
+| 模块 | 内容 |
+|---|---|
+| 渲染 | Metal 自写着色器：每个图层 = 带骨骼权重的贴图网格（≤4 骨/顶点）；矢量图形启动时栅格化成贴图（含渐变、阴影/发光/描边/模糊）；图像、文字、粒子同一管线；60 fps 实时预览；洋葱皮（前后各 2 帧，红/蓝着色）；渐变背景 |
+| 图层 | 图像 / 矢量 / 文字 / 粒子 / 组 / Switch；**混合模式**（正片叠底/滤色/减淡/变暗/变亮）、**图层蒙版**、**一键去背景**；显示、排序、重命名、相册/PSD/视频抽帧导入、SVG 导入、道具库（14 种）、**素材管理**（替换/压缩/清理） |
+| 骨骼 | 任意层级 FK、解析式双骨 IK（可翻肘/膝）、**IK 手柄**（拖手柄整条链实时跟随）、角度约束、平移/缩放轨道、自动权重 + **权重笔刷**（热力图）+ 平滑/镜像/归一化 + 一键自动绑骨、弹簧动力学（刚度/阻尼/风/地面碰撞，烘焙成关键帧）、**智能骨骼** |
+| 绘制 | **手绘**（抽稀 + 平滑成贝塞尔，描边/填充/续画）、**点编辑**（拖锚点与手柄、插点、删点、开合路径）、LLM 画 SVG → **按 `<g>` 自动分层 + 自动搭骨架绑骨**、道具库、文字 |
+| 时间轴 | 关键帧 + 12 种缓动 + **自定义贝塞尔曲线编辑器**（手柄 + 数值 + 多曲线并排）、**修饰器**（往复/弹跳/随机/平滑）、**多选关键帧**（拖动改时间 / 批量缓动 / 删除）、步进、循环、**标记**、音频波形条与同步播放 |
+| 编辑 | **撤销 / 重做**（60 步，⌘Z）、**复制 / 粘贴 / 副本**（含骨骼链，ID 全部重映射）、**水平翻转**、**左右交换姿势** |
+| 粒子 | 7 种环境粒子 + **散布画笔**（14 种精灵） |
+| 导入 | 相册图片、**PSD 分层**（纯 Swift：8/16 位 RGB、灰度、RLE、平面文件合成图）、**图片序列逐帧**（Switch 层）、SVG |
+| 绑骨 | 自动权重 + 权重笔刷、SVG 分组自动搭骨架、**单张图自动绑骨**（透明通道 / Vision 前景实例分割；**多角色同图自动拆层分别绑骨**）、PSD 分层一键搭骨架、布料网格骨 |
+| 物理 | 弹簧 + 风 + 地面 + **骨骼互碰**，烘焙成关键帧；**布料**：N×M 网格骨 + 列间耦合 + 自碰撞 + 撕裂（拉伸过度断链） |
+| 口型 | 能量口型 + **音素级口型**（中/英/日/韩/西：拼音、字母组、假名→罗马字、音节拆字母） |
+| 工程 | **多文档**工程库 + **iCloud 上传/下载** + **工程包 `.animuse-pack`（含音频）**；**6 套场景模板**；`.animuse` JSON |
+| 导出 | MP4 · ProRes 4444 · **GIF / APNG / WebP 动图（保留透明）** · 透明 PNG 序列 · **PSD 分层（8/16 位，图层组）** |
+| 角色 | 参数化 Blob / Robot / Cat：11–14 根骨骼、眼睛嘴 Switch 层、猫尾三节，插入即绑好 |
+| AI | 三种规划器：**端侧**（iOS 26 Foundation Models）/ **云端**（OpenAI 兼容，可从剪贴板读 Key）/ **内置**（零依赖中英文指令，开箱即用）。LLM 输出「预设 + 原始关键帧 + 场景操作」：30 个动作预设（含表情、耸肩、踢腿、出拳、张望、打喷嚏、鞠躬…）、内容生成、效果、镜头、物理、布料、智能骨骼、动作库、**AI 工具指令**（修权重 / 加 IK 手柄 / 变速 / 修饰器 / 混合模式 / 去背景） |
+| 动作库 | 保存整段关键帧为命名动作，随时应用 / 循环 |
+| 口型 | 导入或录制音频 → 逐帧能量 → 嘴型开合关键帧 |
+
+和 Moho 的逐项对照见 [docs/Moho对比与AI能力.md](docs/Moho对比与AI能力.md)。
+
+### 新工具一句话
+
+```
+把身体上半部分绑到胸 · 头部角度限制 -30 到 30 · 尾巴加惯性，再加点风 · 在角色周围撒一些星星
+画一只猫并自动绑骨 · 加个标记 冲刺 · 用 overshoot 曲线抬头
+尾巴加惯性和碰撞 · 对这张图单图自动绑骨 · 把披风做成会撕裂的布料 · 用夜空舞台模板
+耸耸肩，踢一脚，然后鞠躬 · 开心地笑 · 把 0 到 2 秒加快 2 倍 · 修一下身体权重并左右镜像
+给右前臂加个 IK 手柄 · 把云朵设成正片叠底 · 对这张图去背景 · 加个往复
+```
+
+### 一句话能做什么
+
+```
+挥挥手然后跳两下 · 左手打个招呼，然后摇摇头 · 一边走一边说话
+夜空背景，星星闪烁，加个标题「Hello」，跳个舞
+下雪，给角色加发光，推近镜头，再拍手
+尾巴加惯性，镜头跟随 · 转头时闭眼 · 保存为动作 greet · 用动作 greet · 循环 3 遍
+加一只猫 · 加一颗星星和对话气泡 · 把星星绑到头上 · 删掉云朵
+```
+
+## 云端编译（不需要 Mac）
+
+1. 把这个目录推到一个 GitHub 仓库（`git init && git add . && git commit -m init && git push`）。
+2. GitHub 仓库 → Settings → Actions → 允许 workflow；push 到 `main` 会自动跑 `.github/workflows/build.yml`：
+   - job `build`：`macos-15` + 最新 Xcode，`xcodegen generate` → `xcodebuild archive`（不签名）→ 产物 **`Animuse-unsigned.ipa`**（Artifacts 里下载）。
+   - job `signed`：默认关闭。想直接出可安装的签名 IPA，在仓库 Variables 里加 `SIGNED=true`，Secrets 里放 `BUILD_CERTIFICATE_BASE64`（p12 的 base64）、`P12_PASSWORD`、`KEYCHAIN_PASSWORD`（随便一串）、`BUILD_PROVISION_PROFILE_BASE64`、`TEAM_ID`、`PROFILE_NAME`。
+3. Xcode Cloud 也行：新建一个 workflow 指向仓库，构建 `Animuse` scheme 即可（首次会自动跑 `xcodegen`？不会——Xcode Cloud 用的是 `.xcodeproj`，见下面「本机生成」）。
+
+**不签名的 IPA 怎么装到手机**
+- SideInstaller / SideStore：下载 IPA → 在 App 里选「签名并安装」，用你自己的 Apple ID 现签（7 天）。
+- Minis 的 `ios-dev` 技能：`python3 <skill>/scripts/mk.py <project> --install` 可以直接签 + 装一个现成 IPA（见该技能文档）。
+- 免费账号签出来的 App 7 天过期，重签即可；工程自动保存在 App 沙盒，重装前先用「保存副本到文件」备份。
+
+## 本机编译（有 Mac）
+
+```bash
+brew install xcodegen
+cd animuse && xcodegen generate
+open Animuse.xcodeproj        # 选 Animuse target + 你的 Apple ID，Cmd+R
+```
+
+要求 Xcode 15+ / iOS 17+。端侧模型那一栏只在 **Xcode 26 + iOS 26 设备** 上出现（`#if canImport(FoundationModels)`），老系统自动回落到云端或内置。
+
+## 用法
+
+1. 打开即是演示工程（Blob 角色 + 挥手 / 歪头 / 跳跃）。
+2. 画布上点一根骨骼选中，拖动 = 旋转；顶部工具条切 **IK**（拖末端，肘/膝按弯曲方向解算）或 **移动**；空白处拖 = 平移，双指 = 缩放，双击 = 复位视图。
+3. 「AI」面板：选模型，输入「挥挥手然后跳两下」「一边走一边说话」「左手打个招呼，然后摇摇头」「跳个舞，最后眨眨眼」→ 生成。也可以点快速动作直接套预设。
+4. 「时间轴」：拖标尺定位，点关键帧选中，改缓动、左右微移、删除。「属性」面板用滑块改值 = 在当前时间写关键帧。
+5. 「图层」里加角色 / 图片；「骨骼」里加子骨骼；在「属性」里把图层绑定到骨骼（最多 4 根，平滑/刚性）。
+6. 「导出」：导入或录制音频生成口型，选格式导出，分享或存相册。
+
+## 架构
+
+```
+Animuse/
+  Core/        Geometry · Easing/CubicBezier · Track/Keyframe · Project/Layer/Bone/SmartBone/ActionClip/Marker 模型
+               Pose(求值：骨骼、约束、智能骨骼、粒子) · MeshBuilder(网格+权重覆盖) · IK · PathTools(手绘/点编辑) · SVGParser(分组)
+               AutoRigger · ClothRigger(布料网格+耦合+撕裂) · MaskAnalyzer(单图绑骨+连通域拆角色) · Visemes(中英日韩西口型)
+               PSDParser/PSDWriter(16位/图层组/调整占位/智能对象标记) · ZipWriter/ZipReader · ProjectPack(含音频) · SceneTemplates
+  Character/   CharacterFactory(参数化角色+骨骼+Switch 层) · MotionLibrary(22 动作 + 镜头 + 图层预设) · SampleProject
+  AI/          PlanSpec/ActionSpec → ActionApplier · SceneActions(角色/文字/道具/粒子/效果/渐变/物理/智能骨骼/动作库/SVG/绑骨)
+               ScenePlanner + BuiltInPlanner(中英文关键词) · CloudPlanner(OpenAI 兼容) · FoundationModelsPlanner(iOS 26)
+  Render/      Shaders.metal(蒙皮顶点着色器) · Renderer(MTKView/离线渲染) · AssetCache(栅格化/贴图/网格) · MetalCanvas
+  Audio/       LipSync(能量→口型等级) · AudioRecorder
+  Export/      Exporter(AVAssetWriter / PNG 序列 / ZIP / 音视频合成 / 相册)
+  App/         AppModel(状态、手势、播放、编辑、工程 IO)
+  UI/          ContentView · CanvasOverlay · AIPanel · LayersPanel · BonesPanel · PropertiesPanel · TimelinePanel · ExportPanel
+Tests/main.swift   纯 Swift 核心的命令行回归测试（Linux/macOS 都能跑）
+```
+
+核心层（Core / Character / AI）只依赖 Foundation，`swiftc` 可直接编译——`Tests/main.swift` 覆盖：仿射变换、轨道插值、角色骨架朝向、权重归一、22 个预设、口型层顺序、JSON 往返、内置规划器、目标解析、IK、ZIP 写出。
+
+### AI 层怎么保证动作不飘
+
+LLM 不直接摆姿势。它只选 **预设 + 参数**（目标、开始时间、时长、次数、强度、左右），预设里已经写好蓄力、过冲、回落和缓动；真要自定义再输出 `raw`（旋转/位移/缩放 + 保持 + 回弹）。所有目标名都走 `TargetResolver`：骨骼名、图层名、标签、中文别名（"左前臂"→`arm_l_fore`，"嘴"→mouth 层）都能命中，命中不到就在报告里标出来而不是静默忽略。
+
+## 已知限制 / 下一步
+
+- 边界：前景实例分割需 iOS 17+；布料是网格骨 + 耦合近似（撕裂=断链，不是有限元）；PSD 调整图层只保留占位、智能对象只取栅格像素；iCloud 需描述文件带 iCloud 权限（免费账号默认没有）。音素口型需系统语音识别可用。
+- 端侧模型是 ~3B 级别，复杂编舞建议用云端。
+- PNG 序列用 store 方式打 ZIP（PNG 本身已压缩，体积与 deflate 相当）。
+- 平台：撤销/重做、复制粘贴副本、翻转、多选关键帧、IK 手柄、混合模式、蒙版、GIF/APNG/WebP、去背景、素材管理、文字排版、Pencil 压感、双指旋转、多窗口、后台栅格化、iCloud 自动同步、新手引导——全部已加；**iOS 层仍待云端首编**。
+- 下一步候选：真机 profile、IK 多骨链、GIF 自适应调色板、动作库扩充。
