@@ -86,7 +86,7 @@ public final class FoundationModelsPlanner: Planner {
             let request = "User request: \(prompt)\n"
             + "Produce the action list. Prefer presets. Keep actions inside the clip length."
         let session = LanguageModelSession(instructions: Instructions(instructions))
-        let result = try await session.respond(to: request, generating: GeneratedPlan.self)
+        let result = try await session.respond(to: request, generating: GeneratedPlan.self).content
         var plan = PlanSpec()
         plan.title = result.title
         plan.clearFirst = result.clearFirst

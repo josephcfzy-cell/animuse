@@ -181,7 +181,7 @@ final class Exporter {
     static func webPBitstream(_ image: CGImage) -> Data? {
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.webP.identifier as CFString, 1, nil) else { return nil }
-        let props = [CGImagePropertyKey.lossyCompressionQuality: 1.0] as CFDictionary
+        let props = [kCGImagePropertyLossyCompressionQuality: 1.0] as CFDictionary
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return out as Data
