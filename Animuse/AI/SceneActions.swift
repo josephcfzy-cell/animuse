@@ -419,6 +419,26 @@ extension ActionApplier {
             ActionApplier.cutoutHandler?(a.target, &project)
             return (t0, "cutout requested")
 
+        case "clip":
+            if a.to > 0 { project.duration = max(0.5, min(120, a.to)) }
+            if a.value >= 1 { project.fps = max(1, min(120, Int(a.value))) }
+            let clipHint = a.hint.lowercased()
+            if clipHint.contains("loop") || clipHint.contains("循环") { project.loop = true }
+            if clipHint.contains("once") || clipHint.contains("一次") || clipHint.contains("不循环") { project.loop = false }
+            return (t0, "clip \(String(format: "%.1f", project.duration))s @\(project.fps)fps\(project.loop ? " loop" : "")")
+
+        case "transform":
+            let h = a.hint.lowercased()
+            let flip = h.contains("flip") || h.contains("翻转") || h.contains("镜像")
+            let center = h.contains("center") || h.contains("居中") || h.contains("中间")
+            let factor = (a.scaleX.isFinite && a.scaleX > 0.01 && a.scaleX < 100) ? a.scaleX : 1
+            let done = transformTarget(a.target, delta: Vec2(a.moveX, a.moveY), factor: factor, rotate: a.rotate, flip: flip, center: center, project: &project)
+            return (t0, done ? "transform \(a.target.isEmpty ? "character" : a.target)" : "nothing to transform")
+
+        case "recolor":
+            let n = recolorTarget(a.target, color: a.color, color2: a.color2, project: &project)
+            return (t0, n > 0 ? "recoloured \(n) shapes" : "no vector shapes to recolour")
+
         case "remove":
             if let b = TargetResolver.bone(a.target, in: project) { project.removeBone(b.id); return (t0, "removed bone") }
             if let l = TargetResolver.layer(a.target, in: project) { project.removeLayer(l.id); return (t0, "removed layer") }
@@ -452,5 +472,125 @@ extension ActionApplier {
         project.layers[i].boundBoneIDs = Array(chosen)
         project.layers[i].bindingMode = chosen.count > 1 ? .smooth : .rigid
         return chosen.count
+    }
+}
+
+// MARK: - Chat-level helpers (move / resize / recolour whole characters or single layers)
+
+extension ActionApplier {
+    /// Shifts every key of a track (or seeds one at t = 0) so existing animation is preserved.
+    static func shiftTrack(_ track: inout Track, by delta: Double, multiply factor: Double = 1) {
+        if delta == 0 && factor == 1 { return }
+        if track.keys.isEmpty {
+            track.setKey(time: 0, value: track.defaultValue * factor + delta, easing: .linear)
+            return
+        }
+        for i in track.keys.indices { track.keys[i].value = track.keys[i].value * factor + delta }
+    }
+
+    static func resetTrack(_ track: inout Track) {
+        track.keys.removeAll()
+    }
+
+    static func transformTarget(_ name: String, delta: Vec2, factor: Double, rotate: Double, flip: Bool, center: Bool, project: inout Project) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if let layer = TargetResolver.layer(trimmed, in: project), let i = project.layerIndex(layer.id) {
+            applyLayerTransform(&project.layers[i].anim, delta: delta, factor: factor, rotate: rotate, center: center)
+            if flip { Mirror.flipLayer(layer.id, in: &project) }
+            return true
+        }
+        // A character is a root bone chain: moving / scaling the root carries every bound layer with it.
+        var roots: [Bone] = []
+        if !trimmed.isEmpty, ["角色", "它", "他", "她", "主角", "人物", "全体", "character", "it", "everyone"].contains(trimmed.lowercased()) == false,
+           let named = TargetResolver.bone(trimmed, in: project) {
+            var cur = named
+            while let pid = cur.parentID, let parent = project.bone(pid) { cur = parent }
+            roots = [cur]
+        } else if !trimmed.isEmpty, ["角色", "它", "他", "她", "主角", "人物", "全体", "character", "it", "everyone"].contains(trimmed.lowercased()) == false {
+            // A name that is neither a layer nor a bone: nothing to transform.
+            return false
+        } else {
+            roots = project.bones.filter { b in
+                b.parentID == nil && !b.isIKTarget && b.tags.contains("ik") == false && project.descendants(ofBone: b.id).count >= 3
+            }
+        }
+        guard !roots.isEmpty else { return false }
+        for b in roots {
+            guard let i = project.boneIndex(b.id) else { continue }
+            applyBoneTransform(&project.bones[i].anim, delta: delta, factor: factor, rotate: rotate, center: center)
+        }
+        return true
+    }
+
+    static func applyBoneTransform(_ a: inout BoneAnimation, delta: Vec2, factor: Double, rotate: Double, center: Bool) {
+        if center { resetTrack(&a.x); resetTrack(&a.y) } else {
+            shiftTrack(&a.x, by: delta.x)
+            shiftTrack(&a.y, by: delta.y)
+        }
+        shiftTrack(&a.scaleX, by: 0, multiply: factor)
+        shiftTrack(&a.scaleY, by: 0, multiply: factor)
+        shiftTrack(&a.rotation, by: rotate)
+    }
+
+    static func applyLayerTransform(_ a: inout LayerAnimation, delta: Vec2, factor: Double, rotate: Double, center: Bool) {
+        if center { resetTrack(&a.x); resetTrack(&a.y) } else {
+            shiftTrack(&a.x, by: delta.x)
+            shiftTrack(&a.y, by: delta.y)
+        }
+        shiftTrack(&a.scaleX, by: 0, multiply: factor)
+        shiftTrack(&a.scaleY, by: 0, multiply: factor)
+        shiftTrack(&a.rotation, by: rotate)
+    }
+
+    /// Recolours the main (and second) fill colours of a character or one vector layer.
+    static func recolorTarget(_ name: String, color: String, color2: String, project: inout Project) -> Int {
+        guard !color.isEmpty else { return 0 }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        var targets: [Layer] = []
+        if !trimmed.isEmpty, let layer = TargetResolver.layer(trimmed, in: project) {
+            targets = [layer]
+        } else if !trimmed.isEmpty, ["角色", "它", "他", "她", "主角", "人物", "character", "everyone"].contains(trimmed.lowercased()) == false,
+                  let named = TargetResolver.bone(trimmed, in: project) {
+            var cur = named
+            while let pid = cur.parentID, let parent = project.bone(pid) { cur = parent }
+            let ids = Set([cur.id] + project.descendants(ofBone: cur.id))
+            targets = project.layers.filter { !Set($0.boundBoneIDs).intersection(ids).isEmpty }
+        } else {
+            let rootIDs = Set(project.bones.filter { $0.parentID == nil && $0.tags.contains("ik") == false && project.descendants(ofBone: $0.id).count >= 3 }.map { $0.id })
+            let charBones = Set(project.bones.filter { b in
+                var cur: Bone? = b
+                while let c = cur, c.parentID != nil { cur = c.parentID.flatMap { project.bone($0) } }
+                return cur.map { rootIDs.contains($0.id) } ?? false
+            }.map { $0.id })
+            targets = project.layers.filter { l in l.kind == .vector && (l.boundBoneIDs.isEmpty || !Set(l.boundBoneIDs).intersection(charBones).isEmpty) }
+        }
+        guard !targets.isEmpty else { return 0 }
+        // The "main" colour is the most used non-outline fill among the targets.
+        var counter: [String: Int] = [:]
+        for l in targets { for sh in (l.art?.shapes ?? []) where Self.isBodyColour(sh.fillHex) { counter[Self.colourKey(sh.fillHex), default: 0] += 1 } }
+        let ranked = counter.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.map { $0.key }
+        guard let main = ranked.first else { return 0 }
+        let second = ranked.count > 1 ? ranked[1] : nil
+        var changed = 0
+        for l in targets {
+            guard var art = l.art, let i = project.layerIndex(l.id) else { continue }
+            for j in art.shapes.indices where Self.isBodyColour(art.shapes[j].fillHex) {
+                let key = Self.colourKey(art.shapes[j].fillHex)
+                if key == main { art.shapes[j].fillHex = color; changed += 1 }
+                else if let s2 = second, key == s2, !color2.isEmpty { art.shapes[j].fillHex = color2; changed += 1 }
+            }
+            project.layers[i].art = art
+        }
+        return changed
+    }
+
+    static func colourKey(_ hex: String) -> String { String(hex.uppercased().prefix(7)) }
+
+    /// Outline-ish fills (near black / white / transparent) stay untouched when recolouring.
+    static func isBodyColour(_ hex: String) -> Bool {
+        guard hex.hasPrefix("#"), hex.count >= 7, let v = UInt64(hex.dropFirst().prefix(6), radix: 16) else { return false }
+        let r = Double((v >> 16) & 0xFF) / 255, g = Double((v >> 8) & 0xFF) / 255, b = Double(v & 0xFF) / 255
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return lum > 0.16 && lum < 0.93
     }
 }

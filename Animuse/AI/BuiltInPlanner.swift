@@ -144,6 +144,13 @@ public struct BuiltInPlannerService: Planner {
     public let name = "Built-in"
     public init() {}
     public func plan(prompt: String, context: PlannerContext) async throws -> PlanSpec {
-        BuiltInPlanner.plan(prompt: prompt, layerNames: context.layerNames)
+        var plan = BuiltInPlanner.plan(prompt: prompt, layerNames: context.layerNames)
+        // Chat-level requests (export, projects, clip settings, move / resize / recolour…) sit on top of the phrase planner.
+        let hasMotion = plan.actions.contains { MotionLibrary.bonePresets.contains($0.preset) || MotionLibrary.layerPresets.contains($0.preset) }
+        let chat = ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: context.layerNames,
+                                       duration: context.duration, hasMotion: hasMotion)
+        let existing = Set(plan.actions.map { $0.preset })
+        for c in chat where !existing.contains(c.preset) || c.preset == "raw" { plan.actions.append(c) }
+        return plan
     }
 }

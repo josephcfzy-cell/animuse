@@ -48,6 +48,8 @@ public struct PlanSpec: Hashable {
     public var title: String = ""
     public var clearFirst: Bool = false
     public var actions: [ActionSpec] = []
+    /// What the assistant says to the user (chat UI). Empty → the app summarises the actions itself.
+    public var reply: String = ""
     public init() {}
 }
 
@@ -99,13 +101,14 @@ extension ActionSpec: Codable {
 }
 
 extension PlanSpec: Codable {
-    enum CodingKeys: String, CodingKey { case title, clearFirst, actions }
+    enum CodingKeys: String, CodingKey { case title, clearFirst, actions, reply }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init()
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         clearFirst = try c.decodeIfPresent(Bool.self, forKey: .clearFirst) ?? false
         actions = try c.decodeIfPresent([ActionSpec].self, forKey: .actions) ?? []
+        reply = try c.decodeIfPresent(String.self, forKey: .reply) ?? ""
     }
 }
 
@@ -236,6 +239,8 @@ public struct ApplyReport: Hashable {
 }
 
 public enum ActionApplier {
+    /// Presets the app itself performs (UI, files, export) – `apply` must not see them.
+    public static let appPresets: Set<String> = ["export", "project", "import", "undo", "redo", "help", "again", "speed", "say"]
 
     static func kf(_ t: Double, _ v: Double, _ e: Easing = .easeInOut) -> MotionLibrary.KF { MotionLibrary.KF(t, v, e) }
 
@@ -379,6 +384,10 @@ public struct PlannerContext: Hashable {
     public var boneNames: [String]
     public var layerNames: [String]
     public var fps: Int
+    /// Plain-text description of what is currently on stage (characters, layers, clip settings).
+    public var scene: String = ""
+    /// Results of the previous attempt ("wave: ok", "raw: target not found"), so the model can correct itself.
+    public var feedback: [String] = []
     public init(duration: Double, boneNames: [String], layerNames: [String], fps: Int) {
         self.duration = duration; self.boneNames = boneNames; self.layerNames = layerNames; self.fps = fps
     }
@@ -422,7 +431,15 @@ public enum PlanParser {
 public enum PlanSchema {
     public static let description = """
 Return ONLY JSON (no markdown) with this shape:
-{"title": string, "clearFirst": bool, "actions": [ {
+{"title": string, "clearFirst": bool, "reply": string, "actions": [ {
+  "reply": one short sentence, in the user's language, saying what you did (or one clarifying question when the request is impossible).
+Chat-level presets – the user never edits by hand, so YOU operate every feature through these:
+  export (shape: mp4 | gif | apng | webp | png | psd), project (text: new | save | open, shape: template id or blob/robot/cat/blank),
+  import (shape: image | psd | video | audio | sequence), undo, redo, help,
+  clip (to = clip length in seconds, value = fps, hint: loop | once), speed (from, to, value = speed factor), again (repeat the previous request),
+  transform (target = character or layer; moveX/moveY = offset px, scaleX = scale factor such as 1.25, rotate = degrees, hint: flip | center),
+  recolor (target, color, color2).
+App-level presets are instant: give them start 0.
   "start": seconds (number), "preset": string, "target": string (bone or layer name),
   "duration": seconds, "repeatCount": int, "intensity": 0.3-2, "side": "" | "left" | "right",
   "rotate": degrees delta (raw only), "moveX": px (raw only), "moveY": px, "scaleX": 1, "scaleY": 1,

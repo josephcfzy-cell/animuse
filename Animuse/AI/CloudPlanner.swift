@@ -21,6 +21,10 @@ public enum PlannerPrompts {
         Presets:
         \(presets)
         Clip length: \(context.duration) s at \(context.fps) fps. Coordinate system: x right, y down.
+        \(context.scene.isEmpty ? "" : "On stage now: \(context.scene)")
+        The user only types requests and never edits by hand: when the request is about exporting, saving, opening projects,
+        importing files, undoing, clip length, colours, size or position, use the chat-level presets instead of inventing keyframes.
+        When asked what is possible, answer with a short "reply" and an empty action list (or the help preset).
         """
     }
 }
@@ -70,13 +74,18 @@ public final class CloudPlanner: Planner {
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 90
+        var messages: [[String: String]] = [
+            ["role": "system", "content": Self.systemPrompt(context: context)],
+            ["role": "user", "content": prompt],
+        ]
+        if !context.feedback.isEmpty {
+            messages.append(["role": "user", "content": "Result of your previous attempt: " + context.feedback.joined(separator: "; ")
+                + ". Fix the failed ones (check the bone and layer names) and answer again with the complete corrected action list."])
+        }
         let body: [String: Any] = [
             "model": model,
             "temperature": 0.3,
-            "messages": [
-                ["role": "system", "content": Self.systemPrompt(context: context)],
-                ["role": "user", "content": prompt],
-            ],
+            "messages": messages,
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: req)

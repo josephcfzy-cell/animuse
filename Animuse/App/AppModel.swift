@@ -228,6 +228,21 @@ final class AppModel: ObservableObject {
     @Published var panelHeight: Double = 300
     @Published var toast: String?
     @Published var toastIsError = false
+    // Chat-first UI
+    @Published var chatMessages: [ChatMessage] = []
+    @Published var chatBusy = false
+    @Published var chatDraft = ""
+    @Published var suggestions: [String] = ChatPlanner.initialSuggestions
+    @Published var showReplyCard = false
+    @Published var showAdvanced = false
+    @Published var showChatSettings = false
+    @Published var showChatLog = false
+    @Published var showChatProjects = false
+    /// image | psd | video | audio | sequence – non-empty makes ChatView present the matching picker.
+    @Published var chatImportKind = ""
+    var lastPlanStart = 0.0
+    var lastPlanEnd = 0.0
+    var lastPlan = PlanSpec()
     @Published var lastReport: ApplyReport?
     @Published var plannerKind: PlannerKind = .onDevice
     @Published var cloudBaseURL: String

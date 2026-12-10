@@ -18,22 +18,18 @@ struct AnimuseApp: App {
 /// One AppModel per window so several documents can be open at once (iPad Stage Manager / Split View).
 struct WindowRoot: View {
     @StateObject private var model: AppModel
-    @State private var showOnboarding = UserDefaults.standard.bool(forKey: "onboarding.done") == false
 
     init(docID: String?) {
         _model = StateObject(wrappedValue: AppModel(openDocID: docID))
     }
 
     var body: some View {
-        ContentView()
+        ChatView()
             .environmentObject(model)
             .preferredColorScheme(.dark)
             .onAppear {
                 let session = AVAudioSession.sharedInstance()
                 _ = try? session.setCategory(.playback, mode: .default)
-            }
-            .sheet(isPresented: $showOnboarding) {
-                OnboardingSheet() { UserDefaults.standard.set(true, forKey: "onboarding.done") }
             }
     }
 }

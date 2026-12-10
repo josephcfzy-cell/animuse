@@ -1208,4 +1208,70 @@ do {
     check(rt != nil && rt!.from == 0 && rt!.to == 2 && rt!.value == 2, "builtin: retime (\(rtDesc))")
 }
 
+// ---------- chat-level control: export, clip, transform, recolour, timed poses, summary ----------
+do {
+    func acts(_ p: String, _ d: Double = 5, motion: Bool = false) -> [ActionSpec] {
+        ChatPlanner.matches(original: p, lower: p.lowercased(), layerNames: ["body", "head"], duration: d, hasMotion: motion)
+    }
+    check(acts("导出 GIF").first?.preset == "export" && acts("导出 GIF").first?.shape == "gif", "chat: export gif")
+    check(acts("导出视频").first?.shape == "mp4" && acts("生成一张透明背景的 PNG").first?.shape == "png", "chat: export mp4 / png")
+    check(acts("把 cape 做成布料").filter { $0.preset == "export" }.isEmpty, "chat: 做成布料 is not an export")
+    check(acts("时长改成 8 秒").first?.preset == "clip" && acts("时长改成 8 秒").first?.to == 8, "chat: clip length")
+    let loopA = acts("一直循环播放").first
+    check(loopA?.preset == "clip" && loopA?.hint == "loop", "chat: loop")
+    check(acts("不要循环").first?.hint == "once", "chat: play once")
+    check(acts("24 帧").first?.value == 24, "chat: fps")
+    check(acts("新建一个夜空舞台").first?.preset == "project" && acts("新建一个夜空舞台").first?.shape == "night_stage", "chat: new from template")
+    check(acts("帮我保存一下").first?.text == "save", "chat: save")
+    check(acts("导入一张照片").first?.shape == "image" && acts("给它配音").first?.shape == "audio", "chat: import kinds")
+    check(acts("撤销").first?.preset == "undo" && acts("重做").first?.preset == "redo", "chat: undo / redo")
+    check(acts("再来一次").first?.preset == "again", "chat: again")
+    check(acts("慢一点").first?.preset == "speed" && (acts("慢一点").first?.value ?? 9) < 1, "chat: slower")
+    check(acts("慢一点跳一下", motion: true).filter { $0.preset == "speed" }.isEmpty, "chat: slower belongs to the motion")
+    let mv = acts("角色往左移一点").first
+    check(mv?.preset == "transform" && (mv?.moveX ?? 0) < 0 && mv?.moveY == 0, "chat: move left (\(mv?.moveX ?? 0))")
+    check((acts("放大一点").first?.scaleX ?? 0) > 1, "chat: bigger")
+    check(acts("用左手挥一挥").filter { $0.preset == "transform" }.isEmpty, "chat: 左手 is not a move")
+    let bg = acts("背景改成蓝色").first
+    check(bg?.preset == "background" && (bg?.color ?? "").hasPrefix("#"), "chat: background colour (\(bg?.color ?? ""))")
+    let rc = acts("把角色改成红色").first
+    check(rc?.preset == "recolor" && (rc?.color ?? "").hasPrefix("#"), "chat: recolour (\(rc?.color ?? ""))")
+    check(acts("加一颗红色的星星").filter { $0.preset == "recolor" }.isEmpty, "chat: a red star is not a recolour")
+    let pose = acts("2 秒的时候抬起左手").first
+    check(pose?.preset == "raw" && pose?.start == 2 && pose?.target == "左手", "chat: timed pose (\(pose?.start ?? -1), \(pose?.target ?? ""))")
+    let svc = BuiltInPlannerService()
+    var p = SampleProject.make()
+    let ctx = PlannerContext(project: p)
+    check(ctx.scene.isEmpty, "planner context: scene is optional")
+    let merged = try await svc.plan(prompt: "挥挥手然后导出 GIF", context: ctx)
+    check(merged.actions.contains { $0.preset == "wave" } && merged.actions.contains { $0.preset == "export" }, "builtin service merges motion + chat (\(merged.actions.map { $0.preset }))")
+
+    var clip = ActionSpec(); clip.preset = "clip"; clip.to = 8; clip.value = 24; clip.hint = "once"
+    let r1 = ActionApplier.apply(plan(clip), to: &p, at: 0)
+    check(r1.items[0].isOK && p.duration == 8 && p.fps == 24 && p.loop == false, "apply clip (\(p.duration), \(p.fps), \(p.loop))")
+    let headBone = p.bones.first { $0.name == "head" }!
+    let headTip0 = Pose(project: p, time: 0).boneTail(headBone)
+    var mvA = ActionSpec(); mvA.preset = "transform"; mvA.moveX = 100; mvA.moveY = -50; mvA.scaleX = 1.25
+    let r2 = ActionApplier.apply(plan(mvA), to: &p, at: 0)
+    let headTip1 = Pose(project: p, time: 0).boneTail(headBone)
+    let d0 = headTip0.distance(to: Vec2(540, 1500)), d1 = headTip1.distance(to: Vec2(540, 1500))
+    check(r2.items[0].isOK && abs((headTip1.x - headTip0.x) - 100) < 1e-6 && abs((headTip1.y - headTip0.y) + 50) < 1e-6 && abs(d1 / d0 - 1.25) < 1e-6,
+          "apply transform moves + scales the whole character (\(headTip1.x - headTip0.x), \(d1 / d0))")
+    var cn = ActionSpec(); cn.preset = "transform"; cn.hint = "center"
+    _ = ActionApplier.apply(plan(cn), to: &p, at: 0)
+    let headTip2 = Pose(project: p, time: 0).boneTail(headBone)
+    check(abs(headTip2.x - headTip0.x) < 1e-6 && abs(headTip2.y - headTip0.y) < 1e-6, "apply transform centre resets the position")
+    var rcA = ActionSpec(); rcA.preset = "recolor"; rcA.color = "#00FF00"
+    let r3 = ActionApplier.apply(plan(rcA), to: &p, at: 0)
+    let greens = p.layers.flatMap { $0.art?.shapes ?? [] }.filter { $0.fillHex == "#00FF00" }.count
+    check(r3.items[0].isOK && greens >= 3, "apply recolour (\(greens) shapes)")
+    var tmp = SampleProject.make()
+    let rep2 = ActionApplier.apply(BuiltInPlanner.plan(prompt: "挥挥手然后跳两下"), to: &tmp, at: 0)
+    check(ChatPlanner.summary(for: rep2).hasPrefix("好了：挥手"), "chat summary (\(ChatPlanner.summary(for: rep2)))")
+    check(SceneSummary.describe(p).contains("Clip:") && SceneSummary.describe(p).contains("Characters:"), "scene summary")
+    let parsed = try PlanParser.parse("{\"reply\":\"好了\",\"actions\":[]}")
+    check(parsed.reply == "好了" && parsed.actions.isEmpty, "plan parser reads the reply")
+    check(ActionApplier.appPresets.contains("export") && ActionApplier.appPresets.contains("undo"), "app presets listed")
+}
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

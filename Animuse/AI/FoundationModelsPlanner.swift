@@ -67,6 +67,8 @@ struct GeneratedPlan {
     var clearFirst: Bool
     @Guide(description: "Two to eight actions that together perform the request")
     var actions: [GeneratedAction]
+    @Guide(description: "One short sentence in the user's language saying what was done")
+    var reply: String
 }
 
 @available(iOS 26.0, *)
@@ -84,12 +86,14 @@ public final class FoundationModelsPlanner: Planner {
         let instructions = PlannerPrompts.shared(context)
             + "\n\nScene presets (content & look): character (shape blob/robot/cat, color, color2, x, y, size), text (text, size, color), prop (shape, color, x, y, size), particles (shape rain/snow/stars/confetti/bubbles/hearts/fireflies), effect (shape shadow/glow/outline/blur, target layer or empty), gradient (color, color2), camera_push / camera_shake / camera_follow, dynamics (target tag like tail, stiffness, value = damping), smartbone (target bone, switchTo layer, from/to angles, rotate/moveX output), save_action / apply_action (text = name), cycle (repeatCount), bind (auto-rig target layer), remove (target).\n"
             let request = "User request: \(prompt)\n"
-            + "Produce the action list. Prefer presets. Keep actions inside the clip length."
+            + "The user never edits by hand: for exporting, projects, imports, undo, clip length, colours, size or position use the chat-level presets"
+            + " (export, project, import, undo, redo, help, clip, speed, again, transform, recolor). Prefer presets. Keep actions inside the clip length."
         let session = LanguageModelSession(instructions: Instructions(instructions))
         let result = try await session.respond(to: request, generating: GeneratedPlan.self).content
         var plan = PlanSpec()
         plan.title = result.title
         plan.clearFirst = result.clearFirst
+        plan.reply = result.reply
         plan.actions = result.actions.map { g in
             var a = ActionSpec()
             a.start = max(0, g.start); a.preset = g.preset; a.target = g.target
