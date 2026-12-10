@@ -207,7 +207,7 @@ final class AppModel: ObservableObject {
     @Published var cloudAvailable = false
     @Published var baking = false
     // Undo / clipboard
-    @Published private(set) var history = History()
+    @Published var history = History()
     var clipboard = Clipboard()
     // Timeline multi-select (rowID + "/" + keyID)
     @Published var selectedKeys: Set<String> = []
