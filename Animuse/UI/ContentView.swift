@@ -148,10 +148,6 @@ struct TopBar: View {
             } label: {
                 Image(systemName: "ellipsis.circle").font(.body).frame(width: 28, height: 32)
             }
-            Button { vm.onionSkin.toggle() } label: {
-                Image(systemName: "circle.circle").font(.body).frame(width: 28, height: 32)
-                    .foregroundStyle(vm.onionSkin ? Theme.accent : Theme.secondary)
-            }
             Button { vm.fitView() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(.body).frame(width: 30, height: 32) }
             Button { vm.togglePlay() } label: {
                 Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill").font(.body).frame(width: 30, height: 32)
