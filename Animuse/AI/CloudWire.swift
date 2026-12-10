@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Which chat protocol a cloud endpoint speaks.
 public enum CloudProvider: String, Codable, CaseIterable, Identifiable {
