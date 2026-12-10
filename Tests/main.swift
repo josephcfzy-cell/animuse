@@ -1,3 +1,6 @@
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Foundation
 
 func approx(_ a: Double, _ b: Double, _ eps: Double = 1e-6) -> Bool { abs(a - b) < eps }
@@ -1319,7 +1322,7 @@ do {
     let bare = CloudWire.parseModels(data: try JSONSerialization.data(withJSONObject: [["id": "m1"], ["id": "m2"]]))
     check(bare == ["m1", "m2"], "wire: parse bare array")
     let modelsReq = CloudWire.modelsRequest(provider: .anthropic, baseURL: "https://api.anthropic.com", apiKey: "k2")
-    check(modelsReq?.url.absoluteString == "https://api.anthropic.com/v1/models" && modelsReq?.value(forHTTPHeaderField: "x-api-key") == "k2", "wire: models request")
+    check((modelsReq?.url)?.absoluteString == "https://api.anthropic.com/v1/models" && modelsReq?.value(forHTTPHeaderField: "x-api-key") == "k2", "wire: models request")
 }
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
