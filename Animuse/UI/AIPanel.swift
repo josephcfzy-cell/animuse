@@ -116,24 +116,9 @@ struct AIPanel: View {
     }
 
     private var cloudSettings: some View {
-        DisclosureGroup("云端模型设置 (OpenAI 兼容)") {
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Base URL", text: $vm.cloudBaseURL).textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                TextField("模型名", text: $vm.cloudModel).textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("API Key", text: $vm.cloudAPIKey).textFieldStyle(.roundedBorder)
-                HStack(spacing: 8) {
-                    Button { if let s = UIPasteboard.general.string, s.count > 10 { vm.cloudAPIKey = s.trimmingCharacters(in: .whitespacesAndNewlines); vm.savePlannerSettings() } } label: { Label("从剪贴板读取 Key", systemImage: "doc.on.clipboard") }
-                        .font(.caption).buttonStyle(.bordered)
-                    Text("GLM Coding Plan：地址 open.bigmodel.cn/api/coding/paas/v4，模型 glm-5.3-flash").font(.caption2).foregroundStyle(Theme.secondary).lineLimit(2)
-                }
-                Label2(text: "Key 保存在钥匙串，只发送到你填写的地址。不填也能用「内置指令」离线生成。")
-            }
-            .padding(.top, 6)
-            .onChange(of: vm.cloudBaseURL) { _, _ in vm.savePlannerSettings() }
-            .onChange(of: vm.cloudModel) { _, _ in vm.savePlannerSettings() }
-            .onChange(of: vm.cloudAPIKey) { _, _ in vm.savePlannerSettings() }
+        DisclosureGroup("云端模型设置") {
+            CloudSettingsFields()
+                .padding(.top, 6)
         }
         .tint(Theme.accent)
     }

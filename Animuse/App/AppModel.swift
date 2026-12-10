@@ -245,6 +245,12 @@ final class AppModel: ObservableObject {
     var lastPlan = PlanSpec()
     @Published var lastReport: ApplyReport?
     @Published var plannerKind: PlannerKind = .onDevice
+    @Published var cloudProvider: CloudProvider
+    @Published var detectedModels: [String] = []
+    @Published var cloudStatus = ""
+    @Published var detecting = false
+    /// Model chosen by auto-detection for the request in flight (empty = use the saved model name).
+    var resolvedCloudModel = ""
     @Published var cloudBaseURL: String
     @Published var cloudModel: String
     @Published var cloudAPIKey: String
@@ -323,6 +329,8 @@ final class AppModel: ObservableObject {
         documentName = ""
         cloudBaseURL = defaults.string(forKey: "cloud.baseURL") ?? "https://open.bigmodel.cn/api/coding/paas/v4"
         cloudModel = defaults.string(forKey: "cloud.model") ?? "glm-5.3-flash"
+        cloudProvider = CloudProvider(rawValue: defaults.string(forKey: "cloud.provider") ?? "") ?? .auto
+        detectedModels = defaults.stringArray(forKey: "cloud.models") ?? []
         cloudAPIKey = Keychain.load(key: "cloud.apiKey") ?? ""
         plannerKind = PlannerKind(rawValue: defaults.string(forKey: "planner.kind") ?? "") ?? .onDevice
         tool = Tool(rawValue: defaults.string(forKey: "tool") ?? "") ?? .rotate

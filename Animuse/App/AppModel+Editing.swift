@@ -223,6 +223,8 @@ extension AppModel {
         let d = UserDefaults.standard
         d.set(cloudBaseURL, forKey: "cloud.baseURL")
         d.set(cloudModel, forKey: "cloud.model")
+        d.set(cloudProvider.rawValue, forKey: "cloud.provider")
+        d.set(detectedModels, forKey: "cloud.models")
         d.set(plannerKind.rawValue, forKey: "planner.kind")
         d.set(tool.rawValue, forKey: "tool")
         Keychain.save(key: "cloud.apiKey", value: cloudAPIKey)
@@ -233,9 +235,9 @@ extension AppModel {
         case .builtin:
             return BuiltInPlannerService()
         case .cloud:
-            return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: cloudModel)
+            return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: resolvedCloudModel.isEmpty ? cloudModel : resolvedCloudModel, provider: cloudProvider)
         case .onDevice:
-            return makeOnDevicePlanner() ?? CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: cloudModel)
+            return makeOnDevicePlanner() ?? CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: resolvedCloudModel.isEmpty ? cloudModel : resolvedCloudModel, provider: cloudProvider)
         }
     }
 

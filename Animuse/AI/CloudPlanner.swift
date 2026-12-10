@@ -36,8 +36,11 @@ public final class CloudPlanner: Planner {
     public let name = "Cloud"
     private let session: URLSession
 
-    public init(baseURL: String, apiKey: String, model: String, session: URLSession = .shared) {
-        self.baseURL = baseURL; self.apiKey = apiKey; self.model = model; self.session = session
+    /// Which protocol to speak (.auto = decided from the host name).
+    public var provider: CloudProvider = .auto
+
+    public init(baseURL: String, apiKey: String, model: String, provider: CloudProvider = .auto, session: URLSession = .shared) {
+        self.baseURL = baseURL; self.apiKey = apiKey; self.model = model; self.provider = provider; self.session = session
     }
 
     public var isConfigured: Bool {
@@ -45,10 +48,7 @@ public final class CloudPlanner: Planner {
     }
 
     var endpoint: URL? {
-        var s = baseURL.trimmingCharacters(in: .whitespaces)
-        while s.hasSuffix("/") { s.removeLast() }
-        if s.hasSuffix("/chat/completions") { return URL(string: s) }
-        return URL(string: s + "/chat/completions")
+        CloudWire.chatURL(provider: CloudProvider.resolved(provider, baseURL: baseURL), baseURL: baseURL)
     }
 
     public static let example = """
@@ -68,41 +68,20 @@ public final class CloudPlanner: Planner {
     }
 
     public func plan(prompt: String, context: PlannerContext) async throws -> PlanSpec {
+        let wire = CloudProvider.resolved(provider, baseURL: baseURL)
         guard isConfigured, let url = endpoint else { throw PlannerError.notConfigured }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 90
-        var messages: [[String: String]] = [
-            ["role": "system", "content": Self.systemPrompt(context: context)],
-            ["role": "user", "content": prompt],
-        ]
-        if !context.feedback.isEmpty {
-            messages.append(["role": "user", "content": "Result of your previous attempt: " + context.feedback.joined(separator: "; ")
-                + ". Fix the failed ones (check the bone and layer names) and answer again with the complete corrected action list."])
-        }
-        let body: [String: Any] = [
-            "model": model,
-            "temperature": 0.3,
-            "messages": messages,
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let input = CloudWire.ChatInput(provider: wire, baseURL: baseURL, apiKey: apiKey, model: model,
+                                        system: Self.systemPrompt(context: context), user: prompt, feedback: context.feedback)
+        var req = CloudWire.chatRequest(input)
+        req.url = url
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw PlannerError.badStatus("no HTTP response") }
         guard (200..<300).contains(http.statusCode) else {
             let snippet = String(String(data: data, encoding: .utf8)?.prefix(300) ?? "")
             throw PlannerError.badStatus("\(http.statusCode) \(snippet)")
         }
-        struct ChatResponse: Decodable {
-            struct Choice: Decodable {
-                struct Message: Decodable { var content: String? }
-                var message: Message
-            }
-            var choices: [Choice]
-        }
-        let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
-        guard let content = decoded.choices.first?.message.content, !content.isEmpty else { throw PlannerError.empty }
+        let content = try CloudWire.extractText(provider: wire, data: data)
+        guard !content.isEmpty else { throw PlannerError.empty }
         return try PlanParser.parse(content)
     }
 }

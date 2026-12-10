@@ -86,6 +86,7 @@ struct TimelinePanel: View {
     // MARK: Transport
 
     private var transport: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 12) {
             Button { vm.scrub(to: 0) } label: { Image(systemName: "backward.end") }
             Button { vm.stepFrames(-1) } label: { Image(systemName: "backward.frame") }
@@ -118,6 +119,7 @@ struct TimelinePanel: View {
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .frame(minHeight: 40)
+        }
     }
 
     /// Every selected keyframe across rows (the primary selection is always included).

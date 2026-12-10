@@ -22,7 +22,9 @@ extension AppModel {
     func chatPlanner(_ kind: PlannerKind) -> any Planner {
         switch kind {
         case .onDevice: return makeOnDevicePlanner() ?? BuiltInPlannerService()
-        case .cloud: return currentPlanner()
+        case .cloud:
+            return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey,
+                                model: resolvedCloudModel.isEmpty ? cloudModel : resolvedCloudModel, provider: cloudProvider)
         case .builtin: return BuiltInPlannerService()
         }
     }
@@ -39,6 +41,11 @@ extension AppModel {
         defer { chatBusy = false }
 
         var kind = effectivePlannerKind
+        if kind == .cloud {
+            // With no model name saved, ask the endpoint which models exist and pick one.
+            resolvedCloudModel = await ensureCloudModel() ?? ""
+            if resolvedCloudModel.isEmpty { kind = .builtin }
+        }
         let lower = text.lowercased()
         // "然后 / 接着 / 再" appends after the last block; anything else edits the current block.
         let sequential = ["然后", "接着", "再", "之后", "随后", "最后", "说完", "做完", "then", "after that"].contains { lower.contains($0) }
@@ -216,6 +223,41 @@ extension AppModel {
             }
         }
         return notes.joined(separator: "\n")
+    }
+
+    // MARK: Cloud model auto-detection
+
+    /// Asks the endpoint for its model list (trying both protocols when the choice is "auto").
+    @discardableResult
+    func detectCloudModels() async -> Bool {
+        guard !detecting else { return false }
+        guard !cloudAPIKey.isEmpty, !cloudBaseURL.trimmingCharacters(in: .whitespaces).isEmpty else {
+            cloudStatus = "先填写地址和 API Key。"
+            return false
+        }
+        detecting = true
+        defer { detecting = false }
+        let attempts: [CloudProvider] = cloudProvider == .auto ? [.openAI, .anthropic] : [cloudProvider]
+        for candidate in attempts {
+            guard let req = CloudWire.modelsRequest(provider: candidate, baseURL: cloudBaseURL, apiKey: cloudAPIKey) else { continue }
+            guard let (data, response) = try? await URLSession.shared.data(for: req),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+            let models = CloudWire.parseModels(data: data)
+            if models.isEmpty { continue }
+            detectedModels = models
+            if cloudProvider == .auto { cloudProvider = candidate }
+            cloudStatus = "找到 \(models.count) 个模型" + (cloudModel.isEmpty ? "，自动选用 \(CloudWire.pickModel(models) ?? "")" : "")
+            savePlannerSettings()
+            return true
+        }
+        cloudStatus = "没探测到模型：检查地址和 Key，或直接手填模型名。"
+        return false
+    }
+
+    func ensureCloudModel() async -> String? {
+        if !cloudModel.trimmingCharacters(in: .whitespaces).isEmpty { return cloudModel }
+        if detectedModels.isEmpty { await detectCloudModels() }
+        return CloudWire.pickModel(detectedModels)
     }
 
     // MARK: Imports started from chat

@@ -271,16 +271,7 @@ struct ChatSettingsSheet: View {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }
                     if vm.plannerKind == .cloud {
-                        TextField("地址", text: $vm.cloudBaseURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        TextField("模型名", text: $vm.cloudModel).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("API Key", text: $vm.cloudAPIKey)
-                        Button {
-                            if let s = UIPasteboard.general.string, s.count > 10 {
-                                vm.cloudAPIKey = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                                vm.savePlannerSettings()
-                            }
-                        } label: { Label("从剪贴板读取 Key", systemImage: "doc.on.clipboard") }
-                        Label2(text: "任意 OpenAI 兼容接口。Key 只存在钥匙串里。")
+                        CloudSettingsFields()
                     }
                 } header: { Text("AI") }
                 Section {

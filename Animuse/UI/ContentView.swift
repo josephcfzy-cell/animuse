@@ -79,12 +79,14 @@ struct TopBar: View {
     @Binding var showDocs: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Button { vm.showAdvanced = false; vm.play() } label: {
-                Image(systemName: "bubble.left.and.bubble.right").font(.title3).frame(width: 30, height: 34)
+                Image(systemName: "bubble.left.and.bubble.right").font(.body).frame(width: 28, height: 32)
             }
             .accessibilityLabel("返回对话")
             Menu {
+                Button { vm.showAdvanced = false; vm.play() } label: { Label("返回对话", systemImage: "bubble.left.and.bubble.right") }
+                Divider()
                 Menu("从模板新建") {
                     ForEach(SceneTemplates.all(), id: \.id) { t in
                         Button(t.name) { vm.newDocumentFromTemplate(t.id) }
@@ -103,20 +105,20 @@ struct TopBar: View {
                 Button("保存") { vm.saveCurrentDocument() }
                 Button("保存副本到「文件」") { vm.saveProjectCopy() }
             } label: {
-                Image(systemName: "folder").font(.title3).frame(width: 34, height: 34)
+                Image(systemName: "folder").font(.body).frame(width: 30, height: 32)
             }
             Button {
                 renameText = vm.documentName
                 showRename = true
             } label: {
-                Text(vm.documentName).font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(vm.documentName).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7).layoutPriority(-1)
             }
             .buttonStyle(.plain)
             Spacer(minLength: 4)
-            Button { vm.undo() } label: { Image(systemName: "arrow.uturn.backward").font(.title3).frame(width: 30, height: 34) }
+            Button { vm.undo() } label: { Image(systemName: "arrow.uturn.backward").font(.body).frame(width: 28, height: 32) }
                 .disabled(!vm.history.canUndo).keyboardShortcut("z", modifiers: .command)
                 .contextMenu { if let l = vm.history.undoLabel { Text("撤销：\(l)") } }
-            Button { vm.redo() } label: { Image(systemName: "arrow.uturn.forward").font(.title3).frame(width: 30, height: 34) }
+            Button { vm.redo() } label: { Image(systemName: "arrow.uturn.forward").font(.body).frame(width: 28, height: 32) }
                 .disabled(!vm.history.canRedo).keyboardShortcut("z", modifiers: [.command, .shift])
             Menu {
                 Button { vm.copySelected(includeBones: true) } label: { Label("复制（含骨骼）", systemImage: "doc.on.doc") }
@@ -144,21 +146,26 @@ struct TopBar: View {
                 }
                 Button { vm.cutoutSelected() } label: { Label("去背景（选中图像图层）", systemImage: "wand.and.rays") }
             } label: {
-                Image(systemName: "ellipsis.circle").font(.title3).frame(width: 30, height: 34)
+                Image(systemName: "ellipsis.circle").font(.body).frame(width: 28, height: 32)
             }
             Button { vm.onionSkin.toggle() } label: {
-                Image(systemName: "circle.circle").font(.title3).frame(width: 30, height: 34)
+                Image(systemName: "circle.circle").font(.body).frame(width: 28, height: 32)
                     .foregroundStyle(vm.onionSkin ? Theme.accent : Theme.secondary)
             }
-            Button { vm.fitView() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(.title3).frame(width: 34, height: 34) }
+            Button { vm.fitView() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(.body).frame(width: 30, height: 32) }
             Button { vm.togglePlay() } label: {
-                Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 34)
+                Image(systemName: vm.isPlaying ? "pause.fill" : "play.fill").font(.body).frame(width: 30, height: 32)
             }
-            Text(vm.frameLabel).monospacedDigit().font(.caption).foregroundStyle(Theme.secondary).frame(width: 84, alignment: .trailing)
+            Text(String(format: "%.1fs", vm.currentTime)).monospacedDigit().font(.caption).foregroundStyle(Theme.secondary).frame(width: 46, alignment: .trailing).minimumScaleFactor(0.8)
         }
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(Theme.panel)
+        .contentShape(Rectangle())
+        // Swipe down on the top bar to leave Advanced mode as well.
+        .gesture(DragGesture(minimumDistance: 30).onEnded { v in
+            if v.translation.height > 90 && abs(v.translation.width) < 80 { vm.showAdvanced = false; vm.play() }
+        })
     }
 
 }

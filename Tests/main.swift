@@ -1280,4 +1280,46 @@ do {
     check(ActionApplier.appPresets.contains("export") && ActionApplier.appPresets.contains("undo"), "app presets listed")
 }
 
+// ---------- cloud wire: Anthropic + OpenAI-compatible protocols, model auto-detection ----------
+do {
+    let glm = "https://open.bigmodel.cn/api/coding/paas/v4"
+    check(CloudWire.chatURL(provider: .openAI, baseURL: glm)?.absoluteString == glm + "/chat/completions", "wire: openai chat url")
+    check(CloudWire.chatURL(provider: .openAI, baseURL: glm + "/chat/completions/")?.absoluteString == glm + "/chat/completions", "wire: pasted endpoint")
+    check(CloudWire.chatURL(provider: .anthropic, baseURL: "https://api.anthropic.com")?.absoluteString == "https://api.anthropic.com/v1/messages", "wire: anthropic url")
+    check(CloudWire.chatURL(provider: .anthropic, baseURL: "https://proxy.example/v1/")?.absoluteString == "https://proxy.example/v1/messages", "wire: anthropic /v1 base")
+    check(CloudWire.modelsURL(provider: .anthropic, baseURL: "https://api.anthropic.com")?.absoluteString == "https://api.anthropic.com/v1/models", "wire: anthropic models")
+    check(CloudWire.modelsURL(provider: .openAI, baseURL: glm)?.absoluteString == glm + "/models", "wire: openai models")
+    check(CloudProvider.resolved(.auto, baseURL: "https://api.anthropic.com") == .anthropic && CloudProvider.resolved(.auto, baseURL: glm) == .openAI
+          && CloudProvider.resolved(.anthropic, baseURL: glm) == .anthropic, "wire: protocol auto-detect")
+    let sys = "SYSTEM"
+    let aReq = CloudWire.chatRequest(CloudWire.ChatInput(provider: .anthropic, baseURL: "https://api.anthropic.com", apiKey: "sk-ant-1", model: "claude-sonnet-4-5", system: sys, user: "挥挥手", feedback: ["raw: target not found"]))
+    let aBody = (try? JSONSerialization.jsonObject(with: aReq.httpBody ?? Data())) as? [String: Any] ?? [:]
+    let aMsgs = aBody["messages"] as? [[String: Any]] ?? []
+    check(aReq.value(forHTTPHeaderField: "x-api-key") == "sk-ant-1" && aReq.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01"
+          && aReq.value(forHTTPHeaderField: "Authorization") == nil, "wire: anthropic headers")
+    check((aBody["model"] as? String) == "claude-sonnet-4-5" && (aBody["max_tokens"] as? Int) == 4096 && (aBody["system"] as? String) == sys
+          && aMsgs.count == 1 && ((aMsgs.first?["content"] as? String) ?? "").contains("target not found"), "wire: anthropic body + feedback")
+    let oReq = CloudWire.chatRequest(CloudWire.ChatInput(provider: .openAI, baseURL: glm, apiKey: "k", model: "glm-5.3-flash", system: sys, user: "跳两下"))
+    let oBody = (try? JSONSerialization.jsonObject(with: oReq.httpBody ?? Data())) as? [String: Any] ?? [:]
+    let oMsgs = oBody["messages"] as? [[String: Any]] ?? []
+    check(oReq.value(forHTTPHeaderField: "Authorization") == "Bearer k" && oMsgs.count == 2 && (oMsgs.first?["role"] as? String) == "system"
+          && (oMsgs.last?["content"] as? String) == "跳两下", "wire: openai body")
+    let aReply: [String: Any] = ["content": [["type": "text", "text": "{\"reply\":\"done\",\"actions\":[]}"]]]
+    check(try CloudWire.extractText(provider: .anthropic, data: JSONSerialization.data(withJSONObject: aReply)).contains("\"reply\""), "wire: anthropic reply")
+    let oReply: [String: Any] = ["choices": [["message": ["content": "hello"]]]]
+    check(try CloudWire.extractText(provider: .openAI, data: JSONSerialization.data(withJSONObject: oReply)) == "hello", "wire: openai reply (string)")
+    let oReply2: [String: Any] = ["choices": [["message": ["content": [["type": "text", "text": "part"], ["type": "text", "text": " two"]]]]]]
+    check(try CloudWire.extractText(provider: .openAI, data: JSONSerialization.data(withJSONObject: oReply2)) == "part two", "wire: openai reply (parts)")
+    let list: [String: Any] = ["data": [["id": "text-embedding-3-small"], ["id": "claude-3-5-haiku-latest"], ["id": "claude-sonnet-4-5"], ["id": "gpt-4o"], ["name": "glm-5.3-flash"]]]
+    let models = CloudWire.parseModels(data: try JSONSerialization.data(withJSONObject: list))
+    check(models.count == 5 && models.first == "text-embedding-3-small" && models.last == "glm-5.3-flash", "wire: parse models (\(models.count))")
+    check(CloudWire.pickModel(models) == "glm-5.3-flash", "wire: pick prefers glm over sonnet (\(CloudWire.pickModel(models) ?? ""))")
+    check(CloudWire.pickModel(["claude-3-5-haiku-latest", "claude-sonnet-4-5", "text-embedding-3-large"]) == "claude-sonnet-4-5", "wire: pick sonnet, skip embeddings")
+    check(CloudWire.pickModel(["a", "tts-1", "text-embedding-3-large"]) == "a" && CloudWire.pickModel([]) == nil, "wire: pick skips speech / empty")
+    let bare = CloudWire.parseModels(data: try JSONSerialization.data(withJSONObject: [["id": "m1"], ["id": "m2"]]))
+    check(bare == ["m1", "m2"], "wire: parse bare array")
+    let modelsReq = CloudWire.modelsRequest(provider: .anthropic, baseURL: "https://api.anthropic.com", apiKey: "k2")
+    check(modelsReq?.url.absoluteString == "https://api.anthropic.com/v1/models" && modelsReq?.value(forHTTPHeaderField: "x-api-key") == "k2", "wire: models request")
+}
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
