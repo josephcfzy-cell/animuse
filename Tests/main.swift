@@ -1325,4 +1325,24 @@ do {
     check((modelsReq?.url)?.absoluteString == "https://api.anthropic.com/v1/models" && modelsReq?.value(forHTTPHeaderField: "x-api-key") == "k2", "wire: models request")
 }
 
+
+// ---------- character limbs sit on their bones (regression: shapes built from rig world coords were placed twice) ----------
+for preset in [CharacterSpec.Preset.blob, .robot, .cat] {
+    for sc in [1.0, 1.6] {
+        var p = SampleProject.blank()
+        CharacterFactory.insert(CharacterSpec(preset: preset, scale: sc, position: Vec2(300, 900)), into: &p)
+        let rest = Pose(project: p, time: 0).boneRest
+        var bad: [String] = []
+        for l in p.layers where l.kind == .vector && !l.boundBoneIDs.isEmpty && l.parentID == nil {
+            guard let b = p.bone(l.boundBoneIDs[0]), let m = rest[b.id] else { continue }
+            let mid = m.apply(Vec2(b.length / 2, 0))
+            let gap = l.bounds.center.distance(to: mid)
+            // A limb capsule is centred on its bone; the shin layer also carries the foot, the body spans two bones.
+            if gap > 150 * sc { bad.append("\(l.name) gap \(Int(gap))") }
+            if !l.bounds.minX.isFinite || l.bounds.width <= 0 { bad.append("\(l.name) bounds") }
+        }
+        check(bad.isEmpty, "\(preset.rawValue) x\(sc): limb layers sit on their bones \(bad)")
+    }
+}
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

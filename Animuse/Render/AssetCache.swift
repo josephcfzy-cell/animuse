@@ -329,7 +329,9 @@ final class AssetCache {
     func prewarm(project: Project, revision: Int, device: MTLDevice, loader: MTKTextureLoader) {
         let rest = Pose(project: project, time: 0).boneRest
         let lengths = Dictionary(uniqueKeysWithValues: project.bones.map { ($0.id, $0.length) })
-        for layer in project.layers where layer.isRenderable {
+        // Only expensive layers (images, text) go to the background; vector layers are cheap and stay synchronous,
+        // so the stage is never shown half-built on a slow device.
+        for layer in project.layers where layer.isRenderable && (layer.kind == .image || layer.kind == .text) {
             if let e = asset(for: layer.id), e.hash == layer.contentHash { continue }
             if pending.contains(layer.id) { continue }
             enqueue(layer, project: project, rest: rest, lengths: lengths, device: device, loader: loader)

@@ -88,6 +88,11 @@ public enum CharacterFactory {
             VectorShape(fillHex: fill, strokeHex: stroke, strokeWidth: width * s, commands: placeAll(cmds), opacity: opacity)
         }
         func capsule(_ a: Vec2, _ b: Vec2, _ w: Double) -> [PathCommand] { Shapes.capsule(from: a, to: b, width: w) }
+        /// Shapes whose points are already in canvas space (rig heads and tails carry the character position):
+        /// placing them again would offset them by the character position a second time.
+        func shapeWorld(_ cmds: [PathCommand], _ fill: String, stroke: String? = nil, width: Double = 0, opacity: Double = 1) -> VectorShape {
+            VectorShape(fillHex: fill, strokeHex: stroke, strokeWidth: width * s, commands: cmds, opacity: opacity)
+        }
 
         var rig = RigBuilder()
         let body = spec.bodyHex, belly = spec.bellyHex, accent = spec.accentHex, eye = spec.eyeHex
@@ -137,11 +142,11 @@ public enum CharacterFactory {
         // ---- Legs
         for (upper, lower, side) in [(legLU, legLL, "left"), (legRU, legRL, "right")] {
             let k = rig.tail(upper), ankle = rig.tail(lower), hip = rig.head(upper)
-            let thigh = capsule(hip, k, 34)
-            let shin = capsule(k, ankle, 28)
-            let foot = Shapes.ellipse(center: Vec2(ankle.x + (side == "left" ? 7 : -7), ankle.y + 6), rx: 24, ry: 12)
-            addLayer("leg_\(side)_thigh", [shape(thigh, shade, stroke: outline, width: 3)], bones: [upper.id], tags: ["leg", side])
-            addLayer("leg_\(side)_shin", [shape(shin, shade, stroke: outline, width: 3), shape(foot, accent, stroke: outline, width: 3)], bones: [lower.id], tags: ["leg", "foot", side])
+            let thigh = capsule(hip, k, 34 * s)
+            let shin = capsule(k, ankle, 28 * s)
+            let foot = Shapes.ellipse(center: Vec2(ankle.x + (side == "left" ? 7 : -7) * s, ankle.y + 6 * s), rx: 24 * s, ry: 12 * s)
+            addLayer("leg_\(side)_thigh", [shapeWorld(thigh, shade, stroke: outline, width: 3)], bones: [upper.id], tags: ["leg", side])
+            addLayer("leg_\(side)_shin", [shapeWorld(shin, shade, stroke: outline, width: 3), shapeWorld(foot, accent, stroke: outline, width: 3)], bones: [lower.id], tags: ["leg", "foot", side])
         }
 
         // ---- Tail (cat only), behind the body
@@ -150,7 +155,7 @@ public enum CharacterFactory {
             let t2 = rig.add(name: "tail_2", parent: t1.id, worldHead: rig.tail(t1), worldAngle: -30, length: 40 * s, tags: ["tail"], color: "#FF2D55")
             let t3 = rig.add(name: "tail_3", parent: t2.id, worldHead: rig.tail(t2), worldAngle: -90, length: 36 * s, tags: ["tail"], color: "#FF2D55")
             for (i, t) in [t1, t2, t3].enumerated() {
-                addLayer("tail_\(i + 1)", [shape(capsule(rig.head(t), rig.tail(t), Double(22 - i * 4)), shade, stroke: outline, width: 3)], bones: [t.id], tags: ["tail"])
+                addLayer("tail_\(i + 1)", [shapeWorld(capsule(rig.head(t), rig.tail(t), Double(22 - i * 4) * s), shade, stroke: outline, width: 3)], bones: [t.id], tags: ["tail"])
             }
         }
 
@@ -171,9 +176,9 @@ public enum CharacterFactory {
         // ---- Arms
         for (upper, fore, side) in [(armLU, armLF, "left"), (armRU, armRF, "right")] {
             let sh = rig.head(upper), el = rig.tail(upper), wr = rig.tail(fore)
-            addLayer("arm_\(side)_upper", [shape(capsule(sh, el, 28), body, stroke: outline, width: 3)], bones: [upper.id], tags: ["arm", side])
-            addLayer("arm_\(side)_fore", [shape(capsule(el, wr, 26), body, stroke: outline, width: 3),
-                                          shape(Shapes.circle(center: wr, r: 16), HexColor.lighter(body, 0.25), stroke: outline, width: 3)], bones: [fore.id], tags: ["arm", "hand", side])
+            addLayer("arm_\(side)_upper", [shapeWorld(capsule(sh, el, 28 * s), body, stroke: outline, width: 3)], bones: [upper.id], tags: ["arm", side])
+            addLayer("arm_\(side)_fore", [shapeWorld(capsule(el, wr, 26 * s), body, stroke: outline, width: 3),
+                                          shapeWorld(Shapes.circle(center: wr, r: 16 * s), HexColor.lighter(body, 0.25), stroke: outline, width: 3)], bones: [fore.id], tags: ["arm", "hand", side])
         }
 
         // ---- Head
