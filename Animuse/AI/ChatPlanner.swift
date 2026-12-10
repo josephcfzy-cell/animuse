@@ -101,10 +101,10 @@ public enum ChatPlanner {
            let n = Int(String(text[r]).filter { $0.isNumber }), (10...120).contains(n) {
             var a = CLIP(); a.value = Double(n); clip = a
         }
-        if has(["循环播放", "一直循环", "循环起来", "无限循环", "自动循环", "做成循环", "设成循环", "要循环", "loop"]) {
-            var a = CLIP(); a.hint = "loop"; clip = a
-        } else if has(["不要循环", "别循环", "只播一次", "只播放一次", "播一遍", "不循环", "播完就停"]) {
+        if has(["不要循环", "别循环", "不循环", "只播一次", "只播放一次", "播一遍就停", "播完就停", "play once", "no loop"]) {
             var a = CLIP(); a.hint = "once"; clip = a
+        } else if has(["循环播放", "一直循环", "无限循环", "自动循环", "做成循环", "设成循环", "要循环", "loop"]) {
+            var a = CLIP(); a.hint = "loop"; clip = a
         }
         if let c = clip, c.to > 0 || c.value > 0 || !c.hint.isEmpty { out.append(c) }
 
@@ -123,8 +123,8 @@ public enum ChatPlanner {
         var flip = false, center = false, anyTransform = false
         if has(["放大", "变大", "大一点", "大一些", "再大", "大一点点", "大点"]) { factor = 1.25; anyTransform = true }
         if has(["缩小", "变小", "小一点", "小一些", "再小", "太大了", "小点"]) { factor = 0.8; anyTransform = true }
-        if text.range(of: #"(往|向|朝|到|放在?|挪到|移到|挪|移|靠|去)\s*(左|右边?)(?!手|脚|臂|腿|眼|肩)|左移|左边\s*(一点|些)|再往左"#, options: .regularExpression) != nil { dx = -140; anyTransform = true }
-        if text.range(of: #"(往|向|朝|到|放在?|挪到|移到|挪|移|靠|去)\s*(右|左边?)(?!手|脚|臂|腿|眼|肩)|右移|右边\s*(一点|些)|再往右"#, options: .regularExpression) != nil { dx = 140; anyTransform = true }
+        if text.range(of: #"(往|向|朝|到|放在?|挪到|移到|挪|移|靠|去)\s*左边?(?!手|脚|臂|腿|眼|肩)|左移|左边\s*(一点|些)|再往左"#, options: .regularExpression) != nil { dx = -140; anyTransform = true }
+        if text.range(of: #"(往|向|朝|到|放在?|挪到|移到|挪|移|靠|去)\s*右边?(?!手|脚|臂|腿|眼|肩)|右移|右边\s*(一点|些)|再往右"#, options: .regularExpression) != nil { dx = 140; anyTransform = true }
         if has(["往上", "向上", "上移", "移到上面", "抬高一点", "再高", "上面一点", "顶上"]) { dy = -110; anyTransform = true }
         if has(["往下", "向下", "下移", "移到下面", "低一点", "压低", "下面一点", "贴地"]) { dy = 110; anyTransform = true }
         if has(["居中", "放中间", "放正", "回到原位", "正中间"]) { center = true; anyTransform = true }
@@ -169,7 +169,7 @@ public enum ChatPlanner {
                                              ("右脚", "右脚"), ("右腿", "右脚"), ("头", "头"), ("脑袋", "头"), ("腰", "spine"), ("身体", "spine"), ("上半身", "spine"),
                                              ("手", "左手"), ("胳膊", "左手"), ("脚", "右脚"), ("腿", "右脚")]
         let poses: [(String, Double, Double)] = [("抬头", -18, 0), ("仰头", -18, 0), ("举头", -18, 0), ("低头", 18, 0), ("垂头", 18, 0),
-                                                 ("举高", -70, -40), ("举起", -70, -40), ("抬高", -60, -30), ("抬起来", -60, -30), ("举起来", -70, -40),
+                                                 ("举高", -70, -40), ("举起", -70, -40), ("抬高", -60, -30), ("抬起", -60, -30), ("抬手", -70, -40), ("抬起来", -60, -30), ("举起来", -70, -40),
                                                  ("伸高", -70, -40), ("向上举", -70, -40), ("伸手", -80, 0), ("放下", 20, 0), ("落下", 20, 0),
                                                  ("弯腰", 25, 0), ("鞠躬", 25, 0), ("前倾", 20, 0), ("后仰", -20, 0), ("站直", 0, 0), ("挺直", 0, 0),
                                                  ("向左转", -25, 0), ("往左转", -25, 0), ("向左偏", -20, 0), ("向右转", 25, 0), ("往右转", 25, 0), ("向右偏", 20, 0)]
@@ -178,7 +178,7 @@ public enum ChatPlanner {
             rest = r.upperBound
             let window = String(text[r.upperBound...].prefix(16))
             guard let n = numbers(String(text[r])), n >= 0,
-                  !keywordWords.contains(where: { !$0.isEmpty && window.contains($0) }),
+                  !keywordWords.contains(where: { $0.count >= 2 && window.contains($0) }),
                   let body = bodyParts.first(where: { window.contains($0.0) }),
                   let pose = poses.first(where: { window.contains($0.0) }) else { continue }
             var a = ActionSpec()
@@ -191,6 +191,13 @@ public enum ChatPlanner {
             a.moveY = pose.2
             if body.1 == "spine" && pose.1 > 0 { a.rotate = pose.1 }
             out.append(a)
+        }
+
+        // Small talk gets a spoken answer instead of an action.
+        if has(["你好", "嗨", "在吗", "hello", "hi ", "hey"]) && !hasMotion && !has(["动画", "角色"]) {
+            var a = ActionSpec(); a.preset = "say"; a.text = "你好！告诉我你想要什么动画，比如「让角色挥挥手，然后跳两下」。"; out.append(a)
+        } else if has(["谢谢", "感谢", "thank", "辛苦"]) {
+            var a = ActionSpec(); a.preset = "say"; a.text = "不客气。还想让它做什么？"; out.append(a)
         }
 
         // "again" and global speed (only when the phrase planner found no motion of its own)

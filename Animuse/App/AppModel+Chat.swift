@@ -153,7 +153,7 @@ extension AppModel {
                 if had { notes.append("已恢复。") }
             case "export":
                 let want = e.shape.lowercased()
-                let f = ExportFormat.allCases.first { $0.rawValue == want } ?? .mp4
+                let f: ExportFormat = want == "png" ? .pngSequence : (ExportFormat.allCases.first { $0.rawValue == want } ?? .mp4)
                 var o = ExportOptions()
                 o.format = f
                 if f.isAnimated { o.fps = 15; o.scale = f == .gif ? 0.5 : 0.75 }
@@ -181,6 +181,8 @@ extension AppModel {
             case "import":
                 chatImportKind = e.shape.lowercased()
                 notes.append("选一个文件，我来处理。")
+            case "say":
+                if !e.text.isEmpty { notes.append(e.text) }
             case "help":
                 notes.append("我能让角色做几十种动作、换背景、加文字道具和粒子、调镜头、改时长、改颜色大小位置，还能导出 GIF / 视频 / PSD。\n直接说想要什么就行。")
             case "again":

@@ -1250,17 +1250,23 @@ do {
     let r1 = ActionApplier.apply(plan(clip), to: &p, at: 0)
     check(r1.items[0].isOK && p.duration == 8 && p.fps == 24 && p.loop == false, "apply clip (\(p.duration), \(p.fps), \(p.loop))")
     let headBone = p.bones.first { $0.name == "head" }!
+    let hipsBone = p.bones.first { $0.name == "hips" }!
     let headTip0 = Pose(project: p, time: 0).boneTail(headBone)
+    let root0 = Pose(project: p, time: 0).boneHead(hipsBone)
     var mvA = ActionSpec(); mvA.preset = "transform"; mvA.moveX = 100; mvA.moveY = -50; mvA.scaleX = 1.25
     let r2 = ActionApplier.apply(plan(mvA), to: &p, at: 0)
     let headTip1 = Pose(project: p, time: 0).boneTail(headBone)
-    let d0 = headTip0.distance(to: Vec2(540, 1500)), d1 = headTip1.distance(to: Vec2(540, 1500))
-    check(r2.items[0].isOK && abs((headTip1.x - headTip0.x) - 100) < 1e-6 && abs((headTip1.y - headTip0.y) + 50) < 1e-6 && abs(d1 / d0 - 1.25) < 1e-6,
-          "apply transform moves + scales the whole character (\(headTip1.x - headTip0.x), \(d1 / d0))")
+    let root1 = Pose(project: p, time: 0).boneHead(hipsBone)
+    let d0 = (headTip0 - root0).length, d1 = (headTip1 - root1).length
+    let dr = root1 - root0
+    check(r2.items[0].isOK && abs(dr.x - 100) < 1e-6 && abs(dr.y + 50) < 1e-6 && abs(d1 / d0 - 1.25) < 1e-6 && abs((headTip1.x - headTip0.x) - 100) < 1e-6,
+          "apply transform moves + scales the whole character (\(dr.x), \(dr.y), \(d1 / d0))")
     var cn = ActionSpec(); cn.preset = "transform"; cn.hint = "center"
     _ = ActionApplier.apply(plan(cn), to: &p, at: 0)
     let headTip2 = Pose(project: p, time: 0).boneTail(headBone)
-    check(abs(headTip2.x - headTip0.x) < 1e-6 && abs(headTip2.y - headTip0.y) < 1e-6, "apply transform centre resets the position")
+    let root2 = Pose(project: p, time: 0).boneHead(hipsBone)
+    let rel2 = headTip2 - root2, rel0 = headTip0 - root0
+    check(abs(root2.x - root0.x) < 1e-6 && abs(root2.y - root0.y) < 1e-6 && abs(rel2.y - rel0.y * 1.25) < 1e-6 && abs(rel2.x) < 1e-6, "apply transform centre resets the position (scale kept)")
     var rcA = ActionSpec(); rcA.preset = "recolor"; rcA.color = "#00FF00"
     let r3 = ActionApplier.apply(plan(rcA), to: &p, at: 0)
     let greens = p.layers.flatMap { $0.art?.shapes ?? [] }.filter { $0.fillHex == "#00FF00" }.count

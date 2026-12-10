@@ -80,7 +80,7 @@ struct TopBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Button { vm.showAdvanced = false } label: {
+            Button { vm.showAdvanced = false; vm.play() } label: {
                 Image(systemName: "bubble.left.and.bubble.right").font(.title3).frame(width: 30, height: 34)
             }
             .accessibilityLabel("返回对话")
