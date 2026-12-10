@@ -273,6 +273,12 @@ extension AppModel {
         case "jump": prompt = "跳一下"
         case "dance": prompt = "跳个舞"
         case "talk": prompt = "说说话"
+        case "advanced", "advanced-layers", "advanced-timeline", "advanced-export", "advanced-bones", "advanced-props":
+            panel = Panel(rawValue: String(scenario.dropFirst("advanced".count).dropFirst())) ?? .ai
+            showAdvanced = true
+            scrub(to: 0)
+            play()
+            return
         default: prompt = "挥挥手然后跳两下，再跳个舞"
         }
         await runPlanner(prompt: prompt)
