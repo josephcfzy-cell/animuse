@@ -350,6 +350,16 @@ final class AssetCache {
         }
     }
 
+    func isPending(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pending.contains(id)
+    }
+
+    var cachedCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return assets.count
+    }
+
     func asset(for id: UUID) -> RenderAsset? {
         lock.lock(); defer { lock.unlock() }
         return assets[id]

@@ -16,7 +16,7 @@ struct ToolStrip: View {
                             Image(systemName: t.icon).font(.footnote)
                             Text(t.title).font(.system(size: 9))
                         }
-                        .frame(width: 54, height: 40)
+                        .frame(width: 44, height: 40)
                         .background(vm.tool == t ? Theme.accent.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 8))
                         .foregroundStyle(vm.tool == t ? Theme.accent : Theme.secondary)
                     }

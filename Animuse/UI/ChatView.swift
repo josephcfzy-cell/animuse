@@ -35,6 +35,11 @@ struct ChatView: View {
         .tint(Theme.accent)
         .onAppear { if !vm.isPlaying { vm.play() } }
         .task { await vm.runPreviewIfRequested() }
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-debug-dump") else { return }
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            vm.debugDump()
+        }
         .sheet(isPresented: $vm.showChatSettings) { ChatSettingsSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatLog) { ChatLogSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatProjects) { DocumentSheet().environmentObject(vm) }
