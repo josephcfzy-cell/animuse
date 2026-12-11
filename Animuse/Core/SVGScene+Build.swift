@@ -394,7 +394,7 @@ extension SVGScene {
             }
             guard cands.count >= 2, let first = cands.first, let fi = index(first) else { return ids }
             var times = Set<Double>()
-            for id in cands { if let i = index(id) { for k in layers[i].anim.opacity.keys { times.insert((k.time * 1000).rounded() / 1000) } } }
+            for id in cands { if let i = index(id) { for k in layers[i].anim.opacity.keys { times.insert((k.time * 1000).rounded(.up) / 1000) } } }
             var exclusive = true
             for t in times {
                 var visible = 0
