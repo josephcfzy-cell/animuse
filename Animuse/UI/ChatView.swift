@@ -157,7 +157,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var centerHint: some View {
-        if vm.chatMessages.isEmpty && !vm.chatBusy {
+        if vm.chatMessages.isEmpty && !vm.chatBusy && vm.previewScenario == nil {
             VStack(spacing: 10) {
                 Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(Theme.accent)
                 Text("说一句话，角色就会动").font(.title2.weight(.semibold)).foregroundStyle(Theme.text)

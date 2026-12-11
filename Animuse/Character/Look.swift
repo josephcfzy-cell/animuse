@@ -170,8 +170,8 @@ public enum CharacterParts {
         switch style {
         case "long":
             var pts = arcPts(Vec2(c.x, c.y - 2), R + 9, headRY + 11, 180, 360)
-            pts += [Vec2(R + 14, c.y + 70), Vec2(R + 20, c.y + 150), Vec2(R * 0.55, c.y + 168), Vec2(0, c.y + 160),
-                    Vec2(-R * 0.55, c.y + 168), Vec2(-R - 20, c.y + 150), Vec2(-R - 14, c.y + 70)]
+            pts += [Vec2(R + 26, c.y + 70), Vec2(R + 30, c.y + 150), Vec2(R * 0.6, c.y + 172), Vec2(0, c.y + 164),
+                    Vec2(-R * 0.6, c.y + 172), Vec2(-R - 30, c.y + 150), Vec2(-R - 26, c.y + 70)]
             return [Part(Shapes.polygon(pts), colour, stroke: outline, width: 3)]
         case "ponytail":
             let a = Vec2(R - 10, c.y - 44), b = Vec2(R + 46, c.y + 96)
@@ -200,6 +200,11 @@ public enum CharacterParts {
         let c = headCentre, R = headRX, top = c.y - headRY
         var out: [Part] = [bangs(colour, outline)]
         switch style {
+        case "long":
+            // Two locks in front of the shoulders so the length reads from the front.
+            for sx in [-1.0, 1.0] {
+                out.append(Part(Shapes.polygon([Vec2(sx * (R + 6), c.y - 24), Vec2(sx * (R + 18), c.y + 112), Vec2(sx * (R - 12), c.y + 128), Vec2(sx * (R - 12), c.y + 10)]), colour, stroke: outline, width: 3))
+            }
         case "bun":
             out.append(Part(Shapes.circle(center: Vec2(0, top - 16), r: 24), colour, stroke: outline, width: 3))
         case "spiky":
@@ -307,9 +312,9 @@ public enum CharacterParts {
         for cx in [lx, -lx] {
             switch style {
             case "square", "sun":
-                out.append(Part(Shapes.roundedRect(Rect(minX: cx - rxx, minY: y - 15, maxX: cx + rxx, maxY: y + 15), radius: 5), style == "sun" ? "#101018" : "#FFFFFF", stroke: frame, width: 4, opacity: style == "sun" ? 0.88 : 0.35))
+                out.append(Part(Shapes.roundedRect(Rect(minX: cx - rxx, minY: y - 15, maxX: cx + rxx, maxY: y + 15), radius: 5), style == "sun" ? "#101018" : "#FFFFFF", stroke: frame, width: 3.5, opacity: style == "sun" ? 0.88 : 0.12))
             default:
-                out.append(Part(Shapes.circle(center: Vec2(cx, y), r: 19), "#FFFFFF", stroke: frame, width: 4, opacity: 0.3))
+                out.append(Part(Shapes.circle(center: Vec2(cx, y), r: 19), "#FFFFFF", stroke: frame, width: 3.5, opacity: 0.12))
             }
         }
         out.append(Part(Shapes.line(Vec2(-5, y), Vec2(5, y)), "#00000000", stroke: frame, width: 4))

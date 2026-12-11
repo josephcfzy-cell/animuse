@@ -167,6 +167,12 @@ public enum CharacterFactory {
             }
         }
 
+        // ---- Hair behind everything (the head and torso stay on top of it)
+        if let lk = spec.look, !lk.hair.isEmpty, lk.hair != "none" {
+            let back = CharacterParts.hairBack(lk.hair, colour: lk.hairColour, outline: outline)
+            if !back.isEmpty { addLayer("hair_back", back.map(part), bones: [head.id], tags: ["hair"]) }
+        }
+
         // ---- Body
         switch spec.preset {
         case .blob, .cat:
@@ -193,12 +199,6 @@ public enum CharacterFactory {
             addLayer("arm_\(side)_upper", [shapeWorld(capsule(sh, el, 28 * s), body, stroke: outline, width: 3)], bones: [upper.id], tags: ["arm", side])
             addLayer("arm_\(side)_fore", [shapeWorld(capsule(el, wr, 26 * s), body, stroke: outline, width: 3),
                                           shapeWorld(Shapes.circle(center: wr, r: 16 * s), HexColor.lighter(body, 0.25), stroke: outline, width: 3)], bones: [fore.id], tags: ["arm", "hand", side])
-        }
-
-        // ---- Hair behind the head (drawn first so the face stays on top)
-        if let lk = spec.look, !lk.hair.isEmpty, lk.hair != "none" {
-            let back = CharacterParts.hairBack(lk.hair, colour: lk.hairColour, outline: outline)
-            if !back.isEmpty { addLayer("hair_back", back.map(part), bones: [head.id], tags: ["hair"]) }
         }
 
         // ---- Head
@@ -332,10 +332,11 @@ public enum CharacterFactory {
         // Local (0, -238) is the middle of the head at scale 1.
         let m = AffineTransform.translation(Vec2(b.center.x, b.center.y + 238 * k)) * AffineTransform.scale(k, k)
         let outline = HexColor.darker("#FFB347", 0.45)
+        let lowestOrder = project.layers.filter { owns($0) }.map { $0.order }.min() ?? headLayer.order
         func add(_ name: String, _ parts: [CharacterParts.Part], bone: UUID, tags: [String], behind: Bool = false) {
             let shapes = parts.map { VectorShape(fillHex: $0.fill, strokeHex: $0.stroke, strokeWidth: $0.width * k, commands: VectorArt.transformed($0.cmds, by: m), opacity: $0.opacity) }
             let art = VectorArt(shapes: shapes)
-            project.layers.append(Layer(name: name, kind: .vector, order: behind ? headLayer.order - 1 : project.maxOrder + 10, art: art,
+            project.layers.append(Layer(name: name, kind: .vector, order: behind ? lowestOrder - 1 : project.maxOrder + 10, art: art,
                                         pivot: art.bounds.center, bounds: art.bounds, boundBoneIDs: [bone], bindingMode: .rigid, tags: tags))
         }
         var n = 0

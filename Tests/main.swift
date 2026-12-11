@@ -1369,6 +1369,8 @@ do {
     let outfit = build.layers.first { $0.name == "outfit" }!
     check(outfit.boundBoneIDs == [spineBone] && abs(outfit.bounds.center.x - pos.x) < 120, "outfit sits on the torso")
     check(build.layers.first { $0.name == "hair_back" }!.order < headLayer.order, "hair back is drawn behind the head")
+    check(build.layers.first { $0.name == "hair_back" }!.order < build.layers.first { $0.name == "body" }!.order, "long hair hangs behind the torso")
+    check(build.layers.first { $0.name == "hair" }!.art!.shapes.count == 3, "long hair has a fringe and two front locks")
     check(build.layers.first { $0.name == "hair" }!.order > headLayer.order, "fringe is drawn in front of the head")
     check(headLayer.bounds.width < 150 * 1.2, "head unchanged by the look")
     let bodyShape = build.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
@@ -1402,7 +1404,7 @@ do {
     let n1 = CharacterFactory.dressUp(tokens: ["hair": "long", "hairColor": "#00C896", "outfit": "sailor", "hat": "beanie", "glasses": "square"], head: stageHead, into: &p)
     check(n1 == 5 && p.layers.count == before + 5, "dress-up adds five parts (\(n1), \(p.layers.count - before))")
     let hb = p.layers.first { $0.name == "hair_back" }!
-    check(hb.order < stageHead.order, "dress-up hair goes behind the head")
+    check(hb.order < stageHead.order && hb.order < p.layers.first { $0.name == "body" }!.order, "dress-up hair goes behind the head and torso")
     let dh = p.layers.first { $0.name == "hair" }!
     check(abs(dh.bounds.center.x - stageHead.bounds.center.x) < 40 && abs(dh.bounds.center.y - stageHead.bounds.center.y) < 60, "dress-up hair lands on the head (\(dh.bounds.center)) vs \(stageHead.bounds.center)")
     let hairShapes = p.layers.first { $0.name == "hair_back" }!.art!.shapes
@@ -1485,6 +1487,10 @@ do {
     let h3 = ActionHint.parse(c3?.hint ?? "")
     check(c3?.shape == "cat" && c3?.color == "#111111" && h3["hat"] == "beanie" && h3["hatcolor"] == "#FF453A", "chat: black cat with a red beanie (\(c3?.hint ?? "nil"))")
     check(act("加一个笑容").filter { $0.preset == "character" || $0.preset == "dressup" }.isEmpty, "chat: a smile is not a new character")
+    let c4 = act("搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下")
+    let girl = c4.first { $0.preset == "character" }
+    check(c4.contains { $0.preset == "scene" } && girl?.color == "" && ActionHint.parse(girl?.hint ?? "")["haircolor"] == "#FF453A", "chat: scene colours stay off the character (body \(girl?.color ?? "nil"))")
+    check(act("加一只白色的小猫").first { $0.preset == "character" }?.color == "#FFFFFF", "chat: colour directly before the animal is its body")
     let d1 = act("给角色戴顶帽子，换个双马尾").first { $0.preset == "dressup" }
     let hd = ActionHint.parse(d1?.hint ?? "")
     check(d1 != nil && hd["hat"] == "cap" && hd["hair"] == "twintails", "chat: dress up the character on stage (\(d1?.hint ?? "nil"))")
@@ -1507,6 +1513,16 @@ do {
     check(hairBefore == "#FF453A" && hairAfter == "#FFD700" && hat != nil && hat!.art!.shapes[0].fillHex.hasPrefix("#"), "chat end to end: hair \(hairBefore) → \(hairAfter), hat \(hat?.art?.shapes[0].fillHex ?? "none")")
     let bodyFill = p.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
     check(bodyFill != "#FFD700", "recolouring hair leaves the body alone (\(bodyFill))")
+    // a second character takes a free spot instead of standing inside the first one
+    func rootX(_ pr: Project) -> [Double] {
+        pr.bones.filter { b in b.parentID == nil && !b.tags.contains("ik") && pr.descendants(ofBone: b.id).count >= 3 }
+            .map { Pose(project: pr, time: 0).boneHead($0).x }
+    }
+    let beforeX = rootX(p)
+    let plan3 = try await svc.plan(prompt: "再来一个机器人", context: PlannerContext(project: p))
+    _ = ActionApplier.apply(plan3, to: &p, at: 0)
+    let afterX = rootX(p)
+    check(afterX.count == beforeX.count + 1 && abs(afterX.last! - beforeX.first!) > 200, "a new character stands beside the others (\(afterX.map { Int($0) }))")
 }
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

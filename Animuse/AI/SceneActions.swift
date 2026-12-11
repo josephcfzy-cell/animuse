@@ -107,6 +107,16 @@ extension ActionApplier {
                 if pos.contains("left") || pos.contains("左") { spec.position.x = project.canvasWidth * 0.28 }
                 else if pos.contains("right") || pos.contains("右") { spec.position.x = project.canvasWidth * 0.72 }
                 else if pos.contains("center") || pos.contains("中") { spec.position.x = cx }
+                else {
+                    // With no position given, a new character takes a free spot instead of standing inside an existing one.
+                    let onStage = project.bones.filter { b in b.parentID == nil && !b.tags.contains("ik") && project.descendants(ofBone: b.id).count >= 3 }.count
+                    if onStage > 0 {
+                        let width = project.canvasWidth
+                        let side = onStage % 2 == 1 ? -1.0 : 1.0
+                        let x = cx + side * width * 0.24 * Double((onStage + 1) / 2)
+                        spec.position.x = min(width * 0.82, max(width * 0.18, x))
+                    }
+                }
             }
             CharacterFactory.insert(spec, into: &project)
             return (t0, "added \(spec.name)")

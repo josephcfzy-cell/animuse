@@ -227,10 +227,13 @@ public enum ChatPlanner {
                     from = r.upperBound
                     let after = String(text[r.upperBound...].prefix(5))
                     let before = String(text[..<r.lowerBound].suffix(2))
+                    // Only a colour that describes the character itself ("蓝色的机器人", "黑猫") becomes its body colour;
+                    // colours elsewhere in the sentence belong to the scene or the action.
+                    let afterPerson = String(text[r.upperBound...].prefix(10))
                     if hairHex == nil, after.hasPrefix("发") || hairAnchors.contains(where: { after.contains($0) }) { hairHex = hex }
                     else if hatHex == nil, hatAnchors.contains(where: { after.contains($0) }) { hatHex = hex }
                     else if outfitHex == nil, outfitAnchors.contains(where: { after.contains($0) }) || before.contains("穿") { outfitHex = hex }
-                    else if bodyHex == nil { bodyHex = hex }
+                    else if bodyHex == nil, person.contains(where: { afterPerson.contains($0) }) { bodyHex = hex }
                 }
             }
             func pick(_ table: [CharacterParts.Style]) -> String? {
