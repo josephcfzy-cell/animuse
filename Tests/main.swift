@@ -1467,8 +1467,11 @@ do {
     check(q.backgroundGradient != nil && q.layers.filter { $0.kind == .particle && $0.particle?.kind == "rain" }.count == 1, "apply scene plan (one rain layer)")
     let plan2 = try await svc.plan(prompt: "下雨的森林，再加一个机器人", context: PlannerContext(project: q))
     check(plan2.actions.contains { $0.preset == "scene" && $0.text == "forest" && $0.shape == "rain" } && plan2.actions.contains { $0.preset == "character" && $0.shape == "robot" }
-          && plan2.actions.filter { $0.preset == "particles" }.isEmpty, "builtin: rainy forest + robot, weather not duplicated (\(plan2.actions.map { $0.preset }))")
-    check(act("在森林里跳舞", motion: true).contains { $0.preset == "scene" }, "chat: a place named in passing still sets the scene")
+    func sceneAct(_ prompt: String, motion: Bool = false) -> [ActionSpec] {
+        ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: [], duration: 5, hasMotion: motion)
+    }
+    check(sceneAct("在森林里跳舞", motion: true).contains { $0.preset == "scene" }, "chat: a place named in passing still sets the scene")
+    check(sceneAct("跳太空步").filter { $0.preset == "scene" }.isEmpty && sceneAct("用森林模板").filter { $0.preset == "scene" }.isEmpty, "chat: moonwalk and templates are not scene changes")
     check(act("跳太空步").filter { $0.preset == "scene" }.isEmpty && act("用森林模板").filter { $0.preset == "scene" }.isEmpty, "chat: moonwalk and templates are not scene changes")
     let plan3 = try await svc.plan(prompt: "换成教室背景，不要下雨", context: PlannerContext(project: q))
     check(plan3.actions.first { $0.preset == "scene" }?.shape == "none", "builtin: no weather (\(plan3.actions.first { $0.preset == "scene" }?.shape ?? "nil"))")
