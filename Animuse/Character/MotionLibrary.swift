@@ -128,9 +128,9 @@ public enum MotionLibrary {
         let sideText = (req.side + " " + hint).lowercased()
 
         switch req.preset {
-        case "gesture": {
-            // hint / target say which pose: point | fist | hold | open
-            let want = (hint + " " + req.target).lowercased()
+        case "gesture":
+            // hint / side say which pose: point | fist | hold | open
+            let want = hint.lowercased()
             let kind: Int = want.contains("point") || want.contains("指") ? 2 : want.contains("fist") || want.contains("拳") ? 1 : want.contains("hold") || want.contains("托") || want.contains("捧") || want.contains("拿") ? 3 : 0
             let left = sideText.contains("left") || sideText.contains("左")
             let right = sideText.contains("right") || sideText.contains("右")
@@ -156,7 +156,7 @@ public enum MotionLibrary {
                     }
                 }
             }
-            return end }
+            return end
 
         case "wave":
             guard let fore = findBone(project, target: req.targetBone.flatMap { project.bone($0)?.name }, tags: ["arm", "forearm"], side: sideText),

@@ -127,7 +127,7 @@ public enum SVGScene {
 
     // MARK: Parsing
 
-    public static func parse(_ svg: String) -> Document {
+    static func parse(_ svg: String) -> Document {
         let doc = Document()
         var text = strip(svg, "<!--", "-->")
         text = strip(text, "<?", "?>")
@@ -473,7 +473,7 @@ public enum SVGScene {
     }
 
     /// `kf_body 5s linear forwards`, `kf_a 2s steps(1,end) forwards`, `kf_b 3s ease-in-out 0.5s 3 both`, `kf_c 4s cubic-bezier(.2,.8,.2,1) infinite`.
-    public static func parseAnimation(_ decl: String) -> CSSAnimation? {
+    static func parseAnimation(_ decl: String) -> CSSAnimation? {
         var toks: [String] = []
         let ns = decl as NSString
         var last = 0

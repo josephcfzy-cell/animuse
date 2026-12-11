@@ -10,7 +10,9 @@ public enum HTMExport {
         /// nil = the project's own loop setting.
         public var loops: Bool?
         public var maxFrames = 1200
-        public init() {}
+        public init(fps: Int = 30, loops: Bool? = nil, maxFrames: Int = 1200) {
+            self.fps = fps; self.loops = loops; self.maxFrames = maxFrames
+        }
     }
 
     public static func encode(project: Project, audio: Data?, audioMime: String = "audio/mp4", options: Options = Options()) -> String {
@@ -93,7 +95,7 @@ public enum HTMExport {
             case .particle:
                 if let ps = l.particle {
                     let count = max(1, ps.scatterPoints?.count ?? ps.count)
-                    let sprite = PropFactory.particleSprite(kind: ps.kind, colorHex: ps.colorHex)
+                    let sprite = PropFactory.particleSprite(kind: ps.kind, colorHex: nil)
                     let base = ps.kind == "rain" ? 70.0 : ps.kind == "snow" ? 60 : ps.kind == "bubbles" ? 90 : ps.kind == "leaves" ? 72 : ps.kind == "petals" ? 56 : 64
                     let k = base / max(1, max(sprite.bounds.width, sprite.bounds.height))
                     let art = VectorArt(shapes: sprite.shapes.map { sh in
