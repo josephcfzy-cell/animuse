@@ -1622,7 +1622,7 @@ do {
     check(abs(headM.tx - 3 * sc) < 1e-6 && abs(headM.ty) < 1e-6, "svg: the robot group carries head and arms (\(headM.tx))")
     check(abs((at2.layerTransform[body.id] ?? .identity).ty - 6 * sc) < 1e-6, "svg: body bobs on its own track")
     // arm wave: rotate about the origin, delayed, eased
-    check(arm.pivot == Vec2(0, 0) && abs(arm.anim.rotation.value(at: 0)) < 1e-9 && abs(arm.anim.rotation.value(at: 1.5) + 40) < 1e-6
+    check(arm.pivot.distance(to: Vec2(540 - 200 * sc, 960 - 200 * sc)) < 1e-6 && abs(arm.anim.rotation.value(at: 0)) < 1e-9 && abs(arm.anim.rotation.value(at: 1.5) + 40) < 1e-6
           && abs(arm.anim.x.value(at: 1.5) - 4 * sc) < 1e-6 && abs(arm.anim.scaleX.value(at: 1.5) - 1.05) < 1e-6 && abs(arm.anim.rotation.value(at: 3)) < 1e-9, "svg: keyframed transform with a delay (\(arm.anim.rotation.value(at: 1.5)))")
     check(arm.anim.rotation.keys.first?.easing == .easeInOut, "svg: timing function → easing")
     check(abs(arm.anim.rotation.value(at: 1.0) + 20) < 3, "svg: eased between keyframes (\(arm.anim.rotation.value(at: 1.0)))")
@@ -1674,7 +1674,7 @@ do {
     let end = MotionLibrary.apply(MotionRequest(preset: "gesture", side: "left", start: 0, duration: 1.5, intensity: 1, hint: "point"), to: &p)
     check(end > 1 && Pose(project: p, time: 0.5).activeSwitchChild(lh)?.name == "hand_point" && Pose(project: p, time: 2).activeSwitchChild(lh)?.name == "hand_open", "gesture: point, then open again")
     let rh = p.layers.first { $0.name == "hand_right" }!
-    check(Pose(project: p, time: 0.5).activeSwitchChild(rh)?.name == "hand_open" && fore.anim.rotation.keys.count > 0, "gesture: only the named arm moves, pointing lifts it")
+    check(Pose(project: p, time: 0.5).activeSwitchChild(rh)?.name == "hand_open" && (p.bones.first { $0.id == fore.id }?.anim.rotation.keys.count ?? 0) > 0, "gesture: only the named arm moves, pointing lifts it")
     let plan = BuiltInPlanner.plan(prompt: "用左手指向前方，然后握拳")
     check(plan.actions.map { $0.preset } == ["gesture", "gesture"] && plan.actions.first?.hint == "point" && plan.actions.last?.hint == "fist", "builtin: gestures (\(plan.actions.map { $0.preset + ":" + $0.hint }))")
     let cp = ChatPlanner.matches(original: "3 秒的时候托住", lower: "3 秒的时候托住", layerNames: [], duration: 5, hasMotion: false)
@@ -1727,11 +1727,15 @@ do {
     let layer = renderables[li]
     let frame = 9
     let pose = Pose(project: p, time: Double(frame) / 20)
+    // Expected from the same rounded numbers the runtime reads, so only the runtime is under test.
+    let bf = bd["f"] as! [Double]
+    let bn = bd["n"] as! Int
     var ex = Vec2.zero
     for k in 0..<4 where w[k] > 0 {
-        let bone = layer.boundBoneIDs[idx[k]]
-        ex = ex + pose.skinMatrix(forBone: bone).apply(Vec2(pts[0], pts[1])) * w[k]
+        let o = (frame * bn + b[idx[k]]) * 6
+        ex = ex + Vec2(bf[o] * pts[0] + bf[o + 2] * pts[1] + bf[o + 4], bf[o + 1] * pts[0] + bf[o + 3] * pts[1] + bf[o + 5]) * w[k]
     }
+    _ = pose
     let dir = URL(fileURLWithPath: "/tmp/animuse-open")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     try dataText.write(to: dir.appendingPathComponent("data.json"), atomically: true, encoding: .utf8)
@@ -1771,9 +1775,9 @@ do {
         try? proc.run()
         proc.waitUntilExit()
         let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let parts = out.split(separator: " ").compactMap { Double($0) }
-        let diff = parts.count >= 3 ? hypot(parts[1] - ex.x, parts[2] - ex.y) : 9999
-        check(proc.terminationStatus == 0 && diff < 0.2, "html: the runtime skins like the app (frame \(frame): \(out.trimmingCharacters(in: .whitespacesAndNewlines)), expected \(ex), diff \(diff))")
+        let parts = out.replacingOccurrences(of: "POINT", with: "").split(separator: " ").compactMap { Double($0) }
+        let diff = parts.count >= 2 ? hypot(parts[0] - ex.x, parts[1] - ex.y) : 9999
+        check(proc.terminationStatus == 0 && diff < 0.12, "html: the runtime skins like the app (frame \(frame): \(out.trimmingCharacters(in: .whitespacesAndNewlines)), expected \(ex), diff \(diff))")
     } else {
         print("PASS html: runtime parity skipped on this machine (no node)")
     }

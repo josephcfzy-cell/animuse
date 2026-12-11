@@ -416,13 +416,19 @@ extension SVGScene {
                 }
                 idx.setKey(time: t, value: Double(current), easing: .linear)
             }
-            sw.anim.switchIndex = idx
+            // The slots are about to be reordered (closed / open / …): keep the index track pointing at the same drawings.
+            let before = sw.childIDs
+            canonicalise(&sw, cands: cands)
+            for k in sw.anim.switchIndex.keys.indices {
+                let old = Int(sw.anim.switchIndex.keys[k].value.rounded())
+                if old < before.count, let at = sw.childIDs.firstIndex(of: before[old]) { sw.anim.switchIndex.keys[k].value = Double(at) }
+            }
+            sw.anim.switchIndex.keys.sort { $0.time < $1.time }
             for id in cands {
                 guard let i = index(id) else { continue }
                 layers[i].parentID = sw.id
                 layers[i].anim.opacity = Track(defaultValue: 1)
             }
-            canonicalise(&sw, cands: cands)
             let swID = add(sw)
             summary.switches += 1
             var out: [UUID] = []
