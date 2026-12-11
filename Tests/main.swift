@@ -1467,6 +1467,7 @@ do {
     check(q.backgroundGradient != nil && q.layers.filter { $0.kind == .particle && $0.particle?.kind == "rain" }.count == 1, "apply scene plan (one rain layer)")
     let plan2 = try await svc.plan(prompt: "下雨的森林，再加一个机器人", context: PlannerContext(project: q))
     check(plan2.actions.contains { $0.preset == "scene" && $0.text == "forest" && $0.shape == "rain" } && plan2.actions.contains { $0.preset == "character" && $0.shape == "robot" }
+          && plan2.actions.filter { $0.preset == "particles" }.isEmpty, "builtin: rainy forest + robot, weather not duplicated (\(plan2.actions.map { $0.preset }))")
     func sceneAct(_ prompt: String, motion: Bool = false) -> [ActionSpec] {
         ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: [], duration: 5, hasMotion: motion)
     }
