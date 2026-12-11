@@ -124,7 +124,7 @@ public enum SceneComposer {
         }
         let x = w * 0.80
         p += [rect(x - 8, h * 0.40, x + 8, g, "#070C1E"), strokeLine(Vec2(x, h * 0.40), Vec2(x - 96, h * 0.42), "#070C1E", 10),
-              ell(x - 100, h * 0.44, 28, 15, "#FFE9A8"), glow(x - 100, h * 0.47, 170, "#FFD98A", 0.24), glow(x - 100, h * 0.47, 78, "#FFE9A8", 0.3),
+              ell(x - 100, h * 0.44, 22, 12, "#FFE9A8"), glow(x - 100, h * 0.47, 120, "#FFD98A", 0.16), glow(x - 100, h * 0.47, 52, "#FFE9A8", 0.26),
               rect(0, g, w, h, "#0A1233"), rect(0, g, w, g + 8, "#3B4C8C", 0.6),
               ell(x - 100, g + 120, 46, 140, "#FFD98A", 0.1), ell(w * 0.3, g + 150, 120, 16, "#5C7BD6", 0.18), ell(w * 0.55, g + 60, 90, 12, "#5C7BD6", 0.14)]
         return p

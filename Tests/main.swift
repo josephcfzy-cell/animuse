@@ -1395,7 +1395,7 @@ do {
     let data = try JSONEncoder().encode(spec)
     let decoded = try JSONDecoder().decode(CharacterSpec.self, from: data)
     check(decoded.look?.hair == "twintails", "CharacterSpec round trip keeps the look")
-    let old = try JSONDecoder().decode(CharacterSpec.self, from: Data(#"{"preset":"cat","name":"Neko","bodyHex":"#D9A066","bellyHex":"#FFF1DC","accentHex":"#FF6B6B","eyeHex":"#3BA55C","scale":1,"position":{"x":0,"y":0}}"#.utf8))
+    let old = try JSONDecoder().decode(CharacterSpec.self, from: Data(##"{"preset":"cat","name":"Neko","bodyHex":"#D9A066","bellyHex":"#FFF1DC","accentHex":"#FF6B6B","eyeHex":"#3BA55C","scale":1,"position":{"x":0,"y":0}}"##.utf8))
     check(old.look == nil && old.preset == .cat, "old CharacterSpec JSON still decodes")
     // dress up a character that is already on stage
     var p = SampleProject.character(.blob)
