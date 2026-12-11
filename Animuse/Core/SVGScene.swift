@@ -264,7 +264,8 @@ public enum SVGScene {
                     current.shapes.append(RawShape(tag: "text", attrs: attrs, local: local, text: content, seq: seq))
                 }
             case "path", "circle", "ellipse", "rect", "polygon", "polyline", "line":
-                if !current.isDefs {
+                // Shapes inside a group that lives in <defs> belong to that reusable group; loose shapes in <defs> are not drawn.
+                if !current.isDefs || defsDepth > 0 {
                     seq += 1
                     current.shapes.append(RawShape(tag: tag, attrs: attrs, local: local, text: nil, seq: seq))
                 }

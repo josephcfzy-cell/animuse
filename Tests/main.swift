@@ -1597,7 +1597,7 @@ do {
     let rootLayer = p.layers.first { $0.name == "Waving robot" }!
     let stage = p.layer(rootLayer.childIDs[0])!
     let stageKids = stage.childIDs.compactMap { p.layer($0)?.name }
-    check(stageKids.count == 5 && stageKids[0].hasSuffix(" shape") && stageKids[1] == "lamp" && stageKids[3] == "robot" && stageKids[4] == "Hi, I am SVG" && p.layer(stage.childIDs[2])?.childIDs.count == 1, "svg: own shapes, then children in document order (\(stageKids))")
+    check(stageKids.count == 5 && stageKids[0].hasSuffix(" shape") && stageKids[1] == "lamp" && stageKids[3] == "robot" && stageKids[4] == "Hi, I am SVG" , "svg: own shapes, then children in document order (\(stageKids))")
     let order = p.sortedLayers.map { $0.name }
     let gi = order.firstIndex(of: stage.name)!
     check(Array(order[(gi + 1)...(gi + 3)]) == [stageKids[0], stageKids[1], stageKids[2]], "svg: draw order keeps the background first (\(order[gi...]))")

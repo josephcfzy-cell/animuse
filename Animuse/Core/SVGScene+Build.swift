@@ -158,6 +158,10 @@ extension SVGScene {
                 }
             }
             entries.sort { $0.seq == $1.seq ? $0.tie < $1.tie : $0.seq < $1.seq }
+            // Draw order follows document order, whatever order the layers happened to be built in.
+            let base = order
+            order += entries.count * 10
+            for (n, e) in entries.enumerated() { if let i = index(e.id) { layers[i].order = base + n * 10 } }
             var ids = entries.map { $0.id }
             for id in ids { if let i = index(id) { layers[i].parentID = parentID } }
             ids = collapseSwitches(ids, owner: node)
