@@ -1630,7 +1630,7 @@ do {
     let eyes = p.layers.first { $0.kind == .switchLayer }!
     check(eyes.tags.contains("eyes") && eyes.childIDs.count == 3, "svg: eye variants collapsed into a Switch (\(eyes.childIDs.count))")
     check([0, 1, 2].map { p.layer(eyes.childIDs[$0])?.name ?? "" } == ["eyes_open", "eyes_closed", "eye-happy"], "svg: switch slots in canonical order (\([0, 1, 2].map { p.layer(eyes.childIDs[$0])?.name ?? "" }))")
-    check(at2.activeSwitchChild(eyes)?.name == "eyes_open" && Pose(project: p, time: 1).activeSwitchChild(eyes)?.name == "eyes_closed", "svg: switch follows the visibility keyframes")
+    check(at2.activeSwitchChild(eyes)?.name == "eyes_open" && Pose(project: p, time: 1).activeSwitchChild(eyes)?.name == "eyes_closed", "svg: switch follows the visibility keyframes (at 1s: \(Pose(project: p, time: 1).activeSwitchChild(eyes)?.name ?? "nil"), at 2s: \(at2.activeSwitchChild(eyes)?.name ?? "nil"), keys \(eyes.anim.switchIndex.keys.map { "\($0.time):\($0.value)" }), children \(eyes.childIDs.compactMap { p.layer($0)?.name }))")
     let lamp = layer("lamp")!
     check(lamp.anim.opacity.keys.count >= 5 && !lamp.anim.opacity.isDiscrete && lamp.anim.opacity.value(at: 0.5) == 1 && abs(lamp.anim.opacity.value(at: 1.5) - 1) < 1e-9, "svg: finite iteration count is baked (\(lamp.anim.opacity.keys.count) keys)")
     check((lamp.effects?.blur ?? 0) > 0, "svg: feGaussianBlur → layer blur")
@@ -1775,7 +1775,7 @@ do {
         try? proc.run()
         proc.waitUntilExit()
         let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let parts = out.replacingOccurrences(of: "POINT", with: "").split(separator: " ").compactMap { Double($0) }
+        let parts = out.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\r" }).compactMap { Double($0) }
         let diff = parts.count >= 2 ? hypot(parts[0] - ex.x, parts[1] - ex.y) : 9999
         check(proc.terminationStatus == 0 && diff < 0.12, "html: the runtime skins like the app (frame \(frame): \(out.trimmingCharacters(in: .whitespacesAndNewlines)), expected \(ex), diff \(diff))")
     } else {
