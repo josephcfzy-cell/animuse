@@ -146,7 +146,7 @@ extension AppModel {
     }
 
     /// Things the planner asks the app itself to do (files, export, undo, projects).
-    private func performChatEffects(_ effects: [ActionSpec]) async -> String {
+    func performChatEffects(_ effects: [ActionSpec]) async -> String {
         var notes: [String] = []
         for e in effects {
             switch e.preset {

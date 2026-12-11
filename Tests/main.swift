@@ -1591,14 +1591,14 @@ let animatedSVG = #"""
 
 do {
     check(SVGScene.parts(of: animatedSVG) == ["group1"], "svg: top-level parts (\(SVGScene.parts(of: animatedSVG)))")
-    let stage = layer("group1")!
-    check(stage.childIDs.compactMap { p.layer($0)?.name } == ["group1 shape", "lamp", "group3", "robot", "Hi, I am SVG"], "svg: a group's own shapes come first, then its children (\(stage.childIDs.compactMap { p.layer($0)?.name }))")
-        let order = p.sortedLayers.map { $0.name }
-    let gi = order.firstIndex(of: "group1")!
-    check(Array(order[(gi + 1)...(gi + 3)]) == ["group1 shape", "lamp", "group3"], "svg: draw order keeps the background first (\(order[gi...]))")
-    check(layer("group1 shape")!.art!.shapes[0].gradient?.stops?.count == 3, "svg: fill given by a CSS class is resolved")
     var p = SampleProject.blank()
     let s0 = SVGScene.load(animatedSVG, into: &p)
+    let stage = p.layers.first { $0.name == "group1" }!
+    check(stage.childIDs.compactMap { p.layer($0)?.name } == ["group1 shape", "lamp", "group3", "robot", "Hi, I am SVG"], "svg: a group's own shapes come first, then its children (\(stage.childIDs.compactMap { p.layer($0)?.name }))")
+    let order = p.sortedLayers.map { $0.name }
+    let gi = order.firstIndex(of: "group1")!
+    check(Array(order[(gi + 1)...(gi + 3)]) == ["group1 shape", "lamp", "group3"], "svg: draw order keeps the background first (\(order[gi...]))")
+    check(p.layers.first { $0.name == "group1 shape" }!.art!.shapes[0].gradient?.stops?.count == 3, "svg: fill given by a CSS class is resolved")
     check(s0.layers >= 14 && s0.tracks >= 5 && s0.switches == 1 && s0.masks == 1 && s0.gradients >= 4 && s0.uses >= 1 && s0.blurred == 1 && s0.texts == 1, "svg: summary \(s0.layers) layers, \(s0.tracks) tracks, \(s0.switches) switches, \(s0.masks) masks, \(s0.gradients) gradients, uses \(s0.uses)")
     check(s0.rigBones == ["hips", "spine", "head", "arm_left_upper", "arm_right_upper"], "svg: rig from part names (\(s0.rigBones))")
     check(p.duration >= 4 && p.layers.count == s0.layers, "svg: clip length follows the animation (\(p.duration)), \(p.layers.count) layers")

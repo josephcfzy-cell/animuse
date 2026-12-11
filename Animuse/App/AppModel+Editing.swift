@@ -255,11 +255,19 @@ extension AppModel {
                 return
             }
             let start = currentTime
-            let report = ActionApplier.apply(plan, to: &project, at: start)
+            // Exporting, importing, speaking, undo… are done by the app itself; everything else goes to the timeline.
+            let effects = plan.actions.filter { ActionApplier.appPresets.contains($0.preset) }
+            var scene = plan
+            scene.actions = plan.actions.filter { !ActionApplier.appPresets.contains($0.preset) }
+            let report = scene.actions.isEmpty ? ApplyReport() : ActionApplier.apply(scene, to: &project, at: start)
             lastReport = report
             changed()
-            showToast("✓ \(plan.title.isEmpty ? "已生成动画" : plan.title) · \(report.summary)")
-            if !isPlaying { scrub(to: start) }
+            var message = "✓ " + (plan.title.isEmpty ? "已生成动画" : plan.title)
+            if !scene.actions.isEmpty { message += " · " + report.summary }
+            let notes = await performChatEffects(effects)
+            if !notes.isEmpty { message += "\n" + notes }
+            showToast(message)
+            if !isPlaying && scene.actions.isEmpty == false { scrub(to: start) }
         } catch {
             showToast(error.localizedDescription, error: true)
         }
