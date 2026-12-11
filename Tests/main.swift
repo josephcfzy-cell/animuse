@@ -1674,7 +1674,9 @@ do {
     let end = MotionLibrary.apply(MotionRequest(preset: "gesture", side: "left", start: 0, duration: 1.5, intensity: 1, hint: "point"), to: &p)
     check(end > 1 && Pose(project: p, time: 0.5).activeSwitchChild(lh)?.name == "hand_point" && Pose(project: p, time: 2).activeSwitchChild(lh)?.name == "hand_open", "gesture: point, then open again")
     let rh = p.layers.first { $0.name == "hand_right" }!
-    check(Pose(project: p, time: 0.5).activeSwitchChild(rh)?.name == "hand_open" && (p.bones.first { $0.id == fore.id }?.anim.rotation.keys.count ?? 0) > 0, "gesture: only the named arm moves, pointing lifts it")
+    let wristRest = Pose(project: SampleProject.character(.blob), time: 0).boneTail(fore), wristPoint = Pose(project: p, time: 0.5).boneTail(fore)
+    check(Pose(project: p, time: 0.5).activeSwitchChild(rh)?.name == "hand_open" && (p.bones.first { $0.id == fore.id }?.anim.rotation.keys.count ?? 0) > 0
+          && wristPoint.y < wristRest.y - 150 && wristPoint.x < wristRest.x - 150, "gesture: only the named arm moves; pointing lifts it out to the side (rest \(wristRest), point \(wristPoint))")
     let plan = BuiltInPlanner.plan(prompt: "用左手指向前方，然后握拳")
     check(plan.actions.map { $0.preset } == ["gesture", "gesture"] && plan.actions.first?.hint == "point" && plan.actions.last?.hint == "fist", "builtin: gestures (\(plan.actions.map { $0.preset + ":" + $0.hint }))")
     let cp = ChatPlanner.matches(original: "3 秒的时候托住", lower: "3 秒的时候托住", layerNames: [], duration: 5, hasMotion: false)

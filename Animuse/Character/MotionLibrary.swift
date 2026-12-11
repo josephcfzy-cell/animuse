@@ -151,7 +151,8 @@ public enum MotionLibrary {
                 if let f = fore, let u = f.parentID.flatMap({ project.bone($0) }) {
                     let m = mirror(f)
                     for b in [u, f] {
-                        let lift = b.id == u.id ? -25 * k * m : -125 * k * m
+                        // Arm out to the side, forearm straight: the index finger (drawn along the forearm) points outward.
+                        let lift = b.id == u.id ? -75 * k * m : -15 * k * m
                         setBone(&project, b.id) { a in set(&a.rotation, [KF(t0, a.rotation.value(at: t0)), KF(t0 + 0.25, lift, .easeOutBack), KF(end - 0.2, lift), KF(end, 0)]) }
                     }
                 }
