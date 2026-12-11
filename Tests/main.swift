@@ -1554,7 +1554,7 @@ let animatedSVG = #"""
 .bg{fill:url(#sky)}
 .robot-bob{animation:kf_robot 4s linear forwards}
 .body-move{animation:kf_body 4s linear forwards}
-.arm-wave{animation:kf_wave 2s ease-in-out 1 both}
+.arm-wave{animation:kf_wave 2s ease-in-out 0.5s both}
 .lamp-glow{animation:kf_glow 1s linear 2 infinite}
 .eye-open{animation:kf_open 4s steps(1,end) forwards}
 .eye-happy{opacity:0;animation:kf_happy 4s steps(1,end) forwards}
@@ -1622,10 +1622,10 @@ do {
     check(abs(headM.tx - 3 * sc) < 1e-6 && abs(headM.ty) < 1e-6, "svg: the robot group carries head and arms (\(headM.tx))")
     check(abs((at2.layerTransform[body.id] ?? .identity).ty - 6 * sc) < 1e-6, "svg: body bobs on its own track")
     // arm wave: rotate about the origin, delayed, eased
-    check(arm.pivot == Vec2(0, 0) && abs(arm.anim.rotation.value(at: 0)) < 1e-9 && abs(arm.anim.rotation.value(at: 2) + 40) < 1e-6
-          && abs(arm.anim.x.value(at: 2) - 4 * sc) < 1e-6 && abs(arm.anim.scaleX.value(at: 2) - 1.05) < 1e-6, "svg: keyframed transform (\(arm.anim.rotation.value(at: 2)))")
+    check(arm.pivot == Vec2(0, 0) && abs(arm.anim.rotation.value(at: 0)) < 1e-9 && abs(arm.anim.rotation.value(at: 1.5) + 40) < 1e-6
+          && abs(arm.anim.x.value(at: 1.5) - 4 * sc) < 1e-6 && abs(arm.anim.scaleX.value(at: 1.5) - 1.05) < 1e-6 && abs(arm.anim.rotation.value(at: 3)) < 1e-9, "svg: keyframed transform with a delay (\(arm.anim.rotation.value(at: 1.5)))")
     check(arm.anim.rotation.keys.first?.easing == .easeInOut, "svg: timing function → easing")
-    check(abs(arm.anim.rotation.value(at: 1.5) + 40 * 0.5) < 3, "svg: eased between keyframes (\(arm.anim.rotation.value(at: 1.5)))")
+    check(abs(arm.anim.rotation.value(at: 1.0) + 20) < 3, "svg: eased between keyframes (\(arm.anim.rotation.value(at: 1.0)))")
     // stepped visibility → one Switch with canonical slots
     let eyes = p.layers.first { $0.kind == .switchLayer }!
     check(eyes.tags.contains("eyes") && eyes.childIDs.count == 3, "svg: eye variants collapsed into a Switch (\(eyes.childIDs.count))")
@@ -1670,7 +1670,7 @@ do {
     check(p.layer(lh.childIDs[0])!.boundBoneIDs == [fore.id], "hand follows the forearm")
     let tip = Pose(project: p, time: 0).boneTail(fore)
     check(p.layer(lh.childIDs[0])!.bounds.contains(tip) && p.layer(lh.childIDs[3])!.bounds.contains(tip), "every hand pose is centred on the wrist")
-    check(p.layers.first { $0.name == "arm_l_fore" }!.art!.shapes.count == 1, "the forearm no longer carries the hand")
+    check(p.layers.first { $0.kind == .vector && $0.boundBoneIDs == [fore.id] }!.art!.shapes.count == 1, "the forearm no longer carries the hand")
     let end = MotionLibrary.apply(MotionRequest(preset: "gesture", side: "left", start: 0, duration: 1.5, intensity: 1, hint: "point"), to: &p)
     check(end > 1 && Pose(project: p, time: 0.5).activeSwitchChild(lh)?.name == "hand_point" && Pose(project: p, time: 2).activeSwitchChild(lh)?.name == "hand_open", "gesture: point, then open again")
     let rh = p.layers.first { $0.name == "hand_right" }!

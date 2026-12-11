@@ -15,7 +15,7 @@
 .bg{fill:url(#sky)}
 .robot-bob{animation:kf_robot 4s linear forwards}
 .body-move{animation:kf_body 4s linear forwards}
-.arm-wave{animation:kf_wave 2s ease-in-out 1 both}
+.arm-wave{animation:kf_wave 2s ease-in-out 0.5s both}
 .lamp-glow{animation:kf_glow 1s linear 2 infinite}
 .eye-open{animation:kf_open 4s steps(1,end) forwards}
 .eye-happy{opacity:0;animation:kf_happy 4s steps(1,end) forwards}

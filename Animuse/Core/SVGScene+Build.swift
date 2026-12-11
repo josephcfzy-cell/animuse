@@ -17,6 +17,7 @@ extension SVGScene {
         let m = AffineTransform.translation(opts.center) * AffineTransform.scale(s, s) * AffineTransform.translation(-vb.center)
         let b = Builder(doc: doc, m: m, scale: s, start: options.start, order: project.maxOrder + 10)
         let root = b.buildRoot(name: opts.rootName)
+        b.renumber(from: root)
         if options.makeRig { b.makeRig() }
         project.layers.append(contentsOf: b.layers)
         project.bones.append(contentsOf: b.bones)
@@ -52,6 +53,21 @@ extension SVGScene {
 
         init(doc: Document, m: AffineTransform, scale: Double, start: Double, order: Int) {
             self.doc = doc; self.m = m; self.scale = scale; self.start = start; self.order = order
+        }
+
+        /// Draw order follows document order: parents before children, children in the order they were listed.
+        func renumber(from root: UUID) {
+            var nextOrder = order
+            var visited = Set<UUID>()
+            func walk(_ id: UUID) {
+                guard !visited.contains(id), let i = index(id) else { return }
+                visited.insert(id)
+                layers[i].order = nextOrder
+                nextOrder += 10
+                for c in layers[i].childIDs { walk(c) }
+            }
+            walk(root)
+            order = nextOrder + 10
         }
 
         // MARK: Helpers
@@ -158,10 +174,6 @@ extension SVGScene {
                 }
             }
             entries.sort { $0.seq == $1.seq ? $0.tie < $1.tie : $0.seq < $1.seq }
-            // Draw order follows document order, whatever order the layers happened to be built in.
-            let base = order
-            order += entries.count * 10
-            for (n, e) in entries.enumerated() { if let i = index(e.id) { layers[i].order = base + n * 10 } }
             var ids = entries.map { $0.id }
             for id in ids { if let i = index(id) { layers[i].parentID = parentID } }
             ids = collapseSwitches(ids, owner: node)
@@ -427,19 +439,26 @@ extension SVGScene {
         func canonicalise(_ sw: inout Layer, cands: [UUID]) {
             let isMouth = sw.tags.contains("mouth"), isEyes = sw.tags.contains("eyes")
             guard isMouth || isEyes else { return }
-            let slots: [(name: String, words: [String], fallback: Int)] = isMouth
-                ? [("mouth_closed", ["closed", "close", "neutral", "line", "rest"], 0),
-                   ("mouth_small", ["small", "half", "narrow", "sip", "pout"], 0),
-                   ("mouth_open", ["open", "part"], 3),
-                   ("mouth_wide", ["wide", "big", "large"], 2),
-                   ("mouth_smile", ["smile", "happy", "grin", "laugh"], 2),
-                   ("mouth_sad", ["sad", "frown", "unhappy"], 0)]
-                : [("eyes_open", ["open", "normal", "wide"], 0),
-                   ("eyes_closed", ["closed", "close", "blink", "shut", "happy", "smile"], 0)]
+            let slots: [(name: String, words: [String], alt: [String], fallback: Int)] = isMouth
+                ? [("mouth_closed", ["closed", "close", "neutral", "line", "rest"], [], 0),
+                   ("mouth_small", ["small", "half", "narrow", "sip", "pout"], [], 0),
+                   ("mouth_open", ["open", "part"], [], 3),
+                   ("mouth_wide", ["wide", "big", "large"], [], 2),
+                   ("mouth_smile", ["smile", "happy", "grin", "laugh"], [], 2),
+                   ("mouth_sad", ["sad", "frown", "unhappy"], [], 0)]
+                : [("eyes_open", ["open", "normal", "wide"], [], 0),
+                   // Smiling eyes are the stand-in for closed ones only when no closed drawing exists.
+                   ("eyes_closed", ["closed", "close", "blink", "shut"], ["happy", "smile"], 0)]
             let names = cands.map { id in index(id).map { layers[$0].name.lowercased() } ?? "" }
             var chosen: [UUID?] = Array(repeating: nil, count: slots.count)
             for (n, slot) in slots.enumerated() {
                 for (i, nm) in names.enumerated() where slot.words.contains(where: { nm.contains($0) }) {
+                    chosen[n] = cands[i]
+                    break
+                }
+            }
+            for (n, slot) in slots.enumerated() where chosen[n] == nil && !slot.alt.isEmpty {
+                for (i, nm) in names.enumerated() where slot.alt.contains(where: { nm.contains($0) }) && !chosen.contains(cands[i]) {
                     chosen[n] = cands[i]
                     break
                 }
