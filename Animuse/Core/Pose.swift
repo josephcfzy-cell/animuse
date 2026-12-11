@@ -33,6 +33,8 @@ public struct Pose {
     public private(set) var layerOpacity: [UUID: Double] = [:]
     public private(set) var activeChild: [UUID: UUID] = [:]
     public private(set) var particleTransforms: [UUID: [ParticleInstance]] = [:]
+    /// Layer id → index in `project.layers`, so parent lookups stay O(1) on big stages.
+    private var layerIndex: [UUID: Int] = [:]
     public var camera: CameraState
 
     public init(project: Project, time t: Double) {
@@ -40,6 +42,7 @@ public struct Pose {
         self.time = t
         self.camera = CameraState()
 
+        for (i, l) in project.layers.enumerated() where layerIndex[l.id] == nil { layerIndex[l.id] = i }
         for bone in project.orderedBones {
             let local = AffineTransform.translation(bone.head)
                 * AffineTransform.rotation(radians: bone.restAngle * Angle.deg2rad)
@@ -178,21 +181,23 @@ public struct Pose {
             }
         }
         // Groups carry their children: a group's (or switch's) own transform is composed in front of each descendant's.
-        var worldLT: [UUID: AffineTransform] = [:]
-        var visiting = Set<UUID>()
-        func worldLayerTransform(_ layer: Layer) -> AffineTransform {
-            if let w = worldLT[layer.id] { return w }
-            var own = layerTransform[layer.id] ?? .identity
-            if let pid = layer.parentID, !visiting.contains(pid), let parent = project.layer(pid) {
-                visiting.insert(layer.id)
-                own = worldLayerTransform(parent) * own
-                visiting.remove(layer.id)
-            }
-            worldLT[layer.id] = own
-            return own
-        }
         for layer in project.layers where layer.parentID != nil {
-            layerTransform[layer.id] = worldLayerTransform(layer)
+            var chain: [AffineTransform] = []
+            var seen = Set<UUID>()
+            var cur: Layer? = layer
+            var combined = AffineTransform.identity
+            var cycle = false
+            while let l = cur, let pid = l.parentID {
+                if seen.contains(pid) { cycle = true; break }
+                seen.insert(pid)
+                guard let parent = layerAt(pid) else { break }
+                chain.append(layerTransform[parent.id] ?? .identity)
+                cur = parent
+            }
+            if !cycle {
+                for m in chain.reversed() { combined = combined * m }
+                layerTransform[layer.id] = combined * (layerTransform[layer.id] ?? .identity)
+            }
         }
         let cam = project.camera
         let zoom = cam.zoom.value(at: t)
@@ -205,11 +210,16 @@ public struct Pose {
 
     // MARK: Layers
 
+    /// O(1) layer lookup by id.
+    public func layerAt(_ id: UUID) -> Layer? {
+        layerIndex[id].map { project.layers[$0] }
+    }
+
     public func effectiveOpacity(_ layer: Layer) -> Double {
         var o = layerOpacity[layer.id] ?? 0
         var cur = layer
         var seen = Set<UUID>()
-        while let pid = cur.parentID, let pl = project.layer(pid), !seen.contains(pid) {
+        while let pid = cur.parentID, let pl = layerAt(pid), !seen.contains(pid) {
             seen.insert(pid)
             if pl.kind == .switchLayer, activeChild[pid] != cur.id { return 0 }
             o *= layerOpacity[pid] ?? 0
