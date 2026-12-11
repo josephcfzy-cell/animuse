@@ -1472,7 +1472,6 @@ do {
     }
     check(sceneAct("在森林里跳舞", motion: true).contains { $0.preset == "scene" }, "chat: a place named in passing still sets the scene")
     check(sceneAct("跳太空步").filter { $0.preset == "scene" }.isEmpty && sceneAct("用森林模板").filter { $0.preset == "scene" }.isEmpty, "chat: moonwalk and templates are not scene changes")
-    check(act("跳太空步").filter { $0.preset == "scene" }.isEmpty && act("用森林模板").filter { $0.preset == "scene" }.isEmpty, "chat: moonwalk and templates are not scene changes")
     let plan3 = try await svc.plan(prompt: "换成教室背景，不要下雨", context: PlannerContext(project: q))
     check(plan3.actions.first { $0.preset == "scene" }?.shape == "none", "builtin: no weather (\(plan3.actions.first { $0.preset == "scene" }?.shape ?? "nil"))")
     // templates
