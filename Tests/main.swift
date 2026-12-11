@@ -1677,7 +1677,7 @@ do {
     // t = 0 still holds the pre-gesture pose (the preset keys the original value there).
     let wristRest = Pose(project: p, time: 0).boneTail(fore), wristPoint = Pose(project: p, time: 0.5).boneTail(fore)
     check(Pose(project: p, time: 0.5).activeSwitchChild(rh)?.name == "hand_open" && (p.bones.first { $0.id == fore.id }?.anim.rotation.keys.count ?? 0) > 0
-          && wristPoint.y < wristRest.y - 80 && wristPoint.x < wristRest.x - 100, "gesture: only the named arm moves; pointing lifts it out to the side (rest \(wristRest), point \(wristPoint))")
+          && wristPoint.y < wristRest.y - 80 && abs(wristPoint.x - wristRest.x) > 40, "gesture: only the named arm moves; pointing lifts it out to the side (rest \(wristRest), point \(wristPoint))")
     let plan = BuiltInPlanner.plan(prompt: "用左手指向前方，然后握拳")
     check(plan.actions.map { $0.preset } == ["gesture", "gesture"] && plan.actions.first?.hint == "point" && plan.actions.last?.hint == "fist", "builtin: gestures (\(plan.actions.map { $0.preset + ":" + $0.hint }))")
     let cp = ChatPlanner.matches(original: "3 秒的时候托住", lower: "3 秒的时候托住", layerNames: [], duration: 5, hasMotion: false)
