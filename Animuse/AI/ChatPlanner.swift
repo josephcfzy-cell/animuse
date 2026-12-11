@@ -198,10 +198,9 @@ public enum ChatPlanner {
         }
 
         // ---- Whole places: "搭一个雨夜街道的场景", "换个森林背景", "下雨的森林"
-        if let theme = SceneComposer.theme(matching: text), !has(["模板", "template"]) {
-            let sceneWords = ["场景", "背景", "环境", "画面", "地方", "scene", "background", "setting", "place"]
-            let sceneVerbs = ["搭", "建", "换", "来", "变", "设", "生成", "布置", "摆", "放", "去", "站", "build", "make", "change", "set", "switch"]
-            if sceneWords.contains(where: { text.contains($0) }) || sceneVerbs.contains(where: { text.contains($0) }) {
+        // Naming a place is enough ("下雨的森林，加一个机器人"); "用森林模板" stays with the template rule.
+        if let theme = SceneComposer.theme(matching: text), !has(["模板", "template", "太空步"]) {
+            do {
                 var a = ActionSpec()
                 a.preset = "scene"
                 a.text = theme.id
