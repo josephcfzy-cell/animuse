@@ -398,7 +398,7 @@ extension SVGScene {
             var exclusive = true
             for t in times {
                 var visible = 0
-                for id in cands { if let i = index(id), layers[i].anim.opacity.value(at: t) > 0.5 { visible += 1 } }
+                for id in cands { if let i = index(id), layers[i].anim.opacity.value(at: t + 1e-4) > 0.5 { visible += 1 } }
                 if visible > 1 { exclusive = false; break }
             }
             guard exclusive else { return ids }
@@ -410,9 +410,10 @@ extension SVGScene {
             sw.childIDs = cands
             var idx = Track(defaultValue: 0, isDiscrete: true)
             var current = 0
+            // Keys are evaluated a hair after their time: a stepped track shows the new value from that moment on.
             for t in times.sorted() {
                 for (n, id) in cands.enumerated() {
-                    if let i = index(id), layers[i].anim.opacity.value(at: t) > 0.5 { current = n; break }
+                    if let i = index(id), layers[i].anim.opacity.value(at: t + 1e-4) > 0.5 { current = n; break }
                 }
                 idx.setKey(time: t, value: Double(current), easing: .linear)
             }
