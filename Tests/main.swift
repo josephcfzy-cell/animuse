@@ -1,8 +1,8 @@
 #if canImport(FoundationNetworking)
-setvbuf(stdout, nil, _IONBF, 0)
 import FoundationNetworking
 #endif
 import Foundation
+setvbuf(stdout, nil, _IONBF, 0)   // results must survive a crash
 
 func approx(_ a: Double, _ b: Double, _ eps: Double = 1e-6) -> Bool { abs(a - b) < eps }
 var failures = 0
