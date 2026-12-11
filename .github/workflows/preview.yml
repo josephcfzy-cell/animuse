@@ -32,7 +32,7 @@ jobs:
         run: |
           APP=build/DerivedData/Build/Products/Debug-iphonesimulator/Animuse.app
           xcrun simctl install "${{ steps.sim.outputs.udid }}" "$APP"
-          for s in wave dance jump all advanced advanced-layers advanced-bones advanced-props advanced-timeline advanced-export; do
+          for s in wave dance jump all scene-rain scene-forest look advanced advanced-layers advanced-bones advanced-props advanced-timeline advanced-export; do
             xcrun simctl terminate "${{ steps.sim.outputs.udid }}" com.minis.animuse || true
             xcrun simctl launch "${{ steps.sim.outputs.udid }}" com.minis.animuse -preview "$s"
             sleep 4

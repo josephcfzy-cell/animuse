@@ -57,7 +57,18 @@ public enum TextFactory {
 /// Scene-level AI actions: content creation (characters, text, props, particles, SVG), look
 /// (effects, gradients), rig intelligence (dynamics, smart bones, binding), and clip reuse.
 extension ActionApplier {
-    static let scenePresets = ["character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "save_action", "apply_action", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
+    static let scenePresets = ["character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "save_action", "apply_action", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "scene", "dressup", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
+
+    /// The head layer of the character named by `target` (or the first character on stage).
+    static func dressupHead(_ target: String, in project: Project) -> Layer? {
+        if let b = TargetResolver.bone(target, in: project) {
+            var root = b
+            while let pid = root.parentID, let parent = project.bone(pid) { root = parent }
+            let chain = Set([root.id] + project.descendants(ofBone: root.id))
+            if let l = project.layers.first(where: { $0.tags.contains("head") && !Set($0.boundBoneIDs).intersection(chain).isEmpty }) { return l }
+        }
+        return project.layers.first { $0.tags.contains("head") && !$0.boundBoneIDs.isEmpty }
+    }
 
     static func templateID(_ name: String) -> String? {
         let t = SceneTemplates.all()
@@ -78,16 +89,41 @@ extension ActionApplier {
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
         switch a.preset {
 
-        case "character":
+        case "character": {
+            // hint carries "hair=long;hairColor=#…;outfit=school;hat=cap;glasses=round;pos=left"
+            let tokens = ActionHint.parse(a.hint)
             let kind = (a.shape.isEmpty ? a.target : a.shape).lowercased()
             let preset: CharacterSpec.Preset = (kind.contains("robot") || kind.contains("机器人")) ? .robot : (kind.contains("cat") || kind.contains("猫")) ? .cat : .blob
+            var look = Look()
+            look.apply(tokens: tokens)
             var spec = CharacterSpec(preset: preset, name: a.text.isEmpty ? nil : a.text,
                                      bodyHex: ColorNames.optional(a.color), accentHex: ColorNames.optional(a.color2),
                                      scale: a.size > 0 ? a.size / 450 : 1,
-                                     position: Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.78))
+                                     position: Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : project.canvasHeight * 0.78),
+                                     look: look.isDefault ? nil : look)
             if !a.color2.isEmpty, ColorNames.optional(a.color2) == nil { spec.accentHex = a.color2 }
+            let pos = (tokens["pos"] ?? "").lowercased()
+            if a.x <= 0 {
+                if pos.contains("left") || pos.contains("左") { spec.position.x = project.canvasWidth * 0.28 }
+                else if pos.contains("right") || pos.contains("右") { spec.position.x = project.canvasWidth * 0.72 }
+                else if pos.contains("center") || pos.contains("中") { spec.position.x = cx }
+            }
             CharacterFactory.insert(spec, into: &project)
-            return (t0, "added \(spec.name)")
+            return (t0, "added \(spec.name)") }
+
+        case "dressup": {
+            let tokens = ActionHint.parse(a.hint)
+            guard let headLayer = dressupHead(a.target, in: project) else { return (t0, "no character on stage") }
+            let n = CharacterFactory.dressUp(tokens: tokens, head: headLayer, into: &project)
+            return (t0, n > 0 ? "dressup \(n) parts" : "nothing to change") }
+
+        case "scene": {
+            guard let theme = SceneComposer.theme(id: a.text) ?? SceneComposer.theme(matching: a.hint) else { return (t0, "unknown scene") }
+            var options = SceneOptions()
+            options.weather = a.shape.isEmpty ? nil : a.shape.lowercased()
+            options.count = a.repeatCount
+            let n = SceneComposer.build(theme, into: &project, options: options)
+            return (t0, "scene \(theme.name) (\(n) layers)") }
 
         case "text":
             let content = a.text.isEmpty ? "Hello" : a.text
@@ -548,7 +584,10 @@ extension ActionApplier {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         var targets: [Layer] = []
         if !trimmed.isEmpty, let layer = TargetResolver.layer(trimmed, in: project) {
-            targets = [layer]
+            // Parts built from several layers (hair has a back and a front) share tags: recolour them together.
+            let tags = Set(layer.tags)
+            let group = project.layers.filter { $0.kind == .vector && Set($0.tags) == tags }
+            targets = group.isEmpty ? [layer] : group
         } else if !trimmed.isEmpty, ["角色", "它", "他", "她", "主角", "人物", "character", "everyone"].contains(trimmed.lowercased()) == false,
                   let named = TargetResolver.bone(trimmed, in: project) {
             var cur = named

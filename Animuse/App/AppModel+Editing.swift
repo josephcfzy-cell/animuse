@@ -273,6 +273,9 @@ extension AppModel {
         case "jump": prompt = "跳一下"
         case "dance": prompt = "跳个舞"
         case "talk": prompt = "说说话"
+        case "scene-rain": prompt = "搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下"
+        case "scene-forest": prompt = "下雨的森林，加一个机器人"
+        case "look": prompt = "加一个红头发戴眼镜穿校服的女孩，叫小樱"
         case "advanced", "advanced-layers", "advanced-timeline", "advanced-export", "advanced-bones", "advanced-props":
             panel = Panel(rawValue: String(scenario.dropFirst("advanced".count).dropFirst())) ?? .ai
             showAdvanced = true

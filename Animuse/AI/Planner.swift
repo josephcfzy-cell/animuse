@@ -130,7 +130,10 @@ public enum TargetResolver {
         (["小腿", "shin", "calf"], ["leg", "shin"]),
         (["脚", "足", "foot", "feet"], ["leg", "foot"]),
         (["腿", "leg"], ["leg"]),
-        (["尾巴", "tail"], ["tail"]),
+        (["头发", "发型", "hair"], ["hair"]),
+        (["帽子", "hat"], ["hat"]),
+        (["眼镜", "glasses"], ["glasses"]),
+        (["校服", "服装", "outfit"], ["outfit"]),
         (["左", "left"], ["left"]),
         (["右", "right"], ["right"]),
         (["嘴", "mouth"], ["mouth"]),
@@ -450,6 +453,8 @@ Presets (layer): talk (mouth), blink (eyes), look (eyes; use "hint": "left|right
 Camera: camera_push (hint "out" to zoom out), camera_shake, camera_follow
 Scene presets: character (shape: blob|robot|cat, color = body, color2 = accent, x/y position), text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping; bakes spring physics), smartbone (target = source bone, switchTo = switch layer, from/to = angle range, rotate/moveX = output index from/to), save_action / apply_action ("text" = name), cycle (repeatCount = extra loops), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
 "raw" writes direct keyframes on the target bone (rotate/moveX/moveY/scaleX/scaleY) or layer (opacity, switchTo); "ease":"bezier" uses cp1x/cp1y/cp2x/cp2y control points.
+Characters & places: character (shape blob|robot|cat, text = name, color, color2, x, y, size; hint = "hair=long|short|ponytail|bun|twintails|spiky|curly;hairColor=#hex or name;outfit=school|sailor|hoodie|suit|dress|scarf|bowtie|tshirt;outfitColor=…;hat=cap|beanie|crown|bow|witch|headband;glasses=round|square|sun;pos=left|center|right"),
+  dressup (same hint tokens for the character already on stage; "none" removes a part), scene (text = rain_night|sunset_beach|forest|classroom|space|snow_scape|cyberpunk|living_room|stage|candy|city_day|night_roof, shape = weather kind rain|snow|stars|confetti|bubbles|hearts|fireflies|leaves|petals or none, repeatCount = weather amount).
 Cloth & templates: cloth (target = layer, switchTo = parent bone, x/y = columns/rows, stiffness, value = damping, wind), template (shape = id: night_stage, sunny_field, robot_lab, title_card, cloth_flag, psd_stage).
 Rig & timeline presets: weights (target = layer, switchTo = bone, from/to = vertical band 0 top…1 bottom → paint that bone onto the band), constraint (target bone, from/to = angle limits), marker (text = name), scatter (shape sprite, x, y, size = radius, repeatCount = count, color), svg with "hint":"layers" (split <g> into layers) or "rig" (also auto-rig) / "auto", dynamics accepts wind and floorY.
 Rules: prefer presets; keep start times within the clip; overlapping actions are allowed (parallel); at most 8 actions.

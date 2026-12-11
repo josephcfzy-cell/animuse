@@ -1345,4 +1345,168 @@ for preset in [CharacterSpec.Preset.blob, .robot, .cat] {
     }
 }
 
+// ---------- AI-built characters: hair / outfit / hat / glasses, dress-up, colour changes ----------
+do {
+    // tokens → look
+    var look = Look()
+    look.apply(tokens: ["hair": "双马尾", "hairColor": "金", "outfit": "school", "hat": "none", "glasses": "1"])
+    check(look.hair == "twintails" && look.hairHex == "#FFD700" && look.outfit == "school" && look.hat == "none" && look.glasses == "round", "look tokens (\(look.hair), \(look.hairHex), \(look.glasses))")
+    check(ActionHint.parse("hair=long; hairColor=#B03A2E，outfit=school")["haircolor"] == "#B03A2E", "hint parser is case-insensitive and takes ; and ,")
+    // character built with a look
+    let pos = Vec2(300, 900)
+    let spec = CharacterSpec(preset: .blob, name: "小樱", bodyHex: nil, scale: 1.2, position: pos,
+                             look: Look(hair: "twintails", hairHex: "#FF453A", outfit: "school", outfitHex: "#27408B", hat: "cap", glasses: "round"))
+    let build = CharacterFactory.make(spec)
+    let names = build.layers.map { $0.name }
+    check(["hair_back", "hair", "outfit", "hat", "glasses"].allSatisfy { names.contains($0) }, "look layers created \(names)")
+    let headLayer = build.layers.first { $0.name == "head" }!
+    let headBone = headLayer.boundBoneIDs[0], spineBone = build.bones.first { $0.name == "spine" }!.id
+    for part in ["hair_back", "hair", "hat", "glasses"] {
+        let l = build.layers.first { $0.name == part }!
+        let near = abs(l.bounds.center.x - headLayer.bounds.center.x) < 160 && abs(l.bounds.center.y - headLayer.bounds.center.y) < 260
+        check(l.boundBoneIDs == [headBone] && near && l.bounds.width > 20, "\(part) sits on the head (centre \(l.bounds.center))")
+    }
+    let outfit = build.layers.first { $0.name == "outfit" }!
+    check(outfit.boundBoneIDs == [spineBone] && abs(outfit.bounds.center.x - pos.x) < 120, "outfit sits on the torso")
+    check(build.layers.first { $0.name == "hair_back" }!.order < headLayer.order, "hair back is drawn behind the head")
+    check(build.layers.first { $0.name == "hair" }!.order > headLayer.order, "fringe is drawn in front of the head")
+    check(headLayer.bounds.width < 150 * 1.2, "head unchanged by the look")
+    let bodyShape = build.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
+    check(bodyShape == "#27408B", "a full garment recolours the body (\(bodyShape))")
+    // every look part stays inside the character's box for every style
+    let failuresBefore = failures
+    for hair in ["long", "short", "ponytail", "bun", "twintails", "spiky", "curly", "none", "bogus"] {
+        for hat in ["cap", "beanie", "crown", "bow", "witch", "headband", "none"] {
+            for outfitStyle in ["school", "sailor", "hoodie", "suit", "dress", "scarf", "bowtie", "tshirt"] {
+                let b = CharacterFactory.make(CharacterSpec(preset: .robot, scale: 0.8, position: Vec2(200, 700), look: Look(hair: hair, outfit: outfitStyle, hat: hat, glasses: "sun")))
+                var ok = true
+                for l in b.layers where ["hair_back", "hair", "outfit", "hat", "glasses"].contains(l.name) {
+                    let c = l.bounds.center
+                    if !(abs(c.x - 200) < 220 && abs(c.y - 700) < 520 && l.bounds.width.isFinite && l.bounds.width > 0 && l.bounds.width < 700) { ok = false }
+                }
+                if !ok { failures += 1; print("FAIL look bounds \(hair)/\(hat)/\(outfitStyle)") }
+            }
+        }
+    }
+    check(failures == failuresBefore, "all hair / hat / outfit combinations stay on the character")
+    // spec round trip, including data saved before looks existed
+    let data = try JSONEncoder().encode(spec)
+    let decoded = try JSONDecoder().decode(CharacterSpec.self, from: data)
+    check(decoded.look?.hair == "twintails", "CharacterSpec round trip keeps the look")
+    let old = try JSONDecoder().decode(CharacterSpec.self, from: Data(#"{"preset":"cat","name":"Neko","bodyHex":"#D9A066","bellyHex":"#FFF1DC","accentHex":"#FF6B6B","eyeHex":"#3BA55C","scale":1,"position":{"x":0,"y":0}}"#.utf8))
+    check(old.look == nil && old.preset == .cat, "old CharacterSpec JSON still decodes")
+    // dress up a character that is already on stage
+    var p = SampleProject.character(.blob)
+    let stageHead = p.layers.first { $0.tags.contains("head") }!
+    let before = p.layers.count
+    let n1 = CharacterFactory.dressUp(tokens: ["hair": "long", "hairColor": "#00C896", "outfit": "sailor", "hat": "beanie", "glasses": "square"], head: stageHead, into: &p)
+    check(n1 == 5 && p.layers.count == before + 5, "dress-up adds five parts (\(n1), \(p.layers.count - before))")
+    let hb = p.layers.first { $0.name == "hair_back" }!
+    check(hb.order < stageHead.order, "dress-up hair goes behind the head")
+    let dh = p.layers.first { $0.name == "hair" }!
+    check(abs(dh.bounds.center.x - stageHead.bounds.center.x) < 40 && abs(dh.bounds.center.y - stageHead.bounds.center.y) < 60, "dress-up hair lands on the head (\(dh.bounds.center)) vs \(stageHead.bounds.center)")
+    let hairShapes = p.layers.first { $0.name == "hair_back" }!.art!.shapes
+    check(hairShapes.contains { $0.fillHex == "#00C896" }, "dress-up hair colour")
+    let n2 = CharacterFactory.dressUp(tokens: ["hat": "none", "glasses": "none", "outfit": "scarf"], head: stageHead, into: &p)
+    check(n2 == 1 && p.layers.filter { ["hat", "glasses"].contains($0.name) }.isEmpty && p.layers.first { $0.name == "outfit" } != nil, "dress-up removes and swaps parts (\(n2))")
+    let countBeforeColour = p.layers.count
+    _ = CharacterFactory.dressUp(tokens: ["hairColor": "#FFD700"], head: stageHead, into: &p)
+    check(p.layers.count == countBeforeColour && p.layers.first { $0.name == "hair_back" }!.art!.shapes.contains { $0.fillHex == "#FFD700" }, "hair colour alone recolours the existing hair")
+}
+
+// ---------- AI-built scenes ----------
+do {
+    check(SceneComposer.themes.count == 12, "twelve scene themes (\(SceneComposer.themes.count))")
+    check(SceneComposer.theme(matching: "搭一个雨夜街道的场景")?.id == "rain_night" && SceneComposer.theme(matching: "换个森林背景")?.id == "forest", "theme by keyword")
+    check(SceneComposer.theme(matching: "下雨的教室")?.id == "classroom" && SceneComposer.theme(matching: "去天台看夜景")?.id == "night_roof", "theme by keyword 2")
+    check(SceneComposer.theme(matching: "海边日落")?.id == "sunset_beach" && SceneComposer.theme(matching: "赛博朋克的街道")?.id == "cyberpunk", "theme by keyword 3")
+    for theme in SceneComposer.themes {
+        var p = SampleProject.blank()
+        CharacterFactory.insert(CharacterSpec(preset: .blob, position: Vec2(540, 1500)), into: &p)
+        let characterLayers = p.layers.count
+        let n = SceneComposer.build(theme, into: &p)
+        let sceneLayers = p.layers.filter { $0.tags.contains("scene") }
+        var inCanvas = true
+        for l in sceneLayers where l.kind == .vector {
+            let b = l.bounds
+            if !(b.minX.isFinite && b.minX > -260 && b.maxX < p.canvasWidth + 260 && b.minY > -260 && b.maxY < p.canvasHeight + 260) { inCanvas = false }
+        }
+        check(n >= 2 && sceneLayers.count == n && p.layers.count == characterLayers + n && p.backgroundGradient != nil && inCanvas && sceneLayers.contains { $0.name == "scene_bg" },
+              "theme \(theme.id): \(n) layers, gradient, inside the canvas")
+        if let weather = theme.weather {
+            check(sceneLayers.contains { $0.kind == .particle && $0.particle?.kind == weather }, "theme \(theme.id) default weather \(weather)")
+        }
+        let behind = sceneLayers.first { $0.name == "scene_bg" }!
+        check(behind.order < p.layers.first { $0.name == "head" }!.order, "theme \(theme.id) scenery is behind the characters")
+    }
+    // replacing a scene, weather overrides
+    var p = SampleProject.blank()
+    _ = SceneComposer.build(SceneComposer.theme(id: "forest")!, into: &p)
+    let forestCount = p.layers.filter { $0.tags.contains("scene") }.count
+    var options = SceneOptions()
+    options.weather = "petals"
+    options.count = 12
+    _ = SceneComposer.build(SceneComposer.theme(id: "classroom")!, into: &p, options: options)
+    let now = p.layers.filter { $0.tags.contains("scene") }
+    let particle = now.first { $0.kind == .particle }
+    check(now.allSatisfy { $0.name != "scene_glow_1" } && particle?.particle?.kind == "petals" && particle?.particle?.count == 12, "scene replaces the old one; weather override (\(particle?.particle?.kind ?? "-"))")
+    options.weather = "none"
+    _ = SceneComposer.build(SceneComposer.theme(id: "space")!, into: &p, options: options)
+    check(p.layers.filter { $0.tags.contains("scene") }.allSatisfy { $0.kind != .particle } && forestCount > 0, "weather none clears the sky")
+    // through the planner + apply
+    let svc = BuiltInPlannerService()
+    var q = SampleProject.blank()
+    let plan1 = try await svc.plan(prompt: "搭一个雨夜街道的场景", context: PlannerContext(project: q))
+    check(plan1.actions.contains { $0.preset == "scene" && $0.text == "rain_night" }, "builtin: scene action \(plan1.actions.map { $0.preset })")
+    check(plan1.actions.filter { $0.preset == "particles" }.isEmpty, "builtin: scene weather is not added twice")
+    _ = ActionApplier.apply(plan1, to: &q, at: 0)
+    check(q.backgroundGradient != nil && q.layers.filter { $0.kind == .particle && $0.particle?.kind == "rain" }.count == 1, "apply scene plan (one rain layer)")
+    let plan2 = try await svc.plan(prompt: "下雨的森林，再加一个机器人", context: PlannerContext(project: q))
+    check(plan2.actions.contains { $0.preset == "scene" && $0.text == "forest" && $0.shape == "rain" } && plan2.actions.contains { $0.preset == "character" && $0.shape == "robot" }, "builtin: rainy forest + robot \(plan2.actions.map { $0.preset })")
+    let plan3 = try await svc.plan(prompt: "换成教室背景，不要下雨", context: PlannerContext(project: q))
+    check(plan3.actions.first { $0.preset == "scene" }?.shape == "none", "builtin: no weather (\(plan3.actions.first { $0.preset == "scene" }?.shape ?? "nil"))")
+    // templates
+    let all = SceneTemplates.all()
+    check(all.count == 18 && all.filter { $0.id.hasPrefix("scene_") }.allSatisfy { $0.build().layers.contains { layer in layer.tags.contains("scene") } }, "scene templates (\(all.count))")
+}
+
+// ---------- AI-built characters through the chat rules ----------
+do {
+    func act(_ prompt: String, motion: Bool = false) -> [ActionSpec] {
+        ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: [], duration: 5, hasMotion: motion)
+    }
+    let c1 = act("加一个红头发戴眼镜穿校服的女孩，叫小樱，站在左边").first { $0.preset == "character" }
+    let h1 = ActionHint.parse(c1?.hint ?? "")
+    check(c1 != nil && c1?.shape == "blob" && c1?.text == "小樱" && h1["hair"] == "long" && h1["haircolor"] == "#FF453A" && h1["outfit"] == "school" && h1["glasses"] == "round" && h1["pos"] == "left",
+          "chat: make a girl with hair, glasses and a uniform (\(c1?.hint ?? "nil"))")
+    let c2 = act("加一个蓝色的机器人").first { $0.preset == "character" }
+    check(c2?.shape == "robot" && c2?.color == "#0A84FF" && (c2?.hint ?? "") == "", "chat: blue robot (body \(c2?.color ?? "-"))")
+    let c3 = act("来一只黑猫，戴顶红色的毛线帽").first { $0.preset == "character" }
+    let h3 = ActionHint.parse(c3?.hint ?? "")
+    check(c3?.shape == "cat" && c3?.color == "#111111" && h3["hat"] == "beanie" && h3["hatcolor"] == "#FF453A", "chat: black cat with a red beanie (\(c3?.hint ?? "nil"))")
+    check(act("加一个笑容").filter { $0.preset == "character" || $0.preset == "dressup" }.isEmpty, "chat: a smile is not a new character")
+    let d1 = act("给角色戴顶帽子，换个双马尾").first { $0.preset == "dressup" }
+    let hd = ActionHint.parse(d1?.hint ?? "")
+    check(d1 != nil && hd["hat"] == "cap" && hd["hair"] == "twintails", "chat: dress up the character on stage (\(d1?.hint ?? "nil"))")
+    let d2 = act("摘掉眼镜，不戴帽子").first { $0.preset == "dressup" }
+    let hd2 = ActionHint.parse(d2?.hint ?? "")
+    check(hd2["glasses"] == "none" && hd2["hat"] == "none", "chat: take things off (\(d2?.hint ?? "nil"))")
+    check(act("挥挥手").filter { $0.preset == "dressup" }.isEmpty && act("跳个舞").filter { $0.preset == "character" }.isEmpty, "chat: motions do not trigger looks")
+    // end to end: create → dress up → recolour hair
+    var p = SampleProject.blank()
+    let svc = BuiltInPlannerService()
+    let plan = try await svc.plan(prompt: "加一个红头发戴眼镜穿校服的女孩，叫小樱", context: PlannerContext(project: p))
+    _ = ActionApplier.apply(plan, to: &p, at: 0)
+    check(p.layers.contains { $0.name == "hair" } && p.layers.contains { $0.name == "glasses" } && p.layers.contains { $0.name == "outfit" } && p.bones.contains { $0.name == "head" },
+          "chat end to end: character with look \(p.layers.map { $0.name }.filter { ["hair", "hair_back", "glasses", "outfit", "hat"].contains($0) })")
+    let hairBefore = p.layers.first { $0.name == "hair_back" }!.art!.shapes[0].fillHex
+    let plan2 = try await svc.plan(prompt: "把头发改成金色，再戴顶蓝色的鸭舌帽", context: PlannerContext(project: p))
+    _ = ActionApplier.apply(plan2, to: &p, at: 0)
+    let hairAfter = p.layers.first { $0.name == "hair_back" }!.art!.shapes[0].fillHex
+    let hat = p.layers.first { $0.name == "hat" }
+    check(hairBefore == "#FF453A" && hairAfter == "#FFD700" && hat != nil && hat!.art!.shapes[0].fillHex.hasPrefix("#"), "chat end to end: hair \(hairBefore) → \(hairAfter), hat \(hat?.art?.shapes[0].fillHex ?? "none")")
+    let bodyFill = p.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
+    check(bodyFill != "#FFD700", "recolouring hair leaves the body alone (\(bodyFill))")
+}
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

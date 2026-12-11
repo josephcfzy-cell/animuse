@@ -99,6 +99,8 @@ public struct ParticleSettings: Codable, Hashable {
         case "bubbles", "气泡": p.kind = "bubbles"; p.drift = Vec2(20, -220); p.count = 30; p.twinkle = false; p.sizeMin = 0.3; p.sizeMax = 0.9; p.spin = 0
         case "hearts", "爱心", "心": p.kind = "hearts"; p.drift = Vec2(0, -160); p.count = 24; p.twinkle = true; p.sizeMin = 0.3; p.sizeMax = 0.8; p.spin = 15
         case "fireflies", "萤火": p.kind = "fireflies"; p.drift = Vec2(10, -20); p.count = 36; p.twinkle = true; p.sizeMin = 0.2; p.sizeMax = 0.5; p.spin = 0
+        case "leaves", "落叶", "叶子": p.kind = "leaves"; p.drift = Vec2(150, 250); p.count = 26; p.twinkle = false; p.sizeMin = 0.4; p.sizeMax = 0.9; p.spin = 90
+        case "petals", "花瓣", "樱花": p.kind = "petals"; p.drift = Vec2(90, 160); p.count = 30; p.twinkle = false; p.sizeMin = 0.35; p.sizeMax = 0.8; p.spin = 60
         default: break
         }
         return p

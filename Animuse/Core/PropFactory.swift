@@ -204,8 +204,8 @@ public enum ClothRigger {
 
 /// Parametric props and particle sprites, centred on the origin with radius ≈ 50.
 public enum PropFactory {
-    public static let names = ["star", "heart", "arrow", "bubble", "cloud", "bolt", "sparkle", "dot", "ring", "drop", "snowflake", "flower", "moon", "note"]
-    public static let labels: [String: String] = ["star": "星星", "heart": "爱心", "arrow": "箭头", "bubble": "对话气泡", "cloud": "云朵", "bolt": "闪电", "sparkle": "闪光", "dot": "圆点", "ring": "圆环", "drop": "雨滴", "snowflake": "雪花", "flower": "小花", "moon": "月亮", "note": "音符"]
+    public static let names = ["star", "heart", "arrow", "bubble", "cloud", "bolt", "sparkle", "dot", "ring", "drop", "snowflake", "flower", "moon", "note", "leaf", "petal"]
+    public static let labels: [String: String] = ["star": "星星", "heart": "爱心", "arrow": "箭头", "bubble": "对话气泡", "cloud": "云朵", "bolt": "闪电", "sparkle": "闪光", "dot": "圆点", "ring": "圆环", "drop": "雨滴", "snowflake": "雪花", "flower": "小花", "moon": "月亮", "note": "音符", "leaf": "叶", "petal": "花瓣"]
 
     public static func normalized(_ name: String) -> String {
         let n = name.lowercased()
@@ -270,6 +270,11 @@ public enum PropFactory {
             add(Shapes.circle(center: .zero, r: 16), "#FFE3B3", stroke: dark, width: 3, gradient: nil)
         case "moon":
             add(moonShape(), "#FFE9A8", stroke: "#E3B85C")
+        case "leaf":
+            add(leafShape(), colorHex, stroke: dark, width: 2, gradient: nil)
+            add(Shapes.line(Vec2(46, -38), Vec2(-46, 38)), "#00000000", stroke: dark, width: 2, gradient: nil)
+        case "petal":
+            add(petalShape(), colorHex, stroke: dark, width: 2, gradient: Gradient(fromHex: HexColor.lighter(colorHex, 0.35), toHex: colorHex, angleDeg: 90))
         case "note":
             add(Shapes.ellipse(center: Vec2(-18, 28), rx: 16, ry: 12), colorHex)
             add(Shapes.rect(Rect(minX: -6, minY: -46, maxX: 2, maxY: 30)), colorHex, stroke: nil, width: 0, gradient: nil)
@@ -288,6 +293,24 @@ public enum PropFactory {
             pts.append(Vec2(cos(a) * r, sin(a) * r))
         }
         return Shapes.polygon(pts)
+    }
+
+    /// Pointed leaf built from two mirrored cubic curves, plus a vein.
+    public static func leafShape() -> [PathCommand] {
+        let a = Vec2(46, -38), b = Vec2(-46, 38)
+        let d = (b - a).normalized, n = Vec2(-d.y, d.x)
+        return [.move(a),
+                .cubic(c1: a + d * 40 + n * 34, c2: b - d * 40 + n * 34, to: b),
+                .cubic(c1: b - d * 40 - n * 34, c2: a + d * 40 - n * 34, to: a),
+                .close]
+    }
+
+    /// Round-topped petal with a pointed base.
+    public static func petalShape() -> [PathCommand] {
+        [.move(Vec2(0, 44)),
+         .cubic(c1: Vec2(-52, 6), c2: Vec2(-30, -46), to: Vec2(0, -44)),
+         .cubic(c1: Vec2(30, -46), c2: Vec2(52, 6), to: Vec2(0, 44)),
+         .close]
     }
 
     public static func heartShape(size s: Double) -> [PathCommand] {
@@ -324,6 +347,8 @@ public enum PropFactory {
         case "confetti", "彩纸", "纸屑": return VectorArt(shapes: [VectorShape(fillHex: colorHex ?? "#FFD60A", strokeHex: nil, commands: Shapes.rect(Rect(minX: -14, minY: -9, maxX: 14, maxY: 9)))])
         case "bubbles", "气泡": return art("ring", colorHex: colorHex ?? "#CFE9FF")
         case "fireflies", "萤火": return art("dot", colorHex: colorHex ?? "#FFF3A8")
+        case "leaves", "落叶", "叶子": return art("leaf", colorHex: colorHex ?? "#7CB342")
+        case "petals", "花瓣", "樱花": return art("petal", colorHex: colorHex ?? "#FFB3C8")
         default: return art("dot", colorHex: colorHex ?? "#FFFFFF")
         }
     }

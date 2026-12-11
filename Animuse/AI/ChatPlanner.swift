@@ -18,7 +18,7 @@ public enum ChatPlanner {
         "save_action": "保存动作", "apply_action": "复用动作", "cycle": "循环", "svg": "矢量图形", "bind": "自动绑骨", "autorig": "单图绑骨",
         "remove": "删除", "weights": "刷权重", "autoweights": "修权重", "constraint": "角度限制", "marker": "标记", "scatter": "散布",
         "cloth": "布料", "template": "场景模板", "modifier": "关键帧修饰", "retime": "变速", "speed": "变速", "iktarget": "IK 手柄",
-        "blend": "混合模式", "mask": "图层蒙版", "cutout": "去背景", "clip": "片段设置", "transform": "调整位置大小", "recolor": "换颜色", "raw": "摆姿势",
+        "blend": "混合模式", "mask": "图层蒙版", "cutout": "去背景", "clip": "片段设置", "transform": "调整位置大小", "scene": "换了场景", "dressup": "换了造型", "recolor": "换颜色", "raw": "摆姿势",
     ]
 
     // MARK: - Matching
@@ -158,7 +158,9 @@ public enum ChatPlanner {
                 a.color = hex
                 a.target = namedTarget(text, layerNames: layerNames)
                 if before.contains("衣服") { a.target = "body" }
-                if before.contains("头发") { a.hint = "hair" }
+                if before.contains("头发") { a.target = "hair" }
+                if before.contains("帽") { a.target = "hat" }
+                if before.contains("裙") || before.contains("校服") || before.contains("围巾") || before.contains("西装") { a.target = "outfit" }
                 out.append(a)
             }
         }
@@ -193,6 +195,99 @@ public enum ChatPlanner {
             out.append(a)
         }
 
+        // ---- Whole places: "搭一个雨夜街道的场景", "换个森林背景", "下雨的森林"
+        if let theme = SceneComposer.theme(matching: text), !has(["模板", "template"]) {
+            let sceneWords = ["场景", "背景", "环境", "画面", "地方", "scene", "background", "setting", "place"]
+            let sceneVerbs = ["搭", "建", "换", "来", "变", "设", "生成", "布置", "摆", "放", "去", "站", "build", "make", "change", "set", "switch"]
+            if sceneWords.contains(where: { text.contains($0) }) || sceneVerbs.contains(where: { text.contains($0) }) {
+                var a = ActionSpec()
+                a.preset = "scene"
+                a.text = theme.id
+                if let kind = weatherKind(in: text) { a.shape = kind }
+                if has(["不下雨", "不要雨", "不要下雨", "雨停", "别下雨", "别再下雨", "不下雪", "不要下雪", "雪停", "别下雪", "no rain", "no snow", "stop the rain"]) { a.shape = "none" }
+                out.append(a)
+            }
+        }
+
+        // ---- Make a character ("加一个红头发戴眼镜穿校服的女孩") or dress up the one on stage ("给角色戴顶帽子")
+        do {
+            let person = ["角色", "机器人", "女孩", "男孩", "小姑娘", "小男孩", "小朋友", "小人", "人物", "伙伴", "朋友", "主角", "公主", "猫", "巫师", "忍者",
+                          "hero", "robot", "cat", "girl", "boy", "character", "princess", "wizard", "ninja"]
+            let addVerb = ["加一个", "加个", "加一位", "新建一个", "新建个", "来一个", "来个", "再来一个", "创建", "做一个", "做个", "生成一个", "生成个", "添加", "再放一个", "来一只", "加一只", "来一位", "画一个", "画一只", "画个", "add ", "create ", "new ", "make a", "spawn"]
+            let making = person.contains { text.contains($0) } && addVerb.contains { text.contains($0) }
+            let recolourPhrase = text.range(of: #"(改成|换成|变成|涂成|染成)"#, options: .regularExpression) != nil
+            // Which colour belongs to which part is decided by the words right after the colour.
+            let hairAnchors = ["头发", "发色", "hair"]
+            let hatAnchors = ["帽", "皇冠", "王冠", "蝴蝶结", "发箍", "发夹", "发卡", "hat", "crown"]
+            let outfitAnchors = ["校服", "制服", "水手服", "海军领", "连帽衫", "卫衣", "帽衫", "西装", "礼服", "裙", "围巾", "披肩", "领结", "领带", "t恤", "体恤", "衣服", "wear", "dress", "suit", "scarf"]
+            var hairHex: String?, hatHex: String?, outfitHex: String?, bodyHex: String?
+            for (word, hex) in ColorNames.table.sorted(by: { $0.0.count > $1.0.count }) {
+                var from = text.startIndex
+                while let r = text.range(of: word, range: from..<text.endIndex) {
+                    from = r.upperBound
+                    let after = String(text[r.upperBound...].prefix(5))
+                    let before = String(text[..<r.lowerBound].suffix(2))
+                    if hairHex == nil, after.hasPrefix("发") || hairAnchors.contains(where: { after.contains($0) }) { hairHex = hex }
+                    else if hatHex == nil, hatAnchors.contains(where: { after.contains($0) }) { hatHex = hex }
+                    else if outfitHex == nil, outfitAnchors.contains(where: { after.contains($0) }) || before.contains("穿") { outfitHex = hex }
+                    else if bodyHex == nil { bodyHex = hex }
+                }
+            }
+            func pick(_ table: [CharacterParts.Style]) -> String? {
+                var best: (String, Int)?
+                for st in table {
+                    for label in st.labels where text.contains(label.lowercased()) {
+                        if best == nil || label.count > best!.1 { best = (st.id, label.count) }
+                    }
+                }
+                return best?.0
+            }
+            var hairToken = pick(CharacterParts.hairStyles)
+            var hatToken = pick(CharacterParts.hats)
+            let outfitToken = pick(CharacterParts.outfits)
+            var glassesToken: String?
+            if has(["眼镜", "glasses"]) { glassesToken = "round" }
+            if has(["墨镜", "太阳镜", "sunglasses"]) { glassesToken = "sun" }
+            if has(["方框", "黑框", "square glasses"]) { glassesToken = "square" }
+            if has(["摘掉眼镜", "摘眼镜", "不戴眼镜", "不要眼镜", "拿下眼镜"]) { glassesToken = "none" }
+            if has(["不戴帽子", "摘掉帽子", "摘帽子", "脱帽", "不要帽子", "摘掉皇冠"]) { hatToken = "none" }
+            if has(["剪光", "光头", "剃头", "剃光"]) { hairToken = "none" }
+            if has(["剪短", "头发剪短", "短发剪"]) { hairToken = "short" }
+            // A bare colour with "把头发改成金色" is handled by the recolour rule; do not also rebuild the hair.
+            if hairToken == nil, recolourPhrase { hairHex = nil }
+            var kind = "blob"
+            if has(["机器人", "robot"]) { kind = "robot" } else if has(["猫", "cat"]) { kind = "cat" }
+            var name: String?
+            if let m = text.range(of: #"(?:叫|名字叫|命名为|取名|叫作)\s*([\p{Han}A-Za-z0-9_·]{1,8})"#, options: .regularExpression) {
+                let raw = String(text[m])
+                let value = raw.replacingOccurrences(of: #"^(?:名字叫|命名为|取名|叫作|叫)\s*"#, with: "", options: .regularExpression)
+                name = trimTail(value)
+            }
+            var pos: String?
+            if has(["左边", "靠左", "左侧", "left side"]) { pos = "left" }
+            else if has(["右边", "靠右", "右侧", "right side"]) { pos = "right" }
+            else if has(["中间", "正中", "center", "middle"]) { pos = "center" }
+            // A colour without a style still needs hair: long for a girl, short otherwise.
+            if hairToken == nil, hairHex != nil { hairToken = has(["女孩", "公主", "girl", "princess", "queen"]) ? "long" : "short" }
+            let tokens: [(String, String?)] = [("hair", hairToken), ("hairColor", hairHex), ("outfit", outfitToken), ("outfitColor", outfitHex),
+                                               ("hat", hatToken), ("hatColor", hatHex), ("glasses", glassesToken), ("pos", pos)]
+            let hint = ActionHint.format(tokens)
+            if making {
+                var a = ActionSpec()
+                a.preset = "character"
+                a.shape = kind
+                a.text = name ?? ""
+                a.color = bodyHex ?? ""
+                a.hint = hint
+                out.append(a)
+            } else if !hint.isEmpty {
+                var a = ActionSpec()
+                a.preset = "dressup"
+                a.hint = hint
+                out.append(a)
+            }
+        }
+
         // Small talk gets a spoken answer instead of an action.
         if has(["你好", "嗨", "在吗", "hello", "hi ", "hey"]) && !hasMotion && !has(["动画", "角色"]) {
             var a = ActionSpec(); a.preset = "say"; a.text = "你好！告诉我你想要什么动画，比如「让角色挥挥手，然后跳两下」。"; out.append(a)
@@ -213,6 +308,24 @@ public enum ChatPlanner {
             }
         }
         return dedupe(out)
+    }
+
+    /// Cuts trailing conjunctions off a name taken from "叫小樱，然后…".
+    static func trimTail(_ value: String) -> String {
+        var v = value.trimmingCharacters(in: .whitespaces)
+        for stop in ["，", ",", "然后", "接着", "并", "而且", "再", "站在", "靠", "走", "跳", "笑", "挥", "。", "！", "!", "?", "？", "的"] {
+            if let r = v.range(of: stop) { v = String(v[..<r.lowerBound]) }
+        }
+        return v.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Weather named in the sentence, as a particle kind.
+    static func weatherKind(in text: String) -> String? {
+        let table: [(String, String)] = [("花瓣", "petals"), ("樱花", "petals"), ("落叶", "leaves"), ("叶子", "leaves"), ("下雪", "snow"), ("下雪了", "snow"), ("雪花", "snow"),
+                                         ("下雨", "rain"), ("雨滴", "rain"), ("raining", "rain"), ("萤火", "fireflies"), ("fireflies", "fireflies"),
+                                         ("彩纸", "confetti"), ("confetti", "confetti"), ("泡泡", "bubbles"), ("气泡", "bubbles"), ("爱心", "hearts"),
+                                         ("星星", "stars"), ("star", "stars"), ("满天星", "stars"), ("雪", "snow"), ("雨", "rain")]
+        return table.first { text.contains($0.0) }?.1
     }
 
     /// The character (empty target) unless the request names an existing layer.
@@ -287,6 +400,7 @@ public enum ChatPlanner {
         if presets.contains(where: { MotionLibrary.bonePresets.contains($0) || MotionLibrary.layerPresets.contains($0) }) {
             return ["再来一次", "慢一点", "加个表情", "导出 GIF"]
         }
+        if presets.contains("scene") { return ["让角色在场景里走两步", "下点雨", "镜头慢慢推近", "导出 GIF"] }
         if presets.contains("character") || presets.contains("project") { return ["让角色挥挥手", "跳个舞", "换成夜空背景", "导出 GIF"] }
         if presets.contains("import") { return ["让它挥挥手", "给它配上跑步", "换成夜空背景", "导出 GIF"] }
         return Array(initialSuggestions.shuffled().prefix(4))

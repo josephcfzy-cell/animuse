@@ -18,6 +18,7 @@ public enum ScenePlanner {
         ("气泡上升", "bubbles"), ("上升的气泡", "bubbles"), ("bubbles", "bubbles"),
         ("飘爱心", "hearts"), ("爱心飘", "hearts"), ("漂浮爱心", "hearts"), ("hearts float", "hearts"),
         ("萤火", "fireflies"), ("fireflies", "fireflies"),
+        ("落叶", "leaves"), ("叶子", "leaves"), ("leaf", "leaves"), ("leaves", "leaves"), ("花瓣", "petals"), ("樱花", "petals"), ("petal", "petals"), ("petals", "petals"),
     ]
     static let props: [(String, String)] = [
         ("星星", "star"), ("star", "star"), ("爱心", "heart"), ("心形", "heart"), ("heart", "heart"),
@@ -58,13 +59,13 @@ public enum ScenePlanner {
         let layerTarget = layerNames.first { n in !n.isEmpty && !generic.contains(n.lowercased()) && text.contains(n.lowercased()) } ?? ""
         let color = firstColor(text)
 
-        for (word, kind) in particles { for r in all(word) where !(nearAdd(text, r) && ["星星", "爱心", "雪花", "气泡"].contains(word)) {
+        for (word, kind) in particles { for r in all(word) where !(nearAdd(text, r) && ["星星", "爱心", "雪花", "气泡", "花瓣", "叶子"].contains(word)) {
             var a = ActionSpec(); a.preset = "particles"; a.shape = kind; a.color = color ?? ""; a.start = 0; a.duration = 0
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
         // Mentioning an existing layer's name ("把云朵设成正片叠底") references it – it must not create a second cloud.
         let knownLayers = Set(layerNames.map { $0.lowercased() })
-        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain"].contains(word)) && !nearScatter(text, r) {
+        for (word, shape) in props where !knownLayers.contains(word) { for r in all(word) where (nearAdd(text, r) || !["星星", "爱心", "雪花", "气泡", "rain", "花瓣", "树叶", "落叶", "叶子"].contains(word)) && !nearScatter(text, r) {
             var a = ActionSpec(); a.preset = "prop"; a.shape = shape; a.color = color ?? ""; a.duration = 1.5
             out.append(SceneMatch(range: r, spec: a, advance: 0.4))
         } }

@@ -16,9 +16,11 @@ public struct CharacterSpec: Codable, Hashable {
     public var scale: Double
     /// Root (hips) position in canvas coordinates.
     public var position: Vec2
+    /// Hair / outfit / hat / glasses. nil = the bare factory character.
+    public var look: Look?
 
     public init(preset: Preset = .blob, name: String? = nil, bodyHex: String? = nil, bellyHex: String? = nil,
-                accentHex: String? = nil, eyeHex: String? = nil, scale: Double = 1, position: Vec2 = Vec2(540, 1500)) {
+                accentHex: String? = nil, eyeHex: String? = nil, scale: Double = 1, position: Vec2 = Vec2(540, 1500), look: Look? = nil) {
         self.preset = preset
         self.name = name ?? preset.displayName
         self.bodyHex = bodyHex ?? Self.defaults(preset).bodyHex
@@ -27,6 +29,7 @@ public struct CharacterSpec: Codable, Hashable {
         self.eyeHex = eyeHex ?? Self.defaults(preset).eyeHex
         self.scale = scale
         self.position = position
+        self.look = look
     }
 
     public static func defaults(_ p: Preset) -> CharacterSpec {
@@ -88,6 +91,9 @@ public enum CharacterFactory {
             VectorShape(fillHex: fill, strokeHex: stroke, strokeWidth: width * s, commands: placeAll(cmds), opacity: opacity)
         }
         func capsule(_ a: Vec2, _ b: Vec2, _ w: Double) -> [PathCommand] { Shapes.capsule(from: a, to: b, width: w) }
+        func part(_ p: CharacterParts.Part) -> VectorShape {
+            shape(p.cmds, p.fill, stroke: p.stroke, width: p.width, opacity: p.opacity)
+        }
         /// Shapes whose points are already in canvas space (rig heads and tails carry the character position):
         /// placing them again would offset them by the character position a second time.
         func shapeWorld(_ cmds: [PathCommand], _ fill: String, stroke: String? = nil, width: Double = 0, opacity: Double = 1) -> VectorShape {
@@ -95,7 +101,9 @@ public enum CharacterFactory {
         }
 
         var rig = RigBuilder()
-        let body = spec.bodyHex, belly = spec.bellyHex, accent = spec.accentHex, eye = spec.eyeHex
+        var body = spec.bodyHex
+        if let lk = spec.look, CharacterParts.fullGarments.contains(lk.outfit), !lk.outfitHex.isEmpty { body = lk.outfitHex }
+        let belly = spec.bellyHex, accent = spec.accentHex, eye = spec.eyeHex
         let shade = HexColor.darker(body, 0.18), outline = HexColor.darker(body, 0.45)
 
         // Skeleton (local coordinates, y down, character faces the viewer, +x = screen right = character's left side)
@@ -173,12 +181,24 @@ public enum CharacterFactory {
                               shape(Shapes.circle(center: Vec2(0, -70), r: 9), accent)], bones: [hips.id, spine.id], mode: .smooth, tags: ["body"])
         }
 
+        // ---- Outfit (collar, tie, skirt, scarf…) sits on the torso
+        if let lk = spec.look, !lk.outfit.isEmpty, lk.outfit != "none" {
+            let parts = CharacterParts.outfit(lk.outfit, colour: lk.outfitHex, outline: outline, accent: accent)
+            if !parts.isEmpty { addLayer("outfit", parts.map(part), bones: [spine.id], tags: ["outfit"]) }
+        }
+
         // ---- Arms
         for (upper, fore, side) in [(armLU, armLF, "left"), (armRU, armRF, "right")] {
             let sh = rig.head(upper), el = rig.tail(upper), wr = rig.tail(fore)
             addLayer("arm_\(side)_upper", [shapeWorld(capsule(sh, el, 28 * s), body, stroke: outline, width: 3)], bones: [upper.id], tags: ["arm", side])
             addLayer("arm_\(side)_fore", [shapeWorld(capsule(el, wr, 26 * s), body, stroke: outline, width: 3),
                                           shapeWorld(Shapes.circle(center: wr, r: 16 * s), HexColor.lighter(body, 0.25), stroke: outline, width: 3)], bones: [fore.id], tags: ["arm", "hand", side])
+        }
+
+        // ---- Hair behind the head (drawn first so the face stays on top)
+        if let lk = spec.look, !lk.hair.isEmpty, lk.hair != "none" {
+            let back = CharacterParts.hairBack(lk.hair, colour: lk.hairColour, outline: outline)
+            if !back.isEmpty { addLayer("hair_back", back.map(part), bones: [head.id], tags: ["hair"]) }
         }
 
         // ---- Head
@@ -239,6 +259,18 @@ public enum CharacterFactory {
         }
         addLayer("face_extras", extras, bones: [head.id], tags: ["face", "brows"])
 
+        // ---- Hair in front, then head-wear and glasses
+        if let lk = spec.look, !lk.hair.isEmpty, lk.hair != "none" {
+            addLayer("hair", CharacterParts.hairFront(lk.hair, colour: lk.hairColour, outline: outline).map(part), bones: [head.id], tags: ["hair"])
+        }
+        if let lk = spec.look, !lk.hat.isEmpty, lk.hat != "none" {
+            let parts = CharacterParts.hat(lk.hat, colour: lk.hatColour, outline: outline)
+            if !parts.isEmpty { addLayer("hat", parts.map(part), bones: [head.id], tags: ["hat"]) }
+        }
+        if let lk = spec.look, !lk.glasses.isEmpty, lk.glasses != "none" {
+            addLayer("glasses", CharacterParts.glasses(lk.glasses).map(part), bones: [head.id], tags: ["glasses"])
+        }
+
         // ---- Mouth (switch: index = lip-sync level)
         let mc = Vec2(0, eyeY + 40)
         var mouths: [(String, [VectorShape])] = []
@@ -265,6 +297,65 @@ public enum CharacterFactory {
         addSwitch("mouth", tags: ["mouth", "face"], children: mouths)
 
         return CharacterBuild(layers: layers, bones: rig.bones)
+    }
+
+    /// Adds or replaces hair / outfit / hat / glasses on a character that is already on stage.
+    /// The parts are mapped from local space through the head layer's bounds, so it fits any factory character.
+    @discardableResult
+    public static func dressUp(tokens: [String: String], head headLayer: Layer, into project: inout Project) -> Int {
+        guard let headBoneID = headLayer.boundBoneIDs.first else { return 0 }
+        var look = Look()
+        look.apply(tokens: tokens)
+        let spineBone = project.bone(headBoneID)?.parentID
+        let owns: (Layer) -> Bool = { l in
+            l.boundBoneIDs.contains { $0 == headBoneID || $0 == spineBone }
+        }
+        // A colour alone (no style named) just recolours the hair that is already there.
+        if look.hair.isEmpty, !look.hairHex.isEmpty {
+            for i in project.layers.indices where ["hair", "hair_back"].contains(project.layers[i].name) && owns(project.layers[i]) {
+                guard var art = project.layers[i].art else { continue }
+                for j in art.shapes.indices where ActionApplier.isBodyColour(art.shapes[j].fillHex) {
+                    art.shapes[j].fillHex = look.hairHex
+                }
+                project.layers[i].art = art
+            }
+        }
+        var remove: Set<String> = []
+        if !look.hair.isEmpty { remove.formUnion(["hair_back", "hair"]) }
+        if !look.hat.isEmpty { remove.insert("hat") }
+        if !look.glasses.isEmpty { remove.insert("glasses") }
+        if !look.outfit.isEmpty { remove.insert("outfit") }
+        project.layers.removeAll { remove.contains($0.name) && $0.kind == .vector && owns($0) }
+
+        let b = headLayer.bounds
+        let k = max(0.2, b.width / 128)
+        // Local (0, -238) is the middle of the head at scale 1.
+        let m = AffineTransform.translation(Vec2(b.center.x, b.center.y + 238 * k)) * AffineTransform.scale(k, k)
+        let outline = HexColor.darker("#FFB347", 0.45)
+        func add(_ name: String, _ parts: [CharacterParts.Part], bone: UUID, tags: [String], behind: Bool = false) {
+            let shapes = parts.map { VectorShape(fillHex: $0.fill, strokeHex: $0.stroke, strokeWidth: $0.width * k, commands: VectorArt.transformed($0.cmds, by: m), opacity: $0.opacity) }
+            let art = VectorArt(shapes: shapes)
+            project.layers.append(Layer(name: name, kind: .vector, order: behind ? headLayer.order - 1 : project.maxOrder + 10, art: art,
+                                        pivot: art.bounds.center, bounds: art.bounds, boundBoneIDs: [bone], bindingMode: .rigid, tags: tags))
+        }
+        var n = 0
+        if !look.hair.isEmpty, look.hair != "none" {
+            let col = look.hairColour
+            let back = CharacterParts.hairBack(look.hair, colour: col, outline: outline)
+            if !back.isEmpty { add("hair_back", back, bone: headBoneID, tags: ["hair"], behind: true); n += 1 }
+            add("hair", CharacterParts.hairFront(look.hair, colour: col, outline: outline), bone: headBoneID, tags: ["hair"]); n += 1
+        }
+        if !look.outfit.isEmpty, look.outfit != "none" {
+            add("outfit", CharacterParts.outfit(look.outfit, colour: look.outfitHex, outline: outline, accent: "#FF4D6D"), bone: spineBone ?? headBoneID, tags: ["outfit"]); n += 1
+        }
+        if !look.hat.isEmpty, look.hat != "none" {
+            let parts = CharacterParts.hat(look.hat, colour: look.hatColour, outline: outline)
+            if !parts.isEmpty { add("hat", parts, bone: headBoneID, tags: ["hat"]); n += 1 }
+        }
+        if !look.glasses.isEmpty, look.glasses != "none" {
+            add("glasses", CharacterParts.glasses(look.glasses), bone: headBoneID, tags: ["glasses"]); n += 1
+        }
+        return n
     }
 
     /// Insert a character into an existing project.

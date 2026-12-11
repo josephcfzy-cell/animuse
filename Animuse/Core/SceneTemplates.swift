@@ -17,10 +17,26 @@ public enum SceneTemplates {
             Template(id: "title_card", name: "标题卡", summary: "大标题弹出 + 星星散布 + 彩纸", build: titleCard),
             Template(id: "cloth_flag", name: "斗篷/布料演示", summary: "布料网格骨 + 风 + 碰撞的斗篷", build: clothDemo),
             Template(id: "psd_stage", name: "空白 16:9 舞台", summary: "1920×1080 透明画布，适合导入 PSD / 序列", build: wideBlank),
-        ]
+        ] + SceneComposer.themes.map(themeTemplate)
     }
 
     static func singlePlan(_ a: ActionSpec) -> PlanSpec { var pl = PlanSpec(); pl.actions = [a]; return pl }
+
+    /// One template per place: the scenery, a character standing in it, and a small opening animation.
+    static func themeTemplate(_ theme: SceneTheme) -> Template {
+        Template(id: "scene_" + theme.id, name: theme.name, summary: theme.summary, build: {
+            var p = base(1080, 1920, name: theme.name, duration: 5)
+            let preset: CharacterSpec.Preset = (theme.id == "space" || theme.id == "cyberpunk") ? .robot : .blob
+            addCharacter(&p, preset)
+            SceneComposer.build(theme, into: &p)
+            var plan = PlanSpec()
+            var w = ActionSpec(); w.preset = "wave"; w.start = 0.3; w.repeatCount = 3; w.side = "left"
+            var t = ActionSpec(); t.preset = "tilt"; t.start = 2.3; t.duration = 1.2
+            plan.actions = [w, t]
+            _ = ActionApplier.apply(plan, to: &p, at: 0, extendDuration: false)
+            return p
+        })
+    }
 
     static func base(_ w: Double, _ h: Double, name: String, duration: Double) -> Project {
         var p = Project(name: name)
