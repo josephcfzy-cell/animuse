@@ -24,7 +24,7 @@
 @keyframes kf_body{0%,100%{transform:translate(0px,0px)}50%{transform:translate(0px,6px)}}
 @keyframes kf_wave{0%,100%{transform:rotate(0deg)}50%{transform:translate(4px,-6px) rotate(-40deg) scale(1.05)}}
 @keyframes kf_glow{0%,100%{opacity:0.5}50%{opacity:1}}
-@keyframes kf_open{0%,20%{opacity:1}20.83334%,30%{opacity:0}30.83334%,100%{opacity:1}}
+@keyframes kf_open{0%,20%{opacity:1}20.83334%,30%{opacity:0}30.83334%,60%{opacity:1}60.83334%,70%{opacity:0}70.83334%,100%{opacity:1}}
 @keyframes kf_happy{0%,60%{opacity:0}60.83334%,70%{opacity:1}70.83334%,100%{opacity:0}}
 @keyframes kf_closed{0%{opacity:0}20.83334%,30%{opacity:1}30.83334%,100%{opacity:0}}
 </style>

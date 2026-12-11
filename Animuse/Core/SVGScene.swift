@@ -291,8 +291,9 @@ public enum SVGScene {
     static func urlID(_ raw: String?) -> String? {
         guard let raw else { return nil }
         guard let a = raw.firstIndex(of: "#") else { return nil }
-        guard let b = raw.firstIndex(of: ")"), b > a else { return nil }
-        return String(raw[raw.index(after: a)..<b])
+        // `url(#id)` in a paint, or a bare `#id` in an href.
+        if let b = raw.firstIndex(of: ")"), b > a { return String(raw[raw.index(after: a)..<b]) }
+        return String(raw[raw.index(after: a)...]).trimmingCharacters(in: .whitespaces)
     }
 
     static func plainText(_ s: String) -> String {
