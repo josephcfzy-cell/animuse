@@ -80,8 +80,37 @@ extension SVGScene {
             return nil
         }
 
-        func rule(_ node: Node, _ key: String) -> String? {
-            for c in node.classes { if let v = doc.classRules[c]?[key] { return v } }
+        func rule(_ node: Node, _ key: String) -> String? { classRule(node.classes, key) }
+
+        func classRule(_ classes: [String], _ key: String) -> String? {
+            for c in classes { if let v = doc.classRules[c]?[key] { return v } }
+            return nil
+        }
+
+        func classesOf(_ attrs: String) -> [String] {
+            (SVGParser.attribute("class", in: attrs) ?? "").split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        }
+
+        /// An inherited paint property: the element's own attribute or class, then its ancestors'.
+        func inheritedPaint(_ node: Node, _ key: String, attrs: String? = nil) -> String? {
+            if let a = attrs {
+                if let v = SVGParser.attribute(key, in: a) { return v }
+                if let v = classRule(classesOf(a), key) { return v }
+            }
+            var cur: Node? = node
+            var guardCount = 0
+            while let n = cur, guardCount < 64 {
+                switch key {
+                case "fill": if let v = n.fill { return v }
+                case "stroke": if let v = n.stroke { return v }
+                case "stroke-width": if let v = n.strokeWidth { return String(v) }
+                case "color": if let v = n.color { return v }
+                default: break
+                }
+                if let v = classRule(n.classes, key) { return v }
+                cur = n.parent
+                guardCount += 1
+            }
             return nil
         }
 
@@ -133,7 +162,10 @@ extension SVGScene {
             for t in textLayers(of: node, anim: anim, animated: !hasKids) { ids.append(add(t)) }
             if hasKids {
                 var g = Layer(name: name, kind: .group, order: groupOrder, tags: ["svg"] + tags)
-                g.childIDs = buildChildren(of: node, parentID: g.id)
+                var kidIDs = ids
+                for id in ids { if let i = index(id) { layers[i].parentID = g.id } }
+                kidIDs += buildChildren(of: node, parentID: g.id)
+                g.childIDs = kidIDs
                 applyAnimation(anim, node: node, to: &g)
                 applyOpacity(node, anim: anim, to: &g, only: true)
                 if node.filterID != nil {
@@ -148,7 +180,7 @@ extension SVGScene {
 
         func paint(_ decl: String?, _ node: Node) -> String {
             guard let d = decl else { return "#000000" }
-            if d.lowercased() == "currentcolor" { return node.inherited("color") ?? "#000000" }
+            if d.lowercased() == "currentcolor" { return inheritedPaint(node, "color") ?? "#000000" }
             return d
         }
 
@@ -160,7 +192,7 @@ extension SVGScene {
                 let world = m * node.toUser * raw.local
                 let cmds = VectorArt.transformed(localCmds, by: world)
                 let isLine = raw.tag == "line" || raw.tag == "polyline"
-                let fillDecl = SVGParser.attribute("fill", in: raw.attrs) ?? node.inherited("fill")
+                let fillDecl = inheritedPaint(node, "fill", attrs: raw.attrs)
                 var fillHex = "#00000000"
                 var gradient: Gradient? = nil
                 if fillDecl?.lowercased() != "none", !isLine {
@@ -174,24 +206,23 @@ extension SVGScene {
                         fillHex = SVGParser.colorHex(paint(fillDecl, node))
                     }
                 }
-                var op = SVGParser.attribute("opacity", in: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
+                var op = inheritedPaint(node, "opacity", attrs: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                 op *= SVGParser.attribute("fill-opacity", in: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                 if op < 1 { fillHex = SVGParser.withAlpha(fillHex, alpha: SVGParser.alpha(of: fillHex) * op) }
-                let strokeDecl = SVGParser.attribute("stroke", in: raw.attrs) ?? node.inherited("stroke")
+                let strokeDecl = inheritedPaint(node, "stroke", attrs: raw.attrs)
                 var strokeHex: String? = nil
                 if let sd = strokeDecl, sd.lowercased() != "none" {
                     if let sid = SVGScene.urlID(sd), let g = doc.gradients[sid] { strokeHex = g.stops.last?.hex }
                     else { strokeHex = SVGParser.colorHexOptional(paint(sd, node)) }
                 }
-                var width = SVGParser.attribute("stroke-width", in: raw.attrs).flatMap { SVGParser.finite(Double($0)) }
-                    ?? node.inherited("stroke-width").flatMap { SVGParser.finite(Double($0)) } ?? 1
+                var width = inheritedPaint(node, "stroke-width", attrs: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                 if strokeHex == nil { width = 0 }
                 let strokeOpacity = SVGParser.attribute("stroke-opacity", in: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                 if let sh = strokeHex, strokeOpacity < 1 { strokeHex = SVGParser.withAlpha(sh, alpha: SVGParser.alpha(of: sh) * strokeOpacity) }
                 out.append(VectorShape(fillHex: fillHex, strokeHex: strokeHex, strokeWidth: width * world.scaleX, commands: cmds, opacity: 1, gradient: gradient))
             }
             return out
-    }
+        }
 
         /// Maps a gradient definition onto a shape: control points become shape-bounding-box units on the canvas.
         func resolve(_ g: GradientDef, userBounds: Rect, canvasBounds: Rect) -> Gradient {
@@ -220,9 +251,9 @@ extension SVGScene {
                 func num(_ k: String, _ d: Double) -> Double { SVGParser.attribute(k, in: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? d }
                 let anchor = world.apply(Vec2(num("x", 0), num("y", 0)))
                 let fontSize = max(2, num("font-size", 16) * world.scaleX)
-                let weight = SVGParser.attribute("font-weight", in: raw.attrs)?.lowercased() ?? ""
+                let weight = SVGParser.attribute("font-weight", in: raw.attrs) ?? classRule(classesOf(raw.attrs), "font-weight") ?? ""
                 var spec = TextSpec(text: content, fontSize: fontSize,
-                                    colorHex: SVGParser.colorHex(paint(SVGParser.attribute("fill", in: raw.attrs) ?? node.inherited("fill"), node)),
+                                    colorHex: SVGParser.colorHex(paint(inheritedPaint(node, "fill", attrs: raw.attrs), node)),
                                     bold: weight == "bold" || (Int(weight) ?? 400) >= 600)
                 let ta = SVGParser.attribute("text-anchor", in: raw.attrs) ?? "start"
                 spec.alignment = ta == "middle" ? "center" : ta == "end" ? "trailing" : "leading"

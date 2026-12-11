@@ -60,6 +60,8 @@ extension AppModel {
             showToast("示例文件不在包里", error: true)
             return
         }
+        // The example is a whole scene: it gets an empty stage of its own.
+        if !project.bones.isEmpty || project.layers.contains(where: { $0.isRenderable }) { newDocument("blank") }
         importSVGText(svg, name: "示例：挥手的机器人")
     }
 

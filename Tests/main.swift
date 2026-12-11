@@ -1590,7 +1590,13 @@ let animatedSVG = #"""
 """#
 
 do {
-    check(SVGScene.parts(of: animatedSVG) == ["lamp", "shape1", "robot", "Hi, I am SVG"], "svg: top-level parts (\(SVGScene.parts(of: animatedSVG)))")
+    check(SVGScene.parts(of: animatedSVG) == ["group1"], "svg: top-level parts (\(SVGScene.parts(of: animatedSVG)))")
+    let stage = layer("group1")!
+    check(stage.childIDs.compactMap { p.layer($0)?.name } == ["group1 shape", "lamp", "group3", "robot", "Hi, I am SVG"], "svg: a group's own shapes come first, then its children (\(stage.childIDs.compactMap { p.layer($0)?.name }))")
+        let order = p.sortedLayers.map { $0.name }
+    let gi = order.firstIndex(of: "group1")!
+    check(Array(order[(gi + 1)...(gi + 3)]) == ["group1 shape", "lamp", "group3"], "svg: draw order keeps the background first (\(order[gi...]))")
+    check(layer("group1 shape")!.art!.shapes[0].gradient?.stops?.count == 3, "svg: fill given by a CSS class is resolved")
     var p = SampleProject.blank()
     let s0 = SVGScene.load(animatedSVG, into: &p)
     check(s0.layers >= 14 && s0.tracks >= 5 && s0.switches == 1 && s0.masks == 1 && s0.gradients >= 4 && s0.uses >= 1 && s0.blurred == 1 && s0.texts == 1, "svg: summary \(s0.layers) layers, \(s0.tracks) tracks, \(s0.switches) switches, \(s0.masks) masks, \(s0.gradients) gradients, uses \(s0.uses)")
@@ -1600,11 +1606,11 @@ do {
     let root = layer("Waving robot")!
     let robot = layer("robot")!
     check(root.kind == .group && root.childIDs.contains(robot.id) && robot.parentID == root.id, "svg: root group takes the document title")
-    let head = layer("head")!, body = layer("body")!, arm = layer("left arm")!
-    check(robot.childIDs.map { p.layer($0)?.name ?? "" } == ["body shape", "head", "left arm", "right arm"], "svg: nested groups keep their order (\(robot.childIDs.compactMap { p.layer($0)?.name }))")
-    check(body.art!.shapes.count == 3 && body.art!.shapes[1].fillHex.lowercased() == "#ffb347", "svg: <use> is expanded into the group (\(body.art!.shapes.map { $0.fillHex }))")
-    check(body.art!.shapes[0].gradient?.stops?.count == 2 && layer("shape1")!.art!.shapes[0].gradient?.stops?.count == 3, "svg: multi-stop gradients resolved")
-    check(body.art!.shapes[0].gradient?.start != nil && layer("lamp")!.art!.shapes[0].gradient?.isRadial == true, "svg: user-space linear + radial gradients")
+    let head = layer("head")!, body = layer("body")!, arm = layer("left-arm")!
+    check(robot.childIDs.map { p.layer($0)?.name ?? "" } == ["body shape", "head", "left-arm", "right-arm"], "svg: nested groups keep their order (\(robot.childIDs.compactMap { p.layer($0)?.name }))")
+    check(body.art!.shapes.count == 3 && body.art!.shapes[1].fillHex.lowercased() == "#ffb347" && body.bounds.contains(VectorArt.computeBounds([body.art!.shapes[1]]).center), "svg: <use> is expanded into the group where it is placed (\(body.art!.shapes.map { $0.fillHex }))")
+    check(body.art!.shapes[0].gradient?.stops?.count == 2 && layer("lamp")!.art!.shapes[0].gradient?.isRadial == true, "svg: multi-stop and radial gradients resolved")
+    check(body.art!.shapes[0].gradient?.start != nil && abs((body.art!.shapes[0].gradient?.end?.y ?? 0) - 1) < 0.05, "svg: user-space gradient mapped onto the shape (end.y \(body.art!.shapes[0].gradient?.end?.y ?? -1))")
     check(body.bounds.minX > 100 && body.bounds.maxX < 980, "svg: placed on the canvas (\(body.bounds.minX), \(body.bounds.maxX))")
     // group transforms reach the children
     let sc = 972.0 / 400.0
@@ -1626,7 +1632,7 @@ do {
     check(lamp.anim.opacity.keys.count >= 5 && !lamp.anim.opacity.isDiscrete && lamp.anim.opacity.value(at: 0.5) == 1 && abs(lamp.anim.opacity.value(at: 1.5) - 1) < 1e-9, "svg: finite iteration count is baked (\(lamp.anim.opacity.keys.count) keys)")
     check((lamp.effects?.blur ?? 0) > 0, "svg: feGaussianBlur → layer blur")
     let textLayer = p.layers.first { $0.kind == .text }!
-    check(textLayer.text?.text == "Hi, I am SVG" && textLayer.text?.alignment == "center" && textLayer.bounds.midY > 860, "svg: <text> becomes a text layer (\(textLayer.text?.text ?? ""), \(textLayer.bounds))")
+    check(textLayer.text?.text == "Hi, I am SVG" && textLayer.text?.alignment == "center" && textLayer.bounds.center.y > 860, "svg: <text> becomes a text layer (\(textLayer.text?.text ?? ""), \(textLayer.bounds))")
     let masked = p.layers.filter { $0.maskLayerID != nil }
     let clipLayer = p.layers.first { $0.tags.contains("clip") }
     check(masked.count == 1 && masked[0].art?.shapes.first?.fillHex.lowercased() == "#243b6b" && clipLayer?.visible == false, "svg: clip path → hidden mask layer on the clipped group (\(masked.count))")
@@ -1748,11 +1754,14 @@ do {
     try driver.write(to: dir.appendingPathComponent("driver.js"), atomically: true, encoding: .utf8)
     try html.write(to: dir.appendingPathComponent("test.html"), atomically: true, encoding: .utf8)
     var node: String? = nil
+    var nodeArgs: [String] = []
     for candidate in ["/usr/bin/node", "/usr/local/bin/node", "/opt/homebrew/bin/node"] where FileManager.default.isExecutableFile(atPath: candidate) { node = candidate; break }
+    // A node installed through a version manager is found through PATH.
+    if node == nil, FileManager.default.isExecutableFile(atPath: "/usr/bin/env") { node = "/usr/bin/env"; nodeArgs = ["node"] }
     if let node {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: node)
-        proc.arguments = [dir.appendingPathComponent("driver.js").path, dir.appendingPathComponent("data.json").path, dir.appendingPathComponent("runtime.js").path, "L\(li)", String(frame)]
+        proc.arguments = nodeArgs + [dir.appendingPathComponent("driver.js").path, dir.appendingPathComponent("data.json").path, dir.appendingPathComponent("runtime.js").path, "L\(li)", String(frame)]
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = Pipe()
@@ -1785,10 +1794,10 @@ do {
     check(act("导出网页动画").first { $0.preset == "export" }?.shape == "html", "chat: html export (\(act("导出网页动画").first?.shape ?? ""))")
     // mouth track laid behind an earlier utterance
     var q = SampleProject.character(.blob)
-    check(LipSync.apply(levels: [0, 0, 3, 3, 2, 0, 0], fps: 10, to: &q), "lipsync: first utterance")
-    check(LipSync.apply(levels: [0, 3, 3, 0], fps: 10, to: &q, offset: 2), "lipsync: second utterance at 2 s")
+    check(MouthTrack.apply(levels: [0, 0, 3, 3, 2, 0, 0], fps: 10, to: &q), "mouth track: first utterance")
+    check(MouthTrack.apply(levels: [0, 3, 3, 0], fps: 10, to: &q, offset: 2), "mouth track: second utterance at 2 s")
     let mouth = q.layers.first { $0.kind == .switchLayer && $0.tags.contains("mouth") }!
-    check(mouth.anim.switchIndex.value(at: 0.25) == 3 && mouth.anim.switchIndex.value(at: 1.0) == 0 && mouth.anim.switchIndex.value(at: 2.15) == 3 && mouth.anim.switchIndex.value(at: 2.6) == 0 && mouth.anim.switchIndex.value(at: 5) == 0, "lipsync: both utterances, mouth closed in between and after (\(mouth.anim.switchIndex.value(at: 2.15)), \(mouth.anim.switchIndex.value(at: 2.6)))")
+    check(mouth.anim.switchIndex.value(at: 0.25) == 3 && mouth.anim.switchIndex.value(at: 1.0) == 0 && mouth.anim.switchIndex.value(at: 2.15) == 3 && mouth.anim.switchIndex.value(at: 2.6) == 0 && mouth.anim.switchIndex.value(at: 5) == 0, "mouth track: both utterances, mouth closed in between and after (\(mouth.anim.switchIndex.value(at: 2.15)), \(mouth.anim.switchIndex.value(at: 2.6)))")
 }
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
