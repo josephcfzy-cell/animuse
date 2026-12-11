@@ -283,6 +283,12 @@ extension AppModel {
         case "talk": prompt = "说说话"
         case "scene-rain": prompt = "搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下"
         case "svg": importSampleSVG(); play(); return
+        case "gesture-point", "gesture-fist":
+            // Held for a long time so a still screenshot can show the pose.
+            _ = MotionLibrary.apply(MotionRequest(preset: "gesture", side: "left", start: 0, duration: 40, intensity: 1, hint: scenario == "gesture-point" ? "point" : "fist"), to: &project)
+            changed()
+            play()
+            return
         case "speak": prompt = "让它说「你好，我是Animuse」, 然后挥挥手"
         case "export-html": Task { await runPlanner(prompt: "加个标题「Hello」, 导出网页动画") }; return
         case let s where s.hasPrefix("theme-"):
