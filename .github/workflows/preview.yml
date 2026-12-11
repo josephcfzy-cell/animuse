@@ -32,12 +32,22 @@ jobs:
         run: |
           APP=build/DerivedData/Build/Products/Debug-iphonesimulator/Animuse.app
           xcrun simctl install "${{ steps.sim.outputs.udid }}" "$APP"
-          for s in wave dance jump all svg speak scene-rain scene-forest look theme-classroom theme-space theme-snow_scape theme-cyberpunk theme-living_room theme-stage theme-candy theme-city_day theme-night_roof theme-sunset_beach export-html advanced advanced-layers advanced-bones advanced-props advanced-timeline advanced-export; do
+          for s in wave dance jump all svg speak scene-rain scene-forest look theme-classroom theme-space theme-snow_scape theme-cyberpunk theme-living_room theme-stage theme-candy theme-city_day theme-night_roof theme-sunset_beach advanced advanced-layers advanced-bones advanced-props advanced-timeline advanced-export export-html; do
             xcrun simctl terminate "${{ steps.sim.outputs.udid }}" com.minis.animuse || true
             xcrun simctl launch "${{ steps.sim.outputs.udid }}" com.minis.animuse -preview "$s"
             sleep 4
             xcrun simctl io "${{ steps.sim.outputs.udid }}" screenshot "shot-$s.png"
           done
+      - name: Wait for the web animation export, then collect it
+        run: |
+          # A debug build on the simulator needs a while to sample a long clip.
+          sleep 75
+          C=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" com.minis.animuse data)
+          echo "--- export log:"; cat "$C/Documents/animuse-export-log.txt" 2>/dev/null || echo "(no log)"
+          echo "--- html files:"; find "$C" -name "*.html" 2>/dev/null
+          H="$C/Documents/animuse-export.html"
+          if [ -f "$H" ]; then cp "$H" animuse-export.html; else echo "no export" > animuse-export.html; fi
+          ls -la animuse-export.html
       - name: Debug dump (why might a layer be missing)
         run: |
           xcrun simctl terminate "${{ steps.sim.outputs.udid }}" com.minis.animuse || true
@@ -46,14 +56,6 @@ jobs:
           C=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" com.minis.animuse data)
           cat "$C/Documents/animuse-debug.txt" > debug-dump.txt || echo "no dump" > debug-dump.txt
           cat debug-dump.txt
-      - name: Collect the exported web animation
-        run: |
-          C=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" com.minis.animuse data)
-          echo "--- export log:"; cat "$C/Documents/animuse-export-log.txt" 2>/dev/null || echo "(no log)"
-          echo "--- html files:"; find "$C" -name "*.html" 2>/dev/null
-          H="$C/Documents/animuse-export.html"
-          if [ -f "$H" ]; then cp "$H" animuse-export.html; else echo "no export" > animuse-export.html; fi
-          ls -la animuse-export.html
       - uses: actions/upload-artifact@v4
         with:
           name: preview-shots

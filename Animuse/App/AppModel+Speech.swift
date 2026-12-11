@@ -262,7 +262,9 @@ extension AppModel {
         exportMessage = "正在生成网页动画…"
         Self.exportNote("start layers=\(snapshot.layers.count) bones=\(snapshot.bones.count) audio=\(audio?.count ?? 0)")
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let began = Date()
             let html = HTMExport.encode(project: snapshot, audio: audio, audioMime: mime, options: HTMExport.Options(fps: min(30, fps), loops: loops))
+            Self.exportNote(String(format: "encoded %d chars in %.1f s", html.count, Date().timeIntervalSince(began)))
             let stamp = Int(Date().timeIntervalSince1970)
             let url = ProjectStore.exportsDirectory.appendingPathComponent("Animuse-\(stamp).html")
             do {
