@@ -177,6 +177,23 @@ public struct Pose {
                 particleTransforms[layer.id] = out
             }
         }
+        // Groups carry their children: a group's (or switch's) own transform is composed in front of each descendant's.
+        var worldLT: [UUID: AffineTransform] = [:]
+        var visiting = Set<UUID>()
+        func worldLayerTransform(_ layer: Layer) -> AffineTransform {
+            if let w = worldLT[layer.id] { return w }
+            var own = layerTransform[layer.id] ?? .identity
+            if let pid = layer.parentID, !visiting.contains(pid), let parent = project.layer(pid) {
+                visiting.insert(layer.id)
+                own = worldLayerTransform(parent) * own
+                visiting.remove(layer.id)
+            }
+            worldLT[layer.id] = own
+            return own
+        }
+        for layer in project.layers where layer.parentID != nil {
+            layerTransform[layer.id] = worldLayerTransform(layer)
+        }
         let cam = project.camera
         let zoom = cam.zoom.value(at: t)
         if (cam.useTrackCenter || !cam.x.isEmpty || !cam.y.isEmpty) && !(cam.x.isEmpty && cam.y.isEmpty) {

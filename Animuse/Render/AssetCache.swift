@@ -77,7 +77,45 @@ enum VectorRasterizer {
             cg.strokePath()
         }
         let fill = HexColor.parse(shape.fillHex)
-        if let grad = shape.gradient, fill.a > 0.001 {
+        if let grad = shape.gradient, fill.a > 0.001, let stops = grad.stops, stops.count >= 2 {
+            // Multi-stop / radial gradients (SVG imports). Coordinates are in the shape's bounding-box units.
+            let b = shape.cgBounds
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let locations: [CGFloat] = stops.map { CGFloat(max(0, min(1, $0.offset))) }
+            if let cgGrad = CGGradient(colorsSpace: cs, colors: stops.map { uiColor($0.hex).cgColor } as CFArray, locations: locations) {
+                cg.addPath(path)
+                cg.clip()
+                if grad.isRadial {
+                    let c = grad.start ?? Vec2(0.5, 0.5)
+                    cg.saveGState()
+                    cg.translateBy(x: CGFloat(b.minX), y: CGFloat(b.minY))
+                    cg.scaleBy(x: CGFloat(max(1, b.width)), y: CGFloat(max(1, b.height)))
+                    cg.drawRadialGradient(cgGrad, startCenter: CGPoint(x: c.x, y: c.y), startRadius: 0,
+                                          endCenter: CGPoint(x: c.x, y: c.y), endRadius: CGFloat(max(0.001, grad.radius ?? 0.5)),
+                                          options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                    cg.restoreGState()
+                } else {
+                    let s = grad.start ?? Vec2(0, 0.5), e = grad.end ?? Vec2(1, 0.5)
+                    cg.drawLinearGradient(cgGrad,
+                                          start: CGPoint(x: b.minX + s.x * b.width, y: b.minY + s.y * b.height),
+                                          end: CGPoint(x: b.minX + e.x * b.width, y: b.minY + e.y * b.height),
+                                          options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                }
+                cg.restoreGState()
+                if let s = shape.strokeHex, shape.strokeWidth > 0 {
+                    let sc = HexColor.parse(s)
+                    cg.saveGState()
+                    cg.setStrokeColor(red: CGFloat(sc.r), green: CGFloat(sc.g), blue: CGFloat(sc.b), alpha: CGFloat(sc.a))
+                    cg.setLineWidth(CGFloat(shape.strokeWidth))
+                    cg.setLineJoin(.round)
+                    cg.setLineCap(.round)
+                    cg.addPath(path)
+                    cg.strokePath()
+                    cg.restoreGState()
+                }
+                return
+            }
+        } else if let grad = shape.gradient, fill.a > 0.001 {
             let from = HexColor.parse(grad.fromHex), to = HexColor.parse(grad.toHex)
             let cs = CGColorSpaceCreateDeviceRGB()
             if let cgGrad = CGGradient(colorsSpace: cs, colors: [UIColor(red: from.r, green: from.g, blue: from.b, alpha: 1).cgColor, UIColor(red: to.r, green: to.g, blue: to.b, alpha: 1).cgColor] as CFArray, locations: [0, 1]) {

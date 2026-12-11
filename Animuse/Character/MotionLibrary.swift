@@ -60,6 +60,7 @@ public enum MotionLibrary {
         .init(name: "camera_push", target: "camera", description: "推镜：镜头缓慢推近（hint 含 out 则拉远）"),
         .init(name: "camera_shake", target: "camera", description: "镜头晃动"),
         .init(name: "camera_follow", target: "camera", description: "镜头跟随角色（hips）"),
+        .init(name: "gesture", target: "layer", description: "手型：hint 写 point（指）/fist（握拳）/hold（托住）/open（张开），可持续 side"),
         .init(name: "expression", target: "layer", description: "表情：hint 写 happy/sad/surprised/angry/neutral（眼睛+嘴）"),
         .init(name: "shrug", target: "bone", description: "耸肩：双肩抬起、双手外翻"),
         .init(name: "kick", target: "bone", description: "踢腿"),
@@ -127,6 +128,36 @@ public enum MotionLibrary {
         let sideText = (req.side + " " + hint).lowercased()
 
         switch req.preset {
+        case "gesture": {
+            // hint / target say which pose: point | fist | hold | open
+            let want = (hint + " " + req.target).lowercased()
+            let kind: Int = want.contains("point") || want.contains("指") ? 2 : want.contains("fist") || want.contains("拳") ? 1 : want.contains("hold") || want.contains("托") || want.contains("捧") || want.contains("拿") ? 3 : 0
+            let left = sideText.contains("left") || sideText.contains("左")
+            let right = sideText.contains("right") || sideText.contains("右")
+            let hands = project.layers.filter { l in
+                l.kind == .switchLayer && l.tags.contains("hand") && (!left && !right || (left && l.tags.contains("left")) || (right && l.tags.contains("right")))
+            }
+            guard !hands.isEmpty else { return 0 }
+            let end = t0 + req.duration
+            for hand in hands {
+                let back = hand.anim.switchIndex.value(at: end)
+                setLayer(&project, hand.id) { a in
+                    set(&a.switchIndex, [KF(t0, a.switchIndex.value(at: t0), .linear), KF(t0 + 0.08, Double(kind), .linear), KF(end - 0.05, Double(kind), .linear), KF(end, back, .linear)])
+                }
+            }
+            // Pointing reads best with the forearm lifted in front of the body.
+            if kind == 2 {
+                let fore = findBone(project, target: req.targetBone.flatMap { project.bone($0)?.name }, tags: ["arm", "forearm"], side: sideText)
+                if let f = fore, let u = f.parentID.flatMap({ project.bone($0) }) {
+                    let m = mirror(f)
+                    for b in [u, f] {
+                        let lift = b.id == u.id ? -25 * k * m : -125 * k * m
+                        setBone(&project, b.id) { a in set(&a.rotation, [KF(t0, a.rotation.value(at: t0)), KF(t0 + 0.25, lift, .easeOutBack), KF(end - 0.2, lift), KF(end, 0)]) }
+                    }
+                }
+            }
+            return end }
+
         case "wave":
             guard let fore = findBone(project, target: req.targetBone.flatMap { project.bone($0)?.name }, tags: ["arm", "forearm"], side: sideText),
                   let upper = fore.parentID.flatMap({ project.bone($0) }) else { return 0 }

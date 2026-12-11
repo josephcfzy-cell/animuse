@@ -240,6 +240,8 @@ final class AppModel: ObservableObject {
     @Published var showChatProjects = false
     /// image | psd | video | audio | sequence – non-empty makes ChatView present the matching picker.
     @Published var chatImportKind = ""
+    /// Speech requested by the chat; rendered one after another so several lines queue up in the clip.
+    var speechQueue: [(text: String, at: Double, style: String)] = []
     var lastPlanStart = 0.0
     var lastPlanEnd = 0.0
     var lastPlan = PlanSpec()

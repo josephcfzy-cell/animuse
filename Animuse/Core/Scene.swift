@@ -2,13 +2,43 @@ import Foundation
 
 // MARK: - Gradients
 
+public struct GradientStop: Codable, Hashable {
+    public var offset: Double
+    public var hex: String
+    public init(offset: Double, hex: String) { self.offset = offset; self.hex = hex }
+}
+
 public struct Gradient: Codable, Hashable {
     public var fromHex: String
     public var toHex: String
     public var angleDeg: Double
+    /// Multi-stop form (SVG imports). When set it replaces the two-colour form.
+    public var stops: [GradientStop]?
+    /// Radial gradient: `start` is the centre, `end` the focal point.
+    public var radial: Bool?
+    /// Start / end in the shape's bounding-box units (0…1); nil = derived from `angleDeg`.
+    public var start: Vec2?
+    public var end: Vec2?
+    /// Radius of a radial gradient, in bounding-box units of the longer side.
+    public var radius: Double?
     public init(fromHex: String, toHex: String, angleDeg: Double = 90) {
         self.fromHex = fromHex; self.toHex = toHex; self.angleDeg = angleDeg
     }
+    public init(stops: [GradientStop], start: Vec2, end: Vec2, radial: Bool = false, radius: Double? = nil) {
+        self.stops = stops
+        self.start = start
+        self.end = end
+        self.radial = radial
+        self.radius = radius
+        let first = stops.first?.hex ?? "#000000"
+        let last = stops.last?.hex ?? "#FFFFFF"
+        // Keep the two-colour form meaningful for code that only reads fromHex / toHex.
+        fromHex = first
+        toHex = last
+        let dx = end.x - start.x, dy = end.y - start.y
+        angleDeg = atan2(dy, dx) * Angle.rad2deg
+    }
+    public var isRadial: Bool { radial == true }
     public static let night = Gradient(fromHex: "#0B1D3A", toHex: "#2B1055", angleDeg: 90)
     public static let sunset = Gradient(fromHex: "#FF7E5F", toHex: "#FEB47B", angleDeg: 90)
     public static let sky = Gradient(fromHex: "#7FC8F8", toHex: "#E0F4FF", angleDeg: 90)

@@ -274,6 +274,9 @@ extension AppModel {
         case "dance": prompt = "跳个舞"
         case "talk": prompt = "说说话"
         case "scene-rain": prompt = "搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下"
+        case "svg": importSampleSVG(); play(); return
+        case "speak": prompt = "让它说「你好，我是Animuse」, 然后挥挥手"
+        case "export-html": Task { await runPlanner(prompt: "加个标题「Hello」, 导出网页动画") }; return
         case let s where s.hasPrefix("theme-"):
             // "theme-space" → "换成太空场景" so every place can be screenshot by CI.
             let id = String(s.dropFirst("theme-".count))

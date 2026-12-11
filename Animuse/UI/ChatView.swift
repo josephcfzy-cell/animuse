@@ -61,6 +61,8 @@ struct ChatView: View {
                 fileTypes = [.audio]; fileAllowsMany = false; showFile = true
             case "sequence":
                 fileTypes = [.image]; fileAllowsMany = true; showFile = true
+            case "svg":
+                fileTypes = [UTType.svg]; fileAllowsMany = false; showFile = true
             default:
                 break
             }

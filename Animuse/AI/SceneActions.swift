@@ -260,6 +260,20 @@ extension ActionApplier {
 
         case "svg":
             let center = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : cy), size = a.size > 0 ? a.size : 400
+            // An SVG that animates its parts with CSS keyframes comes in whole: layers, tracks, switches and a rig.
+            if a.svg.contains("@keyframes") {
+                var options = SVGScene.Options()
+                options.center = center
+                options.size = size
+                options.start = t0
+                options.rootName = a.text.isEmpty ? "svg scene" : a.text
+                let s = SVGScene.load(a.svg, into: &project, options: options)
+                guard s.layers > 0 else { return (t0, "svg parse failed") }
+                var status = "svg scene: \(s.layers) layers, \(s.tracks) animated"
+                if !s.rigBones.isEmpty { status += ", rig \(s.rigBones.count) bones" }
+                if s.switches > 0 { status += ", \(s.switches) switches" }
+                return (max(t0, s.duration), status)
+            }
             let wantsLayers = a.hint.contains("layers") || a.hint.contains("rig") || (a.hint.contains("auto") && a.svg.contains("<g"))
             if wantsLayers {
                 let parts = SVGParser.layers(from: a.svg, center: center, size: size, colorHex: ColorNames.hex(a.color, default: "#FF9F0A"), order: project.maxOrder + 10)

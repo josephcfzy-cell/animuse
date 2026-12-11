@@ -243,7 +243,7 @@ public struct ApplyReport: Hashable {
 
 public enum ActionApplier {
     /// Presets the app itself performs (UI, files, export) – `apply` must not see them.
-    public static let appPresets: Set<String> = ["export", "project", "import", "undo", "redo", "help", "again", "speed", "say"]
+    public static let appPresets: Set<String> = ["export", "project", "import", "undo", "redo", "help", "again", "speed", "say", "speak"]
 
     static func kf(_ t: Double, _ v: Double, _ e: Easing = .easeInOut) -> MotionLibrary.KF { MotionLibrary.KF(t, v, e) }
 
@@ -437,8 +437,9 @@ Return ONLY JSON (no markdown) with this shape:
 {"title": string, "clearFirst": bool, "reply": string, "actions": [ {
   "reply": one short sentence, in the user's language, saying what you did (or one clarifying question when the request is impossible).
 Chat-level presets – the user never edits by hand, so YOU operate every feature through these:
-  export (shape: mp4 | gif | apng | webp | png | psd), project (text: new | save | open, shape: template id or blob/robot/cat/blank),
-  import (shape: image | psd | video | audio | sequence), undo, redo, help,
+  export (shape: mp4 | gif | apng | webp | html | png | psd; html = one self-contained web page), project (text: new | save | open, shape: template id or blob/robot/cat/blank),
+  import (shape: image | psd | svg | video | audio | sequence), undo, redo, help,
+  speak (text = the words to say in the user's language, start = when to begin, hint = soft | shout | slow | fast | high | low),
   clip (to = clip length in seconds, value = fps, hint: loop | once), speed (from, to, value = speed factor), again (repeat the previous request),
   transform (target = character or layer; moveX/moveY = offset px, scaleX = scale factor such as 1.25, rotate = degrees, hint: flip | center),
   recolor (target, color, color2).
@@ -451,7 +452,7 @@ App-level presets are instant: give them start 0.
 Presets (bone): wave, nod, shake, tilt, jump, walk, run, dance, bounce, spin, point, clap, breathe, squash, surprise, think, tailwag, enter, exit
 Presets (layer): talk (mouth), blink (eyes), look (eyes; use "hint": "left|right|up|down"), pop (scale-in; hint "out" to pop out at the end), float (gentle bobbing)
 Camera: camera_push (hint "out" to zoom out), camera_shake, camera_follow
-Scene presets: character (shape: blob|robot|cat, color = body, color2 = accent, x/y position), text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping; bakes spring physics), smartbone (target = source bone, switchTo = switch layer, from/to = angle range, rotate/moveX = output index from/to), save_action / apply_action ("text" = name), cycle (repeatCount = extra loops), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
+Scene presets: character (shape: blob|robot|cat, color = body, color2 = accent, x/y position), text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping; bakes spring physics), smartbone (target = source bone, switchTo = switch layer, from/to = angle range, rotate/moveX = output index from/to), save_action / apply_action ("text" = name), cycle (repeatCount = extra loops), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
 "raw" writes direct keyframes on the target bone (rotate/moveX/moveY/scaleX/scaleY) or layer (opacity, switchTo); "ease":"bezier" uses cp1x/cp1y/cp2x/cp2y control points.
 Characters & places: character (shape blob|robot|cat, text = name, color, color2, x, y, size; hint = "hair=long|short|ponytail|bun|twintails|spiky|curly;hairColor=#hex or name;outfit=school|sailor|hoodie|suit|dress|scarf|bowtie|tshirt;outfitColor=…;hat=cap|beanie|crown|bow|witch|headband;glasses=round|square|sun;pos=left|center|right"),
   dressup (same hint tokens for the character already on stage; "none" removes a part), scene (text = rain_night|sunset_beach|forest|classroom|space|snow_scape|cyberpunk|living_room|stage|candy|city_day|night_roof, shape = weather kind rain|snow|stars|confetti|bubbles|hearts|fireflies|leaves|petals or none, repeatCount = weather amount).

@@ -81,19 +81,21 @@ enum LipSync {
 
     /// Writes discrete switch-index keys (one per change) onto the project's mouth layer.
     @discardableResult
-    static func apply(levels: [Int], fps: Int, to project: inout Project) -> Bool {
+    /// `offset` > 0 lays an utterance into an existing mouth track and gives the mouth back afterwards.
+    static func apply(levels: [Int], fps: Int, to project: inout Project, offset: Double = 0) -> Bool {
         guard let i = project.layers.firstIndex(where: { $0.kind == .switchLayer && $0.tags.contains("mouth") }) else { return false }
         let count = max(1, project.layers[i].childIDs.count)
-        project.layers[i].anim.switchIndex.clear()
-        var prev = -1
+        let before = offset > 0.001 ? project.layers[i].anim.switchIndex.value(at: offset) : 0
+        if offset <= 0.001 { project.layers[i].anim.switchIndex.clear() }
+        var prev = Int((offset > 0.001 ? before : 0).rounded()) - (offset > 0.001 ? 0 : 1)
         for (f, lvl) in levels.enumerated() {
             let v = max(0, min(count - 1, lvl))
             if v != prev {
-                project.layers[i].anim.switchIndex.setKey(time: Double(f) / Double(fps), value: Double(v), easing: .linear)
+                project.layers[i].anim.switchIndex.setKey(time: offset + Double(f) / Double(fps), value: Double(v), easing: .linear)
                 prev = v
             }
         }
-        project.layers[i].anim.switchIndex.setKey(time: Double(levels.count) / Double(fps), value: 0, easing: .linear)
+        project.layers[i].anim.switchIndex.setKey(time: offset + Double(levels.count) / Double(fps), value: before, easing: .linear)
         return true
     }
 }

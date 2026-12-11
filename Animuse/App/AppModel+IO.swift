@@ -123,6 +123,7 @@ extension AppModel {
 
     func startExport(options: ExportOptions) {
         guard exportTask == nil else { return }
+        if options.format == .html { exportHTML(); return }
         let snapshot = project
         exportProgress = 0
         exportResult = nil

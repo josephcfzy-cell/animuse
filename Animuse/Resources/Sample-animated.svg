@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+<title>Waving robot</title>
+<!-- a comment with <g> inside -->
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2a49"/><stop offset="0.5" stop-color="#34558b"/><stop offset="1" stop-color="#7ea1d9"/></linearGradient>
+  <linearGradient id="bodypaint" gradientUnits="userSpaceOnUse" x1="200" y1="150" x2="200" y2="320"><stop stop-color="#e9eef5"/><stop offset="1" stop-color="#9fb3c8"/></linearGradient>
+  <radialGradient id="lamp" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#fff3b0"/><stop offset="1" stop-color="#ffb347"/></radialGradient>
+  <clipPath id="win"><rect x="40" y="40" width="60" height="60"/></clipPath>
+  <clipPath id="r-canvas" clipPathUnits="userSpaceOnUse"><rect x="0" y="0" width="400" height="400"/></clipPath>
+  <filter id="soft"><feGaussianBlur stdDeviation="4"/></filter>
+  <g id="r-bolt"><circle cx="0" cy="0" r="6" fill="#ffb347"/><circle cx="0" cy="0" r="2.5" fill="#7a4a00"/></g>
+</defs>
+<style>
+.g{transform-box:view-box;transform-origin:0px 0px}
+.bg{fill:url(#sky)}
+.robot-bob{animation:kf_robot 4s linear forwards}
+.body-move{animation:kf_body 4s linear forwards}
+.arm-wave{animation:kf_wave 2s ease-in-out 1 both}
+.lamp-glow{animation:kf_glow 1s linear 2 infinite}
+.eye-open{animation:kf_open 4s steps(1,end) forwards}
+.eye-happy{opacity:0;animation:kf_happy 4s steps(1,end) forwards}
+.eye-closed{opacity:0;animation:kf_closed 4s steps(1,end) forwards}
+@keyframes kf_robot{0%,100%{transform:translate(0px,0px)}50%{transform:translate(3px,0px)}}
+@keyframes kf_body{0%,100%{transform:translate(0px,0px)}50%{transform:translate(0px,6px)}}
+@keyframes kf_wave{0%,100%{transform:rotate(0deg)}50%{transform:translate(4px,-6px) rotate(-40deg) scale(1.05)}}
+@keyframes kf_glow{0%,100%{opacity:0.5}50%{opacity:1}}
+@keyframes kf_open{0%,20%{opacity:1}20.83334%,30%{opacity:0}30.83334%,100%{opacity:1}}
+@keyframes kf_happy{0%,60%{opacity:0}60.83334%,70%{opacity:1}70.83334%,100%{opacity:0}}
+@keyframes kf_closed{0%{opacity:0}20.83334%,30%{opacity:1}30.83334%,100%{opacity:0}}
+</style>
+<g clip-path="url(#r-canvas)">
+<rect class="bg" x="0" y="0" width="400" height="400"/>
+<g id="g-lamp" data-role="object" class="lamp-glow" filter="url(#soft)"><circle cx="320" cy="80" r="26" fill="url(#lamp)"/></g>
+<g clip-path="url(#win)"><rect x="0" y="0" width="200" height="200" fill="#243b6b"/></g>
+<g id="g-robot" data-role="part" class="robot-bob">
+  <g id="g-body" class="body-move"><rect x="150" y="150" width="100" height="170" rx="22" fill="url(#bodypaint)"/><use href="#r-bolt" x="200" y="200"/></g>
+  <g id="g-head" transform="translate(200 120)">
+    <circle cx="0" cy="0" r="48" fill="#cfd8e3" stroke="#334155" stroke-width="3"/>
+    <g id="g-eyes">
+      <g id="g-eye-open" class="eye-open"><circle cx="-16" cy="-6" r="7" fill="#1f2937"/><circle cx="16" cy="-6" r="7" fill="#1f2937"/></g>
+      <g id="g-eye-happy" class="eye-happy"><path d="M-23 -6 Q-16 -14 -9 -6 M9 -6 Q16 -14 23 -6" fill="none" stroke="#1f2937" stroke-width="3"/></g>
+      <g id="g-eye-closed" class="eye-closed"><path d="M-23 -6 L-9 -6 M9 -6 L23 -6" stroke="#1f2937" stroke-width="3"/></g>
+    </g>
+    <g id="g-mouth"><path d="M-14 18 Q0 28 14 18" fill="none" stroke="#1f2937" stroke-width="3"/></g>
+  </g>
+  <g id="g-left-arm" class="arm-wave"><rect x="104" y="160" width="36" height="110" rx="16" fill="#cfd8e3" stroke="#334155" stroke-width="3"/></g>
+  <g id="g-right-arm"><rect x="260" y="160" width="36" height="110" rx="16" fill="#cfd8e3" stroke="#334155" stroke-width="3"/></g>
+</g>
+<text x="200" y="375" font-size="18" font-weight="bold" fill="#ffffff" text-anchor="middle">Hi, I am SVG</text>
+</g>
+</svg>

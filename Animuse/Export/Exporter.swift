@@ -5,7 +5,7 @@ import UIKit
 import Photos
 
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case mp4, proRes, gif, apng, webp, pngSequence, psd
+    case mp4, proRes, gif, apng, webp, html, pngSequence, psd
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .gif: return "GIF"
         case .apng: return "APNG"
         case .webp: return "WebP 动图"
+        case .html: return "网页动画"
         case .pngSequence: return "PNG 序列"
         case .psd: return "PSD 分层"
         }
@@ -25,6 +26,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .gif: return "动图，256 色 + 透明，社交平台通用（默认 50% 尺寸、15 fps）"
         case .apng: return "动图，全彩 + 透明，体积比 GIF 小、无毛边"
         case .webp: return "动图，全彩 + 透明，体积最小（微信/抖音网页支持）"
+        case .html: return "单个 HTML 文件：矢量画面、动作数据、字幕和声音都在里面，任何浏览器能开，能用文本编辑器改"
         case .pngSequence: return "每帧一张 PNG，保留 Alpha，ZIP 打包"
         case .psd: return "每个图层一层（含效果），当前帧的姿势，给 Photoshop / Affinity"
         }

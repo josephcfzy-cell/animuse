@@ -1533,4 +1533,262 @@ do {
     check(afterX.count == beforeX.count + 1 && abs(afterX.last! - beforeX.first!) > 200, "a new character stands beside the others (\(afterX.map { Int($0) }))")
 }
 
+
+// ---------- SVG scene import: nested groups, gradients, <use>, clip, CSS keyframes, switches, rig ----------
+let animatedSVG = #"""
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+<title>Waving robot</title>
+<!-- a comment with <g> inside -->
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2a49"/><stop offset="0.5" stop-color="#34558b"/><stop offset="1" stop-color="#7ea1d9"/></linearGradient>
+  <linearGradient id="bodypaint" gradientUnits="userSpaceOnUse" x1="200" y1="150" x2="200" y2="320"><stop stop-color="#e9eef5"/><stop offset="1" stop-color="#9fb3c8"/></linearGradient>
+  <radialGradient id="lamp" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#fff3b0"/><stop offset="1" stop-color="#ffb347"/></radialGradient>
+  <clipPath id="win"><rect x="40" y="40" width="60" height="60"/></clipPath>
+  <clipPath id="r-canvas" clipPathUnits="userSpaceOnUse"><rect x="0" y="0" width="400" height="400"/></clipPath>
+  <filter id="soft"><feGaussianBlur stdDeviation="4"/></filter>
+  <g id="r-bolt"><circle cx="0" cy="0" r="6" fill="#ffb347"/><circle cx="0" cy="0" r="2.5" fill="#7a4a00"/></g>
+</defs>
+<style>
+.g{transform-box:view-box;transform-origin:0px 0px}
+.bg{fill:url(#sky)}
+.robot-bob{animation:kf_robot 4s linear forwards}
+.body-move{animation:kf_body 4s linear forwards}
+.arm-wave{animation:kf_wave 2s ease-in-out 1 both}
+.lamp-glow{animation:kf_glow 1s linear 2 infinite}
+.eye-open{animation:kf_open 4s steps(1,end) forwards}
+.eye-happy{opacity:0;animation:kf_happy 4s steps(1,end) forwards}
+.eye-closed{opacity:0;animation:kf_closed 4s steps(1,end) forwards}
+@keyframes kf_robot{0%,100%{transform:translate(0px,0px)}50%{transform:translate(3px,0px)}}
+@keyframes kf_body{0%,100%{transform:translate(0px,0px)}50%{transform:translate(0px,6px)}}
+@keyframes kf_wave{0%,100%{transform:rotate(0deg)}50%{transform:translate(4px,-6px) rotate(-40deg) scale(1.05)}}
+@keyframes kf_glow{0%,100%{opacity:0.5}50%{opacity:1}}
+@keyframes kf_open{0%,20%{opacity:1}20.83334%,30%{opacity:0}30.83334%,100%{opacity:1}}
+@keyframes kf_happy{0%,60%{opacity:0}60.83334%,70%{opacity:1}70.83334%,100%{opacity:0}}
+@keyframes kf_closed{0%{opacity:0}20.83334%,30%{opacity:1}30.83334%,100%{opacity:0}}
+</style>
+<g clip-path="url(#r-canvas)">
+<rect class="bg" x="0" y="0" width="400" height="400"/>
+<g id="g-lamp" data-role="object" class="lamp-glow" filter="url(#soft)"><circle cx="320" cy="80" r="26" fill="url(#lamp)"/></g>
+<g clip-path="url(#win)"><rect x="0" y="0" width="200" height="200" fill="#243b6b"/></g>
+<g id="g-robot" data-role="part" class="robot-bob">
+  <g id="g-body" class="body-move"><rect x="150" y="150" width="100" height="170" rx="22" fill="url(#bodypaint)"/><use href="#r-bolt" x="200" y="200"/></g>
+  <g id="g-head" transform="translate(200 120)">
+    <circle cx="0" cy="0" r="48" fill="#cfd8e3" stroke="#334155" stroke-width="3"/>
+    <g id="g-eyes">
+      <g id="g-eye-open" class="eye-open"><circle cx="-16" cy="-6" r="7" fill="#1f2937"/><circle cx="16" cy="-6" r="7" fill="#1f2937"/></g>
+      <g id="g-eye-happy" class="eye-happy"><path d="M-23 -6 Q-16 -14 -9 -6 M9 -6 Q16 -14 23 -6" fill="none" stroke="#1f2937" stroke-width="3"/></g>
+      <g id="g-eye-closed" class="eye-closed"><path d="M-23 -6 L-9 -6 M9 -6 L23 -6" stroke="#1f2937" stroke-width="3"/></g>
+    </g>
+    <g id="g-mouth"><path d="M-14 18 Q0 28 14 18" fill="none" stroke="#1f2937" stroke-width="3"/></g>
+  </g>
+  <g id="g-left-arm" class="arm-wave"><rect x="104" y="160" width="36" height="110" rx="16" fill="#cfd8e3" stroke="#334155" stroke-width="3"/></g>
+  <g id="g-right-arm"><rect x="260" y="160" width="36" height="110" rx="16" fill="#cfd8e3" stroke="#334155" stroke-width="3"/></g>
+</g>
+<text x="200" y="375" font-size="18" font-weight="bold" fill="#ffffff" text-anchor="middle">Hi, I am SVG</text>
+</g>
+</svg>
+"""#
+
+do {
+    check(SVGScene.parts(of: animatedSVG) == ["lamp", "shape1", "robot", "Hi, I am SVG"], "svg: top-level parts (\(SVGScene.parts(of: animatedSVG)))")
+    var p = SampleProject.blank()
+    let s0 = SVGScene.load(animatedSVG, into: &p)
+    check(s0.layers >= 14 && s0.tracks >= 5 && s0.switches == 1 && s0.masks == 1 && s0.gradients >= 4 && s0.uses >= 1 && s0.blurred == 1 && s0.texts == 1, "svg: summary \(s0.layers) layers, \(s0.tracks) tracks, \(s0.switches) switches, \(s0.masks) masks, \(s0.gradients) gradients, uses \(s0.uses)")
+    check(s0.rigBones == ["hips", "spine", "head", "arm_left_upper", "arm_right_upper"], "svg: rig from part names (\(s0.rigBones))")
+    check(p.duration >= 4 && p.layers.count == s0.layers, "svg: clip length follows the animation (\(p.duration)), \(p.layers.count) layers")
+    func layer(_ n: String) -> Layer? { p.layers.first { $0.name == n } }
+    let root = layer("Waving robot")!
+    let robot = layer("robot")!
+    check(root.kind == .group && root.childIDs.contains(robot.id) && robot.parentID == root.id, "svg: root group takes the document title")
+    let head = layer("head")!, body = layer("body")!, arm = layer("left arm")!
+    check(robot.childIDs.map { p.layer($0)?.name ?? "" } == ["body shape", "head", "left arm", "right arm"], "svg: nested groups keep their order (\(robot.childIDs.compactMap { p.layer($0)?.name }))")
+    check(body.art!.shapes.count == 3 && body.art!.shapes[1].fillHex.lowercased() == "#ffb347", "svg: <use> is expanded into the group (\(body.art!.shapes.map { $0.fillHex }))")
+    check(body.art!.shapes[0].gradient?.stops?.count == 2 && layer("shape1")!.art!.shapes[0].gradient?.stops?.count == 3, "svg: multi-stop gradients resolved")
+    check(body.art!.shapes[0].gradient?.start != nil && layer("lamp")!.art!.shapes[0].gradient?.isRadial == true, "svg: user-space linear + radial gradients")
+    check(body.bounds.minX > 100 && body.bounds.maxX < 980, "svg: placed on the canvas (\(body.bounds.minX), \(body.bounds.maxX))")
+    // group transforms reach the children
+    let sc = 972.0 / 400.0
+    let at2 = Pose(project: p, time: 2)
+    let headM = at2.layerTransform[head.id] ?? .identity
+    check(abs(headM.tx - 3 * sc) < 1e-6 && abs(headM.ty) < 1e-6, "svg: the robot group carries head and arms (\(headM.tx))")
+    check(abs((at2.layerTransform[body.id] ?? .identity).ty - 6 * sc) < 1e-6, "svg: body bobs on its own track")
+    // arm wave: rotate about the origin, delayed, eased
+    check(arm.pivot == Vec2(0, 0) && abs(arm.anim.rotation.value(at: 0)) < 1e-9 && abs(arm.anim.rotation.value(at: 2) + 40) < 1e-6
+          && abs(arm.anim.x.value(at: 2) - 4 * sc) < 1e-6 && abs(arm.anim.scaleX.value(at: 2) - 1.05) < 1e-6, "svg: keyframed transform (\(arm.anim.rotation.value(at: 2)))")
+    check(arm.anim.rotation.keys.first?.easing == .easeInOut, "svg: timing function → easing")
+    check(abs(arm.anim.rotation.value(at: 1.5) + 40 * 0.5) < 3, "svg: eased between keyframes (\(arm.anim.rotation.value(at: 1.5)))")
+    // stepped visibility → one Switch with canonical slots
+    let eyes = p.layers.first { $0.kind == .switchLayer }!
+    check(eyes.tags.contains("eyes") && eyes.childIDs.count == 3, "svg: eye variants collapsed into a Switch (\(eyes.childIDs.count))")
+    check([0, 1, 2].map { p.layer(eyes.childIDs[$0])?.name ?? "" } == ["eyes_open", "eyes_closed", "eye-happy"], "svg: switch slots in canonical order (\([0, 1, 2].map { p.layer(eyes.childIDs[$0])?.name ?? "" }))")
+    check(at2.activeSwitchChild(eyes)?.name == "eyes_open" && Pose(project: p, time: 1).activeSwitchChild(eyes)?.name == "eyes_closed", "svg: switch follows the visibility keyframes")
+    let lamp = layer("lamp")!
+    check(lamp.anim.opacity.keys.count >= 5 && !lamp.anim.opacity.isDiscrete && lamp.anim.opacity.value(at: 0.5) == 1 && abs(lamp.anim.opacity.value(at: 1.5) - 1) < 1e-9, "svg: finite iteration count is baked (\(lamp.anim.opacity.keys.count) keys)")
+    check((lamp.effects?.blur ?? 0) > 0, "svg: feGaussianBlur → layer blur")
+    let textLayer = p.layers.first { $0.kind == .text }!
+    check(textLayer.text?.text == "Hi, I am SVG" && textLayer.text?.alignment == "center" && textLayer.bounds.midY > 860, "svg: <text> becomes a text layer (\(textLayer.text?.text ?? ""), \(textLayer.bounds))")
+    let masked = p.layers.filter { $0.maskLayerID != nil }
+    let clipLayer = p.layers.first { $0.tags.contains("clip") }
+    check(masked.count == 1 && masked[0].art?.shapes.first?.fillHex.lowercased() == "#243b6b" && clipLayer?.visible == false, "svg: clip path → hidden mask layer on the clipped group (\(masked.count))")
+    // everything is still editable through the normal tools
+    var a = ActionSpec(); a.preset = "transform"; a.target = "robot"; a.moveX = 100
+    _ = ActionApplier.apply(plan(a), to: &p, at: 0)
+    check(abs((Pose(project: p, time: 0).layerTransform[head.id] ?? .identity).tx - 100) < 1e-6, "svg: imported scene answers to the transform tool")
+    // through the AI preset
+    var q = SampleProject.character(.blob)
+    var sv = ActionSpec(); sv.preset = "svg"; sv.svg = animatedSVG; sv.hint = "animated"
+    let rep = ActionApplier.apply(plan(sv), to: &q, at: 0)
+    check(rep.items[0].isOK && q.layers.contains { $0.name == "robot" } && q.bones.contains { $0.name == "arm_left_upper" }, "svg: animated import through the svg preset (\(rep.items.map { $0.status }))")
+    // junk
+    var junk = SampleProject.blank()
+    let bad = SVGScene.load("<svg><g><path d='M0 0 L1e999 5 Z'/><style>@keyframes k{0%{transform:translate(nan px,0)} }</style><g class='k'>", into: &junk)
+    check(bad.layers >= 1 && junk.layers.allSatisfy { $0.bounds.minX.isFinite && $0.bounds.width >= 0 }, "svg: malformed input stays finite (\(bad.layers) layers)")
+    check(SVGScene.parseAnimation("kf_a 2s steps(1,end) forwards")?.steps == true && SVGScene.parseAnimation("kf_b 3s cubic-bezier(.2,.8,.2,1) 0.5s infinite")?.iterations == 50
+          && SVGScene.parseAnimation("kf_c 4s ease-in 2 both")?.iterations == 2, "svg: animation shorthand")
+    let tv = SVGScene.parseTransform("translate(12px, -5px) rotate(-12deg) scale(1.2)")
+    check(tv.x == 12 && tv.y == -5 && tv.rotation == -12 && tv.sx == 1.2 && tv.sy == 1.2, "svg: transform list")
+}
+
+
+// ---------- hand poses ----------
+do {
+    var p = SampleProject.character(.blob)
+    let hands = p.layers.filter { $0.kind == .switchLayer && $0.tags.contains("hand") }
+    check(hands.count == 2, "hand switches on both sides (\(hands.map { $0.name }))")
+    let lh = p.layers.first { $0.name == "hand_left" }!
+    check(lh.childIDs.map { p.layer($0)!.name } == ["hand_open", "hand_fist", "hand_point", "hand_hold"], "hand pose order (\(lh.childIDs.count))")
+    let fore = p.bones.first { $0.name == "arm_l_fore" }!
+    check(p.layer(lh.childIDs[0])!.boundBoneIDs == [fore.id], "hand follows the forearm")
+    let tip = Pose(project: p, time: 0).boneTail(fore)
+    check(p.layer(lh.childIDs[0])!.bounds.contains(tip) && p.layer(lh.childIDs[3])!.bounds.contains(tip), "every hand pose is centred on the wrist")
+    check(p.layers.first { $0.name == "arm_l_fore" }!.art!.shapes.count == 1, "the forearm no longer carries the hand")
+    let end = MotionLibrary.apply(MotionRequest(preset: "gesture", side: "left", start: 0, duration: 1.5, intensity: 1, hint: "point"), to: &p)
+    check(end > 1 && Pose(project: p, time: 0.5).activeSwitchChild(lh)?.name == "hand_point" && Pose(project: p, time: 2).activeSwitchChild(lh)?.name == "hand_open", "gesture: point, then open again")
+    let rh = p.layers.first { $0.name == "hand_right" }!
+    check(Pose(project: p, time: 0.5).activeSwitchChild(rh)?.name == "hand_open" && fore.anim.rotation.keys.count > 0, "gesture: only the named arm moves, pointing lifts it")
+    let plan = BuiltInPlanner.plan(prompt: "用左手指向前方，然后握拳")
+    check(plan.actions.map { $0.preset } == ["gesture", "gesture"] && plan.actions.first?.hint == "point" && plan.actions.last?.hint == "fist", "builtin: gestures (\(plan.actions.map { $0.preset + ":" + $0.hint }))")
+    let cp = ChatPlanner.matches(original: "3 秒的时候托住", lower: "3 秒的时候托住", layerNames: [], duration: 5, hasMotion: false)
+    check(cp.first?.preset == "gesture" && cp.first?.hint == "hold" && cp.first?.start == 3, "chat: timed gesture (\(cp.first?.start ?? -1))")
+    check(ChatPlanner.matches(original: "这段代码指导我", lower: "这段代码指导我", layerNames: [], duration: 5, hasMotion: false).filter { $0.preset == "gesture" }.isEmpty, "chat: 指导 is not a gesture")
+    var q = SampleProject.character(.cat)
+    _ = MotionLibrary.apply(MotionRequest(preset: "clap", start: 0, duration: 1, repeatCount: 2), to: &q)
+    check(q.bones.contains { $0.name == "arm_l_fore" && !$0.anim.rotation.isEmpty }, "clap still animates the forearms")
+}
+
+
+// ---------- open export: one HTML file, motion as data, skinned by the bundled runtime ----------
+do {
+    var p = SampleProject.character(.blob)
+    _ = MotionLibrary.apply(MotionRequest(preset: "wave", start: 0, duration: 2, intensity: 1), to: &p)
+    _ = MotionLibrary.apply(MotionRequest(preset: "jump", start: 0.2, duration: 1, intensity: 1), to: &p)
+    var pa = ActionSpec(); pa.preset = "particles"; pa.shape = "stars"; pa.repeatCount = 12
+    _ = ActionApplier.apply(plan(pa), to: &p, at: 0)
+    var ta = ActionSpec(); ta.preset = "text"; ta.text = "Hello <Animuse> & \"friends\""; ta.start = 0
+    _ = ActionApplier.apply(plan(ta), to: &p, at: 0)
+    p.transparentBackground = false
+    p.name = "Demo & Co"
+    let html = HTMExport.encode(project: p, audio: Data([1, 2, 3, 4]), audioMime: "audio/wav", options: HTMExport.Options(fps: 20, loops: false))
+    check(html.hasPrefix("<!doctype html>") && html.contains("<svg id=\"stage\"") && html.contains("id=\"voice\"") && html.contains("ANIMUSE-RUNTIME-END"), "html: one file with svg, audio and runtime (\(html.count) chars)")
+    check(html.contains("<title>Demo &amp; Co</title>") && html.contains("Hello &lt;Animuse&gt; &amp; &quot;friends&quot;"), "html: markup is escaped")
+    check(html.contains("data:audio/wav;base64,AQIDBA=="), "html: audio embedded")
+    let ds = html.range(of: "<script type=\"application/json\" id=\"animuse-data\">")!
+    let de = html.range(of: "</script>", range: ds.upperBound..<html.endIndex)!
+    let dataText = String(html[ds.upperBound..<de.lowerBound])
+    let d = try JSONSerialization.jsonObject(with: Data(dataText.utf8)) as! [String: Any]
+    let ld = d["layers"] as! [[String: Any]]
+    check((d["n"] as! Int) == Int((p.duration * 20).rounded(.up)) + 1 && (d["fps"] as! Int) == 20 && (d["loop"] as! Bool) == false && ld.count == p.sortedLayers.filter { $0.isRenderable }.count, "html: data block (\(ld.count) layers, \(d["n"] as! Int) frames)")
+    let skinned = ld.first { $0["sp"] != nil }!
+    let pts = skinned["p"] as! [Double], w = skinned["w"] as! [Double], idx = skinned["i"] as! [Int], b = skinned["b"] as! [Int]
+    let sp = skinned["sp"] as! [Int]
+    check(pts.count / 2 * 4 == w.count && w.count == idx.count && !b.isEmpty && sp.reduce(0, +) == pts.count / 2 && w.allSatisfy { $0.isFinite }, "html: skinned points, weights and subpaths agree (\(pts.count / 2) points)")
+    var sumsOK = true
+    for i in 0..<(pts.count / 2) {
+        let sum = (0..<4).reduce(0.0) { $0 + w[i * 4 + $1] }
+        if abs(sum - 1) > 1e-3 { sumsOK = false }
+        if (0..<4).contains(where: { w[i * 4 + $0] > 0 && idx[i * 4 + $0] >= b.count }) { sumsOK = false }
+    }
+    check(sumsOK, "html: every point's weights sum to 1 and point at bones of the layer")
+    let bd = d["bones"] as! [String: Any]
+    check((bd["f"] as! [Double]).count == (bd["n"] as! Int) * (d["n"] as! Int) * 6, "html: one skin matrix per bone per frame")
+    check(ld.contains { $0["pf"] != nil } && ld.contains { $0["o"] != nil } && d["cam"] == nil, "html: particles and opacity are sampled; a still camera is omitted")
+    // The bundled runtime must skin a point exactly like the app does.
+    let renderables = p.sortedLayers.filter { $0.isRenderable }
+    let li = renderables.firstIndex { !$0.boundBoneIDs.isEmpty }!
+    let layer = renderables[li]
+    let frame = 9
+    let pose = Pose(project: p, time: Double(frame) / 20)
+    var ex = Vec2.zero
+    for k in 0..<4 where w[k] > 0 {
+        let bone = layer.boundBoneIDs[idx[k]]
+        ex = ex + pose.skinMatrix(forBone: bone).apply(Vec2(pts[0], pts[1])) * w[k]
+    }
+    let dir = URL(fileURLWithPath: "/tmp/animuse-open")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try dataText.write(to: dir.appendingPathComponent("data.json"), atomically: true, encoding: .utf8)
+    let rs = html.range(of: "/*ANIMUSE-RUNTIME-BEGIN*/")!, re = html.range(of: "/*ANIMUSE-RUNTIME-END*/")!
+    try String(html[rs.lowerBound..<re.upperBound]).write(to: dir.appendingPathComponent("runtime.js"), atomically: true, encoding: .utf8)
+    let driver = """
+    var fs = require('fs');
+    var els = {};
+    function el(id) { if (!els[id]) els[id] = { id: id, attrs: {}, style: {}, textContent: '', setAttribute: function (k, v) { this.attrs[k] = String(v); }, getAttribute: function (k) { return this.attrs[k]; }, addEventListener: function () {}, play: function () {}, paused: true, ended: false, readyState: 0 }; return els[id]; }
+    global.document = { getElementById: el, addEventListener: function () {} };
+    global.window = {};
+    global.performance = { now: function () { return 0; } };
+    global.requestAnimationFrame = function () { return 1; };
+    global.cancelAnimationFrame = function () {};
+    el('animuse-data').textContent = fs.readFileSync(process.argv[2], 'utf8');
+    eval(fs.readFileSync(process.argv[3], 'utf8'));
+    var A = global.window.Animuse;
+    A.render(parseInt(process.argv[5]));
+    var d = el(process.argv[4] + 's0').attrs.d || '';
+    var m = /^M([-\\d.]+) ([-\\d.]+)/.exec(d) || [];
+    console.log('POINT ' + (m[1] || 'NaN') + ' ' + (m[2] || 'NaN'));
+    """
+    try driver.write(to: dir.appendingPathComponent("driver.js"), atomically: true, encoding: .utf8)
+    try html.write(to: dir.appendingPathComponent("test.html"), atomically: true, encoding: .utf8)
+    var node: String? = nil
+    for candidate in ["/usr/bin/node", "/usr/local/bin/node", "/opt/homebrew/bin/node"] where FileManager.default.isExecutableFile(atPath: candidate) { node = candidate; break }
+    if let node {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: node)
+        proc.arguments = [dir.appendingPathComponent("driver.js").path, dir.appendingPathComponent("data.json").path, dir.appendingPathComponent("runtime.js").path, "L\(li)", String(frame)]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let parts = out.split(separator: " ").compactMap { Double($0) }
+        let diff = parts.count >= 3 ? hypot(parts[1] - ex.x, parts[2] - ex.y) : 9999
+        check(proc.terminationStatus == 0 && diff < 0.2, "html: the runtime skins like the app (frame \(frame): \(out.trimmingCharacters(in: .whitespacesAndNewlines)), expected \(ex), diff \(diff))")
+    } else {
+        print("PASS html: runtime parity skipped on this machine (no node)")
+    }
+}
+
+// ---------- speech and svg import through the chat rules ----------
+do {
+    func act(_ s: String) -> [ActionSpec] { ChatPlanner.matches(original: s, lower: s.lowercased(), layerNames: [], duration: 5, hasMotion: false) }
+    let s1 = act("让角色说「你好，我是小樱」").first { $0.preset == "speak" }
+    check(s1?.text == "你好，我是小樱" && s1?.start == 0, "chat: quoted speech (\(s1?.text ?? "nil"))")
+    let s2 = act("2 秒的时候说：今天天气真好").first { $0.preset == "speak" }
+    check(s2?.text == "今天天气真好" && s2?.start == 2, "chat: timed colon speech (\(s2?.text ?? "nil"), \(s2?.start ?? -1))")
+    let s3 = act("大声喊「出发」, 慢一点").first { $0.preset == "speak" }
+    check(s3?.hint.contains("shout") == true && s3?.hint.contains("slow") == true, "chat: speech style (\(s3?.hint ?? ""))")
+    check(act("这是个小说，听说不错，再说一遍，说明书写得很清楚").filter { $0.preset == "speak" }.isEmpty, "chat: 小说 / 听说 / 再说 / 说明书 are not speech")
+    check(act("让它说两句话").filter { $0.preset == "speak" }.isEmpty, "chat: 说两句话 stays the talk preset")
+    let merged = try await BuiltInPlannerService().plan(prompt: "挥挥手，然后说「再见」", context: PlannerContext(project: SampleProject.make()))
+    check(merged.actions.contains { $0.preset == "wave" } && merged.actions.contains { $0.preset == "speak" }, "builtin: motion + speech (\(merged.actions.map { $0.preset }))")
+    check(ActionApplier.appPresets.contains("speak"), "speak is an app preset")
+    check(act("导入一个 SVG").first { $0.preset == "import" }?.shape == "svg" && act("导入示例 SVG").first { $0.preset == "import" }?.shape == "svg-sample", "chat: svg import kinds")
+    check(act("导出网页动画").first { $0.preset == "export" }?.shape == "html", "chat: html export (\(act("导出网页动画").first?.shape ?? ""))")
+    // mouth track laid behind an earlier utterance
+    var q = SampleProject.character(.blob)
+    check(LipSync.apply(levels: [0, 0, 3, 3, 2, 0, 0], fps: 10, to: &q), "lipsync: first utterance")
+    check(LipSync.apply(levels: [0, 3, 3, 0], fps: 10, to: &q, offset: 2), "lipsync: second utterance at 2 s")
+    let mouth = q.layers.first { $0.kind == .switchLayer && $0.tags.contains("mouth") }!
+    check(mouth.anim.switchIndex.value(at: 0.25) == 3 && mouth.anim.switchIndex.value(at: 1.0) == 0 && mouth.anim.switchIndex.value(at: 2.15) == 3 && mouth.anim.switchIndex.value(at: 2.6) == 0 && mouth.anim.switchIndex.value(at: 5) == 0, "lipsync: both utterances, mouth closed in between and after (\(mouth.anim.switchIndex.value(at: 2.15)), \(mouth.anim.switchIndex.value(at: 2.6)))")
+}
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

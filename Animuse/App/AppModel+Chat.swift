@@ -190,6 +190,10 @@ extension AppModel {
                 notes.append("选一个文件，我来处理。")
             case "say":
                 if !e.text.isEmpty { notes.append(e.text) }
+            case "speak":
+                speechQueue.append((text: e.text, at: e.start, style: (e.hint + " " + e.target + " " + e.shape).lowercased()))
+                let line = e.text.count > 16 ? String(e.text.prefix(16)) + "…" : e.text
+                notes.append("让它说「\(line)」。")
             case "help":
                 notes.append("我能让角色做几十种动作、换背景、加文字道具和粒子、调镜头、改时长、改颜色大小位置，还能导出 GIF / 视频 / PSD。\n直接说想要什么就行。")
             case "again":
@@ -221,6 +225,11 @@ extension AppModel {
                 }
             default: break
             }
+        }
+        if !speechQueue.isEmpty {
+            let queue = speechQueue
+            speechQueue = []
+            Task { for item in queue { await speak(item.text, at: item.at, style: item.style) } }
         }
         return notes.joined(separator: "\n")
     }
@@ -277,6 +286,8 @@ extension AppModel {
         case "psd": importPSD(from: url)
         case "video": importVideoFrames(from: url, everyNth: 2, maxFrames: 90)
         case "sequence": importSequence(urls: [url], hold: 2)
+        case "svg": importSVG(from: url)
+        case "svg-sample": importSampleSVG()
         case "audio": Task { await importAudio(from: url, lipsync: true) }
         default: importPSD(from: url)
         }

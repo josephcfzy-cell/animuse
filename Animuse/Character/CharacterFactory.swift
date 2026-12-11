@@ -133,12 +133,17 @@ public enum CharacterFactory {
         }
         @discardableResult
         func addSwitch(_ name: String, tags: [String], children: [(String, [VectorShape])]) -> Layer {
+            addSwitch(name, bone: head.id, tags: tags, children: children)
+        }
+
+        /// A Switch whose children are drawn in canvas space (hand poses around the wrist) and follow a given bone.
+        func addSwitch(_ name: String, bone: UUID, tags: [String], children: [(String, [VectorShape])]) -> Layer {
             var sw = Layer(name: name, kind: .switchLayer, order: nextOrder(), tags: tags)
             var ids: [UUID] = []
             for (cname, shapes) in children {
                 let art = VectorArt(shapes: shapes)
                 let c = Layer(name: cname, kind: .vector, parentID: sw.id, order: 0, art: art, pivot: art.bounds.center,
-                              bounds: art.bounds, boundBoneIDs: [head.id], bindingMode: .rigid, tags: tags + ["child"])
+                              bounds: art.bounds, boundBoneIDs: [bone], bindingMode: .rigid, tags: tags + ["child"])
                 layers.append(c)
                 ids.append(c.id)
             }
@@ -197,8 +202,19 @@ public enum CharacterFactory {
         for (upper, fore, side) in [(armLU, armLF, "left"), (armRU, armRF, "right")] {
             let sh = rig.head(upper), el = rig.tail(upper), wr = rig.tail(fore)
             addLayer("arm_\(side)_upper", [shapeWorld(capsule(sh, el, 28 * s), body, stroke: outline, width: 3)], bones: [upper.id], tags: ["arm", side])
-            addLayer("arm_\(side)_fore", [shapeWorld(capsule(el, wr, 26 * s), body, stroke: outline, width: 3),
-                                          shapeWorld(Shapes.circle(center: wr, r: 16 * s), HexColor.lighter(body, 0.25), stroke: outline, width: 3)], bones: [fore.id], tags: ["arm", "hand", side])
+            addLayer("arm_\(side)_fore", [shapeWorld(capsule(el, wr, 26 * s), body, stroke: outline, width: 3)], bones: [fore.id], tags: ["arm", side])
+            // The hand is a Switch of poses; like the eyes, it changes by swapping drawings rather than by deforming.
+            let dir = (wr - el).normalized, nrm = Vec2(-dir.y, dir.x), r = 16 * s
+            let palm = HexColor.lighter(body, 0.25)
+            var fist = [shapeWorld(Shapes.circle(center: wr, r: r * 0.9), palm, stroke: outline, width: 3)]
+            for i in 0..<3 { fist.append(shapeWorld(Shapes.circle(center: wr + dir * (r * 0.35) + nrm * (Double(i - 1) * 6.5 * s), r: 2.6 * s), outline)) }
+            addSwitch("hand_\(side)", bone: fore.id, tags: ["arm", "hand", side], children: [
+                ("hand_open", [shapeWorld(Shapes.circle(center: wr, r: r), palm, stroke: outline, width: 3)]),
+                ("hand_fist", fist),
+                ("hand_point", [shapeWorld(Shapes.circle(center: wr, r: r * 0.8), palm, stroke: outline, width: 3),
+                                shapeWorld(capsule(wr + dir * (r * 0.2) + nrm * (4 * s), wr + dir * (r * 1.8) + nrm * (4 * s), 7.5 * s), palm, stroke: outline, width: 2)]),
+                ("hand_hold", [shapeWorld(Shapes.arc(center: wr, rx: r, ry: r, startDeg: atan2(dir.y, dir.x) * Angle.rad2deg + 55, endDeg: atan2(dir.y, dir.x) * Angle.rad2deg + 305), "#00000000", stroke: palm, width: 8)])
+            ])
         }
 
         // ---- Head

@@ -18,7 +18,7 @@ public enum ChatPlanner {
         "save_action": "保存动作", "apply_action": "复用动作", "cycle": "循环", "svg": "矢量图形", "bind": "自动绑骨", "autorig": "单图绑骨",
         "remove": "删除", "weights": "刷权重", "autoweights": "修权重", "constraint": "角度限制", "marker": "标记", "scatter": "散布",
         "cloth": "布料", "template": "场景模板", "modifier": "关键帧修饰", "retime": "变速", "speed": "变速", "iktarget": "IK 手柄",
-        "blend": "混合模式", "mask": "图层蒙版", "cutout": "去背景", "clip": "片段设置", "transform": "调整位置大小", "scene": "换了场景", "dressup": "换了造型", "recolor": "换颜色", "raw": "摆姿势",
+        "blend": "混合模式", "mask": "图层蒙版", "speak": "说话", "gesture": "换个手型", "cutout": "去背景", "clip": "片段设置", "transform": "调整位置大小", "scene": "换了场景", "dressup": "换了造型", "recolor": "换颜色", "raw": "摆姿势",
     ]
 
     // MARK: - Matching
@@ -54,11 +54,12 @@ public enum ChatPlanner {
         }
 
         // Imports (file pickers are presented by the app)
-        let fileWords = ["图片", "照片", "psd", "视频", "配音", "音频", "录音", "背景音乐", "音乐", "序列", "photo", "image"]
+        let fileWords = ["图片", "照片", "psd", "svg", "视频", "配音", "音频", "录音", "背景音乐", "音乐", "序列", "photo", "image"]
         if has(["导入", "插入", "上传", "放上", "加一张", "换成我的", "用我的", "放进去", "配上我的", "给它配音", "录一段", "import"])
             || (has(fileWords) && has(["加", "导入", "换", "用", "配"])) {
             var kind = "image"
-            if text.contains("psd") { kind = "psd" }
+            if text.lowercased().contains("svg") { kind = has(["示例", "例子", "sample", "demo"]) ? "svg-sample" : "svg" }
+            else if text.contains("psd") { kind = "psd" }
             else if text.contains("视频") || text.contains("video") { kind = "video" }
             else if has(["序列", "逐帧"]) { kind = "sequence" }
             else if has(["音频", "配音", "录音", "录", "声音", "音乐", "mp3", "wav", "m4a", "语音"]) { kind = "audio" }
@@ -292,6 +293,61 @@ public enum ChatPlanner {
             }
         }
 
+        // ---- Hand poses: "用左手向前指", "握拳", "托住", "张开双手"
+        do {
+            let poseWords: [(String, String)] = [("指向前方", "point"), ("指一下", "point"), ("指一指", "point"), ("point", "point"), ("fist", "fist"), ("握紧拳头", "fist"), ("握紧拳", "fist"), ("握拳", "fist"), ("攥拳", "fist"),
+                                                 ("托住", "hold"), ("捧住", "hold"), ("hold", "hold"), ("张开双手", "open"), ("张开手", "open"), ("摊开手", "open"), ("伸出手", "open")]
+            if let hit = poseWords.first(where: { text.contains($0.0) }), !has(["指导", "手指"]) {
+                var a = ActionSpec()
+                a.preset = "gesture"
+                a.hint = hit.1
+                a.duration = hit.1 == "hold" ? 1.8 : 1.6
+                a.start = 0
+                if let m = text.range(of: #"(\d+(?:\.\d+)?)\s*秒(的时候|时|再)"#, options: .regularExpression) {
+                    _ = m
+                    let digits = text[m].prefix { $0.isNumber || $0 == "." }
+                    a.start = Double(digits) ?? 0
+                }
+                if has(["左手", "左臂", "left hand", "left arm"]) { a.side = "left" }
+                else if has(["右手", "右臂", "right hand", "right arm"]) { a.side = "right" }
+                out.append(a)
+            }
+        }
+
+        // ---- Speech: 让角色说「你好」 · 2 秒的时候说：今天天气真好 · 大声喊「出发」
+        do {
+            let speechRegex = try! NSRegularExpression(pattern: #"(?<![小听再说不演解传])(说一句|说道|说|喊|念|朗读|回答|嘀咕|叫道|(?<![A-Za-z])(?:whisper|say))\s*[：:，,]?\s*[「“"‘]([^」”"’]{1,120})[」”"’]"#)
+            let colonRegex = try! NSRegularExpression(pattern: #"(?<![小听再说不演解传])(说|回答)[：:]\s*([^，。,.!！?？\n]{1,40})"#)
+            let timeRegex = try! NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*秒(的时候|时|再)"#)
+            let ns = text as NSString
+            var line: String?
+            var verb = ""
+            if let m = speechRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), let r = Range(m.range(at: 2), in: text) {
+                line = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let vr = Range(m.range(at: 1), in: text) { verb = String(text[vr]) }
+            } else if let m = colonRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), let r = Range(m.range(at: 2), in: text) {
+                line = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let vr = Range(m.range(at: 1), in: text) { verb = String(text[vr]) }
+            }
+            if let words = line, !words.isEmpty {
+                var a = ActionSpec()
+                a.preset = "speak"
+                a.text = words
+                if let m = timeRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+                   let r = Range(m.range(at: 1), in: text), let t = Double(text[r]) { a.start = t }
+                var style: [String] = []
+                if verb == "喊" || has(["大声"]) { style.append("shout") }
+                if verb == "whisper" || has(["轻声", "小声", "悄悄"]) { style.append("soft") }
+                if has(["慢一点", "慢慢地", "慢速"]) { style.append("slow") }
+                if has(["快一点", "快点"]) { style.append("fast") }
+                if has(["娃娃音", "童声", "萝莉"]) { style.append("high") }
+                if has(["低沉", "粗嗓"]) { style.append("low") }
+                if has(["英文", "用英语", "english"]) { style.append("english") }
+                a.hint = style.joined(separator: " ")
+                out.append(a)
+            }
+        }
+
         // Small talk gets a spoken answer instead of an action.
         if has(["你好", "嗨", "在吗", "hello", "hi ", "hey"]) && !hasMotion && !has(["动画", "角色"]) {
             var a = ActionSpec(); a.preset = "say"; a.text = "你好！告诉我你想要什么动画，比如「让角色挥挥手，然后跳两下」。"; out.append(a)
@@ -353,6 +409,7 @@ public enum ChatPlanner {
     }
 
     static func format(in text: String) -> String? {
+        if text.contains("html") || text.contains("网页") || text.contains("h5") { return "html" }
         if text.contains("gif") { return "gif" }
         if text.contains("apng") { return "apng" }
         if text.contains("webp") { return "webp" }
@@ -404,6 +461,7 @@ public enum ChatPlanner {
         if presets.contains(where: { MotionLibrary.bonePresets.contains($0) || MotionLibrary.layerPresets.contains($0) }) {
             return ["再来一次", "慢一点", "加个表情", "导出 GIF"]
         }
+        if presets.contains("speak") { return ["再说一句：再见", "慢一点再说一遍", "导出网页动画"] }
         if presets.contains("scene") { return ["让角色在场景里走两步", "下点雨", "镜头慢慢推近", "导出 GIF"] }
         if presets.contains("character") || presets.contains("project") { return ["让角色挥挥手", "跳个舞", "换成夜空背景", "导出 GIF"] }
         if presets.contains("import") { return ["让它挥挥手", "给它配上跑步", "换成夜空背景", "导出 GIF"] }
