@@ -89,7 +89,7 @@ extension ActionApplier {
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
         switch a.preset {
 
-        case "character": {
+        case "character":
             // hint carries "hair=long;hairColor=#…;outfit=school;hat=cap;glasses=round;pos=left"
             let tokens = ActionHint.parse(a.hint)
             let kind = (a.shape.isEmpty ? a.target : a.shape).lowercased()
@@ -109,21 +109,21 @@ extension ActionApplier {
                 else if pos.contains("center") || pos.contains("中") { spec.position.x = cx }
             }
             CharacterFactory.insert(spec, into: &project)
-            return (t0, "added \(spec.name)") }
+            return (t0, "added \(spec.name)")
 
-        case "dressup": {
+        case "dressup":
             let tokens = ActionHint.parse(a.hint)
             guard let headLayer = dressupHead(a.target, in: project) else { return (t0, "no character on stage") }
             let n = CharacterFactory.dressUp(tokens: tokens, head: headLayer, into: &project)
-            return (t0, n > 0 ? "dressup \(n) parts" : "nothing to change") }
+            return (t0, n > 0 ? "dressup \(n) parts" : "nothing to change")
 
-        case "scene": {
+        case "scene":
             guard let theme = SceneComposer.theme(id: a.text) ?? SceneComposer.theme(matching: a.hint) else { return (t0, "unknown scene") }
             var options = SceneOptions()
             options.weather = a.shape.isEmpty ? nil : a.shape.lowercased()
             options.count = a.repeatCount
             let n = SceneComposer.build(theme, into: &project, options: options)
-            return (t0, "scene \(theme.name) (\(n) layers)") }
+            return (t0, "scene \(theme.name) (\(n) layers)")
 
         case "text":
             let content = a.text.isEmpty ? "Hello" : a.text

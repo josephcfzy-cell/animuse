@@ -40,8 +40,8 @@ public enum SceneComposer {
 
     // MARK: Small drawing helpers (canvas coordinates)
 
-    static func rect(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ fill: String, _ opacity: Double = 1) -> Piece {
-        Piece(Shapes.rect(Rect(minX: min(x0, x1), minY: min(y0, y1), maxX: max(x0, x1), maxY: max(y0, y1))), fill, opacity: opacity)
+    static func rect(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ fill: String, _ opacity: Double = 1, stroke: String? = nil, width: Double = 0) -> Piece {
+        Piece(Shapes.rect(Rect(minX: min(x0, x1), minY: min(y0, y1), maxX: max(x0, x1), maxY: max(y0, y1))), fill, stroke: stroke, width: width, opacity: opacity)
     }
     static func ell(_ cx: Double, _ cy: Double, _ rx: Double, _ ry: Double, _ fill: String, _ opacity: Double = 1, stroke: String? = nil, _ width: Double = 0) -> Piece {
         Piece(Shapes.ellipse(center: Vec2(cx, cy), rx: rx, ry: ry), fill, stroke: stroke, width: width, opacity: opacity)
@@ -163,7 +163,7 @@ public enum SceneComposer {
         var p: [Piece] = [rect(0, 0, w, h * 0.70, "#EFE7D2"), rect(0, h * 0.58, w, h * 0.70, "#D9C9A3"), rect(0, h * 0.70, w, h, "#B98A5A")]
         for k in 0..<7 { p.append(rect(0, h * (0.725 + 0.04 * Double(k)), w, h * (0.727 + 0.04 * Double(k)), "#9A6D43", 0.55)) }
         p += [rect(w * 0.09, h * 0.13, w * 0.91, h * 0.46, "#2C5F55", stroke: "#7A5230", width: 10), rect(w * 0.09, h * 0.46, w * 0.91, h * 0.475, "#7A5230"),
-              circle(w * 0.5, h * 0.075, 30, "#FFFFFF", 1, "#333333", 3), strokeLine(Vec2(w * 0.5, h * 0.075), Vec2(w * 0.5, h * 0.075 - 18), "#333333", 3),
+              ell(w * 0.5, h * 0.075, 30, 30, "#FFFFFF", 1, stroke: "#333333", 3), strokeLine(Vec2(w * 0.5, h * 0.075), Vec2(w * 0.5, h * 0.075 - 18), "#333333", 3),
               strokeLine(Vec2(w * 0.5, h * 0.075), Vec2(w * 0.5 + 13, h * 0.075 + 4), "#333333", 3)]
         for (y, len) in [(0.20, 0.30), (0.25, 0.42), (0.30, 0.24), (0.36, 0.36)] {
             p.append(rect(w * 0.14, h * y, w * (0.14 + len), h * (y + 0.008), "#F4F1E6", 0.75))
@@ -382,9 +382,11 @@ public enum SceneComposer {
             let art = VectorArt(shapes: shapes)
             var l = Layer(name: name, kind: .vector, order: order, art: art, pivot: art.bounds.center, bounds: art.bounds, bindingMode: .rigid, tags: ["scene"])
             if let glow = glow {
-                l.effectSettings.glow = true
-                l.effectSettings.glowColorHex = glow
-                l.effectSettings.glowRadius = 46
+                var e = l.effects ?? LayerEffects()
+                e.glow = true
+                e.glowColorHex = glow
+                e.glowRadius = 46
+                l.effects = e
             }
             project.layers.append(l)
         }
@@ -409,7 +411,7 @@ public enum SceneComposer {
         if ps.kind.isEmpty { ps.kind = kind }
         if count > 0 { ps.count = max(4, min(160, count)) }
         let sprite = PropFactory.particleSprite(kind: ps.kind, colorHex: nil)
-        let size = ps.kind == "rain" ? 70 : ps.kind == "snow" ? 60 : ps.kind == "bubbles" ? 90 : ps.kind == "leaves" ? 72 : ps.kind == "petals" ? 56 : 64
+        let size: Double = ps.kind == "rain" ? 70 : ps.kind == "snow" ? 60 : ps.kind == "bubbles" ? 90 : ps.kind == "leaves" ? 72 : ps.kind == "petals" ? 56 : 64
         var l = PropFactory.makeLayer(name: "scene_\(ps.kind)", art: sprite, position: .zero, size: size, order: project.maxOrder + 10, tags: ["particles", ps.kind, "scene"])
         l.kind = .particle
         l.particle = ps
