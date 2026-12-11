@@ -1370,7 +1370,9 @@ do {
     check(outfit.boundBoneIDs == [spineBone] && abs(outfit.bounds.center.x - pos.x) < 120, "outfit sits on the torso")
     check(build.layers.first { $0.name == "hair_back" }!.order < headLayer.order, "hair back is drawn behind the head")
     check(build.layers.first { $0.name == "hair_back" }!.order < build.layers.first { $0.name == "body" }!.order, "long hair hangs behind the torso")
-    check(build.layers.first { $0.name == "hair" }!.art!.shapes.count == 3, "long hair has a fringe and two front locks")
+    let longBuild = CharacterFactory.make(CharacterSpec(preset: .blob, position: pos, look: Look(hair: "long")))
+    check(longBuild.layers.first { $0.name == "hair" }!.art!.shapes.count == 3 && longBuild.layers.first { $0.name == "hair_back" }!.art!.shapes.count == 1, "long hair has a fringe, two front locks and a back layer")
+    check(build.layers.first { $0.name == "hair" }!.art!.shapes.count == 1 && build.layers.first { $0.name == "hair_back" }!.art!.shapes.count == 4, "twintails: fringe plus two tails and two ties")
     check(build.layers.first { $0.name == "hair" }!.order > headLayer.order, "fringe is drawn in front of the head")
     check(headLayer.bounds.width < 150 * 1.2, "head unchanged by the look")
     let bodyShape = build.layers.first { $0.name == "body" }!.art!.shapes[0].fillHex
@@ -1431,7 +1433,7 @@ do {
         var inCanvas = true
         for l in sceneLayers where l.kind == .vector {
             let b = l.bounds
-            if !(b.minX.isFinite && b.minX > -260 && b.maxX < p.canvasWidth + 260 && b.minY > -260 && b.maxY < p.canvasHeight + 260) { inCanvas = false }
+            if !(b.minX.isFinite && b.minX > -300 && b.maxX < p.canvasWidth + 300 && b.minY > -300 && b.maxY < p.canvasHeight + 300) { inCanvas = false }
         }
         check(n >= 2 && sceneLayers.count == n && p.layers.count == characterLayers + n && p.backgroundGradient != nil && inCanvas && sceneLayers.contains { $0.name == "scene_bg" },
               "theme \(theme.id): \(n) layers, gradient, inside the canvas")

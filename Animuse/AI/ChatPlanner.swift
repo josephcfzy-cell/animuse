@@ -150,7 +150,9 @@ public enum ChatPlanner {
         if let r = text.range(of: #"(改成|换成|变成|涂成|染成|换色|设为|调为|上了?色)\s*(红|橙|黄|绿|青|蓝|紫|粉|白|黑|灰|棕|金|银)"#, options: .regularExpression) {
             let before = String(text[..<r.lowerBound].suffix(10))
             let window = String(text[r.lowerBound...].prefix(12))
-            let hex = ColorNames.hex(String(window.dropFirst(2)), default: "")
+            // Exactly the colour word the pattern captured ("改成金" → 金), so a second colour later in the sentence does not win.
+            let captured = String(text[r]).dropFirst(2)
+            let hex = ColorNames.hex(captured.count >= 2 ? String(captured.prefix(2)) : String(captured), default: "")
             if hex.hasPrefix("#"), hex.count >= 7, !before.contains("背景"), !before.contains("灯"), !before.suffix(3).contains("光"),
                    !before.contains("星"), !before.contains("云"), !before.contains("标题"), !before.contains("字") {
                 var a = ActionSpec()

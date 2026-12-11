@@ -27,13 +27,14 @@ public struct Look: Codable, Hashable {
     /// Reads `hair=long;hairColor=#B03A2E;outfit=school;hat=cap;glasses=round` tokens (Chinese labels allowed).
     /// "none" / "不戴…" removes a part; an unknown value is ignored.
     public mutating func apply(tokens: [String: String]) {
-        if let v = tokens["hair"] { hair = CharacterParts.style(v, in: CharacterParts.hairStyles, removing: ["none", "bald", "光头", "剃头", "剪光"]) }
-        if let v = tokens["haircolor"] { hairHex = CharacterParts.colour(v) ?? hairHex }
-        if let v = tokens["outfit"] { outfit = CharacterParts.style(v, in: CharacterParts.outfits, removing: ["none", "脱掉", "不穿"]) }
-        if let v = tokens["outfitcolor"] { outfitHex = CharacterParts.colour(v) ?? outfitHex }
-        if let v = tokens["hat"] { hat = CharacterParts.style(v, in: CharacterParts.hats, removing: ["none", "不戴", "摘掉", "脱帽"]) }
-        if let v = tokens["hatcolor"] { hatHex = CharacterParts.colour(v) ?? hatHex }
-        if let v = tokens["glasses"] {
+        func t(_ key: String) -> String? { tokens[key] ?? tokens[key.lowercased()] }
+        if let v = t("hair") { hair = CharacterParts.style(v, in: CharacterParts.hairStyles, removing: ["none", "bald", "光头", "剃头", "剪光"]) }
+        if let v = t("hairColor") { hairHex = CharacterParts.colour(v) ?? hairHex }
+        if let v = t("outfit") { outfit = CharacterParts.style(v, in: CharacterParts.outfits, removing: ["none", "脱掉", "不穿"]) }
+        if let v = t("outfitColor") { outfitHex = CharacterParts.colour(v) ?? outfitHex }
+        if let v = t("hat") { hat = CharacterParts.style(v, in: CharacterParts.hats, removing: ["none", "不戴", "摘掉", "脱帽"]) }
+        if let v = t("hatColor") { hatHex = CharacterParts.colour(v) ?? hatHex }
+        if let v = t("glasses") {
             if ["none", "0", "false", "no", "摘掉", "不戴", "摘了"].contains(v.lowercased()) { glasses = "none" }
             else { glasses = CharacterParts.style(v, in: CharacterParts.glassesStyles, removing: []) }
             if glasses.isEmpty && ["1", "true", "yes"].contains(v.lowercased()) { glasses = "round" }

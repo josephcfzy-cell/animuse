@@ -185,7 +185,7 @@ public enum SceneComposer {
         var p: [Piece] = [poly(arcs(w * 0.78, h * 0.17, 92, 20, 0, 360), "#FFE0B0", 0.9)]
         p += [circle(w * 0.78, h * 0.17, 52, "#F2A65A"), circle(w * 0.2, h * 0.30, 30, "#6FD3E0"),
               strokeLine(Vec2(w * 0.55, h * 0.10), Vec2(w * 0.62, h * 0.07), "#FFFFFF", 3, 0.5), circle(w * 0.62, h * 0.07, 7, "#FFFFFF"),
-              ell(w * 0.5, h * 1.42, w * 1.05, h * 0.60, "#7C5CB0")]
+              ell(w * 0.5, h * 1.30, w * 0.68, h * 0.52, "#7C5CB0")]
         for (dx, dy, r) in [(0.12, 0.86, 0.05), (0.3, 0.92, 0.035), (0.72, 0.88, 0.06), (0.55, 0.955, 0.03), (0.88, 0.95, 0.04)] {
             p.append(ell(w * dx, h * dy, w * r, w * r * 0.45, "#66489A"))
         }
@@ -264,7 +264,7 @@ public enum SceneComposer {
     }
 
     static func candy(_ w: Double, _ h: Double) -> [Piece] {
-        var p: [Piece] = [ell(w * 0.25, h * 0.90, w * 0.62, h * 0.26, "#A9E8A0"), ell(w * 0.82, h * 0.92, w * 0.56, h * 0.24, "#8FDB8C")]
+        var p: [Piece] = [ell(w * 0.25, h * 0.90, w * 0.44, h * 0.26, "#A9E8A0"), ell(w * 0.80, h * 0.92, w * 0.38, h * 0.24, "#8FDB8C")]
         p += cloud(w * 0.2, h * 0.16, 44, "#FFFFFF") + cloud(w * 0.78, h * 0.22, 34, "#FFE3F1")
         for (col, r) in [("#FF5C8A", 1.0), ("#FFD166", 0.86), ("#6FD3E0", 0.72)] {
             p.append(arcStroke(Vec2(w * 0.5, h * 0.86), w * 0.3 * r, h * 0.26 * r, 180, 360, col, 16))

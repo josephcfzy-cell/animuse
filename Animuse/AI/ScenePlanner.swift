@@ -162,7 +162,8 @@ public enum ScenePlanner {
             a.returnToRest = true
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
-        for t in SceneTemplates.all() { for r in all(t.name) {
+        let wantsTemplate = text.contains("模板") || text.contains("template")
+        for t in SceneTemplates.all() where wantsTemplate || !t.id.hasPrefix("scene_") { for r in all(t.name) {
             var a = ActionSpec(); a.preset = "template"; a.shape = t.id
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
