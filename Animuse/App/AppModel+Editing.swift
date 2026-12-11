@@ -274,6 +274,10 @@ extension AppModel {
         case "dance": prompt = "跳个舞"
         case "talk": prompt = "说说话"
         case "scene-rain": prompt = "搭一个雨夜街道的场景，加一个红头发戴眼镜的女孩站在路灯下"
+        case let s where s.hasPrefix("theme-"):
+            // "theme-space" → "换成太空场景" so every place can be screenshot by CI.
+            let id = String(s.dropFirst("theme-".count))
+            prompt = "换成\(SceneComposer.theme(id: id)?.name ?? id)场景"
         case "scene-forest": prompt = "下雨的森林，加一个机器人"
         case "look": prompt = "加一个红头发戴眼镜穿校服的女孩，叫小樱"
         case "advanced", "advanced-layers", "advanced-timeline", "advanced-export", "advanced-bones", "advanced-props":
