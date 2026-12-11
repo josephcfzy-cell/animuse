@@ -424,6 +424,7 @@ extension SVGScene {
                 if old < before.count, let at = sw.childIDs.firstIndex(of: before[old]) { idx.keys[k].value = Double(at) }
             }
             idx.keys.sort { $0.time < $1.time }
+            sw.anim.switchIndex = idx
             for id in cands {
                 guard let i = index(id) else { continue }
                 layers[i].parentID = sw.id
