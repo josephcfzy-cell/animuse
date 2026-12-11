@@ -253,18 +253,28 @@ extension AppModel {
         let fps = project.fps
         let loops = project.loop
         exportMessage = "正在生成网页动画…"
+        let log = ProjectStore.documents.appendingPathComponent("animuse-export-log.txt")
+        func note(_ line: String) {
+            let prev = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            try? (prev + "\n" + line).write(to: log, atomically: true, encoding: .utf8)
+        }
+        note("start layers=\(snapshot.layers.count) bones=\(snapshot.bones.count) audio=\(audio?.count ?? 0)")
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
             let html = HTMExport.encode(project: snapshot, audio: audio, audioMime: mime, options: HTMExport.Options(fps: min(30, fps), loops: loops))
             let stamp = Int(Date().timeIntervalSince1970)
             let url = ProjectStore.exportsDirectory.appendingPathComponent("Animuse-\(stamp).html")
             do {
                 try html.write(to: url, atomically: true, encoding: .utf8)
+                // A fixed-name copy next to the documents, so the file is easy to find outside the app as well.
+                try? html.write(to: ProjectStore.documents.appendingPathComponent("animuse-export.html"), atomically: true, encoding: .utf8)
+                note("written \(html.count) chars -> \(url.path)")
                 await MainActor.run {
                     self?.exportResult = url
                     self?.exportMessage = "已导出网页动画 · \(ByteCountFormatter.string(fromByteCount: Int64(html.count), countStyle: .file))"
                     self?.exportTask = nil
                 }
             } catch {
+                note("failed: \(error.localizedDescription)")
                 await MainActor.run {
                     self?.exportMessage = error.localizedDescription
                     self?.showToast(error.localizedDescription, error: true)
