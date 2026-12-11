@@ -1597,24 +1597,24 @@ do {
     let rootLayer = p.layers.first { $0.name == "Waving robot" }!
     let stage = p.layer(rootLayer.childIDs[0])!
     let stageKids = stage.childIDs.compactMap { p.layer($0)?.name }
-    check(stageKids.count == 5 && stageKids[0].hasSuffix(" shape") && stageKids[1] == "lamp" && stageKids[3] == "robot" && stageKids[4] == "Hi, I am SVG", "svg: a group's own shapes come first, then its children (\(stageKids))")
+    check(stageKids.count == 5 && stageKids[0].hasSuffix(" shape") && stageKids[1] == "lamp" && stageKids[3] == "robot" && stageKids[4] == "Hi, I am SVG" && p.layer(stage.childIDs[2])?.childIDs.count == 1, "svg: own shapes, then children in document order (\(stageKids))")
     let order = p.sortedLayers.map { $0.name }
     let gi = order.firstIndex(of: stage.name)!
     check(Array(order[(gi + 1)...(gi + 3)]) == [stageKids[0], stageKids[1], stageKids[2]], "svg: draw order keeps the background first (\(order[gi...]))")
     check(p.layer(stage.childIDs[0])!.art!.shapes[0].gradient?.stops?.count == 3, "svg: fill given by a CSS class is resolved")
-    check(s0.layers >= 14 && s0.tracks >= 5 && s0.switches == 1 && s0.masks == 1 && s0.gradients >= 4 && s0.uses >= 1 && s0.blurred == 1 && s0.texts == 1, "svg: summary \(s0.layers) layers, \(s0.tracks) tracks, \(s0.switches) switches, \(s0.masks) masks, \(s0.gradients) gradients, uses \(s0.uses)")
+    check(s0.layers >= 14 && s0.tracks >= 5 && s0.switches == 1 && s0.masks == 1 && s0.gradients == 3 && s0.uses >= 1 && s0.blurred == 1 && s0.texts == 1, "svg: summary \(s0.layers) layers, \(s0.tracks) tracks, \(s0.switches) switches, \(s0.masks) masks, \(s0.gradients) gradients, uses \(s0.uses)")
     check(s0.rigBones == ["hips", "spine", "head", "arm_left_upper", "arm_right_upper"], "svg: rig from part names (\(s0.rigBones))")
     check(p.duration >= 4 && p.layers.count == s0.layers, "svg: clip length follows the animation (\(p.duration)), \(p.layers.count) layers")
     func layer(_ n: String) -> Layer? { p.layers.first { $0.name == n } }
     let root = layer("Waving robot")!
     let robot = layer("robot")!
-    check(root.kind == .group && root.childIDs.contains(robot.id) && robot.parentID == root.id, "svg: root group takes the document title")
-    let head = layer("head")!, body = layer("body")!, arm = layer("left-arm")!
-    check(robot.childIDs.map { p.layer($0)?.name ?? "" } == ["body shape", "head", "left-arm", "right-arm"], "svg: nested groups keep their order (\(robot.childIDs.compactMap { p.layer($0)?.name }))")
-    check(body.art!.shapes.count == 3 && body.art!.shapes[1].fillHex.lowercased() == "#ffb347" && body.bounds.contains(VectorArt.computeBounds([body.art!.shapes[1]]).center), "svg: <use> is expanded into the group where it is placed (\(body.art!.shapes.map { $0.fillHex }))")
-    check(body.art!.shapes[0].gradient?.stops?.count == 2 && layer("lamp")!.art!.shapes[0].gradient?.isRadial == true, "svg: multi-stop and radial gradients resolved")
-    check(body.art!.shapes[0].gradient?.start != nil && abs((body.art!.shapes[0].gradient?.end?.y ?? 0) - 1) < 0.05, "svg: user-space gradient mapped onto the shape (end.y \(body.art!.shapes[0].gradient?.end?.y ?? -1))")
-    check(body.bounds.minX > 100 && body.bounds.maxX < 980, "svg: placed on the canvas (\(body.bounds.minX), \(body.bounds.maxX))")
+    check(root.kind == .group && root.childIDs == [stage.id] && robot.parentID == stage.id, "svg: root group takes the document title")
+    let head = layer("head")!, body = layer("body")!, bodyShape = layer("body shape")!, bolt = layer("bolt")!, arm = layer("left-arm")!
+    check(robot.childIDs.map { p.layer($0)?.name ?? "" } == ["body", "head", "left-arm", "right-arm"], "svg: nested groups keep their order (\(robot.childIDs.compactMap { p.layer($0)?.name }))")
+    check(body.kind == .group && bodyShape.art!.shapes.count == 1 && bolt.art!.shapes.count == 2 && bolt.art!.shapes[0].fillHex.lowercased() == "#ffb347" && bodyShape.bounds.contains(bolt.bounds.center) && bolt.parentID == body.id, "svg: <use> becomes a part placed where it is referenced (\(bolt.bounds), bolt seq \(bolt.order))")
+    check(bodyShape.art!.shapes[0].gradient?.stops?.count == 2 && layer("lamp")!.art!.shapes[0].gradient?.isRadial == true, "svg: multi-stop and radial gradients resolved")
+    check(bodyShape.art!.shapes[0].gradient?.start != nil && abs((bodyShape.art!.shapes[0].gradient?.end?.y ?? 0) - 1) < 0.05, "svg: user-space gradient mapped onto the shape (end.y \(bodyShape.art!.shapes[0].gradient?.end?.y ?? -1))")
+    check(bodyShape.bounds.minX > 100 && bodyShape.bounds.maxX < 980, "svg: placed on the canvas (\(bodyShape.bounds.minX), \(bodyShape.bounds.maxX))")
     // group transforms reach the children
     let sc = 972.0 / 400.0
     let at2 = Pose(project: p, time: 2)

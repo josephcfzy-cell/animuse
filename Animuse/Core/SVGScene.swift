@@ -44,6 +44,8 @@ public enum SVGScene {
         var shapes: [RawShape] = []
         var children: [Node] = []
         var isDefs = false
+        /// Position in the document, so a group's own shapes, its text and its child groups keep their order.
+        var seq = 0
         weak var parent: Node?
         init(name: String) { self.name = name }
 
@@ -80,6 +82,7 @@ public enum SVGScene {
         var attrs: String
         var local: AffineTransform
         var text: String?
+        var seq = 0
     }
 
     struct GradientDef {
@@ -194,6 +197,7 @@ public enum SVGScene {
         var defsDepth = 0
         var skipUntil = 0
         var counter = 0
+        var seq = 0
         for m in tagRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             if m.range.location < skipUntil { continue }
             let isClose = ns.substring(with: m.range(at: 1)) == "/"
@@ -228,7 +232,9 @@ public enum SVGScene {
             case "g", "symbol":
                 if empty { break }
                 counter += 1
+                seq += 1
                 let node = makeNode(attrs: attrs, counter: counter, current: current, local: local)
+                node.seq = seq
                 node.isDefs = defsDepth > 0 || current.isDefs
                 current.children.append(node)
                 node.parent = current
@@ -241,8 +247,11 @@ public enum SVGScene {
                 let y = SVGParser.attribute("y", in: attrs).flatMap { SVGParser.finite(Double($0)) } ?? 0
                 let base = current.toUser * AffineTransform.translation(Vec2(x, y)) * local
                 let op = SVGParser.attribute("opacity", in: attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
+                seq += 1
                 let clone = cloneTree(sym, base: base, parent: current,
                                       fill: SVGParser.attribute("fill", in: attrs), color: SVGParser.attribute("color", in: attrs), opacity: op)
+                clone.seq = seq
+                clone.shapes = clone.shapes.map { var r = $0; r.seq = seq; return r }
                 current.children.append(clone)
             case "text":
                 let start = m.range.location + m.range.length
@@ -251,11 +260,13 @@ public enum SVGScene {
                 let content = plainText(ns.substring(with: NSRange(location: start, length: max(0, end - start))))
                 skipUntil = close.location == NSNotFound ? start : close.location + close.length
                 if !current.isDefs, !content.isEmpty {
-                    current.shapes.append(RawShape(tag: "text", attrs: attrs, local: local, text: content))
+                    seq += 1
+                    current.shapes.append(RawShape(tag: "text", attrs: attrs, local: local, text: content, seq: seq))
                 }
             case "path", "circle", "ellipse", "rect", "polygon", "polyline", "line":
                 if !current.isDefs {
-                    current.shapes.append(RawShape(tag: tag, attrs: attrs, local: local, text: nil))
+                    seq += 1
+                    current.shapes.append(RawShape(tag: tag, attrs: attrs, local: local, text: nil, seq: seq))
                 }
             default:
                 break

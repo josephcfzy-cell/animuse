@@ -125,10 +125,40 @@ extension SVGScene {
             return add(r)
         }
 
-        /// Direct child layer ids of a node's children (switches collapsed, clips applied).
+        /// A group's direct children in document order: its own shapes (one layer), its text layers, its child groups.
+        /// Switches are collapsed and clip paths applied afterwards.
         func buildChildren(of node: Node, parentID: UUID) -> [UUID] {
-            var ids: [UUID] = []
-            for c in node.children where !c.isDefs { ids += buildNode(c) }
+            let anim = animation(node)
+            var entries: [(seq: Int, tie: Int, id: UUID)] = []
+            var tie = 0
+            let ownSeq = node.shapes.filter { $0.tag != "text" }.map { $0.seq }.min() ?? node.seq
+            let vectorShapes = shapes(of: node)
+            let tags = SVGScene.semanticTags(node)
+            if !vectorShapes.isEmpty {
+                let art = VectorArt(shapes: vectorShapes)
+                var l = Layer(name: unique(node.name + " shape"), kind: .vector, order: next(), art: art,
+                              pivot: art.bounds.center, bounds: art.bounds, bindingMode: .rigid, tags: ["svg"] + tags)
+                applyBlur(node, to: &l)
+                applyOpacity(node, anim: anim, to: &l)
+                // A group's own drawing is a leaf too: it takes part in the rig like any other part.
+                tagged.append((l.id, tags, l.bounds))
+                let id = add(l)
+                entries.append((ownSeq, tie, id))
+                tie += 1
+            }
+            for (t, seq) in textLayers(of: node, anim: anim, animated: false) {
+                let id = add(t)
+                entries.append((seq, tie, id))
+                tie += 1
+            }
+            for c in node.children where !c.isDefs {
+                for id in buildNode(c) {
+                    entries.append((c.seq, tie, id))
+                    tie += 1
+                }
+            }
+            entries.sort { $0.seq == $1.seq ? $0.tie < $1.tie : $0.seq < $1.seq }
+            var ids = entries.map { $0.id }
             for id in ids { if let i = index(id) { layers[i].parentID = parentID } }
             ids = collapseSwitches(ids, owner: node)
             if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: node.toUser * node.local.inverted) {
@@ -142,36 +172,32 @@ extension SVGScene {
             let name = unique(node.name)
             let tags = SVGScene.semanticTags(node)
             let anim = animation(node)
-            let hasKids = !node.children.isEmpty
-            let groupOrder = hasKids ? next() : 0
+            if !node.children.isEmpty {
+                var g = Layer(name: name, kind: .group, order: next(), tags: ["svg"] + tags)
+                g.childIDs = buildChildren(of: node, parentID: g.id)
+                applyAnimation(anim, node: node, to: &g)
+                applyOpacity(node, anim: anim, to: &g)
+                if node.filterID != nil {
+                    for id in g.childIDs { applyBlur(node, to: id) }
+                }
+                return [add(g)]
+            }
             var ids: [UUID] = []
             let vectorShapes = shapes(of: node)
             if !vectorShapes.isEmpty {
                 let art = VectorArt(shapes: vectorShapes)
-                var l = Layer(name: hasKids ? name + " shape" : name, kind: .vector, order: next(), art: art,
+                var l = Layer(name: name, kind: .vector, order: next(), art: art,
                               pivot: art.bounds.center, bounds: art.bounds, bindingMode: .rigid, tags: ["svg"] + tags)
                 applyBlur(node, to: &l)
-                if !hasKids {
-                    applyAnimation(anim, node: node, to: &l)
-                    tagged.append((l.id, tags, l.bounds))
-                } else {
-                    applyOpacity(node, anim: anim, to: &l)
+                applyAnimation(anim, node: node, to: &l)
+                if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: node.toUser * node.local.inverted) {
+                    l.maskLayerID = maskID
                 }
+                tagged.append((l.id, tags, l.bounds))
                 ids.append(add(l))
             }
-            for t in textLayers(of: node, anim: anim, animated: !hasKids) { ids.append(add(t)) }
-            if hasKids {
-                var g = Layer(name: name, kind: .group, order: groupOrder, tags: ["svg"] + tags)
-                var kidIDs = ids
-                for id in ids { if let i = index(id) { layers[i].parentID = g.id } }
-                kidIDs += buildChildren(of: node, parentID: g.id)
-                g.childIDs = kidIDs
-                applyAnimation(anim, node: node, to: &g)
-                applyOpacity(node, anim: anim, to: &g, only: true)
-                if node.filterID != nil {
-                    for id in g.childIDs { applyBlur(node, to: id) }
-                }
-                ids = [add(g)]
+            for (t, _) in textLayers(of: node, anim: anim, animated: vectorShapes.isEmpty) {
+                ids.append(add(t))
             }
             return ids
         }
@@ -243,8 +269,8 @@ extension SVGScene {
                             radius: max(0.001, radiusPx / max(cw, ch)))
         }
 
-        func textLayers(of node: Node, anim: CSSAnimation?, animated: Bool) -> [Layer] {
-            var out: [Layer] = []
+        func textLayers(of node: Node, anim: CSSAnimation?, animated: Bool) -> [(Layer, Int)] {
+            var out: [(Layer, Int)] = []
             for raw in node.shapes where raw.tag == "text" {
                 guard let content = raw.text, !content.isEmpty else { continue }
                 let world = m * node.toUser * raw.local
@@ -269,7 +295,7 @@ extension SVGScene {
                 let rot = world.rotation * Angle.rad2deg
                 if abs(rot) > 0.01 { l.anim.rotation.setKey(time: start, value: rot, easing: .linear) }
                 if animated { applyAnimation(anim, node: node, to: &l) }
-                out.append(l)
+                out.append((l, raw.seq))
             }
             summary.texts += out.count
             return out
