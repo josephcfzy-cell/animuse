@@ -36,6 +36,7 @@ extension AppModel {
 
     func newDocument(_ kind: String) {
         pause()
+        DiagLog.note("工程", "新建 \(kind)")
         let p: Project
         switch kind {
         case "robot": p = SampleProject.character(.robot)
@@ -62,6 +63,7 @@ extension AppModel {
     func openDocument(id: String) {
         do {
             let p = try ProjectStore.loadDoc(id: id)
+            DiagLog.note("工程", "打开 \(p.name)")
             pause()
             saveCurrentDocument()
             docID = id
@@ -182,6 +184,7 @@ extension AppModel {
                 }
             }
         }
+        DiagLog.note("绑骨", masks.count > 1 ? "同图 \(masks.count) 个主体 · 搭了 \(rigs) 套骨架" : (rigs > 0 ? "单图绑骨 · 搭了骨架" : "没认出四肢"))
         ActionApplier.multiRigHandler = { layer, p in
             guard let aid = layer.assetID, let asset = p.assets.first(where: { $0.id == aid }), let img = VectorRasterizer.image(fromBase64: asset.pngBase64) else { return 0 }
             let ms = MaskProvider.instanceMasks(img)

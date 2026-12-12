@@ -47,6 +47,7 @@ extension AppModel {
             resolvedCloudModel = await ensureCloudModel() ?? ""
             if resolvedCloudModel.isEmpty { kind = .builtin }
         }
+        DiagLog.note("请求", "「\(text)」 · 大脑=\(kind.rawValue)")
         let lower = text.lowercased()
         // "然后 / 接着 / 再" appends after the last block; anything else edits the current block.
         let sequential = ["然后", "接着", "再", "之后", "随后", "最后", "说完", "做完", "then", "after that"].contains { lower.contains($0) }
@@ -68,11 +69,13 @@ extension AppModel {
             do {
                 plan = try await chatPlanner(kind).plan(prompt: text, context: context)
             } catch {
+                DiagLog.error("AI", "\(kind.rawValue): \(error.localizedDescription)" + (kind != .builtin ? " → 改用内置指令" : ""))
                 if kind != .builtin { kind = .builtin; feedback = []; continue }
                 reply = "没连上 AI（\(error.localizedDescription)）。可以在设置里换成「内置指令」或「端侧」模式。"
                 break
             }
             if !plan.reply.isEmpty { reply = plan.reply }
+            DiagLog.note("AI", "\(kind.rawValue) 计划: " + Self.describe(plan))
             var scene = PlanSpec()
             scene.title = plan.title
             scene.clearFirst = plan.clearFirst || lower.contains("从头") || lower.contains("重新做")
@@ -89,6 +92,7 @@ extension AppModel {
                 lastPlan = scene
                 failed = report.items.contains { !$0.isOK }
                 feedback = report.items.map { $0.isOK ? "\($0.action.preset): ok" : "\($0.action.preset): \($0.status)" }
+                DiagLog.note("执行", report.items.map { "\($0.action.preset): \($0.status)" }.joined(separator: " · "))
                 for item in report.items where item.isOK { end = max(end, item.endTime) }
             } else if effects.isEmpty && feedback.isEmpty {
                 if kind == .builtin || pass == 2 {
@@ -121,6 +125,7 @@ extension AppModel {
             scrub(to: min(applied.clearFirst ? 0 : blockStart, project.duration))
             if !isPlaying { play() }
         }
+        DiagLog.note("回复", reply.replacingOccurrences(of: "\n", with: " / "))
         chatMessages.append(ChatMessage(role: .assistant, text: reply))
         showReplyCard = true
         let next = ChatPlanner.suggestions(after: used)
@@ -167,11 +172,13 @@ extension AppModel {
                 if f.isAnimated { o.fps = 15; o.scale = f == .gif ? 0.5 : 0.75 }
                 if exportTask != nil { exportTask?.cancel(); exportTask = nil }
                 startExport(options: o)
+                DiagLog.note("导出", "开始 \(f.title)")
                 notes.append(f.isAnimated ? "正在生成\(f.title) 动图，好了点右上角的分享。" : "正在导出\(f.title)，好了点右上角的分享。")
             case "project":
                 let op = e.text.lowercased()
                 if op == "save" {
                     saveCurrentDocument()
+                    DiagLog.note("工程", "已保存 \(documentName)")
                     notes.append("工程已保存。")
                 } else if op == "open" {
                     showChatProjects = true
@@ -184,6 +191,7 @@ extension AppModel {
                     lastPlanStart = 0; lastPlanEnd = 0
                     fitView()
                     play()
+                    DiagLog.note("工程", "新建 \(shape)")
                     notes.append("新建好了，告诉我角色要做什么。")
                 }
             case "import":
@@ -254,6 +262,7 @@ extension AppModel {
             // The sheet is still being torn down inside this callback: an editor shown now is dismissed with it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showAdvanced = true }
         case "tour": showOnboarding = true
+        case "log": showDiagLog = true
         default: if wasPlayingBeforeSettings { play() }
         }
     }
@@ -280,10 +289,12 @@ extension AppModel {
             detectedModels = models
             if cloudProvider == .auto { cloudProvider = candidate }
             cloudStatus = "找到 \(models.count) 个模型" + (cloudModel.isEmpty ? "，自动选用 \(CloudWire.pickModel(models) ?? "")" : "")
+            DiagLog.note("云端", "\(candidate.rawValue): 找到 \(models.count) 个模型" + (cloudModel.isEmpty ? " · 自动选用 \(CloudWire.pickModel(models) ?? "")" : ""))
             savePlannerSettings()
             return true
         }
         cloudStatus = "没探测到模型：检查地址和 Key，或直接手填模型名。"
+        DiagLog.note("云端", "没探测到模型 · \(attempts.map { $0.rawValue }.joined(separator: "/")) · \(cloudBaseURL)")
         return false
     }
 

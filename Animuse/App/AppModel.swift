@@ -240,6 +240,7 @@ final class AppModel: ObservableObject {
     /// Set when something has to open right after the Settings sheet has gone.
     var pendingAfterSettings = ""
     @Published var showOnboarding = false
+    @Published var showDiagLog = false
     /// Bumped when a request starts; the chat view drops the keyboard so the result is visible.
     @Published var keyboardDismissRequest = 0
     var onboardingSeen: Bool {

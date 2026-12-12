@@ -34,6 +34,7 @@ struct ChatView: View {
         }
         .tint(Theme.accent)
         .onAppear {
+            vm.logLaunchOnce()
             if !vm.isPlaying && !ProcessInfo.processInfo.arguments.contains("-ui-test-paused") { vm.play() }
             // First launch: four cards that each run a sample with one tap.
             let args = CommandLine.arguments
@@ -53,6 +54,7 @@ struct ChatView: View {
         .sheet(isPresented: $vm.showChatSettings, onDismiss: { vm.resumeAfterSettings() }) { ChatSettingsSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatLog) { ChatLogSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatProjects) { DocumentSheet().environmentObject(vm) }
+        .sheet(isPresented: $vm.showDiagLog) { DiagLogSheet().environmentObject(vm) }
         .fullScreenCover(isPresented: $vm.showAdvanced) {
             ContentView().environmentObject(vm)
         }
@@ -309,6 +311,9 @@ struct ChatSettingsSheet: View {
                     }
                     Button { vm.pendingAfterSettings = "tour"; dismiss() } label: {
                         Label("新手引导", systemImage: "questionmark.circle")
+                    }
+                    Button { vm.pendingAfterSettings = "log"; dismiss() } label: {
+                        Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                     }
                 } header: {
                     Text("工程")

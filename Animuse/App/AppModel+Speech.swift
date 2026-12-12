@@ -13,6 +13,7 @@ extension AppModel {
         let rate = Self.voiceRate
         let rendered: [Float]? = await Self.renderSpeech(words, style: style, sampleRate: rate)
         guard let speech = rendered, speech.count > Int(rate * 0.15) else {
+            DiagLog.error("语音", "系统语音不可用")
             showToast("这台设备暂时发不出声音（系统语音不可用）", error: true)
             return
         }
@@ -32,7 +33,11 @@ extension AppModel {
         if track.count < offset + speech.count { track.append(contentsOf: [Float](repeating: 0, count: offset + speech.count - track.count)) }
         for (i, s) in speech.enumerated() { track[offset + i] = max(-1, min(1, track[offset + i] + s)) }
         let duration = Double(track.count) / rate
-        guard Self.writeWAV(voiceTrackURL, samples: track, sampleRate: rate) else { showToast("声音没能写进文件", error: true); return }
+        guard Self.writeWAV(voiceTrackURL, samples: track, sampleRate: rate) else {
+            DiagLog.error("语音", "声轨写不进文件")
+            showToast("声音没能写进文件", error: true)
+            return
+        }
         mutate(label: "让角色说话") { p in
             if p.audio?.fileName != voiceTrackURL.lastPathComponent {
                 p.audio = AudioTrack(fileName: voiceTrackURL.lastPathComponent, displayName: "voice", duration: duration)
@@ -48,6 +53,7 @@ extension AppModel {
             project = p
             changed()
         }
+        DiagLog.note("语音", "合成「\(words.prefix(24))」\(words.count > 24 ? "…" : "") · \(String(format: "%.1f", duration)) s")
         waveform = nil
         attachAudioPlayer()
         scrub(to: max(0, at - 0.2))
@@ -84,7 +90,12 @@ extension AppModel {
         mutate(label: "导入 SVG") { p in
             summary = SVGScene.load(svg, into: &p, options: options)
         }
-        guard summary.layers > 0 else { showToast("SVG 里没有可识别的图形", error: true); return }
+        guard summary.layers > 0 else {
+            DiagLog.error("导入", "SVG 里没有可识别的图形")
+            showToast("SVG 里没有可识别的图形", error: true)
+            return
+        }
+        DiagLog.note("导入", "SVG \(name): \(summary.layers) 层 · \(summary.tracks) 条轨道 · \(summary.switches) 个开关 · 骨架 \(summary.rigBones.count) 根")
         pause()
         scrub(to: options.start)
         play()
@@ -272,6 +283,7 @@ extension AppModel {
                 // A fixed-name copy next to the documents, so the file is easy to find outside the app as well.
                 try? html.write(to: ProjectStore.documents.appendingPathComponent("animuse-export.html"), atomically: true, encoding: .utf8)
                 Self.exportNote("written \(html.count) chars -> \(url.path)")
+                DiagLog.note("导出", "网页动画 \(html.count / 1000) KB · \(url.lastPathComponent)")
                 await MainActor.run {
                     self?.exportResult = url
                     self?.exportMessage = "已导出网页动画 · \(ByteCountFormatter.string(fromByteCount: Int64(html.count), countStyle: .file))"
@@ -279,6 +291,7 @@ extension AppModel {
                 }
             } catch {
                 Self.exportNote("failed: \(error.localizedDescription)")
+                DiagLog.error("导出", "网页动画: \(error.localizedDescription)")
                 await MainActor.run {
                     self?.exportMessage = error.localizedDescription
                     self?.showToast(error.localizedDescription, error: true)

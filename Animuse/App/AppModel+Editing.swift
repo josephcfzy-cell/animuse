@@ -252,6 +252,7 @@ extension AppModel {
         let context = PlannerContext(project: project)
         do {
             let plan = try await currentPlanner().plan(prompt: text, context: context)
+            DiagLog.note("AI", "高级模式「\(text)」: " + Self.describe(plan))
             guard !plan.actions.isEmpty else {
                 showToast("没有识别到动作。" + (plannerKind == .builtin ? " " + BuiltInPlanner.helpText : ""), error: true)
                 return

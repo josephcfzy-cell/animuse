@@ -27,6 +27,7 @@ extension AppModel {
     // MARK: - Audio / lip sync
 
     func importAudio(from url: URL, lipsync: Bool) async {
+        DiagLog.note("导入", "音频 \(url.lastPathComponent)" + (lipsync ? " · 生成口型" : ""))
         let ext = url.pathExtension.isEmpty ? "m4a" : url.pathExtension
         let name = "\(UUID().uuidString).\(ext)"
         let dest = ProjectStore.audioDirectory.appendingPathComponent(name)
@@ -125,6 +126,7 @@ extension AppModel {
         guard exportTask == nil else { return }
         if options.format == .html { exportHTML(); return }
         let snapshot = project
+        DiagLog.note("导出", "\(options.format.title) · \(options.fps) fps · 缩放 \(Int(options.scale * 100))%")
         exportProgress = 0
         exportResult = nil
         exportMessage = nil
@@ -138,6 +140,7 @@ extension AppModel {
                     self?.exportProgress = nil
                     self?.exportResult = out.url
                     self?.exportMessage = "已导出 \(out.frameCount) 帧 · \(out.url.lastPathComponent)"
+                    DiagLog.note("导出", "完成 \(out.frameCount) 帧 · \(out.url.lastPathComponent)")
                     self?.exportTask = nil
                 }
             } catch {
@@ -147,6 +150,7 @@ extension AppModel {
                         self?.exportMessage = nil
                     } else {
                         self?.exportMessage = error.localizedDescription
+                        DiagLog.error("导出", error.localizedDescription)
                         self?.showToast(error.localizedDescription, error: true)
                     }
                     self?.exportTask = nil

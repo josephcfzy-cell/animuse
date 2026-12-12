@@ -107,6 +107,7 @@ extension AppModel {
             await MainActor.run {
                 guard let self else { return }
                 self.baking = false
+                DiagLog.note("物理", n > 0 ? "烘焙了 \(n) 根骨骼" : "没有启用动力学的骨骼")
                 // Only adopt if the project was not edited meanwhile (same bones/layers identity).
                 if snapshot.bones.map(\.id) == self.project.bones.map(\.id) && snapshot.layers.map(\.id) == self.project.layers.map(\.id) {
                     for i in self.project.bones.indices {

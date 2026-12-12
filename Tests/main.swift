@@ -1810,4 +1810,25 @@ do {
     check(mouth.anim.switchIndex.value(at: 0.25) == 3 && mouth.anim.switchIndex.value(at: 1.0) == 0 && mouth.anim.switchIndex.value(at: 2.15) == 3 && mouth.anim.switchIndex.value(at: 2.6) == 0 && mouth.anim.switchIndex.value(at: 5) == 0, "mouth track: both utterances, mouth closed in between and after (\(mouth.anim.switchIndex.value(at: 2.15)), \(mouth.anim.switchIndex.value(at: 2.6)))")
 }
 
+// ---------- diagnostic log: masked, capped, reloaded ----------
+do {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("animuse-diag-test.txt")
+    try? FileManager.default.removeItem(at: url)
+    let log = DiagLog(fileURL: url)
+    log.add("请求", "「挥挥手」 · 大脑=builtin")
+    log.add("云端", "Authorization: Bearer sk-abc123456789 key=ABCDEFGHIJKLMN")
+    let masked = log.lines.last!.message
+    check(!masked.contains("abc123456789") && !masked.contains("ABCDEFGHIJKLMN") && masked.contains("挥挥手"), "diag log: keys masked, text kept (\(masked))")
+    for i in 0..<(DiagLog.maxLines + 20) { log.add("压测", "line \(i)") }
+    check(log.lines.count == DiagLog.maxLines && log.lines.first!.message == "line 20", "diag log: keeps the newest \(DiagLog.maxLines) lines (\(log.lines.count), \(log.lines.first?.message ?? ""))")
+    log.flush()
+    let reread = DiagLog(fileURL: url)
+    reread.loadFromDisk()
+    check(reread.lines.count == DiagLog.maxLines && reread.lines.last?.message == "line \(DiagLog.maxLines + 19)" && reread.lines.last?.category == "压测",
+          "diag log: reloads from disk (\(reread.lines.count), \(reread.lines.last?.message ?? ""))")
+    reread.clear()
+    reread.flush()
+    check(reread.lines.isEmpty && DiagLog(fileURL: url).lines.isEmpty, "diag log: cleared")
+}
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")

@@ -198,6 +198,31 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(becomesTrue { !app.buttons["panel.ai"].exists }, "返回对话 comes back to the chat")
     }
 
+    /// Everything the app did is written down where it can be read, copied and cleared.
+    func testDiagnosticsLog() {
+        let app = launch()
+        let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.chip.'")).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        chip.tap()
+        XCTAssertTrue(becomesTrue(timeout: 40) { app.buttons["chat.arrow.uturn.backward"].isEnabled })
+        app.buttons["chat.gearshape"].tap()
+        let row = app.buttons["诊断日志"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings offers the log")
+        row.tap()
+        XCTAssertTrue(app.buttons["diag.clear"].waitForExistence(timeout: 10), "the log opens")
+        let wrote = NSPredicate { _, _ in
+            let texts = app.staticTexts.allElementsBoundByIndex.map { $0.label }
+            return texts.contains { $0.contains("大脑=") } && texts.contains { $0.contains("请求") } && texts.contains { $0.contains("计划") }
+        }
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: wrote, object: nil)], timeout: 10), "the request and the plan are in the log")
+        app.buttons["diag.copy"].tap()
+        XCTAssertTrue(becomesTrue { (UIPasteboard.general.string ?? "").contains("启动") }, "copy puts the log on the clipboard")
+        app.buttons["diag.clear"].tap()
+        XCTAssertTrue(app.buttons["diag.empty"].waitForExistence(timeout: 5), "清空 empties the log")
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(becomesTrue { !app.buttons["diag.clear"].exists }, "关闭 leaves the log")
+    }
+
     /// The canvas itself: tap, drag and a long press must not take the app down.
     func testCanvasGestures() {
         let app = launch("-ui-test-open", "advanced-props")

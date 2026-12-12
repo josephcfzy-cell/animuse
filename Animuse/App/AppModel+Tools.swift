@@ -353,6 +353,7 @@ extension AppModel {
     }
 
     private func importPSDAsync(_ url: URL) async {
+        DiagLog.note("导入", "PSD \(url.lastPathComponent)")
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         struct Parsed { var layers: [Layer]; var union: Rect; var assets: [Asset] }
@@ -428,6 +429,7 @@ extension AppModel {
     }
 
     func importSequence(urls: [URL], hold: Int) {
+        DiagLog.note("导入", "图片序列 \(urls.count) 张 · 每帧 \(hold) 帧")
         Task {
             let frames: [ImageSequence.Frame] = await Task.detached(priority: .userInitiated) { () -> [ImageSequence.Frame] in
                 let sorted = urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
