@@ -21,7 +21,7 @@ struct DiagLogSheet: View {
                                 .multilineTextAlignment(.center)
                                 .accessibilityIdentifier("diag.empty")
                         }
-                        ForEach(lines.reversed()) { entry in
+                        ForEach(Array(lines.reversed())) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(entry.stamp).font(.caption2.monospacedDigit()).foregroundStyle(Theme.secondary)
