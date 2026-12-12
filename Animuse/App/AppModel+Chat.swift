@@ -250,7 +250,9 @@ extension AppModel {
         let next = pendingAfterSettings
         pendingAfterSettings = ""
         switch next {
-        case "advanced": showAdvanced = true
+        case "advanced":
+            // The sheet is still being torn down inside this callback: an editor shown now is dismissed with it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showAdvanced = true }
         case "tour": showOnboarding = true
         default: if wasPlayingBeforeSettings { play() }
         }

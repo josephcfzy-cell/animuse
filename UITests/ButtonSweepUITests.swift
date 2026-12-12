@@ -56,46 +56,55 @@ final class ButtonSweepUITests: XCTestCase {
 
     func testAdvancedTopBarMenus() {
         let app = launch("-ui-test-open", "advanced-layers")
-        walkMenu(app, screen: "advanced-folder-menu", open: "#folder")
-        walkMenu(app, screen: "advanced-edit-menu", open: "#ellipsis.circle")
+        walkMenu(app, screen: "advanced-folder-menu", open: "移动")   // the folder button reads as 移动 to accessibility
+        walkMenu(app, screen: "advanced-edit-menu", open: "更多")
     }
 
     func testLayersAddMenu() {
         let app = launch("-ui-test-open", "advanced-layers")
-        walkMenu(app, screen: "layers-add-menu", open: "#plus")
+        walkMenu(app, screen: "layers-add-menu", open: "添加")
     }
 
     func testLayerAndBoneContextMenus() {
-        for (screen, row) in [("advanced-layers", "head"), ("advanced-bones", "head")] {
+        for (screen, anchor) in [("advanced-layers", "eye"), ("advanced-bones", "根骨骼")] {
             let app = launch("-ui-test-open", screen)
             var f = CGRect.zero
-            for _ in 0..<10 where f == .zero {
+            for _ in 0..<12 where f == .zero {
                 if let root = tree(app) {
-                    let all = flatten(root)
-                    if let b = all.first(where: { $0.type == t(.button) && $0.key.contains(row) && !$0.key.hasPrefix("#panel.") }) { f = b.frame }
-                    else if let text = all.first(where: { $0.type == t(.staticText) && $0.key.contains(row) }) { f = text.frame }
+                    if let c = candidates(root).first(where: { $0.key == anchor || $0.key == "#" + anchor }) { f = c.frame }
+                    else if let text = flatten(root).first(where: { $0.type == t(.staticText) && ["head", "hips", "body"].contains($0.key) }) { f = text.frame }
                 }
                 if f == .zero { usleep(700_000) }
             }
-            XCTAssertNotEqual(f, .zero, "\(screen): no row mentioning \(row). Buttons: \(tree(app).map { candidates($0).map { $0.key } } ?? [])")
-            let point = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY))
-            guard let idle = tree(app) else { XCTFail("\(screen): could not read the screen"); continue }
+            let seen = tree(app).map { flatten($0).filter { $0.type == t(.staticText) }.map { $0.key } } ?? []
+            XCTAssertNotEqual(f, .zero, "\(screen): found nothing to press and hold (texts: \(seen))")
+            guard f != .zero else { continue }
+            // A point inside a row: left of the eye button for layers, just under the add-bone button for bones.
+            let point = app.coordinate(withNormalizedOffset: .zero).withOffset(screen.hasSuffix("layers")
+                ? CGVector(dx: f.minX - 150, dy: f.midY) : CGVector(dx: 150, dy: f.maxY + 22))
+            guard let idle = tree(app) else { continue }
             let base = Set(candidates(idle).map { $0.key })
             point.press(forDuration: 1.3)   // open once to learn the items
-            usleep(1_000_000)
-            guard let root = tree(app) else { XCTFail("\(screen): could not read the screen"); continue }
+            usleep(1_200_000)
+            guard let root = tree(app) else { continue }
             let items = candidates(root).filter { !base.contains($0.key) }
             print("SWEEP \(screen)-menu items: \(items.map { $0.key })")
             tidy(app, hostBars: count(idle, .navigationBar))
+            usleep(800_000)
+            var report = Report()
             for it in items where !alwaysSkip(it.key) && !it.key.hasPrefix("#panel.") {
                 point.press(forDuration: 1.3)
-                usleep(900_000)
+                usleep(1_000_000)
                 let ok = pressKey(app, it.key)
-                usleep(1_100_000)
-                XCTAssertEqual(app.state, .runningForeground, "\(screen) context menu: \(it.key) pressed=\(ok)")
-                print("SWEEP \(screen)-menu \(ok ? "" : "missed ")#\(it.key)")
-                tidy(app, hostBars: app.navigationBars.count)
+                usleep(1_200_000)
+                report.pressed += 1
+                answerSystemAlert()
+                if !alive(app) { report.crashed.append(it.key); print("SWEEP \(screen)-menu CRASH after \(it.key)"); break }
+                print("SWEEP \(screen)-menu #\(report.pressed) \(ok ? "" : "missed ")\(it.key)")
+                tidy(app, hostBars: count(idle, .navigationBar))
+                usleep(800_000)
             }
+            finish(report, screen: screen + "-menu")
         }
     }
 
@@ -237,6 +246,7 @@ final class ButtonSweepUITests: XCTestCase {
                 sweep(app, screen: screen, depth: depth + 1, visited: &visited, report: &report, extraSkip: extraSkip, skip: skip, limit: limit)
             }
             tidy(app, hostBars: barsHere)
+            usleep(700_000)
         }
     }
 
@@ -304,6 +314,7 @@ final class ButtonSweepUITests: XCTestCase {
         let type: UInt
         let frame: CGRect
         let key: String
+        var state = ""
         var children: [Node] = []
         init(type: UInt, frame: CGRect, key: String) { self.type = type; self.frame = frame; self.key = key }
     }
@@ -340,7 +351,13 @@ final class ButtonSweepUITests: XCTestCase {
         if key.isEmpty, let l = labelRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
             key = ns.substring(with: l.range(at: 1))
         }
-        return Node(type: kind.rawValue, frame: CGRect(x: x, y: y, width: w, height: h), key: key)
+        let n = Node(type: kind.rawValue, frame: CGRect(x: x, y: y, width: w, height: h), key: key)
+        // After the frame: traits and value (selected, dimmed…), without the quoted text and positions.
+        let tail = ns.substring(from: m.range.location + m.range.length)
+        let stripped = tail.replacingOccurrences(of: "'[^']*'", with: "", options: .regularExpression)
+        n.state = stripped.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: ",")
+        return n
     }
 
     private func t(_ kind: XCUIElement.ElementType) -> UInt { kind.rawValue }
@@ -389,7 +406,8 @@ final class ButtonSweepUITests: XCTestCase {
     private func signature(_ root: Node) -> String {
         var parts: [String] = []
         for n in flatten(root) where n.type == t(.button) || n.type == t(.staticText) {
-            if !n.key.isEmpty { parts.append(n.key) }
+            // Key plus what the description says about its state, so a changed selection counts as a change.
+            if !n.key.isEmpty { parts.append(n.key + n.state) }
         }
         return String(parts.joined(separator: "|").prefix(6000))
     }

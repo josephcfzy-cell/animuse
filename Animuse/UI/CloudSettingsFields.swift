@@ -84,9 +84,13 @@ struct CloudQuickButtonsRow: View {
                 vm.savePlannerSettings()
             }
             Button {
-                if let s = UIPasteboard.general.string, s.count > 10 {
-                    vm.cloudAPIKey = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if s.count > 10 {
+                    vm.cloudAPIKey = s
                     vm.savePlannerSettings()
+                    vm.cloudStatus = "已从剪贴板读取 Key。"
+                } else {
+                    vm.cloudStatus = "剪贴板里没有 Key：先复制 API Key，再点这里。"
                 }
             } label: {
                 Label("读 Key", systemImage: "doc.on.clipboard")
