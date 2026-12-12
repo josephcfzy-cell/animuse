@@ -7,7 +7,7 @@ struct DiagLogSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [DiagLog.Entry] = []
     @State private var copied = false
-    private let timer = Timer.publish(every: 0.7, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: 0.7, on: .main, in: .common)
 
     var body: some View {
         NavigationStack {
