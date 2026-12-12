@@ -32,9 +32,17 @@ jobs:
           xcodebuild test -project Animuse.xcodeproj -scheme Animuse -configuration Debug \
             -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build/DerivedData \
             -resultBundlePath build/uitest.xcresult 2>&1 | tee build/uitest.log
+      - name: Export screenshots taken by the tests
+        if: always()
+        run: |
+          rm -rf build/attachments
+          xcrun xcresulttool export attachments --path build/uitest.xcresult --output-path build/attachments 2>&1 | tail -3 || true
+          ls -la build/attachments 2>/dev/null | head -20
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ui-test-log
-          path: build/uitest.log
+          path: |
+            build/uitest.log
+            build/attachments
           if-no-files-found: ignore
