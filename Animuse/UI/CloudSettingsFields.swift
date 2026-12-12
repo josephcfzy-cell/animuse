@@ -33,7 +33,7 @@ struct CloudProtocolRow: View {
 }
 
 /// A system bordered button that fills with the tint while it is the chosen option.
-struct SelectedChipStyle: ButtonStyle {
+struct SelectedChipStyle: PrimitiveButtonStyle {
     var selected: Bool
 
     func makeBody(configuration: Configuration) -> some View {
