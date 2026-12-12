@@ -237,6 +237,11 @@ final class AppModel: ObservableObject {
     @Published var showAdvanced = false
     @Published var showChatSettings = false
     var wasPlayingBeforeSettings = false
+    @Published var showOnboarding = false
+    var onboardingSeen: Bool {
+        get { UserDefaults.standard.bool(forKey: "onboarding.seen") }
+        set { UserDefaults.standard.set(newValue, forKey: "onboarding.seen") }
+    }
     @Published var showChatLog = false
     @Published var showChatProjects = false
     /// image | psd | video | audio | sequence – non-empty makes ChatView present the matching picker.

@@ -210,6 +210,7 @@ struct PanelContainer: View {
                     .foregroundStyle(vm.panel == p ? Theme.accent : Theme.secondary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("panel.\(p.rawValue)")
             }
         }
         .background(Theme.panel)

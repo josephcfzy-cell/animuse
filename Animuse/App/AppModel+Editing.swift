@@ -274,6 +274,32 @@ extension AppModel {
     }
 
     func runPreviewIfRequested() async {
+        // `-ui-test-open <screen>`: open one screen directly so a UI test can sweep its buttons.
+        let launchArgs = CommandLine.arguments
+        if let i = launchArgs.firstIndex(of: "-ui-test-open"), i + 1 < launchArgs.count {
+            onboardingSeen = true
+            let target = launchArgs[i + 1]
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            switch target {
+            case "settings":
+                plannerKind = .cloud
+                showChatSettings = true
+            case "projects":
+                showChatProjects = true
+            case "log":
+                chatMessages = [ChatMessage(role: .user, text: "挥挥手，然后跳两下"),
+                                ChatMessage(role: .assistant, text: "好了：挥手 ×3、跳跃 ×2")]
+                showChatLog = true
+            case "onboarding":
+                showOnboarding = true
+            default:
+                if target.hasPrefix("advanced") {
+                    showAdvanced = true
+                    panel = Panel(rawValue: String(target.dropFirst("advanced".count).dropFirst())) ?? .ai
+                }
+            }
+            return
+        }
         // `-ui-test-open-settings`: open Settings with the cloud brain chosen, so a UI test can tap the protocol segments.
         if CommandLine.arguments.contains("-ui-test-open-settings") {
             plannerKind = .cloud

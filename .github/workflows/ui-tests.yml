@@ -7,7 +7,7 @@ on:
 jobs:
   test:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: maxim-lobanov/setup-xcode@v1
@@ -25,6 +25,11 @@ jobs:
           print(next(x['udid'] for k,v in d['devices'].items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
           echo "udid=$UDID" >> $GITHUB_OUTPUT
           xcrun simctl boot "$UDID" || true
+      - name: Allow microphone and photos without prompts
+        run: |
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl privacy "${{ steps.sim.outputs.udid }}" grant microphone com.minis.animuse || true
+          xcrun simctl privacy "${{ steps.sim.outputs.udid }}" grant photos com.minis.animuse || true
       - name: Run UI tests
         run: |
           set -o pipefail

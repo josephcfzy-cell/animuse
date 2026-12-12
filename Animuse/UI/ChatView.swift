@@ -33,8 +33,18 @@ struct ChatView: View {
             }
         }
         .tint(Theme.accent)
-        .onAppear { if !vm.isPlaying { vm.play() } }
+        .onAppear {
+            if !vm.isPlaying { vm.play() }
+            // First launch: four cards that each run a sample with one tap.
+            let args = CommandLine.arguments
+            if !vm.onboardingSeen && !args.contains("-preview") && !args.contains("-ui-test-open-settings") {
+                vm.showOnboarding = true
+            }
+        }
         .task { await vm.runPreviewIfRequested() }
+        .sheet(isPresented: $vm.showOnboarding, onDismiss: { vm.onboardingSeen = true }) {
+            OnboardingSheet { vm.onboardingSeen = true }.environmentObject(vm)
+        }
         .task {
             guard ProcessInfo.processInfo.arguments.contains("-debug-dump") else { return }
             try? await Task.sleep(nanoseconds: 3_500_000_000)
@@ -156,6 +166,7 @@ struct ChatView: View {
                 .background(.ultraThinMaterial, in: Circle())
         }
         .buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.35 : 1)
+        .accessibilityIdentifier("chat." + icon)
     }
 
     @ViewBuilder private var centerHint: some View {
@@ -193,12 +204,14 @@ struct ChatView: View {
                                 .background(.ultraThinMaterial, in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.chip." + suggestion)
                     }
                 }
                 .padding(.horizontal, 2)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("描述你想要的动画…", text: $vm.chatDraft, axis: .vertical)
+                    .accessibilityIdentifier("chat.input")
                     .lineLimit(1...5).font(.body).foregroundStyle(Theme.text)
                     .focused($inputFocused).submitLabel(.send)
                     .padding(.horizontal, 16).padding(.vertical, 11)
@@ -211,11 +224,13 @@ struct ChatView: View {
                         .frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.mic")
                 Button { Task { await vm.sendChat(vm.chatDraft) } } label: {
                     Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.black)
                         .frame(width: 44, height: 44).background(Theme.accent, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.send")
                 .disabled(vm.chatBusy || vm.chatDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                 .opacity(vm.chatBusy || vm.chatDraft.trimmingCharacters(in: .whitespaces).isEmpty ? 0.4 : 1)
             }
@@ -291,6 +306,9 @@ struct ChatSettingsSheet: View {
                     Button { vm.saveCurrentDocument() } label: { Label("保存", systemImage: "tray.and.arrow.down") }
                     Button { dismiss(); vm.pause(); vm.showAdvanced = true } label: {
                         Label("高级模式（手动 K 帧、笔刷、时间轴）", systemImage: "slider.horizontal.3")
+                    }
+                    Button { dismiss(); vm.showOnboarding = true } label: {
+                        Label("新手引导", systemImage: "questionmark.circle")
                     }
                 } header: {
                     Text("工程")

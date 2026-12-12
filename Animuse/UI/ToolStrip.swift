@@ -21,6 +21,7 @@ struct ToolStrip: View {
                         .foregroundStyle(vm.tool == t ? Theme.accent : Theme.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("tool.\(t.rawValue)")
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 3)
