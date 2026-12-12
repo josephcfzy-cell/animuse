@@ -214,7 +214,7 @@ final class ButtonSweepUITests: XCTestCase {
             let texts = app.staticTexts.allElementsBoundByIndex.map { $0.label }
             return texts.contains { $0.contains("大脑=") } && texts.contains { $0.contains("请求") } && texts.contains { $0.contains("计划") }
         }
-        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: wrote, object: nil)], timeout: 10), "the request and the plan are in the log")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: wrote, object: nil)], timeout: 10), .completed, "the request and the plan are in the log")
         app.buttons["diag.copy"].tap()
         XCTAssertTrue(becomesTrue { (UIPasteboard.general.string ?? "").contains("启动") }, "copy puts the log on the clipboard")
         app.buttons["diag.clear"].tap()
