@@ -1,3 +1,5 @@
+private var uiTestScreenOpened = false
+
 import SwiftUI
 import UIKit
 
@@ -275,8 +277,10 @@ extension AppModel {
 
     func runPreviewIfRequested() async {
         // `-ui-test-open <screen>`: open one screen directly so a UI test can sweep its buttons.
+        // Once per launch: the task that calls this can start again when another screen is presented.
         let launchArgs = CommandLine.arguments
-        if let i = launchArgs.firstIndex(of: "-ui-test-open"), i + 1 < launchArgs.count {
+        if let i = launchArgs.firstIndex(of: "-ui-test-open"), i + 1 < launchArgs.count, !uiTestScreenOpened {
+            uiTestScreenOpened = true
             onboardingSeen = true
             let target = launchArgs[i + 1]
             try? await Task.sleep(nanoseconds: 800_000_000)

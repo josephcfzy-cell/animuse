@@ -31,7 +31,8 @@ final class SettingsTapsUITests: XCTestCase {
         let auto = app.buttons["cloud.protocol.auto"]
         let openai = app.buttons["cloud.protocol.openAI"]
         let anthropic = app.buttons["cloud.protocol.anthropic"]
-        XCTAssertTrue(auto.isSelected, "自动 should be chosen first")
+        if !auto.isSelected { auto.tap() }   // another test may have left another protocol chosen
+        XCTAssertTrue(becomesSelected(auto), "自动 can be chosen"
 
         var log = ""
         for (i, step) in [anthropic, openai, auto, anthropic, openai, auto].enumerated() {

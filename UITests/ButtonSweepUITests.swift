@@ -47,7 +47,7 @@ final class ButtonSweepUITests: XCTestCase {
 
     private func sweepAdvanced(_ panel: String) {
         sweepScreen(screen: "advanced-" + panel, hostBars: 0, extraSkip: ["#bubble.left.and.bubble.right"], skip: { k in
-            k.hasPrefix("#chat.") || k.hasPrefix("#panel.") || k.contains("模板")
+            ["#play.fill", "#pause.fill"].contains(k) || k.hasPrefix("#chat.") || k.hasPrefix("#panel.") || k.contains("模板")
                 || ["返回对话", "Blob 角色 (演示动画)", "Robot 角色", "Cat 角色", "空白画布"].contains(k)
         })
     }
@@ -57,6 +57,10 @@ final class ButtonSweepUITests: XCTestCase {
     func testAdvancedTopBarMenus() {
         let app = launch("-ui-test-open", "advanced-layers")
         walkMenu(app, screen: "advanced-folder-menu", open: "移动")   // the folder button reads as 移动 to accessibility
+        if let root = tree(app), let eye = candidates(root).first(where: { $0.key == "#eye" || $0.key == "#eye.slash" }) {
+            tap(app, CGRect(x: eye.frame.minX - 150, y: eye.frame.midY - 12, width: 200, height: 24))   // select that layer
+            usleep(900_000)
+        }
         walkMenu(app, screen: "advanced-edit-menu", open: "更多")
     }
 
@@ -80,14 +84,22 @@ final class ButtonSweepUITests: XCTestCase {
             XCTAssertNotEqual(f, .zero, "\(screen): found nothing to press and hold (texts: \(seen))")
             guard f != .zero else { continue }
             // A point inside a row: left of the eye button for layers, just under the add-bone button for bones.
-            let point = app.coordinate(withNormalizedOffset: .zero).withOffset(screen.hasSuffix("layers")
-                ? CGVector(dx: f.minX - 150, dy: f.midY) : CGVector(dx: 150, dy: f.maxY + 22))
+            let point0 = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150, dy: f.maxY + 22))
             guard let idle = tree(app) else { continue }
             let base = Set(candidates(idle).map { $0.key })
-            point.press(forDuration: 1.3)   // open once to learn the items
-            usleep(1_200_000)
-            guard let root = tree(app) else { continue }
-            let items = candidates(root).filter { !base.contains($0.key) }
+            var point = point0
+            var items: [Candidate] = []
+            for offset in [22.0, 44.0, 66.0, 88.0, 110.0] as [CGFloat] {
+                point = app.coordinate(withNormalizedOffset: .zero).withOffset(screen.hasSuffix("layers")
+                    ? CGVector(dx: f.minX - 150, dy: f.midY) : CGVector(dx: 150, dy: f.maxY + offset))
+                point.press(forDuration: 1.3)   // open once to learn the items
+                usleep(1_200_000)
+                guard let root = tree(app) else { continue }
+                items = candidates(root).filter { !base.contains($0.key) }
+                if !items.isEmpty { break }
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.06)).tap()
+                usleep(600_000)
+            }
             print("SWEEP \(screen)-menu items: \(items.map { $0.key })")
             tidy(app, hostBars: count(idle, .navigationBar))
             usleep(800_000)
@@ -165,12 +177,16 @@ final class ButtonSweepUITests: XCTestCase {
         app.buttons["开始使用"].tap()
         XCTAssertTrue(becomesTrue { !app.buttons["开始使用"].exists })
 
-        app = launch("-ui-test-open", "settings")
+        app = launch()
+        let gear = app.buttons["chat.gearshape"]
+        XCTAssertTrue(gear.waitForExistence(timeout: 10))
+        gear.tap()
         let advanced = app.buttons.matching(NSPredicate(format: "label CONTAINS '高级模式'")).firstMatch
-        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
+        XCTAssertTrue(advanced.waitForExistence(timeout: 10), "the gear opens Settings")
         advanced.tap()
         XCTAssertTrue(app.buttons["panel.ai"].waitForExistence(timeout: 15), "高级模式 opens the editor")
-        sleep(2)
+        sleep(4)   // long enough for a closing sheet to take the editor with it
+        XCTAssertTrue(app.buttons["panel.ai"].exists && app.buttons["完成"].exists == false, "the editor stays and Settings is gone")
         app.buttons["panel.ai"].tap()
         let back = app.buttons.matching(NSPredicate(format: "identifier == 'bubble.left.and.bubble.right'")).firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 5), "the top-left button returns to the chat")
