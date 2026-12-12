@@ -7,7 +7,6 @@ struct DiagLogSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [DiagLog.Entry] = []
     @State private var copied = false
-    private let timer = Timer.publish(every: 0.7, on: .main, in: .common)
 
     var body: some View {
         NavigationStack {
@@ -40,7 +39,13 @@ struct DiagLogSheet: View {
                 }
                 .background(Theme.background)
                 .onAppear(perform: reload)
-                .onReceive(timer) { _ in reload }
+            }
+            // The log keeps growing while this is open.
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    reload()
+                }
             }
             .navigationTitle("诊断日志")
             .navigationBarTitleDisplayMode(.inline)
