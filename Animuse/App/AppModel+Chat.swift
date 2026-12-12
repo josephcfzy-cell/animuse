@@ -246,7 +246,14 @@ extension AppModel {
     }
 
     func resumeAfterSettings() {
-        if wasPlayingBeforeSettings { play() }
+        // A full-screen editor presented while the sheet is still closing is dismissed with it: wait for it.
+        let next = pendingAfterSettings
+        pendingAfterSettings = ""
+        switch next {
+        case "advanced": showAdvanced = true
+        case "tour": showOnboarding = true
+        default: if wasPlayingBeforeSettings { play() }
+        }
     }
 
     // MARK: Cloud model auto-detection

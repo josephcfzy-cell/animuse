@@ -304,10 +304,10 @@ struct ChatSettingsSheet: View {
                 Section {
                     Button { dismiss(); vm.showChatProjects = true } label: { Label("我的工程", systemImage: "folder") }
                     Button { vm.saveCurrentDocument() } label: { Label("保存", systemImage: "tray.and.arrow.down") }
-                    Button { dismiss(); vm.pause(); vm.showAdvanced = true } label: {
+                    Button { vm.pause(); vm.pendingAfterSettings = "advanced"; dismiss() } label: {
                         Label("高级模式（手动 K 帧、笔刷、时间轴）", systemImage: "slider.horizontal.3")
                     }
-                    Button { dismiss(); vm.showOnboarding = true } label: {
+                    Button { vm.pendingAfterSettings = "tour"; dismiss() } label: {
                         Label("新手引导", systemImage: "questionmark.circle")
                     }
                 } header: {

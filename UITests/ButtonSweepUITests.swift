@@ -68,9 +68,16 @@ final class ButtonSweepUITests: XCTestCase {
     func testLayerAndBoneContextMenus() {
         for (screen, row) in [("advanced-layers", "head"), ("advanced-bones", "head")] {
             let app = launch("-ui-test-open", screen)
-            let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", row)).firstMatch
-            XCTAssertTrue(text.waitForExistence(timeout: 15), "\(screen): no row mentioning \(row). Rows: \(app.staticTexts.allElementsBoundByIndex.prefix(40).map { $0.label })")
-            let f = text.frame
+            var f = CGRect.zero
+            for _ in 0..<10 where f == .zero {
+                if let root = tree(app) {
+                    let all = flatten(root)
+                    if let b = all.first(where: { $0.type == t(.button) && $0.key.contains(row) && !$0.key.hasPrefix("#panel.") }) { f = b.frame }
+                    else if let text = all.first(where: { $0.type == t(.staticText) && $0.key.contains(row) }) { f = text.frame }
+                }
+                if f == .zero { usleep(700_000) }
+            }
+            XCTAssertNotEqual(f, .zero, "\(screen): no row mentioning \(row). Buttons: \(tree(app).map { candidates($0).map { $0.key } } ?? [])")
             let point = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY))
             guard let idle = tree(app) else { XCTFail("\(screen): could not read the screen"); continue }
             let base = Set(candidates(idle).map { $0.key })
@@ -301,25 +308,39 @@ final class ButtonSweepUITests: XCTestCase {
         init(type: UInt, frame: CGRect, key: String) { self.type = type; self.frame = frame; self.key = key }
     }
 
-    /// The whole screen in one request: XCTest's own element snapshot, read through Key-Value Coding.
+    private let frameRegex = try! NSRegularExpression(pattern: #"\{\{([\d.]+), ([\d.]+)\}, \{([\d.]+), ([\d.]+)\}\}"#)
+    private let labelRegex = try! NSRegularExpression(pattern: #"label: '([^']*)'"#)
+    private let idRegex = try! NSRegularExpression(pattern: #"identifier: '([^']*)'"#)
+    private let kinds: [String: XCUIElement.ElementType] = ["Button": .button, "StaticText": .staticText, "NavigationBar": .navigationBar,
+                                                            "Keyboard": .keyboard, "Alert": .alert, "Window": .window]
+
+    /// The whole screen in one request: XCTest's textual description of the accessibility tree.
     /// Asking for one button at a time costs a request each, which made a sweep take close to an hour.
+    /// Lines come top-most last, so everything behind the top sheet or under the keyboard can be cut by position.
     private func tree(_ app: XCUIApplication) -> Node? {
-        let selector = NSSelectorFromString("snapshot")
-        guard app.responds(to: selector) else { return nil }
-        guard let root = app.perform(selector)?.takeUnretainedValue() as? NSObject else { return nil }
-        return node(root, depth: 0)
+        let root = Node(type: t(.application), frame: .zero, key: "")
+        for line in app.debugDescription.components(separatedBy: "\n") {
+            let name = line.trimmingCharacters(in: .whitespaces).split(separator: ",").first.map(String.init) ?? ""
+            guard let kind = kinds[name], let item = described(line, kind) else { continue }
+            root.children.append(item)
+        }
+        return root.children.isEmpty ? nil : root
     }
 
-    private func node(_ object: NSObject, depth: Int) -> Node {
-        let type = (object.value(forKey: "elementType") as? NSNumber)?.uintValue ?? 0
-        let frame = (object.value(forKey: "frame") as? NSValue)?.cgRectValue ?? .zero
-        let identifier = (object.value(forKey: "identifier") as? String) ?? ""
-        let label = ((object.value(forKey: "label") as? String) ?? "").replacingOccurrences(of: "\n", with: " ")
-        let n = Node(type: type, frame: frame, key: identifier.isEmpty ? label : "#" + identifier)
-        if depth < 40, let kids = object.value(forKey: "children") as? [NSObject] {
-            for k in kids { n.children.append(node(k, depth: depth + 1)) }
+    private func described(_ line: String, _ kind: XCUIElement.ElementType) -> Node? {
+        let ns = line as NSString
+        guard let m = frameRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let x = Double(ns.substring(with: m.range(at: 1))) ?? 0, y = Double(ns.substring(with: m.range(at: 2))) ?? 0
+        let w = Double(ns.substring(with: m.range(at: 3))) ?? 0, h = Double(ns.substring(with: m.range(at: 4))) ?? 0
+        var key = ""
+        if let i = idRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+            let id = ns.substring(with: i.range(at: 1))
+            if !id.isEmpty { key = "#" + id }
         }
-        return n
+        if key.isEmpty, let l = labelRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+            key = ns.substring(with: l.range(at: 1))
+        }
+        return Node(type: kind.rawValue, frame: CGRect(x: x, y: y, width: w, height: h), key: key)
     }
 
     private func t(_ kind: XCUIElement.ElementType) -> UInt { kind.rawValue }
@@ -333,7 +354,15 @@ final class ButtonSweepUITests: XCTestCase {
         }
         walk(root)
         if let i = out.lastIndex(where: { $0.type == t(.navigationBar) }) { out.removeSubrange(..<i) }
-        if let k = out.firstIndex(where: { $0.type == t(.keyboard) }) { out.removeSubrange(k...) }
+        if let k = out.firstIndex(where: { $0.type == t(.keyboard) }) {
+            if let a = out.firstIndex(where: { $0.type == t(.alert) }), a > k {
+                // An alert with a text field shows the keyboard above its own buttons: drop the keys, keep the alert.
+                let keys = out[k].frame
+                out.removeAll { $0.type == t(.button) && $0.frame.minY >= keys.minY - 1 && $0.frame.maxY <= keys.maxY + 1 }
+            } else {
+                out.removeSubrange(k...)
+            }
+        }
         return out
     }
 
