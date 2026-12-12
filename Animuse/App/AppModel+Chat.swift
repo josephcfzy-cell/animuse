@@ -33,6 +33,7 @@ extension AppModel {
     func sendChat(_ raw: String) async {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !chatBusy else { return }
+        keyboardDismissRequest += 1   // the answer is watched, not typed
         chatDraft = ""
         chatMessages.append(ChatMessage(role: .user, text: text))
         if chatMessages.count > 60 { chatMessages.removeFirst(chatMessages.count - 60) }

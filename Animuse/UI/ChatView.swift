@@ -34,13 +34,13 @@ struct ChatView: View {
         }
         .tint(Theme.accent)
         .onAppear {
-            if !vm.isPlaying { vm.play() }
+            if !vm.isPlaying && !ProcessInfo.processInfo.arguments.contains("-ui-test-paused") { vm.play() }
             // First launch: four cards that each run a sample with one tap.
             let args = CommandLine.arguments
-            if !vm.onboardingSeen && !args.contains("-preview") && !args.contains("-ui-test-open-settings") {
-                vm.showOnboarding = true
-            }
+            let automated = args.contains("-preview") || args.contains { $0.hasPrefix("-ui-test") }
+            if !vm.onboardingSeen && !automated { vm.showOnboarding = true }
         }
+        .onChange(of: vm.keyboardDismissRequest) { _, _ in inputFocused = false }
         .task { await vm.runPreviewIfRequested() }
         .sheet(isPresented: $vm.showOnboarding, onDismiss: { vm.onboardingSeen = true }) {
             OnboardingSheet { vm.onboardingSeen = true }.environmentObject(vm)
