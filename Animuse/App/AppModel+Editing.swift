@@ -274,6 +274,13 @@ extension AppModel {
     }
 
     func runPreviewIfRequested() async {
+        // `-ui-test-open-settings`: open Settings with the cloud brain chosen, so a UI test can tap the protocol segments.
+        if CommandLine.arguments.contains("-ui-test-open-settings") {
+            plannerKind = .cloud
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            showChatSettings = true
+            return
+        }
         guard let scenario = previewScenario else { return }
         let prompt: String
         switch scenario {
