@@ -10,6 +10,7 @@ struct CloudProtocolRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            Spacer(minLength: 0)
             ForEach(CloudProvider.allCases) { p in
                 let on = vm.cloudProvider == p
                 Button(p.title) { choose(p) }
@@ -20,6 +21,7 @@ struct CloudProtocolRow: View {
                     .accessibilityIdentifier("cloud.protocol.\(p.rawValue)")
                     .accessibilityAddTraits(on ? .isSelected : [])
             }
+            Spacer(minLength: 0)
         }
     }
 
