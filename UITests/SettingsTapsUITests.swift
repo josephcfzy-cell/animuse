@@ -9,6 +9,13 @@ final class SettingsTapsUITests: XCTestCase {
         return XCTWaiter().wait(for: [e], timeout: timeout) == .completed
     }
 
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let a = XCTAttachment(screenshot: app.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
     private func openSettings(name: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-open-settings"]
@@ -35,6 +42,7 @@ final class SettingsTapsUITests: XCTestCase {
             log += " \(i):\(String(format: "%.2f", Date().timeIntervalSince(t0)))s=\(ok)"
         }
         print("UITEST protocol taps:" + log)
+        keep(app, "settings-protocol")
         XCTAssertTrue(auto.isSelected && !anthropic.isSelected && !openai.isSelected, "a tap was dropped: \(log)")
 
         // A tap the instant the sheet is there may land during its presentation; the next one must work.
@@ -55,6 +63,7 @@ final class SettingsTapsUITests: XCTestCase {
         XCTAssertFalse(anthropic.isSelected, "the GLM preset keeps the protocol on 自动")
         app.buttons["Anthropic 官方"].tap()
         XCTAssertTrue(settle(anthropic), "the Anthropic preset did not select its protocol (\(address.value ?? ""))")
+        keep(app, "settings-after-presets")
         app.buttons["GLM"].tap()
         XCTAssertTrue(settle(app.buttons["cloud.protocol.auto"]), "the GLM preset brings the protocol back to 自动")
     }
