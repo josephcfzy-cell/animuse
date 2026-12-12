@@ -1817,8 +1817,8 @@ do {
     let log = DiagLog(fileURL: url)
     log.add("请求", "「挥挥手」 · 大脑=builtin")
     log.add("云端", "Authorization: Bearer sk-abc123456789 key=ABCDEFGHIJKLMN")
-    let masked = log.lines.last!.message
-    check(!masked.contains("abc123456789") && !masked.contains("ABCDEFGHIJKLMN") && masked.contains("挥挥手"), "diag log: keys masked, text kept (\(masked))")
+    let masked = log.text
+    check(!masked.contains("abc123456789") && !masked.contains("ABCDEFGHIJKLMN") && masked.contains("挥挥手"), "diag log: keys masked, text kept (\(log.lines.last!.message))")
     for i in 0..<(DiagLog.maxLines + 20) { log.add("压测", "line \(i)") }
     check(log.lines.count == DiagLog.maxLines && log.lines.first!.message == "line 20", "diag log: keeps the newest \(DiagLog.maxLines) lines (\(log.lines.count), \(log.lines.first?.message ?? ""))")
     log.flush()
