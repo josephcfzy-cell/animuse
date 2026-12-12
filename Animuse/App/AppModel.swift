@@ -236,6 +236,7 @@ final class AppModel: ObservableObject {
     @Published var showReplyCard = false
     @Published var showAdvanced = false
     @Published var showChatSettings = false
+    var wasPlayingBeforeSettings = false
     @Published var showChatLog = false
     @Published var showChatProjects = false
     /// image | psd | video | audio | sequence – non-empty makes ChatView present the matching picker.

@@ -40,7 +40,7 @@ struct ChatView: View {
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             vm.debugDump()
         }
-        .sheet(isPresented: $vm.showChatSettings) { ChatSettingsSheet().environmentObject(vm) }
+        .sheet(isPresented: $vm.showChatSettings, onDismiss: { vm.resumeAfterSettings() }) { ChatSettingsSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatLog) { ChatLogSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatProjects) { DocumentSheet().environmentObject(vm) }
         .fullScreenCover(isPresented: $vm.showAdvanced) {
@@ -144,7 +144,7 @@ struct ChatView: View {
             glass("arrow.uturn.backward", disabled: !vm.history.canUndo || vm.chatBusy) { vm.undo() }
             glass("arrow.uturn.forward", disabled: !vm.history.canRedo || vm.chatBusy) { vm.redo() }
             glass("slider.horizontal.3") { vm.pause(); vm.showAdvanced = true }
-            glass("gearshape") { vm.showChatSettings = true }
+            glass("gearshape") { vm.openSettings() }
         }
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -278,17 +278,12 @@ struct ChatSettingsSheet: View {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }
                     if vm.plannerKind == .cloud {
-                        // One control per row: a stack of controls inside a single row would not take taps.
-                        if CommandLine.arguments.contains("-ui-test-old-layout") {
-                            CloudSettingsFields()   // the previous single-row layout, kept for the tap tests
-                        } else {
                         CloudProtocolRow()
                         CloudAddressRow()
                         CloudKeyRow()
                         CloudQuickButtonsRow()
                         CloudModelRow()
                         CloudStatusRow()
-                        }
                     }
                 } header: { Text("AI") }
                 Section {

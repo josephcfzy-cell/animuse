@@ -234,6 +234,20 @@ extension AppModel {
         return notes.joined(separator: "\n")
     }
 
+    // MARK: Settings sheet
+
+    /// Settings pause the clip: the sheet observes the playhead, and a sheet that redraws every frame
+    /// makes the controls in it less reliable under the finger.
+    func openSettings() {
+        wasPlayingBeforeSettings = isPlaying
+        pause()
+        showChatSettings = true
+    }
+
+    func resumeAfterSettings() {
+        if wasPlayingBeforeSettings { play() }
+    }
+
     // MARK: Cloud model auto-detection
 
     /// Asks the endpoint for its model list (trying both protocols when the choice is "auto").

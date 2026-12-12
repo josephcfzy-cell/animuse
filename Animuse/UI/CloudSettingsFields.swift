@@ -1,20 +1,46 @@
 import SwiftUI
 
-// Cloud model settings, one control per view. Inside a Form each of these is its own list row: a
-// segmented picker nested in a stack inside a single row renders but does not take taps (iOS 26).
+// Cloud model settings, one control per view. Inside a Form each of these is its own list row.
 
+/// The protocol choice as three ordinary buttons. The system's segmented control sitting in a list row
+/// drops taps on iOS 26 (right after the row appears and right after the choice changes); plain bordered
+/// buttons in the same place respond every time.
 struct CloudProtocolRow: View {
     @EnvironmentObject var vm: AppModel
 
     var body: some View {
-        Picker("协议", selection: $vm.cloudProvider) {
-            ForEach(CloudProvider.allCases) { p in Text(p.title).tag(p) }
+        HStack(spacing: 8) {
+            Text("协议").font(.subheadline).foregroundStyle(Theme.secondary)
+            Spacer(minLength: 6)
+            ForEach(CloudProvider.allCases) { p in
+                let on = vm.cloudProvider == p
+                Button(p.title) { choose(p) }
+                    .buttonStyle(SelectedChipStyle(selected: on))
+                    .tint(on ? Theme.accent : Theme.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("cloud.protocol.\(p.rawValue)")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+            }
         }
-        .pickerStyle(.segmented)
-        .onChange(of: vm.cloudProvider) { _, p in
-            // A GLM model name is meaningless on Anthropic: switch to auto-detection.
-            if p == .anthropic, vm.cloudModel.lowercased().hasPrefix("glm") { vm.cloudModel = "" }
-            vm.savePlannerSettings()
+    }
+
+    private func choose(_ p: CloudProvider) {
+        // A GLM model name is meaningless on Anthropic: switch to auto-detection.
+        if p == .anthropic, vm.cloudModel.lowercased().hasPrefix("glm") { vm.cloudModel = "" }
+        vm.cloudProvider = p
+        vm.savePlannerSettings()
+    }
+}
+
+/// A system bordered button that fills with the tint while it is the chosen option.
+struct SelectedChipStyle: ButtonStyle {
+    var selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if selected {
+            BorderedProminentButtonStyle().makeBody(configuration: configuration).foregroundStyle(Color.black)
+        } else {
+            BorderedButtonStyle().makeBody(configuration: configuration).foregroundStyle(Theme.text)
         }
     }
 }
