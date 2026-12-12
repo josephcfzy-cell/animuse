@@ -126,6 +126,10 @@ final class ButtonSweepUITests: XCTestCase {
         for page in 0..<4 {
             let app = launch("-ui-test-open", "onboarding")
             for _ in 0..<page { app.buttons["下一页"].tap() }
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "tour-page-\(page)"
+            shot.lifetime = .keepAlways
+            add(shot)
             let sample = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '试一试'")).firstMatch
             if sample.exists { sample.tap() } else { app.buttons[page < 3 ? "下一页" : "开始使用"].tap() }
             sleep(4)
