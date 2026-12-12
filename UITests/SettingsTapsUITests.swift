@@ -52,6 +52,8 @@ final class SettingsTapsUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: filled, object: address)], timeout: 4), .completed,
                        "the GLM preset did not fill the address (\(address.value ?? ""))")
         let anthropic = app.buttons["cloud.protocol.anthropic"]
+        XCTAssertFalse(anthropic.isSelected, "the GLM preset keeps the protocol on 自动")
+        app.buttons["Anthropic 官方"].tap()
         XCTAssertTrue(settle(anthropic), "the Anthropic preset did not select its protocol (\(address.value ?? ""))")
         app.buttons["GLM"].tap()
         XCTAssertTrue(settle(app.buttons["cloud.protocol.auto"]), "the GLM preset brings the protocol back to 自动")
