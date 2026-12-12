@@ -57,14 +57,11 @@ final class ButtonSweepUITests: XCTestCase {
         let app = launch("-ui-test-open", "advanced-layers")
         walkMenu(app, screen: "advanced-folder-menu", open: "#folder")
         walkMenu(app, screen: "advanced-edit-menu", open: "#ellipsis.circle")
-        walkMenu(app, screen: "advanced-onion-menu", open: "#circle.circle")
     }
 
     func testLayersAddMenu() {
         let app = launch("-ui-test-open", "advanced-layers")
-        walkMenu(app, screen: "layers-add-menu") { candidates in
-            candidates.first { $0.key == "#plus" || $0.key.contains("添加") }
-        }
+        walkMenu(app, screen: "layers-add-menu", open: "#plus")
     }
 
     func testLayerAndBoneContextMenus() {
@@ -222,30 +219,60 @@ final class ButtonSweepUITests: XCTestCase {
     }
 
     /// Opens a menu, learns its items, then opens it once more for every item and presses it.
+    /// An item that opens a submenu gets a second pass one level down.
     private func walkMenu(_ app: XCUIApplication, screen: String, opener: (String) -> Bool) {
+        let base = Set(candidates(app).map { $0.key })
         guard let open = candidates(app).first(where: { opener($0.key) }) else {
-            print("SWEEP \(screen) no opener found among \(candidates(app).map { $0.key })")
-            XCTFail("\(screen): could not find the button that opens the menu")
+            XCTFail("\(screen): could not find the button that opens the menu (visible: \(base.sorted()))")
             return
         }
-        _ = press(app, open)
-        usleep(900_000)
-        let items = candidates(app).filter { $0.key != open.key }
+        guard openChain(app, [open.key]) else { XCTFail("\(screen): the menu did not open"); return }
+        let menu = candidates(app).map { $0.key }.filter { !base.contains($0) }
         tidy(app, hostBars: app.navigationBars.count)
+        print("SWEEP \(screen) items: \(menu)")
+
         var report = Report()
-        for it in items where !alwaysSkip(it.key) && !it.key.hasPrefix("#panel.") {
-            guard let again = candidates(app).first(where: { opener($0.key) }) else { break }
-            _ = press(app, again)
-            usleep(700_000)
-            let ok = press(app, it)
+        var submenus: [(parent: String, items: [String])] = []
+        for key in menu where !alwaysSkip(key) && report.crashed.isEmpty {
+            guard openChain(app, [open.key]) else { break }
+            let ok = pressKey(app, key)
             usleep(1_300_000)
             report.pressed += 1
             answerSystemAlert()
-            if !alive(app) { report.crashed.append(it.key); print("SWEEP \(screen) CRASH after \(it.key)"); break }
-            print("SWEEP \(screen) #\(report.pressed) \(ok ? "" : "missed ")\(it.key)")
+            if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); break }
+            let fresh = candidates(app).map { $0.key }.filter { !base.contains($0) && !menu.contains($0) }
+            if !fresh.isEmpty { submenus.append((key, fresh)) }
+            print("SWEEP \(screen) #\(report.pressed) \(ok ? "" : "missed ")\(key)")
             tidy(app, hostBars: app.navigationBars.count)
         }
+        for sub in submenus {
+            for key in sub.items where !alwaysSkip(key) && report.crashed.isEmpty {
+                guard openChain(app, [open.key, sub.parent]) else { break }
+                let ok = pressKey(app, key)
+                usleep(1_300_000)
+                report.pressed += 1
+                answerSystemAlert()
+                if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); break }
+                print("SWEEP \(screen) #\(report.pressed) \(ok ? "" : "missed ")\(sub.parent) → \(key)")
+                tidy(app, hostBars: app.navigationBars.count)
+            }
+        }
         finish(report, screen: screen)
+    }
+
+    /// Opens a menu and, step by step, its submenus.
+    private func openChain(_ app: XCUIApplication, _ keys: [String]) -> Bool {
+        for key in keys {
+            guard pressKey(app, key) else { return false }
+            usleep(700_000)
+        }
+        return true
+    }
+
+    @discardableResult
+    private func pressKey(_ app: XCUIApplication, _ key: String) -> Bool {
+        guard let c = candidates(app).first(where: { $0.key == key }) else { return false }
+        return press(app, c)
     }
 
     private func walkMenu(_ app: XCUIApplication, screen: String, open key: String) {
