@@ -279,12 +279,16 @@ struct ChatSettingsSheet: View {
                     }
                     if vm.plannerKind == .cloud {
                         // One control per row: a stack of controls inside a single row would not take taps.
+                        if CommandLine.arguments.contains("-ui-test-old-layout") {
+                            CloudSettingsFields()   // the previous single-row layout, kept for the tap tests
+                        } else {
                         CloudProtocolRow()
                         CloudAddressRow()
                         CloudKeyRow()
                         CloudQuickButtonsRow()
                         CloudModelRow()
                         CloudStatusRow()
+                        }
                     }
                 } header: { Text("AI") }
                 Section {

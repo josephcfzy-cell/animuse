@@ -1,86 +1,66 @@
 import XCTest
 
-/// Taps controls in Settings on a real simulator. A control can look right and still not take taps,
-/// which no unit test can see.
+/// Taps the protocol segments in Settings on a real simulator, in both layouts, at human speed.
 final class SettingsTapsUITests: XCTestCase {
 
-    private func attach(_ app: XCUIApplication, _ name: String) {
-        let a = XCTAttachment(screenshot: app.screenshot())
-        a.name = name
-        a.lifetime = .keepAlways
-        add(a)
-    }
+    private enum Layout { case rows, stack }
 
-    private func becomesSelected(_ element: XCUIElement, _ timeout: TimeInterval = 2) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
-    }
-
-    func testProtocolSegmentsRespondToTaps() {
+    private func open(_ layout: Layout, name: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-open-settings"]
+        app.launchArguments = ["-ui-test-open-settings"] + (layout == .stack ? ["-ui-test-old-layout"] : [])
         app.launch()
-
         let segments = app.segmentedControls.firstMatch
-        XCTAssertTrue(segments.waitForExistence(timeout: 20), "the protocol segments did not appear")
-        sleep(2)   // let the sheet finish presenting
-        let auto = segments.buttons["自动"]
-        let openai = segments.buttons["OpenAI 兼容"]
-        let anthropic = segments.buttons["Anthropic"]
-        for b in [auto, openai, anthropic] { XCTAssertTrue(b.exists, "missing segment \(b)") }
-        print("UITEST segments frame \(segments.frame) | auto \(auto.frame) | openai \(openai.frame) | anthropic \(anthropic.frame) | selected at start: auto=\(auto.isSelected) openai=\(openai.isSelected) anthropic=\(anthropic.isSelected)")
-        print("UITEST collection: \(app.collectionViews.firstMatch.exists) sheets: \(app.sheets.count) navbars: \(app.navigationBars.count)")
-        attach(app, "1-before")
-
-        var method = ""
-        anthropic.tap()
-        if becomesSelected(anthropic) { method = "element tap" }
-        attach(app, "2-after-element-tap")
-        print("UITEST after element tap: anthropic selected=\(anthropic.isSelected) auto=\(auto.isSelected)")
-
-        if method.isEmpty {
-            // A tap where the segment says it is.
-            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: anthropic.frame.midX, dy: anthropic.frame.midY)).tap()
-            if becomesSelected(anthropic) { method = "screen coordinate" }
-            attach(app, "3-after-coordinate-tap")
-            print("UITEST after coordinate tap: anthropic selected=\(anthropic.isSelected)")
-        }
-        if method.isEmpty {
-            segments.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
-            if becomesSelected(anthropic) { method = "control offset" }
-            attach(app, "4-after-offset-tap")
-            print("UITEST after offset tap: anthropic selected=\(anthropic.isSelected)")
-        }
-        // Is the sheet interactive at all?
-        let done = app.buttons["完成"]
-        print("UITEST done button exists=\(done.exists) enabled=\(done.isEnabled)")
-        XCTAssertFalse(method.isEmpty, "no tap method selected Anthropic (frames: segments \(segments.frame), anthropic \(anthropic.frame))")
-
-        openai.tap()
-        XCTAssertTrue(becomesSelected(openai) && !anthropic.isSelected, "tapping OpenAI 兼容 did not select it")
-        auto.tap()
-        XCTAssertTrue(becomesSelected(auto) && !openai.isSelected, "tapping 自动 did not select it")
+        XCTAssertTrue(segments.waitForExistence(timeout: 20), "[\(name)] the protocol segments did not appear")
+        sleep(2)   // the sheet has finished presenting
+        return app
     }
+
+    private func settle(_ element: XCUIElement, _ timeout: TimeInterval = 2.5) -> Bool {
+        let e = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: element)
+        return XCTWaiter().wait(for: [e], timeout: timeout) == .completed
+    }
+
+    /// Three segments, one after another, about a second apart: what a person does when trying them out.
+    private func tapThrough(_ layout: Layout, name: String, gap: UInt32) {
+        let app = open(layout, name: name)
+        let s = app.segmentedControls.firstMatch
+        let auto = s.buttons["自动"], openai = s.buttons["OpenAI 兼容"], anthropic = s.buttons["Anthropic"]
+        var log = "[\(name)] start auto=\(auto.isSelected)"
+        let t0 = Date()
+        anthropic.tap()
+        let a = settle(anthropic)
+        log += " | anthropic tapped+\(String(format: "%.2f", Date().timeIntervalSince(t0)))s selected=\(a)"
+        sleep(gap)
+        let t1 = Date()
+        openai.tap()
+        let o = settle(openai)
+        log += " | openai tapped+\(String(format: "%.2f", Date().timeIntervalSince(t1)))s selected=\(o)"
+        sleep(gap)
+        let t2 = Date()
+        auto.tap()
+        let u = settle(auto)
+        log += " | auto tapped+\(String(format: "%.2f", Date().timeIntervalSince(t2)))s selected=\(u)"
+        print("UITEST " + log)
+        XCTAssertTrue(a && o && u, "[\(name)] a tap was dropped: \(log)")
+    }
+
+    func testRowsLayoutSlowTaps() { tapThrough(.rows, name: "rows-slow", gap: 1) }
+    func testRowsLayoutQuickTaps() { tapThrough(.rows, name: "rows-quick", gap: 0) }
+    func testStackLayoutSlowTaps() { tapThrough(.stack, name: "stack-slow", gap: 1) }
+    func testStackLayoutQuickTaps() { tapThrough(.stack, name: "stack-quick", gap: 0) }
 
     /// The preset buttons fill the address and pick the protocol.
     func testQuickButtonsRespond() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-open-settings"]
-        app.launch()
-
+        let app = open(.rows, name: "buttons")
         let address = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "地址")).firstMatch
-        XCTAssertTrue(address.waitForExistence(timeout: 20), "the address field did not appear (text fields: \(app.textFields.count))")
-        sleep(2)
+        XCTAssertTrue(address.waitForExistence(timeout: 10), "the address field did not appear")
         app.buttons["GLM"].tap()
         let filled = NSPredicate { _, _ in (address.value as? String ?? "").contains("bigmodel.cn") }
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: filled, object: address)], timeout: 4), .completed,
                        "the GLM preset did not fill the address (\(address.value ?? ""))")
-
-        let segments = app.segmentedControls.firstMatch
-        let anthropic = segments.buttons["Anthropic"]
-        XCTAssertTrue(anthropic.waitForExistence(timeout: 5))
+        let anthropic = app.segmentedControls.firstMatch.buttons["Anthropic"]
         XCTAssertFalse(anthropic.isSelected, "the GLM preset keeps the protocol on 自动")
         app.buttons["Anthropic 官方"].tap()
-        XCTAssertTrue(becomesSelected(anthropic), "the Anthropic preset did not select its protocol")
+        XCTAssertTrue(settle(anthropic), "the Anthropic preset did not select its protocol")
     }
 }
