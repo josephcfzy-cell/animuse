@@ -214,11 +214,14 @@ final class ButtonSweepUITests: XCTestCase {
 
     // MARK: The sweep
 
-    private func sweepScreen(screen: String, hostBars: Int, extraSkip: [String], skip: (String) -> Bool = { _ in false }) {
+    private func sweepScreen(screen: String, hostBars: Int, extraSkip: [String], skip: @escaping (String) -> Bool = { _ in false }) {
+        let behind = hostBars > 0
+        let outer = skip
+        let skipAll: (String) -> Bool = { behind && behindSheet($0) || outer($0) }
         let app = launch("-ui-test-open", screen.hasPrefix("advanced-") ? screen : String(screen.split(separator: "-").first ?? ""))
         var visited = Set<String>()
         var report = Report()
-        sweep(app, screen: screen, depth: 0, visited: &visited, report: &report, extraSkip: extraSkip, skip: skip)
+        sweep(app, screen: screen, depth: 0, visited: &visited, report: &report, extraSkip: extraSkip, skip: skipAll)
         finish(report, screen: screen)
     }
 
@@ -230,6 +233,9 @@ final class ButtonSweepUITests: XCTestCase {
     private func alwaysSkip(_ k: String) -> Bool {
         ["删除", "Delete", "Trash"].contains { k.contains($0) }
     }
+
+    /// On a sheet the chat is still in the tree, behind it.
+    private func behindSheet(_ k: String) -> Bool { k.hasPrefix("#chat.") }
 
     /// Presses each visible button once; whatever a press opens is swept too and closed again.
     private func sweep(_ app: XCUIApplication, screen: String, depth: Int, visited: inout Set<String>,
@@ -285,8 +291,12 @@ final class ButtonSweepUITests: XCTestCase {
         var report = Report()
         var submenus: [(parent: String, items: [String])] = []
         func run(_ key: String, through chain: [String], label: String) {
-            for k in chain { guard pressKey(app, k) else { return } }
-            usleep(600_000)
+            for k in chain {
+                var opened = pressKey(app, k)
+                for _ in 0..<4 where !opened { usleep(700_000); opened = pressKey(app, k) }
+                guard opened else { print("SWEEP \(screen) could not open \(k) for \(label)"); return }
+                usleep(900_000)
+            }
             let ok = pressKey(app, key)
             usleep(1_500_000)
             report.pressed += 1
@@ -339,7 +349,7 @@ final class ButtonSweepUITests: XCTestCase {
     private let labelRegex = try! NSRegularExpression(pattern: #"label: '([^']*)'"#)
     private let idRegex = try! NSRegularExpression(pattern: #"identifier: '([^']*)'"#)
     private let kinds: [String: XCUIElement.ElementType] = ["Button": .button, "StaticText": .staticText, "NavigationBar": .navigationBar,
-                                                            "Keyboard": .keyboard, "Alert": .alert, "Window": .window]
+                                                            "Keyboard": .keyboard, "Alert": .alert, "Window": .window, "Other": .other, "Cell": .cell]
 
     /// The whole screen in one request: XCTest's textual description of the accessibility tree.
     /// Asking for one button at a time costs a request each, which made a sweep take close to an hour.
@@ -489,6 +499,11 @@ final class ButtonSweepUITests: XCTestCase {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.10)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
             sleep(1)
             return
+        }
+        // the system file picker (another process: English on the build machine)
+        let picker = Set(["Browse", "Recents", "浏览", "最近项目", "Shared", "共享"])
+        if all.contains(where: { picker.contains($0.key) }), let b = button(["取消", "Cancel", "Close", "关闭"]) {
+            tap(app, b.frame); sleep(1); return
         }
         // a menu that is still open, or a keyboard: tap where nothing of the screen is
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.06)).tap()

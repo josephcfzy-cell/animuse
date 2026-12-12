@@ -148,6 +148,9 @@ struct LayersPanel: View {
         .contentShape(Rectangle())
         .padding(.vertical, 2)
         .background(selected ? Theme.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(layer.name)
+        .accessibilityIdentifier("layer." + layer.name)
         .onTapGesture { vm.selectLayer(layer.id) }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) { vm.selectLayer(layer.id); vm.deleteSelected() } label: { Label("删除", systemImage: "trash") }

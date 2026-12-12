@@ -98,6 +98,9 @@ struct BonesPanel: View {
         .contentShape(Rectangle())
         .padding(.vertical, 3)
         .background(selected ? Theme.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(bone.name)
+        .accessibilityIdentifier("bone." + bone.name)
         .onTapGesture { vm.selectBone(bone.id) }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) { vm.selectBone(bone.id); vm.deleteSelected() } label: { Label("删除", systemImage: "trash") }
