@@ -150,7 +150,9 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(app.buttons["panel.ai"].waitForExistence(timeout: 15), "高级模式 opens the editor")
         sleep(2)
         app.buttons["panel.ai"].tap()
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 36, dy: 76)).tap()   // top-left: back to the chat
+        let back = app.buttons.matching(NSPredicate(format: "identifier == 'bubble.left.and.bubble.right'")).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "the top-left button returns to the chat")
+        back.tap()
         XCTAssertTrue(becomesTrue { !app.buttons["panel.ai"].exists }, "返回对话 comes back to the chat")
     }
 
@@ -166,7 +168,7 @@ final class ButtonSweepUITests: XCTestCase {
         sleep(1)
         XCTAssertEqual(app.state, .runningForeground, "canvas gestures")
         app.buttons["panel.bones"].tap()
-        sleep(1)
+        sleep(2)
         c.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)))
         sleep(1)
         XCTAssertEqual(app.state, .runningForeground, "dragging a bone")
@@ -203,7 +205,7 @@ final class ButtonSweepUITests: XCTestCase {
             let t0 = Date()
             report.pressed += 1
             let found = press(app, c)
-            usleep(1_300_000)
+            settle(app)
             let dt = Date().timeIntervalSince(t0)
             answerSystemAlert()
             if !alive(app) { report.crashed.append(c.key); print("SWEEP \(screen) CRASH after \(c.key)"); return }
@@ -236,7 +238,7 @@ final class ButtonSweepUITests: XCTestCase {
         for key in menu where !alwaysSkip(key) && report.crashed.isEmpty {
             guard openChain(app, [open.key]) else { break }
             let ok = pressKey(app, key)
-            usleep(1_300_000)
+            settle(app)
             report.pressed += 1
             answerSystemAlert()
             if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); break }
@@ -249,7 +251,7 @@ final class ButtonSweepUITests: XCTestCase {
             for key in sub.items where !alwaysSkip(key) && report.crashed.isEmpty {
                 guard openChain(app, [open.key, sub.parent]) else { break }
                 let ok = pressKey(app, key)
-                usleep(1_300_000)
+                settle(app)
                 report.pressed += 1
                 answerSystemAlert()
                 if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); break }
@@ -363,7 +365,7 @@ final class ButtonSweepUITests: XCTestCase {
     @discardableResult
     private func launch(_ args: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-paused"] + (args.isEmpty ? [String]() : ["-ui-test-open", args[0]])
+        app.launchArguments = ["-ui-test-paused"] + (args.isEmpty ? [String]() : ["-ui-test-open", args.last!])
         app.launch()
         sleep(3)
         return app
@@ -382,6 +384,17 @@ final class ButtonSweepUITests: XCTestCase {
     private func alive(_ app: XCUIApplication) -> Bool {
         let s = app.state
         return s == .runningForeground || s == .runningBackground || s == .runningBackgroundSuspended
+    }
+
+    /// Waits until what is on screen stops changing (a sheet finishing, a menu closing).
+    private func settle(_ app: XCUIApplication) {
+        var last = signature(app)
+        for _ in 0..<10 {
+            usleep(400_000)
+            let now = signature(app)
+            if now == last { return }
+            last = now
+        }
     }
 
     private func becomesTrue(timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
