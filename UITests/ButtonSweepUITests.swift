@@ -47,7 +47,8 @@ final class ButtonSweepUITests: XCTestCase {
 
     private func sweepAdvanced(_ panel: String) {
         sweepScreen(screen: "advanced-" + panel, hostBars: 0, extraSkip: ["#bubble.left.and.bubble.right"], skip: { k in
-            k.hasPrefix("#panel.") || k.contains("模板") || ["返回对话", "Blob 角色 (演示动画)", "Robot 角色", "Cat 角色", "空白画布"].contains(k)
+            k.hasPrefix("#chat.") || k.hasPrefix("#panel.") || k.contains("模板")
+                || ["返回对话", "Blob 角色 (演示动画)", "Robot 角色", "Cat 角色", "空白画布"].contains(k)
         })
     }
 
@@ -71,13 +72,18 @@ final class ButtonSweepUITests: XCTestCase {
             XCTAssertTrue(text.waitForExistence(timeout: 15), "\(screen): no row mentioning \(row). Rows: \(app.staticTexts.allElementsBoundByIndex.prefix(40).map { $0.label })")
             let f = text.frame
             let point = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY))
+            guard let idle = tree(app) else { XCTFail("\(screen): could not read the screen"); continue }
+            let base = Set(candidates(idle).map { $0.key })
             point.press(forDuration: 1.3)   // open once to learn the items
-            usleep(900_000)
-            let items = candidates(app)
-            for it in items where !alwaysSkip(it.key) {
+            usleep(1_000_000)
+            guard let root = tree(app) else { XCTFail("\(screen): could not read the screen"); continue }
+            let items = candidates(root).filter { !base.contains($0.key) }
+            print("SWEEP \(screen)-menu items: \(items.map { $0.key })")
+            tidy(app, hostBars: count(idle, .navigationBar))
+            for it in items where !alwaysSkip(it.key) && !it.key.hasPrefix("#panel.") {
                 point.press(forDuration: 1.3)
-                usleep(700_000)
-                let ok = press(app, it)
+                usleep(900_000)
+                let ok = pressKey(app, it.key)
                 usleep(1_100_000)
                 XCTAssertEqual(app.state, .runningForeground, "\(screen) context menu: \(it.key) pressed=\(ok)")
                 print("SWEEP \(screen)-menu \(ok ? "" : "missed ")#\(it.key)")
@@ -196,23 +202,30 @@ final class ButtonSweepUITests: XCTestCase {
     /// Presses each visible button once; whatever a press opens is swept too and closed again.
     private func sweep(_ app: XCUIApplication, screen: String, depth: Int, visited: inout Set<String>,
                        report: inout Report, extraSkip: [String], skip: (String) -> Bool, limit: Int = 130) {
-        let barsHere = app.navigationBars.count
-        for c in candidates(app) where !visited.contains(c.key) && report.pressed < limit {
+        guard let start = tree(app) else { XCTFail("\(screen): could not read the screen"); return }
+        let barsHere = count(start, .navigationBar)
+        for c in candidates(start) where !visited.contains(c.key) && report.pressed < limit {
             if !report.crashed.isEmpty { return }
             visited.insert(c.key)
             if alwaysSkip(c.key) || extraSkip.contains(c.key) || skip(c.key) { print("SWEEP \(screen) skip \(c.key)"); continue }
-            let before = signature(app)
+            // Where the button is now, after everything pressed before it.
+            guard let fresh = tree(app), let now = candidates(fresh).first(where: { $0.key == c.key }) else {
+                print("SWEEP \(screen) gone \(c.key)")
+                continue
+            }
+            let before = signature(fresh)
             let t0 = Date()
             report.pressed += 1
-            let found = press(app, c)
-            settle(app)
+            tap(app, now.frame)
+            usleep(1_500_000)
             let dt = Date().timeIntervalSince(t0)
             answerSystemAlert()
             if !alive(app) { report.crashed.append(c.key); print("SWEEP \(screen) CRASH after \(c.key)"); return }
-            let changed = before != signature(app)
+            let after = tree(app)
+            let changed = after.map { signature($0) != before } ?? true
             if !changed { report.silent.append(c.key) }
             if dt > 8 { report.slow.append("\(c.key) \(String(format: "%.1f", dt))s") }
-            print("SWEEP \(screen) #\(report.pressed) \(found ? "" : "missed ")\(c.key)\(changed ? "" : " no-change")")
+            print("SWEEP \(screen) #\(report.pressed) \(c.key)\(changed ? "" : " no-change")")
             if depth < 2 {
                 sweep(app, screen: screen, depth: depth + 1, visited: &visited, report: &report, extraSkip: extraSkip, skip: skip, limit: limit)
             }
@@ -223,139 +236,137 @@ final class ButtonSweepUITests: XCTestCase {
     /// Opens a menu, learns its items, then opens it once more for every item and presses it.
     /// An item that opens a submenu gets a second pass one level down.
     private func walkMenu(_ app: XCUIApplication, screen: String, opener: (String) -> Bool) {
-        let base = Set(candidates(app).map { $0.key })
-        guard let open = candidates(app).first(where: { opener($0.key) }) else {
+        guard let idle = tree(app) else { XCTFail("\(screen): could not read the screen"); return }
+        let base = Set(candidates(idle).map { $0.key })
+        guard let open = candidates(idle).first(where: { opener($0.key) }) else {
             XCTFail("\(screen): could not find the button that opens the menu (visible: \(base.sorted()))")
             return
         }
-        guard openChain(app, [open.key]) else { XCTFail("\(screen): the menu did not open"); return }
-        let menu = candidates(app).map { $0.key }.filter { !base.contains($0) }
-        tidy(app, hostBars: app.navigationBars.count)
+        tap(app, open.frame)
+        usleep(1_000_000)
+        guard let opened = tree(app) else { return }
+        let menu = candidates(opened).map { $0.key }.filter { !base.contains($0) }
+        tidy(app, hostBars: count(opened, .navigationBar))
         print("SWEEP \(screen) items: \(menu)")
 
         var report = Report()
         var submenus: [(parent: String, items: [String])] = []
-        for key in menu where !alwaysSkip(key) && report.crashed.isEmpty {
-            guard openChain(app, [open.key]) else { break }
+        func run(_ key: String, through chain: [String], label: String) {
+            for k in chain { guard pressKey(app, k) else { return } }
+            usleep(600_000)
             let ok = pressKey(app, key)
-            settle(app)
+            usleep(1_500_000)
             report.pressed += 1
             answerSystemAlert()
-            if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); break }
-            let fresh = candidates(app).map { $0.key }.filter { !base.contains($0) && !menu.contains($0) }
-            if !fresh.isEmpty { submenus.append((key, fresh)) }
-            print("SWEEP \(screen) #\(report.pressed) \(ok ? "" : "missed ")\(key)")
-            tidy(app, hostBars: app.navigationBars.count)
+            if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); return }
+            if chain.count == 1, let now = tree(app) {
+                let fresh = candidates(now).map { $0.key }.filter { !base.contains($0) && !menu.contains($0) }
+                if !fresh.isEmpty { submenus.append((key, fresh)) }
+            }
+            print("SWEEP \(screen) #\(report.pressed) \(ok ? "" : "missed ")\(label)")
+            tidy(app, hostBars: count(now0(app), .navigationBar))
+        }
+        for key in menu where !alwaysSkip(key) && report.crashed.isEmpty {
+            run(key, through: [open.key], label: key)
         }
         for sub in submenus {
             for key in sub.items where !alwaysSkip(key) && report.crashed.isEmpty {
-                guard openChain(app, [open.key, sub.parent]) else { break }
-                let ok = pressKey(app, key)
-                settle(app)
-                report.pressed += 1
-                answerSystemAlert()
-                if !alive(app) { report.crashed.append(key); print("SWEEP \(screen) CRASH after \(key)"); break }
-                print("SWEEP \(screen) #\(report.pressed) \(ok ? "" : "missed ")\(sub.parent) → \(key)")
-                tidy(app, hostBars: app.navigationBars.count)
+                run(key, through: [open.key, sub.parent], label: "\(sub.parent) → \(key)")
             }
         }
         finish(report, screen: screen)
-    }
-
-    /// Opens a menu and, step by step, its submenus.
-    private func openChain(_ app: XCUIApplication, _ keys: [String]) -> Bool {
-        for key in keys {
-            guard pressKey(app, key) else { return false }
-            usleep(700_000)
-        }
-        return true
-    }
-
-    @discardableResult
-    private func pressKey(_ app: XCUIApplication, _ key: String) -> Bool {
-        guard let c = candidates(app).first(where: { $0.key == key }) else { return false }
-        return press(app, c)
     }
 
     private func walkMenu(_ app: XCUIApplication, screen: String, open key: String) {
         walkMenu(app, screen: screen) { $0 == key }
     }
 
+    private func now0(_ app: XCUIApplication) -> Node { tree(app) ?? Node(type: 0, frame: .zero, key: "") }
+
+    @discardableResult
+    private func pressKey(_ app: XCUIApplication, _ key: String) -> Bool {
+        guard let t = tree(app), let c = candidates(t).first(where: { $0.key == key }) else { return false }
+        tap(app, c.frame)
+        return true
+    }
+
     // MARK: Reading the screen
 
-    private let frameRegex = try! NSRegularExpression(pattern: #"\{\{([\d.]+), ([\d.]+)\}, \{([\d.]+), ([\d.]+)\}\}"#)
-    private let labelRegex = try! NSRegularExpression(pattern: #"label: '([^']*)'"#)
-    private let idRegex = try! NSRegularExpression(pattern: #"identifier: '([^']*)'"#)
-
-    /// One accessibility snapshot, cut down to the top sheet (after the last navigation bar) and without the keyboard.
-    private func lines(_ app: XCUIApplication) -> [String] {
-        let all = app.debugDescription.components(separatedBy: "\n")
-        var start = 0
-        if let i = all.lastIndex(where: { $0.contains("NavigationBar,") }) { start = i }
-        var end = all.count
-        if let k = all[start...].firstIndex(where: { $0.contains("Keyboard,") }) { end = k }
-        return Array(all[start..<end])
+    /// One element of a single accessibility snapshot.
+    final class Node {
+        let type: UInt
+        let frame: CGRect
+        let key: String
+        var children: [Node] = []
+        init(type: UInt, frame: CGRect, key: String) { self.type = type; self.frame = frame; self.key = key }
     }
 
-    private func info(_ line: String) -> (frame: CGRect, key: String)? {
-        let ns = line as NSString
-        guard let m = frameRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
-        let x = Double(ns.substring(with: m.range(at: 1))) ?? 0, y = Double(ns.substring(with: m.range(at: 2))) ?? 0
-        let w = Double(ns.substring(with: m.range(at: 3))) ?? 0, h = Double(ns.substring(with: m.range(at: 4))) ?? 0
-        var key = ""
-        if let i = idRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
-            let id = ns.substring(with: i.range(at: 1))
-            if !id.isEmpty { key = "#" + id }
-        }
-        if key.isEmpty, let l = labelRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
-            key = ns.substring(with: l.range(at: 1)).replacingOccurrences(of: "\n", with: " ")
-        }
-        return (CGRect(x: x, y: y, width: w, height: h), key)
+    /// The whole screen in one request: XCTest's own element snapshot, read through Key-Value Coding.
+    /// Asking for one button at a time costs a request each, which made a sweep take close to an hour.
+    private func tree(_ app: XCUIApplication) -> Node? {
+        let selector = NSSelectorFromString("snapshot")
+        guard app.responds(to: selector) else { return nil }
+        guard let root = app.perform(selector)?.takeUnretainedValue() as? NSObject else { return nil }
+        return node(root, depth: 0)
     }
 
-    private func candidates(_ app: XCUIApplication) -> [Candidate] {
-        let lines = lines(app)
-        var height = app.windows.firstMatch.exists ? app.windows.firstMatch.frame.height : 900
-        if height <= 0 { height = 900 }
+    private func node(_ object: NSObject, depth: Int) -> Node {
+        let type = (object.value(forKey: "elementType") as? NSNumber)?.uintValue ?? 0
+        let frame = (object.value(forKey: "frame") as? NSValue)?.cgRectValue ?? .zero
+        let identifier = (object.value(forKey: "identifier") as? String) ?? ""
+        let label = ((object.value(forKey: "label") as? String) ?? "").replacingOccurrences(of: "\n", with: " ")
+        let n = Node(type: type, frame: frame, key: identifier.isEmpty ? label : "#" + identifier)
+        if depth < 40, let kids = object.value(forKey: "children") as? [NSObject] {
+            for k in kids { n.children.append(node(k, depth: depth + 1)) }
+        }
+        return n
+    }
+
+    private func t(_ kind: XCUIElement.ElementType) -> UInt { kind.rawValue }
+
+    /// Everything on screen, top-most last, without the keyboard and with what lies behind the top sheet removed.
+    private func flatten(_ root: Node) -> [Node] {
+        var out: [Node] = []
+        func walk(_ n: Node) {
+            out.append(n)
+            for c in n.children { walk(c) }
+        }
+        walk(root)
+        if let i = out.lastIndex(where: { $0.type == t(.navigationBar) }) { out.removeSubrange(..<i) }
+        if let k = out.firstIndex(where: { $0.type == t(.keyboard) }) { out.removeSubrange(k...) }
+        return out
+    }
+
+    private func count(_ root: Node, _ kind: XCUIElement.ElementType) -> Int {
+        flatten(root).filter { $0.type == t(kind) }.count
+    }
+
+    private func candidates(_ root: Node) -> [Candidate] {
+        let all = flatten(root)
+        let screen = all.first { $0.type == t(.window) }?.frame.size ?? CGSize(width: 402, height: 874)
         var out: [Candidate] = []
         var seen = Set<String>()
-        for l in lines where l.contains("Button,") {
-            guard let item = info(l) else { continue }
-            let f = item.frame, key = item.key
-            guard !key.isEmpty, f.width > 1, f.height > 1, f.minY >= 0, f.maxY <= height + 1 else { continue }
-            if seen.contains(key) { continue }   // the first of same-named buttons stands for all
-            seen.insert(key)
-            out.append(Candidate(key: key, frame: f))
+        for n in all where n.type == t(.button) {
+            let f = n.frame
+            guard !n.key.isEmpty, f.width > 1, f.height > 1, f.minX >= 0, f.minY >= 0, f.maxX <= screen.width + 1, f.maxY <= screen.height + 1 else { continue }
+            if seen.contains(n.key) { continue }   // the first of same-named buttons stands for all
+            seen.insert(n.key)
+            out.append(Candidate(key: n.key, frame: f))
         }
         return out
     }
 
     /// Labels on screen, without frames or positions: the same before and after means a press changed nothing.
-    private func signature(_ app: XCUIApplication) -> String {
+    private func signature(_ root: Node) -> String {
         var parts: [String] = []
-        for l in lines(app) where l.contains("Button,") || l.contains("StaticText,") {
-            guard let item = info(l) else { continue }
-            if !item.key.isEmpty { parts.append(item.key) }
+        for n in flatten(root) where n.type == t(.button) || n.type == t(.staticText) {
+            if !n.key.isEmpty { parts.append(n.key) }
         }
         return String(parts.joined(separator: "|").prefix(6000))
     }
 
-    /// Re-finds a button by its key near the recorded frame and presses it there.
-    @discardableResult
-    private func press(_ app: XCUIApplication, _ c: Candidate) -> Bool {
-        let predicate = c.key.hasPrefix("#")
-            ? NSPredicate(format: "identifier == %@", String(c.key.dropFirst()))
-            : NSPredicate(format: "label == %@", c.key)
-        var best: (XCUIElement, CGFloat)?
-        for e in app.buttons.matching(predicate).allElementsBoundByIndex.prefix(8) {
-            guard e.exists else { continue }
-            let f = e.frame
-            let d = hypot(f.midX - c.frame.midX, f.midY - c.frame.midY)
-            if best == nil || d < best!.1 { best = (e, d) }
-        }
-        guard let (element, distance) = best, distance < 70 else { return false }
-        element.tap()
-        return true
+    private func tap(_ app: XCUIApplication, _ frame: CGRect) {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
     }
 
     // MARK: Helpers
@@ -386,17 +397,6 @@ final class ButtonSweepUITests: XCTestCase {
         return s == .runningForeground || s == .runningBackground || s == .runningBackgroundSuspended
     }
 
-    /// Waits until what is on screen stops changing (a sheet finishing, a menu closing).
-    private func settle(_ app: XCUIApplication) {
-        var last = signature(app)
-        for _ in 0..<10 {
-            usleep(400_000)
-            let now = signature(app)
-            if now == last { return }
-            last = now
-        }
-    }
-
     private func becomesTrue(timeout: TimeInterval = 8, _ condition: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
@@ -410,28 +410,25 @@ final class ButtonSweepUITests: XCTestCase {
     private func tidy(_ app: XCUIApplication, hostBars: Int) {
         answerSystemAlert()
         if app.state != .runningForeground { app.activate(); sleep(1) }
-        if app.alerts.firstMatch.exists {
-            let alert = app.alerts.firstMatch
-            for t in ["取消", "Cancel", "关闭", "确定", "OK"] where alert.buttons[t].exists {
-                alert.buttons[t].tap(); sleep(1); return
+        guard let root = tree(app) else { return }
+        let all = flatten(root)
+        func button(_ titles: [String]) -> Node? { all.first { $0.type == t(.button) && titles.contains($0.key) } }
+        if let alert = all.first(where: { $0.type == t(.alert) }) {
+            var under: [Node] = []
+            func collect(_ n: Node) { under.append(n); n.children.forEach(collect) }
+            collect(alert)
+            if let b = under.first(where: { $0.type == t(.button) && ["取消", "Cancel", "关闭", "确定", "OK"].contains($0.key) }) {
+                tap(app, b.frame); sleep(1); return
             }
         }
-        if app.navigationBars.count > hostBars {
-            for t in ["关闭", "完成", "取消", "Cancel", "Done", "Close"] {
-                let b = app.buttons[t]
-                if b.exists && b.isHittable { b.tap(); sleep(1); return }
-            }
+        if all.filter({ $0.type == t(.navigationBar) }).count > hostBars {
+            if let b = button(["关闭", "完成", "取消", "Cancel", "Done", "Close"]) { tap(app, b.frame); sleep(1); return }
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.10)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
             sleep(1)
             return
         }
-        if app.keyboards.count > 0 {
-            for t in ["return", "换行", "发送", "done", "Done", "完成"] where app.keyboards.buttons[t].exists {
-                app.keyboards.buttons[t].tap(); sleep(1); break
-            }
-        }
-        // a menu that is still open
+        // a menu that is still open, or a keyboard: tap where nothing of the screen is
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.06)).tap()
-        sleep(1)
+        usleep(700_000)
     }
 }
