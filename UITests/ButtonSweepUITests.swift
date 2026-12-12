@@ -276,7 +276,7 @@ final class ButtonSweepUITests: XCTestCase {
     }
 
     private func walkMenu(_ app: XCUIApplication, screen: String, open key: String) {
-        walkMenu(app, screen: screen) { $0.key == key }
+        walkMenu(app, screen: screen) { $0 == key }
     }
 
     // MARK: Reading the screen
@@ -318,7 +318,9 @@ final class ButtonSweepUITests: XCTestCase {
         var out: [Candidate] = []
         var seen = Set<String>()
         for l in lines where l.contains("Button,") {
-            guard let (f, key) = info(l), !key.isEmpty, f.width > 1, f.height > 1, f.minY >= 0, f.maxY <= height + 1 else { continue }
+            guard let item = info(l) else { continue }
+            let f = item.frame, key = item.key
+            guard !key.isEmpty, f.width > 1, f.height > 1, f.minY >= 0, f.maxY <= height + 1 else { continue }
             if seen.contains(key) { continue }   // the first of same-named buttons stands for all
             seen.insert(key)
             out.append(Candidate(key: key, frame: f))
@@ -330,8 +332,8 @@ final class ButtonSweepUITests: XCTestCase {
     private func signature(_ app: XCUIApplication) -> String {
         var parts: [String] = []
         for l in lines(app) where l.contains("Button,") || l.contains("StaticText,") {
-            guard let (_, key) = info(l) else { continue }
-            if !key.isEmpty { parts.append(key) }
+            guard let item = info(l) else { continue }
+            if !item.key.isEmpty { parts.append(item.key) }
         }
         return String(parts.joined(separator: "|").prefix(6000))
     }
@@ -342,7 +344,7 @@ final class ButtonSweepUITests: XCTestCase {
         let predicate = c.key.hasPrefix("#")
             ? NSPredicate(format: "identifier == %@", String(c.key.dropFirst()))
             : NSPredicate(format: "label == %@", c.key)
-        var best: (XCUIElement, Double)?
+        var best: (XCUIElement, CGFloat)?
         for e in app.buttons.matching(predicate).allElementsBoundByIndex.prefix(8) {
             guard e.exists else { continue }
             let f = e.frame
@@ -361,7 +363,7 @@ final class ButtonSweepUITests: XCTestCase {
     @discardableResult
     private func launch(_ args: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-ui-test-paused"] + (args.isEmpty ? [] : ["-ui-test-open"] + [args.first!])
+        app.launchArguments = ["-ui-test-paused"] + (args.isEmpty ? [String]() : ["-ui-test-open", args[0]])
         app.launch()
         sleep(3)
         return app
