@@ -278,7 +278,13 @@ struct ChatSettingsSheet: View {
                         Label2(text: "这台设备的系统里没有端侧模型（需要 iOS 26 以上）。")
                     }
                     if vm.plannerKind == .cloud {
-                        CloudSettingsFields()
+                        // One control per row: a stack of controls inside a single row would not take taps.
+                        CloudProtocolRow()
+                        CloudAddressRow()
+                        CloudKeyRow()
+                        CloudQuickButtonsRow()
+                        CloudModelRow()
+                        CloudStatusRow()
                     }
                 } header: { Text("AI") }
                 Section {
