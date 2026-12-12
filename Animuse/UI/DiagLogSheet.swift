@@ -55,7 +55,7 @@ struct DiagLogSheet: View {
                 Text(entry.category).font(.caption2.weight(.semibold)).foregroundStyle(colour(entry.category))
             }
             Text(entry.message).font(.caption.monospaced()).foregroundStyle(Theme.text)
-                .textSelectionEnabled(.enabled)
+                .textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14).padding(.vertical, 6)
