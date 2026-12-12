@@ -10,7 +10,7 @@ public enum CloudProvider: String, Codable, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .auto: return "自动"
-        case .openAI: return "OpenAI 兼容"
+        case .openAI: return "OpenAI"
         case .anthropic: return "Anthropic"
         }
     }

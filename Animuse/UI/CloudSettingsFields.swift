@@ -10,13 +10,12 @@ struct CloudProtocolRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("协议").font(.subheadline).foregroundStyle(Theme.secondary)
-            Spacer(minLength: 6)
             ForEach(CloudProvider.allCases) { p in
                 let on = vm.cloudProvider == p
                 Button(p.title) { choose(p) }
                     .buttonStyle(SelectedChipStyle(selected: on))
                     .tint(on ? Theme.accent : Theme.secondary)
+                    .controlSize(.small)
                     .lineLimit(1)
                     .accessibilityIdentifier("cloud.protocol.\(p.rawValue)")
                     .accessibilityAddTraits(on ? .isSelected : [])
@@ -130,7 +129,7 @@ struct CloudStatusRow: View {
 
     var body: some View {
         Label2(text: vm.cloudStatus.isEmpty
-            ? "模型留「自动探测」时，第一次使用会向接口查询可用模型并挑一个合适的；协议选「自动」时按地址判断。Key 只存在钥匙串里。"
+            ? "协议：OpenAI = OpenAI 兼容接口，Anthropic = Anthropic 协议；选「自动」时按地址判断。模型留「自动探测」时，第一次使用会向接口查询可用模型并挑一个合适的。Key 只存在钥匙串里。"
             : vm.cloudStatus)
     }
 }
