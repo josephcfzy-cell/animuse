@@ -217,7 +217,7 @@ final class ButtonSweepUITests: XCTestCase {
     private func sweepScreen(screen: String, hostBars: Int, extraSkip: [String], skip: @escaping (String) -> Bool = { _ in false }) {
         let behind = hostBars > 0
         let outer = skip
-        let skipAll: (String) -> Bool = { behind && behindSheet($0) || outer($0) }
+        let skipAll: (String) -> Bool = { k in behind && self.behindSheet(k) || outer(k) }
         let app = launch("-ui-test-open", screen.hasPrefix("advanced-") ? screen : String(screen.split(separator: "-").first ?? ""))
         var visited = Set<String>()
         var report = Report()
