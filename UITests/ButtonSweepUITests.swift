@@ -275,6 +275,7 @@ final class ButtonSweepUITests: XCTestCase {
     /// Opens a menu, learns its items, then opens it once more for every item and presses it.
     /// An item that opens a submenu gets a second pass one level down.
     private func walkMenu(_ app: XCUIApplication, screen: String, opener: (String) -> Bool) {
+        clearPickers(app)
         guard let idle = tree(app) else { XCTFail("\(screen): could not read the screen"); return }
         let base = Set(candidates(idle).map { $0.key })
         guard let open = candidates(idle).first(where: { opener($0.key) }) else {
@@ -479,6 +480,20 @@ final class ButtonSweepUITests: XCTestCase {
         return condition()
     }
 
+    private let pickerKeys = Set(["Browse", "Recents", "浏览", "最近项目", "Shared", "共享", "More", "更多信息"])
+
+    /// The system file picker and saver live in another process and have no navigation bar of ours.
+    private func clearPickers(_ app: XCUIApplication) {
+        for _ in 0..<4 {
+            guard let root = tree(app) else { return }
+            let all = flatten(root)
+            guard all.contains(where: { pickerKeys.contains($0.key) }),
+                  let b = all.first(where: { $0.type == t(.button) && ["取消", "Cancel", "Close", "关闭"].contains($0.key) }) else { return }
+            tap(app, b.frame)
+            sleep(2)
+        }
+    }
+
     /// Closes what a press left on top of this level, never the level itself.
     private func tidy(_ app: XCUIApplication, hostBars: Int) {
         answerSystemAlert()
@@ -501,8 +516,7 @@ final class ButtonSweepUITests: XCTestCase {
             return
         }
         // the system file picker (another process: English on the build machine)
-        let picker = Set(["Browse", "Recents", "浏览", "最近项目", "Shared", "共享"])
-        if all.contains(where: { picker.contains($0.key) }), let b = button(["取消", "Cancel", "Close", "关闭"]) {
+        if all.contains(where: { pickerKeys.contains($0.key) }), let b = button(["取消", "Cancel", "Close", "关闭"]) {
             tap(app, b.frame); sleep(1); return
         }
         // a menu that is still open, or a keyboard: tap where nothing of the screen is

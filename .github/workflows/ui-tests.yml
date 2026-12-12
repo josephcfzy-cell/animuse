@@ -3,6 +3,12 @@ name: UI tests
 # 界面测试（模拟器真实点击）：Actions → "UI tests" → Run workflow，日志在 Artifacts/ui-test-log
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "One test to run, e.g. ButtonSweepUITests/testAdvancedTopBarMenus (empty = all)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   test:
@@ -31,12 +37,15 @@ jobs:
           xcrun simctl privacy "${{ steps.sim.outputs.udid }}" grant microphone com.minis.animuse || true
           xcrun simctl privacy "${{ steps.sim.outputs.udid }}" grant photos com.minis.animuse || true
       - name: Run UI tests
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
           mkdir -p build
           xcodebuild test -project Animuse.xcodeproj -scheme Animuse -configuration Debug \
             -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build/DerivedData \
-            -resultBundlePath build/uitest.xcresult 2>&1 | tee build/uitest.log
+            -resultBundlePath build/uitest.xcresult \
+            ${ONLY:+-only-testing:AnimuseUITests/$ONLY} 2>&1 | tee build/uitest.log
       - name: Export screenshots taken by the tests
         if: always()
         run: |
