@@ -81,7 +81,7 @@ public final class DiagLog {
     private static let patterns: [(pattern: String, template: String)] = [
         (#"sk-[A-Za-z0-9_\-]{6,}"#, "sk-…"),
         (#"(?i)(bearer\s+)[A-Za-z0-9._\-]{6,}"#, "$1…"),
-        (#"(?i)((?:api[_\- ]?key|token|secret|password|authorization)\W{0,4})[^\s,;\"']{4,}"#, "$1…"),
+        (#"(?i)((?:api[_\- ]?key|\\bkey|token|secret|password|authorization)\\s*[:=]\\s*[\"']?)[^\s,;\"']{4,}"#, "$1…"),
         (#"\b[A-Fa-f0-9\-]{32,}\b"#, "…"),
     ]
 

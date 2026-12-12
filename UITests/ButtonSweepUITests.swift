@@ -210,11 +210,10 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings offers the log")
         row.tap()
         XCTAssertTrue(app.buttons["diag.clear"].waitForExistence(timeout: 10), "the log opens")
-        let wrote = NSPredicate { _, _ in
-            let texts = app.staticTexts.allElementsBoundByIndex.map { $0.label }
-            return texts.contains { $0.contains("大脑=") } && texts.contains { $0.contains("请求") } && texts.contains { $0.contains("计划") }
+        func mentions(_ fragment: String) -> Bool {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch.exists
         }
-        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: wrote, object: nil)], timeout: 10), .completed, "the request and the plan are in the log")
+        XCTAssertTrue(becomesTrue(timeout: 15) { mentions("大脑=") && mentions("请求") && mentions("计划") }, "the request and the plan are in the log")
         app.buttons["diag.copy"].tap()
         XCTAssertTrue(becomesTrue { (UIPasteboard.general.string ?? "").contains("启动") }, "copy puts the log on the clipboard")
         app.buttons["diag.clear"].tap()
