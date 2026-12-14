@@ -113,10 +113,13 @@ public enum CloudWire {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = 25
-        // Send both credential styles: gateways ignore the header they do not know.
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        // Match the chat request: a successful listing must test the same protocol.
+        if CloudProvider.resolved(provider, baseURL: baseURL) == .anthropic {
+            req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        } else {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         return req
     }
@@ -130,8 +133,10 @@ public enum CloudWire {
             guard let parts = obj["content"] as? [[String: Any]] else { throw PlannerError.parse("no content") }
             return parts.filter { ($0["type"] as? String) == "text" }.compactMap { $0["text"] as? String }.joined()
         }
-        guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first,
-              let message = first["message"] as? [String: Any] else { throw PlannerError.parse("no choices") }
+        guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first else {
+            throw PlannerError.parse("no choices")
+        }
+        let message = first["message"] as? [String: Any] ?? [:]
         if let s = message["content"] as? String { return s }
         if let parts = message["content"] as? [[String: Any]] {
             return parts.compactMap { ($0["text"] as? String) ?? (($0["content"] as? String)) }.joined()
@@ -150,10 +155,12 @@ public enum CloudWire {
             else if let list = dict["models"] as? [Any] { items = list }
         }
         var out: [String] = []
-        for case let item as [String: Any] in items {
-            if let id = (item["id"] as? String) ?? (item["name"] as? String) ?? (item["model"] as? String), !id.isEmpty, !out.contains(id) {
-                out.append(id)
-            }
+        var seen = Set<String>()
+        for value in items {
+            let item = value as? [String: Any] ?? [:]
+            let raw = (value as? String) ?? (item["id"] as? String) ?? (item["name"] as? String) ?? (item["model"] as? String)
+            guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty, seen.insert(id).inserted else { continue }
+            out.append(id)
         }
         return out
     }
@@ -162,7 +169,7 @@ public enum CloudWire {
     public static func pickModel(_ names: [String]) -> String? {
         let skipped = ["embed", "tts", "whisper", "audio", "image", "img", "rerank", "realtime", "moderation", "transcri", "speech", "sora", "veo", "dall"]
         let chat = names.filter { n in let l = n.lowercased(); return !skipped.contains { l.contains($0) } }
-        guard !chat.isEmpty else { return names.first }
+        guard !chat.isEmpty else { return nil }
         let preferred = ["glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "claude-sonnet", "claude-opus", "claude-haiku", "gpt-5", "gpt-4.1", "gpt-4o",
                          "deepseek-chat", "deepseek-v", "deepseek-r", "qwen", "kimi", "gemini", "glm", "claude", "gpt", "deepseek"]
         for key in preferred {

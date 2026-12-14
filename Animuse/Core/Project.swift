@@ -46,13 +46,54 @@ public enum PathCommand: Codable, Hashable {
 }
 
 public struct VectorShape: Codable, Hashable {
-    public var fillHex: String
-    public var strokeHex: String?
-    public var strokeWidth: Double
-    public var commands: [PathCommand]
+    public var fillHex: String {
+        didSet { if oldValue != fillHex { makeLocal(.fill) } }
+    }
+    public var strokeHex: String? {
+        didSet { if oldValue != strokeHex { makeLocal(.stroke) } }
+    }
+    public var strokeWidth: Double {
+        didSet { if oldValue != strokeWidth { makeLocal(.width) } }
+    }
+    public var commands: [PathCommand] {
+        didSet {
+            // Topology edits cannot safely inherit the old positional indices.
+            if let slots = pointRig, slots.count != commands.count { pointRig = nil }
+        }
+    }
+    /// One slot per command; -2 uses the flexible palette, -1 stays in
+    /// layer space, >= 0 is an explicit index into Layer.boundBoneIDs.
+    /// A cubic's outgoing handle belongs to the preceding anchor.
+    var pointRig: [Int]?
+    /// Sparse layer-local junction IDs, owned by source shapes. A paint-order
+    /// shuffle must move these with the drawing, not the old stack index.
+    var pointJunctions: [Int:Int]?
+    /// Editor visibility only. Never used to omit ink, fills or animation slots.
+    var hiddenAnchors: [Int]?
+    var hasPointLabels: Bool { pointJunctions != nil || hiddenAnchors != nil }
     public var opacity: Double
     /// Optional gradient fill (overrides fillHex when present).
-    public var gradient: Gradient?
+    public var gradient: Gradient? {
+        didSet { if gradient != nil { makeLocal(.fill) } }
+    }
+    /// When linked, gradient remains the compatible base fill.
+    public var paintStyle: PaintStyle?
+    var styleLinks: StyleLinks?
+    /// Source paths remain intact. Each operator joins the preceding base in
+    /// this layer; a nil mode keeps old v1 drawings byte-compatible.
+    public var liquidOperation: LiquidOperation?
+    /// Optional, nondestructive profile on original command indices. The sampled
+    /// stroke outline only exists in the render copy, never in the saved file.
+    public var ink: InkProfile? {
+        didSet { if styleLinks?.brush != nil && StyleBrush(oldValue) != StyleBrush(ink) { makeLocal(.brush) } }
+    }
+    public var liquidRounding: Double?
+    public var liquidHollow: Bool?
+    /// Editable width is a continuous channel. Painter order is a held
+    /// channel on the source shape; neither track ever permutes point keys.
+    public var liquidRadiusTrack: Track?
+    public var paintOrderTrack: Track?
+    public var liquidMode: LiquidOperation { liquidOperation ?? .normal }
 
     public init(fillHex: String, strokeHex: String? = nil, strokeWidth: Double = 0, commands: [PathCommand], opacity: Double = 1, gradient: Gradient? = nil) {
         self.fillHex = fillHex; self.strokeHex = strokeHex; self.strokeWidth = strokeWidth
@@ -252,6 +293,836 @@ public struct BoneAnimation: Codable, Hashable {
     public var isEmpty: Bool { rotation.isEmpty && x.isEmpty && y.isEmpty && scaleX.isEmpty && scaleY.isEmpty }
 }
 
+/// Source of a baked mesh track. No external OBJ/MTL filenames or bookmarks are stored.
+/// Keeping this small value type beside Layer also lets minimal project readers validate
+/// and preserve the source without linking the CPU rasterizer or the editor.
+struct MeshStage: Hashable, Codable {
+    typealias Point = SIMD3<Double>
+    typealias Triangle = SIMD3<Int>
+    var source: String
+    var vertices: [Point]
+    var triangles: [Triangle]
+    var depth: Double = 0.4
+    var yaw: Double = 30
+    var pitch: Double = -20
+    var roll: Double = 0
+    var spin: Double = 0
+    var distance: Double = 3
+    var light: Double = -35
+    var color: String = "#42BEEB"
+    var frames: Int = 1
+    var fps: Int = 30
+    var frameRateDenominator: Int? = nil
+    var frameClock: FrameClock { FrameClock(nominal:fps,denominator:frameRateDenominator) }
+    var side: Int = 384
+    var checksums: [UInt32] = []
+    /// Absent on single-model documents. Children hold geometry snapshots, not
+    /// layer IDs, assets, nested scenes, external URLs or cached projections.
+    var scene: Layout?
+    /// Unit mesh radius as a fraction of this track's width. Nil preserves
+    /// the independent object camera in existing projects.
+    var projectRadius: Double?
+    /// True means the source PNGs already integrate the finite pupil by ray.
+    /// Nil is the legacy pinhole/whole-sheet behavior.
+    var projectPupil: Bool?
+
+    struct VertexKey: Codable, Hashable {
+        var vertex: Int
+        var frame: Int
+        var offset: Point
+    }
+
+    struct Surface: Codable, Hashable {
+        let width: Int
+        let height: Int
+        /// Top left first; sRGB premultiplied RGBA8.
+        let rgba: Data
+    }
+
+    /// OBJ stores a texture index per *corner*, not per model vertex. A single
+    /// animated vertex can therefore belong to several distinct UV islands.
+    /// Coordinates use the OBJ convention (+V up). A complete unpainted face
+    /// uses (-1,-1,-1); a partially specified triangle is never accepted.
+    struct UVAtlas: Codable, Hashable {
+        var points: [SIMD2<Double>]
+        var faces: [Triangle]
+        var automatic = false
+        var offset = SIMD2<Double>.zero
+        var scale = SIMD2<Double>(repeating: 1)
+        var turn = 0.0
+        var tile = 0.0
+
+        func validate(faceCount: Int) throws {
+            guard (1...36_864).contains(points.count), faces.count == faceCount,
+                  points.allSatisfy({ abs($0.x) <= 65536 && abs($0.y) <= 65536 }),
+                  abs(offset.x) <= 64, abs(offset.y) <= 64, abs(turn) <= 360,
+                  (0.01...32).contains(scale.x), (0.01...32).contains(scale.y),
+                  tile == 0 || tile == 1 else { throw Failure.surface }
+            var painted = false
+            for indices in faces {
+                if indices == Triangle(repeating: -1) { continue }
+                guard points.indices.contains(indices.x), points.indices.contains(indices.y),
+                      points.indices.contains(indices.z) else { throw Failure.surface }
+                painted = true
+            }
+            guard painted else { throw Failure.surface }
+        }
+    }
+
+    struct Spatial: Codable, Hashable {
+        var position = Point.zero
+        var rotation = Point.zero // pitch, yaw, roll in degrees
+        var scale = Point(repeating: 1.0)
+        var travel = Point.zero
+        var spin = 0.0
+        var keys: [VertexKey] = []
+        var map: Surface?
+        var atlas: UVAtlas?
+        /// Nil = legacy alpha-to-coverage. Otherwise use the full texture alpha
+        /// times this opacity, depth sorted at each of the four subsamples.
+        var blendAlpha: Double?
+
+        func validate(frames: Int, vertexCount: Int, faceCount: Int, quad: Bool) throws {
+            if let blendAlpha {
+                guard faceCount > 0 && (0...1).contains(blendAlpha) else { throw Failure.surface }
+            }
+            if let atlas {
+                guard !quad && faceCount > 0 else { throw Failure.surface }
+                try atlas.validate(faceCount: faceCount)
+            }
+            guard abs(spin) <= 1440, frames > 1 || (spin == 0 && travel == .zero),
+                  keys.count <= 4096 else { throw Failure.input }
+            for i in 0..<3 {
+                guard abs(position[i]) <= 20, abs(rotation[i]) <= 360, abs(travel[i]) <= 20,
+                      (0.01...10).contains(scale[i]) else { throw Failure.input }
+            }
+            var visited = Set<SIMD2<Int>>()
+            for k in keys {
+                guard (0..<vertexCount).contains(k.vertex), (0..<frames).contains(k.frame),
+                      abs(k.offset.x) <= 20, abs(k.offset.y) <= 20, abs(k.offset.z) <= 20,
+                      visited.insert(SIMD2(k.vertex,k.frame)).inserted else { throw Failure.geometry }
+            }
+            if let map {
+                guard (quad || atlas != nil), (1...512).contains(map.width), (1...512).contains(map.height),
+                      map.rgba.count == map.width*map.height*4 else { throw Failure.surface }
+            }
+        }
+    }
+
+    struct SceneObject: Codable, Hashable {
+        var source: String
+        var vertices: [Point]
+        var triangles: [Triangle]
+        var color: String
+        var pose: Spatial
+    }
+
+    struct Layout: Codable, Hashable {
+        var primary = Spatial()
+        var objects: [SceneObject] = []
+        var camera = Spatial()
+        var near = 0.05
+        var far = 50.0
+        var focal = 1.22
+    }
+
+    enum Failure: LocalizedError {
+        case geometry, input, ownership, limit, path, obj(Int), empty, profile, surface, stageCamera, stageFraming, stagePupil
+        var errorDescription: String? {
+            switch self {
+            case .stagePupil: return "网格景深需要工程镜头取样、单眼摄影景深和位于机位前的有效焦平面。请检查焦距、焦点与相机位置。"
+            case .stageCamera: return "请启用工程三维摄影机，使用单眼、未重定时的三维轨，保持投影片与轨道的变换一致。关闭工程镜头取样可恢复独立相机。"
+            case .stageFraming: return "模型超出投影片或穿过机位。请缩小工程镜头取样半径、后移机位或调整轨道深度。"
+            case .geometry: return "三维网格必须包含有效的独立三角面，最多 8192 个顶点、12288 个三角面。"
+            case .input: return "请检查三维轨名称、相机、角度、色值与帧数；动画不得超出片长。"
+            case .ownership: return "此投影轨已有手工改动、外部引用或素材替换。为保护原稿，请另存为新轨。"
+            case .limit: return "投影任务过大，请减少重叠面、分辨率或帧数。"
+            case .path: return "请选择一个闭合、无孔、无自交的矢量轮廓，最多 256 个采样点。"
+            case .obj(let line): return "OBJ 第 \(line) 行不是受支持的顶点或多边形。请检查 UTF-8 几何与纹理坐标；不读取外部材质。"
+            case .empty: return "投影中看不到网格，请调整角度或裁切面。"
+            case .surface: return "请检查 UV 面角索引及工程内 PNG 图层。每张贴图最长边采样至 512 像素。"
+            case .profile: return "旋压需要左边缘连续接触旋转轴；充气要求从形心能看到整个轮廓。请简化路径或使用挤出。"
+            }
+        }
+    }
+
+    func validate() throws {
+        if let projectRadius, !(0.01...0.48).contains(projectRadius) { throw Failure.input }
+        if let projectPupil, !projectPupil || projectRadius == nil { throw Failure.stagePupil }
+        guard ["cube", "prism", "extrude", "lathe", "inflate", "obj", "quad"].contains(source),
+              (1...48).contains(frames), (1...240).contains(fps),
+              frameRateDenominator == nil || (frameRateDenominator == 1001 && [24,30,60].contains(fps)),
+              [192, 256, 384, 512, 768, 1024].contains(side),
+              (0.01...3).contains(depth), (1.5...10).contains(distance), abs(light) <= 180,
+              abs(yaw) <= 360, abs(pitch) <= 360, abs(roll) <= 360, abs(spin) <= 1440,
+              spin == 0 || frames > 1, color.utf8.count == 7, color.first == "#",
+              color.dropFirst().allSatisfy({ $0.isHexDigit && $0.isASCII })
+        else { throw Failure.input }
+        guard (3...8192).contains(vertices.count), (1...12288).contains(triangles.count),
+              vertices.allSatisfy({ abs($0.x) <= 1e8 && abs($0.y) <= 1e8 && abs($0.z) <= 1e8 })
+        else { throw Failure.geometry }
+        for f in triangles {
+            guard vertices.indices.contains(f.x), vertices.indices.contains(f.y), vertices.indices.contains(f.z)
+            else { throw Failure.geometry }
+            let u = vertices[f.y] - vertices[f.x], v = vertices[f.z] - vertices[f.x]
+            let n = Point(u.y*v.z - u.z*v.y, u.z*v.x - u.x*v.z, u.x*v.y - u.y*v.x)
+            guard n.x != 0 || n.y != 0 || n.z != 0 else { throw Failure.geometry }
+        }
+        if source == "quad" {
+            guard vertices.count == 4, triangles == [Triangle(0,1,2),Triangle(0,2,3)] else { throw Failure.geometry }
+        }
+        guard let scene else { return }
+        guard scene.objects.count < 16, (0.01...10).contains(scene.near),
+              (0.02...100).contains(scene.far), scene.far > scene.near,
+              (0.1...5).contains(scene.focal), scene.camera.scale == Point(repeating: 1),
+              scene.camera.keys.isEmpty, scene.camera.map == nil else { throw Failure.input }
+        try scene.camera.validate(frames: frames, vertexCount: 0, faceCount: 0, quad: false)
+        try scene.primary.validate(frames: frames, vertexCount: vertices.count, faceCount: triangles.count, quad: source == "quad")
+        var vertexBudget = 32_768 - vertices.count, faceBudget = 49_152 - triangles.count
+        var uvBudget = 147_456 - (scene.primary.atlas?.points.count ?? 0)
+        var mapBudget = 4_194_304 - (scene.primary.map?.rgba.count ?? 0)
+        for part in scene.objects {
+            vertexBudget -= part.vertices.count
+            faceBudget -= part.triangles.count
+            mapBudget -= part.pose.map?.rgba.count ?? 0
+            uvBudget -= part.pose.atlas?.points.count ?? 0
+            guard vertexBudget >= 0, faceBudget >= 0, mapBudget >= 0, uvBudget >= 0 else { throw Failure.limit }
+            try MeshStage(source: part.source, vertices: part.vertices, triangles: part.triangles,
+                          color: part.color).validate()
+            try part.pose.validate(frames: frames, vertexCount: part.vertices.count, faceCount: part.triangles.count, quad: part.source == "quad")
+        }
+    }
+}
+
+/// A local editable disc whose stencil is a separate, live vector layer.
+struct JointPatchSpec: Codable, Hashable {
+    var source: UUID
+    var bone: UUID
+    var offset: Vec2
+    var radius: Double
+    var color: String
+    /// Nil preserves v1 manual patches. A live patch never paints this backup
+    /// colour if its source becomes unavailable or the transform is singular.
+    var liveFill: Bool? = nil
+
+    struct Invalid: LocalizedError {
+        var errorDescription: String? { "关节缝补层引用、骨骼绑定或裁剪范围无效。" }
+    }
+
+    /// Keep legacy manual documents loadable. A new live window must not
+    /// be redirected to another patch or use an unrelated multi-stencil.
+    func validateWindow(_ layer: Layer, in p: Project) throws {
+        guard liveFill == true else { return }
+        guard layer.kind == .vector, layer.art?.shapes.count == 1,
+              layer.boundBoneIDs == [bone], layer.bindingMode == .rigid,
+              layer.maskLayerID == source, layer.maskStack == nil,
+              radius.isFinite, (1...2048).contains(radius),
+              abs(offset.x) <= 4096, abs(offset.y) <= 4096, p.bone(bone) != nil,
+              let art = p.layer(source), art.kind == .vector, art.jointPatch == nil,
+              color.utf8.count == 7, color.first == "#",
+              color.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw Invalid() }
+    }
+}
+
+/// Content identity, not a location or a grant. Projects may move between
+/// devices without serialising a source URL, security bookmark or local peer ID.
+struct MediaIdentity: Codable, Hashable {
+    let sha256: String
+    let bytes: Int
+    static let byteLimit = 128 * 1024 * 1024
+    static func validateLeaf(_ leaf: String?, stamp: Self?) throws {
+        guard let leaf else { return }
+        guard stamp != nil, leaf.utf8.count == 64,
+              leaf.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw AudioArrangement.Problem.invalidSource }
+    }
+
+    func validate() throws {
+        guard (1...Self.byteLimit).contains(bytes), sha256.utf8.count == 64,
+              sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw AudioArrangement.Problem.invalidSource }
+    }
+}
+
+/// Sample times describe source time, independently of user-retimed switch keys.
+struct MediaSamples: Codable, Hashable {
+    let fps: Int
+    let hold: Int
+    let count: Int
+    var frameRateDenominator: Int? = nil
+    /// The first sampled tick of the original asset, not of the destination.
+    /// Keep this on the reel (not its timeline cut) so relink and UUID remapping
+    /// reproduce the source window, even after a change of project fps.
+    var originFrame: Int? = nil
+    func sourceFrame(_ sample: Int) -> Int { (originFrame ?? 0) + sample * hold }
+    var frameClock: FrameClock { FrameClock(nominal:fps,denominator:frameRateDenominator) }
+
+    func validate() throws {
+        guard (1...240).contains(fps), (1...240).contains(hold), (1...180).contains(count),
+              (0..<864_000).contains(originFrame ?? 0), sourceFrame(count-1) < 864_000,
+              frameRateDenominator == nil || (frameRateDenominator == 1001 && [24,30,60].contains(fps))
+        else { throw AudioArrangement.Problem.invalidSource }
+    }
+}
+
+/// A layer's storage (group or indexed images) remains readable by older v1
+/// editors. This discriminated payload makes each lane a first-class project
+/// layer, without copying the editable skeleton, audio stem, samples or mesh.
+/// A source clock for a cut through an existing take. Each operation stores
+/// seconds relative to that take, never project-global timestamps. Replaying
+/// newest first maps a requested output sample back to the original footage.
+/// No duplication of video frames, mesh assets or live action definitions.
+struct EditorialClock: Hashable, Codable {
+    struct Step: Hashable, Codable {
+        var at: Double
+        var delta: Double // positive = freeze; negative = skip
+    }
+    var steps: [Step] = []
+    var valid: Bool {
+        steps.count <= 256 && steps.allSatisfy {
+            (0...1_000_000).contains($0.at) && $0.delta != 0 && abs($0.delta) <= 1_000_000
+        }
+    }
+    func source(_ elapsed: Double) -> Double {
+        var t = max(0, elapsed)
+        for step in steps.reversed() where t >= step.at - 1e-10 {
+            t = max(step.at, t - step.delta)
+        }
+        return t
+    }
+}
+
+enum StageLane: Hashable, Codable {
+    enum Kind: String, CaseIterable {
+        case bone, audio, video, note, mesh
+        var title: String {
+            switch self {
+            case .bone: return "骨骼"
+            case .audio: return "音频"
+            case .video: return "视频"
+            case .note: return "注记"
+            case .mesh: return "三维"
+            }
+        }
+    }
+    struct Span: Hashable, Codable {
+        var start: Double
+        var end: Double
+        var valid: Bool { start >= 0 && start < end && end.isFinite }
+        func contains(_ t: Double) -> Bool {
+            // A time derived by multiplying the frame interval can be one ULP
+            // below a boundary derived using division. End is exclusive.
+            t.isFinite && t.nextUp >= start && t.nextUp < end
+        }
+    }
+    /// Inclusive sample indices into the *original* switch timeline. The
+    /// original keys remain editable; detaching the lane removes only the cut.
+    struct VideoWindow: Hashable, Codable {
+        var first: Int
+        var last: Int
+        var reverse: Bool
+        /// A hint to re-conform a matching sound stem. Never a file path.
+        var sound: UUID?
+        var soundStamp: MediaIdentity?
+        /// Only paired, unrendered movie stems may carry this certificate.
+        /// Keep the whole selected stereo source at its original sample rate;
+        /// the mixer renders the paired span, not an already resampled WAV.
+        var pitchFrames: Int?
+        func valid(_ source: MediaSamples) -> Bool {
+            (0..<180).contains(first) && last >= first && last < min(180,source.count) &&
+                (sound == nil) == (soundStamp == nil) &&
+                (pitchFrames == nil || (sound != nil && (3840...1_440_000).contains(pitchFrames ?? 0)))
+        }
+        /// Match an explicit paired schedule on both clocks. A clip-only
+        /// stretch must not bypass the movie review by retaining its old UUID.
+        func matchesPitch(_ clip: AudioArrangement.Clip, media: MediaSamples, rate: Double) -> Bool {
+            guard let count = pitchFrames else { return clip.stretchedSamples == nil }
+            guard valid(media), (try? media.validate()) != nil, (0.5...2).contains(rate),
+                  clip.id == sound, clip.source.externalMedia == soundStamp,
+                  clip.score == nil, clip.trimIn == 0, clip.length == clip.source.duration,
+                  (3840...1_440_000).contains(clip.sourceFrames),
+                  clip.playbackFrames == count else { return false }
+            let clock = media.frameClock
+            let lo = (clock.seconds(media.sourceFrame(first)) * 48_000).rounded()
+            let hi = (clock.seconds(media.sourceFrame(last + 1)) * 48_000).rounded()
+            let natural = clock.seconds((last-first+1) * media.hold) / rate
+            // Absolute source boundaries may round in opposite directions.
+            // Two samples cover the limiting case of a 50% speed conform.
+            return Double(clip.sourceFrames) == hi - lo && abs(Double(count) - natural * 48_000) <= 2.00001
+        }
+    }
+    struct Playback: Hashable, Codable {
+        var offset: Double = 0
+        var rate: Double = 1
+        var loop = false
+        var clock: EditorialClock?
+        var window: VideoWindow?
+        func sample(_ t: Double, start: Double, period: Double) -> Double {
+            let localTime = clock?.source(t - start) ?? max(0, t - start)
+            let raw = offset + localTime * rate
+            guard raw.isFinite, period.isFinite, period > 0 else { return 0 }
+            guard loop else { return clock == nil ? raw.nextUp : raw + max(1e-10, raw.ulp * 4) }
+            let local = raw.truncatingRemainder(dividingBy: period)
+            let epsilon = min(period * 1e-6, max(1e-12, raw.ulp * 4))
+            return local + epsilon >= period ? 0 : local + epsilon
+        }
+    }
+    case bone(root: UUID, span: Span)
+    case audio(clip: UUID)
+    case video(span: Span, playback: Playback)
+    case note(span: Span, text: String)
+    case mesh(span: Span, playback: Playback)
+
+    var kind: Kind {
+        switch self {
+        case .bone: return .bone
+        case .audio: return .audio
+        case .video: return .video
+        case .note: return .note
+        case .mesh: return .mesh
+        }
+    }
+    var span: Span? {
+        switch self {
+        case .bone(_, let span), .video(let span, _), .note(let span, _), .mesh(let span, _): return span
+        case .audio: return nil // AudioArrangement owns trim, start, fades and mute.
+        }
+    }
+    var playback: Playback? {
+        switch self {
+        case .video(_, let p), .mesh(_, let p): return p
+        default: return nil
+        }
+    }
+    @inline(never) var root: UUID? { if case .bone(let root, _) = self { return root }; return nil }
+    @inline(never) var clip: UUID? { if case .audio(let clip) = self { return clip }; return nil }
+    @inline(never) var text: String? { if case .note(_, let text) = self { return text }; return nil }
+
+    static func validText(_ text: String) -> Bool {
+        guard text.utf8.count <= 4096, (1...1024).contains(text.count),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return text.unicodeScalars.allSatisfy { scalar in
+            scalar == "\n" || scalar == "\r" || scalar == "\t" || !CharacterSet.controlCharacters.contains(scalar)
+        }
+    }
+    enum Problem: LocalizedError {
+        case name, text, span, source, playback, duplicate, locked, attached, paired
+        var errorDescription: String? {
+            switch self {
+            case .name: return "请填写不重复的图层名，长度 1–48 字（不超过 192 字节）。"
+            case .text: return "请输入 1–1024 字的注记，可换行，不能包含控制符。"
+            case .span: return "起止时间必须在工程内，结束晚于开始；音频不能超出可用原声长度。"
+            case .source: return "请先选择有效的骨骼、混音片段、已导入的视频抽帧轨或三维投影轨。"
+            case .playback: return "请输入 0.125–8 倍速度，源起点必须在素材时长内。"
+            case .duplicate: return "这个对象已经有专用图层。"
+            case .locked: return "工程引用中的轨道请先解除引用，或回到源工程编辑。"
+            case .attached: return "该控制层下还有内容，请先移出子图层再解除。"
+            case .paired: return "画面已配对原声。请在「电影片段」中同步重剪，或先在混音台移除原声片段。"
+            }
+        }
+    }
+    func validate(storage layer: Layer) throws {
+        if let span, !span.valid { throw Problem.span }
+        if let playback {
+            if let cut = playback.window {
+                guard kind == .video, let m = layer.mediaSamples, cut.valid(m) else { throw Problem.playback }
+                try cut.soundStamp?.validate()
+            }
+            guard layer.kind == .switchLayer, let period = layer.stagePeriod,
+                  (0.125...8.0).contains(playback.rate),
+                  playback.clock?.valid != false,
+                  playback.offset >= 0, playback.offset < period else { throw Problem.playback }
+        } else if layer.kind != .group { throw Problem.source }
+        switch self {
+        case .note(_, let text): guard Self.validText(text) else { throw Problem.text }
+        case .video: guard layer.mediaSamples != nil, layer.meshStage == nil else { throw Problem.source }
+        case .mesh: guard layer.meshStage != nil, layer.mediaSamples == nil else { throw Problem.source }
+        case .audio, .bone: break
+        }
+    }
+}
+
+extension Layer {
+    var stagePeriod: Double? {
+        if let m = mediaSamples, (1...240).contains(m.fps), (1...240).contains(m.hold), (1...180).contains(m.count) {
+            if let cut = stageLane?.playback?.window, cut.valid(m) {
+                return m.frameClock.seconds((cut.last-cut.first+1) * m.hold)
+            }
+            return Double(m.count) * Double(m.hold) / m.frameClock.rate
+        }
+        if let m = meshStage, m.fps > 0 { return m.frameClock.seconds(m.frames) }
+        return nil
+    }
+    func stageSwitchTime(at time: Double) -> Double {
+        guard let lane = stageLane, let playback = lane.playback, let span = lane.span,
+              let period = stagePeriod else { return time }
+        let local = playback.sample(time, start: span.start, period: period)
+        guard let cut = playback.window, let m = mediaSamples, cut.valid(m) else { return local }
+        // Reverse *exposures*, not key values or the entire animation. Sampling
+        // the upper endpoint directly would flash a frame beyond the out mark.
+        let phase = local * m.frameClock.rate / Double(m.hold)
+        let ordinal = min(cut.last-cut.first,max(0,Int(floor(min(180,phase) + 1e-8))))
+        let index = cut.reverse ? cut.last-ordinal : cut.first+ordinal
+        return m.frameClock.seconds(index*m.hold)
+    }
+    /// A visual snapshot never carries another project's audio files. Do not
+    /// bind an imported clip to a coincidentally matching UUID on the host.
+    mutating func remapStageLane(_ map: [UUID: UUID]) {
+        if case .bone(let root, let span) = stageLane {
+            stageLane = map[root].map { .bone(root: $0, span: span) }
+        } else if stageLane?.kind == .audio { stageLane = nil }
+        else if case .video(let span,var play) = stageLane, play.window?.sound != nil {
+            play.window?.sound = nil; play.window?.soundStamp = nil; play.window?.pitchFrames = nil
+            stageLane = .video(span:span,playback:play)
+        }
+    }
+}
+
+
+/// Alpha-only matte components. Inversion precedes the weight; hidden source
+/// layers still supply silhouettes. A subtract/intersect first operand starts
+/// with white, an additive one with black. Order is part of the document.
+struct MaskStencil: Codable, Hashable {
+    static let limit = 8
+    enum Operation: String, CaseIterable, Codable {
+        case add, subtract, intersect
+        var label: String {
+            switch self { case .add: return "添加"; case .subtract: return "减去"; case .intersect: return "相交" }
+        }
+    }
+    var source: UUID
+    var operation: Operation = .add
+    var inverted: Bool = false
+    var opacity: Double = 1
+    /// nil on old projects and ordinary stencils. This affects sampling,
+    /// never the independently visible artwork or another user's stencil.
+    var excludeStrokes: Bool?
+    /// A resolved layer can receive a complete second expression, not just
+    /// intersecting factors. Derived on the render copy; never a file opcode.
+    var beginsProduct: Bool = false
+    private enum CodingKeys: String, CodingKey {
+        case source, operation, inverted, opacity, excludeStrokes
+    }
+    var shaderOperation: Float {
+        let base: Float
+        switch operation { case .add: base = 0; case .subtract: base = 1; case .intersect: base = 2 }
+        return base + (beginsProduct ? 3 : 0)
+    }
+
+    static func coverage(_ entries: [MaskStencil], sample: (UUID) -> Double) -> Double {
+        var product = 1.0
+        var value: Double = entries.first?.operation == .add ? 0 : 1
+        for e in entries {
+            if e.beginsProduct {
+                product *= value
+                value = e.operation == .add ? 0 : 1
+            }
+            let a = max(0, min(1, sample(e.source)))
+            let w = (e.inverted ? 1 - a : a) * e.opacity
+            switch e.operation {
+            case .add: value += (1 - value) * w
+            case .subtract: value *= 1 - w
+            case .intersect: value *= w
+            }
+        }
+        return product * value
+    }
+}
+
+/// A live masking folder. Rules address direct children by ID; missing
+/// entries (including future children) clip to the running alpha. A source
+/// changes the accumulator for *subsequent* siblings, not earlier artwork.
+/// Never persist expanded stencils: reorder, undo, animation and insertion
+/// must all read the current document, not copies made when a rule was set.
+struct MemberMask: Codable, Hashable {
+    enum Seed: String, Codable, CaseIterable {
+        case hide, reveal, stack
+        var title: String {
+            switch self { case .hide: return "隐藏全部"; case .reveal: return "显示全部"; case .stack: return "沿用组栈" }
+        }
+    }
+    enum Role: String, Codable, CaseIterable {
+        case skip, add, addHidden, subtract, replace, replaceHidden
+        case groupAdd, groupAddHidden, groupSubtract, groupReplace, groupReplaceHidden
+        var silhouettes: Bool {
+            switch self {
+            case .groupAdd,.groupAddHidden,.groupSubtract,.groupReplace,.groupReplaceHidden: return true
+            default: return false
+            }
+        }
+        var title: String {
+            switch self {
+            case .skip: return "豁免"
+            case .add: return "添加"
+            case .addHidden: return "隐加"
+            case .subtract: return "隐减"
+            case .replace: return "重置添加"
+            case .replaceHidden: return "重置隐加"
+            case .groupAdd: return "组轮廓添加"
+            case .groupAddHidden: return "组轮廓隐加"
+            case .groupSubtract: return "组轮廓隐减"
+            case .groupReplace: return "组轮廓重置添加"
+            case .groupReplaceHidden: return "组轮廓重置隐加"
+            }
+        }
+        var draws: Bool { self == .skip || self == .add || self == .replace || self == .groupAdd || self == .groupReplace }
+    }
+    struct Rule: Codable, Hashable {
+        var child: UUID
+        var role: Role
+        var excludeStrokes: Bool?
+        var title: String { role.title + (excludeStrokes == true ? ":排除描边" : "") }
+    }
+    var seed: Seed
+    var rules: [Rule]
+    var sources: [UUID] { rules.filter { $0.role != .skip }.map(\.child) }
+
+    enum Problem: LocalizedError {
+        case rules, seed, overlap, changed, receiver, silhouettes
+        var errorDescription: String? {
+            switch self {
+            case .silhouettes: return "组轮廓需要直接下属的隔离组，包含 1 到 8 个无蒙版的矢量或普通 PNG 子层，不能嵌套其他组。"
+            case .receiver: return "请选用顶层联动组和独立的顶层画稿，不能移动蒙版来源或专用图层。"
+            case .rules: return "只能为隔离组内的直接子层各设一个角色，最多 64 个例外或来源。"
+            case .seed: return "沿用组栈需要已有的组蒙版。"
+            case .overlap: return "继承蒙版与本层蒙版组合过于复杂，或对象不支持蒙版。请减少累计来源、先重置或将该层设为豁免。"
+            case .changed: return "联动蒙版设置没有变化。"
+            }
+        }
+    }
+
+    /// Multiplying A by B can reuse the standard stack without changing
+    /// either document when B consists of factors (a leading add or
+    /// intersect, followed by intersects and subtracts). Try both orders.
+    /// Otherwise preserve the two expressions in separate accumulators.
+    /// Example: (A union B) * (C union D) is NOT ((A union B) * C) union D.
+    private static func product(_ a:[MaskStencil], _ b:[MaskStencil]) throws -> [MaskStencil] {
+        if a.isEmpty { return b }
+        if b.isEmpty { return a }
+        guard a.count + b.count <= MaskStencil.limit else { throw Problem.overlap }
+        func factors(_ items:[MaskStencil]) -> [MaskStencil]? {
+            guard !items.dropFirst().contains(where:{ $0.operation == .add }) else { return nil }
+            var result = items
+            if result[0].operation == .add { result[0].operation = .intersect }
+            return result
+        }
+        if let rhs = factors(b) { return a + rhs }
+        if let lhs = factors(a) { return b + lhs }
+        var local = b
+        local[0].beginsProduct = true
+        return a + local
+    }
+
+    private struct Clip {
+        var black: Bool
+        var stack: [MaskStencil]
+    }
+
+    /// Used by renderOrder and group spans, before depth placement. A
+    /// pass-through subfolder inherits as one branch. Its first isolated
+    /// descendant is clipped once after compositing, not once per leaf.
+    static func resolve(_ sorted:[Layer]) throws -> [Layer] {
+        guard sorted.contains(where:{ $0.memberMask != nil }) else { return sorted }
+        var index = [UUID:Int](), children = [UUID:[Int]]()
+        for (i,row) in sorted.enumerated() {
+            guard index.updateValue(i,forKey:row.id) == nil else { throw Problem.rules }
+            if let parent = row.parentID { children[parent,default:[]].append(i) }
+        }
+        var output = sorted
+        var clips = [UUID:Clip]()
+        for (f,folder) in sorted.enumerated() {
+            guard let policy = folder.memberMask else { continue }
+            guard folder.kind == .group, folder.isolatedGroup == true,
+                  policy.rules.count <= 64 else { throw Problem.rules }
+            var roles = [UUID:Rule]()
+            for rule in policy.rules {
+                guard let slot = index[rule.child], sorted[slot].parentID == folder.id,
+                      roles.updateValue(rule,forKey:rule.child) == nil else { throw Problem.rules }
+                if rule.excludeStrokes == true && (rule.role == .skip || sorted[slot].kind != .vector) {
+                    throw MaskStackEdit.Problem.fillOnly
+                }
+            }
+            var state = Clip(black:policy.seed == .hide,stack:[])
+            if policy.seed == .stack {
+                guard !folder.maskStencils.isEmpty else { throw Problem.seed }
+                state.stack = folder.maskStencils
+                output[f].installMaskStack([]) // seed, not a second post-composite mask
+            }
+            for slot in children[folder.id] ?? [] {
+                let layer = sorted[slot]
+                guard let rule = roles[layer.id] else {
+                    if state.black || !state.stack.isEmpty { clips[layer.id] = state }
+                    continue
+                }
+                let role = rule.role
+                if role == .skip { continue }
+                // A silhouette folder is an explicit raw-source collection,
+                // not a picture of its composited backdrop. Expand the actual
+                // current children, preserving every source transform/alpha.
+                let sources: [Int]
+                if role.silhouettes {
+                    guard layer.kind == .group, layer.isolatedGroup == true,
+                          layer.maskLayerID == nil, layer.memberMask == nil,
+                          !layer.effectSettings.isActive, let rows = children[layer.id],
+                          (1...MaskStencil.limit).contains(rows.count) else { throw Problem.silhouettes }
+                    sources = rows
+                } else { sources = [slot] }
+                if !role.draws { output[slot].visible = false }
+                if role == .replace || role == .replaceHidden || role == .groupReplace || role == .groupReplaceHidden {
+                    state = Clip(black:true,stack:[])
+                }
+                for index in sources {
+                    let source = sorted[index]
+                    guard source.jointPatch == nil, source.stageLane == nil, !source.effectSettings.isActive,
+                          source.maskLayerID == nil, source.maskStack == nil,
+                          (source.kind == .vector && source.art?.isEmpty == false) ||
+                          (source.kind == .image && !source.hasCurvers && !source.bounds.isEmpty &&
+                            source.assetID != nil && source.boundBoneIDs.count <= 1)
+                    else { throw MaskStackEdit.Problem.source }
+                    // A - (B union C) = A * (1-B) * (1-C), including
+                    // partially transparent overlap. Reset only once per folder.
+                    if role == .subtract || role == .groupSubtract {
+                        if !state.black { state.stack.append(MaskStencil(source:source.id,operation:.subtract,excludeStrokes:rule.excludeStrokes)) }
+                    } else if state.black || !state.stack.isEmpty {
+                        state.stack.append(MaskStencil(source:source.id,excludeStrokes:rule.excludeStrokes))
+                        state.black = false
+                    }
+                }
+                guard state.stack.count <= MaskStencil.limit else { throw Problem.overlap }
+            }
+        }
+        for i in output.indices where output[i].isRenderable || output[i].isolatedGroup == true {
+            var cursor = output[i]
+            var seen = Set([cursor.id])
+            while let parent = cursor.parentID, let j = index[parent], seen.insert(parent).inserted {
+                if sorted[j].isolatedGroup == true { break }
+                cursor = sorted[j]
+            }
+            guard let clip = clips[cursor.id] else { continue }
+            if clip.black { output[i].visible = false; continue }
+            guard output[i].kind != .particle, output[i].jointPatch == nil,
+                  !clip.stack.contains(where:{ $0.source == output[i].id }) else { throw Problem.overlap }
+            let result = try product(clip.stack,output[i].maskStencils)
+            output[i].installMaskStack(result)
+        }
+        return output
+    }
+}
+
+extension Layer {
+    /// The original single-mask field remains populated so a previous reader
+    /// sees the first matte. Explicitly replacing it discards the old stack.
+    var maskStencils: [MaskStencil] {
+        maskStack ?? maskLayerID.map { [MaskStencil(source:$0)] } ?? []
+    }
+
+    mutating func installMaskStack(_ entries: [MaskStencil]) {
+        maskLayerID = entries.first?.source
+        maskStack = entries.isEmpty ? nil : entries
+    }
+
+    mutating func remapStencils(_ transform: (UUID) -> UUID?) {
+        if var policy = memberMask {
+            policy.rules = policy.rules.compactMap { item in
+                transform(item.child).map { MemberMask.Rule(child:$0,role:item.role,excludeStrokes:item.excludeStrokes) }
+            }
+            memberMask = policy
+        }
+        guard let entries = maskStack else {
+            if let id = maskLayerID { maskLayerID = transform(id) }
+            return
+        }
+        installMaskStack(entries.compactMap { old in
+            guard let id = transform(old.source) else { return nil }
+            var e = old; e.source = id; return e
+        })
+    }
+}
+
+/// Editor-only production information. Unlike internal layer tags, these
+/// strings are never interpreted as rig, grouping, or compositing directives.
+struct LayerProduction: Codable, Hashable {
+    enum Color: String, Codable, Hashable, CaseIterable {
+        case red, orange, yellow, green, cyan, blue, purple, pink, gray
+
+        var title: String {
+            switch self {
+            case .red: return "红色"; case .orange: return "橙色"; case .yellow: return "黄色"
+            case .green: return "绿色"; case .cyan: return "青色"; case .blue: return "蓝色"
+            case .purple: return "紫色"; case .pink: return "粉色"; case .gray: return "灰色"
+            }
+        }
+    }
+
+    var tags: [String]
+    var note: String
+    var color: Color?
+
+    static func folded(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func permits(_ string: String, newline: Bool = false) -> Bool {
+        string.unicodeScalars.allSatisfy { (newline && $0.value == 10) || !CharacterSet.controlCharacters.contains($0) }
+    }
+
+    static func cleanedTags(_ tags: [String]) -> [String]? {
+        guard tags.count <= 32, tags.allSatisfy({ $0.utf8.count <= 256 }) else { return nil }
+        var seen = Set<String>()
+        var result = [String]()
+        for tag in tags {
+            let c = tag.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+            guard !c.isEmpty, c.count <= 32, permits(c),
+                  !c.contains(","), !c.contains("，"), !c.contains(";"), !c.contains("；") else { return nil }
+            if seen.insert(folded(c)).inserted { result.append(c) }
+        }
+        return result
+    }
+
+    static func cleanedNote(_ note: String) -> String? {
+        guard note.utf8.count <= 8192 else { return nil }
+        let c = note.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        return c.count <= 1000 && permits(c, newline: true) ? c : nil
+    }
+
+    var valid: Bool {
+        (!tags.isEmpty || !note.isEmpty || color != nil) &&
+        Self.cleanedTags(tags) == tags && Self.cleanedNote(note) == note
+    }
+}
+
+struct TimelineBlock: Codable, Hashable {
+    struct Gate: Codable, Hashable {
+        var time: Double
+        var shown: Bool
+    }
+    var start: Double = 0
+    var gates: [Gate] = []
+    var optional: TimelineBlock? { start == 0 && gates.isEmpty ? nil : self }
+    var valid: Bool {
+        guard (0..<1_000_000).contains(start), gates.count <= 16384 else { return false }
+        var previous = -1.0
+        for gate in gates {
+            guard (0..<1_000_000).contains(gate.time), gate.time - previous > 1e-9 else { return false }
+            previous = gate.time
+        }
+        return true
+    }
+    func shown(at t: Double) -> Bool {
+        guard t.nextUp >= start else { return false }
+        var low = 0, high = gates.count
+        while low < high {
+            let mid = (low+high)/2
+            if gates[mid].time <= t.nextUp { low = mid+1 } else { high = mid }
+        }
+        return low == 0 || gates[low-1].shown
+    }
+}
+
 public struct Layer: Codable, Hashable, Identifiable {
     public var id: UUID
     public var name: String
@@ -264,9 +1135,111 @@ public struct Layer: Codable, Hashable, Identifiable {
     public var childIDs: [UUID]
     public var pivot: Vec2
     public var bounds: Rect
-    public var boundBoneIDs: [UUID]
-    public var bindingMode: BindingMode
+    public var boundBoneIDs: [UUID] {
+        didSet {
+            // Whole-rig copies remap all UUIDs in order. Never silently
+            // shift a surviving anchor onto a neighbour after bone removal.
+            if boundBoneIDs.count != oldValue.count ||
+                (hasPointRig && boundBoneIDs != oldValue && !Set(boundBoneIDs).isDisjoint(with: oldValue)) {
+                clearPointRig()
+            }
+            if boundBoneIDs.isEmpty {
+                smoothBindOffsets = nil
+                pinOverlayCount = nil
+            }
+        }
+    }
+    public var bindingMode: BindingMode {
+        didSet { if bindingMode != .smooth { clearPointRig() } }
+    }
+    /// The prefix is the Flexi set. Explicitly pinned bones may follow
+    /// this range but must never influence flexible anchors implicitly.
+    var flexibleBoneCount: Int?
+    var hasPointRig: Bool {
+        flexibleBoneCount != nil || art?.shapes.contains(where: { $0.pointRig != nil }) == true
+    }
+    mutating func clearPointRig() {
+        guard hasPointRig else { return }
+        flexibleBoneCount = nil
+        if var drawing = art {
+            for i in drawing.shapes.indices { drawing.shapes[i].pointRig = nil }
+            art = drawing
+        }
+    }
+    /// Captured inverse skin matrix for a nondestructive rigid offset bind.
+    var rigidBindOffset: AffineTransform?
+    /// Positional, like point-rig slots: a whole-rig UUID remap preserves
+    /// the ordered palette. The optional pin suffix never consumes paint
+    /// weights, nor can its indices shift an ordinary binding.
+    var smoothBindOffsets: [AffineTransform]?
+    static let maxOverlayPins = 8
+    var pinOverlayCount: Int?
+    var hasPoseOffsets: Bool { rigidBindOffset != nil || smoothBindOffsets != nil }
+    var overlayPins: [UUID] { Array(boundBoneIDs.suffix(max(0,min(Layer.maxOverlayPins,pinOverlayCount ?? 0)))) }
+    var skinBaseIDs: [UUID] { Array(boundBoneIDs.dropLast(max(0,min(Layer.maxOverlayPins,pinOverlayCount ?? 0)))) }
+    var deformsBitmap: Bool { kind == .image && (pinOverlayCount != nil || boundBoneIDs.count > 1) }
+    var samplesTextureMesh: Bool { (kind == .image || kind == .text) && (hasCurvers || deformsBitmap) }
+    func isStaticRigBitmap(in p: Project) -> Bool {
+        // A generated mesh frame or referenced movie sample can be replaced
+        // on refresh, which would orphan the placement and painted mesh.
+        if let parentID, let parent = p.layer(parentID),
+           parent.mediaSamples != nil || parent.meshStage != nil { return false }
+        guard kind == .image, sourceSample == nil, !tags.contains("animuse:mesh-frame"),
+              !bounds.isEmpty, bounds.width <= 200_000, bounds.height <= 200_000,
+              !effectSettings.isActive, !hasCurvers, !hasPointRig, jointPatch == nil,
+              let asset = p.assets.first(where:{ $0.id == assetID }) else { return false }
+        return MaskStackEdit.validPNG(asset.pngBase64)
+    }
+    /// Subdivide the painted mesh by an integer factor so the old diagonals
+    /// stay exact, even on a coarse, non-square bitmap grid. At most 24×24.
+    var rasterSkinResolution: (columns: Int, rows: Int) {
+        let source = meshSpec()
+        let longest = max(source.columns,source.rows)
+        let factor = max(1,min(24/longest, (16 + longest - 1)/longest))
+        return (source.columns*factor,source.rows*factor)
+    }
+    func bindInverse(slot: Int) -> AffineTransform? {
+        if let offsets = smoothBindOffsets, offsets.indices.contains(slot) { return offsets[slot] }
+        return slot == 0 ? rigidBindOffset : nil
+    }
     public var tags: [String]
+    /// Local-only correspondence; never a path, file handle or approval.
+    struct PSDImportStamp: Codable, Hashable {
+        let batch: UUID
+        let component: MediaIdentity
+        var original: MediaIdentity?
+        /// Stored source-to-canvas placement, not the user's current pose.
+        /// Prior archives retain pixel refresh without this optional record.
+        struct Registration: Codable, Hashable {
+            let origin: Vec2
+            let scale: Double
+            var valid: Bool {
+                scale.isFinite && scale > 0 && scale <= 1 && origin.x.isFinite && origin.y.isFinite &&
+                abs(origin.x) < 3e9 && abs(origin.y) < 3e9
+            }
+        }
+        var registration: Registration?
+        var sourceIndex: Int?
+        /// Independent of bounds, masks and parent. Used only to distinguish a
+        /// genuinely absent source record from an incompatible revision of it.
+        /// No source filenames, URLs, file handles or authorisation are stored.
+        struct Record: Codable, Hashable {
+            let source: MediaIdentity
+            let named: Bool
+            let primary: Bool
+            let parent: MediaIdentity?
+        }
+        var record: Record?
+    }
+    var psdBinding: PSDImportStamp?
+    /// A local, editable branch. Never a target for pixel refresh. The IDs
+    /// only let later merges keep the branch beside the same surviving sibling.
+    struct PSDArchive: Codable, Hashable {
+        let batch: UUID
+        let folder: UUID
+    }
+    var psdArchive: PSDArchive?
+    var production: LayerProduction?
     public var anim: LayerAnimation
     public var text: TextSpec?
     public var particle: ParticleSettings?
@@ -275,8 +1248,44 @@ public struct Layer: Codable, Hashable, Identifiable {
     public var weightOverrides: [Int: [UUID: Double]]?
     /// Compositing mode.
     public var blendMode: BlendMode?
+    /// Absent on v1 documents: opacity is inherited per child unless explicitly isolated.
+    var isolatedGroup: Bool?
+    var memberMask: MemberMask?
     /// Another renderable layer used as an alpha stencil for this one.
-    public var maskLayerID: UUID?
+    public var maskLayerID: UUID? {
+        didSet {
+            maskStack = nil
+            if maskLayerID == nil && memberMask?.seed == .stack { memberMask = nil }
+        }
+    }
+    private(set) var maskStack: [MaskStencil]?
+    var jointPatch: JointPatchSpec?
+    /// Absolute camera distance in metres; nil inherits the nearest placed ancestor.
+    public var planeDistance: Double?
+    /// Keyed Bézier geometry, independent of the layer transform. Nil on v1 projects.
+    public var pointAnimation: VectorPointAnimation?
+    /// Live stage-space path binding, separate from authored layer animation.
+    var pathFollow: PathFollow?
+    /// Straight bind axes + independent live deformation channels. Nil in v1 files.
+    var curvers: [CurverTrack]?
+    /// Optional native UV/shape cage, absent in all earlier documents.
+    var warpCage: WarpCage?
+    /// Dial-space sparse local offsets; not baked into time keys or rest geometry.
+    var smartShapes: [SmartShapeTrack]?
+    var smartChannels: [SmartChannelTrack]?
+    /// A mesh track has normal project-native image children and an editable source.
+    var meshStage: MeshStage?
+    /// User-selected basename digest, not a filesystem path or an access grant.
+    var portableLeaf: String?
+    var externalMedia: MediaIdentity? {
+        didSet { if oldValue != externalMedia { portableLeaf = nil } }
+    }
+    var mediaSamples: MediaSamples?
+    var sourceSample: Int?
+    var stageLane: StageLane?
+    /// Absent on older documents. Key times stay in the project clock, so the
+    /// channel list, exporter and graph all see the same moved keys.
+    var timelineBlock: TimelineBlock?
 
     public init(id: UUID = UUID(), name: String, kind: LayerKind, parentID: UUID? = nil, order: Int = 0,
                 visible: Bool = true, assetID: UUID? = nil, art: VectorArt? = nil, childIDs: [UUID] = [],
@@ -298,7 +1307,7 @@ public struct Layer: Codable, Hashable, Identifiable {
     }
 
     public var isRenderable: Bool { kind == .image || kind == .vector || kind == .text || kind == .particle }
-    public var isContainer: Bool { kind == .group || kind == .switchLayer }
+    public var isContainer: Bool { (kind == .group && stageLane == nil) || kind == .switchLayer }
     public var effectSettings: LayerEffects { effects ?? LayerEffects() }
 
     /// Identity of the *visual content* (ignores animation, visibility and names) so the GPU cache
@@ -318,6 +1327,117 @@ public struct Layer: Codable, Hashable, Identifiable {
     }
 }
 
+/// Local FK input links. Rotation keeps its original flat document keys;
+/// position and scale can reuse that source or use their own delay and mix.
+struct FKFollowSpec: Codable, Hashable {
+    enum Axis: String, CaseIterable {
+        case rotation, position, scale
+        var title:String {
+            switch self {
+            case .rotation:return "旋转"
+            case .position:return "平移"
+            case .scale:return "缩放"
+            }
+        }
+    }
+    struct Link:Codable, Hashable {
+        var source:UUID
+        var frames:Int
+        var mix:Double
+        var isValid:Bool { (-48...96).contains(frames) && (0.01...1).contains(mix) }
+    }
+
+    var rotation: Link?
+    var position: Link?
+    var scale: Link?
+    init() {}
+    init(source:UUID,frames:Int,mix:Double) {
+        rotation = Link(source:source,frames:frames,mix:mix)
+    }
+    // Backwards source access for inspectors of the original, rotation-only path.
+    var frames:Int? { rotation?.frames }
+    var mix:Double? { rotation?.mix }
+    var source:UUID? { rotation?.source }
+
+    subscript(_ axis: Axis) -> Link? {
+        get {
+            switch axis {
+            case .rotation:return rotation
+            case .position:return position
+            case .scale:return scale
+            }
+        }
+        set {
+            switch axis {
+            case .rotation:rotation = newValue
+            case .position:position = newValue
+            case .scale:scale = newValue
+            }
+        }
+    }
+    var isEmpty:Bool { rotation == nil && position == nil && scale == nil }
+    var sources:[UUID] { Axis.allCases.compactMap { self[$0]?.source } }
+    var isValid:Bool { !isEmpty && Axis.allCases.allSatisfy { self[$0]?.isValid != false } }
+    func remap(_ resolve:(UUID)->UUID?) -> Self? {
+        var result = self
+        for axis in Axis.allCases {
+            if var link = self[axis] {
+                if let mapped = resolve(link.source) { link.source = mapped;result[axis] = link }
+                else { result[axis] = nil }
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+    enum CodingKeys:String,CodingKey { case source,frames,mix,position,scale }
+    init(from decoder:Decoder) throws {
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        if c.contains(.source) || c.contains(.frames) || c.contains(.mix) {
+            rotation = Link(source:try c.decode(UUID.self,forKey:.source),
+                            frames:try c.decode(Int.self,forKey:.frames),
+                            mix:try c.decode(Double.self,forKey:.mix))
+        }
+        position = try c.decodeIfPresent(Link.self,forKey:.position)
+        scale = try c.decodeIfPresent(Link.self,forKey:.scale)
+    }
+    func encode(to encoder:Encoder) throws {
+        var c=encoder.container(keyedBy:CodingKeys.self)
+        if let r=rotation {
+            try c.encode(r.source,forKey:.source)
+            try c.encode(r.frames,forKey:.frames)
+            try c.encode(r.mix,forKey:.mix)
+        }
+        try c.encodeIfPresent(position,forKey:.position)
+        try c.encodeIfPresent(scale,forKey:.scale)
+    }
+
+    /// Memoized longest path in the union of the three input graphs. Detect
+    /// even cross-channel feedback. Bound recursion before following untrusted
+    /// links (a long valid-looking prefix must not exhaust the caller's stack).
+    static func validateGraph(_ bones:[Bone]) throws {
+        var links:[UUID:FKFollowSpec]=[:], ids=Set<UUID>()
+        for b in bones {
+            ids.insert(b.id)
+            if let f=b.fkFollow { links[b.id]=f }
+        }
+        var depth=[UUID:Int](), active=Set<UUID>()
+        func height(_ id:UUID, travelled:Int) throws -> Int {
+            guard travelled <= 16, ids.contains(id) else { throw ProjectFile.ReadError.invalidFKFollow }
+            if let answer = depth[id] { return answer }
+            guard let f = links[id] else { return 0 }
+            guard f.isValid, active.insert(id).inserted else { throw ProjectFile.ReadError.invalidFKFollow }
+            defer { active.remove(id) }
+            var longest = 0
+            for src in f.sources {
+                let child = try height(src,travelled:travelled+1)
+                longest = max(longest,child+1)
+                guard longest <= 16 else { throw ProjectFile.ReadError.invalidFKFollow }
+            }
+            depth[id] = longest
+            return longest
+        }
+        for id in links.keys { _ = try height(id,travelled:0) }
+    }
+}
 public struct Bone: Codable, Hashable, Identifiable {
     public var id: UUID
     public var name: String
@@ -329,6 +1449,19 @@ public struct Bone: Codable, Hashable, Identifiable {
     public var restAngle: Double
     /// +1 / -1 – preferred bend direction for two-bone IK.
     public var bendSign: Double
+    var localPinRadius: Double? {
+        let prefix = "local-rig:radius:"
+        guard let r = tags.first(where:{ $0.hasPrefix(prefix) }),
+              let radius = Double(r.dropFirst(prefix.count)), (8...2048).contains(radius) else { return nil }
+        return radius
+    }
+    /// Optional editor label. Never use it as a rig identifier or animation target.
+    var controlLabel: String?
+    static func validControlLabel(_ label:String) -> Bool {
+        (1...40).contains(label.count) && label.utf8.count <= 160 &&
+        label == label.trimmingCharacters(in:.whitespacesAndNewlines) && label != "-" &&
+        label.rangeOfCharacter(from:.controlCharacters.union(.newlines).union(.init(charactersIn:"/\\;；"))) == nil
+    }
     public var colorHex: String
     public var tags: [String]
     public var anim: BoneAnimation
@@ -340,6 +1473,14 @@ public struct Bone: Codable, Hashable, Identifiable {
     public var ikTargetID: UUID?
     /// Marks this bone as an IK handle: dragging it translates it instead of rotating.
     public var isIKTarget: Bool = false
+    /// Nil = legacy two-bone solver, including all older project archives.
+    var ikChain: IKChain?
+    /// Separate from the immutable bind hierarchy, for skinned hand-offs.
+    var parentCuts: [BoneParentCut]?
+    /// Ignore this joint in every IK pass; authored FK still plays.
+    var ikLocked: Bool?
+    var fkFollow: FKFollowSpec?
+    var smartChannels: [SmartChannelTrack]?
 
     public init(id: UUID = UUID(), name: String, parentID: UUID? = nil, head: Vec2 = .zero, length: Double = 60,
                 restAngle: Double = 0, bendSign: Double = 1, colorHex: String = "#5AC8FA", tags: [String] = [], anim: BoneAnimation = BoneAnimation(), dynamics: BoneDynamics? = nil, constraints: AngleConstraint? = nil, ikTargetID: UUID? = nil, isIKTarget: Bool = false) {
@@ -349,13 +1490,138 @@ public struct Bone: Codable, Hashable, Identifiable {
     }
 }
 
+/// Exposure is an output treatment, not a track or an effect on a particular layer.
+/// One revolution exposes one frame interval. The seed is deliberately bounded
+/// to a JSON integer range that can be represented exactly by external planners.
+struct FilmExposure: Codable, Hashable {
+    static let pixelLimit = 9_437_184
+    var angle: Double = 180
+    var samples: Int = 8
+    var grain: Double = 0.12
+    var seed: Int = 23
+    var phase: Double = 0
+    enum Profile:String,Codable,Hashable {
+        case triangle, sine
+        var title:String { self == .triangle ? "三角" : "正弦" }
+    }
+    // nil uses the original box shutter and preserves old encodings.
+    var profile: Profile? = nil
+
+    var active: Bool { angle > 0 || grain > 0 }
+
+    enum Problem: LocalizedError {
+        case invalid, time, frame, budget
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "快门角度应为 0…360°、采样 2…16、颗粒 0…1、种子 0…2147483647、相位 −0.5…0.5 帧。"
+            case .time: return "快门需要有效的时间、时长和帧率。"
+            case .frame: return "无法取得完整的快门采样帧。"
+            case .budget: return "快门和颗粒单帧最多支持 9,437,184 像素，请缩小输出尺寸。"
+            }
+        }
+    }
+
+    func validate() throws {
+        guard (0...360).contains(angle), (2...16).contains(samples),
+              (0...1).contains(grain), (0...2_147_483_647).contains(seed),
+              (-0.5...0.5).contains(phase) else { throw Problem.invalid }
+    }
+
+    @discardableResult func apply(to project: inout Project) throws -> Bool {
+        try validate()
+        let next: FilmExposure? = active ? self : nil
+        guard project.camera.exposure != next else { return false }
+        project.camera.exposure = next
+        return true
+    }
+}
+
+/// A non-destructive editorial camera window. All times are seconds; editing
+/// snaps them to project frames and its render is independent of seek order.
+struct SubjectCameraCue: Codable, Hashable, Identifiable {
+    enum Mode: String, Codable, CaseIterable, Identifiable {
+        case pan, frame
+        var id: String { rawValue }
+        var title: String { self == .pan ? "跟随，不改焦段" : "自动构图与推拉" }
+    }
+    var id: UUID
+    var targets: [UUID]
+    var start: Double
+    var end: Double
+    var mode: Mode
+    var margin: Double
+    var lookAhead: Double
+    var smooth: Double
+    var blend: Double
+    /// Absent in legacy projects: those shots intentionally paused under a depth lens.
+    /// Saving the shot in the editor (or approving a revised plan) opts it in.
+    var tracksDepth: Bool? = nil
+
+    enum Motion: String, Codable, CaseIterable, Identifiable {
+        case steady, handheld, impact
+        var id: String { rawValue }
+        var title: String {
+            switch self { case .steady: return "平稳"; case .handheld: return "手持"; case .impact: return "冲击" }
+        }
+        /// Continuous, deterministic camera noise: fractional frames (shutter
+        /// samples), reverse seeking and stereo rendering use identical phase.
+        func displacement(_ t: Double, duration: Double) -> Vec2 {
+            guard t > 0, t < duration else { return .zero }
+            let phase = t * 2 * Double.pi
+            let release = min(1,(duration-t)*7)
+            switch self {
+            case .steady: return .zero
+            case .handheld:
+                let x = 0.68*sin(phase*1.31) + 0.32*sin(phase*3.83)
+                let y = 0.61*sin(phase*1.73) + 0.39*sin(phase*4.37)
+                let envelope: Double = min(1.0,t*7.0)*release
+                return Vec2(x*envelope,y*envelope)
+            case .impact:
+                let envelope: Double = exp(-4*t)*release
+                return Vec2(sin(phase*7.2)*envelope,sin(phase*9.1)*envelope)
+            }
+        }
+    }
+    var motion: Motion? = nil
+
+    var numericOK: Bool {
+        start.isFinite && end.isFinite && start >= 0 && end > start && end <= 86_400 &&
+        (0.02...0.40).contains(margin) && (0...0.5).contains(lookAhead) &&
+        (0...0.5).contains(smooth) && (0...0.8).contains(blend)
+    }
+
+    static func valid(_ windows: [Self], layers: Set<UUID>) -> Bool {
+        let ids = windows.map(\.id)
+        guard windows.count <= 24, Set(ids).count == ids.count else { return false }
+        var boundary = 0.0
+        for item in windows.sorted(by: { $0.start < $1.start }) {
+            let targets = Set(item.targets)
+            guard item.numericOK, item.start >= boundary - 1e-9,
+                  (1...8).contains(targets.count), targets.count == item.targets.count,
+                  targets.isSubset(of: layers) else { return false }
+            boundary = item.end
+        }
+        return true
+    }
+}
+
 public struct CameraAnimation: Codable, Hashable {
+    var smartChannels: [SmartChannelTrack]?
     public var zoom = Track(defaultValue: 1)
     public var x = Track(defaultValue: 0)
     public var y = Track(defaultValue: 0)
     public var useTrackCenter = false
+    /// Old projects omit the lens and use the exact flat rendering path.
+    public var multiplane: MultiplaneCamera?
+    /// Nil preserves both legacy camera JSON and the single-pass renderer.
+    var exposure: FilmExposure?
+    var subjectCues: [SubjectCameraCue]?
     public init() {}
-    public var isEmpty: Bool { zoom.isEmpty && x.isEmpty && y.isEmpty }
+    public var isEmpty: Bool {
+        let animatedFocus = multiplane?.enabled == true && (multiplane?.focus.isEmpty == false || multiplane?.photoDefocus?.irisStops?.isEmpty == false)
+        let cameraMotion = multiplane?.enabled == true && multiplane?.camera3D?.enabled == true && multiplane?.camera3D?.animated == true
+        return smartChannels == nil && zoom.isEmpty && x.isEmpty && y.isEmpty && !animatedFocus && !cameraMotion && (subjectCues?.isEmpty ?? true)
+    }
 }
 
 public struct Asset: Codable, Hashable, Identifiable {
@@ -365,7 +1631,514 @@ public struct Asset: Codable, Hashable, Identifiable {
     public init(id: UUID = UUID(), name: String, pngBase64: String) { self.id = id; self.name = name; self.pngBase64 = pngBase64 }
 }
 
+/// Editable source clips. The legacy Project.audio remains the *published*
+/// soundtrack. Never send these filenames to an AI planner.
+public struct AudioArrangement: Codable, Hashable {
+    /// Synthesized stems have no file dependency. The descriptor, not an
+    /// untrusted document's display name, determines the synthesis path.
+    struct Score: Codable, Hashable {
+        enum Kind: String, CaseIterable, Codable {
+            case felt, strings, pulse, rain, surf
+            var title: String {
+                switch self {
+                case .felt: return "柔音琴"
+                case .strings: return "弦乐"
+                case .pulse: return "低频脉冲"
+                case .rain: return "雨幕"
+                case .surf: return "海潮"
+                }
+            }
+        }
+        static let marker = "animuse-local-score.v1"
+        var kind: Kind
+        var bpm: Int
+        var root: Int
+        /// Number of underlying source frames, independent of trims/ripple.
+        var frames: Int
+        /// Fractional reduction at full side-chain activity, not a dB value.
+        var duck: Double
+        var valid: Bool {
+            (36...200).contains(bpm) && (24...84).contains(root) &&
+                (480...5_760_000).contains(frames) && (0...1).contains(duck)
+        }
+        var seconds: Double { Double(frames) / 48_000 }
+        func makeClip(start: Double, gain: Double, pan: Double) -> Clip {
+            let source = AudioTrack(fileName:Self.marker, displayName:"本机合成 · " + kind.title, duration:seconds)
+            var clip = Clip(source:source,start:start,gain:gain,pan:pan,
+                            fadeIn:min(seconds / 4,0.025),fadeOut:min(seconds / 4,0.22))
+            clip.score = self
+            return clip
+        }
+    }
+    var fileClips: [Clip] { clips.filter { $0.score == nil } }
+
+    /// No credentials, device data, captured samples, recording permission
+    /// or file path is stored. An orphaned binding stays inert on deletion.
+    struct Dial: Codable, Hashable {
+        enum Input: String, Codable, CaseIterable {
+            case level, leftX, leftY, rightX, rightY, leftTrigger, rightTrigger
+            var title: String {
+                switch self {
+                case .level: return "音量"
+                case .leftX: return "左杆横"
+                case .leftY: return "左杆纵"
+                case .rightX: return "右杆横"
+                case .rightY: return "右杆纵"
+                case .leftTrigger: return "左扳机"
+                case .rightTrigger: return "右扳机"
+                }
+            }
+        }
+        enum Button: String, Codable, CaseIterable { case A, B, X, Y, LB, RB }
+        var input: Input
+        var bone: UUID
+        var minimum: Double
+        var maximum: Double
+        var gain: Double
+        var smoothing: Double
+        /// dBFS for the microphone or 0...0.5 dead zone for a thumbstick.
+        var threshold: Double
+        var button: Button?
+        var action: UUID?
+        var valid: Bool {
+            (-360...360).contains(minimum) && (-360...360).contains(maximum) && minimum != maximum &&
+            (0.25...3).contains(gain) && (0...0.3).contains(smoothing) &&
+            (input == .level ? ((-90 ... -15).contains(threshold) && button == nil)
+                              : (0...0.5).contains(threshold)) && (button == nil) == (action == nil)
+        }
+    }
+
+    /// Confirming an AI proposal only creates an editable line. Generating
+    /// speech is a different, local user gesture, per line and provider.
+    struct Line: Codable, Hashable, Identifiable {
+        enum Voice: String, Codable { case system, mimo }
+        var id = UUID()
+        var voice: Voice
+        var at: Double
+        var text: String
+        var valid: Bool {
+            (0..<120).contains(at) && (1...160).contains(text.count) && text.utf8.count <= 512 &&
+            text == text.trimmingCharacters(in:.whitespacesAndNewlines) &&
+            text.rangeOfCharacter(from:.controlCharacters) == nil &&
+            text.range(of:#"[\u202A-\u202E\u2066-\u2069]"#,options:.regularExpression) == nil
+        }
+    }
+
+    public static let maximumClips = 24
+    public static let maximumSourceDuration = 3600.0
+
+    /// Key times are offsets into the original source, not the timeline,
+    /// decoder block, or current trim. Moving or splitting a clip therefore
+    /// preserves the exact curve (including the phase of a smooth segment).
+    /// Empty automation is encoded as nil so legacy documents stay unchanged.
+    struct Automation: Codable, Hashable {
+        static let rate = 48_000.0
+        static let maximumKeys = 2048  // per lane and clip
+        enum Lane: String, CaseIterable, Hashable {
+            case gain, pan
+            var title: String { self == .gain ? "增益倍率" : "声像偏移" }
+            var neutral: Double { self == .gain ? 1 : 0 }
+            var range: ClosedRange<Double> { self == .gain ? 0...2 : -1...1 }
+        }
+        enum Curve: String, Codable, CaseIterable {
+            case linear, smooth, hold
+            var title: String {
+                switch self {
+                case .linear: return "线性"
+                case .smooth: return "平滑"
+                case .hold: return "保持"
+                }
+            }
+        }
+        struct Key: Codable, Hashable, Identifiable {
+            var sample: Int
+            var value: Double
+            var curve: Curve   // outgoing segment
+            var id: Int { sample }
+        }
+        enum Edit {
+            case set(Key), move(from: Int, to: Int), remove(Int), clear
+        }
+        var gain: [Key] = []
+        var pan: [Key] = []
+        var isEmpty: Bool { gain.isEmpty && pan.isEmpty }
+        func keys(_ lane: Lane) -> [Key] { lane == .gain ? gain : pan }
+
+        /// The source end is legal as an anchor. Actual PCM is half-open.
+        func valid(through end: Int) -> Bool {
+            guard !isEmpty, end > 0 else { return false }
+            for lane in Lane.allCases {
+                let list = keys(lane)
+                guard list.count <= Self.maximumKeys else { return false }
+                var last = -1
+                for key in list {
+                    guard last < key.sample, key.sample <= end, lane.range.contains(key.value) else { return false }
+                    last = key.sample
+                }
+            }
+            return true
+        }
+
+        /// Linear time across a streamed render. A seek backwards resets
+        /// traversal, and clipping never creates replacement control points.
+        struct Cursor {
+            private let keys: [Key]
+            private let neutral: Double
+            private var index = 0
+            init(_ curve: Automation?, lane: Lane) {
+                keys = curve?.keys(lane) ?? []
+                neutral = lane.neutral
+            }
+            mutating func value(at sample: Int) -> Double {
+                guard !keys.isEmpty else { return neutral }
+                if sample < keys[index].sample { index = 0 }
+                while index + 1 < keys.count && sample >= keys[index + 1].sample { index += 1 }
+                let a = keys[index]
+                guard sample > a.sample, index + 1 < keys.count, a.curve != .hold else { return a.value }
+                let b = keys[index + 1]
+                let t = Double(sample - a.sample) / Double(b.sample - a.sample)
+                let u = a.curve == .smooth ? t*t*(3-2*t) : t
+                return a.value + u * (b.value - a.value)
+            }
+        }
+    }
+
+    /// A bus has one stereo output into the master, never a second send
+    /// or another bus. Fixed slots avoid changing the meaning of a reviewed
+    /// command when another bus is removed. Clips bind to IDs, not slots.
+    struct Bus: Codable, Hashable, Identifiable {
+        static let limit = 8
+        static let endSample = 120 * 48_000
+        var id = UUID()
+        var slot: Int
+        var name: String
+        var gain = 1.0
+        var pan = 0.0
+        var muted = false
+        var solo = false
+        /// Project sample clock. Clip moves, splits and source trims never
+        /// move or duplicate the bus curve. Keys outside a short cut survive.
+        var automation: Automation?
+
+        static func validName(_ s: String) -> Bool {
+            (1...32).contains(s.count) && s.utf8.count <= 96 &&
+            s == s.trimmingCharacters(in:.whitespacesAndNewlines) &&
+            s.rangeOfCharacter(from:.controlCharacters) == nil &&
+            s.range(of:#"[/\\「」;；\u2028\u2029\u202A-\u202E\u2066-\u2069]"#,options:.regularExpression) == nil
+        }
+        var valid: Bool {
+            (1...Self.limit).contains(slot) && Self.validName(name) &&
+            (0...2).contains(gain) && (-1...1).contains(pan) &&
+            automation?.valid(through:Self.endSample) != false
+        }
+        enum Change {
+            case rename(String), gain(Double), pan(Double), muted(Bool), solo(Bool)
+            case automate(Automation.Lane, Automation.Edit)
+            case remove
+        }
+    }
+    enum BusEdit {
+        case create(slot:Int, name:String)
+        case route(clip:UUID, to:UUID?)
+        case update(UUID, Bus.Change)
+    }
+    var buses: [Bus]?
+    var busList: [Bus] { buses ?? [] }
+    var soloing: Bool { busList.contains(where:\.solo) }
+    func bus(slot: Int) -> Bus? { busList.first { $0.slot == slot } }
+    func bus(id: UUID?) -> Bus? { busList.first { $0.id == id } }
+    var freeBusSlot: Int? { (1...Bus.limit).first { bus(slot:$0) == nil } }
+
+    /// All failed transactions leave the stored mix (including dirty bit,
+    /// original clips, IDs and published file reference) byte-for-byte intact.
+    mutating func editBus(_ edit: BusEdit) throws {
+        try validate()
+        var draft = self
+        var list = busList
+        switch edit {
+        case let .create(slot, name):
+            guard list.count < Bus.limit else { throw Problem.invalidBus }
+            list.append(Bus(slot:slot,name:name))
+            list.sort { $0.slot < $1.slot }
+        case let .route(id, target):
+            guard let i = clips.firstIndex(where:{ $0.id == id }) else { throw Problem.missing }
+            draft.clips[i].busID = target
+        case let .update(id, change):
+            guard let i = list.firstIndex(where:{ $0.id == id }) else { throw Problem.invalidBus }
+            switch change {
+            case .rename(let name): list[i].name = name
+            case .gain(let v): list[i].gain = v
+            case .pan(let v): list[i].pan = v
+            case .muted(let v): list[i].muted = v
+            case .solo(let v): list[i].solo = v
+            case let .automate(lane, edit):
+                list[i].automation = try Self.edited(list[i].automation,lane:lane,edit:edit,end:Bus.endSample)
+            case .remove:
+                list.remove(at:i)
+                for j in clips.indices where clips[j].busID == id { draft.clips[j].busID = nil }
+            }
+        }
+        draft.buses = list.isEmpty ? nil : list
+        guard draft != self else { throw Problem.changed }
+        try draft.validate()
+        draft.needsRender = true
+        self = draft
+    }
+
+    public struct Clip: Codable, Hashable, Identifiable {
+        /// A cut in the middle of a fade keeps its original sample-domain
+        /// envelope instead of restarting a fade on the second half. Explicit
+        /// source/fade trims replace the envelope; pan/gain/mute do not.
+        struct Envelope: Codable, Hashable {
+            var origin: Int
+            var count: Int
+            var attack: Int
+            var release: Int
+            var valid: Bool {
+                (1...172_800_000).contains(count) && (0..<count).contains(origin) &&
+                (0...172_800_000).contains(attack) && (0...172_800_000).contains(release)
+            }
+        }
+        var envelope: Envelope?
+        /// Non-destructive time scale. Source trim, source length, fades and
+        /// automation stay on the original 48 kHz clock. Nil is bit-exact old
+        /// playback; a non-nil value is the *entire* output span in samples.
+        var stretchedSamples: Int?
+        var playbackLength: Double {
+            stretchedSamples.map { Double($0)/Automation.rate } ?? length
+        }
+        var playbackEnd: Double {
+            guard let n = stretchedSamples else { return start + length }
+            return ((start * Automation.rate).rounded()+Double(n))/Automation.rate
+        }
+        var sourceFrames: Int { Int(exactly:(length * Automation.rate).rounded()) ?? 0 }
+        var playbackFrames: Int { stretchedSamples ?? sourceFrames }
+        func playbackOffset(sourceSeconds: Double) -> Double {
+            guard let n = stretchedSamples, sourceFrames > 0 else { return sourceSeconds }
+            return sourceSeconds * Double(n) / Double(sourceFrames)
+        }
+        static func validStretch(source: Int, output: Int) -> Bool {
+            // 80 ms minimum; one bounded stereo scratch buffer, ≤ 60 s input.
+            (3840...2_880_000).contains(source) && (3840...5_760_000).contains(output)
+                && output != source && output * 2 >= source && output <= source * 2
+        }
+        var busID: UUID?
+        var score: Score?
+        var automation: Automation?
+        var sourceEndSample: Int {
+            guard source.duration > 0, source.duration <= AudioArrangement.maximumSourceDuration else { return 0 }
+            return Int((source.duration * Automation.rate).rounded())
+        }
+        public var id: UUID
+        public var source: AudioTrack
+        public var start: Double
+        public var gain: Double
+        public var muted: Bool
+        public var pan: Double
+        public var trimIn: Double { didSet { if trimIn != oldValue { envelope = nil } } }
+        public var length: Double { didSet { if length != oldValue { envelope = nil } } }
+        public var fadeIn: Double { didSet { if fadeIn != oldValue { envelope = nil } } }
+        public var fadeOut: Double { didSet { if fadeOut != oldValue { envelope = nil } } }
+
+        public init(id: UUID = UUID(), source: AudioTrack, start: Double = 0, gain: Double = 1,
+                    muted: Bool = false, pan: Double = 0, trimIn: Double = 0, length: Double? = nil,
+                    fadeIn: Double = 0, fadeOut: Double = 0) {
+            self.id = id
+            self.source = source
+            self.start = start
+            self.gain = gain
+            self.muted = muted
+            self.pan = pan
+            self.trimIn = trimIn
+            self.length = length ?? (source.duration - trimIn)
+            self.fadeIn = fadeIn
+            self.fadeOut = fadeOut
+        }
+    }
+
+    public enum Problem: LocalizedError {
+        case invalidClip, invalidSource, missing, limit, empty, unpublished, duration, decoding, changed, invalidAutomation, invalidBus
+        case stretch, stretchTrim
+        public var errorDescription: String? {
+            switch self {
+            case .invalidClip: return "片段时间、音量、声像或淡入淡出无效。"
+            case .stretch: return "请选择片内结束帧。源片段限 0.08–60 秒，新时长至少 0.08 秒且为原长的 0.5–2 倍。"
+            case .stretchTrim: return "保调伸缩中，请先恢复原速再截取源片段或拆分。"
+            case .invalidBus: return "请检查总线编号、路由、音量和名称。限 8 条总线，名称不重复，最多 32 个字。"
+            case .invalidAutomation: return "请检查自动化键的采样、数值或重叠。每条曲线最多 2048 键。"
+            case .invalidSource: return "音源无效或缺失，请从工程包重新导入。"
+            case .missing: return "没有这个声音片段，请先在混音台添加音源。"
+            case .limit: return "每个工程最多 24 个声音片段，音源总计限 128 MiB。"
+            case .empty: return "没有可听片段。请检查起点、静音和音量。"
+            case .unpublished: return "请先加入当前音轨，可以静音保留原件，再应用混音。"
+            case .duration: return "混音支持最长 120 秒的工程，音源最长 60 分钟。"
+            case .decoding: return "音源不完整或格式不支持。请使用单声道或双声道音频。"
+            case .changed: return "工程已改变，本次结果未写入。请重新混音。"
+            }
+        }
+    }
+
+    public var clips: [Clip]
+    public var printedFileName: String?
+    public var needsRender: Bool
+
+    public init(clips: [Clip] = []) {
+        self.clips = clips
+        self.printedFileName = nil
+        self.needsRender = true
+    }
+
+    public func validate() throws {
+        guard clips.count <= Self.maximumClips else { throw Problem.limit }
+        guard Set(clips.map(\.id)).count == clips.count else { throw Problem.invalidClip }
+        if let buses {
+            guard (1...Bus.limit).contains(buses.count), buses.allSatisfy(\.valid),
+                  Set(buses.map(\.id)).count == buses.count,
+                  Set(buses.map(\.slot)).count == buses.count,
+                  buses.map(\.slot) == buses.map(\.slot).sorted(),
+                  Set(buses.map { $0.name.lowercased() }).count == buses.count,
+                  Set(buses.map(\.id)).isDisjoint(with:clips.map(\.id)) else { throw Problem.invalidBus }
+        }
+        guard clips.allSatisfy({ $0.busID == nil || bus(id:$0.busID) != nil }) else { throw Problem.invalidBus }
+        if let file = printedFileName, !ProjectFile.isFileName(file) || file == Score.marker { throw Problem.invalidSource }
+        for c in clips {
+            if let score = c.score {
+                guard score.valid, c.source.fileName == Score.marker, c.source.externalMedia == nil,
+                      c.source.duration == score.seconds else { throw Problem.invalidSource }
+            } else if c.source.fileName == Score.marker { throw Problem.invalidSource }
+            guard ProjectFile.isFileName(c.source.fileName), c.source.fileName.utf8.count <= 255,
+                  c.source.duration > 0, c.source.duration <= Self.maximumSourceDuration else {
+                throw Problem.invalidSource
+            }
+            guard c.envelope?.valid != false, (0...Self.maximumSourceDuration).contains(c.start),
+                  (0...2).contains(c.gain), (-1...1).contains(c.pan), c.trimIn >= 0,
+                  c.length >= 1.0 / 48_000, c.trimIn + c.length <= c.source.duration + 1e-7,
+                  (0...c.length).contains(c.fadeIn), (0...c.length).contains(c.fadeOut) else {
+                throw Problem.invalidClip
+            }
+            if let n = c.stretchedSamples {
+                guard Clip.validStretch(source:c.sourceFrames,output:n),
+                      Int((c.trimIn * Automation.rate).rounded()) + c.sourceFrames <= c.sourceEndSample
+                else { throw Problem.stretch }
+            }
+            if let e = c.envelope, e.origin + Int((c.length * 48_000).rounded()) > e.count {
+                throw Problem.invalidClip
+            }
+            if c.automation?.valid(through: c.sourceEndSample) == false { throw Problem.invalidAutomation }
+        }
+    }
+
+    /// A frame is an absolute exclusive boundary, NOT a duration. Round each
+    /// endpoint independently at 48 kHz (essential for a 1001 frame clock).
+    /// Passing nil restores the original speed without re-encoding or
+    /// consulting the previous time-scale ratio. Never resize a paired stem.
+    static func stretch(_ project: inout Project, clipID: UUID, untilFrame: Int?) throws {
+        guard var mix = project.audioArrangement,
+              let index = mix.clips.firstIndex(where:{ $0.id == clipID }) else { throw Problem.missing }
+        try mix.validate()
+        guard !project.layers.contains(where:{ $0.stageLane?.playback?.window?.sound == clipID })
+        else { throw StageLane.Problem.paired }
+        let clip = mix.clips[index]
+        if let frame = untilFrame {
+            let clock = project.frameClock
+            guard project.duration > 0, project.duration <= 120,
+                  let count = clock.count(seconds:project.duration), frame > 0, frame <= count else { throw Problem.stretch }
+            let end = min(project.duration, clock.seconds(frame))
+            let n = Int((end*Automation.rate).rounded()) - Int((clip.start*Automation.rate).rounded())
+            mix.clips[index].stretchedSamples = n == clip.sourceFrames ? nil : n
+        } else {
+            mix.clips[index].stretchedSamples = nil
+        }
+        guard mix.clips[index] != clip else { throw Problem.changed }
+        try mix.validate()
+        mix.needsRender = true
+        project.audioArrangement = mix
+    }
+
+    /// The UI and reviewed planner use the same UUID-bound transaction.
+    /// An invalid edit cannot partially update the mix or dirty its master.
+    mutating func automate(clipID: UUID, lane: Automation.Lane, edit: Automation.Edit) throws {
+        try validate()
+        guard let index = clips.firstIndex(where: { $0.id == clipID }) else { throw Problem.missing }
+        clips[index].automation = try Self.edited(clips[index].automation,lane:lane,edit:edit,end:clips[index].sourceEndSample)
+        needsRender = true
+    }
+
+    private static func edited(_ curve: Automation?, lane: Automation.Lane,
+                               edit: Automation.Edit, end: Int) throws -> Automation? {
+        var result = curve ?? Automation()
+        var keys = result.keys(lane)
+        switch edit {
+        case .set(let key):
+            if let old = keys.firstIndex(where: { $0.sample == key.sample }) { keys[old] = key }
+            else { keys.append(key) }
+        case .move(let from, let to):
+            guard let i = keys.firstIndex(where: { $0.sample == from }),
+                  !keys.contains(where: { $0.sample == to }) else { throw Problem.invalidAutomation }
+            keys[i].sample = to
+        case .remove(let sample):
+            guard let i = keys.firstIndex(where: { $0.sample == sample }) else { throw Problem.invalidAutomation }
+            keys.remove(at: i)
+        case .clear: keys.removeAll()
+        }
+        keys.sort { $0.sample < $1.sample }
+        guard keys != result.keys(lane) else { throw Problem.invalidAutomation }
+        if lane == .gain { result.gain = keys } else { result.pan = keys }
+        guard result.isEmpty || result.valid(through:end) else {
+            throw Problem.invalidAutomation
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    public func containsCurrentMaster(_ master: AudioTrack?) -> Bool {
+        guard let master else { return true }
+        return printedFileName == master.fileName || fileClips.contains { $0.source.fileName == master.fileName }
+    }
+
+    public func isPublished(in project: Project) -> Bool {
+        guard !needsRender, let audio = project.audio, printedFileName == audio.fileName else { return false }
+        return abs(audio.duration - project.duration) <= 1.0 / 48_000
+    }
+
+    /// Transactional, bounded capability shared by the editor and planner.
+    /// A planner can only address an existing clip. No paths and no file I/O.
+    public static func edit(_ project: inout Project, clipIndex: Int, start: Double? = nil,
+                            gain: Double? = nil, muted: Bool? = nil, pan: Double? = nil,
+                            trimIn: Double? = nil, length: Double? = nil,
+                            fadeIn: Double? = nil, fadeOut: Double? = nil) throws {
+        guard var arrangement = project.audioArrangement, arrangement.clips.indices.contains(clipIndex) else {
+            throw Problem.missing
+        }
+        var clip = arrangement.clips[clipIndex]
+        if clip.stretchedSamples != nil && (trimIn != nil || length != nil) { throw Problem.stretchTrim }
+        if let start {
+            guard start < project.duration else { throw Problem.invalidClip }
+            clip.start = start
+        }
+        if let gain { clip.gain = gain }
+        if let muted { clip.muted = muted }
+        if let pan { clip.pan = pan }
+        if let trimIn {
+            clip.trimIn = trimIn
+            if length == nil { clip.length = min(clip.length, clip.source.duration - trimIn) }
+        }
+        if let length { clip.length = length }
+        if let fadeIn { clip.fadeIn = fadeIn }
+        if let fadeOut { clip.fadeOut = fadeOut }
+        guard arrangement.clips[clipIndex] != clip else { return }
+        arrangement.clips[clipIndex] = clip
+        arrangement.needsRender = true
+        try arrangement.validate()
+        project.audioArrangement = arrangement
+    }
+}
+
 public struct AudioTrack: Codable, Hashable {
+    /// User-selected basename digest, not a filesystem path or an access grant.
+    var portableLeaf: String?
+    var externalMedia: MediaIdentity? {
+        didSet { if oldValue != externalMedia { portableLeaf = nil } }
+    }
     public var fileName: String
     public var displayName: String
     public var duration: Double
@@ -374,23 +2147,452 @@ public struct AudioTrack: Codable, Hashable {
     }
 }
 
+/// Local, explicitly refreshed visual source. Maps are source ID → local ID.
+/// The host stores ordinary renderable layers, not a URL to dereference at draw
+/// time. Opening an old package offline must never require the source project.
+public struct LinkedScene: Codable, Hashable, Identifiable {
+    public var id = UUID()
+    public var groupID = UUID()
+    public var sourceID: String
+    public var sourceName: String
+    public var sourceLayerID: UUID?
+    public var sourceLayerName: String?
+    public var sourceModified: Date?
+    public var layers: [UUID: UUID] = [:]
+    public var bones: [UUID: UUID] = [:]
+    public var assets: [UUID: UUID] = [:]
+    public var smartBones: [UUID: UUID] = [:]
+    public var rigs: [UUID: UUID] = [:]
+    public var cuts: [UUID: UUID] = [:]
+    /// The source IDs are document-local layer UUIDs in this reference, never
+    /// filenames. Targets are independently editable host layers; the pair is
+    /// one transaction. v1 files without mappings retain the old behavior.
+    struct PlatePair: Codable, Hashable, Identifiable {
+        var sourceSet: UUID
+        var sourceLight: UUID
+        var targetSet: UUID
+        var targetLight: UUID
+        var offset: Double
+        var id: UUID { targetSet }
+    }
+    var platePairs: [PlatePair]?
+    var plateList: [PlatePair] { platePairs ?? [] }
+    enum InvalidPlates: LocalizedError {
+        case mapping
+        var errorDescription: String? { "布景灯光的来源、偏移、数量或目标映射无效。" }
+    }
+
+    /// A document can contain stale layer IDs after offline editing. Leave
+    /// repairable orphans visible in the shelf; refuse ambiguous ownership,
+    /// oversized lists and self-referential targets even on a cold decode.
+    static func validatePlateMappings(_ links: [LinkedScene]) throws {
+        guard links.contains(where:{ !$0.plateList.isEmpty }) else { return }
+        guard links.count <= 32 else { throw InvalidPlates.mapping }
+        let owned = Set(links.flatMap { $0.layers.values })
+        var assigned = Set<UUID>()
+        for link in links where !link.plateList.isEmpty {
+            guard link.plateList.count <= 64, Set(link.layers.values).count == link.layers.count else {
+                throw InvalidPlates.mapping
+            }
+            for pair in link.plateList {
+                guard pair.sourceSet != pair.sourceLight, abs(pair.offset) <= 86400,
+                      link.layers[pair.sourceSet] != nil, link.layers[pair.sourceLight] != nil,
+                      !owned.contains(pair.targetSet), !owned.contains(pair.targetLight),
+                      assigned.insert(pair.targetSet).inserted, assigned.insert(pair.targetLight).inserted
+                else { throw InvalidPlates.mapping }
+            }
+        }
+    }
+
+    /// Local document snapshot; only channels inside the linked selection are retained.
+    var actionPlayback: LinkedActionPlayback?
+    /// Local graph manifest. Never treat this data as permission to open a file.
+    /// A path uses instance IDs, not source IDs: two shots may reuse one cast.
+    struct Dependency: Codable, Hashable, Identifiable {
+        var path: [UUID]
+        var sourceID: String
+        var sourceName: String
+        var scopeID: UUID?
+        var scopeName: String?
+        var modified: Date?
+        var id: [UUID] { path }
+        var depth: Int { path.count }
+    }
+    var dependencies: [Dependency]?
+    var dependencyList: [Dependency] { dependencies ?? [] }
+    var dependencyDepth: Int { dependencyList.map(\.depth).max() ?? 0 }
+
+    /// The manifest is flat, bounded and parent before child, including JSON
+    /// supplied by third parties. Host identity is supplied on attach/refresh.
+    enum InvalidGraph: LocalizedError {
+        case cycleOrSize
+        var errorDescription: String? { "引用依赖存在循环、缺少父级或超出层数限制。" }
+    }
+    func validateDependencies(excluding host: String? = nil) throws {
+        guard dependencyList.count <= 128 else { throw InvalidGraph.cycleOrSize }
+        var root = Set([sourceID])
+        if let host, !root.insert(host).inserted { throw InvalidGraph.cycleOrSize }
+        var paths: [[UUID]: Set<String>] = [ []: root ]
+        for item in dependencyList {
+            guard (1...7).contains(item.depth), item.sourceID.utf8.count <= 255,
+                  ProjectFile.isFileName(item.sourceID), paths[item.path] == nil,
+                  var chain = paths[Array(item.path.dropLast())],
+                  chain.insert(item.sourceID).inserted else { throw InvalidGraph.cycleOrSize }
+            paths[item.path] = chain
+        }
+    }
+
+    /// Fingerprints of the *source*, not of local overrides, per editable channel.
+    var baseline: [String: UInt64] = [:]
+    static let stackTag = "animuse:visual-stack"
+    var ownerTag: String { "animuse:linked:" + id.uuidString }
+}
+
+/// Static "eye" flags, never evaluated opacity, switch choices or keyframes.
+/// UUIDs survive layer renames, sibling reordering and source refreshes.
+public struct LayerComp: Codable, Hashable, Identifiable {
+    public let id: UUID
+    public var name: String
+    public var visibility: [UUID: Bool]
+    static let maxCount = 64
+    static let maxLayers = 32_768
+
+    static func cleanName(_ input: String) -> String? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...80).contains(text.count), text.utf8.count <= 512,
+              text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return text
+    }
+
+    static func nameKey(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+}
+
+/// Editor-only timeline bookmark. Stable channel/UUID pairs never rebind to
+/// another object with the same display name after deletion or a source refresh.
+struct CurveDeck: Hashable, Codable, Identifiable {
+    enum Scale: String, Codable, CaseIterable {
+        case shared, normalized, stacked
+        var title: String {
+            switch self {
+            case .shared: return "同刻度"
+            case .normalized: return "归一化"
+            case .stacked: return "分栏"
+            }
+        }
+    }
+    struct Entry: Codable, Hashable, Identifiable {
+        var id: String
+        var color: Int
+        var keys: [UUID] = []
+
+        var isWellFormed: Bool {
+            guard (0..<16).contains(color), id.utf8.count <= 64,
+                  keys.count <= CurveDeck.keyLimit, Set(keys).count == keys.count else { return false }
+            if id.hasPrefix("camera-") {
+                return ["x","y","zoom","focus","yaw","pitch","roll","orbitYaw","orbitPitch","dolly","fov"]
+                    .contains(String(id.dropFirst(7)))
+            }
+            guard let kind = id.first, ["s","l","b"].contains(kind), id.dropFirst().first == "-",
+                  let uuid = UUID(uuidString: String(id.dropFirst(2).prefix(36))),
+                  id.dropFirst(2).prefix(36) == uuid.uuidString else { return false }
+            let suffix = String(id.dropFirst(38))
+            if kind == "s" { return suffix.isEmpty }
+            return ["-x","-y","-rotation","-scaleX","-scaleY"].contains(suffix) ||
+                   (kind == "l" && suffix == "-opacity")
+        }
+    }
+    enum Invalid: LocalizedError {
+        case data
+        var errorDescription: String? { "曲线组名称、通道、配色或选帧无效，或超出工程上限。" }
+    }
+    static let keyLimit = 20_000
+    static let trackLimit = 16
+    static let groupLimit = 64
+    var name: String
+    var rows: [Entry]
+    var scale: Scale = .normalized
+    var id: String { name }
+
+    static func validName(_ s: String) -> Bool {
+        (1...64).contains(s.count) && s.utf8.count <= 256 &&
+        s.trimmingCharacters(in: .whitespacesAndNewlines) == s &&
+        s.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    static func validate(_ groups: [CurveDeck]?) throws {
+        guard let groups else { return }
+        guard groups.count <= groupLimit,
+              Set(groups.map { LayerComp.nameKey($0.name) }).count == groups.count else { throw Invalid.data }
+        var budget = 100_000
+        for group in groups {
+            guard validName(group.name), (1...trackLimit).contains(group.rows.count),
+                  Set(group.rows.map(\.id)).count == group.rows.count,
+                  group.rows.allSatisfy(\.isWellFormed) else { throw Invalid.data }
+            let count = group.rows.reduce(0) { $0 + $1.keys.count }
+            budget -= count
+            guard count <= keyLimit, budget >= 0 else { throw Invalid.data }
+        }
+    }
+}
+
+/// Per-document preferences for editor-only ghost samples. No Metal export
+/// or portable output consults these settings.
+struct TraceAppearance: Codable, Hashable {
+    enum Side:String,Codable,CaseIterable,Identifiable {
+        case past,future
+        var id:String { rawValue }
+        var title:String { self == .past ? "过去" : "将来" }
+    }
+    struct Style:Codable,Hashable {
+        var color:String
+        var opacity:Double
+        var valid:Bool {
+            color.utf8.count==7 && color.first=="#" && color.dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit }
+                && (0...1).contains(opacity)
+        }
+    }
+    var past:Style?
+    var future:Style?
+    subscript(side:Side)->Style? {
+        get { side == .past ? past : future }
+        set { if side == .past { past=newValue } else { future=newValue } }
+    }
+    var valid:Bool { past?.valid != false && future?.valid != false }
+}
+
+/// Keep frame labels (the original Int fps field) separate from the physical
+/// clock. For 29.97, frame n begins at n*1001/30000, never n/29.97.
+/// All existing scene keys, audio and markers are seconds, not frame numbers.
+public struct FrameClock: Hashable, Sendable {
+    public let nominal: Int
+    public let numerator: Int
+    public let denominator: Int
+    public var rate: Double { Double(numerator) / Double(denominator) }
+    public var label: String {
+        denominator == 1 ? String(nominal) : "\(numerator)/\(denominator)"
+    }
+    public var display: String {
+        guard denominator == 1001 else { return label }
+        switch nominal {
+        case 24: return "23.976"
+        case 30: return "29.97"
+        default: return "59.94"
+        }
+    }
+    public func seconds(_ frame: Int) -> Double {
+        Double(frame) * Double(denominator) / Double(numerator)
+    }
+    /// The part of a second at the end of the shot is still a whole picture.
+    public func count(seconds: Double) -> Int? {
+        guard seconds.isFinite, seconds > 0, numerator > 0,
+              let n = Int(exactly: ceil(seconds * rate - 1e-6)) else { return nil }
+        return max(1, n)
+    }
+    /// Display SMPTE drop-frame labels at 29.97/59.94, not dropped images.
+    /// 23.976 has no conventional drop-frame mapping and is labelled NDF.
+    public func timecode(_ frame: Int) -> String {
+        guard (1...240).contains(nominal), (0...Int(Int32.max)).contains(frame) else { return "—" }
+        var n = frame
+        let drop = denominator == 1001 && nominal != 24 ? nominal / 15 : 0
+        if drop > 0 {
+            let minute = nominal * 60 - drop, ten = nominal * 600 - drop * 9
+            let rest = max(0, frame % ten - drop)
+            n += drop * (9 * (frame / ten) + rest / minute)
+        }
+        let s = n / nominal
+        let hms = String(format:"%02d:%02d:%02d",s/3600,(s/60)%60,s%60)
+        return hms + (drop > 0 ? ";" : ":") + String(format:"%02d",n % nominal)
+    }
+    enum Problem: LocalizedError {
+        case unsupported, master, exposure
+        var errorDescription: String? {
+            switch self {
+            case .unsupported: return "请选择 1–60 整数帧率，或 24000、30000、60000 除以 1001。"
+            case .master: return "母时间轴的剪辑以帧号定位，请先移除剪辑和外部源，或另建工程。"
+            case .exposure: return "该帧率会令画格曝光切点偏离帧边界。请先调整画格轨；工程未更改。"
+            }
+        }
+    }
+    init(nominal: Int, denominator: Int? = nil) {
+        self.nominal = nominal
+        let fractional = denominator == 1001 && [24,30,60].contains(nominal)
+        self.numerator = fractional ? nominal * 1000 : nominal
+        self.denominator = fractional ? 1001 : 1
+    }
+    public init(numerator: Int, denominator: Int) throws {
+        switch denominator {
+        case 1 where (1...60).contains(numerator): self.init(nominal:numerator)
+        case 1001 where [24_000,30_000,60_000].contains(numerator):
+            self.init(nominal:numerator / 1000,denominator:1001)
+        default: throw Problem.unsupported
+        }
+    }
+    static let presets: [Self] = [12,15,24,25,30,48,50,60].map { Self(nominal:$0) }
+        + [24,30,60].map { Self(nominal:$0,denominator:1001) }
+}
+
 public struct Project: Codable, Hashable {
+    /// An editor work area, inclusive at both ends. It is not an export trim,
+    /// a master cut or an instruction to start playback on document open.
+    struct PreviewRange: Codable, Hashable {
+        let first: Int
+        let last: Int
+        func valid(clock: FrameClock, duration: Double) -> Bool {
+            guard let count = clock.count(seconds: duration) else { return false }
+            return first >= 0 && first <= last && last < count && last < 864_000
+        }
+        var label: String { "\(first)–\(last) 帧" }
+    }
+    /// Editing aid only. Missing in old files, or nil when turned off.
+    /// The generated transform keys are ordinary animation, independent of this flag.
+    var autoFreezePoses: Bool?
+    private(set) var previewRange: PreviewRange?
+    mutating func setPreviewRange(_ range: PreviewRange?) throws {
+        guard range?.valid(clock:frameClock,duration:duration) != false else {
+            throw ProjectFile.ReadError.invalidCanvas
+        }
+        previewRange = range
+    }
+    /// Save exact integer boundaries, including a partial last frame. When
+    /// changing rate, round *outwards* to keep the same material in view.
+    private mutating func remapPreview(_ old: PreviewRange?, from source: FrameClock) {
+        guard let old, source.rate > 0, frameRate > 0, old.last < 864_000,
+              let count = frameClock.count(seconds:duration),
+              let first = Int(exactly:floor(source.seconds(old.first) * frameRate + 1e-7)),
+              let end = Int(exactly:ceil(source.seconds(old.last+1) * frameRate - 1e-7)),
+              first >= 0, first < count, first < 864_000, end <= 864_000 else { previewRange = nil; return }
+        previewRange = PreviewRange(first:first, last:min(count-1,max(first,end-1)))
+    }
+    var previewTimes: (start:Double, stop:Double, end:Double)? {
+        guard let range = previewRange, range.valid(clock:frameClock,duration:duration) else { return nil }
+        return (frameClock.seconds(range.first),frameClock.seconds(range.last),
+                min(duration,frameClock.seconds(range.last+1)))
+    }
+    /// Identity only: never the selected Moho file, its URL, or a permission.
+    /// The user must explicitly select that same original for patch export.
+    var mohoOrigin: MediaIdentity?
     public var version: Int = 1
     public var name: String
+    /// Unused styles remain available after the last drawing is removed.
+    /// Named document palettes store literal colors. They never refer to a
+    /// photo or a file URL and have no runtime dependency on a style library.
+    var swatchBook: SwatchBook?
+    var styleLibrary: [SharedStyle]?
+    var sharedStyles: [SharedStyle] { styleLibrary ?? [] }
     public var canvasWidth: Double = 1080
     public var canvasHeight: Double = 1920
-    public var fps: Int = 30
-    public var duration: Double = 4
+    /// v1 integer files retain their exact old wire shape. v2 requires 1001
+    /// and therefore fails the version gate of older integer-only readers.
+    public var fps: Int = 30 {
+        didSet {
+            let was = FrameClock(nominal:oldValue,denominator:frameRateDenominator)
+            if oldValue != fps, frameRateDenominator != nil {
+                frameRateDenominator = nil
+                if version == 2 { version = 1 }
+            }
+            if oldValue != fps, let range = previewRange { remapPreview(range,from:was) }
+        }
+    }
+    public private(set) var frameRateDenominator: Int?
+    public var frameClock: FrameClock { FrameClock(nominal:fps,denominator:frameRateDenominator) }
+    public var frameRate: Double { frameClock.rate }
+    public var isIntegerFrameRate: Bool { frameRateDenominator == nil }
+
+    /// Change sampling only, never stretch authored seconds or an audio master.
+    /// Do not silently reinterpret a frame-indexed EDL or break an exposure sheet.
+    public mutating func setFrameRate(numerator: Int, denominator: Int) throws {
+        let next = try FrameClock(numerator:numerator,denominator:denominator)
+        guard next != frameClock else { return }
+        guard filmMaster == nil else { throw FrameClock.Problem.master }
+        for layer in layers where layer.kind == .switchLayer && layer.tags.contains("animuse:cel-exposures") {
+            for key in layer.anim.switchIndex.keys {
+                let index = key.time * next.rate
+                guard index.isFinite, abs(index.rounded() - index) <= 1e-8 else {
+                    throw FrameClock.Problem.exposure
+                }
+            }
+        }
+        let old = previewRange, source = frameClock
+        fps = next.nominal
+        frameRateDenominator = denominator == 1 ? nil : denominator
+        version = denominator == 1 ? 1 : 2
+        if let old { remapPreview(old,from:source) }
+    }
+    public var duration: Double = 4 {
+        didSet {
+            guard let old = previewRange, duration != oldValue else { return }
+            if let count = frameClock.count(seconds:duration), old.first < count {
+                previewRange = PreviewRange(first:old.first,last:min(old.last,count-1))
+            } else { previewRange = nil }
+        }
+    }
+    /// Optional, per-document recovery recipe. A value is only advice for a
+    /// user-started batch: it never queues work, opens files or starts export.
+    public private(set) var renderCheckpointSeconds: Int?
+    /// Non-destructive edit decision list. Never rendered in place of the active shot implicitly.
+    public var filmMaster: FilmMaster?
+    mutating func setRenderCheckpoint(seconds: Int?) throws {
+        if let seconds {
+            guard (1...600).contains(seconds), (1...60).contains(fps),
+                  duration > 0, duration <= 3600 else { throw ProjectFile.ReadError.invalidCanvas }
+        }
+        renderCheckpointSeconds = seconds
+    }
+    /// Frame-accurate enlargement only. Existing animation keys, markers and
+    /// the source master keep their times. Never truncate or retime a shot.
+    mutating func extendProduction(frames: Int) throws {
+        guard (1...60).contains(fps), frames > 0, frameClock.seconds(frames) <= 3600,
+              duration > 0, duration <= 3600, Double(frames) > duration * frameRate + 1e-6 else {
+            throw ProjectFile.ReadError.invalidCanvas
+        }
+        // A published arrangement is duration-bound and cannot be silently
+        // republished. A standalone master may simply finish before the cut.
+        if let mix = audioArrangement, !mix.clips.isEmpty { throw AudioArrangement.Problem.unpublished }
+        duration = frameClock.seconds(frames)
+    }
+    var renderCheckpointSummary: String {
+        guard (1...60).contains(fps), duration > 0, duration <= 3600 else {
+            return "工程不符合分段导出条件（1–60 fps，时长至多 60 分钟）。未入队。"
+        }
+        let frames = frameClock.count(seconds:duration) ?? 1
+        let step = Int((Double(min(600, max(1, renderCheckpointSeconds ?? 1))) * frameRate).rounded())
+        let count = renderCheckpointSeconds == nil ? 1 : (frames - 1) / step + 1
+        let mode = renderCheckpointSeconds.map { "每 \($0) 秒" } ?? "整段"
+        let sound = audioArrangement.map { !$0.clips.isEmpty && !$0.isPublished(in:self) } == true
+            ? "混音未发布" : audio == nil ? "无声" : "有主音轨（未读文件）"
+        return "\(mode) · \(count) 段 · \(frames) 帧 · \(frameClock.label) fps · \(duration)s · \(sound)。仅工程配方，未入队。"
+    }
     public var transparentBackground: Bool = true
     public var backgroundHex: String = "#1C1C1E"
     public var layers: [Layer] = []
     public var bones: [Bone] = []
+    /// Nil for older files. The return state is separate from named comps:
+    /// switching A → B → C still offers one return to the authored shot.
+    var curveGroups: [CurveDeck]?
+    public var layerComps: [LayerComp]?
+    public var layerCompList: [LayerComp] { layerComps ?? [] }
+    var layerCompRestore: [UUID: Bool]?
+    public var canRestoreLayerComp: Bool { layerCompRestore != nil }
+    public var linkedScenes: [LinkedScene]?
+    public var linkedSceneList: [LinkedScene] { linkedScenes ?? [] }
     public var assets: [Asset] = []
     public var camera: CameraAnimation = CameraAnimation()
+    var traceAppearance:TraceAppearance?
     public var audio: AudioTrack?
+    public var audioArrangement: AudioArrangement?
+    var voiceCues: [AudioArrangement.Line]?
+    var microphoneDial: AudioArrangement.Dial?
+    var controllerDial: AudioArrangement.Dial?
     public var loop: Bool = true
     public var actions: [ActionClip]?
+    /// Absent in earlier v1 files. The source remains editable; no copy is written to the timeline.
+    public var actionInstances: [ActionInstance]?
+    public var actionInstanceList: [ActionInstance] { actionInstances ?? [] }
     public var smartBones: [SmartBone]?
+    /// Optional for v1 documents. Each set switches complete, independently animated branches.
+    public var rigSets: [RigSet]?
     public var backgroundGradient: Gradient?
     public var markers: [Marker]?
     public var markersList: [Marker] { markers ?? [] }
@@ -405,8 +2607,16 @@ public struct Project: Codable, Hashable {
     public func bone(_ id: UUID?) -> Bone? { id.flatMap { b in bones.first { $0.id == b } } }
     /// Draw order: children of a switch layer inherit their parent's position so they render in place.
     public var sortedLayers: [Layer] {
+        let stacks = Set(layers.lazy.filter { $0.kind == .group && $0.tags.contains(LinkedScene.stackTag) }.map(\.id))
         func key(_ l: Layer) -> (Int, Int) {
-            if let pid = l.parentID, let p = layer(pid) { return (p.order, l.order) }
+            // A hidden archive folder is an eye switch, not a new painter
+            // slot. Restoring it must not lift its pictures over later siblings.
+            var parent = l.parentID
+            if let id = parent, let archive = l.psdArchive, archive.folder == id,
+               let wrapper = layer(id), wrapper.psdArchive == archive, wrapper.isolatedGroup != true {
+                parent = wrapper.parentID
+            }
+            if let pid = parent, !stacks.contains(pid), let p = layer(pid) { return (p.order, l.order) }
             return (l.order, 0)
         }
         var pairs: [(layer: Layer, order: Int, sub: Int)] = []
@@ -416,22 +2626,43 @@ public struct Project: Codable, Hashable {
             if a.sub != b.sub { return a.sub < b.sub }
             return a.layer.name < b.layer.name
         }
-        return pairs.map { $0.layer }
+        let ordinary = pairs.map { $0.layer }
+        guard !stacks.isEmpty else { return ordinary }
+        // A reference group is one host draw slot. Sort its contents as in
+        // their source, including nested switch layers, not among host layers.
+        // Keep the grouping after 'unlink' so unlinking is visually lossless.
+        var members = [UUID: Set<UUID>]()
+        for stack in stacks { members[stack] = Set(descendants(ofLayer: stack)) }
+        let innerFirst = stacks.sorted { (members[$0]?.count ?? 0) < (members[$1]?.count ?? 0) }
+        var arranged = ordinary
+        for stack in innerFirst {
+            guard let children = members[stack], !children.isEmpty else { continue }
+            let chunk = arranged.filter { children.contains($0.id) }
+            arranged.removeAll { children.contains($0.id) }
+            guard let index = arranged.firstIndex(where: { $0.id == stack }) else { return ordinary }
+            arranged.insert(contentsOf: chunk, at: index + 1)
+        }
+        return arranged
     }
 
     /// Bones ordered so parents come before children (stable for siblings).
     public var orderedBones: [Bone] {
-        var depth: [UUID: Int] = [:]
+        // A switched tree may arrive in any order. Iteratively memoize each
+        // path once; nested linear parent scans made a reversed chain cubic.
+        var index = [UUID: Int](), depth = [UUID: Int]()
+        for (i, b) in bones.enumerated() where index[b.id] == nil { index[b.id] = i }
         func depthOf(_ b: Bone) -> Int {
             if let d = depth[b.id] { return d }
-            var d = 0
-            var cur: Bone? = b
-            var seen = Set<UUID>()
-            while let p = cur?.parentID, let pb = bone(p), !seen.contains(p) {
-                seen.insert(p); d += 1; cur = pb
+            var path = [UUID](), seen = Set<UUID>(), id: UUID? = b.id
+            while let item = id, depth[item] == nil, let i = index[item], seen.insert(item).inserted {
+                path.append(item)
+                id = bones[i].parentID
             }
-            depth[b.id] = d
-            return d
+            // Legacy malformed loops stay finite. Animated documents reject
+            // cycles at the import gate before running the evaluator.
+            var d = id.flatMap { depth[$0] } ?? -1
+            for item in path.reversed() { d += 1; depth[item] = d }
+            return depth[b.id] ?? 0
         }
         var pairs: [(bone: Bone, depth: Int)] = []
         for b in bones { pairs.append((b, depthOf(b))) }
@@ -489,17 +2720,132 @@ public struct Project: Codable, Hashable {
 
     public mutating func removeBone(_ id: UUID) {
         let all = [id] + descendants(ofBone: id)
+        pruneRigSets(removing: Set(all))
         bones.removeAll { all.contains($0.id) }
-        for i in layers.indices {
-            layers[i].boundBoneIDs.removeAll { all.contains($0) }
+        let removed = Set(all)
+        for i in bones.indices {
+            // A hand-off to deleted artwork becomes a world release, NOT
+            // removal of the cut: that could revive an older cyclic parent.
+            bones[i].releaseMissingParents(removed)
+            bones[i].smartChannels = SmartChannelTrack.remap(bones[i].smartChannels) { removed.contains($0) ? nil : $0 }
+            bones[i].fkFollow = bones[i].fkFollow?.remap { removed.contains($0) ? nil : $0 }
+            if let id = bones[i].ikTargetID, removed.contains(id) {
+                // Losing the default handle must not turn the tip into a
+                // legacy two-joint controller or leave unresolved references.
+                bones[i].ikTargetID = nil
+                bones[i].ikChain = nil
+            } else {
+                bones[i].ikChain?.cuts.removeAll { removed.contains($0.targetID) }
+            }
         }
+        for i in layers.indices {
+            if (layers[i].pinOverlayCount != nil || layers[i].smoothBindOffsets != nil),
+               layers[i].boundBoneIDs.contains(where: removed.contains) {
+                let old = layers[i]
+                let regular = old.skinBaseIDs.filter { !removed.contains($0) }
+                let pins = old.overlayPins.filter { !removed.contains($0) }
+                let retained = regular + pins
+                layers[i].boundBoneIDs = retained
+                layers[i].pinOverlayCount = pins.isEmpty ? nil : pins.count
+                if pins.isEmpty { layers[i].tags.removeAll { $0 == "local-rig:weighted" } }
+                if let offsets = old.smoothBindOffsets {
+                    let surviving = zip(old.skinBaseIDs,offsets).compactMap { removed.contains($0.0) ? nil : $0.1 }
+                    if surviving.count == 1 {
+                        layers[i].rigidBindOffset = surviving[0]
+                        layers[i].bindingMode = .rigid
+                    }
+                    layers[i].smoothBindOffsets = surviving.count >= 2 ? surviving : nil
+                }
+                if regular.isEmpty {
+                    layers[i].rigidBindOffset = nil
+                    layers[i].weightOverrides = nil
+                    layers[i].bindingMode = .smooth
+                } else if let oldWeights = old.weightOverrides, old.skinBaseIDs != regular {
+                    layers[i].weightOverrides = oldWeights.compactMapValues { row in
+                        let remaining = row.filter { regular.contains($0.key) }
+                        return remaining.isEmpty ? nil : remaining
+                    }
+                }
+            } else if layers[i].tags.contains("local-rig:weighted"),
+               layers[i].boundBoneIDs.contains(where: removed.contains) {
+                let old = layers[i].boundBoneIDs
+                let retained = old.filter { !removed.contains($0) }
+                if let anchor = old.last, !removed.contains(anchor), retained.count >= 2 {
+                    // Preserve the other pins' influence. Only the deleted
+                    // contribution returns to the neutral identity anchor.
+                    layers[i].boundBoneIDs = retained
+                    layers[i].weightOverrides = layers[i].weightOverrides?.mapValues { w in
+                        var new = w.filter { !removed.contains($0.key) }
+                        new[anchor,default:0] += w.reduce(0) { $0 + (removed.contains($1.key) ? $1.value : 0) }
+                        return new
+                    }
+                } else {
+                    layers[i].boundBoneIDs = []
+                    layers[i].weightOverrides = nil
+                    layers[i].tags.removeAll { $0 == "local-rig:weighted" }
+                }
+            } else {
+                layers[i].boundBoneIDs.removeAll { removed.contains($0) }
+            }
+            if layers[i].boundBoneIDs.isEmpty { layers[i].rigidBindOffset = nil }
+            layers[i].mapCurverBones { removed.contains($0) ? nil : $0 }
+        }
+        camera.smartChannels = SmartChannelTrack.remap(camera.smartChannels) { removed.contains($0) ? nil : $0 }
+        // A deleted skeleton must not leave a control pointing to an absent ID.
+        var deadLanes = [UUID]()
+        for layer in layers {
+            if let root = layer.stageLane?.root, removed.contains(root) { deadLanes.append(layer.id) }
+        }
+        for lane in deadLanes { removeLayer(lane) }
+        let patches = layers.compactMap { layer -> UUID? in
+            guard let spec = layer.jointPatch, removed.contains(spec.bone) else { return nil }
+            return layer.id
+        }
+        for patch in patches { removeLayer(patch) }
+
     }
 
     public mutating func removeLayer(_ id: UUID) {
-        let all = [id] + descendants(ofLayer: id)
+        var all = Set([id] + descendants(ofLayer: id))
+        let dependent = layers.filter { $0.jointPatch.map { all.contains($0.source) } ?? false }
+        for patch in dependent { all.insert(patch.id) }
+        let lostGroups = Set(layers.lazy.filter { all.contains($0.id) }.flatMap { ($0.curvers ?? []).compactMap(\.sharedID) })
         layers.removeAll { all.contains($0.id) }
-        for i in layers.indices where layers[i].childIDs.contains(where: { all.contains($0) }) {
+        for group in lostGroups { localizeLastCurver(group) }
+        // Deleting either local destination releases its partner without
+        // changing that surviving drawing or any unrelated reference.
+        if var list = linkedScenes {
+            for i in list.indices where !list[i].plateList.isEmpty {
+                let keep = list[i].plateList.filter { !all.contains($0.targetSet) && !all.contains($0.targetLight) }
+                list[i].platePairs = keep.isEmpty ? nil : keep
+            }
+            linkedScenes = list
+        }
+        if var cues = camera.subjectCues {
+            for i in cues.indices { cues[i].targets.removeAll(where:all.contains) }
+            cues.removeAll { $0.targets.isEmpty }
+            camera.subjectCues = cues.isEmpty ? nil : cues
+        }
+        for i in layers.indices {
+            if let id = layers[i].pathFollow?.guide, all.contains(id) { layers[i].pathFollow = nil }
+            let previousCount = layers[i].childIDs.count
             layers[i].childIDs.removeAll { all.contains($0) }
+            // A switch delta is relative to the current exposure. Keep the
+            // remaining offsets legal when a drawing disappears.
+            if previousCount != layers[i].childIDs.count, var tracks = layers[i].smartChannels {
+                let last = Double(layers[i].childIDs.count - 1)
+                if last < 0 { tracks.removeAll { $0.property == .layerSwitch } }
+                else {
+                    for j in tracks.indices where tracks[j].property == .layerSwitch {
+                        for k in tracks[j].stops.indices {
+                            let value = tracks[j].stops[k].delta
+                            tracks[j].stops[k].delta = min(last, max(-last, value))
+                        }
+                    }
+                }
+                layers[i].smartChannels = tracks.isEmpty ? nil : tracks
+            }
+            layers[i].remapStencils { all.contains($0) ? nil : $0 }
         }
     }
 
@@ -517,5 +2863,979 @@ public struct Project: Codable, Hashable {
             cur = b.parentID.flatMap { self.bone($0) }
         }
         return angle
+    }
+}
+
+/// A real isolated stack. Child blend operations start against transparent
+/// black. The flattened result receives one set of opacity keys, one mask
+/// stack and one backdrop blend, including when groups are nested.
+enum GroupCompositeEdit {
+    enum Problem: LocalizedError {
+        case target, owner, settings, mask, hierarchy, name, members, split, conflict
+        var errorDescription: String? {
+            switch self {
+            case .name: return "合成组名称应唯一，1 至 80 个字符且不能换行。"
+            case .members: return "请选择同一文件夹下 2 至 64 个不同图层；不能拆开切换、专用或缝补图层。"
+            case .split: return "请选择已有蒙版的隔离组，保留至少一个例外和一个接收蒙版的直接子层；共 2 至 64 层。"
+            case .conflict: return "接收层已有蒙版、是蒙版来源或不能接收组合蒙版。请把它列为例外，不会覆盖原有蒙版。"
+            case .target: return "请选择普通文件夹图层，专用层或切换层不能直接改成隔离组。"
+            case .owner: return "请在来源工程编辑引用的合成组。"
+            case .settings: return "混合、不透明度或时间无效。"
+            case .mask: return "请先移除组蒙版，再改为穿透。"
+            case .hierarchy: return "合成组的层级存在循环、断链，或超过八级隔离。"
+            }
+        }
+    }
+
+    /// Create with identity transforms, retaining authored tracks, pivots,
+    /// appearances, masking identifiers and the original display order.
+    /// Non-adjacent picks gather at the frontmost selected sibling's slot.
+    @discardableResult static func create(name:String, members:[UUID], in project:inout Project) throws -> UUID {
+        let clean=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (1...80).contains(clean.count), !clean.contains(where:\.isNewline),
+              !project.layers.contains(where: { $0.name == clean }) else { throw Problem.name }
+        let ids=Set(members)
+        guard (2...64).contains(members.count), members.count == ids.count else { throw Problem.members }
+        let selected = project.sortedLayers.filter { ids.contains($0.id) }
+        guard let first=selected.first, let top=selected.last, selected.count == ids.count,
+              selected.allSatisfy({ $0.parentID == first.parentID && $0.stageLane == nil && $0.jointPatch == nil })
+        else { throw Problem.members }
+        if let p = first.parentID {
+            guard let folder=project.layer(p), folder.kind == .group, folder.stageLane == nil else { throw Problem.members }
+        }
+        let affected = Set(members.flatMap { [$0] + project.descendants(ofLayer:$0) })
+        guard !project.linkedSceneList.contains(where: {
+            affected.contains($0.groupID) || !affected.isDisjoint(with:$0.layers.values)
+        }) else { throw Problem.owner }
+        let bounds=selected.dropFirst().reduce(first.bounds) { $0.union($1.bounds) }
+        var folder=Layer(name:clean,kind:.group,parentID:first.parentID,order:top.order,
+                         childIDs:selected.map(\.id),pivot:bounds.isEmpty ? first.pivot : bounds.center,bounds:bounds)
+        folder.isolatedGroup=true
+        // When all selected elements were on the same independently assigned
+        // plane, preserve that plane rather than snapping to the host centre.
+        if project.camera.multiplane?.enabled == true {
+            let z=project.planeDistances()
+            // Mixed placements keep the parent's slot as the external
+            // depth anchor. Inherited leaves therefore do not jump in Z.
+            if let d=z[first.id], selected.allSatisfy({ z[$0.id] == d }),
+               d != (first.parentID.flatMap { z[$0] } ?? MultiplaneCamera.reference) {
+                folder.planeDistance=d
+            }
+        }
+        var next=project
+        for i in next.layers.indices where ids.contains(next.layers[i].id) { next.layers[i].parentID=folder.id }
+        if let id=first.parentID, let i=next.layerIndex(id) {
+            var children=next.layers[i].childIDs
+            let slot=children.lastIndex(where:ids.contains).map { children[..<$0].filter { !ids.contains($0) }.count } ?? children.count
+            children.removeAll(where:ids.contains)
+            children.insert(folder.id,at:min(slot,children.count))
+            next.layers[i].childIDs=children
+        }
+        next.layers.append(folder)
+        try ProjectFile.validate(next)
+        project=next
+        return folder.id
+    }
+
+    static func apply(target: UUID, isolate: Bool, blend: BlendMode, opacity: Double?,
+                      at time: Double, in project: inout Project) throws {
+        guard let i = project.layerIndex(target), project.layers[i].kind == .group,
+              project.layers[i].stageLane == nil, project.layers[i].jointPatch == nil
+        else { throw Problem.target }
+        guard !project.linkedSceneList.contains(where: { $0.groupID == target || $0.layers.values.contains(target) })
+        else { throw Problem.owner }
+        guard time.isFinite, time >= 0, time <= project.duration,
+              isolate || (blend == .normal && opacity == nil) else { throw Problem.settings }
+        guard isolate || (project.layers[i].maskLayerID == nil && project.layers[i].memberMask == nil) else { throw Problem.mask }
+        var draft = project
+        draft.layers[i].isolatedGroup = isolate ? true : nil
+        draft.layers[i].blendMode = blend == .normal ? nil : blend
+        if let opacity {
+            guard (0...1).contains(opacity) else { throw Problem.settings }
+            var track = draft.layers[i].anim.opacity
+            if let key = track.key(at: time, tolerance: 1e-8) {
+                track.update(id: key.id, value: opacity)
+            } else {
+                let j = track.keys.firstIndex(where: { $0.time > time }) ?? track.keys.endIndex
+                track.keys.insert(Keyframe(time: time, value: opacity), at: j)
+            }
+            draft.layers[i].anim.opacity = track
+        }
+        try validate(draft)
+        try MaskStackEdit.validate(draft)
+        project = draft
+    }
+
+    /// A full, reviewable replacement; nil disables the policy and restores
+    /// the untouched group/child masks, eye states and original layer IDs.
+    static func routeMask(target:UUID, policy:MemberMask?, in p:inout Project) throws {
+        guard let i = p.layerIndex(target), p.layers[i].kind == .group,
+              p.layers[i].isolatedGroup == true else { throw Problem.target }
+        guard p.layers[i].memberMask != policy else { throw MemberMask.Problem.changed }
+        let changed = Set([target] + (policy?.rules.map(\.child) ?? []))
+        guard !p.linkedSceneList.contains(where:{
+            changed.contains($0.groupID) || !changed.isDisjoint(with:$0.layers.values)
+        }) else { throw Problem.owner }
+        var draft = p
+        draft.layers[i].memberMask = policy
+        try ProjectFile.validate(draft)
+        p = draft
+    }
+
+    /// Move a local root drawing into the top of a live root folder. No
+    /// new rule or mask is written to that child. In particular this can
+    /// be used with a drawing created by a preceding chat tool in the
+    /// same review. Preserve identity, transforms, keys and the local mask.
+    static func appendReceiver(_ id:UUID, target:UUID, in p:inout Project) throws {
+        guard let g = p.layerIndex(target), let i = p.layerIndex(id), i != g,
+              p.layers[g].memberMask != nil, p.layers[g].parentID == nil,
+              p.layers[g].isolatedGroup == true, p.layers[g].kind == .group,
+              !p.layers[g].childIDs.contains(id), p.maxOrder < Int.max - 16384
+        else { throw MemberMask.Problem.receiver }
+        let child = p.layers[i]
+        guard child.parentID == nil, child.childIDs.isEmpty, child.isRenderable,
+              child.kind != .particle, child.jointPatch == nil, child.stageLane == nil,
+              !p.layers.contains(where:{ $0.maskStencils.contains(where:{ $0.source == id }) })
+        else { throw MemberMask.Problem.receiver }
+        guard !p.linkedSceneList.contains(where:{
+            $0.groupID == target || $0.layers.values.contains(target) || $0.layers.values.contains(id)
+        }) else { throw Problem.owner }
+        var draft = p
+        draft.layers[i].parentID = target
+        draft.layers[i].order = p.maxOrder + 1
+        draft.layers[g].childIDs.append(id)
+        try ProjectFile.validate(draft)
+        p = draft
+    }
+
+    /// Convert a post-composite group mask into live source references on
+    /// direct children. Exceptions are intentionally untouched. Applying a
+    /// soft edge per child can change overlap; the inspector previews this
+    /// as a conversion, not a lossless switch. Any failure retains the input.
+    @discardableResult static func distributeMask(target:UUID, exempt:[UUID], in project:inout Project) throws -> Int {
+        guard let folder = project.layer(target), folder.kind == .group, folder.isolatedGroup == true,
+              folder.stageLane == nil, folder.memberMask == nil, !folder.maskStencils.isEmpty else { throw Problem.split }
+        let members = project.layers.filter { $0.parentID == target }
+        let omitted = Set(exempt)
+        guard (2...64).contains(members.count), !omitted.isEmpty, omitted.count == exempt.count,
+              omitted.count < members.count, omitted.isSubset(of:Set(members.map(\.id))) else { throw Problem.split }
+        let receivers = members.filter { !omitted.contains($0.id) }
+        let changed = Set(receivers.map(\.id) + [target])
+        guard !project.linkedSceneList.contains(where: {
+            changed.contains($0.groupID) || !changed.isDisjoint(with:$0.layers.values)
+        }) else { throw Problem.owner }
+        let sources = Set(project.layers.flatMap { $0.maskStencils.map(\.source) })
+        guard receivers.allSatisfy({ ($0.isRenderable || $0.isolatedGroup == true) &&
+            $0.kind != .particle && $0.stageLane == nil && $0.jointPatch == nil &&
+            $0.maskStencils.isEmpty && !sources.contains($0.id) }) else { throw Problem.conflict }
+        var draft = project
+        try MaskStackEdit.apply(.clear(target:target),in:&draft)
+        // Validate expensive PNG payloads just once; every recipient uses
+        // the same checked source list. Validate the whole draft again below.
+        guard let first = receivers.first else { throw Problem.split }
+        try MaskStackEdit.apply(.set(target:first.id,entries:folder.maskStencils),in:&draft)
+        for row in receivers.dropFirst() {
+            guard let i = draft.layerIndex(row.id) else { throw Problem.members }
+            draft.layers[i].installMaskStack(folder.maskStencils)
+        }
+        try ProjectFile.validate(draft)
+        project = draft
+        return receivers.count
+    }
+
+    static func depthSummary(for id:UUID, in project:Project) -> String {
+        guard project.camera.multiplane?.enabled == true else { return "多平面未开启" }
+        let distances = project.planeDistances()
+        let children = Set(project.descendants(ofLayer:id))
+        let planes = Set(project.layers.lazy.filter { children.contains($0.id) && $0.isRenderable }
+            .compactMap { distances[$0.id] }).sorted()
+        let values = planes.prefix(8).map { String($0) }.joined(separator:" / ")
+        let anchor = distances[id] ?? MultiplaneCamera.reference
+        let detail = planes.isEmpty ? "" : " · " + values + (planes.count > 8 ? " …" : "") + " m"
+        return "整组深度 \(anchor) m · 组内 \(planes.count) 个景深平面" + detail
+    }
+
+    /// Include raw members of silhouette folders in image validation, residency
+    /// and the read-only AI cache report, even if a child eye is turned off.
+    static func memberSourceIDs(in p: Project) -> Set<UUID> {
+        var ids = Set<UUID>(), groups = Set<UUID>()
+        for layer in p.layers {
+            for rule in layer.memberMask?.rules ?? [] where rule.role != .skip {
+                if rule.role.silhouettes { groups.insert(rule.child) }
+                else { ids.insert(rule.child) }
+            }
+        }
+        if !groups.isEmpty {
+            for source in p.layers {
+                if let parent = source.parentID, groups.contains(parent) { ids.insert(source.id) }
+            }
+        }
+        return ids
+    }
+
+    /// The serial GPU scratch set scales with nesting, not sibling count.
+    /// The old, ungrouped renderer has no extra constraints.
+    static let maxDepth = 8
+    static func validate(_ p: Project) throws {
+        try validateHierarchy(p)
+        if p.layers.contains(where:{ $0.memberMask != nil }) {
+            _ = try MemberMask.resolve(p.sortedLayers)
+            let ids = memberSourceIDs(in:p)
+            let images = Set(p.layers.filter { $0.kind == .image && ids.contains($0.id) }.compactMap { $0.assetID })
+            for asset in images {
+                guard let data = p.assets.first(where:{ $0.id == asset })?.pngBase64,
+                      MaskStackEdit.validPNG(data) else { throw MaskStackEdit.Problem.png }
+            }
+        }
+    }
+    private static func validateHierarchy(_ p: Project) throws {
+        guard p.layers.contains(where: { $0.isolatedGroup == true }) else { return }
+        var map = [UUID:Layer]()
+        for l in p.layers {
+            guard map.updateValue(l, forKey:l.id) == nil else { throw Problem.hierarchy }
+            if l.isolatedGroup == true {
+                guard l.kind == .group, l.stageLane == nil, l.jointPatch == nil else { throw Problem.target }
+            }
+        }
+        for layer in p.layers where layer.isRenderable || layer.isolatedGroup == true {
+            var node = layer
+            var visited = Set([node.id])
+            var level = layer.isolatedGroup == true ? 1 : 0
+            while let parent = node.parentID {
+                guard let next = map[parent], visited.insert(parent).inserted else {
+                    if level != 0 { throw Problem.hierarchy }
+                    break
+                }
+                if next.isolatedGroup == true {
+                    level += 1
+                    guard level <= maxDepth else { throw Problem.hierarchy }
+                }
+                node = next
+            }
+        }
+    }
+
+    /// Treat each isolated container as one item at the stacking position of
+    /// the folder. Non-isolated subgroups retain the existing flat ordering.
+    static func arranged(_ sorted: [Layer]) -> [Layer] {
+        guard sorted.contains(where: { $0.isolatedGroup == true }) else { return sorted.filter(\.isRenderable) }
+        var index = [UUID:Layer]()
+        for layer in sorted { index[layer.id] = layer }
+        var inside = [UUID:[Layer]](), top = [Layer]()
+        for layer in sorted where layer.isRenderable || layer.isolatedGroup == true {
+            var cursor = layer
+            var owner: UUID?
+            var seen = Set([layer.id])
+            while let id = cursor.parentID, seen.insert(id).inserted, let p = index[id] {
+                if p.isolatedGroup == true { owner = id; break }
+                cursor = p
+            }
+            if let owner { inside[owner, default:[]].append(layer) } else { top.append(layer) }
+        }
+        var result = [Layer]()
+        func emit(_ items: [Layer], _ level:Int) {
+            guard level <= maxDepth else { return }
+            for l in items {
+                if l.isolatedGroup == true { emit(inside[l.id] ?? [],level+1) }
+                else { result.append(l) }
+            }
+        }
+        emit(top,0)
+        return result
+    }
+
+    struct Span {
+        let layer: Layer
+        let range: Range<Int>
+        let level: Int
+    }
+
+    /// Outer-first spans shared by stills and native drawing. Reversed order
+    /// lets the web exporter wrap already-written layers without changing any
+    /// pre-existing layer index, skinning track, or stencil source slot.
+    static func spans(_ p: Project, order: [Layer]) throws -> [Span] {
+        guard p.layers.contains(where: { $0.isolatedGroup == true }) else { return [] }
+        try validateHierarchy(p)
+        let layers = p.layers.contains(where:{ $0.memberMask != nil }) ? try MemberMask.resolve(p.sortedLayers) : p.layers
+        let index = Dictionary(uniqueKeysWithValues:layers.map { ($0.id,$0) })
+        var spans = [Span](), slots = [UUID:Int]()
+        for (i,layer) in order.enumerated() {
+            var groups = [Layer]()
+            var cursor = layer, seen = Set([layer.id])
+            while let id = cursor.parentID, seen.insert(id).inserted, let parent = index[id] {
+                if parent.isolatedGroup == true { groups.append(parent) }
+                cursor = parent
+            }
+            for (level,folder) in groups.reversed().enumerated() {
+                var start = i
+                if let slot = slots[folder.id] {
+                    guard spans[slot].range.upperBound == i else { throw Problem.hierarchy }
+                    start = spans[slot].range.lowerBound
+                    spans[slot] = Span(layer:folder,range:start..<(i+1),level:level)
+                } else {
+                    slots[folder.id] = spans.count
+                    spans.append(Span(layer:folder,range:start..<(i+1),level:level))
+                }
+            }
+        }
+        return spans
+    }
+}
+
+/// A mask references *uncomposited* artwork, not another stack. This keeps
+/// evaluation bounded, independent of z-order, and impossible to recurse.
+enum MaskStackEdit {
+    enum Edit {
+        case set(target: UUID, entries: [MaskStencil])
+        case clear(target: UUID)
+    }
+    enum Problem: LocalizedError {
+        case target, owner, settings, source, nested, png, fillOnly
+        var errorDescription: String? {
+            switch self {
+            case .target: return "选择图像、矢量、文字或隔离合成组作为受蒙版影响的内容；缝补层和粒子不支持组合蒙版。"
+            case .owner: return "请在来源工程编辑引用图层。"
+            case .settings: return "请选择 1 至 8 个不重复的蒙版源，强度为 0 至 100%。"
+            case .source: return "蒙版源须为矢量或未变形的 PNG；不支持缝补、特效和多骨骼位图。"
+            case .nested: return "不能以自身或另一层的蒙版结果作为蒙版源。"
+            case .png: return "蒙版源的 PNG 素材缺失或无效。"
+            case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
+            }
+        }
+    }
+
+    @discardableResult static func apply(_ edit: Edit, in p: inout Project) throws -> UUID {
+        let id: UUID
+        switch edit { case .set(let key, _), .clear(let key): id = key }
+        guard let i = p.layerIndex(id), (p.layers[i].isRenderable || p.layers[i].isolatedGroup == true), p.layers[i].jointPatch == nil
+        else { throw Problem.target }
+        let linked = Set(p.linkedSceneList.flatMap { $0.layers.values })
+        guard !linked.contains(id) else { throw Problem.owner }
+        switch edit {
+        case .clear:
+            guard p.layers[i].memberMask?.seed != .stack else { throw MemberMask.Problem.seed }
+            p.layers[i].installMaskStack([])
+        case .set(_, let entries):
+            guard !entries.isEmpty, entries.count <= MaskStencil.limit else { throw Problem.settings }
+            guard !entries.contains(where: { linked.contains($0.source) }) else { throw Problem.owner }
+            guard !p.layers.contains(where: { $0.maskStencils.contains(where: { $0.source == id }) }) else { throw Problem.nested }
+            var draft = p
+            draft.layers[i].installMaskStack(entries)
+            if draft.layers.contains(where:{ $0.memberMask != nil }) { try GroupCompositeEdit.validate(draft) }
+            try validate(draft)
+            for entry in entries {
+                guard let source = draft.layer(entry.source), !source.effectSettings.isActive else { throw Problem.source }
+                if source.kind == .image {
+                    guard !source.deformsBitmap else { throw Problem.source }
+                    guard let png = draft.assets.first(where: { $0.id == source.assetID })?.pngBase64,
+                          validPNG(png) else { throw Problem.png }
+                }
+            }
+            p = draft
+        }
+        return id
+    }
+
+    static func validPNG(_ text: String) -> Bool {
+        guard text.utf8.count <= 64 * 1024 * 1024, let data = Data(base64Encoded:text),
+              data.count >= 45, data.starts(with:[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]),
+              data.suffix(8).starts(with:[73,69,78,68]) else { return false }
+        let w = data[16..<20].reduce(0) { $0 * 256 + Int($1) }
+        let h = data[20..<24].reduce(0) { $0 * 256 + Int($1) }
+        return (1...16384).contains(w) && (1...16384).contains(h) && w*h <= 67_108_864
+    }
+
+    static func validate(_ p: Project) throws {
+        guard p.layers.contains(where: { $0.maskStack != nil }) else { return }
+        var layers = [UUID: Layer]()
+        for l in p.layers {
+            guard layers.updateValue(l, forKey:l.id) == nil else { throw Problem.source }
+        }
+        let assets = Set(p.assets.map(\.id))
+        for l in p.layers {
+            guard let entries = l.maskStack else {
+                // A legacy mask must not be able to silently nest a v2 stack.
+                if let source = l.maskLayerID, layers[source]?.maskStack != nil { throw Problem.nested }
+                continue
+            }
+            guard (l.isRenderable || (l.kind == .group && l.isolatedGroup == true)), l.kind != .particle, l.jointPatch == nil else { throw Problem.target }
+            guard !entries.isEmpty, entries.count <= MaskStencil.limit, entries.first?.source == l.maskLayerID,
+                  Set(entries.map(\.source)).count == entries.count, entries.allSatisfy({ (0...1).contains($0.opacity) })
+            else { throw Problem.settings }
+            for entry in entries {
+                guard let source = layers[entry.source], source.jointPatch == nil else { throw Problem.source }
+                guard source.id != l.id, source.maskLayerID == nil, source.maskStack == nil else { throw Problem.nested }
+                guard !entry.beginsProduct else { throw Problem.settings }
+                if entry.excludeStrokes == true && (source.kind != .vector || source.effectSettings.isActive) {
+                    throw Problem.fillOnly
+                }
+                switch source.kind {
+                case .vector: guard source.art?.isEmpty == false else { throw Problem.source }
+                case .image:
+                    guard !source.hasCurvers, !source.deformsBitmap, !source.bounds.isEmpty else { throw Problem.source }
+                    guard let id = source.assetID, assets.contains(id) else { throw Problem.png }
+                default: throw Problem.source
+                }
+            }
+        }
+    }
+}
+
+// MARK: - File compatibility
+
+// Swift's synthesized Decodable ignores stored-property defaults. Earlier v1 files
+// can omit these later, opt-in switches. Keep every original field and wire name.
+extension CameraAnimation {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        zoom = try c.decode(Track.self, forKey: .zoom)
+        x = try c.decode(Track.self, forKey: .x)
+        y = try c.decode(Track.self, forKey: .y)
+        useTrackCenter = try c.decodeIfPresent(Bool.self, forKey: .useTrackCenter) ?? false
+        multiplane = try c.decodeIfPresent(MultiplaneCamera.self, forKey: .multiplane)
+        exposure = try c.decodeIfPresent(FilmExposure.self, forKey: .exposure)
+        try exposure?.validate()
+        subjectCues = try c.decodeIfPresent([SubjectCameraCue].self,forKey:.subjectCues)
+        smartChannels = try c.decodeIfPresent([SmartChannelTrack].self, forKey: .smartChannels)
+    }
+}
+
+extension Bone {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(id: c.decode(UUID.self, forKey: .id), name: c.decode(String.self, forKey: .name),
+                      parentID: c.decodeIfPresent(UUID.self, forKey: .parentID), head: c.decode(Vec2.self, forKey: .head),
+                      length: c.decode(Double.self, forKey: .length), restAngle: c.decode(Double.self, forKey: .restAngle),
+                      bendSign: c.decode(Double.self, forKey: .bendSign), colorHex: c.decode(String.self, forKey: .colorHex),
+                      tags: c.decode([String].self, forKey: .tags), anim: c.decode(BoneAnimation.self, forKey: .anim),
+                      dynamics: c.decodeIfPresent(BoneDynamics.self, forKey: .dynamics),
+                      constraints: c.decodeIfPresent(AngleConstraint.self, forKey: .constraints),
+                      ikTargetID: c.decodeIfPresent(UUID.self, forKey: .ikTargetID),
+                      isIKTarget: c.decodeIfPresent(Bool.self, forKey: .isIKTarget) ?? false)
+        controlLabel = try c.decodeIfPresent(String.self, forKey: .controlLabel)
+        ikChain = try c.decodeIfPresent(IKChain.self, forKey: .ikChain)
+        parentCuts = try c.decodeIfPresent([BoneParentCut].self, forKey: .parentCuts)
+        ikLocked = try c.decodeIfPresent(Bool.self, forKey: .ikLocked)
+        fkFollow = try c.decodeIfPresent(FKFollowSpec.self,forKey:.fkFollow)
+        smartChannels = try c.decodeIfPresent([SmartChannelTrack].self, forKey: .smartChannels)
+    }
+}
+
+/// Common import gate for the project library, Files, iCloud and the JSON inside a pack.
+/// Validation is non-destructive: never "repair" references by dropping layers or sounds.
+enum ProjectFile {
+    enum ReadError: LocalizedError {
+        case newerVersion(Int), invalidCanvas, duplicateIDs, invalidLayerComps, invalidRigidBind, invalidFKFollow, invalidSubjectCue, invalidPhotoDefocus, invalidTraceAppearance
+        case invalidLayerProduction, invalidControlLabel, invalidPointRig
+        var errorDescription: String? {
+            switch self {
+            case .newerVersion(let version): return "工程格式 v\(version) 较新，请升级 Animuse 后打开。"
+            case .invalidCanvas: return "工程的画布尺寸、帧率或时长无效。"
+            case .invalidControlLabel: return "控制骨标牌无效：请使用 1–40 字的单行文字。"
+            case .invalidLayerProduction: return "图层制作标签、注释或颜色无效。"
+            case .invalidTraceAppearance: return "洋葱皮颜色或透明度无效。"
+            case .invalidPhotoDefocus: return "摄影景深的焦距、光圈或感光面宽度无效。"
+            case .invalidSubjectCue: return "镜头跟随的时间、范围或图层引用无效。"
+            case .invalidFKFollow: return "实时错帧跟随的来源、时间、混合或环路无效。"
+            case .invalidRigidBind: return "针骨或保姿绑定的骨骼引用、图像或逆矩阵无效。"
+            case .invalidPointRig: return "逐点绑定的骨骼、锚点或柔性骨骼范围无效。"
+            case .invalidLayerComps: return "图层组合的名称、数量、标识或显隐记录无效。"
+            case .duplicateIDs: return "工程中存在重复的图层、骨骼或素材标识。"
+            }
+        }
+    }
+
+    static func decode(_ data: Data) throws -> Project {
+        let project = try JSONDecoder().decode(Project.self, from: data)
+        try validate(project)
+        return project
+    }
+
+    static func validate(_ project: Project) throws {
+        var effectBudget = 65_536
+        for layer in project.layers where layer.effects?.keys != nil {
+            effectBudget -= layer.effects?.keys?.count ?? 0
+            guard effectBudget >= 0, [.vector,.text,.image].contains(layer.kind), layer.jointPatch == nil else {
+                throw LayerEffects.Failure.invalid
+            }
+            try layer.effects?.validateKeys()
+        }
+        try project.mohoOrigin?.validate()
+        if let range = project.previewRange, !range.valid(clock:project.frameClock,duration:project.duration) {
+            throw ReadError.invalidCanvas
+        }
+        try project.filmMaster?.validate()
+        if let seconds = project.renderCheckpointSeconds, !(1...600).contains(seconds) {
+            throw ReadError.invalidCanvas
+        }
+        guard project.version <= 2 else { throw ReadError.newerVersion(project.version) }
+        guard (project.version <= 1 && project.frameRateDenominator == nil) ||
+              (project.version == 2 && project.frameRateDenominator == 1001 && [24,30,60].contains(project.fps))
+        else { throw ReadError.invalidCanvas }
+        guard project.canvasWidth > 0, project.canvasHeight > 0,
+              project.canvasWidth <= Double(Int32.max), project.canvasHeight <= Double(Int32.max),
+              project.fps > 0, project.fps <= Int(Int32.max), project.duration > 0,
+              project.duration * Double(project.fps) < Double(Int.max) else { throw ReadError.invalidCanvas }
+        guard Set(project.layers.map(\.id)).count == project.layers.count,
+              Set(project.bones.map(\.id)).count == project.bones.count,
+              Set(project.assets.map(\.id)).count == project.assets.count else { throw ReadError.duplicateIDs }
+        for bone in project.bones {
+            if let label = bone.controlLabel, !Bone.validControlLabel(label) { throw ReadError.invalidControlLabel }
+        }
+        if project.bones.contains(where: { $0.fkFollow != nil }) {
+            try FKFollowSpec.validateGraph(project.bones)
+        }
+        if let follow = project.camera.subjectCues,
+           !SubjectCameraCue.valid(follow,layers:Set(project.layers.map(\.id))) {
+            throw ReadError.invalidSubjectCue
+        }
+        if let optics=project.camera.multiplane?.photoDefocus,(!optics.valid || !optics.validKeys) { throw ReadError.invalidPhotoDefocus }
+        if let appearance=project.traceAppearance,!appearance.valid { throw ReadError.invalidTraceAppearance }
+        try CurveDeck.validate(project.curveGroups)
+        let comps = project.layerCompList
+        // Old layer IDs may legitimately disappear after a local deletion or
+        // source refresh. They never match new layers with the same name.
+        guard comps.count <= LayerComp.maxCount,
+              Set(comps.map(\.id)).count == comps.count,
+              Set(comps.map { LayerComp.nameKey($0.name) }).count == comps.count,
+              comps.allSatisfy({ LayerComp.cleanName($0.name) == $0.name &&
+                  (1...LayerComp.maxLayers).contains($0.visibility.count) }),
+              (project.layerCompRestore?.count ?? 0) <= LayerComp.maxLayers
+        else { throw ReadError.invalidLayerComps }
+        try project.camera.multiplane?.camera3D?.validate()
+        try project.camera.exposure?.validate()
+        try project.camera.multiplane?.stereo?.validate()
+        try GroupCompositeEdit.validate(project)
+        try MaskStackEdit.validate(project)
+        try project.validatePathFollows()
+        try project.validatePaintStyles()
+        for link in project.linkedSceneList where link.dependencies != nil { try link.validateDependencies() }
+        try LinkedScene.validatePlateMappings(project.linkedSceneList)
+        try project.validateActionInstances()
+        try project.validateRigSets()
+        try project.validateIKChains()
+        var laneRoots = Set<UUID>(), laneClips = Set<UUID>()
+        let laneSources = Set((project.audioArrangement?.clips ?? []).map(\.id))
+        try project.validateSharedCurvers()
+        let curverBoneIDs = Set(project.bones.map(\.id))
+        let curverMaskIDs = Set(project.layers.flatMap { $0.maskStencils.map(\.source) })
+        try SmartChannelTrack.validate(project.camera.smartChannels, bones: curverBoneIDs)
+        for bone in project.bones where bone.smartChannels != nil {
+            try SmartChannelTrack.validate(bone.smartChannels, bones: curverBoneIDs, bone: bone.id)
+        }
+        var windows = 0
+        for layer in project.layers {
+            if let patch = layer.jointPatch, patch.liveFill == true {
+                windows += 1
+                guard windows <= 128 else { throw JointPatchSpec.Invalid() }
+                try patch.validateWindow(layer,in:project)
+            }
+            if let block = layer.timelineBlock, !block.valid || layer.stageLane?.clip != nil {
+                throw ReadError.invalidLayerProduction
+            }
+            if let production = layer.production, !production.valid { throw ReadError.invalidLayerProduction }
+            if layer.smartChannels != nil { try SmartChannelTrack.validate(layer.smartChannels, bones: curverBoneIDs, layer: layer) }
+            if layer.smartShapes != nil { try layer.validateSmartShapes(bones: curverBoneIDs) }
+            if let lane = layer.stageLane {
+                try lane.validate(storage: layer)
+                if let root = lane.root {
+                    guard curverBoneIDs.contains(root), laneRoots.insert(root).inserted else { throw StageLane.Problem.source }
+                }
+                if let clip = lane.clip {
+                    guard laneSources.contains(clip), laneClips.insert(clip).inserted else { throw StageLane.Problem.source }
+                }
+            }
+            if let art = layer.art, art.hasPointLabels {
+                guard layer.kind == .vector else { throw VectorPointError.layer }
+                try art.validatePointLabels()
+            }
+            if let art = layer.art, art.hasInk {
+                guard layer.kind == .vector else { throw InkError.shape }
+                try art.validateInk()
+            }
+            if let art = layer.art, art.hasArtTracks {
+                guard layer.kind == .vector else { throw LiquidShapeError.layer }
+                try art.validateArtTracks()
+            }
+            if let art = layer.art, art.hasLiquidShapes {
+                guard layer.kind == .vector else { throw LiquidShapeError.layer }
+                try art.validateLiquidShapes()
+            }
+            try MediaIdentity.validateLeaf(layer.portableLeaf, stamp:layer.externalMedia)
+            if let media = layer.externalMedia {
+                guard layer.kind == .image || (layer.kind == .switchLayer && layer.mediaSamples != nil)
+                else { throw AudioArrangement.Problem.invalidSource }
+                try media.validate()
+            }
+            if let samples = layer.mediaSamples {
+                guard layer.kind == .switchLayer, layer.meshStage == nil else { throw AudioArrangement.Problem.invalidSource }
+                try samples.validate()
+            }
+            if let sample = layer.sourceSample {
+                guard layer.kind == .image, (0..<180).contains(sample) else { throw AudioArrangement.Problem.invalidSource }
+            }
+            if let mesh = layer.meshStage {
+                guard layer.kind == .switchLayer, mesh.checksums.count == mesh.frames else {
+                    throw MeshStage.Failure.geometry
+                }
+                try mesh.validate()
+            }
+            if layer.hasPointRig {
+                let palette = layer.boundBoneIDs, count = layer.flexibleBoneCount ?? palette.count
+                guard layer.kind == .vector, layer.bindingMode == .smooth, (1...60).contains(palette.count),
+                      (0...palette.count).contains(count), Set(palette).count == palette.count,
+                      palette.allSatisfy(curverBoneIDs.contains), let art = layer.art
+                else { throw ReadError.invalidPointRig }
+                for shape in art.shapes {
+                    guard let slots = shape.pointRig else { continue }
+                    guard slots.count == shape.commands.count, slots.allSatisfy({
+                        ($0 == -2 && count > 0) || $0 == -1 || palette.indices.contains($0)
+                    }) else { throw ReadError.invalidPointRig }
+                }
+            }
+            if layer.hasPoseOffsets || layer.pinOverlayCount != nil {
+                let ordinary = layer.skinBaseIDs
+                guard (layer.kind == .vector || layer.kind == .image), !layer.hasPointRig,
+                      layer.boundBoneIDs.count <= 60, Set(layer.boundBoneIDs).count == layer.boundBoneIDs.count,
+                      layer.boundBoneIDs.allSatisfy(curverBoneIDs.contains)
+                else { throw ReadError.invalidRigidBind }
+                if layer.kind == .image {
+                    guard !layer.bounds.isEmpty, layer.bounds.width <= 200_000, layer.bounds.height <= 200_000,
+                          !curverMaskIDs.contains(layer.id) || !layer.deformsBitmap,
+                          let source = project.assets.first(where:{ $0.id == layer.assetID }),
+                          MaskStackEdit.validPNG(source.pngBase64) else { throw ReadError.invalidRigidBind }
+                }
+                func validInverse(_ inverse: AffineTransform) -> Bool {
+                    inverse.array.allSatisfy { abs($0) <= 1e8 } && abs(inverse.a*inverse.d - inverse.b*inverse.c) > 1e-10
+                }
+                if let inverse = layer.rigidBindOffset {
+                    guard layer.bindingMode == .rigid, ordinary.count == 1, validInverse(inverse),
+                          layer.smoothBindOffsets == nil else { throw ReadError.invalidRigidBind }
+                }
+                if let offsets = layer.smoothBindOffsets {
+                    guard layer.bindingMode == .smooth, (2...4).contains(offsets.count),
+                          offsets.count == ordinary.count, offsets.allSatisfy(validInverse) else { throw ReadError.invalidRigidBind }
+                }
+                if let n = layer.pinOverlayCount {
+                    guard (1...Layer.maxOverlayPins).contains(n), layer.overlayPins.count == n,
+                          layer.tags.contains("local-rig:weighted"), !layer.hasCurvers,
+                          layer.overlayPins.allSatisfy({ id in
+                              guard let bone = project.bone(id), bone.tags.contains("local-rig:pin"),
+                                    bone.parentID == nil, bone.parentCuts == nil, bone.length == 0,
+                                    bone.localPinRadius != nil else { return false }
+                              return true
+                          }), !ordinary.contains(where:{ project.bone($0)?.tags.contains("local-rig:pin") == true })
+                    else { throw ReadError.invalidRigidBind }
+                }
+            }
+            if layer.hasCurvers {
+                if layer.kind == .image && curverMaskIDs.contains(layer.id) { throw CurverError.image }
+                if layer.warpCage != nil && layer.kind == .image {
+                    guard let image = project.assets.first(where: { $0.id == layer.assetID }),
+                          MaskStackEdit.validPNG(image.pngBase64) else { throw CurverError.image }
+                }
+                try layer.validateCurvers(bones: curverBoneIDs)
+            }
+            guard let track = layer.pointAnimation else { continue }
+            guard layer.kind == .vector, let art = layer.art else { throw VectorPointError.layer }
+            try track.validate(for: art)
+        }
+        try project.audio?.externalMedia?.validate()
+        try MediaIdentity.validateLeaf(project.audio?.portableLeaf, stamp:project.audio?.externalMedia)
+        try project.audioArrangement?.validate()
+        let stems = project.audioArrangement?.clips ?? []
+        var pitched = Set<UUID>()
+        for layer in project.layers {
+            guard let play = layer.stageLane?.playback, let cut = play.window, let id = cut.sound else { continue }
+            let stem = stems.first { $0.id == id }
+            if cut.pitchFrames != nil {
+                guard let stem, let media = layer.mediaSamples, layer.externalMedia != nil,
+                      pitched.insert(id).inserted, play.offset == 0, !play.loop, play.clock?.steps.isEmpty != false,
+                      let span = layer.stageLane?.span, stem.start == span.start,
+                      stem.playbackLength <= span.end-span.start + 2.00001/48_000,
+                      cut.matchesPitch(stem,media:media,rate:play.rate)
+                else { throw StageLane.Problem.paired }
+            } else if stem?.stretchedSamples != nil { throw StageLane.Problem.paired }
+        }
+        for clip in stems {
+            try clip.source.externalMedia?.validate()
+            try MediaIdentity.validateLeaf(clip.source.portableLeaf, stamp:clip.source.externalMedia)
+        }
+        if let lines = project.voiceCues {
+            guard lines.count <= 24, Set(lines.map(\.id)).count == lines.count, lines.allSatisfy(\.valid)
+            else { throw AudioArrangement.Problem.invalidClip }
+        }
+        if let mic = project.microphoneDial, mic.input != .level || !mic.valid { throw AudioArrangement.Problem.invalidClip }
+        if let pad = project.controllerDial, pad.input == .level || !pad.valid { throw AudioArrangement.Problem.invalidClip }
+    }
+
+    static func isFileName(_ text: String) -> Bool {
+        !text.isEmpty && text != "." && text != ".." && !text.contains("/") && !text.contains("\\") && !text.contains("\0")
+    }
+}
+
+// MARK: - Non-destructive master edit decision list
+//
+// Keep this wire model beside Project so small, explicit-source decoders also
+// preserve the EDL when saving an unrelated edit. No callback, path, script or
+// document identifier is serialized. Imported shots are frozen pack bytes.
+// The editor's own project (source 0) stays live. Structural validation never
+// opens an embedded pack, even if an untrusted archive contains nested EDLs.
+public struct FilmMaster: Codable, Hashable {
+    static let maxSources = 32, maxCuts = 1024, byteLimit = 96 * 1024 * 1024
+    struct Source: Codable, Hashable {
+        let name: String
+        let frames: Int
+        let hasAudio: Bool
+        let pack: Data
+    }
+    struct Cut: Codable, Hashable {
+        var source: Int
+        var start: Int
+        var count: Int
+        var scene: String
+        var gain: Double = 1
+        /// J and L cuts extend the soundtrack, not the picture or scene clock.
+        var lead = 0, tail = 0, fadeIn = 0, fadeOut = 0
+    }
+    enum Problem: LocalizedError {
+        case source, range, limit, audio, title, stale, empty, noChange, format, nesting, mix
+        var errorDescription: String? {
+            switch self {
+            case .source: return "镜头源无效或已变化。请重新选取完整的 Animuse 工程包。"
+            case .range: return "请检查镜头位置和源帧范围。入点从 0 开始，出点不包含在内。"
+            case .limit: return "母时间轴最多 60 分钟、1,024 镜；最多 32 个外部源，共 96 MiB。"
+            case .audio: return "增益须在 0–2；先入、延出须有源余量；淡入与淡出不可交叠。最多同时混合 8 条声音。"
+            case .title: return "场次名须为 1–50 个单行字符。"
+            case .stale: return "工程已修改，请重新打开母时间轴。"
+            case .empty: return "母时间轴还没有镜头。"
+            case .noChange: return "没有产生新的剪辑。"
+            case .format: return "镜头须使用相同画布、相同的精确帧率（1–60 fps）。"
+            case .nesting: return "请导入单镜头工程包，不能嵌套母时间轴。"
+            case .mix: return "音频未发布或无法读取。请重新应用混音，或选择无声导出。"
+            }
+        }
+    }
+    let fps: Int
+    var sources: [Source] = []
+    var cuts: [Cut] = []
+    var frameRateDenominator: Int? = nil
+    var frameClock: FrameClock { FrameClock(nominal:fps,denominator:frameRateDenominator) }
+    var frames: Int {
+        cuts.reduce(0) { min(216_001, $0 + min(216_001, max(0, $1.count))) }
+    }
+    static func nameOK(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 512 && name.count <= 50 &&
+        name.trimmingCharacters(in:.whitespacesAndNewlines) == name &&
+        name.rangeOfCharacter(from:.controlCharacters) == nil &&
+        !name.contains("://") && !name.contains("\u{2028}") && !name.contains("\u{2029}")
+    }
+    static func sourceFrames(_ p: Project) throws -> Int {
+        guard (1...60).contains(p.fps), p.duration > 0, p.duration <= 3600,
+              let n = p.frameClock.count(seconds:p.duration) else { throw Problem.format }
+        return max(1,n)
+    }
+
+    /// The current timeline is allowed to change after the EDL has been
+    /// saved. Never make the whole document unreadable because its cut is
+    /// now offline. Resolve source 0 against the live picture before use.
+    func validate(in project: Project? = nil) throws {
+        guard (1...60).contains(fps), frameRateDenominator == nil ||
+              (frameRateDenominator == 1001 && [24,30,60].contains(fps)) else { throw Problem.format }
+        if let project, frameClock != project.frameClock { throw Problem.format }
+        guard sources.count <= Self.maxSources, cuts.count <= Self.maxCuts,
+              frames <= (frameClock.count(seconds:3600) ?? 0) else { throw Problem.limit }
+        var budget = Self.byteLimit
+        for s in sources {
+            guard !s.pack.isEmpty, s.pack.count <= budget else { throw Problem.limit }
+            budget -= s.pack.count
+            guard Self.nameOK(s.name), (1...(fps*3600)).contains(s.frames) else { throw Problem.source }
+        }
+        var cursor = 0
+        var changes = [(Int,Int)]()
+        let total = frames
+        for c in cuts {
+            guard (0...sources.count).contains(c.source) else { throw Problem.source }
+            guard Self.nameOK(c.scene) else { throw Problem.title }
+            let available: Int
+            if c.source == 0 { available = try project.map(Self.sourceFrames) ?? (fps * 3600) }
+            else { available = sources[c.source-1].frames }
+            guard (0..<available).contains(c.start), c.count > 0, c.count <= available - c.start else { throw Problem.range }
+            guard (0...2).contains(c.gain), (0...c.start).contains(c.lead),
+                  (0...(available - c.start - c.count)).contains(c.tail),
+                  (0...available).contains(c.fadeIn), (0...available).contains(c.fadeOut),
+                  c.fadeIn + c.fadeOut <= c.lead + c.count + c.tail else { throw Problem.audio }
+            if c.gain > 0 && (c.source == 0 || sources[c.source-1].hasAudio) {
+                changes.append((max(0, cursor - c.lead),1))
+                changes.append((min(total, cursor + c.count + c.tail),-1))
+            }
+            cursor += c.count
+        }
+        changes.sort { a,b in a.0 == b.0 ? a.1 < b.1 : a.0 < b.0 }
+        var voices = 0
+        for event in changes {
+            voices += event.1
+            guard voices <= 8 else { throw Problem.audio }
+        }
+    }
+
+    func index(at frame: Int) -> (cut: Int, source: Int, frame: Int)? {
+        guard frame >= 0, frame < frames else { return nil }
+        var remaining = frame
+        for (i,c) in cuts.enumerated() {
+            guard (1...216000).contains(c.count), (0...216000).contains(c.start) else { return nil }
+            if remaining < c.count { return (i, c.source, c.start + remaining) }
+            remaining -= c.count
+        }
+        return nil
+    }
+}
+
+extension Project {
+    /// Validate the complete proposed edit before it can replace a valid one.
+    /// No undo entry or media read is needed on failure.
+    mutating func editFilmMaster(_ body: (inout FilmMaster) throws -> Void) throws {
+        var m = filmMaster ?? FilmMaster(fps:fps,frameRateDenominator:frameRateDenominator)
+        try body(&m)
+        try m.validate(in:self)
+        let next = m.sources.isEmpty && m.cuts.isEmpty ? nil : m
+        guard next != filmMaster else { throw FilmMaster.Problem.noChange }
+        filmMaster = next
+    }
+    mutating func masterInsert(source:Int, start:Int, count:Int, at:Int, scene:String) throws {
+        try editFilmMaster { m in
+            guard (0...m.cuts.count).contains(at) else { throw FilmMaster.Problem.range }
+            m.cuts.insert(.init(source:source,start:start,count:count,scene:scene),at:at)
+        }
+    }
+    mutating func masterMove(from:Int, to:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(from), m.cuts.indices.contains(to) else { throw FilmMaster.Problem.range }
+            let c = m.cuts.remove(at:from); m.cuts.insert(c,at:to)
+        }
+    }
+    mutating func masterRemove(at:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at) else { throw FilmMaster.Problem.range }
+            m.cuts.remove(at:at)
+        }
+    }
+    mutating func masterTrim(at:Int, start:Int, count:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at) else { throw FilmMaster.Problem.range }
+            m.cuts[at].start = start; m.cuts[at].count = count
+        }
+    }
+    mutating func masterSound(at:Int, gain:Double, lead:Int, tail:Int, fadeIn:Int, fadeOut:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at) else { throw FilmMaster.Problem.range }
+            m.cuts[at].gain = gain; m.cuts[at].lead = lead; m.cuts[at].tail = tail
+            m.cuts[at].fadeIn = fadeIn; m.cuts[at].fadeOut = fadeOut
+        }
+    }
+    mutating func masterScene(at:Int, scene:String) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at) else { throw FilmMaster.Problem.range }
+            m.cuts[at].scene = scene
+        }
+    }
+    /// Unused imported shots may be removed without changing any other
+    /// reference; a used source is never dropped under an existing cut.
+    mutating func masterDropSource(_ source:Int) throws {
+        try editFilmMaster { m in
+            guard source > 0, source <= m.sources.count,
+                  !m.cuts.contains(where: { $0.source == source }) else { throw FilmMaster.Problem.source }
+            m.sources.remove(at:source-1)
+            for i in m.cuts.indices where m.cuts[i].source > source { m.cuts[i].source -= 1 }
+        }
+    }
+    var masterSummary: String { masterSummary(start:0) }
+    func masterSummary(start: Int) -> String {
+        let m = filmMaster ?? FilmMaster(fps:fps,frameRateDenominator:frameRateDenominator)
+        var lines = ["母时间轴 · \(m.frameClock.label) fps · \(m.frames) 帧 · \(m.cuts.count) 镜 · 只读，未导出",
+                     "源0 当前时间线 \((try? FilmMaster.sourceFrames(self)) ?? 0) 帧 \(audio == nil ? "无声" : "有声")"]
+        for (i,s) in m.sources.enumerated() {
+            lines.append("源\(i+1) \(s.frames) 帧 \(s.hasAudio ? "有声" : "无声")")
+        }
+        if (try? m.validate(in:self)) == nil { lines.append("注意：源范围或帧率已变化，需修订后导出。") }
+        let first = min(m.cuts.count,max(0,start))
+        var cursor = 0
+        for (i,c) in m.cuts.enumerated() {
+            if i >= first && i < first+24 {
+                lines.append("镜\(i+1) index=\(i) @\(cursor) 源\(c.source) start=\(c.start) count=\(c.count) gain=\(c.gain) lead=\(c.lead) tail=\(c.tail) fadeIn=\(c.fadeIn) fadeOut=\(c.fadeOut)")
+            }
+            cursor += c.count
+        }
+        if m.cuts.count > first + 24 { lines.append("next=\(first + 24)") }
+        return lines.joined(separator:"\n")
+    }
+}
+
+extension Project {
+    mutating func masterDuplicate(at:Int, to:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at), (0...m.cuts.count).contains(to) else { throw FilmMaster.Problem.range }
+            let copy = m.cuts[at]
+            m.cuts.insert(copy, at:to)
+        }
+    }
+    /// A split must not reset an audible fade or lose a J/L handle. Refuse
+    /// points in an active fade instead of silently changing its envelope.
+    mutating func masterSplit(at:Int, offset:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at), offset > 0, offset < m.cuts[at].count else { throw FilmMaster.Problem.range }
+            var left = m.cuts[at], right = left
+            guard left.fadeIn <= left.lead + offset, right.fadeOut <= right.tail + right.count - offset else {
+                throw FilmMaster.Problem.audio
+            }
+            left.count = offset; left.tail = 0; left.fadeOut = 0
+            right.start += offset; right.count -= offset; right.lead = 0; right.fadeIn = 0
+            m.cuts[at] = left
+            m.cuts.insert(right, at:at+1)
+        }
+    }
+}
+
+extension FilmMaster {
+    /// Adjacent shots with the same title form one scene; a later return to
+    /// that set is a separate scene and is not moved accidentally.
+    func sceneBounds(at index: Int) throws -> Range<Int> {
+        guard cuts.indices.contains(index) else { throw Problem.range }
+        var first = index, end = index+1
+        while first > 0 && cuts[first-1].scene == cuts[index].scene { first -= 1 }
+        while end < cuts.count && cuts[end].scene == cuts[index].scene { end += 1 }
+        return first..<end
+    }
+}
+extension Project {
+    mutating func masterMoveScene(at:Int, direction:Int) throws {
+        try editFilmMaster { m in
+            guard direction == -1 || direction == 1 else { throw FilmMaster.Problem.range }
+            let selection = try m.sceneBounds(at:at)
+            let adjacent = try m.sceneBounds(at:direction < 0 ? selection.lowerBound - 1 : selection.upperBound)
+            let left = direction < 0 ? adjacent : selection, right = direction < 0 ? selection : adjacent
+            let moved = Array(m.cuts[right]) + Array(m.cuts[left])
+            m.cuts.replaceSubrange(left.lowerBound..<right.upperBound,with:moved)
+        }
+    }
+}
+
+/// One transaction for the Properties panel and reviewed director edits.
+extension Project {
+    func mayKeyEffect(_ layer:Layer) -> Bool {
+        [.vector,.text,.image].contains(layer.kind) && layer.jointPatch == nil &&
+        !linkedSceneList.contains { $0.layers.values.contains(layer.id) } &&
+        !layers.contains { l in l.maskStencils.contains { $0.source == layer.id && ($0.excludeStrokes == true || l.isolatedGroup == true) } }
+    }
+    mutating func changeLayerEffect(_ id:UUID, at t:Double, _ change:(inout LayerEffects)throws->Void) throws {
+        guard t.isFinite, (0...duration).contains(t), let i = layerIndex(id), mayKeyEffect(layers[i]) else {
+            throw LayerEffects.Failure.unavailable
+        }
+        var effects = layers[i].effectSettings
+        try change(&effects)
+        var draft = self
+        draft.layers[i].effects = effects.isActive ? effects : nil
+        try ProjectFile.validate(draft)
+        self = draft
     }
 }

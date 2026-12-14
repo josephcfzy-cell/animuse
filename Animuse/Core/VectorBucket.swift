@@ -1,0 +1,340 @@
+import Foundation
+
+/// All edits use a target-local seed. Only editable path commands or existing
+/// color fields are written to the project, never the temporary raster.
+enum VectorBucket {
+    enum Mode: String, CaseIterable, Identifiable {
+        case vector, trace = "", visible, canvas, recolor, swatch
+        var id: String { rawValue }
+        var isRecolor: Bool { self == .recolor || self == .swatch }
+        var title: String {
+            switch self {
+            case .vector: return "原线填色"
+            case .trace: return "本层描摹"
+            case .visible: return "跨层描摹"
+            case .canvas: return "画面描摹"
+            case .recolor: return "形状换色"
+            case .swatch: return "同色替换"
+            }
+        }
+    }
+    enum Problem: LocalizedError {
+        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim
+        var errorDescription: String? {
+            switch self {
+            case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
+            case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
+            case .seed: return "请点选远离边线的区域内部。"
+            case .open: return "这里与外部相连。请闭合缺口或略微增加补缝距离。"
+            case .complexity: return "线稿、填色面积或轮廓过于复杂，请缩小工作区域。"
+            case .protected: return "只替换实色填充。渐变和关联样式请用样式编辑器修改。"
+            case .profile: return "原线操作不处理动态笔触、遮罩或透视投影。请改用画面描摹。"
+            case .canvas: return "无法获取当前合成画面。请检查设备上的渲染器或改用本层描摹。"
+            case .occupied: return "这个位置已有填色。请选择形状换色或同色替换。"
+            case .trim: return "请点在有相交线的线尾、待切线段或要焊合的开口端点附近。"
+            }
+        }
+    }
+    private struct Segment { var a: Vec2; var b: Vec2; var thickness: Double }
+    private struct Edge: Hashable { let a: Int; let b: Int; let dir: Int }
+
+    static func srgb(_ color: String, alpha:Bool = false) -> Bool {
+        (color.utf8.count == 7 || (alpha && color.utf8.count == 9)) && color.first == "#" &&
+            color.utf8.dropFirst().allSatisfy {
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }
+    }
+    static func hasStroke(_ s:VectorShape) -> Bool {
+        guard s.opacity > 0.001, s.opacity.isFinite, s.strokeWidth > 0, s.strokeWidth.isFinite,
+              let hex = s.strokeHex, srgb(hex,alpha:true) else { return false }
+        return HexColor.parse(hex).a*s.opacity > 0.001
+    }
+    static func hasFill(_ s:VectorShape) -> Bool {
+        s.opacity > 0.001 && s.opacity.isFinite &&
+        (s.gradient != nil || s.paintStyle != nil || (srgb(s.fillHex,alpha:true) && HexColor.parse(s.fillHex).a*s.opacity > 0.001))
+    }
+
+    static func destination(_ layerID:UUID, time:Double, in p:Project, changeTopology:Bool) throws -> (Int,VectorArt) {
+        guard time >= 0, time.isFinite, time <= p.duration, let i = p.layerIndex(layerID),
+              p.layers[i].kind == .vector else { throw Problem.input }
+        let l = p.layers[i]
+        let art = l.art ?? VectorArt(shapes:[])
+        guard !art.hasLiquidShapes, !l.hasSmartShapes, art.shapes.count < 2048,
+              !changeTopology || (!l.hasPointKeys && l.weightOverrides?.isEmpty != false && !l.hasCurvers) else { throw Problem.input }
+        guard !l.tags.contains(where: { $0.hasPrefix("animuse:linked:") }), l.jointPatch == nil,
+              !p.linkedSceneList.contains(where: { $0.groupID == layerID || $0.layers.values.contains(layerID) }),
+              p.layer(l.parentID)?.meshStage == nil else { throw Problem.overlay }
+        return (i,art)
+    }
+
+    /// Same nonzero winding rule used by the native rasterizer and SVG.
+    /// A gradient on top of a solid is a protected hit, not a click-through.
+    private static func hit(_ art:VectorArt, _ seed:Vec2, rejectStroke:Bool) throws -> Int? {
+        var budget = 100_000
+        for i in art.shapes.indices.reversed() {
+            let s = art.shapes[i], fill = hasFill(s), line = rejectStroke && hasStroke(s)
+            guard fill || line else { continue }
+            let curves = try BucketCurve.read(s,shape:i,implicitClose:fill,hide:false)
+            let hidden = Set(s.ink?.hiddenEdges ?? [])
+            var winding = 0
+            for c in curves {
+                let flat = c.chords(0.035)
+                budget -= flat.count
+                guard budget > 0 else { throw Problem.complexity }
+                for part in flat {
+                    if line, !hidden.contains(c.command), c.command < s.commands.count,
+                       seed.distanceToSegment(part.a,part.b) <= s.strokeWidth/2 { throw Problem.seed }
+                    winding += BucketCurve.winding(seed,part.a,part.b)
+                }
+            }
+            if fill && winding != 0 { return i }
+        }
+        return nil
+    }
+    private static func solid(_ s:VectorShape) -> String? {
+        guard hasFill(s), s.gradient == nil, s.paintStyle == nil else { return nil }
+        let h = s.fillHex.uppercased()
+        return h.count == 7 ? h+"FF" : h
+    }
+
+    static func sample(layerID:UUID,seed:Vec2,time:Double,in p:Project) throws -> (index:Int,color:String,matches:Int) {
+        let (i,_) = try destination(layerID,time:time,in:p,changeTopology:false)
+        guard VectorPointAnimation.valid(seed), let art = p.layers[i].vectorArt(at:time),
+              let index = try hit(art,seed,rejectStroke:true) else { throw Problem.seed }
+        guard let value = solid(art.shapes[index]) else { throw Problem.protected }
+        return (index,art.shapes[index].fillHex,art.shapes.filter{solid($0) == value}.count)
+    }
+
+    static func mapping(_ layerID:UUID, pose:Pose) throws -> AffineTransform {
+        guard let target = pose.layerAt(layerID), pose.isVisible(target), target.boundBoneIDs.isEmpty,
+              !target.hasCurvers, !target.hasSmartShapes, pose.depthPlanes?[layerID]?.pinhole == nil,
+              let m = pose.layerTransform[layerID], abs(m.a*m.d-m.b*m.c) > 1e-8,
+              m.scaleX.isFinite, m.scaleY.isFinite else { throw Problem.overlay }
+        return m
+    }
+
+    /// Reuse the production pose, including switch selection, timed transforms,
+    /// smart offsets, curvers and stroke reveals. Masks and optical transforms
+    /// require the actual composited frame and must not create phantom walls.
+    static func visibleArt(layerID:UUID,time:Double,in p:Project) throws -> VectorArt {
+        guard time.isFinite, time >= 0, time <= p.duration, p.layers.count <= 16_384 else { throw Problem.input }
+        let pose = Pose(project:p,time:time)
+        let inverse = try mapping(layerID,pose:pose).inverted
+        var result = [VectorShape](), budget = 80_000
+        for l in p.renderOrder where l.kind == .vector && pose.isVisible(l) && l.art?.isEmpty == false {
+            guard l.maskLayerID == nil, pose.depthPlanes?[l.id]?.pinhole == nil,
+                  let sample = VectorPointPose(layer:l,pose:pose) else { throw Problem.profile }
+            let poseArt = try sample.renderedArt(layer:l,pose:pose)
+            let m = inverse * sample.world
+            let scale = sqrt(abs(m.a*m.d-m.b*m.c))
+            guard scale.isFinite else { throw Problem.input }
+            if scale < 1e-8 { continue }
+            let opacity = pose.effectiveOpacity(l)
+            for var s in poseArt.shapes {
+                s.opacity *= opacity
+                if !hasFill(s) && !hasStroke(s) { continue }
+                budget -= s.commands.count
+                guard budget >= 0, result.count < 8192 else { throw Problem.complexity }
+                s.commands = VectorArt.transformed(s.commands,by:m)
+                s.strokeWidth *= scale
+                result.append(s)
+            }
+        }
+        guard !result.isEmpty else { throw Problem.overlay }
+        return VectorArt(shapes:result)
+    }
+
+    @discardableResult static func apply(layerID: UUID, seed: Vec2, gap: Double, color: String,
+                                         mode: Mode = .trace, time: Double = 0,
+                                         in p: inout Project) throws -> Int {
+        guard VectorPointAnimation.valid(seed), (0...16).contains(gap), srgb(color),
+              !mode.isRecolor || gap == 0 else { throw Problem.input }
+        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor)
+        if mode.isRecolor {
+            let selection = try sample(layerID:layerID,seed:seed,time:time,in:p)
+            let sampleColor = solid(art.shapes[selection.index])
+            var edited = art, count = 0
+            for j in art.shapes.indices where j == selection.index ||
+                (mode == .swatch && sampleColor != nil && solid(art.shapes[j]) == sampleColor) {
+                let value = art.shapes[j].fillHex
+                if value.prefix(7).uppercased() == color.uppercased() { continue }
+                edited.shapes[j].fillHex = color + value.dropFirst(7)
+                count += 1
+            }
+            guard count > 0 else { throw Problem.occupied }
+            p.layers[i].art = edited
+            return count
+        }
+        if mode != .canvas, try hit(art,seed,rejectStroke:false) != nil { throw Problem.occupied }
+        let filled: VectorArt, count: Int
+        if mode == .vector {
+            (filled,count) = try BucketTopology(art:art,gap:gap).paint(seed,color)
+        } else {
+            let fill: VectorShape
+            var shapes = art.shapes
+            if mode == .canvas {
+                let frame = try BucketCanvas.capture(layerID:layerID,time:time,in:p)
+                fill = try frame.trace(seed:seed,gap:gap,color:color)
+                shapes.append(fill) // a sampled color patch must cover existing paint
+            } else {
+                let source = mode == .visible ? try visibleArt(layerID:layerID,time:time,in:p) : try art.resolvingInk(at:time)
+                fill = try compute(source,seed:seed,gap:gap,color:color)
+                shapes.insert(fill,at:0)
+            }
+            filled = VectorArt(shapes:shapes)
+            count = fill.commands.count
+        }
+        guard PointEditing.points(in:filled).allSatisfy({VectorPointAnimation.valid($0.position)}) else { throw Problem.input }
+        // A guide stores shape ordinals. Inserting paint below it must not
+        // silently retarget the follower to the new bucket polygon.
+        if mode != .canvas, filled.shapes.count > art.shapes.count {
+            let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == layerID }
+            let locked = p.paintReadOnlyLayers
+            guard followers.allSatisfy({ j in
+                !locked.contains(p.layers[j].id) && art.shapes.indices.contains(p.layers[j].pathFollow?.shape ?? -1)
+            }) else { throw Problem.overlay }
+            for j in followers { p.layers[j].pathFollow?.shape += 1 }
+        }
+        p.layers[i].art = filled
+        p.layers[i].bounds = filled.bounds
+        return count
+    }
+
+    static func compute(_ art: VectorArt, seed: Vec2, gap: Double, color: String) throws -> VectorShape {
+        guard VectorPointAnimation.valid(seed), (0...16).contains(gap), srgb(color) else { throw Problem.input }
+        var lines = [Segment]()
+        var maxStroke = 1.0
+        for (i,shape) in art.shapes.enumerated() {
+            let outline = hasStroke(shape), fill = hasFill(shape)
+            guard outline || fill else { continue }
+            let width = outline ? shape.strokeWidth : 0
+            guard width <= 512 else { throw Problem.complexity }
+            maxStroke = max(maxStroke,width)
+            for curve in try BucketCurve.read(shape,shape:i,implicitClose:fill) {
+                for c in curve.chords() {
+                    lines.append(Segment(a:c.a,b:c.b,thickness:width))
+                    guard lines.count <= 40_000 else { throw Problem.complexity }
+                }
+            }
+        }
+        guard !lines.isEmpty else { throw Problem.overlay }
+        let x0 = lines.reduce(Double.infinity) { min($0,$1.a.x,$1.b.x) }
+        let x1 = lines.reduce(-Double.infinity) { max($0,$1.a.x,$1.b.x) }
+        let y0 = lines.reduce(Double.infinity) { min($0,$1.a.y,$1.b.y) }
+        let y1 = lines.reduce(-Double.infinity) { max($0,$1.a.y,$1.b.y) }
+        let pad = maxStroke+gap+8
+        let extent = max(x1-x0,y1-y0) + 2*pad
+        guard extent.isFinite, extent > 0, extent <= 11_520 else { throw Problem.complexity }
+        let cell = max(1, extent/738)
+        let x = x0-pad, y = y0-pad
+        let w = Int(ceil((x1-x0+2*pad)/cell))+2, h = Int(ceil((y1-y0+2*pad)/cell))+2
+        guard w > 2, h > 2, w*h <= 550_000 else { throw Problem.complexity }
+        guard seed.x >= x, seed.y >= y, seed.x < x+Double(w)*cell, seed.y < y+Double(h)*cell else { throw Problem.seed }
+        // 0 = passable, 1 = source line, 2 = visited paint region.
+        var grid = [UInt8](repeating:0,count:w*h)
+        var operations = 0
+        for l in lines {
+            let a = Vec2((l.a.x-x)/cell,(l.a.y-y)/cell), b = Vec2((l.b.x-x)/cell,(l.b.y-y)/cell)
+            let r = max(0.6, l.thickness/(2*cell) - 0.2)
+            let lx = max(1,Int(floor(min(a.x,b.x)-r))), hx = min(w-2,Int(ceil(max(a.x,b.x)+r)))
+            let ly = max(1,Int(floor(min(a.y,b.y)-r))), hy = min(h-2,Int(ceil(max(a.y,b.y)+r)))
+            guard lx <= hx, ly <= hy else { continue }
+            operations += (hx-lx+1)*(hy-ly+1)
+            guard operations <= 32_000_000 else { throw Problem.complexity }
+            for py in ly...hy {
+                for px in lx...hx where grid[py*w+px] == 0 {
+                    if Vec2(Double(px)+0.5,Double(py)+0.5).distanceToSegment(a,b) <= r { grid[py*w+px] = 1 }
+                }
+            }
+        }
+        let origin = Int((seed.y-y)/cell)*w + Int((seed.x-x)/cell)
+        return try region(grid:grid,w:w,h:h,origin:origin,gap:gap/cell,color:color) {
+            Vec2(x+$0.x*cell,y+$0.y*cell)
+        }
+    }
+
+    /// Geodesic reconnect: temporarily expand the barriers, then regrow only
+    /// the interior up to the original walls. A large gap setting must not
+    /// leave an unpainted band between the fill and every stroke.
+    static func region(grid source:[UInt8], w:Int,h:Int,origin:Int,gap:Double,color:String,
+                       localPoint:(Vec2)->Vec2) throws -> VectorShape {
+        guard w > 2, h > 2, w <= 2048, h <= 2048, w*h <= 1_600_000, source.count == w*h,
+              source.indices.contains(origin), source[origin] == 0, gap.isFinite, gap >= 0,
+              gap <= 64 else { throw Problem.seed }
+        var grid = source
+        let steps = Int(ceil(gap/2))
+        if steps > 0 {
+            var frontier = source.indices.filter { source[$0] == 1 }
+            for _ in 0..<steps {
+                var next = [Int]()
+                for v in frontier {
+                    let px = v%w, py = v/w
+                    guard px > 0, py > 0, px < w-1, py < h-1 else { continue }
+                    for n in [v-1,v+1,v-w,v+w,v-w-1,v-w+1,v+w-1,v+w+1] where grid[n] == 0 {
+                        grid[n] = 3; next.append(n)
+                    }
+                }
+                frontier = next
+            }
+        }
+        guard grid[origin] == 0 else { throw Problem.seed }
+        var queue = [origin], pointer = 0
+        grid[origin] = 2
+        while pointer < queue.count {
+            let v = queue[pointer], px = v%w, py = v/w
+            pointer += 1
+            guard px > 0, py > 0, px < w-1, py < h-1 else { throw Problem.open }
+            for n in [v-1,v+1,v-w,v+w] where grid[n] == 0 {
+                grid[n] = 2; queue.append(n)
+            }
+        }
+        var start = 0
+        for _ in 0..<steps {
+            let end = queue.count
+            for i in start..<end {
+                let v = queue[i]
+                for n in [v-1,v+1,v-w,v+w,v-w-1,v-w+1,v+w-1,v+w+1] where grid[n] == 3 {
+                    guard n%w > 0, n%w < w-1, n/w > 0, n/w < h-1 else { throw Problem.open }
+                    grid[n] = 2; queue.append(n)
+                }
+            }
+            start = end
+        }
+        let pitch = w+1
+        var edges = Set<Edge>()
+        for v in queue {
+            let px = v%w, py = v/w, u = py*pitch+px, down = u+pitch
+            if grid[v-w] != 2 { edges.insert(Edge(a:u,b:u+1,dir:0)) }
+            if grid[v+1] != 2 { edges.insert(Edge(a:u+1,b:down+1,dir:1)) }
+            if grid[v+w] != 2 { edges.insert(Edge(a:down+1,b:down,dir:2)) }
+            if grid[v-1] != 2 { edges.insert(Edge(a:down,b:u,dir:3)) }
+            guard edges.count < 24_000 else { throw Problem.complexity }
+        }
+        let ordered = edges.sorted { $0.a == $1.a ? $0.dir < $1.dir : $0.a < $1.a }
+        let index = Dictionary(grouping:ordered,by: \.a)
+        var stream = [PathCommand]()
+        func local(_ key: Int) -> Vec2 { localPoint(Vec2(Double(key%pitch),Double(key/pitch))) }
+        // Walk each contour, keeping the filled area to the right at a vertex.
+        // Hole loops are naturally opposite-winding; no boolean approximation.
+        let priority = [1,0,3,2]
+        for start in ordered where edges.contains(start) {
+            var e = start, loop = [start.a], lastDir = e.dir
+            edges.remove(e)
+            while e.b != start.a {
+                guard let candidates = index[e.b] else { throw Problem.complexity }
+                let forward = candidates.filter(edges.contains).min {
+                    priority[($0.dir+4-e.dir)%4] < priority[($1.dir+4-e.dir)%4]
+                }
+                guard let forward else { throw Problem.complexity }
+                if forward.dir != lastDir { loop.append(e.b) }
+                if loop.count > 4096 { throw Problem.complexity }
+                edges.remove(forward); e = forward; lastDir = e.dir
+            }
+            guard loop.count >= 3 else { continue }
+            stream.append(contentsOf:Shapes.polygon(loop.map(local)))
+            guard stream.count <= 8192 else { throw Problem.complexity }
+        }
+        guard !stream.isEmpty else { throw Problem.seed }
+        return VectorShape(fillHex:color,commands:stream)
+    }
+}

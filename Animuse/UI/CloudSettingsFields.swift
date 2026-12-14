@@ -60,8 +60,10 @@ struct CloudKeyRow: View {
     @EnvironmentObject var vm: AppModel
 
     var body: some View {
-        SecureField("API Key", text: $vm.cloudAPIKey)
-            .onChange(of: vm.cloudAPIKey) { _, _ in vm.savePlannerSettings() }
+        SecureField("API Key", text: Binding(get: { vm.cloudAPIKey }, set: { value in
+            vm.cloudAPIKey = value
+            vm.savePlannerSettings(credentialChanged: true)
+        }))
     }
 }
 
@@ -87,8 +89,8 @@ struct CloudQuickButtonsRow: View {
                 let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if s.count > 10 {
                     vm.cloudAPIKey = s
-                    vm.savePlannerSettings()
                     vm.cloudStatus = "已从剪贴板读取 Key。"
+                    vm.savePlannerSettings(credentialChanged: true)
                 } else {
                     vm.cloudStatus = "剪贴板里没有 Key：先复制 API Key，再点这里。"
                 }
@@ -111,9 +113,18 @@ struct CloudModelRow: View {
         return list
     }
 
+    private var modelSelection: Binding<String> {
+        Binding(get: { vm.cloudModel }, set: { name in
+            guard name != vm.cloudModel else { return }
+            vm.cloudModel = name
+            vm.cloudStatus = ""
+            vm.savePlannerSettings()
+        })
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            Picker("模型", selection: Binding(get: { vm.cloudModel }, set: { vm.cloudModel = $0; vm.savePlannerSettings() })) {
+            Picker("模型", selection: modelSelection) {
                 Text("自动探测").tag("")
                 ForEach(modelChoices, id: \.self) { Text($0).tag($0) }
             }
@@ -127,6 +138,10 @@ struct CloudModelRow: View {
             .disabled(vm.detecting || vm.cloudAPIKey.isEmpty)
             .accessibilityLabel("探测模型")
         }
+        TextField("手填模型名（留空自动探测）", text: modelSelection)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("cloud.model.manual")
     }
 }
 

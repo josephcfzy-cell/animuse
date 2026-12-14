@@ -1,0 +1,306 @@
+import Foundation
+
+/// A bake writes ordinary tracks, never a playback dependency. At a seam the
+/// incoming easing is owned by the preceding key. Reuse the outgoing key's ID
+/// and label; reject future keys instead of silently resampling authored work.
+enum PhysicsKeys {
+    enum Problem: LocalizedError {
+        case window, occupied, driven, stale, unchanged, unstable
+        var errorDescription: String? {
+            switch self {
+            case .window: return "请选择片内连续的 2–601 帧（从第 0 帧起算）。"
+            case .occupied: return "将要写入的通道在起点之后已有关键帧。请从最后一个键开始，或先复制并清理该轨。"
+            case .driven: return "请选择未绑定、未被动作、引用、修饰器或其他控制器驱动的可编辑通道。"
+            case .stale: return "工程已更改，请重新预演。"
+            case .unchanged: return "当前参数没有产生运动，未写入空白关键帧。"
+            case .unstable: return "运动超出安全范围或接触未收敛，请降低速度、缩短区间或拉开物体。"
+            }
+        }
+    }
+    static func window(_ first: Int, _ last: Int, in p: Project) throws -> ClosedRange<Int> {
+        guard first >= 0, last > first, last - first <= 600,
+              (1...240).contains(p.fps), (0.0...86_400).contains(p.duration),
+              let n = p.frameClock.count(seconds:p.duration), last < n else { throw Problem.window }
+        return first...last
+    }
+
+    static func writable(_ track: Track, at start: Double) throws {
+        guard !track.isDiscrete, !track.isMuted, track.modifier == nil else { throw Problem.driven }
+        guard track.keys.allSatisfy({ $0.time >= 0 && $0.time <= start + 1e-9 && $0.value.isFinite }),
+              zip(track.keys,track.keys.dropFirst()).allSatisfy({ $0.time + 1e-9 < $1.time }) else { throw Problem.occupied }
+    }
+
+    static func append(_ values: [Double], to track: inout Track, first: Int, clock: FrameClock) {
+        for (i,value) in values.enumerated() {
+            let t = clock.seconds(first+i)
+            if i == 0, let key = track.keys.last, abs(key.time-t) <= 1e-9 {
+                var seam = Keyframe(id:key.id,time:t,value:value,easing:.linear)
+                seam.editorialLabel = key.editorialLabel
+                track.keys[track.keys.count-1] = seam
+            } else {
+                track.keys.append(Keyframe(time:t,value:value,easing:.linear))
+            }
+        }
+    }
+}
+
+/// Closed 2D stage. Shapes are explicit collision proxies of the transformed
+/// artwork bounds, not alpha contours or polygons. Contacts transfer normal
+/// momentum with Coulomb friction and optional disk angular impulses. All lengths are
+/// stage pixels, all velocities px/s, positive Y is down.
+enum RigidStage {
+    enum Proxy: String, CaseIterable {
+        case circle, box
+        var title:String { self == .circle ? "圆形" : "轴对齐矩形" }
+    }
+    struct Body: Equatable, Identifiable {
+        var id: UUID
+        var proxy: Proxy = .circle
+        var mass: Double = 1
+        var velocity: Vec2 = .zero
+        var valid:Bool {
+            (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)) &&
+            abs(velocity.x) <= 4096 && abs(velocity.y) <= 4096
+        }
+    }
+    struct Settings: Equatable {
+        var first = 0
+        var last = 47
+        var wind = 0.0
+        var gravity = 600.0
+        var restitution = 0.65
+        var friction = 0.2
+        var bodies = [Body]()
+        var rolling = false
+        var valid:Bool {
+            first >= 0 && first < last && last-first <= 600 &&
+            abs(wind) <= 4096 && abs(gravity) <= 4096 &&
+            (0...1).contains(restitution) && (0...1).contains(friction) &&
+            (1...12).contains(bodies.count) && bodies.allSatisfy(\.valid) &&
+            bodies.contains(where: { $0.mass > 0 }) && Set(bodies.map(\.id)).count == bodies.count
+        }
+    }
+    enum Problem: LocalizedError {
+        case settings, layer, extent, overlap
+        var errorDescription: String? {
+            switch self {
+            case .settings: return "请选择 1–12 个不同物体，至少一个可动；固定物体的质量和速度应为 0。"
+            case .layer: return "只支持根级矢量、图片或文字层，不能有变形、深度、绑定、运动约束或时变旋转缩放。"
+            case .extent: return "碰撞体须在画布内，宽高至少 4 px；圆形直径取包围框长边。"
+            case .overlap: return "碰撞体起始位置重叠。请分开图层或改用矩形包围框。"
+            }
+        }
+    }
+    struct Report {
+        let moving: Int
+        let frames: Int
+        let impacts: Int
+        let firstImpact: Int?
+        let steps: Int
+        var summary: String {
+            "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键 · \(impacts) 次碰撞冲量"
+        }
+    }
+    private struct Item {
+        var index: Int
+        var circle: Bool
+        var invMass: Double
+        var half: Vec2
+        var center: Vec2
+        var velocity: Vec2
+        var origin: Vec2
+        // Solid disks, I = m r²/2. Static colliders have no rotational DOF.
+        var omega = 0.0
+        var angle = 0.0
+        var angles = [Double]()
+        var x = [Double]()
+        var y = [Double]()
+    }
+
+    static func candidate(_ l: Layer) -> Bool {
+        l.parentID == nil && [.vector,.text,.image].contains(l.kind) &&
+        l.boundBoneIDs.isEmpty && l.stageLane == nil && l.pathFollow == nil &&
+        l.jointPatch == nil && l.planeDistance == nil && l.smartChannels == nil &&
+        l.pointAnimation == nil && l.curvers == nil && l.warpCage == nil && l.smartShapes == nil
+    }
+
+    private static func item(_ b: Body, in p: Project, start: Double) throws -> Item {
+        guard let i = p.layerIndex(b.id), candidate(p.layers[i]) else { throw Problem.layer }
+        let l = p.layers[i], a = l.anim
+        guard !p.linkedSceneList.contains(where: { $0.layers.values.contains(b.id) }),
+              !p.smartBoneList.contains(where: { $0.enabled && $0.targets.contains(where: { $0.targetID == b.id }) }),
+              !p.actionInstanceList.contains(where: { instance in
+                  p.actionList.contains { $0.id == instance.clipID && $0.layers[b.id] != nil }
+              }) else { throw PhysicsKeys.Problem.driven }
+        for track in [a.x,a.y,a.rotation,a.scaleX,a.scaleY] { try PhysicsKeys.writable(track,at:start) }
+        let sx = a.scaleX.isEmpty ? 1 : a.scaleX.value(at:start)
+        let sy = a.scaleY.isEmpty ? 1 : a.scaleY.value(at:start)
+        let angle = a.rotation.value(at:start) * Angle.deg2rad
+        let dx = a.x.isEmpty ? 0 : a.x.value(at:start)
+        let dy = a.y.isEmpty ? 0 : a.y.value(at:start)
+        let rest = l.bounds.center - l.pivot
+        let origin = l.pivot + Vec2(rest.x*sx,rest.y*sy).rotated(by:angle)
+        let center = origin + Vec2(dx,dy)
+        let w = abs(sx)*l.bounds.width, h = abs(sy)*l.bounds.height
+        let c = abs(cos(angle)), s = abs(sin(angle))
+        var half = Vec2(w*c + h*s,w*s + h*c) / 2
+        if b.proxy == .circle { let r = max(half.x,half.y); half = Vec2(r,r) }
+        guard w > 0, h > 0, half.x >= 2, half.y >= 2,
+              abs(dx) <= 1e6, abs(dy) <= 1e6,
+              center.x >= half.x-1e-7, center.x <= p.canvasWidth-half.x+1e-7,
+              center.y >= half.y-1e-7, center.y <= p.canvasHeight-half.y+1e-7 else { throw Problem.extent }
+        return Item(index:i,circle:b.proxy == .circle,invMass:b.mass == 0 ? 0 : 1/b.mass,
+                    half:half,center:center,velocity:b.velocity,origin:origin,angle:angle)
+    }
+
+    /// Normal points from a towards b. Coincident centres use a deterministic
+    /// axis; a moving circle trapped inside a box exits by its nearest face.
+    private static func contact(_ a: Item,_ b: Item) -> (Vec2,Double)? {
+        let d = b.center - a.center
+        let px = a.half.x+b.half.x-abs(d.x), py = a.half.y+b.half.y-abs(d.y)
+        guard px >= 0, py >= 0 else { return nil }
+        if a.circle && b.circle {
+            let length = d.length, overlap = a.half.x+b.half.x-length
+            return overlap < 0 ? nil : (length < 1e-10 ? .unitX : d/length,overlap)
+        }
+        if a.circle != b.circle {
+            let box = a.circle ? b : a
+            let r = a.circle ? a.half.x : b.half.x
+            let v = d - Vec2(min(box.half.x,max(-box.half.x,d.x)),min(box.half.y,max(-box.half.y,d.y)))
+            let length = v.length
+            if length > r { return nil }
+            if length > 1e-10 { return (v/length,r-length) }
+        }
+        return px < py ? (Vec2(d.x < 0 ? -1 : 1,0),px) : (Vec2(0,d.y < 0 ? -1 : 1),py)
+    }
+
+    /// Sequential impulses and position projection. Static surfaces use zero
+    /// inverse mass. Suppress micro-bounces under gravity at resting contacts.
+    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings) -> Bool {
+        let inverse = a.invMass + b.invMass
+        let shift = normal*(overlap/inverse)
+        a.center -= shift*a.invMass
+        b.center += shift*b.invMass
+        let relative = b.velocity-a.velocity, speed = -relative.dot(normal)
+        guard speed > 0 else { return false }
+        let impulse = (1 + (speed > 6 ? settings.restitution : 0))*speed/inverse
+        let limit = impulse*settings.friction, tangent = normal.perpendicular
+        // Both contact points have opposite lever arms, hence identical
+        // torque signs after applying the pair of opposing tangential impulses.
+        let ia = settings.rolling && a.circle ? 2*a.invMass : 0
+        let ib = settings.rolling && b.circle ? 2*b.invMass : 0
+        let slip = relative.dot(tangent) - a.omega*a.half.x - b.omega*b.half.x
+        let slide = min(limit,max(-limit,-slip/(inverse + ia + ib)))
+        a.omega -= slide*ia/a.half.x
+        b.omega -= slide*ib/b.half.x
+        let change = normal*impulse + tangent*slide
+        a.velocity -= change*a.invMass
+        b.velocity += change*b.invMass
+        return speed > 6
+    }
+
+    @discardableResult
+    static func bake(_ settings: Settings, in p: inout Project) throws -> Report {
+        guard settings.valid, (4...65_536).contains(p.canvasWidth), (4...65_536).contains(p.canvasHeight)
+        else { throw Problem.settings }
+        let frames = try PhysicsKeys.window(settings.first,settings.last,in:p)
+        let clock = p.frameClock, start = clock.seconds(settings.first)
+        // Document order, never dictionary iteration or selection order.
+        var items = try settings.bodies.map { try item($0,in:p,start:start) }.sorted { $0.index < $1.index }
+        let moving = items.indices.filter { items[$0].invMass > 0 }
+        if settings.rolling {
+            guard moving.contains(where:{ items[$0].circle }) else { throw Problem.settings }
+            for i in moving where items[i].circle {
+                let l = p.layers[items[i].index]
+                guard l.bounds.center.distance(to:l.pivot) <= 1e-6 else { throw Problem.layer }
+            }
+        }
+        var pairs = [(Int,Int)]()
+        for i in items.indices {
+            for j in items.indices where j > i && (items[i].invMass > 0 || items[j].invMass > 0) {
+                if let (_,depth) = contact(items[i],items[j]), depth > 1e-7 { throw Problem.overlap }
+                pairs.append((i,j))
+            }
+        }
+        let canvas = Vec2(p.canvasWidth,p.canvasHeight)
+        let maxTravel = 0.35 * (items.map { min($0.half.x,$0.half.y) }.min() ?? 2)
+        let acceleration = Vec2(settings.wind,settings.gravity)
+        var impacts = 0, firstImpact: Int?, steps = 0
+        for f in frames {
+            var remaining = f == settings.first ? 0 : clock.seconds(1)
+            while remaining > 1e-12 {
+                steps += 1
+                guard steps <= 30_000, steps*(pairs.count+moving.count) <= 350_000, !Task.isCancelled else {
+                    throw PhysicsKeys.Problem.unstable
+                }
+                // Re-evaluate speed after every impact. Even two approaching
+                // bodies move under one minimum half-extent per substep.
+                let speed = moving.reduce(0.0) { max($0,items[$1].velocity.length) }
+                let dt = min(remaining,1.0/120.0,maxTravel/max(1,speed+acceleration.length/120))
+                guard dt > 1e-12, speed < 1e6 else { throw PhysicsKeys.Problem.unstable }
+                remaining -= dt
+                for i in moving {
+                    let v = items[i].velocity
+                    items[i].center += (v + acceleration*(0.5*dt))*dt
+                    items[i].velocity += acceleration*dt
+                    items[i].angle += items[i].omega*dt
+                }
+                for iteration in 0..<16 {
+                    var penetration = 0.0
+                    for (i,j) in pairs {
+                        guard let (normal,depth) = contact(items[i],items[j]) else { continue }
+                        penetration = max(penetration,depth)
+                        var right = items[j]
+                        if resolve(&items[i],&right,normal,depth,settings) {
+                            impacts += 1; if firstImpact == nil { firstImpact = f }
+                        }
+                        items[j] = right
+                    }
+                    for i in moving {
+                        let half = items[i].half
+                        let minPos = half, maxPos = canvas - half
+                        let c = items[i].center
+                        let faces = [(Vec2(-1,0),minPos.x-c.x),(Vec2(1,0),c.x-maxPos.x),
+                                     (Vec2(0,-1),minPos.y-c.y),(Vec2(0,1),c.y-maxPos.y)]
+                        for (normal,depth) in faces where depth >= 0 {
+                            penetration = max(penetration,depth)
+                            var wall = items[i]; wall.invMass = 0; wall.velocity = .zero; wall.omega = 0
+                            if resolve(&items[i],&wall,normal,depth,settings) {
+                                impacts += 1; if firstImpact == nil { firstImpact = f }
+                            }
+                        }
+                    }
+                    if penetration < 1e-6 { break }
+                    if iteration == 15 && penetration > 0.025 { throw PhysicsKeys.Problem.unstable }
+                }
+            }
+            for i in moving {
+                let offset = items[i].center - items[i].origin
+                guard abs(offset.x) <= 1e6, abs(offset.y) <= 1e6 else { throw PhysicsKeys.Problem.unstable }
+                if settings.rolling && items[i].circle {
+                    let degrees = items[i].angle / Angle.deg2rad
+                    guard abs(degrees) <= 1e6 else { throw PhysicsKeys.Problem.unstable }
+                    items[i].angles.append(degrees)
+                }
+                items[i].x.append(offset.x); items[i].y.append(offset.y)
+            }
+        }
+        var draft = p, changed = false
+        for i in moving {
+            let body = items[i]
+            let j = body.index
+            if body.x.contains(where:{ abs($0-body.x[0]) > 1e-7 }) || body.y.contains(where:{ abs($0-body.y[0]) > 1e-7 }) {
+                changed = true
+            }
+            if !body.angles.isEmpty {
+                PhysicsKeys.append(body.angles,to:&draft.layers[j].anim.rotation,first:settings.first,clock:clock)
+            }
+            PhysicsKeys.append(body.x,to:&draft.layers[j].anim.x,first:settings.first,clock:clock)
+            PhysicsKeys.append(body.y,to:&draft.layers[j].anim.y,first:settings.first,clock:clock)
+        }
+        guard changed else { throw PhysicsKeys.Problem.unchanged }
+        try ProjectFile.validate(draft)
+        p = draft
+        return Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps)
+    }
+}

@@ -1,0 +1,121 @@
+import Foundation
+
+/// A revision-bound proposal, never a request to re-run the model. The offscreen
+/// preview and the eventual commit see the exact same project, IDs and keyframes.
+struct StudioReview: Identifiable {
+    let id = UUID()
+    let original: Project
+    let proposed: Project
+    let epoch: UUID
+    let revision: Int
+    let request: String
+    let at: Double
+    let inChat: Bool
+    let wasPlaying: Bool
+    let plan: PlanSpec
+    let report: ApplyReport
+
+    static func request(_ raw: String) -> (prompt: String, preview: Bool) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for marker in ["预演：", "预演:", "预览：", "预览:", "preview:"] where trimmed.lowercased().hasPrefix(marker) {
+            return (String(trimmed.dropFirst(marker.count)).trimmingCharacters(in: .whitespacesAndNewlines), true)
+        }
+        return (trimmed, false)
+    }
+
+    static func required(_ plan: PlanSpec, explicit: Bool, project: Project? = nil) -> Bool {
+        if explicit || plan.actions.contains(where: { StudioWork.presets.contains($0.preset) }) { return true }
+        // The original save_action command can also change shared action sources.
+        // Never let a legacy planner silently change every use of a clip.
+        guard let project, !project.actionInstanceList.isEmpty,
+              plan.actions.contains(where: { $0.preset == "save_action" }) else { return false }
+        let shared = Set(project.actionInstanceList.map(\.clipID))
+        let names = Set(project.actionList.filter { shared.contains($0.id) }.map(\.name))
+        return plan.actions.contains { $0.preset == "save_action" && names.contains($0.text.isEmpty ? "action" : $0.text) }
+    }
+
+    init?(_ prepared: PreparedPlan, original: Project, epoch: UUID, revision: Int, request: String,
+          at: Double, inChat: Bool, wasPlaying: Bool) {
+        guard prepared.effects.isEmpty, prepared.failure == nil, let candidate = prepared.editedProject,
+              !prepared.report.items.isEmpty, prepared.report.items.count <= 8, (0...3600).contains(at),
+              at <= 600 || (at <= original.duration && prepared.report.items.allSatisfy { StudioRegistry.supportsLongReel($0.action.preset) }),
+              (try? ProjectFile.validate(candidate)) != nil else { return nil }
+        self.original = original; self.proposed = candidate
+        self.epoch = epoch; self.revision = revision
+        self.request = request; self.at = at
+        self.inChat = inChat; self.wasPlaying = wasPlaying
+        plan = prepared.scene; report = prepared.report
+    }
+
+    func matches(epoch: UUID, revision: Int) -> Bool {
+        self.epoch == epoch && self.revision == revision
+    }
+
+    /// An unchanged time cursor isn't necessary for acceptance; an unchanged
+    /// document is. Refuse stale results *before* touching undo/redo history.
+    func accept(current: Project, time: Double, epoch: UUID, revision: Int,
+                history: inout History) -> Project? {
+        guard matches(epoch: epoch, revision: revision), current == original,
+              (try? ProjectFile.validate(proposed)) != nil else { return nil }
+        history.record(current: current, time: time, label: request, coalesce: 0)
+        return proposed
+    }
+
+    var initialTime: Double {
+        let item = report.items.last { $0.endTime > at } ?? report.items.last
+        guard let item else { return min(at, proposed.duration) }
+        if let t = StudioBatchEdit(rawValue:item.action.preset)?.previewTime(item.action,in:proposed) { return t }
+        if ["point_bend","point_noise"].contains(item.action.preset) { return min(proposed.duration,item.action.to) }
+        if item.action.preset == "point_snap", let t = try? CanvasSnap.frame(item.action.from,in:proposed) { return t }
+        if ["group_composite","link_place","layer_snap","rig_path"].contains(item.action.preset) { return min(proposed.duration,max(0,item.action.from)) }
+        // A master proposal describes a different clock. Never display its
+        // index as seconds or pretend to be viewing an external snapshot.
+        if let op = StudioEditorial(rawValue:item.action.preset), op.master {
+            return min(at, proposed.duration)
+        }
+        if item.action.preset == "gait_bake" {
+            return min(proposed.duration, proposed.frameClock.seconds(Int((item.action.from + item.action.to) / 2)))
+        }
+        if ["lip_patch","layer_fx"].contains(item.action.preset) {
+            return min(proposed.duration, proposed.frameClock.seconds(Int(item.action.from)))
+        }
+        if StudioInk(rawValue:item.action.preset) != nil, item.action.shape == "key" {
+            return min(proposed.duration, max(0,item.action.moveX))
+        }
+        if let time = StudioActionEdit.preview(item.action,in:proposed) { return time }
+        if let time = StudioTimeline.previewTime(item.action,in:proposed) { return time }
+        if let time = StudioSound.previewTime(item.action,in:proposed) { return time }
+        if let time = StudioDynamics.previewTime(item.action,in:proposed) { return time }
+        if let time = StudioCraft.previewTime(item.action,in:proposed) { return time }
+        if ["rig_turn","rig_motion","lane_note","lane_range"].contains(item.action.preset) {
+            return min(proposed.duration,max(0,(item.action.from + item.action.to) * 0.5))
+        }
+        if item.action.preset == "rig_cut_move" { return min(proposed.duration,item.action.to) }
+        if item.action.preset == "rig_cut_delete" { return min(proposed.duration,item.action.from) }
+        if ["review_note","x_sheet", "copy_sheet", "expose_drawing"].contains(item.action.preset) {
+            let frame = item.action.preset == "copy_sheet" ? Double(item.action.switchTo) ?? 0 : item.action.from
+            return min(proposed.duration, max(0, proposed.frameClock.seconds(Int(exactly:frame) ?? 0)))
+        }
+        if item.action.preset == "key_label" { return min(proposed.duration, item.action.from) }
+        if item.action.preset == "track_motion" {
+            let keys = StudioActions.layer(item.action.target,in:proposed)?.anim.x.keys ?? []
+            let firstEstimate = keys.first(where:{ $0.editorialLabel == .orange })?.time
+            let midpoint = ((keys.first?.time ?? 0) + item.endTime) * 0.5
+            return max(0,min(proposed.duration,firstEstimate ?? midpoint))
+        }
+        let begin = at + item.action.start
+        let t = item.endTime > begin ? (begin + item.endTime) / 2 : item.endTime
+        return max(0, min(proposed.duration, t))
+    }
+
+    var summary: [String] {
+        report.items.map { item in
+            let a = item.action
+            let label = ChatPlanner.labels[a.preset] ?? a.preset
+            let target = a.target.isEmpty ? "" : " · " + String(a.target.prefix(80))
+            let global = StudioProduction.edits + ["audio_clip", "comp_save", "comp_apply", "comp_restore", "cel_layer", "cel_move"]
+            let timing = global.contains(a.preset) && !StudioProfessional.timed(a) && !(a.preset == "liquid_move" && ["key","radius","removeRadius"].contains(a.shape)) ? "" : String(format: " · %.3f 秒", at + a.start)
+            return "\(label)\(target)\(timing)\n\(StudioWork.detail(a, fallback: item.status))"
+        }
+    }
+}

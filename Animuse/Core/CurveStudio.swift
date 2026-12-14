@@ -1,0 +1,483 @@
+import Foundation
+
+/// Named combinations of authored tracks. The chart, touch edits and reviewed
+/// planner requests all address the same TimelineChannel/TimelineKey identities.
+/// No output is baked and no unselected key is deleted to make room.
+enum CurveStudio {
+    static let palette = [
+        "#65D3FF","#FFA770","#68E2A8","#E5A1FF",
+        "#FF7994","#F3DC62","#84A7FF","#ADEC6D",
+        "#FF92D2","#58E7E0","#EABD87","#A7B2CC",
+        "#CE96FF","#F7F1CA","#93F7CF","#CFCCFF"
+    ]
+    enum Problem: LocalizedError, Equatable {
+        case name, missing, duplicate, stale, locked, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange
+        var errorDescription: String? {
+            switch self {
+            case .name: return "轨道组名称限 1–64 字，请勿使用控制字符或首尾空格。"
+            case .missing: return "未找到唯一匹配的轨道组或已有关键帧的通道。"
+            case .duplicate: return "同组请选 1–16 条不同的轨道。"
+            case .stale: return "工程、轨道或选帧已有变化，请重新打开或重新选择。"
+            case .locked: return "换画轨和外部引用仅供对照。请先取消这些轨道的选帧。"
+            case .selection: return "请在图中选择 1–20000 个有效关键帧。"
+            case .range: return "时间范围、比例或偏移无效，或移动后超出片长。"
+            case .order: return "本次移动会覆盖或越过其他关键帧，所有通道均未改动。"
+            case .value: return "新值超出通道允许范围，所有通道均未改动。"
+            case .handle: return "贝塞尔控制点 X 应为 0–1，Y 应为 −1–2。"
+            case .motion: return "噪声需要有效幅度、频率和整数种子；不要超出通道范围。"
+            case .sourceRange: return "回指区间须在本轨首键和出发键之间，且早于工程末尾。"
+            case .terminal: return "末键之后没有曲段，请选择出发键。"
+            case .unchanged: return "参数与当前曲线相同，没有修改。"
+            }
+        }
+    }
+    enum Edit {
+        /// Seconds, not pixels or rounded frames. Time scaling is around anchor.
+        case transform(anchor: Double, shift: Double, stretch: Double, gain: Double, offset: Double)
+        case handles(Vec2, Vec2)
+        case easing(Easing)
+        case neighborSmooth
+        case rangeCycle(from:Double,to:Double)
+        case customNoise(amplitude:Double,frequency:Double,seed:Int)
+        case setValue(Double)
+    }
+    struct Report {
+        var keys = 0
+        var tracks = 0
+        var terminal = 0
+        var summary: String {
+            "已改 \(tracks) 条轨道的 \(keys) 个键" + (terminal == 0 ? "" : "，\(terminal) 个末键无后续曲段")
+        }
+    }
+    struct Lane: Hashable, Identifiable {
+        let row: TimelineChannel
+        var color: Int
+        var id: String { row.id }
+        var ink: String { palette.indices.contains(color) ? palette[color] : palette[0] }
+    }
+    struct Restored {
+        var lanes: [Lane] = []
+        var selected = Set<TimelineKey>()
+        var lostTracks = 0, lostKeys = 0
+    }
+
+    static func available(_ p: Project) -> [TimelineChannel] {
+        TimelineEditing.channels(in: p)
+    }
+
+    static func external(_ row: TimelineChannel, in p: Project) -> String {
+        switch row {
+        case .bone(let id, let axis): return "bone:\(p.bone(id)?.name ?? "?"):\(axis.rawValue)"
+        case .layer(let id, let axis): return "layer:\(p.layer(id)?.name ?? "?"):\(axis.rawValue)"
+        case .switchLayer(let id): return "layer:\(p.layer(id)?.name ?? "?"):switch"
+        case .camera(let axis): return "camera:\(axis.rawValue)"
+        }
+    }
+
+    static func title(_ row: TimelineChannel, in p: Project) -> String {
+        switch row {
+        case .bone(let id, let axis): return (p.bone(id)?.name ?? "骨骼") + " · " + axis.title
+        case .layer(let id, let axis): return (p.layer(id)?.name ?? "图层") + " · " + axis.title
+        case .switchLayer(let id): return (p.layer(id)?.name ?? "换画") + " · 换画"
+        case .camera(let axis): return "相机 · " + axis.title
+        }
+    }
+
+    /// Match object names before checking their keys. Two duplicate names are
+    /// ambiguous even if just one of them currently has motion.
+    static func resolve(_ text: String, in p: Project) throws -> TimelineChannel {
+        guard text.utf8.count <= 512, let split = text.lastIndex(of: ":") else { throw Problem.missing }
+        let source = text[..<split]
+        let axis = String(text[text.index(after: split)...])
+        let row: TimelineChannel
+        if source == "camera", let property = CameraProperty(rawValue: axis) {
+            row = .camera(property)
+        } else if source.hasPrefix("layer:") {
+            let name = source.dropFirst(6)
+            let matches = p.layers.filter { $0.name == name }
+            guard !name.isEmpty, matches.count == 1 else { throw Problem.missing }
+            if axis == "switch", matches[0].kind == .switchLayer {
+                row = .switchLayer(matches[0].id)
+            } else if let property = LayerProperty(rawValue: axis) {
+                row = .layer(matches[0].id, property)
+            } else { throw Problem.missing }
+        } else if source.hasPrefix("bone:"), let property = BoneProperty(rawValue: axis) {
+            let name = source.dropFirst(5)
+            let matches = p.bones.filter { $0.name == name }
+            guard !name.isEmpty, matches.count == 1 else { throw Problem.missing }
+            row = .bone(matches[0].id, property)
+        } else { throw Problem.missing }
+        guard row.track(in: p)?.isEmpty == false else { throw Problem.missing }
+        return row
+    }
+
+    static func restore(_ deck: CurveDeck, in p: Project) -> Restored {
+        let lookup = Dictionary(available(p).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var result = Restored()
+        for item in deck.rows {
+            guard let row = lookup[item.id], let track = row.track(in: p) else {
+                result.lostTracks += 1
+                result.lostKeys += item.keys.count
+                continue
+            }
+            result.lanes.append(Lane(row: row, color: item.color))
+            if !item.keys.isEmpty {
+                let live = Set(track.keys.map(\.id))
+                for id in item.keys {
+                    if live.contains(id) { result.selected.insert(TimelineKey(row: row, keyID: id)) }
+                    else { result.lostKeys += 1 }
+                }
+            }
+        }
+        return result
+    }
+
+    static func checkLanes(_ lanes: [Lane]) throws {
+        guard (1...CurveDeck.trackLimit).contains(lanes.count),
+              Set(lanes.map(\.id)).count == lanes.count else { throw Problem.duplicate }
+    }
+
+    @discardableResult
+    static func save(_ name: String, lanes: [Lane], selected: Set<TimelineKey>,
+                     scale: CurveDeck.Scale, in p: inout Project) throws -> CurveDeck {
+        guard CurveDeck.validName(name) else { throw Problem.name }
+        try checkLanes(lanes)
+        guard selected.count <= CurveDeck.keyLimit else { throw Problem.selection }
+        let groups = Dictionary(grouping: selected, by: \.row)
+        var deck = CurveDeck(name: name, rows: [], scale: scale)
+        var matched = 0
+        for lane in lanes {
+            guard let track = lane.row.track(in: p), !track.isEmpty else { throw Problem.stale }
+            let wanted = Set((groups[lane.row] ?? []).map(\.keyID))
+            let ids = wanted.isEmpty ? [] : track.keys.compactMap { wanted.contains($0.id) ? $0.id : nil }
+            guard Set(ids) == wanted, ids.count == wanted.count else { throw Problem.stale }
+            matched += ids.count
+            deck.rows.append(.init(id: lane.id, color: lane.color, keys: ids))
+        }
+        guard matched == selected.count else { throw Problem.stale }
+        var all = p.curveGroups ?? []
+        if let i = all.firstIndex(where: { $0.name == name }) { all[i] = deck }
+        else { all.append(deck) }
+        try CurveDeck.validate(all)
+        p.curveGroups = all
+        return deck
+    }
+
+    @discardableResult
+    static func group(_ name: String, channels: [String], in p: inout Project) throws -> String {
+        guard (1...CurveDeck.trackLimit).contains(channels.count) else { throw Problem.duplicate }
+        let old = p.curveGroups?.first { $0.name == name }
+        let lanes = try channels.enumerated().map { i, token -> Lane in
+            let row = try resolve(token, in: p)
+            return Lane(row: row, color: old?.rows.first(where: { $0.id == row.id })?.color ?? i)
+        }
+        let retained = Set(lanes.map(\.row))
+        let selected: Set<TimelineKey> = old.map { restore($0, in: p).selected.filter { retained.contains($0.row) } } ?? []
+        var draft = p
+        let updated = try save(name, lanes: lanes, selected: selected, scale: old?.scale ?? .normalized, in: &draft)
+        guard old != updated else { throw Problem.unchanged }
+        p = draft
+        return (old == nil ? "建立" : "更新") + "曲线组「\(name)」· \(lanes.count) 轨"
+    }
+
+    @discardableResult
+    static func remove(_ name: String, in p: inout Project) throws -> String {
+        guard var all = p.curveGroups, let i = all.firstIndex(where: { $0.name == name }) else { throw Problem.missing }
+        all.remove(at: i)
+        p.curveGroups = all.isEmpty ? nil : all
+        return "已移除曲线组「\(name)」，保留原动画"
+    }
+
+    static func editable(_ row: TimelineChannel, in p: Project) -> Bool {
+        guard let track = row.track(in: p), !track.isDiscrete else { return false }
+        switch row {
+        case .camera: return true
+        case .switchLayer: return false
+        case .bone(let id, _): return !p.linkedSceneList.contains { $0.bones.values.contains(id) }
+        case .layer(let id, _): return !p.linkedSceneList.contains { $0.layers.values.contains(id) || $0.groupID == id }
+        }
+    }
+
+    static func interval(_ from: Double, _ to: Double, in p: Project) throws -> ClosedRange<Double> {
+        guard (0...86_400).contains(p.duration), p.duration > 0, from >= 0,
+              from <= to, to <= p.duration else { throw Problem.range }
+        return from...to
+    }
+
+    static func selection(_ rows: [TimelineChannel], from: Double, to: Double, in p: Project) throws -> Set<TimelineKey> {
+        let window = try interval(from, to, in: p)
+        var selected = Set<TimelineKey>()
+        for row in rows {
+            guard let track = row.track(in: p) else { throw Problem.stale }
+            for k in track.keys where window.contains(k.time) {
+                guard selected.insert(TimelineKey(row: row, keyID: k.id)).inserted else { throw Problem.stale }
+                guard selected.count <= CurveDeck.keyLimit else { throw Problem.selection }
+            }
+        }
+        return selected
+    }
+
+    private static func validate(_ edit: Edit, in p: Project) throws {
+        switch edit {
+        case .transform(let anchor, let shift, let stretch, let gain, let offset):
+            guard (0...p.duration).contains(anchor), (-86_400...86_400).contains(shift),
+                  (0.01...100).contains(stretch), (-100...100).contains(gain),
+                  (-1_000_000...1_000_000).contains(offset) else { throw Problem.range }
+        case .handles(let a, let b):
+            guard [a,b].allSatisfy({ (0...1).contains($0.x) && (-1...2).contains($0.y) }) else { throw Problem.handle }
+        case .setValue(let value):
+            guard value.isFinite else { throw Problem.value }
+        case .easing,.neighborSmooth: break
+        case .rangeCycle(let a,let b):
+            guard a >= 0, b <= p.duration, b-a >= 0.000001 else { throw Problem.sourceRange }
+        case .customNoise(let a,let f,let seed):
+            guard SegmentMotion.noise(amplitude:a,frequency:f,seed:seed).valid else { throw Problem.motion }
+        }
+    }
+
+    /// Two-phase transaction: preflight every scalar track then publish the
+    /// validated document together. No fuzzy near-key replacement or sorting.
+    @discardableResult
+    static func edit(_ edit: Edit, selection: Set<TimelineKey>, in p: inout Project) throws -> Report {
+        guard !selection.isEmpty, selection.count <= CurveDeck.keyLimit else { throw Problem.selection }
+        _ = try interval(0, p.duration, in: p)
+        let rows = Set(selection.map(\.row))
+        return try edits(Dictionary(uniqueKeysWithValues: rows.map { ($0,edit) }), selection: selection, in: &p)
+    }
+
+    static func edits(_ edits: [TimelineChannel: Edit], selection: Set<TimelineKey>, in p: inout Project) throws -> Report {
+        guard !selection.isEmpty, selection.count <= CurveDeck.keyLimit else { throw Problem.selection }
+        _ = try interval(0, p.duration, in: p)
+        let groups = Dictionary(grouping: selection, by: \.row)
+        guard groups.count <= CurveDeck.trackLimit else { throw Problem.duplicate }
+        var report = Report(), updates = [TimelineChannel: Track]()
+        for (row, refs) in groups {
+            guard let edit = edits[row] else { throw Problem.stale }
+            try validate(edit, in: p)
+            guard var track = row.track(in: p) else { throw Problem.stale }
+            guard editable(row, in: p) else { throw Problem.locked }
+            var remaining = Set(refs.map(\.keyID))
+            let startCount = report.keys
+            for i in track.keys.indices where remaining.contains(track.keys[i].id) {
+                let original = track.keys[i]
+                var k = original
+                remaining.remove(k.id)
+                switch edit {
+                case .transform(let anchor, let shift, let stretch, let gain, let offset):
+                    var time = stretch == 1 ? k.time + shift : anchor + (k.time - anchor) * stretch + shift
+                    if time != k.time {
+                        let frame = time * p.frameRate
+                        // Canonicalize only a round-off sized difference; never
+                        // quantize intentional fractional frames on group edits.
+                        if abs(frame - frame.rounded()) < 1e-10, p.fps > 0 { time = frame.rounded() / p.frameRate }
+                        if abs(time - p.duration) < 1e-12 { time = p.duration }
+                    }
+                    guard (0...p.duration).contains(time) else { throw Problem.range }
+                    k.time = time
+                    k.value = original.value * gain + offset
+                case .setValue(let v): k.value = v
+                case .neighborSmooth:
+                    guard i+1 < track.keys.count else { throw Problem.terminal }
+                    k.easing = .linear; k.cp1 = nil; k.cp2 = nil; k.curveWindow = nil
+                    k.motion = .smooth
+                case .customNoise(let a,let f,let seed):
+                    guard k.time < p.duration else { throw Problem.terminal }
+                    k.easing = .linear; k.cp1 = nil; k.cp2 = nil; k.curveWindow = nil
+                    k.motion = .noise(amplitude:a,frequency:f,seed:seed)
+                case .rangeCycle(let from,let to):
+                    guard i > 0, k.time < p.duration, from >= track.keys[0].time,
+                          to <= k.time else { throw Problem.sourceRange }
+                    k.easing = .linear; k.cp1 = nil; k.cp2 = nil; k.curveWindow = nil
+                    k.motion = .cycle(back:k.time-from,gap:k.time-to)
+                case .handles(let a, let b):
+                    guard i + 1 < track.keys.count else { report.terminal += 1; continue }
+                    k.easing = .bezier; k.cp1 = a; k.cp2 = b; k.curveWindow = nil
+                case .easing(let easing):
+                    guard i + 1 < track.keys.count || k.motion != nil else { report.terminal += 1; continue }
+                    k.easing = easing; k.curveWindow = nil
+                    if easing == .bezier {
+                        k.cp1 = k.cp1 ?? CubicBezier.smooth.cp1
+                        k.cp2 = k.cp2 ?? CubicBezier.smooth.cp2
+                    }
+                }
+                guard row.valueRange.contains(k.value) else { throw Problem.value }
+                if k != original { report.keys += 1; track.keys[i] = k }
+            }
+            guard remaining.isEmpty, Set(track.keys.map(\.id)).count == track.keys.count else { throw Problem.stale }
+            for (left, right) in zip(track.keys, track.keys.dropFirst()) {
+                guard right.time - left.time > TimelineEditing.epsilon else { throw Problem.order }
+            }
+            for i in track.keys.indices {
+                let key = track.keys[i]
+                guard let motion = key.motion else { continue }
+                guard motion.valid else { throw Problem.motion }
+                if motion.mode == .rangeCycle {
+                    guard i > 0, key.time - motion.a + 1e-9 >= track.keys[0].time else { throw Problem.sourceRange }
+                }
+                if motion.mode == .customNoise {
+                    let other = i+1 < track.keys.count ? track.keys[i+1].value : key.value
+                    guard row.valueRange.contains(min(key.value,other) - motion.a),
+                          row.valueRange.contains(max(key.value,other) + motion.a) else { throw Problem.motion }
+                }
+            }
+            if report.keys > startCount { updates[row] = track; report.tracks += 1 }
+        }
+        guard report.keys > 0 else { throw report.terminal == selection.count ? Problem.terminal : Problem.unchanged }
+        var draft = p
+        for (row, track) in updates { row.edit(in: &draft) { $0 = track } }
+        try ProjectFile.validate(draft)
+        p = draft
+        return report
+    }
+
+    static func apply(_ edit: Edit, _ name: String, from: Double, to: Double, in p: inout Project) throws -> String {
+        guard let deck = p.curveGroups?.first(where: { $0.name == name }) else { throw Problem.missing }
+        let restored = restore(deck, in: p)
+        guard restored.lostTracks == 0 else { throw Problem.stale }
+        let keys = try selection(restored.lanes.map(\.row), from: from, to: to, in: p)
+        var result = p
+        let report = try Self.edit(edit, selection: keys, in: &result)
+        try save(name, lanes: restored.lanes, selected: keys, scale: deck.scale, in: &result)
+        p = result
+        return "「\(name)」" + report.summary
+    }
+
+    @discardableResult
+    static func transform(_ name: String, from: Double, to: Double, shift: Double, stretch: Double,
+                          gain: Double, offset: Double, in p: inout Project) throws -> String {
+        try apply(.transform(anchor: from, shift: shift, stretch: stretch, gain: gain, offset: offset),
+                  name, from: from, to: to, in: &p)
+    }
+
+    @discardableResult
+    static func handles(_ name: String, from: Double, to: Double, cp1: Vec2, cp2: Vec2,
+                        in p: inout Project) throws -> String {
+        try apply(.handles(cp1,cp2), name, from: from, to: to, in: &p)
+    }
+
+    @discardableResult
+    static func view(_ name: String, from: Double, to: Double, scale: CurveDeck.Scale,
+                     colors: [Int], in p: inout Project) throws -> String {
+        guard let deck = p.curveGroups?.first(where: { $0.name == name }) else { throw Problem.missing }
+        let live = restore(deck, in: p)
+        guard live.lostTracks == 0 else { throw Problem.stale }
+        var lanes = live.lanes
+        if !colors.isEmpty {
+            guard colors.count == lanes.count, colors.allSatisfy(palette.indices.contains) else { throw CurveDeck.Invalid.data }
+            for i in lanes.indices { lanes[i].color = colors[i] }
+        }
+        let keys = try selection(lanes.map(\.row), from: from, to: to, in: p)
+        var draft = p
+        let updated = try save(name, lanes: lanes, selected: keys, scale: scale, in: &draft)
+        guard updated != deck else { throw Problem.unchanged }
+        p = draft
+        return "曲线组「\(name)」· \(scale.title) · \(keys.count) 个选帧"
+    }
+
+    /// Bounded authored-key readback. Names are data, never paths or syntax.
+    /// Explicitly resample an isolated mainline range and hold the values
+    /// on the original project frame clock. The out-key is preserved
+    /// byte-for-byte, including its own easing. Whole-track modifiers,
+    /// managed time blocks and live constraints are not silently baked in.
+    @discardableResult
+    static func holdFrames(_ rows: [TimelineChannel], from first: Int, to last: Int,
+                           step: Int, phase: Int, in p: inout Project) throws -> Set<TimelineKey> {
+        let clock = p.frameClock
+        guard (0..<86_400).contains(first), last <= 86_400, last > first,
+              last-first <= 3_600, (2...12).contains(step), (0..<step).contains(phase),
+              (1...CurveDeck.trackLimit).contains(rows.count), Set(rows).count == rows.count,
+              clock.seconds(last) <= p.duration+TimelineEditing.epsilon else { throw Problem.range }
+        let a = clock.seconds(first), b = clock.seconds(last)
+        let firstSample = first + (phase == 0 ? step : phase)
+        guard firstSample < last else { throw Problem.selection }
+        let stamps = [first] + Array(stride(from:firstSample,to:last,by:step))
+        guard stamps.count * rows.count <= CurveDeck.keyLimit else { throw Problem.selection }
+        // An action placement replaces the authored track separately during
+        // pose/export. Stop rather than presenting a misleading preview.
+        guard p.actionInstanceList.isEmpty else { throw Problem.locked }
+        var draft = p, edit = Set<TimelineKey>()
+        for row in rows {
+            guard editable(row,in:p), let original = row.track(in:p), !original.isMuted,
+                  original.modifier == nil, !original.keys.contains(where:{ $0.motion != nil }), original.keys.count >= 2 else { throw Problem.locked }
+            switch row {
+            case .layer(let id,_):
+                guard let l = p.layer(id), l.kind == .vector || l.kind == .image || l.kind == .text,
+                      l.stageLane == nil, l.timelineBlock == nil, l.pathFollow == nil,
+                      l.boundBoneIDs.isEmpty, l.smartChannels?.isEmpty != false,
+                      !p.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains { $0.targetID == id } })
+                else { throw Problem.locked }
+            case .camera:
+                guard p.camera.subjectCues?.isEmpty != false, p.camera.smartChannels?.isEmpty != false else { throw Problem.locked }
+            default: throw Problem.locked
+            }
+            guard let left = original.keys.firstIndex(where: { $0.time == a }),
+                  let right = original.keys.firstIndex(where: { $0.time == b }), left < right,
+                  zip(original.keys,original.keys.dropFirst()).allSatisfy({ $1.time-$0.time > TimelineEditing.epsilon })
+            else { throw Problem.range }
+
+            var target = original
+            let byTime = Dictionary(uniqueKeysWithValues: original.keys[left..<right].map { ($0.time,$0) })
+            let inserted = try stamps.map { frame -> Keyframe in
+                let t = clock.seconds(frame), value = original.value(at:t)
+                guard row.valueRange.contains(value) else { throw Problem.value }
+                var key = byTime[t] ?? Keyframe(time:t,value:value)
+                key.value = value; key.easing = .segmentStep; key.cp1 = nil; key.cp2 = nil; key.curveWindow = nil
+                edit.insert(.init(row:row,keyID:key.id))
+                return key
+            }
+            target.keys.replaceSubrange(left..<right,with:inserted)
+            row.edit(in:&draft) { $0 = target }
+        }
+        guard draft != p else { throw Problem.unchanged }
+        try ProjectFile.validate(draft)
+        p = draft
+        return edit
+    }
+
+    static func holdFrames(_ group: String, from: Int, to: Int, step: Int, phase: Int, in p: inout Project) throws -> String {
+        guard let saved = p.curveGroups?.first(where:{ $0.name == group }) else { throw Problem.missing }
+        let loaded = restore(saved,in:p)
+        guard loaded.lostTracks == 0 else { throw Problem.stale }
+        var draft = p
+        let added = try holdFrames(loaded.lanes.map(\.row),from:from,to:to,step:step,phase:phase,in:&draft)
+        _ = try save(group,lanes:loaded.lanes,selected:added,scale:saved.scale,in:&draft)
+        p = draft
+        return "第 \(from)–\(to) 帧 · 每 \(step) 帧 · 相位 \(phase) · \(added.count) 个可编辑的留格键；出点及区间外保持。"
+    }
+
+    static func inspect(_ p: Project, at time: Double) -> String {
+        guard time.isFinite, time >= 0, time <= p.duration else { return "" }
+        func label(_ name: String) -> String {
+            guard !name.contains("/"), !name.contains("\\"), name.rangeOfCharacter(from: .controlCharacters) == nil else { return "〈隐藏名称〉" }
+            return String(name.prefix(80))
+        }
+        let channels = available(p)
+        let lookup = Dictionary(channels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let groups = p.curveGroups ?? []
+        var lines = ["curve_group · \(groups.count) 组 · \(channels.count) 轨 · authored @ \(time)s"]
+        var inspect = [TimelineChannel](), added = Set<TimelineChannel>()
+        for group in groups.prefix(12) {
+            let members = group.rows.map { item -> String in
+                guard let row = lookup[item.id] else { return "missing" }
+                if added.insert(row).inserted { inspect.append(row) }
+                return label(external(row, in: p)) + "#\(item.color):\(item.keys.count)选帧"
+            }
+            lines.append("curve_group \(label(group.name)) \(group.scale.rawValue) = " + members.joined(separator: ","))
+        }
+        for row in channels where inspect.count < 24 {
+            if added.insert(row).inserted { inspect.append(row) }
+        }
+        for row in inspect.prefix(24) {
+            guard var track = row.track(in: p) else { continue }
+            let modifiers = (track.isMuted ? " muted" : "") + (track.modifier != nil ? " modified" : "")
+            track.modifier = nil; track.muted = nil
+            let keys = track.keys.prefix(8).map { k -> String in
+                let handles = k.easing == .bezier ? [k.cp1,k.cp2].compactMap { $0 }.map { "(\($0.x),\($0.y))" }.joined() : ""
+                return "\(k.time):\(k.value) " + (k.motion?.label(at:k.time) ?? k.easing.rawValue) + handles
+            }
+            let visibility = editable(row, in: p) ? "" : " read-only"
+            lines.append("\(label(external(row, in: p)))\(modifiers)\(visibility) v=\(track.value(at: time)) keys=\(track.keys.count) [\(keys.joined(separator: ","))]")
+        }
+        return String(lines.joined(separator: "\n").prefix(8192))
+    }
+}

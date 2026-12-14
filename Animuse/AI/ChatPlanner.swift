@@ -8,6 +8,23 @@ public enum ChatPlanner {
 
     /// Short Chinese labels used to describe a finished plan ("好了：挥手 ×3、跳跃 ×2").
     public static let labels: [String: String] = [
+        "guide_line": "吸附绘线", "camera3d": "三维镜头", "ik_chain": "多节 IK 链", "ik_key": "IK 目标与权重",
+        "ik_retarget": "IK 切换手柄", "ik_remove": "删除 IK 关键帧", "point_group": "点群变换", "point_perspective": "点群透视", "point_restore": "点群还原",
+        "ink_stop": "锚点笔触", "ink_key": "动态描边", "ink_brush": "笔刷噪声", "ink_edge": "线段显示",
+        "ink_delete": "删除笔触键", "ink_clear": "清除笔触", "vector_bucket": "矢量填色", "vector_trim": "裁尾与焊接", "shape_stack": "形状排序",
+        "bone_parent": "动态父骨", "ik_lock": "IK 关节锁", "layer_transform_group": "多层变换", "layer_visible_group": "多层显隐",
+        "mesh_create": "三维投影", "mesh_adjust": "调整三维投影", "cast_demo": "合成多人排练",
+        "render_plan": "本机渲染预检", "file_desk": "工程与交付", "media_pick": "本机素材预演",
+        "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",
+        "x_sheet": "编辑曝光表", "expose_drawing": "复用画稿", "copy_sheet": "复制曝光区间",
+        "liquid_shape": "液态形状", "liquid_polygon": "添加液态形状", "track_motion": "运动跟踪",
+        "inspect_stage": "检查工程", "liquid_move": "移动液态形状", "channel_mute": "调整通道静音", "key_label": "标记关键帧",
+        "point_key": "矢量点关键帧", "comp_save": "保存图层组合", "comp_apply": "应用图层组合",
+        "comp_restore": "还原图层组合", "link_action": "引用动作", "refresh_action": "更新动作源",
+        "cel_layer": "新建画格轨", "cel_stamp": "设置画格", "cel_move": "移动画格", "audio_clip": "调整混音片段",
+        "rig_duplicate": "复制骨架和画稿", "rig_set": "建立骨架组", "rig_cut": "切换骨架", "follow_path": "沿路径运动",
+        "multiplane": "多平面镜头", "plane_depth": "图层景深距离", "rack_focus": "移焦",
+        "freeze_keys": "冻结关键帧", "camera_move": "精确运镜", "follow_through": "延迟跟随",
         "wave": "挥手", "nod": "点头", "shake": "摇头", "tilt": "歪头", "jump": "跳跃", "walk": "走路", "run": "跑步", "dance": "跳舞",
         "bounce": "弹跳", "spin": "转圈", "point": "指向前方", "clap": "拍手", "breathe": "呼吸", "squash": "挤压回弹", "surprise": "惊讶",
         "think": "思考", "tailwag": "摇尾巴", "enter": "走进来", "talk": "说话", "blink": "眨眼", "look": "看向一边", "float": "漂浮",
@@ -19,13 +36,15 @@ public enum ChatPlanner {
         "remove": "删除", "weights": "刷权重", "autoweights": "修权重", "constraint": "角度限制", "marker": "标记", "scatter": "散布",
         "cloth": "布料", "template": "场景模板", "modifier": "关键帧修饰", "retime": "变速", "speed": "变速", "iktarget": "IK 手柄",
         "blend": "混合模式", "mask": "图层蒙版", "speak": "说话", "gesture": "换个手型", "cutout": "去背景", "clip": "片段设置", "transform": "调整位置大小", "scene": "换了场景", "dressup": "换了造型", "recolor": "换颜色", "raw": "摆姿势",
-    ]
+    ].merging(Dictionary(uniqueKeysWithValues: StudioRegistry.operations.map { ($0.rawValue,$0.title) })) { _, title in title }
 
     // MARK: - Matching
 
     /// Returns chat-level actions found in the request (each preset at most once).
     /// - hasMotion: the phrase planner already found a motion, so "slower / faster" belongs to that motion.
     public static func matches(original: String, lower text: String, layerNames: [String], duration: Double, hasMotion: Bool) -> [ActionSpec] {
+        if let local = StudioDiscovery.localPlan(original) { return local.actions }
+        if let exact = StudioSequence.plan(original) { return exact.actions }
         var out: [ActionSpec] = []
         func has(_ words: [String]) -> Bool { words.contains { text.contains($0) } }
         func numbers(_ s: String) -> Double? {
@@ -37,7 +56,8 @@ public enum ChatPlanner {
         let fmt = format(in: text)
         let strongVerb = has(["导出", "输出", "存成", "保存成", "下载", "发到", "分享", "export", "render", "交作业"])
         let weakVerb = has(["做成", "生成", "给我", "来一个", "要一个", "导出成"])
-        if strongVerb || (weakVerb && fmt != nil && !has(["布料", "标题", "角色", "动作"])) {
+        let noExport = has(["不导出", "不要导出", "别导出", "无需导出", "do not export", "don't export"])
+        if !noExport && ((strongVerb && !has(["存成动作", "保存成动作"])) || (weakVerb && fmt != nil && !has(["布料", "标题", "角色", "动作"]))) {
             var a = ActionSpec()
             a.preset = "export"
             a.shape = fmt ?? "mp4"
@@ -49,7 +69,7 @@ public enum ChatPlanner {
             var a = ActionSpec(); a.preset = "project"; a.text = "open"; out.append(a)
         } else if has(["新建", "新工程", "新的工程", "重新开始", "重来一个", "从零开始", "新作品", "换个新的"]) && !has(["图层"]) {
             var a = ActionSpec(); a.preset = "project"; a.text = "new"; a.shape = templateID(text); out.append(a)
-        } else if has(["保存", "存一下", "帮我存", "save"]) && !has(["保存成", "存成", "保存为", "保存到相册"]) {
+        } else if has(["保存", "存一下", "帮我存", "save"]) && !has(["保存成", "存成", "保存为", "保存到相册", "保存动作", "save action"]) {
             var a = ActionSpec(); a.preset = "project"; a.text = "save"; out.append(a)
         }
 
@@ -83,7 +103,7 @@ public enum ChatPlanner {
             var a = ActionSpec(); a.preset = "clip"; clip = a; return a
         }
         if let r = text.range(of: #"(\d+)(\.\d+)?\s*(秒|s)"#, options: .regularExpression),
-           has(["时长", "改成", "调成", "设为", "设成", "调到", "改为", "延长", "缩短", "一共", "总长", "变成", "变为", "剪", "裁", "掐头", "去尾", "重", "再给", "加"]),
+           has(["时长", "改成", "调成", "设为", "设成", "调到", "改为", "延长", "缩短", "一共", "总长", "变成", "变为", "剪", "裁", "掐头", "去尾", "再给", "增加"]),
            let n = numbers(String(text[r])), n >= 0.5 {
             var a = CLIP()
             if has(["去掉", "剪掉", "裁掉", "截掉", "删掉", "掐掉"]) && has(["最后", "结尾", "后面", "开头", "前面"]) {
@@ -129,7 +149,7 @@ public enum ChatPlanner {
         if has(["往上", "向上", "上移", "移到上面", "抬高一点", "再高", "上面一点", "顶上"]) { dy = -110; anyTransform = true }
         if has(["往下", "向下", "下移", "移到下面", "低一点", "压低", "下面一点", "贴地"]) { dy = 110; anyTransform = true }
         if has(["居中", "放中间", "放正", "回到原位", "正中间"]) { center = true; anyTransform = true }
-        if has(["翻转", "镜像", "面朝左", "面朝右", "转过身", "反过来看", "翻过来", "背对"]) { flip = true; anyTransform = true }
+        if has(["翻转", "镜像", "面朝左", "面朝右", "转过身", "反过来看", "翻过来", "背对"]) && !has(["权重", "weights"]) { flip = true; anyTransform = true }
         for (pattern, sign) in [(#"(向左|往左|朝左|逆时针)([^，。]{0,6})(转|旋转|转过去)([^，。]{0,8})(\d+)?\s*(度|°)?"#, -1.0),
                                 (#"(向右|往右|朝右|顺时针)([^，。]{0,6})(转|旋转|转过去)([^，。]{0,8})(\d+)?\s*(度|°)?"#, 1.0)] {
             if let r = text.range(of: pattern, options: .regularExpression), !has(["转圈", "转身", "转头", "转过身"]) {
@@ -150,7 +170,6 @@ public enum ChatPlanner {
         // Recolour ("把角色改成红色", "换成蓝色")
         if let r = text.range(of: #"(改成|换成|变成|涂成|染成|换色|设为|调为|上了?色)\s*(红|橙|黄|绿|青|蓝|紫|粉|白|黑|灰|棕|金|银)"#, options: .regularExpression) {
             let before = String(text[..<r.lowerBound].suffix(10))
-            let window = String(text[r.lowerBound...].prefix(12))
             // Exactly the colour word the pattern captured ("改成金" → 金), so a second colour later in the sentence does not win.
             let captured = String(text[r]).dropFirst(2)
             let hex = ColorNames.hex(captured.count >= 2 ? String(captured.prefix(2)) : String(captured), default: "")
@@ -409,11 +428,13 @@ public enum ChatPlanner {
     }
 
     static func format(in text: String) -> String? {
+        if text.contains("exr") { return "exr" }
         if text.contains("html") || text.contains("网页") || text.contains("h5") { return "html" }
         if text.contains("gif") { return "gif" }
         if text.contains("apng") { return "apng" }
         if text.contains("webp") { return "webp" }
         if text.contains("psd") { return "psd" }
+        if text.contains("prores") || text.contains("pro res") { return "proRes" }
         if text.contains("mp4") || text.contains("mov") || text.contains("视频") || text.contains("短片") || text.contains("成片") { return "mp4" }
         if text.contains("png") || text.contains("序列帧") || text.contains("透明") { return "png" }
         if text.contains("动图") || text.contains("表情包") { return "gif" }
@@ -457,6 +478,21 @@ public enum ChatPlanner {
 
     /// Next thing to try, offered as tappable chips under the input.
     public static func suggestions(after presets: [String]) -> [String] {
+        if presets.contains(where: { ["x_sheet", "expose_drawing", "copy_sheet", "cel_layer", "cel_stamp"].contains($0) }) {
+            return ["检查曝光表", "检查工程", "工具清单"]
+        }
+        if presets.contains(where: { ["liquid_shape", "liquid_polygon", "track_motion"].contains($0) }) {
+            return ["检查矢量层", "检查跟踪源", "工具清单"]
+        }
+        if presets.contains("comp_apply") { return ["还原图层组合", "预演：镜头右移 120 像素，持续 2 秒"] }
+        if presets.contains(where: { StudioWork.presets.contains($0) }) {
+            return ["预演：镜头右移 120 像素，持续 2 秒", "冻结相机", "预演：镜头移焦到 5 米，持续 2 秒"]
+        }
+        if presets.contains("plane_depth") || presets.contains("rack_focus") {
+            return ["景深强度设为 8", "镜头移焦到 10 米，持续 2 秒", "关闭多平面镜头"]
+        }
+        if presets.contains("camera_move") { return ["冻结相机", "镜头左移 120 像素，持续 2 秒", "导出视频"] }
+        if presets.contains("freeze_keys") { return ["给右前臂加个 IK 手柄", "镜头右移 120 像素，持续 2 秒", "导出视频"] }
         if presets.contains("export") { return ["导出 APNG", "做成循环播放", "加个表情", "换个背景"] }
         if presets.contains(where: { MotionLibrary.bonePresets.contains($0) || MotionLibrary.layerPresets.contains($0) }) {
             return ["再来一次", "慢一点", "加个表情", "导出 GIF"]
@@ -486,7 +522,7 @@ public enum SceneSummary {
             names.append(l.name)
         }
         lines.append("Layers: " + (names.isEmpty ? "none" : names.prefix(40).joined(separator: ", ")))
-        lines.append("Clip: \(String(format: "%.1f", p.duration)) s, \(p.fps) fps, \(p.loop ? "looping" : "plays once")" + (p.audio == nil ? "" : ", has audio"))
+        lines.append("Clip: \(String(format: "%.1f", p.duration)) s, \(p.frameClock.label) fps, \(p.loop ? "looping" : "plays once")" + (p.audio == nil ? "" : ", has audio"))
         let keys = p.bones.reduce(0) { $0 + $1.anim.rotation.keys.count } + p.layers.reduce(0) { $0 + $1.anim.rotation.keys.count }
         lines.append("Animation so far: \(keys) rotation keys")
         return lines.joined(separator: "\n")

@@ -1,0 +1,44 @@
+{
+  "character" : "robot",
+  "duration" : 20,
+  "shots" : [
+    {
+      "camera" : "push",
+      "duration" : 5,
+      "look" : "rain_night",
+      "motion" : "surprise",
+      "narration" : "雨点里，谁在眨眼？",
+      "subtitle" : "雨点里，谁在眨眼？",
+      "title" : "微光"
+    },
+    {
+      "camera" : "pan_right",
+      "duration" : 5,
+      "look" : "cyberpunk",
+      "motion" : "point",
+      "narration" : "别怕，我照亮回家的路。",
+      "subtitle" : "别怕，我照亮回家的路。",
+      "title" : "掌心的灯"
+    },
+    {
+      "camera" : "pull",
+      "duration" : 5,
+      "look" : "night_roof",
+      "motion" : "jump",
+      "narration" : "从这里，再跳高一点！",
+      "subtitle" : "从这里，再跳高一点！",
+      "title" : "最后一级"
+    },
+    {
+      "camera" : "wide",
+      "duration" : 5,
+      "look" : "space",
+      "motion" : "wave",
+      "narration" : "看，你的位置还亮着。",
+      "subtitle" : "看，你的位置还亮着。",
+      "title" : "归位"
+    }
+  ],
+  "synopsis" : "雨夜里，小机器人替迷路的星星照出回家的路。",
+  "title" : "小机器人给星星带路"
+}

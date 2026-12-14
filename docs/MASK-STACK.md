@@ -1,0 +1,46 @@
+# 组合蒙版与混合色板
+
+在属性面板中选择一个本地矢量、位图或文字内容层，点「蒙版 → 组合蒙版…」。一次选择 1 至 8 个不同的本地矢量或普通 PNG，按顺序设置添加、减去、相交、反相、强度并上下移动。保存才写工程，可一次撤销。选择「同时隐藏蒙版源」可以把模板从画面隐藏，不会消除它的遮罩贡献。
+
+## 用 AI 调用
+
+下面是给规划器的动作对象；预览后再提交。可以先「检查蒙版」。来源本身的显示开关不由 `mask_stack` 改写，源的变换与原始透明度轨道继续可编辑。
+
+```json
+{"preset":"mask_stack","target":"日光","switchTo":"日轮,蚀影,水平光栅,位图颗粒","text":"add:normal:1 subtract:normal:1 intersect:invert:1 intersect:normal:1"}
+```
+
+```json
+{"preset":"blend","target":"日光","shape":"screen"}
+```
+
+明确要求移除时，`{"preset":"mask_clear","target":"日光"}` 只解绑，不删除源。旧式 `mask` 仍是替换为单源并隐藏源。颜色混合可选 normal、multiply、screen、add、darken、lighten、overlay、hard-light、soft-light、color-dodge、color-burn、difference、exclusion、hue、saturation、color、luminosity。
+
+首项为添加时从 0 开始，其余从 1 开始。源像素 Alpha 乘源图层本地动画透明度，按需反相后再乘强度得到 s。当前值 a 更新为 a+(1−a)s、a(1−s) 或 as。透明 PNG 取 Alpha，不按亮度；黑色不透明区域仍能显示内容。显隐、父组显隐不参与取样。旧工程没有 maskStack 时仍读取 maskLayerID；旧阅读器不会执行后续蒙版项和反相，使用新混合枚举的文档需新版本。
+
+## 验证与边界
+
+```bash
+# Swift 5 模式；像素验证另需 Python 3、Pillow、Node、librsvg、Cairo。
+MASK_OUTPUT=/tmp/matte-proof MASK_PIXELS=1 bash MaskStackTests/run.sh
+# 可选：安装 Python Playwright 并指向本机可运行的 Chromium。
+MASK_BROWSER=/path/to/chromium python3 -B MaskStackTests/pixels.py /tmp/matte-proof
+```
+
+Eclipse.animuse 是可编辑的合成练习，含矢量日轮、运动蚀影、反向光栅和 PNG 颗粒。stack.animuse 是定量图卡。脚本按公式逐像素检查 12 帧的 Alpha，另核对不透明、半遮罩和透明背景三种混合情况。网页在浏览器中支持 17 种；本次 librsvg 不支持 CSS plus-lighter，因此其对应的 add 不计入主机 16 种验证。原生 add 仍按线性减淡计算重叠区，半透明时不等价于 CSS plus-lighter。其他新模式参考 [W3C Compositing and Blending Level 1](https://www.w3.org/TR/compositing-1/)。
+
+组合蒙版不接受嵌套、粒子目标、缝补层、外部引用、带特效源或多骨骼/曲线/网格变形 PNG 源。普通 PNG 可跟随一根骨骼。组混合沿用逐子层应用，不宣称等于隔离合成组。透视拾取仍为包围框近似；[独立 SVG](FRAME-DELIVERY.md) 在三维透视下支持纯色矢量及渐变透明度蒙版投影，不支持位图蒙版。实际 iOS Metal 验收为 `MaskStackAcceptanceTests.testMixedMatteAnimationAndBlendModes`，浏览器和 Linux 主机测试不能替代它。
+
+## 逐源排除描边与两组独立蒙版
+
+- 在「组合蒙版」的每个矢量源，或「隔离合成 → 联动组蒙版」的矢量加减/重置来源，打开「排除描边」。原画仍可见、可继续编辑；普通线条和压感墨迹的展开带不参与采样。无填充的普通线稿贡献为零；反相仍在取样后计算。液态布尔运算已经转成实体的轮廓是填充几何，不再次剥离。此项不可用于 PNG、豁免层或带特效来源。旧工程默认保留描边。
+- 输入「联动组蒙版 双窗 隐藏全部 左扇:隐加:排除描边,右扇:隐加:排除描边」替换整套规则；也可用「联动组蒙版 双窗 计入描边 左扇」或「联动组蒙版 双窗 排除描边 左扇」只切换一个既有来源。「蒙版堆栈 日光 格一,格二 添加:正常:0.5:排除描边 添加:正常:1」建立独立蒙版。两种动作分别加后缀 child:addHidden:fill、add:normal:0.5:fill。可先「检查蒙版堆栈」；提交后一步撤销。
+- 继承组蒙版与本层蒙版都包含并集时，分别求覆盖率，最后相乘。每个接收层的累计采样数仍不超过八，保留旧工程的顺序和来源。不会移动或改写底层工程中的蒙版表达式。
+- 验证：GROUP_PIXELS=1 bash GroupCompositeTests/run.sh；StudioChatTests/run.sh 配置 ANIMUSE_MASK_EVIDENCE 后再执行 python3 GroupCompositeTests/fill_pixels.py "$ANIMUSE_MASK_EVIDENCE" --controller。Apple 验收为 GroupCompositeAcceptanceTests.testFillOnlyAndExpressionProductInMetal；独立像素比较不代替 Metal。
+- 参考 [Moho 14.2 蒙版抗锯齿说明](https://moho.lostmarble.com/blogs/news/moho-14-2-is-here-free-update-for-moho-14-owners) 与 [14.3 描边改进](https://moho.lostmarble.com/blogs/news/moho-14-3-mantis-shrimp-free-update-the-most-powerful-brushes-for-animation)。不声称与 Moho 边缘像素或交换格式完全相同。
+
+### 隔离子组作轮廓集合
+
+「联动组蒙版 双窗 隐藏全部 叶丛:组轮廓隐加」将双窗的隔离子组叶丛按各直接子层的原始轮廓合并，可选择组轮廓添加／隐加／隐减／重置添加／重置隐加（groupAdd、groupAddHidden、groupSubtract、groupReplace、groupReplaceHidden）。单个组角色保存在父组，改动叶丛成员时重新求值，组变换、成员变换与成员动画透明度保留。减去一个并集相当于按各子层分别减去，重叠区不会开出重复的孔。
+
+这是原始轮廓集合，不是把离屏合成结果再当纹理：不取组透明度、子层眼睛、背景混合、滤镜或组内蒙版。只接受直接的 1 至 8 个未加蒙版、无特效的矢量和普通 PNG；每个接收层依然总计最多 8 个源。排除描边需把矢量提升为单独的轮廓源。多级嵌套作源、任意合成后的图层组、PSD/Moho 无损交换及实机显示尚不能据此认定。

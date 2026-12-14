@@ -29,7 +29,7 @@ for c in range(4):
 for cid, n in zip([0, 1, 2, -1], lens):
     rec += struct.pack('>h', cid) + be32(n + 2)
 rec += b'8BIM' + b'norm' + bytes([255, 0, 0, 0])
-nb = b'RLE'; pascal = bytes([3]) + nb + b'\0'
+nb = b'RLE'; pascal = bytes([3]) + nb
 extra = be32(0) + be32(0) + pascal
 rec += be32(len(extra)) + extra
 layerinfo = be16(1) + rec
@@ -37,10 +37,11 @@ chan = b''
 for c in range(4):
     chan += be16(1)
     for y in range(h):
-        chan += be32(len(rows[c * h + y]))
+        chan += be16(len(rows[c * h + y]))
     for y in range(h):
         chan += rows[c * h + y]
-section = be32(len(layerinfo)) + layerinfo + chan + be32(0)
+layerinfo += chan
+section = be32(len(layerinfo)) + layerinfo + be32(0)
 hdr = b'8BPS' + be16(1) + b'\0' * 6 + be16(3) + be32(H) + be32(W) + be16(8) + be16(3)
 data = hdr + be32(0) + be32(0) + be32(len(section)) + section + be16(0) + b'\0' * (W * H * 3)
 open('test_rle.psd', 'wb').write(data)

@@ -1,0 +1,377 @@
+import SwiftUI
+import AVKit
+import UniformTypeIdentifiers
+
+/// Scene and cut editor. Import and export are explicit user actions; the
+/// same checked operations are used by AI review, keyboard input and menus.
+@MainActor
+struct FilmMasterSheet: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: Project
+    @State private var epoch: UUID
+    @State private var revision: Int
+    @State private var source = 0
+    @State private var cursor = 0
+    @State private var edit: FilmCutDraft?
+    @State private var replacing: Int?
+    @State private var importing = false
+    @State private var task: Task<Void,Never>?
+    @State private var token = UUID()
+    @State private var problem: String?
+    @State private var progress = 0.0
+    @State private var sound = true
+    @State private var half = false
+    @State private var output: BatchMovie?
+    @State private var player: AVPlayer?
+    @State private var clearing = false
+    @State private var past: [FilmMaster?] = []
+    @State private var future: [FilmMaster?] = []
+
+    init(project:Project,epoch:UUID,revision:Int) {
+        _draft = State(initialValue:project)
+        _epoch = State(initialValue:epoch)
+        _revision = State(initialValue:revision)
+    }
+    private var master: FilmMaster { draft.filmMaster ?? FilmMaster(fps:draft.fps,frameRateDenominator:draft.frameRateDenominator) }
+    private var busy: Bool {
+        task != nil || vm.isRecording || vm.exportTask != nil || vm.renderQueue.isRunning ||
+        vm.speechTask != nil || vm.chatBusy || vm.isPlanning || vm.filmInstallationInProgress
+    }
+    private var stale: Bool { epoch != vm.documentEpoch || revision != vm.revision }
+    private func resetPreview() {
+        player?.pause(); player = nil; output = nil
+        cursor = min(cursor,max(0,master.frames-1))
+        source = min(source,master.sources.count)
+    }
+    private func update(_ project:Project) {
+        past.append(draft.filmMaster)
+        if past.count > 24 { past.removeFirst() }
+        future.removeAll()
+        draft = project; resetPreview()
+    }
+    private func change(_ operation:(inout Project)throws->Void) {
+        do {
+            var next = draft
+            try operation(&next)
+            update(next)
+        } catch { problem = error.localizedDescription }
+    }
+    private func stop() {
+        token = UUID(); task?.cancel(); task = nil
+        player?.pause()
+    }
+    private func apply() {
+        do {
+            try vm.commitFilmMaster(draft.filmMaster,epoch:epoch,revision:revision)
+            dismiss()
+        } catch { problem = error.localizedDescription }
+    }
+    private func stage(_ url:URL) {
+        guard !busy, !stale else { problem = FilmMaster.Problem.stale.localizedDescription; return }
+        let snapshot = draft, index = replacing, id = UUID()
+        token = id; progress = 0
+        task = Task { @MainActor in
+            defer { if token == id { task = nil } }
+            do {
+                let next = try await NativeFilmMaster.stage(url:url,project:snapshot,replacing:index)
+                guard token == id, !Task.isCancelled, !stale else { return }
+                update(next)
+                source = index ?? master.sources.count
+            } catch { if token == id && !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+    private func render() {
+        guard !busy, !stale else { return }
+        let snapshot = draft, id = UUID(), settings = BatchRenderSettings(includeAudio:sound,halfSize:half)
+        token = id; progress = 0; resetPreview()
+        task = Task { @MainActor in
+            defer { if token == id { task = nil } }
+            do {
+                let movie = try await NativeFilmMaster.render(project:snapshot,settings:settings,
+                                                              directory:ProjectStore.exportsDirectory) { value in
+                    Task { @MainActor in
+                        if token == id { progress = max(progress,value) }
+                    }
+                }
+                guard token == id, !Task.isCancelled, !stale else { return }
+                output = movie; player = AVPlayer(url:movie.url)
+            } catch { if token == id && !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+    private func frames(_ id:Int) -> Int {
+        if id == 0 { return (try? FilmMaster.sourceFrames(draft)) ?? 0 }
+        return id > 0 && id <= master.sources.count ? master.sources[id-1].frames : 0
+    }
+    private func jump(_ frame:Int) {
+        cursor = min(max(frame,0),max(0,master.frames-1))
+        guard (1...60).contains(master.fps) else { return }
+        player?.pause()
+        player?.seek(to:CMTime(value:CMTimeValue(cursor * master.frameClock.denominator),timescale:CMTimeScale(master.frameClock.numerator)),
+                     toleranceBefore:.zero,toleranceAfter:.zero)
+    }
+    private func create(slot:Int) {
+        let title = master.cuts.last?.scene ?? "第一场"
+        edit = .init(index:slot,cut:.init(source:source,start:0,count:frames(source),scene:title),adding:true)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if stale { Text(FilmMaster.Problem.stale.localizedDescription).foregroundStyle(.orange) }
+                if task != nil {
+                    Section {
+                        ProgressView(value:progress)
+                        Button("停止处理",role:.cancel) { stop() }
+                    }
+                }
+                Group {
+                    overview
+                    bins
+                    cuts
+                    delivery
+                }.disabled(busy || stale)
+            }
+            .navigationTitle("母时间轴").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { stop(); dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("应用") { apply() }
+                        .disabled(busy || stale || draft.filmMaster == vm.project.filmMaster)
+                        .accessibilityIdentifier("master.apply")
+                }
+            }
+            .sheet(item:$edit) { request in
+                FilmCutInspector(request:request,available:frames(request.cut.source)) { next in
+                    var updated = draft
+                    try updated.editFilmMaster { m in
+                        if request.adding { m.cuts.insert(next,at:request.index) }
+                        else { m.cuts[request.index] = next }
+                    }
+                    update(updated)
+                } split: { offset in
+                    var updated = draft
+                    try updated.masterSplit(at:request.index,offset:offset)
+                    update(updated)
+                }
+            }
+            .fileImporter(isPresented:$importing,allowedContentTypes:[.data]) { result in
+                switch result {
+                case .success(let url): stage(url)
+                case .failure(let error): problem = error.localizedDescription
+                }
+            }
+            .alert("母时间轴",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
+                Button("好",role:.cancel) {}
+            } message: { Text(problem ?? "") }
+            .confirmationDialog("清除本草稿中的全部镜头和镜头源？",isPresented:$clearing) {
+                Button("清除母时间轴",role:.destructive) { change { $0.filmMaster = nil } }
+            }
+        }
+        .onAppear { vm.pause() }
+        .onDisappear { stop() }
+        .onChange(of:vm.documentEpoch) { _,_ in stop(); dismiss() }
+        .interactiveDismissDisabled(task != nil || draft.filmMaster != vm.project.filmMaster)
+    }
+
+    private var overview: some View {
+        Section {
+            HStack {
+                Text("\(master.cuts.count) 镜  ·  \(master.frames) 帧  ·  \(master.frameClock.label) fps")
+                    .font(.headline.monospacedDigit()).accessibilityIdentifier("master.summary")
+                Spacer()
+                Button { if let prior = past.popLast() {
+                    future.append(draft.filmMaster); draft.filmMaster = prior; resetPreview()
+                }} label: { Image(systemName:"arrow.uturn.backward") }.disabled(past.isEmpty).accessibilityLabel("撤销剪辑")
+                Button { if let next = future.popLast() {
+                    past.append(draft.filmMaster); draft.filmMaster = next; resetPreview()
+                }} label: { Image(systemName:"arrow.uturn.forward") }.disabled(future.isEmpty).accessibilityLabel("重做剪辑")
+            }.buttonStyle(.borderless)
+            if let location = master.index(at:cursor) {
+                GeometryReader { geo in
+                    HStack(spacing:0) {
+                        ForEach(master.cuts.indices,id:\.self) { i in
+                            let c = master.cuts[i]
+                            Rectangle().fill(Color(hue:Double(c.source)*0.31 - floor(Double(c.source)*0.31),
+                                                   saturation:0.62,brightness:i == location.cut ? 1 : 0.62))
+                                .frame(width:geo.size.width * CGFloat(c.count) / CGFloat(max(1,master.frames)))
+                                .overlay(Rectangle().stroke(Color.black.opacity(0.28),lineWidth:1))
+                        }
+                    }.clipShape(RoundedRectangle(cornerRadius:5))
+                }.frame(height:24).accessibilityHidden(true)
+                Slider(value:Binding(get:{Double(cursor)},set:{jump(Int($0.rounded()))}),
+                       in:0...Double(max(1,master.frames-1)),step:1)
+                    .disabled(master.frames <= 1).accessibilityLabel("母版帧号")
+                HStack {
+                    Button { jump(cursor-1) } label: { Image(systemName:"backward.frame") }.disabled(cursor==0)
+                    Spacer()
+                    Text("第 \(cursor) 帧 · 镜\(location.cut+1) · 源\(location.source) 第 \(location.frame) 帧")
+                        .font(.caption.monospacedDigit())
+                    Spacer()
+                    Button { jump(cursor+1) } label: { Image(systemName:"forward.frame") }.disabled(cursor+1 == master.frames)
+                }.buttonStyle(.borderless)
+            }
+        } footer: { Text("剪辑不改源帧。应用后随工程保存，可整体撤销。导出后拖动滑块可逐帧检查成片。") }
+    }
+
+    private var bins: some View {
+        Section {
+            Picker("待插入",selection:$source) {
+                Text("源0 · 当前时间线 · \(frames(0)) 帧").tag(0)
+                ForEach(master.sources.indices,id:\.self) { i in
+                    let info = master.sources[i]
+                    Text("源\(i+1) · \(info.name) · \(info.frames) 帧").tag(i+1)
+                }
+            }
+            Button { replacing = nil; importing = true } label: {
+                Label("添加工程包…",systemImage:"doc.badge.plus")
+            }.accessibilityIdentifier("master.import")
+            if source > 0 {
+                Button("更换源\(source) 的版本…") { replacing = source; importing = true }
+                Button("移除未使用的源\(source)",role:.destructive) {
+                    let id = source
+                    change { try $0.masterDropSource(id) }
+                }.disabled(master.cuts.contains { $0.source == source })
+            }
+            Button { create(slot:master.cuts.count) } label: {
+                Label("追加源\(source) 的镜头",systemImage:"plus.circle")
+            }.disabled(frames(source) == 0).accessibilityIdentifier("master.append")
+        } header: { Text("镜头源") } footer: {
+            Text("仅选择相同画布与帧率的单镜头 .animuse-pack。镜头包及声音将完整嵌入工程，分享工程会一同分享。上限 32 个，合计 96 MiB。")
+        }
+    }
+
+    private var cuts: some View {
+        Section("剪辑顺序 · 点按镜头调整画面和声音") {
+            ForEach(master.cuts.indices,id:\.self) { i in
+                row(i,master.cuts[i])
+            }
+            .onMove { indices, destination in
+                change { p in try p.editFilmMaster { $0.cuts.move(fromOffsets:indices,toOffset:destination) } }
+            }
+            if draft.filmMaster != nil {
+                Button("清除母时间轴…",role:.destructive) { clearing = true }
+            }
+        }
+    }
+    private func row(_ i:Int,_ cut:FilmMaster.Cut) -> some View {
+        let start = master.cuts.prefix(i).reduce(0) { $0 + $1.count }
+        return HStack {
+            Button {
+                jump(start); edit = .init(index:i,cut:cut,adding:false)
+            } label: {
+                VStack(alignment:.leading,spacing:5) {
+                    Text("镜\(i+1) · \(cut.scene)").font(.headline)
+                    Text("母版 \(start)–\(start+cut.count-1)  ←  源\(cut.source) 第 \(cut.start)–\(cut.start+cut.count-1) 帧")
+                    Text("先入 \(cut.lead) · 延出 \(cut.tail) · 音量 \(Int((cut.gain*100).rounded()))%")
+                        .foregroundStyle(.secondary)
+                }.font(.caption.monospacedDigit())
+            }.buttonStyle(.borderless).accessibilityIdentifier("master.cut.\(i)")
+            Spacer()
+            Menu {
+                Button("在此之前插入源\(source)") { create(slot:i) }
+                Button("复制到下一镜") { change { try $0.masterDuplicate(at:i,to:i+1) } }
+                Button("上移一镜") { change { try $0.masterMove(from:i,to:i-1) } }.disabled(i == 0)
+                Button("下移一镜") { change { try $0.masterMove(from:i,to:i+1) } }.disabled(i+1 == master.cuts.count)
+                Button("整场前移") { change { try $0.masterMoveScene(at:i,direction:-1) } }
+                Button("整场后移") { change { try $0.masterMoveScene(at:i,direction:1) } }
+                Button("移除镜头",role:.destructive) { change { try $0.masterRemove(at:i) } }
+            } label: { Image(systemName:"ellipsis.circle").frame(width:40,height:44) }
+            .accessibilityLabel("镜\(i+1) 更多操作")
+        }
+    }
+
+    private var delivery: some View {
+        Section {
+            Toggle("包含声音",isOn:$sound)
+            Toggle("半尺寸",isOn:$half)
+            Button { render() } label: { Label("将当前草稿导出为 MP4",systemImage:"film") }
+                .disabled(master.cuts.isEmpty).accessibilityIdentifier("master.export")
+            if let movie = output, let player {
+                VideoPlayer(player:player).frame(minHeight:190)
+                ShareLink(item:movie.url) { Label("分享成片 · \(movie.spec.frames) 帧",systemImage:"square.and.arrow.up") }
+            }
+        } header: { Text("输出") } footer: {
+            Text("仅此处导出整片，普通时间轴导出仍是当前单镜。渲染时请保持前台。导出不等于应用草稿。")
+        }
+    }
+}
+
+private struct FilmCutDraft: Identifiable {
+    let id = UUID()
+    let index:Int
+    var cut:FilmMaster.Cut
+    let adding:Bool
+}
+
+@MainActor
+private struct FilmCutInspector: View {
+    @Environment(\.dismiss) private var dismiss
+    let request:FilmCutDraft
+    let available:Int
+    let apply:(FilmMaster.Cut)throws->Void
+    let split:(Int)throws->Void
+    @State private var cut:FilmMaster.Cut
+    @State private var offset:Int
+    @State private var issue:String?
+    init(request:FilmCutDraft,available:Int,apply:@escaping(FilmMaster.Cut)throws->Void,
+         split:@escaping(Int)throws->Void) {
+        self.request = request; self.available = available; self.apply = apply; self.split = split
+        _cut = State(initialValue:request.cut)
+        _offset = State(initialValue:max(1,request.cut.count/2))
+    }
+    private func field(_ title:String,_ value: Binding<Int>) -> some View {
+        HStack {
+            Text(title)
+            TextField(title,value:value,format:.number.grouping(.never))
+                .multilineTextAlignment(.trailing).keyboardType(.numberPad).monospacedDigit()
+        }
+    }
+    private func submit(_ action:()throws->Void) {
+        do { try action(); dismiss() } catch { issue = error.localizedDescription }
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("源\(cut.source) · 第 0–\(max(0,available-1)) 帧") {
+                    TextField("场次名",text:$cut.scene)
+                    field("入点帧",$cut.start)
+                    field("帧数",$cut.count)
+                    if (0..<available).contains(cut.start),cut.count>0,cut.count <= available-cut.start {
+                        Text("含首尾：第 \(cut.start)–\(cut.start+cut.count-1) 帧").font(.footnote)
+                    }
+                }
+                Section {
+                    Slider(value:$cut.gain,in:0...2,step:0.01) { Text("增益") }
+                    Text("音量 \(Int((cut.gain*100).rounded()))% · 0 为静音")
+                    field("先入 J（帧）",$cut.lead); field("延出 L（帧）",$cut.tail)
+                    field("淡入（帧）",$cut.fadeIn); field("淡出（帧）",$cut.fadeOut)
+                } header: { Text("跨镜声音") } footer: {
+                    Text("先入和延出使用画面之外的源声音，在整片首尾裁断。重叠声道在 48 kHz 相加，过载会削波。")
+                }
+                if !request.adding && request.cut.count > 1 {
+                    Section("分割 · 左镜保留帧数") {
+                        field("切点偏移",$offset)
+                        Button("在此分割") { submit { try split(offset) } }
+                            .disabled(cut != request.cut || offset < 1 || offset >= cut.count)
+                            .accessibilityIdentifier("master.split")
+                        Text("先保存其他修改。分割不改变声音；请避开淡入、淡出区间。").font(.caption)
+                    }
+                }
+            }
+            .navigationTitle(request.adding ? "插入镜头" : "镜\(request.index+1)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("存入草稿") { submit { try apply(cut) } }
+                        .disabled(!request.adding && cut == request.cut)
+                        .accessibilityIdentifier("master.cut.save")
+                }
+            }
+            .alert("检查剪辑参数",isPresented:Binding(get:{issue != nil},set:{if !$0 {issue=nil}})) {
+                Button("好",role:.cancel) {}
+            } message: { Text(issue ?? "") }
+        }
+    }
+}

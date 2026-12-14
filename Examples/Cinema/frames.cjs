@@ -1,0 +1,53 @@
+// Re-evaluate the project's own exported HTML timeline at stepped time. Use
+// only the vendored, reviewed Swift runtime; never eval arbitrary HTML input.
+'use strict';
+const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
+const {once} = require('node:events');
+const assert = require('node:assert/strict');
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const exporter = fs.readFileSync(path.join(__dirname, '../../Animuse/Core/HTMExport.swift'), 'utf8');
+function runtime(s) {
+  const result = s.match(/\/\*ANIMUSE-RUNTIME-BEGIN\*\/([\s\S]*?)\/\*ANIMUSE-RUNTIME-END\*\//);
+  assert(result, 'Missing Animuse runtime');
+  return result[1].trim().split('\n').map(line => line.trim()).join('\n');
+}
+const source = runtime(exporter);
+assert.equal(runtime(html), source, 'Regenerate HTML with this checkout before rendering');
+const encoded = html.match(/<script type="application\/json" id="animuse-data">([\s\S]*?)<\/script>/);
+assert(encoded, 'No project data');
+const attributes = Object.create(null), nodes = new Map();
+function byId(id) {
+  if (id === 'voice') return null; // Video stepping is off-line; WAV is muxed exactly once.
+  if (!nodes.has(id)) {
+    const state = attributes[id] = Object.create(null);
+    nodes.set(id, {
+      style: {}, textContent: '', hidden: false, addEventListener() {},
+      setAttribute(k, v) { state[k] = String(v); }
+    });
+  }
+  return nodes.get(id);
+}
+byId('animuse-data').textContent = encoded[1];
+const context = vm.createContext({
+  document: { getElementById: byId, hidden: false, addEventListener() {} },
+  window: { addEventListener() {} },
+  performance: { now: () => 0 },
+  requestAnimationFrame() { return 1; }, cancelAnimationFrame() {}
+}, {codeGeneration:{strings:false,wasm:false}});
+new vm.Script(source).runInContext(context, {timeout:3000});
+const {data, render} = context.window.Animuse;
+const physical = data.fpsNumerator ? data.d * data.fpsNumerator / data.fpsDenominator : data.d * data.fps;
+assert(!data.spread && data.n === Math.ceil(physical - 1e-8) + 1);
+assert(data.n > 1 && data.n <= 3601);
+async function run() {
+  // The endpoint sample belongs to the HTML player, not a duplicate movie frame.
+  const requested = process.argv.length > 3 ? process.argv.slice(3).map(Number) :
+    Array.from({length:data.n-1}, (_,i) => i);
+  for (const f of requested) {
+    assert(Number.isInteger(f) && f >= 0 && f < data.n-1);
+    render(f);
+    if (!process.stdout.write(JSON.stringify([f, attributes]) + '\n'))
+      await once(process.stdout, 'drain');
+  }
+}
+run().catch(err => {console.error(err); process.exitCode = 1;});

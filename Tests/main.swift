@@ -3,11 +3,24 @@ import FoundationNetworking
 #endif
 import Foundation
 setvbuf(stdout, nil, _IONBF, 0)   // results must survive a crash
+let testScratch = FileManager.default.temporaryDirectory.appendingPathComponent("animuse-core-\(UUID().uuidString)", isDirectory: true)
+try FileManager.default.createDirectory(at: testScratch, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: testScratch) }
 
 func approx(_ a: Double, _ b: Double, _ eps: Double = 1e-6) -> Bool { abs(a - b) < eps }
 var failures = 0
 func check(_ cond: Bool, _ name: String) {
     if cond { print("PASS \(name)") } else { failures += 1; print("FAIL \(name)") }
+}
+
+// Editor clock preserves elapsed time at a wrap and stops precisely for non-looping playback.
+do {
+    let wrap = PlaybackClock.advance(from: 1.98, by: 0.07, duration: 2, loop: true)
+    check(wrap.wrapped && !wrap.stopped && approx(wrap.time, 0.05), "playback clock: wrap carries remainder for audio seek")
+    let stop = PlaybackClock.advance(from: 1.98, by: 0.07, duration: 2, loop: false)
+    check(stop.stopped && !stop.wrapped && approx(stop.time, 2), "playback clock: non-loop clamps to end")
+    check(PlaybackClock.advance(from: 1, by: 9, duration: 3, loop: true).time == 1.1, "playback clock: long display gap is bounded")
+    check(PlaybackClock.advance(from: .nan, by: .infinity, duration: 0, loop: true).stopped, "playback clock: invalid duration stops")
 }
 
 // Geometry
@@ -319,7 +332,8 @@ func checkProject(_ p: Project, step: Int) {
 var p = SampleProject.make()
 checkProject(p, step: 0)
 let shapes = PropFactory.names
-for step in 1...250 {
+let stressSteps = max(0, min(250, Int(ProcessInfo.processInfo.environment["ANIMUSE_STRESS_STEPS"] ?? "") ?? 250))
+for step in 1..<(stressSteps + 1) {
     let op = rint(0, 22)
     switch op {
     case 0:
@@ -392,7 +406,7 @@ for step in 1...250 {
         _ = ActionApplier.apply(plan(a), to: &p, at: 0)
     case 21:
         do {
-            let url = URL(fileURLWithPath: "/tmp/stress-pack.pack")
+            let url = testScratch.appendingPathComponent("stress-pack.pack")
             try ProjectPack.save(p, audioURL: nil, to: url)
             let (back, audio, _) = try ProjectPack.load(try Data(contentsOf: url))
             invariant(back == p && audio == nil, "pack round trip differs", step: step)
@@ -414,7 +428,8 @@ for step in 1...250 {
     }
     checkProject(p, step: step)
 }
-print(failCount == 0 ? "STRESS PASS" : "STRESS \(failCount) FAILED")
+print(failCount == 0 ? "STRESS PASS (\(stressSteps) steps)" : "STRESS \(failCount) FAILED")
+failures += failCount
 // ---------- input fuzzing: garbage must never crash ----------
 do {
     var tr = Track(); tr.setKey(time: .nan, value: 1); tr.setKey(time: 1, value: .infinity); tr.setKey(time: -1, value: 2); tr.setKey(time: 1e9, value: 2)
@@ -865,8 +880,8 @@ do {
     // pack round trip with audio
     var pk = SampleProject.make()
     pk.audio = AudioTrack(fileName: "voice.m4a", displayName: "voice", duration: 1.5)
-    let tmp = URL(fileURLWithPath: "/tmp/animuse-pack-test.pack")
-    let audioTmp = URL(fileURLWithPath: "/tmp/animuse-pack-voice.m4a")
+    let tmp = testScratch.appendingPathComponent("animuse-pack-test.pack")
+    let audioTmp = testScratch.appendingPathComponent("animuse-pack-voice.m4a")
     try! Data([1, 2, 3, 4, 5, 6, 7, 8]).write(to: audioTmp)
     try ProjectPack.save(pk, audioURL: audioTmp, to: tmp)
     let (loaded, audio, audioName) = try ProjectPack.load(try Data(contentsOf: tmp))
@@ -906,7 +921,7 @@ do {
 
 // ZIP writer (validated externally with python zipfile)
 do {
-    let url = URL(fileURLWithPath: "/tmp/animuse-ziptest.zip")
+    let url = testScratch.appendingPathComponent("animuse-ziptest.zip")
     let zw = try ZipWriter(url: url)
     let a = Data("hello animuse 你好".utf8), b = Data((0..<70000).map { UInt8($0 % 251) })
     try zw.add(name: "frames/frame_00000.png", data: a)
@@ -1123,10 +1138,10 @@ do {
     }
     let gif = GIFEncoder.encode(frames: frames)
     check(gif.count > 40 && gif.prefix(6) == Data("GIF89a".utf8) && gif.suffix(1) == Data([0x3B]), "gif header/trailer (\(gif.count) bytes)")
-    try gif.write(to: URL(fileURLWithPath: "/tmp/animuse-test.gif"))
+    try gif.write(to: testScratch.appendingPathComponent("sample.gif"))
     let apng = APNGEncoder.encode(frames: aframes)
     check(apng.count > 100 && apng.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) && apng.range(of: Data("acTL".utf8)) != nil && apng.range(of: Data("IEND".utf8)) != nil, "apng structure (\(apng.count) bytes)")
-    try apng.write(to: URL(fileURLWithPath: "/tmp/animuse-test.png"))
+    try apng.write(to: testScratch.appendingPathComponent("sample.png"))
 }
 func poseTip(_ p: Project, _ b: Bone) -> Vec2 { Pose(project: p, time: 0).boneTail(b) }
 
@@ -1421,7 +1436,7 @@ do {
 
 // ---------- AI-built scenes ----------
 do {
-    check(SceneComposer.themes.count == 12, "twelve scene themes (\(SceneComposer.themes.count))")
+    check(SceneComposer.themes.count == 13, "thirteen scene themes (\(SceneComposer.themes.count))")
     check(SceneComposer.theme(matching: "搭一个雨夜街道的场景")?.id == "rain_night" && SceneComposer.theme(matching: "换个森林背景")?.id == "forest", "theme by keyword")
     check(SceneComposer.theme(matching: "下雨的教室")?.id == "classroom" && SceneComposer.theme(matching: "去天台看夜景")?.id == "night_roof", "theme by keyword 2")
     check(SceneComposer.theme(matching: "海边日落")?.id == "sunset_beach" && SceneComposer.theme(matching: "赛博朋克的街道")?.id == "cyberpunk", "theme by keyword 3")
@@ -1461,6 +1476,9 @@ do {
     // through the planner + apply
     let svc = BuiltInPlannerService()
     var q = SampleProject.blank()
+    let bay = try await svc.plan(prompt: "搭一个灯塔湾的场景", context: PlannerContext(project: q))
+    check(bay.actions.contains { $0.preset == "scene" && $0.text == "lighthouse_bay" }
+          && SceneComposer.theme(matching: "lighthouse")?.id == "lighthouse_bay", "builtin scenes: lighthouse bay in Chinese and English")
     let plan1 = try await svc.plan(prompt: "搭一个雨夜街道的场景", context: PlannerContext(project: q))
     check(plan1.actions.contains { $0.preset == "scene" && $0.text == "rain_night" }, "builtin: scene action \(plan1.actions.map { $0.preset })")
     check(plan1.actions.filter { $0.preset == "particles" }.isEmpty, "builtin: scene weather is not added twice")
@@ -1478,7 +1496,7 @@ do {
     check(plan3.actions.first { $0.preset == "scene" }?.shape == "none", "builtin: no weather (\(plan3.actions.first { $0.preset == "scene" }?.shape ?? "nil"))")
     // templates
     let all = SceneTemplates.all()
-    check(all.count == 18 && all.filter { $0.id.hasPrefix("scene_") }.allSatisfy { $0.build().layers.contains { layer in layer.tags.contains("scene") } }, "scene templates (\(all.count))")
+    check(all.count == 19 && all.filter { $0.id.hasPrefix("scene_") }.allSatisfy { $0.build().layers.contains { layer in layer.tags.contains("scene") } }, "scene templates (\(all.count))")
 }
 
 // ---------- AI-built characters through the chat rules ----------
@@ -1555,7 +1573,7 @@ let animatedSVG = #"""
 .robot-bob{animation:kf_robot 4s linear forwards}
 .body-move{animation:kf_body 4s linear forwards}
 .arm-wave{animation:kf_wave 2s ease-in-out 0.5s both}
-.lamp-glow{animation:kf_glow 1s linear 2 infinite}
+.lamp-glow{animation:kf_glow 1s linear 2 forwards}
 .eye-open{animation:kf_open 4s steps(1,end) forwards}
 .eye-happy{opacity:0;animation:kf_happy 4s steps(1,end) forwards}
 .eye-closed{opacity:0;animation:kf_closed 4s steps(1,end) forwards}
@@ -1724,6 +1742,12 @@ do {
     let bd = d["bones"] as! [String: Any]
     check((bd["f"] as! [Double]).count == (bd["n"] as! Int) * (d["n"] as! Int) * 6, "html: one skin matrix per bone per frame")
     check(ld.contains { $0["pf"] != nil } && ld.contains { $0["o"] != nil } && d["cam"] == nil, "html: particles and opacity are sampled; a still camera is omitted")
+    for layer in ld {
+        if let frames = layer["pf"] as? [Double], let particles = layer["pi"] as? Int {
+            // Use the payload's declared per-frame particle count, not a rendered DOM estimate.
+            check(frames.count == (d["n"] as! Int) * particles * 6, "html: exactly one matrix per particle per frame")
+        }
+    }
     // The bundled runtime must skin a point exactly like the app does.
     let renderables = p.sortedLayers.filter { $0.isRenderable }
     let li = renderables.firstIndex { !$0.boundBoneIDs.isEmpty }!
@@ -1739,7 +1763,7 @@ do {
         ex = ex + Vec2(bf[o] * pts[0] + bf[o + 2] * pts[1] + bf[o + 4], bf[o + 1] * pts[0] + bf[o + 3] * pts[1] + bf[o + 5]) * w[k]
     }
     _ = pose
-    let dir = URL(fileURLWithPath: "/tmp/animuse-open")
+    let dir = testScratch.appendingPathComponent("html", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     try dataText.write(to: dir.appendingPathComponent("data.json"), atomically: true, encoding: .utf8)
     let rs = html.range(of: "/*ANIMUSE-RUNTIME-BEGIN*/")!, re = html.range(of: "/*ANIMUSE-RUNTIME-END*/")!
@@ -1812,7 +1836,7 @@ do {
 
 // ---------- diagnostic log: masked, capped, reloaded ----------
 do {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("animuse-diag-test.txt")
+    let url = testScratch.appendingPathComponent("diagnostics.txt")
     try? FileManager.default.removeItem(at: url)
     let log = DiagLog(fileURL: url)
     log.add("请求", "「挥挥手」 · 大脑=builtin")
@@ -1831,4 +1855,10 @@ do {
     check(reread.lines.isEmpty && DiagLog(fileURL: url).lines.isEmpty, "diag log: cleared")
 }
 
+aiTransactionRegressionChecks()
+shortFilmRegressionChecks()
+cinemaRegressionChecks()
+stageRegressionChecks()
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
+if failures != 0 { exit(1) }

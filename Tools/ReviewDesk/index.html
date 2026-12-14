@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>审片台 · Animuse</title>
+<link rel="stylesheet" href="/desk.css">
+<script defer src="/app.js"></script>
+<body>
+<header><b><span>◓</span> Animuse</b><small>REVIEW DESK &nbsp; / &nbsp; 本机审片台</small><button id="logout" hidden>退出</button></header>
+<main>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <section id="welcome">
+    <small>PRIVATE SESSION</small>
+    <h1>先看镜头，<br>再落意见。</h1>
+    <p>输入这一个审片库的临时访问码。只连接当前电脑，刷新即退出。</p>
+    <label for="key">临时访问码</label>
+    <div class="row"><input id="key" type="password" autocomplete="off" spellcheck="false" maxlength="43" placeholder="43 位访问码"><button class="solid" id="enter">进入审片台</button></div>
+  </section>
+  <section id="room" hidden>
+    <div class="row"><h1 id="title"></h1><button id="refresh">刷新</button></div>
+    <div class="row"><label for="version">版本</label><select id="version"></select><small id="identity"></small></div>
+    <div class="columns">
+      <article>
+        <div class="screen">
+          <video playsinline controls id="video" hidden></video>
+          <p id="empty">暂无预览片</p>
+          <button id="play" hidden>载入预览片</button>
+        </div>
+        <div class="row"><b id="status"></b><small id="spec"></small></div>
+        <p id="digest"></p>
+        <div class="row" id="downloads">
+          <button id="file">下载工程</button><button id="receipt">导出审片单</button><button id="restore" hidden>恢复为新版本</button>
+        </div>
+        <details id="upload" hidden>
+          <summary>提交新版本</summary>
+          <p>同库所有成员都可下载完整工程和预览片。先检查隐藏图层、素材和标记。单文件不含独立音频。</p>
+          <label for="source">.animuse 工程（≤ 16 MiB）</label>
+          <input id="source" type="file" accept=".animuse">
+          <label for="clip">可选 MP4（≤ 32 MiB，请确认与工程时长、画面一致）</label>
+          <input id="clip" type="file" accept="video/mp4">
+          <button id="publish" class="solid">提交到此审片库</button>
+        </details>
+      </article>
+      <aside>
+        <h2>帧意见 <small id="count"></small></h2>
+        <div id="notes"></div>
+        <div id="commentBox" hidden>
+          <div class="row"><label for="frame">帧号（从 0 起）</label><input id="frame" type="number" min="0" step="1" value="0"><button id="locate">取当前帧</button></div>
+          <label for="text">添加意见</label>
+          <input id="text" maxlength="512" placeholder="例如：右脚落地时仍有滑动">
+          <button id="comment">记录意见</button>
+        </div>
+        <div class="row" id="actions" hidden><button id="changes">退回修改</button><button class="solid" id="approve">通过此版</button></div>
+        <p id="policy"></p>
+      </aside>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,39 @@
+﻿编号,Moho 对照制作行为,改动类型,本轮实现,AI 入口,中文输入示例,仍有的限制和验收要求,主要源码,状态
+D04,点群缩放、旋转、斜切与透视,功能扩展,基准直线和闭合边分为 2–32 段再弯曲,bend_subdivide,细分弯曲 星 0 横 35 8,带蒙皮、权重、节点标签、智能修形或旧笔触的轮廓仍需先拆分,Animuse/Core/ContourTools.swift,局部，待原生验收
+D09,逐点颜色、宽度曲线和随机线宽,功能扩展,按锚点之间的距离生成沿线宽度和 sRGB 渐变,ink_profile,"沿线笔压 星 0 1,8,3 #1565C0 #EF476F",按弦长插值，最多 256 个锚点，未实现贝塞尔精确弧长和全笔刷兼容,Animuse/Core/ContourTools.swift,局部，待原生验收
+D10,图形笔、橡皮、笔刷纹理与分类,功能扩展,从嵌入图片按透明度或暗度采样四级印章并生成矢量形状,stamp_image,"图像印章 星 纹理 alpha 24 #3564AA 60,80 130,80",8×8 笔头，缺原厂高分辨率纹理库和多级纹理采样,Animuse/Core/ContourTools.swift,局部，待原生验收
+D15,填色桶：连接、补缝、可见层描摹、重着色,功能扩展,一次为 2–16 个区域重着色、原线填色或跨层描摹,bucket_batch,"多区上色 星 recolor 0 70,70,#2196F3 135,85,#FFE045",重着色种子必须对应不同区域，复杂遮挡和非闭合轮廓仍受限,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+D19,形状实时布尔、软融合与空心描边,功能扩展,按帧写入 2–32 个液态融合半径键,liquid_envelope,"融合包络 星 1 0,2 12,14 24,3",须先建立布尔关系，任意拓扑、复合遮罩仍需原厂对照,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+R04,目标骨动画及重定目标,功能扩展,两个世界坐标来源按权重烘焙到长链目标,ik_mix_bake,双源牵引 手尖 左标 右标 0 24 0 1,最多 121 帧，源变化后需重算，尚无实时多目标约束图,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+R05,骨骼重设父级动画、跳过 IK,功能扩展,批量写入 2–16 个保持姿态的换父和解绑切点,parent_sequence,"换父序列 道具 4,左手 16,右手 30,-",受既有 IK、循环、同帧冲突限制,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+R06,针骨、偏移绑定、连笔建链,功能扩展,叠加针场支持 8 针，独立矢量可直接创建，保留原权重,pin_field,"叠加针场 星 布 120 60,65 140,65 60,105 140,105",旧式四槽蒙皮仍为三针加稳定基准，需验证多针大图性能,Animuse/Core/LocalRigTools.swift,局部，待原生验收
+R10,自定义三角网格及四边形变形,功能扩展,按同一时间样本提交 2–32 个网格控制点,cage_patch,"网格多钉 星 2 2 12 3,2,1 4,5,-1 5,2,1",不能替换已绑定顶点或任意导入网格拓扑,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+R13,智能骨骼驱动其他属性,功能扩展,按骨骼世界角烘焙模糊、发光、描边或阴影半径,bone_effect_bake,骨骼效果驱动 星 手腕 blur 0 24 0 90 0 12,最多 121 帧，未实现全部属性的实时多轴关联,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+R17,骨骼惯性、风、地面、互碰,功能扩展,圆形代理采用实心圆盘转动惯量和摩擦冲量，写旋转键,rigid_bake,刚体碰撞 星 0到36帧 风0 重力600 反弹0.2 摩擦0.5 圆:1:90:0 滚动,需中心轴，矩形仍只平移，未实现任意多边形刚体,Animuse/Core/RigidStage.swift,局部，待原生验收
+R18,布料和撕裂,功能扩展,定帧或应变触发后按 1–60 帧间隔逐针开缝，报告实际断开数,cloth_bake,"布面烘焙 红绸 0到47帧 6x4 钉0,6 缝3 定帧12 断5 风0 重力240 外拉380 刚度0.5 阻尼3 地面0 逐针2帧",预设接缝和二维面，未实现任意裂口或三维自碰撞,Animuse/Core/ClothStage.swift,局部，待原生验收
+R19,单图、分件图自动搭骨架,功能扩展,由透明度阈值识别单图并保留留白位置，批量命名骨骼,alpha_rig,轮廓建骨 纹理 布偶 96,限透明单人正面近似，遮挡和重叠肢体要人工修正,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+L09,蒙版及裁剪,功能扩展,一个蒙版源追加到 2–16 个目标，可反相、只取填充,mask_distribute,"分发蒙版 月 星,云 0.8 normal",单栈仍有容量和循环限制，复杂嵌套需逐帧验证,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+L13,专用骨骼层、音频层、视频层、注记层与 3D 层,操作扩展,多条注释、骨骼、静音视频或三维专用层按帧排布,lane_stagger,"专用层错帧 提示 提示二,提示三 0 12 8",不替换配对音轨，专用层之间的任意嵌套仍未覆盖,Animuse/Core/StageLanes.swift,局部，待原生验收
+L17,外部媒体实时重载、跨机器源路径,功能扩展,同源媒体按编号批量补登记，核对内容指纹、素材类型、采样方式和名称冲突,media_reuse_leaf,同源登记 media 1 2 3,只复用工程内已有的唯一同源名称标识，换机选取与刷新仍需授权及双机验证,Animuse/AI/StudioSourceAudit.swift,局部，待原生验收
+L19,分层 Photoshop 导入,功能扩展,按 PSD 批次和源层编号保存隔离组合，保留其余批次与当前画面的显隐,psd_source_comp,"分稿组合 夜景 1 1,3",需要完整且唯一的导入记录，未新增 Photoshop 智能对象或调整层解码,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+L21,动态 SVG 转轨道,功能扩展,SMIL 平移与不透明度支持 paced 距离配时,media.svg,导入动态SVG,限非零相邻间距，不支持任意 SVG 动画、脚本或路径节奏,Animuse/Core/SVGScene.swift,局部，待原生验收
+L22,视频导入参考与图片序列,操作扩展,按帧错开放置已导入的静音影片，保留已有素材采样,lane_stagger,专用层错帧 影片一 影片二 0 24 12,配对声画仍走原有音画重剪，未支持任意变速音画同步,Animuse/Core/StageLanes.swift,局部，待原生验收
+L23,视频/序列运动跟踪与人脸骨架重建,功能扩展,4–8 个点可选择排除单个明显离群点，标注被排除的测量,track_motion,"多点跟踪 序列 0.2,0.3+0.5,0.7+0.8,0.3+0.35,0.6 到 星 剔除单点",每张最多一个，特征丢失和多个候选停下，缺完整人脸重建,Animuse/Core/MotionTracking.swift,局部，待原生验收
+T06,推帧、缩放时间、插入空档,功能扩展,分段映射平移、旋转、缩放和透明度六条普通键轨的时间,layer_time_map,"分段变速 星 0,0 12,18 36,36",要求首尾不变，未重采样音频、动作引用或程序化时间轨,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+C02,摄影机滚转、俯仰、偏航与环绕,功能扩展,一次设置水平和垂直环绕、滚转、视角及移焦,camera_path3d,"立体运镜 camera 0,0,0,0,60,10 24,25,5,3,50,6",仅工程镜头，烘焙网格仍须重新采样,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+C06,焦点转移、景深,功能扩展,在相机路径之间逐帧按屈光度插值焦平面,camera_path3d,"立体运镜 camera 0,0,0,0,60,10 24,25,5,3,50,6",不自动启用物理光圈，立体联合景深需实机比对,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+C07,二维图层转成立体几何、挤出、物体导入,功能扩展,导出逐帧变形后的全场景几何与材质,mesh_create,新建三维投影 牌 拉伸 源 星 深度 0.3,未增加通用实体建模或任意曲面导入,Animuse/Core/MeshStageSpace.swift,局部，待原生验收
+C10,多视图、立体左右眼与轨道视窗,功能扩展,预览增加逐行、逐列和棋盘交错的合成视图,stereo_set,立体相机 基线64 会聚10 棋盘,交错设备需要原生分辨率和眼序校准，缩放预览仅供检查,Animuse/UI/StereoDeliverySheet.swift,局部，待原生验收
+C12,真实快门运动模糊、全片胶片颗粒,功能扩展,三角与正弦快门透过率的逆分布时间采样，保留原均匀快门,shutter_set,摄影快门 180度 采样8 颗粒0.15 种子23 相位0 三角,未模拟滚动快门或完整胶片响应,Animuse/Core/FilmExposureRenderer.swift,局部，待原生验收
+S10,实时多角色录制、分层回放和虚拟摄像头,操作扩展,按实例序号调节多角色表演或其他动作的混合强度,performance_mix,"表演混合 timeline 1,0.8 2,0.4",作用于已有动作，未实现系统虚拟摄像头，实时输入需设备测试,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+O07,独立 SVG、SVG 序列、变宽笔触导出,操作扩展,桌面批渲染清单可为各段附加 SVG 序列,render_plan,生成批渲染清单 0到23帧 静音 每12帧 附加svg,沿用原 SVG 导出支持子集，透视近裁和效果需预检,Animuse/Export/MovieBatchPlan.swift,局部，待原生验收
+O09,EXR 读写、浮点与色彩空间选择,操作扩展,对话指定 EXR 首尾帧、色域、精度和压缩，支持按图层组合,export / exr,导出 EXR ACEScg PIZ 范围0到12帧,底片之外仍受现有前景精度限制，需独立 OpenEXR 回读,Animuse/AI/StudioSequence.swift,局部，待原生验收
+O10,PNG 色彩配置、跨设备管理,操作扩展,对话指定 PNG 帧范围，保持 16 位和 P3 配置并核对图片数,export / png,导出 PNG P3 16位 范围0到12帧,未新增原生宽色域绘制或屏幕校准,Animuse/App/AppModel+StudioHandoff.swift,局部，待原生验收
+O11,立体、广播制式和分通道渲染,功能扩展,加入逐行、逐列和棋盘交错双眼交付，电脑清单可另附 TIFF16,stereo_set,立体相机 基线64 会聚10 逐行,未完成电视制式认证，交错按双眼采样，不替代广播场序,Animuse/Export/StereoDelivery.swift,局部，待原生验收
+O12,OBJ、glTF、FBX 与引擎资产,功能扩展,新增 OBJ 动画 ZIP，逐帧世界坐标、MTL 基色、有 UV 的嵌入 PNG 和帧钟清单,panel.mesh_package,打开面板 OBJ 动画包,最多 48 帧、64 MiB 内容，无 FBX、相机或骨骼通道，缺 UV 的贴图跳过并记入清单,Animuse/Export/MeshPackage.swift,局部，待原生验收
+O15,批量图像、独立进程、命令行渲染,操作扩展,按帧段生成 MP4 任务清单，可附加逐段 SVG 或 TIFF16,render_plan,生成批渲染清单 0到23帧 静音 每12帧 附加tiff16,最多 256 个任务，桌面端仍须预检和启动，不会在 iOS 启动外部进程,Animuse/Export/MovieBatchPlan.swift,局部，待原生验收
+O16,渲染缓存与硬件加速,功能扩展,缓存祖先可见性判断，检查采样间调入和移出数量及快门负载,render_plan,检查工程负载,仅统计驻留层集合，不是显存、帧率和耗电实测,Animuse/Render/RenderInputs.swift,局部，待原生验收
+W06,原生 .moho 项目双向无损交接,功能扩展,同源副本逐字段回写纯色或透明画布并解码比对，保留未知同级字段,canvas_fill / Moho 工程交换,画布底色 #204060,只支持原件已有整数 RGBA 字段，不含渐变或完整无损双向互开,Animuse/IO/MohoOverlay.swift,局部，待原生验收
+W07,素材模板及角色向导,功能扩展,按位置、比例、颜色创建 2–4 个独立角色和合成排练,ensemble_build,"合演模板 剧组 robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952",内置三种角色原型，不含团队素材服务,Animuse/AI/StudioBatchEdit.swift,局部，待原生验收
+W08,多人库、权限、在线协作和审片版本,操作扩展,在选定帧段按间隔建立最多 64 个本地审片标记,review_range,区间审片 timeline 0 24 6 核对口型,沿用本机审片权限，不代表云端多人同步和审批,Animuse/Core/ReviewDraftNote.swift,局部，待原生验收
+W10,用户脚本、工具扩展及自动化,操作扩展,保存、复用和预审 1–8 步本机工程编辑流程，支持 24 个预设,制作流程,"制作流程：细分弯曲 星 0 横 25 6；沿线笔压 星 0 2,7,2 #2145C0 #EB6454",仅注册编辑命令，文件、录制、脚本、导出需单独操作，不兼容任意 Moho 插件,Animuse/AI/StudioWorkflow.swift,局部，待原生验收

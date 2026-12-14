@@ -1,0 +1,5 @@
+module TrackingPNGHost [system] {
+    header "HostPNG.h"
+    link "z"
+    export *
+}

@@ -3,61 +3,69 @@ import AVFoundation
 /// «Say something»: the system voice becomes the clip's voice track, and its loudness drives the mouth.
 extension AppModel {
 
-    var voiceTrackURL: URL { ProjectStore.audioDirectory.appendingPathComponent("voice-track.wav") }
-
-    private static let voiceRate = 22050.0
-
     func speak(_ text: String, at start: Double, style: String = "") async {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return }
-        let rate = Self.voiceRate
-        let rendered: [Float]? = await Self.renderSpeech(words, style: style, sampleRate: rate)
-        guard let speech = rendered, speech.count > Int(rate * 0.15) else {
-            DiagLog.error("语音", "系统语音不可用")
-            showToast("这台设备暂时发不出声音（系统语音不可用）", error: true)
-            return
-        }
-        let at = max(0, start)
-        // Start from whatever the clip already sounds like: earlier speech, or a track the user imported.
-        var track: [Float]
-        if FileManager.default.fileExists(atPath: voiceTrackURL.path), project.audio?.fileName == voiceTrackURL.lastPathComponent {
-            track = Self.readWAV(voiceTrackURL, sampleRate: rate) ?? []
-        } else if let a = project.audio, let existing = a.fileName.isEmpty ? nil : ProjectStore.audioDirectory.appendingPathComponent(a.fileName),
-                  FileManager.default.fileExists(atPath: existing.path) {
-            track = Self.loadAudio(existing, sampleRate: rate) ?? []
-            if track.isEmpty { track = Self.readWAV(existing, sampleRate: rate) ?? [] }
-        } else {
-            track = []
-        }
-        let offset = Int((at * rate).rounded())
-        if track.count < offset + speech.count { track.append(contentsOf: [Float](repeating: 0, count: offset + speech.count - track.count)) }
-        for (i, s) in speech.enumerated() { track[offset + i] = max(-1, min(1, track[offset + i] + s)) }
-        let duration = Double(track.count) / rate
-        guard Self.writeWAV(voiceTrackURL, samples: track, sampleRate: rate) else {
-            DiagLog.error("语音", "声轨写不进文件")
-            showToast("声音没能写进文件", error: true)
-            return
-        }
-        mutate(label: "让角色说话") { p in
-            if p.audio?.fileName != voiceTrackURL.lastPathComponent {
-                p.audio = AudioTrack(fileName: voiceTrackURL.lastPathComponent, displayName: "voice", duration: duration)
-            } else {
-                p.audio?.duration = duration
+        guard !words.isEmpty, start.isFinite, !Task.isCancelled else { return }
+        let epoch = documentEpoch, requestID = audioRequestID
+        let existing = project.audio, clock = project.frameClock, at = max(0, start)
+        // Never rewrite a file that another document, a saved revision or undo can still reference.
+        let url = ProjectStore.audioDirectory.appendingPathComponent("voice-\(UUID().uuidString).wav")
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: url) } }
+        do {
+            let (duration, levels) = try await Self.prepareSpeech(words, style: style, at: at,
+                                                                 fps: clock.rate, existing: existing, output: url)
+            guard !Task.isCancelled, epoch == documentEpoch, requestID == audioRequestID,
+                  project.audio == existing, project.frameClock == clock else { return }
+            audioRequestID = UUID()
+            mutate(label: "让角色说话") { p in
+                p.audio = AudioTrack(fileName: url.lastPathComponent, displayName: "voice", duration: duration)
+                p.duration = max(p.duration, duration + 0.3)
+                LipSync.apply(levels: levels, clock: clock, to: &p, offset: at, overlay: existing != nil)
             }
-            p.duration = max(p.duration, duration + 0.3)
+            committed = true
+            DiagLog.note("语音", "语音合成完成 · \(String(format: "%.1f", duration)) s")
+            waveform = nil
+            if isPlaying { attachAudioPlayer() }
+            scrub(to: max(0, at - 0.2))
+            play()
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, epoch == documentEpoch, requestID == audioRequestID else { return }
+            DiagLog.error("语音", "语音合成失败，已保留原音轨")
+            showToast("配音失败：\(error.localizedDescription)。原音轨未修改。", error: true)
         }
-        // Mouth shapes come from this utterance alone, shifted to where it starts.
-        let levels = Self.levels(from: speech, sampleRate: rate, fps: project.fps)
-        var p = project
-        if LipSync.apply(levels: levels, fps: project.fps, to: &p, offset: at) {
-            project = p
-            changed()
+    }
+
+    private nonisolated static func prepareSpeech(_ words: String, style: String, at start: Double, fps: Double,
+                                                   existing: AudioTrack?, output: URL) async throws -> (Double, [Int]) {
+        let rate = 22050.0
+        let speech = try await renderSpeech(words, style: style, sampleRate: rate)
+        try Task.checkCancellation()
+        guard speech.count > Int(rate * 0.15),
+              var envelope = AudioEnvelope(sampleCount: speech.count, sampleRate: rate, fps: fps) else {
+            throw LipSyncError.synthesisUnavailable
         }
-        DiagLog.note("语音", "合成「\(words.prefix(24))」\(words.count > 24 ? "…" : "") · \(String(format: "%.1f", duration)) s")
-        waveform = nil
-        attachAudioPlayer()
-        scrub(to: max(0, at - 0.2))
-        play()
+        var track: [Float] = []
+        if let existing {
+            guard let source = ProjectStore.audioURL(fileName: existing.fileName) else { throw LipSyncError.cannotOpen }
+            if source.pathExtension.lowercased() == "wav",
+               let samples = VoiceSamples.readWAV(source, sampleRate: rate) {
+                track = samples
+            } else {
+                track = try loadAudio(source, sampleRate: rate)
+            }
+        }
+        try Task.checkCancellation()
+        guard VoiceSamples.mix(speech, into: &track, at: start, rate: rate) else { throw LipSyncError.mixTooLarge }
+        for (i, sample) in speech.enumerated() {
+            let value = Double(sample)
+            envelope.add(power: value * value, at: i)
+        }
+        try Task.checkCancellation()
+        try VoiceSamples.writeWAV(output, samples: track, sampleRate: rate)
+        return (Double(track.count) / rate, AudioEnvelope.levels(envelope.rms(smoothing: false)))
     }
 
     /// Loads the bundled example so "导入示例 SVG" has something to show.
@@ -67,7 +75,9 @@ extension AppModel {
             return
         }
         // The example is a whole scene: it gets an empty stage of its own.
-        if !project.bones.isEmpty || project.layers.contains(where: { $0.isRenderable }) { newDocument("blank") }
+        if !project.bones.isEmpty || project.layers.contains(where: { $0.isRenderable }) {
+            guard newDocument("blank") else { return }
+        }
         importSVGText(svg, name: "示例：挥手的机器人")
     }
 
@@ -106,12 +116,12 @@ extension AppModel {
 
     /// Renders speech to mono float samples with the system voice. An empty buffer ends the stream;
     /// a synthesizer that never reports the end is cut off after 25 s instead of hanging.
-    nonisolated static func renderSpeech(_ text: String, style: String, sampleRate: Double) async -> [Float]? {
+    nonisolated static func renderSpeech(_ text: String, style: String, sampleRate: Double) async throws -> [Float] {
         let synthesizer = AVSpeechSynthesizer()
         let s = style.lowercased()
         let lang = (s.contains("english") || s.contains("英文")) ? "en-US" : (Visemes.isCJK(text) ? "zh-CN" : "en-US")
         guard let voice = AVSpeechSynthesisVoice(language: lang) ?? AVSpeechSynthesisVoice(language: "en-US")
-            ?? AVSpeechSynthesisVoice(language: Locale.current.identifier) else { return nil }
+            ?? AVSpeechSynthesisVoice(language: Locale.current.identifier) else { throw LipSyncError.synthesisUnavailable }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         let base = AVSpeechUtteranceDefaultSpeechRate
@@ -119,139 +129,81 @@ extension AppModel {
         utterance.pitchMultiplier = (s.contains("high") ? 1.35 : s.contains("low") ? 0.72 : 1.0) * (s.contains("shout") ? 1.1 : 1.0)
         utterance.volume = s.contains("soft") ? 0.5 : 0.9
         utterance.preUtteranceDelay = 0.05
-        return await withCheckedContinuation { continuation in
-            var out: [Float] = []
-            var finished = false
-            let lock = NSLock()
+        let operation = VoiceOperation<[Float]>()
+        let samples = SpeechBuffer()
+        return try await operation.run(timeout: 25, timeoutError: LipSyncError.synthesisTimedOut) { resolve in
             synthesizer.write(utterance) { buffer in
-                lock.lock()
-                if finished { lock.unlock(); return }
-                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
-                    finished = true
-                    lock.unlock()
-                    continuation.resume(returning: out)
+                guard let pcm = buffer as? AVAudioPCMBuffer else {
+                    resolve(.failure(LipSyncError.synthesisUnavailable))
                     return
                 }
-                out.append(contentsOf: Self.resample(pcm, to: sampleRate))
-                lock.unlock()
+                if pcm.frameLength <= 1 {
+                    resolve(.success(samples.take()))
+                    return
+                }
+                let chunk = Self.resample(pcm, to: sampleRate)
+                if chunk.isEmpty { resolve(.failure(LipSyncError.synthesisUnavailable)) }
+                else if !samples.append(chunk) { resolve(.failure(LipSyncError.mixTooLarge)) }
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 25) {
-                lock.lock()
-                let was = finished
-                finished = true
-                lock.unlock()
-                if !was { continuation.resume(returning: out) }
+            // Retain the synthesizer until a terminal callback; a timeout must not commit a partial line.
+            return { _ = synthesizer.stopSpeaking(at: .immediate) }
+        }
+    }
+
+    private nonisolated static func resample(_ buffer: AVAudioPCMBuffer, to rate: Double) -> [Float] {
+        let n = Int(buffer.frameLength), stride = buffer.stride
+        let samples: [Float]
+        if let channel = buffer.floatChannelData?[0] {
+            samples = (0..<n).map { channel[$0 * stride] }
+        } else if let channel = buffer.int16ChannelData?[0] {
+            samples = (0..<n).map { Float(channel[$0 * stride]) / 32768 }
+        } else { return [] }
+        return VoiceSamples.resample(samples, from: buffer.format.sampleRate, to: rate)
+    }
+
+    /// Stream decoded input instead of allocating an AVAudioPCMBuffer for the entire
+    /// source file. The converter handles stereo downmix and non-native sample rates.
+    private nonisolated static func loadAudio(_ url: URL, sampleRate: Double) throws -> [Float] {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        guard file.length > 0, format.sampleRate.isFinite, format.sampleRate > 0,
+              let mono = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let converter = AVAudioConverter(from: format, to: mono),
+              let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192),
+              let output = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 8192) else {
+            throw LipSyncError.cannotOpen
+        }
+        guard Double(file.length) * sampleRate / format.sampleRate <= Double(VoiceSamples.maximumCount) else {
+            throw LipSyncError.mixTooLarge
+        }
+        var samples: [Float] = []
+        while true {
+            try Task.checkCancellation()
+            output.frameLength = 0
+            var conversionError: NSError?
+            var readError: Error?
+            let result = converter.convert(to: output, error: &conversionError) { requested, status in
+                do {
+                    try file.read(into: input, frameCount: min(requested, input.frameCapacity))
+                    if input.frameLength > 0 {
+                        status.pointee = .haveData
+                        return input
+                    }
+                } catch { readError = error }
+                status.pointee = .endOfStream
+                return nil
             }
+            if let readError { throw readError }
+            if let conversionError { throw conversionError }
+            guard result != .error, let channel = output.floatChannelData?[0] else { throw LipSyncError.cannotOpen }
+            let n = Int(output.frameLength)
+            guard n <= VoiceSamples.maximumCount - samples.count else { throw LipSyncError.mixTooLarge }
+            samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: n))
+            if result == .endOfStream { break }
+            guard n > 0 else { throw LipSyncError.noAudio }
         }
-    }
-
-    nonisolated static func resample(_ buffer: AVAudioPCMBuffer, to rate: Double) -> [Float] {
-        guard let channel = buffer.floatChannelData?[0] else { return [] }
-        let n = Int(buffer.frameLength)
-        let samples = (0..<n).map { channel[$0] }
-        return resample(samples, from: buffer.format.sampleRate, to: rate)
-    }
-
-    nonisolated static func resample(_ samples: [Float], from src: Double, to dst: Double) -> [Float] {
-        guard !samples.isEmpty, src > 0, dst > 0 else { return [] }
-        if abs(src - dst) < 1 { return samples }
-        let ratio = src / dst
-        let count = max(1, Int(Double(samples.count) / ratio))
-        var out = [Float](repeating: 0, count: count)
-        for i in 0..<count {
-            let pos = Double(i) * ratio
-            let j = min(samples.count - 1, Int(pos))
-            let k = min(samples.count - 1, j + 1)
-            let frac = Float(pos - Double(j))
-            out[i] = samples[j] * (1 - frac) + samples[k] * frac
-        }
-        return out
-    }
-
-    nonisolated static func loadAudio(_ url: URL, sampleRate: Double) -> [Float]? {
-        guard let file = try? AVAudioFile(forReading: url) else { return nil }
-        let src = file.processingFormat
-        let frames = AVAudioFrameCount(file.length)
-        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: frames) else { return nil }
-        do { try file.read(into: buffer) } catch { return nil }
-        let mono = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-        guard let converter = AVAudioConverter(from: src, to: mono) else { return [] }
-        let ratio = src.sampleRate / sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) / ratio) + 1024
-        guard let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: capacity) else { return [] }
-        var consumed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if consumed { status.pointee = .endOfStream; return nil }
-            consumed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        if let error { _ = error; return [] }
-        let n = Int(out.frameLength)
-        return (0..<n).map { out.floatChannelData?[0][$0] ?? 0 }
-    }
-
-    /// Loudness of an utterance per video frame, 0 (closed) … 3 (wide), on the same scale as imported audio.
-    nonisolated static func levels(from samples: [Float], sampleRate: Double, fps: Int) -> [Int] {
-        let bucket = max(1, Int(sampleRate / Double(max(1, fps))))
-        var rms: [Float] = []
-        var i = 0
-        while i < samples.count {
-            let end = min(samples.count, i + bucket)
-            var sum: Float = 0
-            for k in i..<end { sum += samples[k] * samples[k] }
-            rms.append((sum / Float(max(1, end - i))).squareRoot())
-            i = end
-        }
-        guard let peak = rms.max(), peak > 0.004 else { return [Int](repeating: 0, count: rms.count) }
-        return rms.map { v in
-            let r = v / peak
-            return r < 0.12 ? 0 : r < 0.34 ? 1 : r < 0.62 ? 2 : 3
-        }
-    }
-
-    // MARK: 16-bit mono WAV
-
-    nonisolated static func writeWAV(_ url: URL, samples: [Float], sampleRate: Double) -> Bool {
-        var data = Data()
-        func le32(_ v: Int) { data.append(contentsOf: [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]) }
-        func le16(_ v: Int) { data.append(contentsOf: [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]) }
-        let rate = Int(sampleRate)
-        data.append(contentsOf: Array("RIFF".utf8))
-        le32(36 + samples.count * 2)
-        data.append(contentsOf: Array("WAVE".utf8))
-        data.append(contentsOf: Array("fmt ".utf8))
-        le32(16); le16(1); le16(1); le32(rate); le32(rate * 2); le16(2); le16(16)
-        data.append(contentsOf: Array("data".utf8))
-        le32(samples.count * 2)
-        var ints = [Int16](repeating: 0, count: samples.count)
-        for (i, s) in samples.enumerated() { ints[i] = Int16(max(-32767, min(32767, s * 32767))) }
-        ints.withUnsafeBufferPointer { data.append(Data(buffer: $0)) }
-        do { try data.write(to: url, options: .atomic); return true } catch { return false }
-    }
-
-    nonisolated static func readWAV(_ url: URL, sampleRate: Double) -> [Float]? {
-        guard let data = try? Data(contentsOf: url), data.count > 44 else { return nil }
-        let b = [UInt8](data)
-        func u32(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 | Int(b[i + 2]) << 16 | Int(b[i + 3]) << 24 }
-        func u16(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
-        guard String(bytes: b[0..<4], encoding: .ascii) == "RIFF", String(bytes: b[8..<12], encoding: .ascii) == "WAVE" else { return nil }
-        var i = 12
-        while i + 8 <= b.count {
-            let id = String(bytes: b[i..<i + 4], encoding: .ascii) ?? ""
-            let size = u32(i + 4)
-            if id == "data" {
-                guard u16(20) == 1, u16(22) == 1, u16(34) == 16 else { return nil }
-                let src = Double(u32(24))
-                let n = min(size, b.count - i - 8) / 2
-                var out = [Float](repeating: 0, count: n)
-                for k in 0..<n { out[k] = Float(Int16(bitPattern: UInt16(b[i + 8 + k * 2]) | UInt16(b[i + 9 + k * 2]) << 8)) / 32767 }
-                return resample(out, from: src, to: sampleRate)
-            }
-            i += 8 + size + (size % 2)
-        }
-        return nil
+        guard !samples.isEmpty else { throw LipSyncError.noAudio }
+        return samples
     }
 
     // MARK: Open export
@@ -264,40 +216,108 @@ extension AppModel {
     }
 
     /// The whole clip as one HTML file (vector picture, sampled motion, voice), for sharing as a link or a file.
-    func exportHTML() {
+    func exportHTML(includeAudio: Bool = true, fps: Int? = nil, everySourceFrame: Bool = false) {
+        guard exportTask == nil else { return }
         let snapshot = project
-        let audio = audioURL.flatMap { try? Data(contentsOf: $0) }
-        let mime = ["wav": "audio/wav", "m4a": "audio/mp4", "mp3": "audio/mpeg", "aac": "audio/aac"][audioURL?.pathExtension.lowercased() ?? ""] ?? "audio/mp4"
-        let fps = project.fps
-        let loops = project.loop
+        if everySourceFrame {
+            do { _ = try HTMExport.exactFrameCount(for:snapshot) }
+            catch { exportMessage = error.localizedDescription; showToast(error.localizedDescription,error:true); return }
+        }
+        let options = HTMExport.Options(fps: fps ?? (snapshot.isIntegerFrameRate ? min(30, snapshot.fps) : snapshot.fps),
+                                        loops: snapshot.loop, everySourceFrame:everySourceFrame)
+        let epoch = UUID(), document = documentEpoch
+        exportEpoch = epoch
+        exportProgress = 0
+        exportResult = nil
         exportMessage = "正在生成网页动画…"
-        Self.exportNote("start layers=\(snapshot.layers.count) bones=\(snapshot.bones.count) audio=\(audio?.count ?? 0)")
-        exportTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let began = Date()
-            let html = HTMExport.encode(project: snapshot, audio: audio, audioMime: mime, options: HTMExport.Options(fps: min(30, fps), loops: loops))
-            Self.exportNote(String(format: "encoded %d chars in %.1f s", html.count, Date().timeIntervalSince(began)))
-            let stamp = Int(Date().timeIntervalSince1970)
-            let url = ProjectStore.exportsDirectory.appendingPathComponent("Animuse-\(stamp).html")
-            do {
-                try html.write(to: url, atomically: true, encoding: .utf8)
-                // A fixed-name copy next to the documents, so the file is easy to find outside the app as well.
-                try? html.write(to: ProjectStore.documents.appendingPathComponent("animuse-export.html"), atomically: true, encoding: .utf8)
-                Self.exportNote("written \(html.count) chars -> \(url.path)")
-                DiagLog.note("导出", "网页动画 \(html.count / 1000) KB · \(url.lastPathComponent)")
-                await MainActor.run {
-                    self?.exportResult = url
-                    self?.exportMessage = "已导出网页动画 · \(ByteCountFormatter.string(fromByteCount: Int64(html.count), countStyle: .file))"
-                    self?.exportTask = nil
-                }
-            } catch {
-                Self.exportNote("failed: \(error.localizedDescription)")
-                DiagLog.error("导出", "网页动画: \(error.localizedDescription)")
-                await MainActor.run {
-                    self?.exportMessage = error.localizedDescription
-                    self?.showToast(error.localizedDescription, error: true)
-                    self?.exportTask = nil
+        let output = ProjectStore.exportsDirectory.appendingPathComponent("Animuse-\(epoch.uuidString).html")
+        let staging = ProjectStore.documents.appendingPathComponent(".animuse-export-\(epoch.uuidString).html")
+        exportTask = Task { @MainActor [weak self] in
+            var published = false
+            defer {
+                try? FileManager.default.removeItem(at: staging)
+                if !published { try? FileManager.default.removeItem(at: output) }
+                if let self, self.exportEpoch == epoch {
+                    self.exportTask = nil
+                    self.exportProgress = nil
                 }
             }
+            do {
+                let size = try await Self.writeHTML(snapshot: snapshot, includeAudio: includeAudio,
+                                                    options: options, output: output, staging: staging)
+                guard let self, self.exportEpoch == epoch, self.documentEpoch == document,
+                      !Task.isCancelled else { return }
+                // Keep the fixed-name preview used by CI, but publish only the winning request.
+                let preview = ProjectStore.documents.appendingPathComponent("animuse-export.html")
+                let fm = FileManager.default
+                if fm.fileExists(atPath: preview.path) {
+                    _ = try? fm.replaceItemAt(preview, withItemAt: staging)
+                } else {
+                    try? fm.moveItem(at: staging, to: preview)
+                }
+                published = true
+                self.exportResult = output
+                let display = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+                self.exportMessage = "已导出网页动画 · \(display)"
+                DiagLog.note("导出", "网页动画 \(display) · \(output.lastPathComponent)")
+            } catch {
+                guard let self, self.exportEpoch == epoch, self.documentEpoch == document,
+                      !Task.isCancelled else { return }
+                self.exportMessage = error.localizedDescription
+                self.showToast(error.localizedDescription, error: true)
+                DiagLog.error("导出", "网页动画: \(error.localizedDescription)")
+            }
         }
+    }
+
+    private nonisolated static func writeHTML(snapshot: Project, includeAudio: Bool, options: HTMExport.Options,
+                                               output: URL, staging: URL) async throws -> Int {
+        try Task.checkCancellation()
+        var audio: Data?
+        var mime = "audio/mp4"
+        if includeAudio, let track = snapshot.audio {
+            guard let source = ProjectStore.audioURL(fileName: track.fileName) else { throw LipSyncError.cannotOpen }
+            let data = try Data(contentsOf: source, options: .mappedIfSafe)
+            guard !data.isEmpty else { throw LipSyncError.noAudio }
+            audio = data
+            let types = ["wav": "audio/wav", "m4a": "audio/mp4", "mp3": "audio/mpeg",
+                         "aac": "audio/aac", "aiff": "audio/aiff", "aif": "audio/aiff",
+                         "flac": "audio/flac", "caf": "audio/x-caf"]
+            mime = types[source.pathExtension.lowercased()] ?? "audio/mp4"
+        }
+        try Task.checkCancellation()
+        exportNote("start layers=\(snapshot.layers.count) bones=\(snapshot.bones.count) audio=\(audio?.count ?? 0)")
+        let html = HTMExport.encode(project: snapshot, audio: audio, audioMime: mime, options: options)
+        try Task.checkCancellation()
+        guard !html.isEmpty else {
+            if options.everySourceFrame { throw HTMExport.ExactProblem.size }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if options.everySourceFrame && html.utf8.count > 96 * 1_024 * 1_024 { throw HTMExport.ExactProblem.size }
+        try html.write(to: output, atomically: true, encoding: .utf8)
+        try Task.checkCancellation()
+        try? FileManager.default.copyItem(at: output, to: staging)
+        try Task.checkCancellation()
+        let size = html.utf8.count
+        exportNote("written \(size) bytes")
+        return size
+    }
+}
+
+private final class SpeechBuffer: @unchecked Sendable {
+    private var samples: [Float] = []
+    private let lock = NSLock()
+
+    func append(_ chunk: [Float]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard chunk.count <= VoiceSamples.maximumCount - samples.count else { return false }
+        samples.append(contentsOf: chunk)
+        return true
+    }
+
+    func take() -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        defer { samples = [] }
+        return samples
     }
 }

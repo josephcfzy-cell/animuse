@@ -1,0 +1,122 @@
+import Foundation
+
+extension StudioWorkspace {
+    static func matchesVocabulary(_ text: String) -> Bool {
+        StudioContinuity.matchesVocabulary(text) || StudioTimeline.matchesVocabulary(text) || StudioSound.matchesVocabulary(text) ||
+        StudioPerformance.matchesVocabulary(text) || StudioInk.matchesVocabulary(text) ||
+        StudioEditorial.matchesVocabulary(text) || allCases.contains { text.contains($0.title) || text.contains($0.rawValue) } ||
+        ["散景叶片","制作标签","检查组隔离","检查引用组","检查光阑","检查分段渲染","筛选制作层"].contains(where:text.contains)
+    }
+
+    static let examples = """
+    检查组隔离、检查光阑、检查制作标注、检查引用组、检查分段渲染、检查Moho兼容性
+    检查控制骨标牌；控制骨标牌 头 骨色 #FFA033 标牌 视线
+    新建隔离组 灯光 成员 暖光,辉光
+    隔离合成 灯光 滤色 0秒 不透明度0.8；隔离合成 灯光 滤色 1秒 不透明度0.3
+    隔离合成 灯光 柔光 1秒 保留透明度；恢复穿透 灯光
+    光圈键 0秒 2.8 线性；光圈键 2秒 8 缓出；删除光圈键 2秒
+    光斑光阑 6片 旋转15 宽高比1.25；恢复高斯散焦
+    制作标注 云,星 标签 夜景,前景 色标 蓝色 注释 检查月光交界
+    清除制作标注 云,星
+    筛选制作层 全部 标签 夜景,前景 色标 蓝色 类型 vector 显隐 可见 搜索 交界
+    筛选制作层 任一 标签 夜景,角色 色标 - 类型 - 显隐 不限 搜索 -
+    定位引用组 引用 · 主角 1秒 位移24,0 缩放0.8 旋转5 不透明度1
+    引用组转本地 引用 · 主角
+    吸附图层 云,星 1秒 grid16
+    吸附节点 云 1秒 形状0 命令1 锚点 grid16；吸附节点 云 1秒 形状0 命令1 入柄 angle15
+    延长片长 1440帧；分段恢复 10秒；清除分段恢复
+    """
+
+    static func colorName(_ token:String) -> String? {
+        if token == "-" || token == "none" || token == "无" { return "none" }
+        return LayerProduction.Color.allCases.first { $0.rawValue == token || $0.title == token }?.rawValue
+    }
+
+    /// Search text is part of the local request. Always require an explicit
+    /// placeholder for each unused field so a typo cannot silently widen a filter.
+    static func query(_ input:String) -> LayerMetadataEdit.Query? {
+        guard StudioSuite.validName(input), let m = StudioPhrases.match(
+            #"(全部|任一)\s+标签\s+(.{1,256}?)\s+色标\s+(\S{1,12})\s+类型\s+(\S{1,16})\s+显隐\s+(可见|隐藏|不限)\s+搜索\s+(.{1,200})"#, input
+        ), let tags = tags(m[2] == "-" ? "" : m[2]), let color = colorName(m[3]) else { return nil }
+        let kind = LayerKind(rawValue:m[4])
+        guard kind != nil || m[4] == "-" else { return nil }
+        return .init(text:m[6] == "-" ? "" : m[6],tags:tags,matchAll:m[1] == "全部",
+                     color:LayerProduction.Color(rawValue:color),kind:kind,
+                     visibility:m[5] == "可见" ? .visible : m[5] == "隐藏" ? .hidden : .any)
+    }
+}
+
+extension StudioPhrases {
+    static func workspaceCommand(_ source: String) -> ActionSpec? {
+        guard StudioWorkspace.matchesVocabulary(source) else { return nil }
+        var a = ActionSpec()
+        // Real imported references are named “引用 · NAME”; spaces and the
+        // middle dot are intentional. Ordinary filenames and path separators
+        // are not an alternate way to address sources.
+        let target = #"\s+([^/\\;；]{1,160}?)"#
+        let n = #"([+-]?[0-9]{1,7}(?:\.[0-9]{1,10})?)"#
+        let pair = n + #"\s*[,，]\s*"# + n
+        let at = #"\s+"# + n + #"\s*秒"#
+        func number(_ token:String) -> Double { Double(token) ?? .nan }
+        for op in [StudioWorkspace.gaussian,.whole] where source == op.title {
+            a.preset = op.rawValue; a.target = op == .whole ? "project" : "camera"; return a
+        }
+        for op in [StudioWorkspace.erase,.local,.pass] where source.hasPrefix(op.title) {
+            if let m = match(op.title + target,source) {
+                a.preset = op.rawValue; a.target = m[1]; return a
+            }
+        }
+        if let m = match("控制骨标牌" + target + #"\s+骨色\s+(#[A-Fa-f0-9]{6})\s+标牌\s+(.{1,40})"#,source) {
+            a.preset = "bone_label"; a.target = m[1]; a.color = m[2]; a.text = m[3] == "-" ? "" : m[3]; return a
+        }
+        if let m = match("新建隔离组" + target + #"\s+成员\s+(.{1,1024})"#,source) {
+            a.preset = "group_create"; a.target = m[1]; a.switchTo = m[2]; return a
+        }
+        if let m = match(#"隔离合成"# + target + #"\s+(\S{1,28})"# + at + #"\s+(?:保留透明度|不透明度\s*"# + n + ")",source) {
+            guard let mode = BlendMode.allCases.first(where: { $0.rawValue == m[2] || $0.displayName == m[2] }) else { return nil }
+            a.preset = "group_composite"; a.target = m[1]; a.shape = mode.rawValue; a.from = number(m[3])
+            a.opacity = m[4].isEmpty ? -1 : number(m[4])
+            if !m[4].isEmpty && a.opacity < 0 { return nil }
+            return a
+        }
+        if let m = match("光圈键" + at + #"\s+(?:f/)?"# + n + #"\s+([A-Za-z]{1,24}|线性|缓入|缓出|缓入缓出)"#,source) {
+            a.preset = "aperture_key"; a.target = "camera"; a.from = number(m[1]); a.value = number(m[2])
+            a.ease = ["线性":"linear","缓入":"easeIn","缓出":"easeOut","缓入缓出":"easeInOut"][m[3]] ?? m[3]
+            return a
+        }
+        if let m = match("删除光圈键" + at,source) {
+            a.preset = "aperture_remove"; a.target = "camera"; a.from = number(m[1]); return a
+        }
+        let optical = #"(?:光斑光阑|散景叶片)\s+([0-9]{1,2})片\s+旋转\s*"# + n + #"(?:°|度)?\s+宽高比\s*"# + n
+        if let m = match(optical,source) {
+            a.preset = "depth_iris"; a.target = "camera"; a.value = number(m[1]); a.rotate = number(m[2]); a.scaleX = number(m[3]); return a
+        }
+        let placement = "定位引用组" + target + at + #"\s+位移\s*"# + pair
+        let appearance = #"\s+缩放\s*"# + n + #"\s+旋转\s*"# + n + #"(?:°|度)?\s+不透明度\s*"# + n
+        if let m = match(placement + appearance,source) {
+            a.preset = "link_place"; a.target = m[1]; a.from = number(m[2]); a.x = number(m[3]); a.y = number(m[4])
+            a.scaleX = number(m[5]); a.rotate = number(m[6]); a.opacity = number(m[7]); return a
+        }
+        let knot = #"\s+形状\s*([0-9]{1,4})\s+命令\s*([0-9]{1,4})\s+(锚点|入柄|出柄|anchor|controlIn|controlOut)"#
+        if let m = match("吸附节点" + target + at + knot + #"\s+(grid8|grid16|grid32|angle15|angle45|grid16Angle45)(?:\s+仅([XY]))?"#,source) {
+            a.preset = "point_snap"; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3]); a.value = number(m[4])
+            a.shape = ["锚点":"anchor","入柄":"controlIn","出柄":"controlOut"][m[5]] ?? m[5]
+            a.switchTo = m[6]; a.text = m[7].lowercased(); return a
+        }
+        if let m = match(#"吸附图层\s+(.{1,512}?)"# + at + #"\s+([A-Za-z0-9]{1,24})"#,source) {
+            a.preset = "layer_snap"; a.target = m[1]; a.from = number(m[2]); a.shape = m[3]; return a
+        }
+        if let m = match(#"延长片长\s+([0-9]{1,6})\s*帧"#,source) {
+            a.preset = "extend_reel"; a.target = "project"; a.value = number(m[1]); return a
+        }
+        if let m = match(#"分段恢复\s+([0-9]{1,3})\s*秒"#,source) {
+            a.preset = "render_checkpoint"; a.target = "project"; a.value = number(m[1]); return a
+        }
+        if let m = match(#"制作标注\s+(.{1,512}?)\s+标签\s+(.{1,512}?)\s+色标\s+(\S{1,12})\s+注释\s+(.{1,1000})"#,source),
+           let color = StudioWorkspace.colorName(m[3]) {
+            a.preset = "layer_metadata"; a.target = m[1]; a.switchTo = m[2] == "-" ? "" : m[2]
+            a.shape = color; a.text = m[4] == "-" ? "" : m[4]; return a
+        }
+        return nil
+    }
+}

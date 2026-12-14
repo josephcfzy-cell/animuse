@@ -1,0 +1,229 @@
+import Foundation
+
+extension StudioDynamics {
+    static func matchesVocabulary(_ s: String) -> Bool {
+        ["布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
+         "洋葱皮","曲线组","检查取色","画面描摹","跨层描摹","可见层填色","原线填色",
+         "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
+            || allCases.contains { s.contains($0.rawValue) }
+    }
+
+    static let examples = """
+    检查实时沿径、检查蒙版堆栈、检查变形网格、检查曲线组、检查动作循环、检查洋葱皮、检查取色 线稿 40,30
+    实时沿径 星 引导 轨迹 形状0 0到2秒 进度0到1 切线 偏角0 法向4 线性
+    调整实时沿径 星 引导 轨迹 形状0 1秒 弯曲 偏角0 法向0
+    沿径进度键 星 1秒 0.7 缓出；删除沿径进度键 星 1秒；解除实时沿径 星
+    蒙版堆栈 夜景 月,云 添加:正常:1 减去:反相:0.4
+    蒙版堆栈 日光 格一,格二 添加:正常:0.5:排除描边 添加:正常:1
+    清除蒙版堆栈 夜景
+    变形网格键 飘带 1秒 2x2 点4 偏移2,1 缓入 绑定 手
+    变形网格键 飘带 2秒 2x2 点4 偏移0,2 保持 解绑
+    重定位网格钉 飘带 点4 51,51；细分网格面 飘带 面0 0.33,0.33；翻转网格边 飘带 2,4
+    删除变形网格键 飘带 1秒；解除变形网格 飘带
+    曲线组 轻摇 layer:星:x,bone:手:rotation
+    曲线组变换 轻摇 0到1秒 平移0.25 倍时1.5 增益1 偏移2
+    曲线组手柄 轻摇 0到1秒 0.2,0.1 0.8,0.9
+    曲线组留格 纸船组 6到30帧 每3帧 相位1
+    曲线组缓动 轻摇 1到1秒 邻键平滑
+    曲线组缓动 轻摇 2到2秒 回指循环 0.25到1.25秒
+    曲线组缓动 轻摇 1到1秒 自定义噪声 幅度8 频率4 种子73
+    曲线组缓动 轻摇 0到1秒 easeOutBack；曲线组赋值 轻摇 1到1秒 12
+    曲线组视图 轻摇 0到1秒 分栏 配色0,4；解散曲线组 轻摇
+    动作循环 回眸 往返 速度1.5 相位0.25 反向；解除动作循环 回眸
+    姿态镜像 胸 1秒 互换 左肩,右肩,左肘,右肘
+    单帧姿态镜像 胸 第12帧 互换 左腕,右腕
+    单帧姿态镜像 胸 第12帧 根骨X轴 左到右 左腕,右腕
+    布面烘焙 红绸 0到47帧
+    布面烘焙 红绸 0到47帧 6x4 钉0,6 缝3 定帧12 断5 风0 重力240 外拉380 刚度0.5 阻尼3 地面0
+    布面烘焙 红绸 0到47帧 6x4 钉0,6 缝3 应变0.001 断3 风0 重力240 外拉380 刚度0.5 阻尼3 地面0 圆障 石柱
+    无描边矩形底布，钉点从左上 0 开始逐行数。断点从下沿数，地面 0 关闭。检查布面
+    刚体碰撞 赤球,金球,悬台 0到47帧 风0 重力160 反弹0.8 摩擦0.1 圆:1:90:0 圆:2:-40:0 方:0:0:0
+    刚体可在末尾加「滚动」，布面设置断裂后可在末尾加「逐针2帧」。
+    刚体按图层顺序写「圆或方:质量:横向初速:纵向初速」，固定物体写 0:0:0。仅根级图层，区间后保持末帧。
+    骨骼弹性 跟随 源 主动 全部 0到47帧 错帧2 增益1 质量1 刚度144 阻尼0.6 风0 重力120
+    骨骼弹性 跟随 源 主动 旋转 0到47帧 错帧-2 增益1 质量1 刚度0 阻尼1 风0 重力0
+    洋葱皮着色 过去 #FF703D 0.35；重置洋葱皮着色 过去
+    原线填色 线稿 40,30 补缝 2 #825AD9；跨层描摹 线稿 40,30 补缝 2 #825AD9
+    画面描摹 线稿 40,30 补缝 2 #825AD9；形状换色 线稿 40,30 #825AD9；同色替换 线稿 40,30 #825AD9
+    裁尾 线稿 10,40 容差 3；焊接 线稿 15,40 容差 3；切段 线稿 25,40 容差 3
+    """
+}
+
+extension StudioPhrases {
+    static func dynamicsCommand(_ t: String, name: String) -> ActionSpec? {
+        guard StudioDynamics.matchesVocabulary(t.lowercased().filter { !$0.isWhitespace }) else { return nil }
+        let n = #"([+-]?[0-9]{1,9}(?:\.[0-9]{1,9})?)"#
+        let index = #"([0-9]{1,6})"#
+        let pair = n + #"\s*[,，]\s*"# + n
+        let target = #"\s+"# + name
+        let list = #"\s+([\p{Han}A-Za-z0-9_.·#、,，-]{1,1400})"#
+        let at = #"\s+"# + n + "秒"
+        let span = #"\s+"# + n + #"秒?\s*(?:到|至)\s*"# + n + "秒"
+        let ease = #"(?:\s+(线性|缓入缓出|缓入|缓出))?"#
+        func number(_ s: String) -> Double { Double(s) ?? .nan }
+        func easing(_ s: String) -> String { ["线性":"linear","缓入":"easeIn","缓出":"easeOut"][s] ?? "easeInOut" }
+        var a = ActionSpec()
+        if t.hasPrefix("布面烘焙") {
+            let window = #"\s+([0-9]{1,8})\s*帧?\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#
+            let grid = #"(?:\s+"# + index + "[x×]" + index + #"\s+钉\s*([0-9,，、]{1,128})\s+缝\s*"# + index + ")?"
+            let tear = #"(?:\s+(定帧|应变)\s*"# + n + #"\s+断\s*"# + index + ")?"
+            let load = #"(?:\s+风\s*"# + n + #"\s+重力\s*"# + n + #"\s+外拉\s*"# + n
+            let response = #"\s+刚度\s*"# + n + #"\s+阻尼\s*"# + n + #"\s+地面\s*"# + n + ")?"
+            let disk = #"(?:\s+圆障\s+"# + name + ")?"
+            guard let m = match("布面烘焙" + target + window + grid + tear + load + response + disk + #"(?:\s+逐针([0-9]{1,2})帧)?"#,t) else { return nil }
+            let s = ClothStage.Settings()
+            a.preset = "cloth_bake"; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3])
+            a.x = Double(m[4]) ?? Double(s.columns); a.y = Double(m[5]) ?? Double(s.rows)
+            a.text = m[6].isEmpty ? s.pins.map(String.init).joined(separator:",") :
+                m[6].replacingOccurrences(of:"，",with:",").replacingOccurrences(of:"、",with:",")
+            a.size = Double(m[7]) ?? Double(s.seam)
+            a.shape = ["定帧":"frame","应变":"strain"][m[8]] ?? "none"
+            a.value = Double(m[9]) ?? 0; a.hold = Double(m[10]) ?? 0
+            a.wind = Double(m[11]) ?? s.wind; a.moveY = Double(m[12]) ?? s.gravity
+            a.moveX = Double(m[13]) ?? s.pull; a.stiffness = Double(m[14]) ?? s.stiffness
+            a.intensity = Double(m[15]) ?? s.damping; a.floorY = Double(m[16]) ?? s.floorY
+            a.switchTo = m[17]; a.hint = m[18]
+            return a
+        }
+        if t.hasPrefix("骨骼弹性") {
+            let pair = "骨骼弹性" + target + #"\s+源"# + target + #"\s+(平移|旋转|缩放|全部)"#
+            let window = #"\s+([0-9]{1,8})\s*帧?\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#
+            let shift = #"\s+错帧\s*"# + n + #"\s+增益\s*"# + n + #"\s+质量\s*"# + n
+            let spring = #"\s+刚度\s*"# + n + #"\s+阻尼\s*"# + n
+            let forces = #"\s+风\s*"# + n + #"\s+重力\s*"# + n
+            guard let m = match(pair + window + shift + spring + forces,t),
+                  let mode = SpringFollow.Mode.allCases.first(where:{ $0.title == m[3] }) else { return nil }
+            a.preset = "spring_bake"; a.target = m[1]; a.switchTo = m[2]; a.shape = mode.rawValue
+            a.from = number(m[4]); a.to = number(m[5]); a.rotate = number(m[6]); a.intensity = number(m[7])
+            a.value = number(m[8]); a.stiffness = number(m[9]); a.moveY = number(m[10])
+            a.x = number(m[11]); a.y = number(m[12]); return a
+        }
+        if t.hasPrefix("刚体碰撞") {
+            let window = #"\s+([0-9]{1,8})\s*帧?\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#
+            let forces = #"\s+风\s*"# + n + #"\s+重力\s*"# + n + #"\s+反弹\s*"# + n + #"\s+摩擦\s*"# + n
+            let bodies = #"\s+([圆方0-9.:： -]{7,512})"#
+            guard let m = match("刚体碰撞" + list + window + forces + bodies + #"(?:\s+(滚动))?"#,t) else { return nil }
+            let names = StudioSuite.names(m[1])
+            guard let first = names.first, names.count == 1 || names.last?.isEmpty == false else { return nil }
+            a.preset = "rigid_bake"; a.target = first; a.switchTo = names.dropFirst().joined(separator:",")
+            a.from = number(m[2]); a.to = number(m[3]); a.x = number(m[4]); a.y = number(m[5])
+            a.value = number(m[6]); a.moveX = number(m[7])
+            if m[9] == "滚动" { a.hint = "roll" }
+            a.text = m[8].split(separator:" ").map { String($0).replacingOccurrences(of:"：",with:":")
+                .replacingOccurrences(of:"圆",with:"circle").replacingOccurrences(of:"方",with:"box") }.joined(separator:" ")
+            return a
+        }
+        let remove: [StudioDynamics] = [.unfollow,.unmask,.removeCage,.removeGroup,.stopCycle]
+        for op in remove where t.hasPrefix(op.title) {
+            if let m = match(op.title + target,t) { a.preset = op.rawValue; a.target = m[1]; return a }
+        }
+        for op in [StudioDynamics.dropProgress,.dropCageKey] where t.hasPrefix(op.title) {
+            if let m = match(op.title + target + at,t) {
+                a.preset = op.rawValue; a.target = m[1]; a.from = number(m[2]); return a
+            }
+        }
+        let rail = "实时沿径" + target + #"\s+引导\s*"# + name + #"\s+形状\s*"# + index
+        let direction = #"\s+(固定|切线|弯曲)\s+偏角\s*"# + n + #"(?:°|度)?\s+法向\s*"# + n
+        let edit = t.hasPrefix("调整实时沿径")
+        let start = edit ? "调整" + rail + at : rail + span + #"\s+进度\s*"# + n + #"\s*到\s*"# + n
+        if let m = match(start + direction + (edit ? "" : ease),t) {
+            a.preset = edit ? "follow_edit" : "live_follow"
+            a.target = m[1]; a.switchTo = m[2]; a.value = number(m[3]); a.from = number(m[4])
+            if !edit { a.to = number(m[5]); a.x = number(m[6]); a.y = number(m[7]); a.ease = easing(m[11]) }
+            let d = edit ? 5 : 8
+            a.shape = ["切线":"tangent","弯曲":"bend"][m[d]] ?? "fixed"
+            a.rotate = number(m[d+1]); a.moveY = number(m[d+2]); return a
+        }
+        if let m = match("沿径进度键" + target + at + #"\s+"# + n + ease,t) {
+            a.preset = "follow_key"; a.target = m[1]; a.from = number(m[2]); a.value = number(m[3]); a.ease = easing(m[4]); return a
+        }
+        if let m = match("蒙版堆栈" + target + list + #"\s+([\p{Han}A-Za-z0-9.:： ]{5,512})"#,t) {
+            a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
+            let words = ["添加":"add","减去":"subtract","相交":"intersect","正常":"normal","反相":"invert","排除描边":"fill"]
+            a.text = m[3].split(separator:" ").map { token in
+                token.split(omittingEmptySubsequences:false) { $0 == ":" || $0 == "：" }.map {
+                    words[String($0)] ?? String($0)
+                }.joined(separator:":")
+            }.joined(separator:" ")
+            return StudioDynamics.mask.valid(a) ? a : nil
+        }
+        let cage = "变形网格键" + target + at + #"\s+"# + index + "[x×]" + index + #"\s+点\s*"# + index
+        let binding = #"(?:\s+(线性|缓入缓出|缓入|缓出|保持))?(?:\s+(?:(解绑)|绑定\s+"# + name + "))?"
+        if let m = match(cage + #"\s+偏移\s*"# + pair + binding,t) {
+            a.preset = "cage_key"; a.target = m[1]; a.from = number(m[2])
+            a.x = number(m[3]); a.y = number(m[4]); a.value = number(m[5])
+            a.moveX = number(m[6]); a.moveY = number(m[7]); a.ease = easing(m[8]); a.hold = m[8] == "保持" ? 1 : 0
+            a.shape = m[9] == "解绑" ? "unbind" : m[10].isEmpty ? "keep" : "bind"; a.switchTo = m[10]; return a
+        }
+        let rebind = t.hasPrefix("重定位网格钉")
+        if let m = match((rebind ? "重定位网格钉" : "细分网格面") + target + (rebind ? " 点" : " 面") + index + #"\s+"# + pair,t) {
+            a.preset = rebind ? "cage_rebind" : "cage_split"; a.target = m[1]; a.from = number(m[2])
+            a.x = number(m[3]); a.y = number(m[4]); return a
+        }
+        if let m = match("翻转网格边" + target + #"\s+"# + index + #"\s*[,，]\s*"# + index,t) {
+            a.preset = "cage_flip"; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3]); return a
+        }
+        if let m = match("动作循环" + target + #"\s+(连续|往返|停留)\s+速度\s*"# + n + #"\s+相位\s*"# + n + #"\s+(正向|反向)"#,t) {
+            a.preset = "action_cycle"; a.target = m[1]; a.shape = ["连续":"loop","往返":"pingPong"][m[2]] ?? "hold"
+            a.value = number(m[3]); a.from = number(m[4]); a.hint = m[5] == "正向" ? "forward" : "reverse"; return a
+        }
+        let isolated = t.hasPrefix("单帧姿态镜像")
+        let reflect = isolated ? "单帧姿态镜像" + target + #"\s+第"# + index + #"帧(?:\s+根骨([XYxy])轴)?"# : "姿态镜像" + target + at
+        if let m = match(reflect + #"\s+(互换|左到右|右到左)"# + list,t) {
+            if isolated {
+                a.hint = "singleFrame"
+                if !m[3].isEmpty { a.text = "local" + m[3].uppercased() }
+            }
+            a.preset = "pose_reflect"; a.target = m[1]; a.from = number(m[2])
+            let direction = isolated ? 4 : 3
+            a.shape = ["左到右":"firstToSecond","右到左":"secondToFirst"][m[direction]] ?? "swap"
+            a.switchTo = m[direction+1]; return a
+        }
+        let tint = #"洋葱皮着色\s+(过去|将来)"#
+        let reset = t.hasPrefix("重置")
+        if let m = match(reset ? "重置" + tint : tint + #"\s+(#[A-Fa-f0-9]{6})\s+"# + n,t) {
+            a.preset = reset ? "trace_reset" : "trace_tint"; a.target = m[1] == "过去" ? "past" : "future"
+            if !reset { a.color = m[2]; a.value = number(m[3]) }
+            return a
+        }
+        if let m = match("曲线组" + target + #"\s+([\p{Han}A-Za-z0-9_.·#、,，:：-]{1,1500})"#,t) {
+            a.preset = "curve_group"; a.target = m[1]; a.switchTo = m[2].replacingOccurrences(of:"：",with:":"); return a
+        }
+        if let m = match("曲线组留格" + target + #"\s+([0-9]{1,5})\s*到\s*([0-9]{1,5})\s*帧\s+每\s*([0-9]{1,2})\s*帧\s+相位\s*([0-9]{1,2})"#,t) {
+            a.preset = "curve_hold_frames"; a.target = m[1]; a.from = number(m[2])
+            a.to = number(m[3]); a.value = number(m[4]); a.x = number(m[5]); return a
+        }
+        let group = target + span
+        func range(_ m: [String], _ op: StudioDynamics) {
+            a.preset = op.rawValue; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3])
+        }
+        if let m = match("曲线组变换" + group + #"\s+平移\s*"# + n + #"\s+倍时\s*"# + n + #"\s+增益\s*"# + n + #"\s+偏移\s*"# + n,t) {
+            range(m,.transform); a.x = number(m[4]); a.y = number(m[5]); a.moveX = number(m[6]); a.moveY = number(m[7]); return a
+        }
+        if let m = match("曲线组手柄" + group + #"\s+"# + pair + #"\s+"# + pair,t) {
+            range(m,.handles); a.x = number(m[4]); a.y = number(m[5]); a.moveX = number(m[6]); a.moveY = number(m[7]); return a
+        }
+        if let m = match("曲线组缓动" + group + #"\s+自定义噪声\s+幅度\s*"# + n + #"\s+频率\s*"# + n + #"(?:Hz)?\s+种子\s*([0-9]{1,10})"#,t) {
+            range(m,.easeGroup); a.shape = "customNoise"; a.x = number(m[4]); a.y = number(m[5]); a.value = number(m[6]); return a
+        }
+        if let m = match("曲线组缓动" + group + #"\s+回指循环"# + span,t) {
+            range(m,.easeGroup); a.shape = "rangeCycle"; a.x = number(m[4]); a.y = number(m[5]); return a
+        }
+        if let m = match("曲线组缓动" + group + #"\s+邻键平滑"#,t) {
+            range(m,.easeGroup); a.shape = "neighborSmooth"; return a
+        }
+        if let m = match("曲线组缓动" + group + #"\s+([A-Za-z]{1,20}|线性|缓入|缓出|缓入缓出|段内抖动|段内往复|段内平滑|段内弹跳|段内留格)"#,t) {
+            range(m,.easeGroup)
+            let named = ["段内抖动":"segmentNoise","段内往复":"segmentOscillate",
+                         "段内平滑":"segmentSmooth","段内弹跳":"easeOutBounce","段内留格":"segmentStep"]
+            a.shape = named[m[4]] ?? (m[4].first?.isASCII == true ? m[4] : easing(m[4])); return a
+        }
+        if let m = match("曲线组赋值" + group + #"\s+"# + n,t) {
+            range(m,.values); a.value = number(m[4]); return a
+        }
+        if let m = match("曲线组视图" + group + #"\s+(同刻度|归一化|分栏)\s+配色\s*([0-9,，、]{1,64})"#,t) {
+            range(m,.view); a.shape = CurveDeck.Scale.allCases.first { $0.title == m[4] }?.rawValue ?? ""; a.switchTo = m[5]; return a
+        }
+        return nil
+    }
+}

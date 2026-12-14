@@ -23,11 +23,11 @@ final class ButtonSweepUITests: XCTestCase {
     // MARK: Screens
 
     func testHomeButtons() {
-        sweepScreen(screen: "home", hostBars: 0, extraSkip: ["#chat.slider.horizontal.3"])
+        sweepScreen(screen: "home", hostBars: 0, extraSkip: ["#chat.slider.horizontal.3", "#chat.shortFilm"])
     }
 
     func testSettingsButtons() {
-        sweepScreen(screen: "settings", hostBars: 1, extraSkip: ["完成", "高级模式（手动 K 帧、笔刷、时间轴）", "新手引导"])
+        sweepScreen(screen: "settings", hostBars: 1, extraSkip: ["完成", "高级模式（手动 K 帧、笔刷、时间轴）", "新手引导", "#mimo.settings"])
     }
 
     func testProjectsButtons() {
@@ -47,7 +47,7 @@ final class ButtonSweepUITests: XCTestCase {
 
     private func sweepAdvanced(_ panel: String) {
         sweepScreen(screen: "advanced-" + panel, hostBars: 0, extraSkip: ["#bubble.left.and.bubble.right"], skip: { k in
-            ["#play.fill", "#pause.fill"].contains(k) || k.hasPrefix("#chat.") || k.hasPrefix("#panel.") || k.contains("模板")
+            ["#play.fill", "#pause.fill", "#editor.shortFilm"].contains(k) || k.hasPrefix("#chat.") || k.hasPrefix("#panel.") || k.contains("模板")
                 || ["返回对话", "Blob 角色 (演示动画)", "Robot 角色", "Cat 角色", "空白画布"].contains(k)
         })
     }

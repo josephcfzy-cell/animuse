@@ -19,12 +19,17 @@ struct VertexOut {
 struct LayerUniforms {
     float4x4 layerMatrix;
     float4 tint;            // rgb tint (onion skin), a = opacity
-    float4 maskRect;        // x, y, w, h of the mask layer's mesh bounds in world space; w = 0 → no mask
-    float4x4 maskMatrix;    // world → mask layer local space (identity when the mask is not animated)
 };
 
 struct BlendUniforms {
-    int mode;               // 0 normal, 1 multiply, 2 screen, 3 add, 4 darken, 5 lighten
+    int mode;
+    int count;
+};
+
+struct StencilUniforms {
+    float4x4 matrix;     // target world → matte local
+    float4 rect;         // untransformed texture bounds
+    float4 settings;     // operation, inverted, weight, posed opacity
 };
 
 static inline float4x4 skinMatrix(constant float4x4* bones, float4 idx, float4 w) {
@@ -65,34 +70,150 @@ fragment float4 fragment_textured(VertexOut in [[stage_in]],
     return float4(c.rgb * in.color.rgb, c.a) * in.color.a;
 }
 
+/// W3C Compositing and Blending level 1, separable and non-separable modes.
+/// B() takes *straight* colors. Premultiply exactly once, and only over the
+/// shared coverage. Otherwise a transparent sprite erases its backdrop.
+static inline float matteLum(float3 c) { return 0.30f*c.x + 0.59f*c.y + 0.11f*c.z; }
+static inline float matteMin(float3 c) { return min(c.x, min(c.y,c.z)); }
+static inline float matteMax(float3 c) { return max(c.x, max(c.y,c.z)); }
+static inline float matteSat(float3 c) { return matteMax(c) - matteMin(c); }
+static inline float3 matteSetSat(float3 c, float v) {
+    float span = matteSat(c);
+    return span > 0.0f ? (c - matteMin(c)) * (v / span) : float3(0.0f);
+}
+static inline float3 matteSetLum(float3 c, float v) {
+    c = c + (v - matteLum(c));
+    float low = matteMin(c), high = matteMax(c);
+    if (low < 0.0f) c = v + (c - v) * (v / (v - low));
+    if (high > 1.0f) c = v + (c - v) * ((1.0f - v) / (high - v));
+    return c;
+}
+static inline float matteHard(float b, float s) {
+    return s <= 0.5f ? 2.0f*b*s : 1.0f - 2.0f*(1.0f-b)*(1.0f-s);
+}
+static inline float matteChannel(float b, float s, int mode) {
+    switch (mode) {
+        case 6: return matteHard(s,b);
+        case 7: return matteHard(b,s);
+        case 8: {
+            if (s <= 0.5f) return b - (1.0f - 2.0f*s)*b*(1.0f-b);
+            float d = b <= 0.25f ? ((16.0f*b-12.0f)*b+4.0f)*b : sqrt(b);
+            return b + (2.0f*s - 1.0f)*(d - b);
+        }
+        case 9: return b <= 0.0f ? 0.0f : (s >= 1.0f ? 1.0f : min(1.0f,b/(1.0f-s)));
+        case 10: return b >= 1.0f ? 1.0f : (s <= 0.0f ? 0.0f : 1.0f - min(1.0f,(1.0f-b)/s));
+        case 11: return abs(b-s);
+        case 12: return b + s - 2.0f*b*s;
+        default: return s;
+    }
+}
+static inline float3 matteBlend(float3 b, float3 s, int mode) {
+    switch (mode) {
+        case 13: return matteSetLum(matteSetSat(s,matteSat(b)),matteLum(b));
+        case 14: return matteSetLum(matteSetSat(b,matteSat(s)),matteLum(b));
+        case 15: return matteSetLum(s,matteLum(b));
+        case 16: return matteSetLum(b,matteLum(s));
+        default: return float3(matteChannel(b.x,s.x,mode),matteChannel(b.y,s.y,mode),matteChannel(b.z,s.z,mode));
+    }
+}
+
+static inline float applyStencil(float accumulated, thread float& prior, float2 world, constant StencilUniforms& m,
+                                 texture2d<float> image, sampler smp) {
+    // Group composites feed clip-space points through their inverse
+    // homography. For ordinary sprites the affine transform preserves w=1.
+    float4 q = m.matrix * float4(world,0.0f,1.0f);
+    // For inverse projection q.w is reciprocal eye depth. Reject
+    // back-facing rays and depths closer than PlaneHomography.near=0.01.
+    float2 local = (q.w>1e-12f && q.w<=100.0f) ? q.xy/q.w : float2(-1e20f);
+    float2 uv = (local - m.rect.xy) / m.rect.zw;
+    float a = 0.0f;
+    if (all(uv >= 0.0f) && all(uv <= 1.0f)) a = image.sample(smp,uv).a * m.settings.w;
+    a = (m.settings.y > 0.5f ? 1.0f - a : a) * m.settings.z;
+    float op = m.settings.x;
+    if (op >= 3.0f) {
+        // Independent receiver stack: preserve the inherited coverage
+        // until the full local expression, including its unions, is ready.
+        prior *= accumulated;
+        op -= 3.0f;
+        accumulated = op < 0.5f ? 0.0f : 1.0f;
+    }
+    if (op < 0.5f) return accumulated + (1.0f - accumulated)*a;
+    if (op < 1.5f) return accumulated*(1.0f - a);
+    return accumulated*a;
+}
+
 // Blend modes read the destination through programmable blending (Apple GPUs keep the tile in memory):
 // the current colour attachment is passed in as float4 with the [[color(0)]] attribute.
 fragment float4 fragment_blend(VertexOut in [[stage_in]],
                                texture2d<float> tex [[texture(0)]],
-                               texture2d<float> mask [[texture(1)]],
+                               texture2d<float> mask1 [[texture(1)]],
+                               texture2d<float> mask2 [[texture(2)]],
+                               texture2d<float> mask3 [[texture(3)]],
+                               texture2d<float> mask4 [[texture(4)]],
+                               texture2d<float> mask5 [[texture(5)]],
+                               texture2d<float> mask6 [[texture(6)]],
+                               texture2d<float> mask7 [[texture(7)]],
+                               texture2d<float> mask8 [[texture(8)]],
                                sampler smp [[sampler(0)]],
                                constant BlendUniforms& blend [[buffer(0)]],
-                               constant LayerUniforms& layer [[buffer(1)]],
+                               constant StencilUniforms* masks [[buffer(1)]],
                                float4 dstColor [[color(0)]]) {
     float4 c = tex.sample(smp, in.uv);
     float4 src = float4(c.rgb * in.color.rgb, c.a) * in.color.a;
-    if (layer.maskRect.w > 0.0) {
-        float2 mp = (layer.maskMatrix * float4(in.world, 0.0, 1.0)).xy;
-        float2 muv = (mp - layer.maskRect.xy) / layer.maskRect.zw;
-        if (any(muv < 0.0) || any(muv > 1.0)) { src = 0.0; }
-        else { float ma = mask.sample(smp, muv).a; src *= ma; }
+    if (blend.count > 0) {
+        // Statically bound texture slots avoid an argument buffer requirement.
+        float prior = 1.0f;
+        float coverage = masks[0].settings.x < 0.5f ? 0.0f : 1.0f;
+        if (blend.count > 0) coverage = applyStencil(coverage,prior,in.world,masks[0],mask1,smp);
+        if (blend.count > 1) coverage = applyStencil(coverage,prior,in.world,masks[1],mask2,smp);
+        if (blend.count > 2) coverage = applyStencil(coverage,prior,in.world,masks[2],mask3,smp);
+        if (blend.count > 3) coverage = applyStencil(coverage,prior,in.world,masks[3],mask4,smp);
+        if (blend.count > 4) coverage = applyStencil(coverage,prior,in.world,masks[4],mask5,smp);
+        if (blend.count > 5) coverage = applyStencil(coverage,prior,in.world,masks[5],mask6,smp);
+        if (blend.count > 6) coverage = applyStencil(coverage,prior,in.world,masks[6],mask7,smp);
+        if (blend.count > 7) coverage = applyStencil(coverage,prior,in.world,masks[7],mask8,smp);
+        src *= coverage * prior;
     }
     float4 d = dstColor;
     float sa = src.a, da = d.a;
+    // The textures are premultiplied. Keep the non-overlapping coverage of both
+    // inputs; otherwise transparent texels in a multiply/darken layer erase the backdrop.
+    float outA = sa + da * (1.0 - sa);
+    float3 outside = src.rgb * (1.0 - da) + d.rgb * (1.0 - sa);
     float3 outRGB;
     switch (blend.mode) {
-        case 1: outRGB = src.rgb * d.rgb; break;                               // multiply (premultiplied)
-        case 2: outRGB = src.rgb + d.rgb - src.rgb * d.rgb; break;             // screen
-        case 3: outRGB = src.rgb + d.rgb; break;                               // add
-        case 4: outRGB = min(src.rgb, d.rgb); break;                           // darken
-        case 5: outRGB = max(src.rgb, d.rgb); break;                           // lighten
-        default: outRGB = src.rgb + d.rgb * (1.0 - sa); break;
+        case 1: outRGB = outside + src.rgb * d.rgb; break;                        // multiply
+        case 2: outRGB = src.rgb + d.rgb - src.rgb * d.rgb; break;                // screen
+        case 3: return min(src + d, float4(1.0f)); // CSS plus-lighter, already premultiplied
+        case 4: outRGB = outside + min(src.rgb * da, d.rgb * sa); break;          // darken
+        case 5: outRGB = outside + max(src.rgb * da, d.rgb * sa); break;          // lighten
+        case 0: outRGB = src.rgb + d.rgb * (1.0 - sa); break;
+        default: {
+            outRGB = outside;
+            if (sa > 0.0f && da > 0.0f) {
+                float3 b = saturate(d.rgb / da), s = saturate(src.rgb / sa);
+                outRGB += matteBlend(b,s,blend.mode) * (sa*da);
+            }
+            break;
+        }
     }
-    float outA = (blend.mode == 0) ? (sa + da * (1.0 - sa)) : max(sa, da);
     return float4(min(outRGB, outA), outA);
+}
+
+// Multiplane: the isolated, premultiplied colour plane is blurred by MPS. Read
+// pixel centres from its overscan area one-to-one; do not multiply alpha again.
+struct DepthVertex {
+    float4 position [[position]];
+};
+
+vertex DepthVertex vertex_depth_plane(uint id [[vertex_id]]) {
+    DepthVertex out;
+    out.position = float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0.0, 1.0);
+    return out;
+}
+
+fragment float4 fragment_depth_plane(DepthVertex in [[stage_in]],
+                                     texture2d<float, access::read> image [[texture(0)]],
+                                     constant uint& margin [[buffer(0)]]) {
+    return image.read(uint2(in.position.xy) + uint2(margin));
 }

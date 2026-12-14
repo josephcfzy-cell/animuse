@@ -1,0 +1,123 @@
+"""Independent GLB reader: compare actual animated, skinned vertices to Swift Pose."""
+import json, math, struct, sys
+from pathlib import Path
+
+folder = Path(sys.argv[1])
+expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))
+count = 0
+worst = 0.0
+
+
+def matmul(a, b):
+    return [[sum(x*y for x, y in zip(row, col)) for col in zip(*b)] for row in a]
+
+
+def apply(a, v):
+    return tuple(sum(x*y for x, y in zip(row, (*v, 1))) for row in a[:3])
+
+
+def trs(node):
+    x, y, z = node["translation"]
+    qx, qy, qz, qw = node["rotation"]
+    assert qx == qy == 0 and abs(qw*qw + qz*qz - 1) < 0.000001
+    sx, sy, sz = node["scale"]
+    a, b = 1 - 2*qz*qz, 2*qz*qw
+    return [[a*sx, -b*sy, 0, x], [b*sx, a*sy, 0, y], [0, 0, sz, z], [0, 0, 0, 1]]
+
+
+def read(name):
+    blob = (folder / (name + ".glb")).read_bytes()
+    assert struct.unpack_from("<4sII", blob) == (b"glTF", 2, len(blob))
+    size, tag = struct.unpack_from("<I4s", blob, 12)
+    assert tag == b"JSON" and size % 4 == 0
+    doc = json.loads(blob[20:20+size])
+    buf = blob[28+size:]
+    assert struct.unpack_from("<I4s", blob, 20+size) == (len(buf), b"BIN\0")
+    assert 0 <= len(buf) - doc["buffers"][0]["byteLength"] <= 3
+    assert "NEVER_VISIBLE" not in str(doc) and "Private title" not in str(doc)
+    assert "uri" not in doc["buffers"][0] and all("uri" not in i for i in doc.get("images", []))
+
+    def view(i):
+        obj = doc["bufferViews"][i]
+        start, length = obj["byteOffset"], obj["byteLength"]
+        assert start % 4 == 0 and start + length <= doc["buffers"][0]["byteLength"]
+        return buf[start:start+length]
+
+    def decode(a):
+        n = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[a["type"]]
+        fmt = "<" + str(n) + {5126: "f", 5123: "H"}[a["componentType"]]
+        values = list(struct.iter_unpack(fmt, view(a["bufferView"])))
+        assert len(values) == a["count"] and all(math.isfinite(x) for vec in values for x in vec)
+        return values
+
+    access = [decode(a) for a in doc["accessors"]]
+    for image in doc.get("images", []):
+        assert view(image["bufferView"])[:8] == b"\x89PNG\r\n\x1a\n"
+    return doc, access
+
+
+for name in ("rig", "art", "switch", "static", "robot-rig"):
+    doc, acc = read(name)
+    nodes = doc["nodes"]
+    if name == "static":
+        assert "animations" not in doc and "skins" not in doc
+        continue
+    anim = doc["animations"][0]
+    inputs = {s["input"] for s in anim["samplers"]}
+    assert len(inputs) == 1
+    times = [x[0] for x in acc[inputs.pop()]]
+    assert times[0] == 0 and all(a < b for a, b in zip(times, times[1:]))
+    if name == "robot-rig":
+        assert len(times) == 601 and times[-1] == 20
+        continue
+    parents = {child: i for i, n in enumerate(nodes) for child in n.get("children", [])}
+    assert len(parents) + len(doc["scenes"][0]["nodes"]) == len(nodes)
+    for frame, at in enumerate(times):
+        assert abs(at - frame / 24) < 1e-6
+        for ch in anim["channels"]:
+            target = ch["target"]
+            sampler = anim["samplers"][ch["sampler"]]
+            assert sampler["interpolation"] == "STEP"
+            nodes[target["node"]][target["path"]] = acc[sampler["output"]][frame]
+        world = {}
+        for i, n in enumerate(nodes):
+            if "skin" in n:
+                continue
+            m = trs(n)
+            world[i] = matmul(world[parents[i]], m) if i in parents else m
+        for i, n in enumerate(nodes):
+            if "mesh" not in n:
+                continue
+            prim = doc["meshes"][n["mesh"]]["primitives"][0]
+            attr = {key: acc[aid] for key, aid in prim["attributes"].items()}
+            pos = attr["POSITION"]
+            assert max(v[0] for v in acc[prim["indices"]]) < len(pos)
+            if "skin" in n:
+                skin = doc["skins"][n["skin"]]
+                mats = []
+                for joint, ibm in zip(skin["joints"], acc[skin["inverseBindMatrices"]]):
+                    inverse = [ibm[j::4] for j in range(4)]
+                    mats.append(matmul(world[joint], inverse))
+                actual = []
+                for xyz, ids, ws in zip(pos, attr["JOINTS_0"], attr["WEIGHTS_0"]):
+                    assert abs(sum(ws) - 1) < 1e-6 and min(ws) >= 0
+                    points = [(apply(mats[j], xyz), w) for j, w in zip(ids, ws) if w]
+                    actual.append(tuple(sum(q[k]*w for q, w in points) for k in range(2)))
+            else:
+                actual = [apply(world[i], v) for v in pos]
+            if name == "switch":
+                dist = math.dist(actual[0], actual[-1])
+                active = ("A" if frame < 12 else "B") == n["name"]
+                assert (dist > .01) == active
+                continue
+            if name == "rig":
+                actual = actual[::2]  # guide head and tip
+            target = expected[frame][n["name"]]
+            assert len(actual) == len(target)
+            for got, want in zip(actual, target):
+                delta = math.dist(got[:2], want)
+                worst = max(worst, delta)
+                assert delta < 3e-6, (name, frame, n["name"], delta, got, want)
+                count += 1
+print(f"PASS GLB readback: {count} world-space positions, worst error {worst*200:.7f}px, rig cut checked at 12/24s")
+

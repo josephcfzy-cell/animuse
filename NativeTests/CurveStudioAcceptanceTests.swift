@@ -1,0 +1,72 @@
+import XCTest
+@testable import Animuse
+final class CurveStudioAcceptanceTests: XCTestCase {
+    func testSavedGroupCurveUndoRedo() throws {
+        var p = Project(name: "曲线")
+        p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24
+        let art = VectorArt(shapes: [VectorShape(fillHex: "#FF8833", commands: Shapes.circle(center: Vec2(20,30), r: 7))])
+        var layer = Layer(name: "Dot", kind: .vector, art: art, bounds: art.bounds)
+        layer.anim.x.keys = [.init(time: 0, value: 0), .init(time: 1, value: 90)]
+        layer.anim.y.keys = [.init(time: 0, value: 0), .init(time: 1, value: 30)]
+        p.layers = [layer]
+        try CurveStudio.group("XY", channels: ["layer:Dot:x","layer:Dot:y"], in: &p)
+        let source = p
+        var history = History()
+        history.record(current:p,time:0,label:"curves")
+        try CurveStudio.transform("XY",from:1,to:1,shift:0.5,stretch:1,gain:1,offset:10,in:&p)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        let group = try XCTUnwrap(saved.curveGroups?.first)
+        XCTAssertEqual(CurveStudio.restore(group,in:saved).selected.count,2)
+        XCTAssertEqual(history.undo(current:p,time:0)?.0,source)
+        XCTAssertEqual(history.redo(current:source,time:0)?.0,saved)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:saved)
+        let pixels = try XCTUnwrap(renderer.renderBGRA(project:saved,time:1.5,width:192,height:128))
+        XCTAssertEqual(pixels[(70 * 192 + 120) * 4 + 3],255)
+        XCTAssertEqual(pixels[(60 * 192 + 110) * 4 + 3],0)
+    }
+    func testOutgoingOscillationKeepsNeighboringSegmentInMetal() throws {
+        var p = Project(name:"逐键往复")
+        p.canvasWidth = 170; p.canvasHeight = 96; p.duration = 2; p.fps = 24
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#65D3FF",commands:Shapes.circle(center:Vec2(20,40),r:6))])
+        var layer = Layer(name:"点",kind:.vector,art:art,bounds:art.bounds)
+        layer.anim.x.keys = [.init(time:0,value:0,easing:.linear), .init(time:1,value:80,easing:.linear),
+                             .init(time:2,value:120,easing:.linear)]
+        p.layers = [layer]
+        try CurveStudio.group("水平",channels:["layer:点:x"],in:&p)
+        let start = p
+        try CurveStudio.apply(.easing(.segmentOscillate),"水平",from:0,to:0,in:&p)
+        let fresh = try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(start.layers[0].anim.x.keys.dropFirst(),fresh.layers[0].anim.x.keys.dropFirst())
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:fresh)
+        for (frame,on,off) in [(8,100,20),(16,20,100),(36,120,100)] {
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:fresh,time:Double(frame)/24,width:170,height:96))
+            XCTAssertEqual(pixels[(40*170+on)*4+3],255)
+            XCTAssertEqual(pixels[(40*170+off)*4+3],0)
+        }
+    }
+    func testFractionalFrameSteppingHoldsAtNativeRender() throws {
+        var p = Project(name:"拍三")
+        p.canvasWidth = 200; p.canvasHeight = 100
+        try p.setFrameRate(numerator:24000,denominator:1001)
+        let clock = p.frameClock
+        p.duration = clock.seconds(18)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF7250",commands:Shapes.circle(center:Vec2(30,45),r:5))])
+        var layer = Layer(name:"星",kind:.vector,art:art,bounds:art.bounds)
+        layer.anim.x.keys = [0,3,12,18].map {
+            Keyframe(time:clock.seconds($0),value:Double($0)*8,easing:.linear)
+        }
+        p.layers = [layer]
+        let row = TimelineChannel.layer(layer.id,.x)
+        _ = try CurveStudio.holdFrames([row],from:3,to:12,step:3,phase:1,in:&p)
+        let q = try ProjectFile.decode(JSONEncoder().encode(p))
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:q)
+        for (frame,hit) in [(3,54),(4,62),(6,62),(7,86),(9,86),(12,126)] {
+            let bgra = try XCTUnwrap(renderer.renderBGRA(project:q,time:clock.seconds(frame),width:200,height:100))
+            XCTAssertEqual(bgra[(45*200+hit)*4+3],255)
+            XCTAssertEqual(bgra[(45*200+20)*4+3],0)
+        }
+    }
+}

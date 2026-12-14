@@ -1,0 +1,71 @@
+# Apple 原生验收：本机或手动启动的 GitHub Actions
+
+这是测试入口，不是已通过的报告。需要一台安装了 **Xcode 26+、XcodeGen、Python 3** 的 Mac。模拟器需本机已装 iOS 17+ 运行时且能用 Metal；实机需开发者模式、配对、解锁及已配好的测试签名。先在工程根目录运行：
+
+```bash
+python3 AppleAcceptance/run.py --list
+python3 AppleAcceptance/run.py
+```
+
+第二条命令会在临时目录生成专用测试工程，启动全新 iPhone 模拟器，运行 6 项宿主 XCTest 和 2 项界面测试，结束时只清理本次创建的模拟器。原工程、个人模拟器及生产 App 的 Bundle ID 不变。也可以运行：
+
+```bash
+python3 AppleAcceptance/run.py --ipad
+python3 AppleAcceptance/run.py --extended
+```
+
+`--extended` 追加清单内的原生像素和界面用例：运行 `--extended --list` 查看准确的测试名和总数。它们不替代下面的像素/解码验收。可与 `--ipad` 或真机参数组合。Xcode 需安装 **Metal Toolchain**，可先在 Xcode → Settings → Components 检查。没有 GPU、未编译着色器、编码器不可用都会导致对应验收失败，没有截图或 HTML 代签。
+
+复测单项时，从上述列表复制完整测试名；可重复传入 `--case`，不与 `--extended` 混用。回测最低支持版本时用 `--ios-major` 指定已装的 Simulator 大版本；缺该版本会停止，不会悄悄改用新版。示例：
+
+```bash
+python3 AppleAcceptance/run.py --ios-major 17 \
+  --case AnimuseNativeTests/NativeAcceptanceTests/testMP4AndThreeCutReelDecodeWithAudioGaps
+```
+
+票据的 `selection` 区分 `focused`、`smoke`（默认 8 项）和 `extended`。单项通过只确认所选用例；不能替全部 Apple 项目或完整 Moho 迁移代签。
+
+## 没有本机 Mac：可在私有 GitHub 仓库手动跑模拟器
+
+将源码合入你自己的仓库后，可以在 Actions 选择 **Apple acceptance (source candidate)**，手动运行 iPhone 或 iPad 模拟器。源码包含此流程，但没有推送、启动或登录 GitHub。工作流选择 Xcode 26.3，权限只读，使用隔离测试 app，不读 API Key，不签名/发布，保存 14 天的测试日志和结果包。仓库为公开时要先检查工作流运行日志、工件的可见范围，只使用合成验收素材。自托管或缺少 Xcode/Metal 的环境应使用本机验收；模拟器成绩不能替代真机。参考 [GitHub 托管的 macOS 15 软件清单](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)。
+
+## 真机，不覆盖自己的 App
+
+预先在 Xcode 配好独立的测试开发签名和标识符（含两个测试 bundle 和 XCUITest Runner）。输入测试设备的真实 UDID、10 位 Team ID 和**专用测试应用**标识符。仅在允许新建工程及写入本地样本的测试设备上运行；该应用的数据会保留，重复验收前建议使用干净的测试容器。脚本不向开发者门户申请证书，不抹除真机，也不自动卸载应用。
+
+```bash
+python3 AppleAcceptance/run.py --device "$TEST_UDID" --team "$TEAM_ID" --bundle "$TEST_APP_ID"
+```
+
+`TEST_APP_ID` 应为类似 `com.yourteam.animuse.acceptance` 的独立标识符；生产标识符会被拒绝。测试用副本不带生产 iCloud 权限。请在终端本机填写参数，无需把设备 ID、签名密钥或任何 API Key 发给别人。对话用例设置 `-planner.kind builtin`，选择内置指令，不合成真人语音、不点授权、不请求外部模型。不要在此脚本里加入真实密钥。
+
+## 结果如何判定
+
+每次运行在 `build/apple-acceptance/<本次编号>/` 留下独立的 `xcodebuild.log`、`tests.xcresult`、结果树和 `receipt.json`。在 Xcode 中打开 `tests.xcresult` 查看失败步骤、界面截图、可编辑测试工程包与 4 秒测试片附件。日志及结果包可能含本地路径和设备标识，只保存在本机，分享前请先检查。环境预检失败时不会生成虚假的测试结果。
+
+只有 xcodebuild 成功、结果树中**所选每一项恰好通过一次**、没有跳过/预期失败、目标设备与平台匹配、期间源码和工程配置未改变，才写入 PASS。缺少检查项、结果结构不兼容、超时或找不到设备均不会判通过。真机与模拟器的结果**分别记录**。不要仅凭编译成功、截图、附件文件名、UI 的“分享”按钮或票据里的帧数作判断。
+
+| 测试 | 核对内容 |
+|---|---|
+| 内置四指令与原生画面 | 新建画格轨、12 帧起 8 帧空白、图层组合、矢量点键。查 0→0／12→1／20→0，拒绝过期操作、单次撤销及重做、坏命令回滚、磁盘重开和真实 Metal 采样。 |
+| 液态形状 | 两个可编辑矩形并、减、交、裁剪。重开后读取 Metal 的重叠区和两侧 BGRA 与透明度。 |
+| 图像跟踪 | 12 张含位移纹理的 PNG，由 iOS ImageIO 解码，内置指令分析后检查 24 帧含留格的 X/Y 位移；遮挡后不能写入残轨。不是任意实拍素材跟踪。 |
+| 图像序列 | 通过 Exporter 导出、开 ZIP 并解码 ACEScg 浮点 EXR 及 Display P3 PNG，检查像素、透明度和描述文件。输入仍为 SDR 8 位渲染；不证明 HDR 或全流程浮点精度。 |
+| MP4 和合片 | 原生导出 320×180、24 fps、4 秒有声与静音各一，再拼接有声／静音／有声。验证 H.264、完整解码 96＋96＋288 个视频帧的显示时间和移动位置，PCM 抽查片头片尾提示音以及静默窗口。 |
+| 对话写入 | 在真正的对话框下指令，试取消再应用；检查前后预演。用只读图层检查确认撤销、重做、退后台落盘和重启后曝光切点。 |
+| 导出权限边界 | 输入“导出 EXR ACEScg”，确认出现待确认页，点取消；不启动自动导出。 |
+
+这套测试只覆盖指定行为，不覆盖云端 LLM、MiMo 付费请求、麦克风、生产签名、iCloud、长片性能、真实 .moho 工程往返或影视级美术质量。完整场景另见 [验收剧本](../docs/MOHO-ACCEPTANCE.md)。
+
+## Linux 也能跑的两项自检
+
+```bash
+python3 -B AppleAcceptance/test_runner.py
+bash AppleAcceptance/check-portable.sh
+```
+
+第一项仅检查验收脚本自身：错误平台、跳过、重复、缺项、隔离副本等。第二项用 Swift 编译生产核心，实际执行同一内置指令事务、回滚、重新解码、96 个姿态、WAV 提示音及像素检测器的正反例。**人工构造的字节不是设备渲染结果；Linux 通过不等于 iOS 通过。** 也可以指定 `SWIFTC=/path/to/swiftc`。
+
+工具参考：[Apple 命令行工具文档](https://developer.apple.com/documentation/xcode/xcode-command-line-tool-reference) · [Xcode 16.3 的 xcresulttool 说明](https://developer.apple.com/documentation/xcode-release-notes/xcode-16_3-release-notes) · [XcodeGen 项目配置](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md)。
+
+新增原生项：用真实 Metal 验证点群移动，并逐字节比对当前帧透明 PNG。此用例未在 Linux 上运行。

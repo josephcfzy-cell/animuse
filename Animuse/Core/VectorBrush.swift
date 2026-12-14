@@ -1,0 +1,601 @@
+import Foundation
+
+/// Procedural, editable brushes. Stamps and continuous pressure ribbons become
+/// ordinary winding-rule vector paths. No Apple renderer, bitmap cache, tool
+/// preset or random number generator is required for later playback/export.
+enum VectorBrush {
+    enum Family: String, CaseIterable, Codable {
+        case paint = "绘画", dry = "肌理", print = "图形", modify = "修整"
+    }
+
+    enum Tip: String, Codable, CaseIterable {
+        case blob, chisel, chalk, bristle, leaf, star, stamp, eraser, freehand
+        var title: String {
+            switch self {
+            case .blob: return "融合笔"
+            case .freehand: return "压感线"
+            case .chisel: return "扁锋"
+            case .chalk: return "粉彩"
+            case .bristle: return "干刷"
+            case .leaf: return "叶片"
+            case .star: return "星芒"
+            case .stamp: return "自绘印章"
+            case .eraser: return "矢量橡皮"
+            }
+        }
+        var family: Family {
+            switch self {
+            case .blob, .chisel, .freehand: return .paint
+            case .bristle, .chalk: return .dry
+            case .leaf, .star, .stamp: return .print
+            case .eraser: return .modify
+            }
+        }
+        var usesSpace: Bool { family == .print || self == .chalk }
+        var usesSeed: Bool { family == .dry }
+        var usesAngle: Bool { family == .print || self == .chisel || self == .bristle }
+    }
+
+    enum Problem: LocalizedError {
+        case parameters, texture, layer, visibility, locked, transform, topology, complex, miss, style
+        var errorDescription: String? {
+            switch self {
+            case .parameters: return "笔迹参数不合法。检查颜色、压力、画布坐标和播放时间。"
+            case .texture: return "请绘制至少一个不透明的纹理格。仅自绘印章接收 8×8 四阶纹理。"
+            case .layer: return "请选择要编辑的矢量图层或画格。橡皮不能在空白层上工作。"
+            case .visibility: return "当前图层、父组或画稿不可见，请在可见的画格上落笔。"
+            case .locked: return "关联工程的画稿为只读，请改源工程，或新建本地画笔层。"
+            case .transform: return "当前图层无法逆变换，或使用三维取景。请先恢复平面视图与非零缩放。"
+            case .topology: return "请先烘焙逐点/变形动画，或在没有骨骼权重的普通矢量图层上绘制。"
+            case .complex: return "笔迹过于复杂，请分笔、放大间距、降低纹理密度或新建图层。"
+            case .miss: return "这次没有擦到可见的矢量画稿。"
+            case .style: return "不能直接擦除液态形状、渐变、线型动画或带锚点标记的轮廓。请先解除联动、显示锚点或转成普通画稿。"
+            }
+        }
+    }
+
+    static let sampleTexture = [
+        "00012000", "00133200", "01233320", "13300331",
+        "13300331", "02333210", "00233100", "00021000"
+    ].joined()
+
+    static func validTexture(_ text: String?) -> Bool {
+        guard let text, text.utf8.count == 64 else { return false }
+        return text.utf8.allSatisfy { (48...51).contains($0) } && text.utf8.contains { $0 != 48 }
+    }
+
+    static func colorIsValid(_ color: String) -> Bool {
+        color.utf8.count == 7 && color.first == "#" && color.utf8.dropFirst().allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    /// Existing layer: sample and invert current parent, object and flat plane
+    /// transform. A cel hold is split by copying the current drawing, never by
+    /// changing what appeared before the requested frame. No implicit file I/O.
+    @discardableResult
+    static func apply(layerID: UUID?, tip: Tip, points: [Vec2], pressure: [Double] = [],
+                      width: Double, color: String = "#252937", spacing: Double = 1,
+                      angle: Double = 0, seed: Int = 1, texture: String? = nil, time: Double = 0,
+                      in project: inout Project) throws -> UUID {
+        guard time.isFinite, time >= 0, time <= project.duration, time < 86_400 else { throw Problem.parameters }
+        guard !project.isPerspectiveCamera else { throw Problem.transform }
+        guard layerID != nil || tip != .eraser else { throw Problem.layer }
+        let paint = try footprint(tip: tip, points: points, pressure: pressure, width: width, color: color,
+                                  spacing: spacing, angle: angle, seed: seed, texture: texture)
+        var draft = project
+        var t = time
+        let target: UUID
+        if let layerID {
+            guard !linked(layerID, in: project) else { throw Problem.locked }
+            if let root = CelExposure.parent(for: layerID, in: project) {
+                t = try CelExposure.frameTime(time, in: project)
+                guard !linked(root, in: project), let source = CelExposure.active(rootID: root, at: t, in: project),
+                      !linked(source.id, in: project), layerID == root || source.id == layerID,
+                      Pose(project: project, time: t).activeChild[root] == source.id
+                else { throw Problem.visibility }
+                if CelExposure.rows(rootID: root, in: project).contains(where: { abs($0.time - t) <= 1e-8 }) {
+                    target = source.id
+                } else {
+                    target = try CelExposure.stamp(rootID: root, at: t, mode: .duplicate, in: &draft)
+                }
+            } else { target = layerID }
+        } else {
+            guard draft.maxOrder <= Int.max - 10, draft.layers.count < 4096 else { throw Problem.complex }
+            let n = draft.layers.filter { $0.tags.contains("vector-brush") }.count + 1
+            let layer = Layer(name: "\(tip.title) \(n)", kind: .vector, order: draft.maxOrder + 10,
+                              tags: ["vector-brush", "drawn", "brush:" + tip.rawValue])
+            target = layer.id
+            draft.layers.append(layer)
+        }
+        guard let i = draft.layerIndex(target), draft.layers[i].kind == .vector else { throw Problem.layer }
+        let layer = draft.layers[i]
+        guard !layer.hasPointKeys, !layer.hasSmartShapes, !layer.hasCurvers, layer.boundBoneIDs.isEmpty,
+              layer.weightOverrides?.isEmpty != false else { throw Problem.topology }
+        let pose = Pose(project: draft, time: t)
+        guard pose.isVisible(layer) else { throw Problem.visibility }
+        guard let transform = pose.layerTransform[target], transform.array.allSatisfy({ $0.isFinite }),
+              abs(transform.a * transform.d - transform.b * transform.c) > 1e-10 else { throw Problem.transform }
+        var source = paint
+        if tip == .freehand {
+            // A scalar pressure width can preserve world-space pen geometry
+            // only under a similarity transform (reflection is fine).
+            let x = Vec2(transform.a,transform.b), y = Vec2(transform.c,transform.d)
+            let scale = x.length
+            guard scale > 1e-8, abs(scale-y.length) <= 1e-8 * scale,
+                  abs(x.dot(y)) <= 1e-8 * scale * scale else { throw Problem.transform }
+            for i in source.shapes.indices {
+                source.shapes[i].strokeWidth /= scale
+                if var profile = source.shapes[i].ink {
+                    for j in profile.stops.indices { profile.stops[j].width /= scale }
+                    source.shapes[i].ink = profile
+                }
+                guard (0...512).contains(source.shapes[i].strokeWidth) else { throw Problem.transform }
+            }
+        }
+        let local = source.transformed(by: transform.inverted)
+        try checkGeometry(local)
+        var shapes = layer.art?.shapes ?? []
+        if tip == .eraser {
+            guard let art = layer.art, !art.isEmpty else { throw Problem.layer }
+            guard !art.hasLiquidShapes else { throw Problem.style }
+            try checkGeometry(art)
+            shapes = try subtract(local.shapes[0], from: shapes)
+        } else if tip == .blob, let top = shapes.last, top.fillHex.lowercased() == color.lowercased(),
+                  top.gradient == nil, top.strokeHex == nil, top.opacity == 1, top.ink == nil, !top.hasPointLabels,
+                  top.liquidMode == .normal, top.liquidHollow != true, top.liquidRounding == nil,
+                  top.commands.count <= 2048, top.commands.last == .close,
+                  overlaps(VectorArt.computeBounds([top]), local.bounds) {
+            // Merge only like-coloured adjacent paint; never re-stack art over
+            // different coloured intervening shapes.
+            let path = try union(top.commands, local.shapes[0].commands)
+            guard !path.isEmpty else { throw Problem.complex }
+            shapes[shapes.count - 1].commands = path
+        } else {
+            shapes.append(contentsOf: local.shapes)
+        }
+        let art = VectorArt(shapes: shapes)
+        try checkGeometry(art)
+        if art.hasPointLabels { try art.validatePointLabels() }
+        if art.hasInk { try art.validateInk() }
+        if art.hasLiquidShapes { try art.validateLiquidShapes() }
+        draft.layers[i].art = art
+        draft.layers[i].bounds = art.isEmpty ? .zero : art.bounds
+        if layerID == nil { draft.layers[i].pivot = art.bounds.center }
+        project = draft
+        return target
+    }
+
+    private static func linked(_ id: UUID, in p: Project) -> Bool {
+        p.linkedSceneList.contains { $0.groupID == id || $0.layers.values.contains(id) }
+        || p.layer(id)?.tags.contains(where: { $0.hasPrefix("animuse:linked:") }) == true
+    }
+
+    private static func checkGeometry(_ art: VectorArt) throws {
+        guard art.shapes.count <= 2000, art.shapes.reduce(0, { $0 + $1.commands.count }) <= 32_768,
+              art.bounds.width <= 32_768, art.bounds.height <= 32_768,
+              PointEditing.points(in: art).allSatisfy({ VectorPointAnimation.valid($0.position) })
+        else { throw Problem.complex }
+    }
+
+    private static func overlaps(_ a: Rect, _ b: Rect) -> Bool {
+        a.maxX >= b.minX && a.maxY >= b.minY && b.maxX >= a.minX && b.maxY >= a.minY
+    }
+
+    private struct Dab {
+        var p: Vec2
+        var r: Double
+        func lerp(_ other: Dab, _ u: Double) -> Dab {
+            Dab(p: p.lerp(other.p,u), r: r + (other.r-r)*u)
+        }
+    }
+
+    /// Used by the live preview, Shelf's pressure test card, touch commit and AI.
+    static func footprint(tip: Tip, points: [Vec2], pressure: [Double] = [], width: Double, color: String,
+                          spacing: Double = 1, angle: Double = 0, seed: Int = 1, texture: String? = nil) throws -> VectorArt {
+        guard (1...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
+              pressure.isEmpty || pressure.count == points.count, pressure.allSatisfy({ (0...1).contains($0) }),
+              (1...256).contains(width), (0.25...4).contains(spacing), (-360...360).contains(angle),
+              (0...1_000_000).contains(seed), colorIsValid(color) else { throw Problem.parameters }
+        guard tip == .stamp ? validTexture(texture) : texture == nil else { throw Problem.texture }
+        if tip == .freehand {
+            return VectorArt(shapes:[try freehand(points,pressure:pressure,width:width,color:color,smooth:true,closed:false)])
+        }
+        var knots: [Dab] = []
+        for (i, p) in points.enumerated() {
+            let force = pressure.isEmpty ? 1 : pressure[i]
+            let r = width * (0.08 + 0.42 * force)
+            if let last = knots.last, p.distance(to: last.p) < 1e-6 {
+                knots[knots.count-1].r = max(last.r, r)
+            } else { knots.append(Dab(p: p, r: r)) }
+        }
+        let rad = angle * Angle.deg2rad
+        var shapes = [VectorShape]()
+        switch tip {
+        case .freehand: throw Problem.parameters
+        case .blob, .eraser, .chisel:
+            let simple = reduced(knots, tolerance: min(0.45, width*0.04))
+            let transform: AffineTransform = tip == .chisel
+                ? .rotation(radians: rad - 0.68) * .scale(1, 0.29) : .identity
+            let inverse = transform.inverted
+            let samples = simple.map { Dab(p: inverse.apply($0.p), r: $0.r) }
+            let path = VectorArt.transformed(sweep(samples), by: transform)
+            shapes.append(VectorShape(fillHex: color, commands: path))
+        case .bristle:
+            var rng = SeededRandom(seed: seed)
+            let simple = reduced(knots, tolerance: min(0.7, width*0.065))
+            for strand in 0..<8 {
+                let offset = Double(strand)/3.9 - 0.89 + rng.range(-0.035,0.035)
+                let radius = rng.range(0.065, 0.158)
+                var trace = [Dab]()
+                for i in simple.indices {
+                    let a = simple[max(0,i-1)], b = simple[min(i+1,simple.count-1)], d = simple[i]
+                    let normal = (a.p == b.p ? Vec2.unitY : (b.p-a.p).normalized.perpendicular).rotated(by: rad)
+                    let q = d.p + normal * (d.r * (offset + rng.range(-0.045,0.045)))
+                    trace.append(Dab(p:q,r:d.r*radius*rng.range(0.55,1.22)))
+                }
+                shapes.append(VectorShape(fillHex: color, commands: sweep(trace), opacity: rng.range(0.52,0.98)))
+            }
+        case .leaf, .star, .chalk, .stamp:
+            var rng = SeededRandom(seed: seed)
+            let step = max(1.25, width * spacing * (tip == .chalk ? 0.24 : 1.13))
+            let stamp = try template(tip: tip, texture: texture)
+            var count = 0
+            func put(_ sample: Dab, _ tangent: Vec2) throws {
+                let motif = tip == .chalk ? chalk(using: &rng) : stamp
+                let transverse = tip == .leaf ? tangent.angle : 0
+                let m = AffineTransform.translation(sample.p) * .rotation(radians: rad + transverse)
+                    * .scale(sample.r, sample.r)
+                for var part in motif {
+                    count += part.commands.count
+                    guard count <= 8192 else { throw Problem.complex }
+                    part.commands = VectorArt.transformed(part.commands, by: m)
+                    part.fillHex = color
+                    shapes.append(part)
+                }
+            }
+            let initial = knots.count > 1 ? knots[1].p - knots[0].p : .unitX
+            try put(knots[0], initial)
+            var remaining = step
+            for i in knots.indices.dropFirst() {
+                let a = knots[i-1], b = knots[i], v = b.p-a.p, length = v.length
+                while remaining <= length + 1e-8 {
+                    try put(a.lerp(b,min(1,remaining/length)),v)
+                    remaining += step
+                }
+                remaining -= length
+            }
+        }
+        let art = VectorArt(shapes: shapes)
+        guard !art.isEmpty, art.shapes.reduce(0, { $0 + $1.commands.count }) <= 8192 else { throw Problem.complex }
+        return art
+    }
+
+    /// Editable centreline and one independent width stop per surviving point.
+    /// Width-aware compaction never discards a pressure peak just because its
+    /// coordinates are on a straight line. Mouse/stylus-neutral strokes keep
+    /// the existing constant-width, simplified-path behaviour.
+    static func freehand(_ points:[Vec2], pressure:[Double], width:Double, color:String,
+                         smooth:Bool, closed:Bool, guided:Bool = false) throws -> VectorShape {
+        guard (2...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
+              pressure.isEmpty || pressure.count == points.count,
+              pressure.allSatisfy({ (0...1).contains($0) }), (1...256).contains(width),
+              colorIsValid(color) else { throw Problem.parameters }
+        if guided && points[0].distance(to:points[points.count-1]) <= 1e-6 { throw Problem.parameters }
+        let p = pressure.isEmpty ? Array(repeating:1.0,count:points.count) : pressure
+        let pen = closed ? HexColor.darker(color,0.3) : color
+        let fill = closed ? color : "#00000000"
+        if let lo = p.min(), let hi = p.max(), hi-lo < 0.012 {
+            let reduced = guided ? points : PathBuilder.simplify(PathBuilder.decimate(points,minDistance:3),tolerance:2.5)
+            guard reduced.count >= 2 else { throw Problem.parameters }
+            let commands = guided ? Shapes.line(reduced[0],reduced[reduced.count-1]) : (smooth ? PathBuilder.smoothPath(reduced,closed:closed) : PathBuilder.polygonPath(reduced,closed:closed))
+            return VectorShape(fillHex:fill,strokeHex:pen,strokeWidth:width*max(0.25,p.reduce(0,+)/Double(p.count)),commands:commands)
+        }
+        var samples:[Dab] = []
+        for (i,v) in points.enumerated() {
+            let dab = Dab(p:v,r:width*(0.16+0.84*p[i])*0.5)
+            if let last = samples.last, last.p.distance(to:v) < 1e-6 {
+                samples[samples.count-1].r = max(last.r,dab.r)
+            } else { samples.append(dab) }
+        }
+        let filtered = reduced(samples,tolerance:min(0.45,width*0.035))
+        guard filtered.count >= 2 else { throw Problem.parameters }
+        let path = filtered.map(\.p)
+        let commands = smooth ? PathBuilder.smoothPath(path,closed:closed) : PathBuilder.polygonPath(path,closed:closed)
+        var source = VectorShape(fillHex:fill,strokeHex:pen,strokeWidth:width,commands:commands)
+        let anchors = commands.indices.filter { commands[$0].endPoint != nil }
+        guard anchors.count >= filtered.count else { throw Problem.complex }
+        var ink = InkProfile()
+        ink.stops = anchors.enumerated().map { i,c in
+            InkStop(command:c,width:2*filtered[i % filtered.count].r,hex:pen,time:nil)
+        }
+        source.ink = ink
+        try VectorArt(shapes:[source]).validateInk()
+        return source
+    }
+
+    private static func template(tip: Tip, texture: String?) throws -> [VectorShape] {
+        switch tip {
+        case .leaf:
+            let a = Vec2(-1,0), b = Vec2(1,0)
+            return [VectorShape(fillHex: "", commands: [
+                .move(a),.cubic(c1:Vec2(-0.39,-0.82),c2:Vec2(0.33,-0.62),to:b),
+                .cubic(c1:Vec2(0.45,0.47),c2:Vec2(-0.34,0.84),to:a),.close])]
+        case .star:
+            let polygon = (0..<10).map { i -> Vec2 in
+                let angle = (Double(i)*0.2-0.5)*Double.pi
+                return Vec2(cos(angle),sin(angle)) * (i.isMultiple(of: 2) ? 1 : 0.43)
+            }
+            return [VectorShape(fillHex: "", commands: Shapes.polygon(polygon))]
+        case .stamp:
+            guard let texture, validTexture(texture) else { throw Problem.texture }
+            let pixels = Array(texture.utf8).map { Int($0)-48 }
+            var motif: [VectorShape] = []
+            for strength in 1...3 {
+                var path: [PathCommand] = []
+                // Run-length vectorization. Each density has a single winding
+                // fill, so abutting cells at the same level cannot form seams.
+                for y in 0..<8 {
+                    var x = 0
+                    while x < 8 {
+                        guard pixels[y*8+x] == strength else { x += 1; continue }
+                        let start = x
+                        while x < 8 && pixels[y*8+x] == strength { x += 1 }
+                        let r = Rect(minX:Double(start)/4-1, minY:Double(y)/4-1,
+                                     maxX:Double(x)/4-1, maxY:Double(y+1)/4-1)
+                        path += Shapes.rect(r)
+                    }
+                }
+                if !path.isEmpty { motif.append(VectorShape(fillHex:"",commands:path,opacity:Double(strength)/3)) }
+            }
+            return motif
+        default: return []
+        }
+    }
+
+    /// Pitted particles with a sparse outer fringe. Three independent densities
+    /// stop the texture from behaving like a single jittered solid outline.
+    private static func chalk(using rng: inout SeededRandom) -> [VectorShape] {
+        var paths = [[PathCommand]](repeating: [],count:3)
+        for i in 0..<11 {
+            let theta = rng.next() * 2 * Double.pi
+            let radius = rng.next().squareRoot() * (i < 3 ? 0.62 : 0.99)
+            let center = Vec2(cos(theta),sin(theta)) * radius
+            let rx = rng.range(0.072,0.27), ry = rx*rng.range(0.44,0.94)
+            let theta2 = rng.next()*Double.pi
+            let d = Vec2(rx,0).rotated(by: theta2)
+            let n = Vec2(0,ry).rotated(by: theta2)
+            paths[i%3] += Shapes.polygon([center-d,center-n,center+d,center+n])
+        }
+        return paths.enumerated().map { index, path in
+            VectorShape(fillHex:"", commands:path, opacity:[0.28,0.58,0.83][index])
+        }
+    }
+
+    /// Geometric RDP alone would remove a pressure peak on a straight stroke.
+    /// Keep the knot if either centre position OR interpolated radius differs.
+    private static func reduced(_ knots: [Dab], tolerance: Double) -> [Dab] {
+        guard knots.count > 2 else { return knots }
+        var keep = [Bool](repeating:false,count:knots.count)
+        keep[0] = true; keep[knots.count-1] = true
+        var queue = [(0,knots.count-1)]
+        while let (a,b) = queue.popLast() {
+            let u = knots[b].p-knots[a].p, length2 = u.dot(u)
+            var largest = tolerance, index = a
+            for i in (a+1)..<b {
+                let w = knots[i].p-knots[a].p
+                let s = length2 > 1e-10 ? max(0,min(1,w.dot(u)/length2)) : 0
+                let projected = knots[a].lerp(knots[b],s)
+                let error = max(projected.p.distance(to:knots[i].p),abs(projected.r-knots[i].r))
+                if error > largest { largest = error; index = i }
+            }
+            if index != a {
+                keep[index] = true
+                queue.append((a,index)); queue.append((index,b))
+            }
+        }
+        return knots.indices.compactMap { keep[$0] ? knots[$0] : nil }
+    }
+
+    /// A linearly changing pressure produces the convex hull of the endpoint
+    /// discs. Tangencies stay exact even when one disc contains the other.
+    /// All contours have the same winding: doubled-back lines never cancel.
+    private static func sweep(_ samples: [Dab]) -> [PathCommand] {
+        guard let first = samples.first else { return [] }
+        if samples.count == 1 { return Shapes.circle(center:first.p,r:first.r) }
+        var path: [PathCommand] = []
+        func arc(_ dab: Dab, from start: Double, span: Double) {
+            let pieces = max(1,Int(ceil(span/(Double.pi/2))))
+            let step = span/Double(pieces), control = (4.0/3)*tan(step/4)
+            for i in 0..<pieces {
+                let a = start + step*Double(i)
+                let u = Vec2(cos(a),sin(a))*dab.r
+                let v = Vec2(cos(a+step),sin(a+step))*dab.r
+                path.append(.cubic(c1:dab.p+u+u.perpendicular*control,
+                                   c2:dab.p+v-v.perpendicular*control, to:dab.p+v))
+            }
+        }
+        for i in samples.indices.dropFirst() {
+            let a = samples[i-1], b = samples[i]
+            let v = b.p - a.p
+            if v.length <= abs(a.r - b.r) + 1e-7 {
+                let big = a.r > b.r ? a : b
+                path += Shapes.circle(center: big.p, r: big.r)
+                continue
+            }
+            let h = acos((a.r-b.r)/v.length), k = v.angle
+            let top = Vec2(cos(k-h),sin(k-h)), bottom = Vec2(cos(k+h),sin(k+h))
+            path.append(.move(a.p+top*a.r)); path.append(.line(b.p+top*b.r))
+            arc(b,from:k-h,span:2*h)
+            path.append(.line(a.p+bottom*a.r))
+            arc(a,from:k+h,span:2*Double.pi-2*h)
+            path.append(.close)
+        }
+        return path
+    }
+
+    private static func union(_ a:[PathCommand], _ b:[PathCommand]) throws -> [PathCommand] {
+        do { return try LiquidBoundary.compose(a,b,.add,0) }
+        catch { throw Problem.complex }
+    }
+
+    /// Expand ordinary round-cap, round-join strokes only when hit. No white
+    /// paint, no hidden layers, and crucially no new outline along an erasure.
+    private static func outlined(_ shape: VectorShape) throws -> [PathCommand] {
+        let r = shape.strokeWidth/2
+        guard r.isFinite && r > 0 && r <= 512 else { throw Problem.style }
+        var trace: [Dab] = [], result: [PathCommand] = []
+        func cap() throws {
+            if trace.count > 1 {
+                let simplified = reduced(trace,tolerance:0.08)
+                let segments = sweep(simplified)
+                result.append(contentsOf:segments)
+                guard result.count <= 8192 else { throw Problem.complex }
+            }
+            trace.removeAll(keepingCapacity:true)
+        }
+        func line(_ p:Vec2) throws {
+            guard trace.count < 1024 else { throw Problem.complex }
+            if trace.last?.p != p { trace.append(Dab(p:p,r:r)) }
+        }
+        func cubic(_ p:Vec2, _ a:Vec2, _ b:Vec2, _ q:Vec2, _ depth:Int) throws {
+            if depth >= 10 || (a.distanceToSegment(p,q) <= 0.12 && b.distanceToSegment(p,q) <= 0.12) {
+                try line(q)
+                return
+            }
+            let (l,r) = PointEditing.splitCubic(p,a,b,q,0.5)
+            try cubic(p,l.0,l.1,l.2,depth+1)
+            try cubic(l.2,r.0,r.1,q,depth+1)
+        }
+        for cmd in shape.commands {
+            switch cmd {
+            case .move(let p): try cap(); try line(p)
+            case .line(let p): try line(p)
+            case .quad(let c,let q):
+                guard let p = trace.last?.p else { throw Problem.style }
+                try cubic(p,p.lerp(c,2.0/3),q.lerp(c,2.0/3),q,0)
+            case .cubic(let a,let b,let q):
+                guard let p = trace.last?.p else { throw Problem.style }
+                try cubic(p,a,b,q,0)
+            case .close:
+                if let start = trace.first { try line(start.p) }
+                try cap()
+            }
+        }
+        try cap()
+        return result
+    }
+
+    private static func closeFilled(_ path:[PathCommand]) -> [PathCommand] {
+        var out: [PathCommand] = [], open = false
+        for cmd in path {
+            if case .move = cmd {
+                if open { out.append(.close) }
+                open = true
+            }
+            if case .close = cmd { open = false }
+            out.append(cmd)
+        }
+        if open { out.append(.close) }
+        return out
+    }
+
+    private static func subtract(_ tool: VectorShape, from shapes:[VectorShape]) throws -> [VectorShape] {
+        let extent = VectorArt.computeBounds([tool])
+        let cutter = try union([], tool.commands)
+        guard !cutter.isEmpty else { throw Problem.miss }
+        var changed = false, checks = 0
+        var output = [VectorShape]()
+        for shape in shapes {
+            guard shape.opacity > 0, overlaps(extent, VectorArt.computeBounds([shape])) else {
+                output.append(shape); continue
+            }
+            guard shape.gradient == nil, shape.ink == nil, !shape.hasPointLabels else { throw Problem.style }
+            var solids: [VectorShape] = []
+            if HexColor.parse(shape.fillHex).a > 0.001 {
+                solids.append(VectorShape(fillHex:shape.fillHex, commands:closeFilled(shape.commands),opacity:shape.opacity))
+            }
+            if let stroke = shape.strokeHex, shape.strokeWidth > 0, HexColor.parse(stroke).a > 0.001 {
+                let border = try outlined(shape)
+                if !border.isEmpty { solids.append(VectorShape(fillHex:stroke,commands:border,opacity:shape.opacity)) }
+            }
+            var parts = [VectorShape](), hit = false
+            for var solid in solids {
+                checks += cutter.count + solid.commands.count
+                guard checks <= 180_000 else { throw Problem.complex }
+                do {
+                    let inside = try LiquidBoundary.compose(solid.commands,cutter,.intersect,0)
+                    if !inside.isEmpty {
+                        hit = true
+                        solid.commands = try LiquidBoundary.compose(solid.commands,cutter,.subtract,0)
+                    }
+                } catch { throw Problem.complex }
+                if !solid.commands.isEmpty { parts.append(solid) }
+            }
+            if hit { output += parts; changed = true } else { output.append(shape) }
+        }
+        guard changed else { throw Problem.miss }
+        return output
+    }
+}
+
+extension VectorBrush {
+    /// Brush library lives in per-device user defaults. Only editable vector
+    /// geometry is saved in documents, never a reference to a private palette.
+    struct Recipe: Codable, Hashable {
+        var tip = Tip.blob
+        var width: Double = 30
+        var color = "#EC885D"
+        var spacing: Double = 1
+        var angle: Double = 0
+        var seed: Int = 1
+        var texture = VectorBrush.sampleTexture
+        var stamp: String? { tip == .stamp ? texture : nil }
+
+        var valid: Bool {
+            VectorBrush.colorIsValid(color) && (1...256).contains(width)
+                && (0.25...4).contains(spacing) && (-360...360).contains(angle)
+                && (0...1_000_000).contains(seed)
+                && texture.utf8.count == 64 && texture.utf8.allSatisfy { (48...51).contains($0) }
+                && (tip != .stamp || VectorBrush.validTexture(texture))
+        }
+
+        func preview(points: [Vec2], pressure: [Double]) throws -> VectorArt {
+            try VectorBrush.footprint(tip:tip, points:points, pressure:pressure, width:width,
+                color:tip == .eraser ? "#F26B85" : color, spacing:spacing, angle:angle, seed:seed, texture:stamp)
+        }
+
+        @discardableResult func apply(layerID: UUID?, points: [Vec2], pressure: [Double], time: Double,
+                                      in p: inout Project) throws -> UUID {
+            try VectorBrush.apply(layerID:layerID, tip:tip, points:points, pressure:pressure, width:width,
+                                  color:color, spacing:spacing, angle:angle, seed:seed, texture:stamp,time:time, in:&p)
+        }
+    }
+
+    struct Preset: Codable, Identifiable, Hashable {
+        let id: UUID
+        var folder: String
+        var name: String
+        var recipe: Recipe
+        static func validName(_ s: String) -> Bool {
+            (1...32).contains(s.count) && s.utf8.count <= 96 && s == s.trimmingCharacters(in:.whitespacesAndNewlines)
+                && s.rangeOfCharacter(from:.controlCharacters) == nil
+        }
+        static func load(_ data: Data) -> [Preset] {
+            guard data.count <= 64_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
+                  presets.count <= 48, Set(presets.map(\.id)).count == presets.count,
+                  presets.allSatisfy({ validName($0.folder) && validName($0.name) && $0.recipe.valid })
+            else { return [] }
+            return presets
+        }
+    }
+
+    struct Touch {
+        let document: UUID
+        let revision: Int
+        let time: Double
+        let recipe: Recipe
+        let layer: UUID?
+        let requireSelection: Bool
+    }
+}

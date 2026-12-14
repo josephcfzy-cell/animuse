@@ -1,0 +1,162 @@
+import Foundation
+
+/// Local, data-free directory. IDs are derived from executable declarations.
+/// Examples go to a draft. They are never evaluated by simply browsing.
+enum StudioDirectory {
+    enum Group: String, CaseIterable {
+        case edit = "工程编辑", inspect = "检查", command = "编辑命令", panel = "面板"
+        case desk = "工作区", file = "工程文件", media = "媒体", delivery = "输出", chat = "对话"
+    }
+    struct Item: Identifiable, Hashable {
+        let id:String
+        let group:Group
+        let title:String
+        let description:String
+        let prompt:String
+        init(_ group:Group,_ id:String,_ title:String,_ prompt:String,_ description:String = "") {
+            self.group = group; self.id = id; self.title = title; self.prompt = prompt; self.description = description
+        }
+    }
+
+    static let inspectionExamples = [
+        "tool_lookup":"查找AI工具 样式", "tool_contract":"检查AI工具 point_bend",
+        "layer":"检查图层 星", "point_rig":"检查逐点绑定 星", "master_frame":"检查母片帧 0",
+        "production_filter":"筛选制作层 全部 标签 夜景 色标 蓝色 类型 vector 显隐 可见 搜索 -",
+        "bucket":"检查取色 星 40,30", "picture_qc":"像素审片 0到23帧",
+        "picture_result":"检查审片结果","picture_notes":"将审片结果标记到时间轴"
+    ]
+    static let mediaExamples = [
+        "psd":"导入分层PSD","psdUpdate":"刷新PSD图稿 1","psdMerge":"合并PSD图层 1","psdArchive":"合并PSD并归档移除层 1",
+        "svg":"导入动态SVG","svgArt":"导入静态SVG","sequence":"导入图片序列 每张2帧","video":"导入参考视频 每3帧 最多60张",
+        "replace":"替换嵌入素材 1","compress":"无损压缩素材 1","prune":"清理闲置素材",
+        "movie":"导入无声电影 源0到47帧 放到12帧 正放100%","movieSound":"导入有声电影 源0到47帧 放到12帧 正放100%",
+        "moviePitch":"导入保调电影 源0到47帧 放到12帧 正放75%","videoCut":"重剪视频 1 源4到20帧 放到24帧 倒放50%",
+        "videoSync":"音画重剪 1 源4到20帧 放到24帧 倒放50%","videoPitch":"保调音画重剪 1 源4到20帧 放到24帧 倒放125%",
+        "routeBind":"登记跨机媒体","routeRefresh":"刷新跨机媒体"
+    ]
+    static let deskExamples = [
+        "inspect":"检查工作区","bind":"设置快捷键 nextKey cmd+shift+r","clear":"取消快捷键 nextKey",
+        "layout":"工作区布局 right timeline move 380 240","flag":"工作区显示 bones on","color":"工作区色标 red",
+        "tabs":"工作区面板顺序 layers,ai,bones,props,timeline,export","strip":"工作区工具顺序 draw,rotate,ik,move,points,weight,scatter,pan",
+        "save":"保存工作区 草图","recall":"切换工作区 原画","remove":"删除工作区 草图","reset":"重置工作区设置",
+        "undo":"撤销工作区设置","redo":"重做工作区设置",
+        "guide_inspect":"检查描摹参考","guide_sampling":"描摹采样 场景关键帧 每侧4张 不透明度0.4",
+        "guide_shift":"移位描摹 过去 偏移12,-5 旋转15 缩放1.2","guide_side":"描摹参考 将来 隐藏",
+        "guide_power":"描摹参考 开启","guide_reset":"复位描摹 过去","guide_undo":"撤销描摹","guide_redo":"重做描摹",
+        "view_read":"检查播放头","view_seek":"跳到第24帧","view_step":"播放头步进 -1","view_play":"开始预览播放",
+        "view_pause":"暂停预览播放","view_frame":"画布观察 中心120,90 缩放2 旋转15","view_fit":"画布回正",
+        "view_column":"选中键列 12帧","view_track_find":"检索轨道 全部 第1页","view_track_show":"筛选轨道 音频 雨",
+        "view_track_seek":"定位轨道 曝光 眼神 第1轨 第2处","view_track_close":"关闭轨道筛选"
+    ]
+    static let editExamples = [
+        "point_bend":"第1秒横向弯曲 星 0:全部 45度","point_noise":"基准节点扰动 星 0:1,2 半径 6 种子 17",
+        "swatch_new":"新建色板 夜景 #102030 #FBA842 #FAECCC","swatch_replace":"替换色板 夜景 #102030 #EC8034",
+        "swatch_select":"选用色板 夜景","swatch_delete":"删除色板 夜景","swatch_collect":"提取色板 暮色 来自 星",
+        "swatch_apply":"色板上色 星 0 填充 夜景 1","track_motion":"多点跟踪 序列 0.2,0.3+0.5,0.7+0.8,0.3 到 星"
+    ]
+
+    static let items:[Item] = {
+        var list = StudioToolFinder.entries.map { e in
+            Item(.edit,e.id,e.title,StudioBatchEdit(rawValue:e.id)?.example ?? editExamples[e.id] ?? "仅用工具 " + e.id + "：",e.contract)
+        }
+        for id in StudioDiscovery.inspectionNames {
+            let names = StudioDiscovery.queries.filter { $0.value == id }.map(\.key).sorted()
+            let prompt = inspectionExamples[id] ?? names.first(where: { $0.hasPrefix("检查") }) ?? names.first(where: { $0 == "工具清单" }) ?? names.first ?? ""
+            list.append(Item(.inspect,"inspect."+id,prompt,prompt,id == "picture_notes" ? "确认后写入复核标记" : "本机检查"))
+        }
+        for c in EditorDesk.Command.allCases {
+            list.append(Item(.command,"command."+c.rawValue,c.title,"执行编辑命令 " + c.rawValue,"核对选区后执行一次原生编辑命令"))
+        }
+        for panel in StudioTool.allCases {
+            list.append(Item(.panel,"panel."+panel.rawValue,panel.title,"打开面板 " + panel.title,panel.explanation))
+        }
+        for mode in StudioDesk.modes where mode != "command" {
+            let s = deskExamples[mode] ?? ""
+            list.append(Item(.desk,"desk."+mode,s,s,"工作区与视图独立于工程动画"))
+        }
+        for mode in StudioFileDesk.Mode.allCases {
+            list.append(Item(.file,"file."+mode.rawValue,mode.title,mode.title,"单独请求，按本机提示核对"))
+        }
+        for mode in StudioMedia.Mode.allCases {
+            let s = mediaExamples[mode.rawValue] ?? ""
+            list.append(Item(.media,"media."+mode.rawValue,s,s,"请替换示例帧号和素材编号，需要文件时手动选择"))
+        }
+        let delivery = ["mp4":"导出 MP4","prores":"导出 ProRes","gif":"导出 GIF","apng":"导出 APNG","webp":"导出 WebP",
+                        "png":"导出透明 PNG 序列","psd":"导出 PSD","exr":"导出 EXR 序列","jpg":"导出当前帧 JPEG 质量85",
+                        "bmp":"导出当前帧 BMP","tga":"导出当前帧 TGA","tiff":"导出透明 TIFF 16位 PackBits 序列 0 到 23 帧","svg":"导出 SVG 序列 0 到 12 帧",
+                        "html":"逐帧导出有声网页","silent":"逐帧导出无声网页","batch":"生成批渲染清单 0到23帧 有声",
+                        "cache":"检查渲染缓存","load":"检查工程负载"]
+        for key in delivery.keys.sorted() {
+            let s = delivery[key] ?? ""
+            list.append(Item(.delivery,"output."+key,s,s))
+        }
+        for (id,prompt) in [("branch","暂存分支 星"),("pasteBranch","粘贴分支 改为 晚星 偏移 120,0"),
+                            ("mirrorBranch","镜像粘贴分支 改为 倒影"),("emptyBranch","清空分支剪贴板"),
+                            ("project","保存工程"),("import","导入图片"),("audio","导入音频"),("exr","导入 EXR"),
+                            ("undo","撤销"),("redo","重做"),("help","帮助"),("again","再来一次"),
+                            ("speed","把 0 到 2 秒加快 2 倍"),("speak","让它说「你好」"),("cutout","对 photo 去背景")] {
+            list.append(Item(.chat,"chat."+id,prompt,prompt))
+        }
+        return list
+    }()
+
+    /// This entry point accepts only a single local, user-visible request.
+    /// No model can choose a file, emit a keystroke or confirm the handoff.
+    static func localRequest(_ text:String) -> PlanSpec? {
+        guard text.hasPrefix("本机工具") else { return nil }
+        let refuse = StudioToolScope.reply("请核对本机工具 ID 和与之对应的单条指令。没有执行。")
+        guard text.utf8.count <= 4096,
+              let obj = (try? JSONSerialization.jsonObject(with:Data(text.dropFirst(4).utf8))) as? [String:Any],
+              Set(obj.keys) == Set(["tool","request"]), let id = obj["tool"] as? String,
+              let item = items.first(where:{ $0.id == id }), item.group != .edit && item.group != .chat,
+              let prompt = obj["request"] as? String, !prompt.isEmpty, prompt.utf8.count <= 1800,
+              let p = StudioDiscovery.localPlan(prompt) ?? StudioSequence.plan(prompt),
+              !p.clearFirst, p.actions.count == 1, let a = p.actions.first, StudioActions.unsafeEffect(p) == nil
+        else { return refuse }
+        let expected:String
+        if let frame = StudioFrames.decode(a) { expected = "output." + frame.format }
+        else if let sound = StudioWeb.soundChoice(a) { expected = sound ? "output.html" : "output.silent" }
+        else if let output = StudioSequence.kind(a), StudioSequence.valid(a) { expected = "output." + output }
+        else {
+            switch a.preset {
+            case "studio_tool": expected = "panel." + a.shape
+            case "inspect_stage": expected = "inspect." + a.shape
+            case StudioDesk.id: expected = a.shape == "command" ? "command." + a.target : "desk." + a.shape
+            case StudioMedia.id: expected = "media." + a.shape
+            case StudioFileDesk.id: expected = "file." + a.shape
+            case StudioRenderPlan.id: expected = "output." + a.shape
+            default: return refuse
+            }
+        }
+        return id == expected ? p : refuse
+    }
+    static func sample(_ item:Item) -> String? {
+        if item.group == .edit, let op = StudioBatchEdit(rawValue:item.id),
+           let action = StudioBatchEdit.command(op.example) {
+            let row = ["preset":action.preset,"target":action.target,"text":action.text]
+            let recipe:[String:Any] = ["request":op.example,"actions":[row]]
+            guard let data = try? JSONSerialization.data(withJSONObject:recipe,options:[.sortedKeys]) else { return nil }
+            return "工具调用 " + String(decoding:data,as:UTF8.self)
+        }
+        guard item.group != .edit && item.group != .chat,
+              let data = try? JSONSerialization.data(withJSONObject:["request":item.prompt,"tool":item.id],options:[.sortedKeys]) else { return nil }
+        let text = "本机工具 " + String(decoding:data,as:UTF8.self)
+        guard localRequest(text)?.actions.count == 1 else { return nil }
+        return text
+    }
+
+    /// Only local reports and a typed confirmation may be selected without
+    /// arguments. Files, sensor activation, generated scripts and delivery
+    /// cannot be supplied by this router.
+    static let single:[String:ActionSpec] = {
+        var table = [String:ActionSpec]()
+        for item in items where [.inspect,.panel,.command].contains(item.group) {
+            if item.id == "command.save" { continue }
+            if item.group == .inspect && inspectionExamples.keys.contains(String(item.id.dropFirst(8))) { continue }
+            guard let plan = StudioDiscovery.localPlan(item.prompt), plan.actions.count == 1,
+                  let action = plan.actions.first, StudioActions.unsafeEffect(plan) == nil else { continue }
+            table[item.id] = action
+        }
+        return table
+    }()
+}

@@ -5,38 +5,36 @@ import Foundation
 public enum PhysicsBaker {
     public static func bake(project: inout Project, fps: Int, stiffnessScale: Double = 1) -> Int {
         let dynamic = project.bones.filter { $0.dynamics != nil }
-        guard !dynamic.isEmpty, fps > 0, project.duration > 0 else { return 0 }
-        let frames = max(2, Int(ceil(project.duration * Double(fps))))
-        let dt = 1.0 / Double(fps)
+        let rate = project.fps == fps ? project.frameRate : Double(fps)
+        let frameCount = ceil(project.duration * rate - 1e-8)
+        guard !dynamic.isEmpty, fps > 0, frameCount.isFinite, frameCount > 0, frameCount < Double(Int.max) else { return 0 }
+        let frames = max(2, Int(frameCount))
+        let dt = 1.0 / rate
         // Bake in topological order so a child's root/colliders see its already-baked parents.
         let ordered = project.orderedBones.filter { $0.dynamics != nil }
         var baked = 0
         for bone in ordered {
             guard var d = bone.dynamics else { continue }
-            var targets: [Double] = [], parents: [Double] = []
-            let parent = bone.parentID.flatMap { project.bone($0) }
-            for f in 0...frames {
-                let p = Pose(project: project, time: Double(f) * dt)
-                targets.append(p.boneWorldAngle(bone))
-                parents.append(parent.map { p.boneWorldAngle($0) } ?? 0)
-            }
+            let animatedHierarchy = project.bones.contains { $0.parentCuts != nil }
+            // The project is unchanged until this bone is written back. Reuse the
+            // same evaluated pose for its target angles, root and collisions.
+            var framePose = Pose(project: project, time: 0)
             let k = d.stiffness * stiffnessScale, c = d.damping
             // Deterministic per-bone wind phase (String.hashValue is randomly seeded per process).
             let phase = Double(bone.name.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 360 }) * Angle.deg2rad
-            var theta = targets[0], omega = 0.0
+            var theta = framePose.boneWorldAngle(bone), omega = 0.0
             let sub = 4, h = dt / Double(sub)
             var keys: [Keyframe] = []
             keys.reserveCapacity(frames + 1)
-            // One Pose per frame: root, colliders and cloth coupling all read this frame's world.
-            var framePose = Pose(project: project, time: 0)
             func rootAt(_ f: Int) -> Vec2 {
                 let head = framePose.boneWorld[bone.id]?.apply(.zero) ?? .zero
+                if animatedHierarchy { return head }
                 // Bone head position = parent tail; recover it from the world matrix of the parent if present.
                 if let pid = bone.parentID, let pm = framePose.boneWorld[pid] { return pm.apply(Vec2(project.bone(pid)?.length ?? 0, 0)) }
                 return head
             }
             // Colliders: every other bone except the direct parent chain and own children (they always touch at joints).
-            let baseRest = Pose(project: project, time: 0).boneRest
+            let baseRest = framePose.boneRest
             // Left sibling = same parent-chain column, previous column index (names are cloth_c<col>_r<row>).
             var leftSibling: UUID?
             if bone.tags.contains(where: { $0.hasPrefix("cloth_c") }), let colTag = bone.tags.first(where: { $0.hasPrefix("cloth_c") }), let col = Int(colTag.dropFirst("cloth_c".count)), col > 0 {
@@ -46,10 +44,10 @@ public enum PhysicsBaker {
             let descendantIDs = Set(project.descendants(ofBone: bone.id))
             var chainParent = bone.parentID
             var chainIDs = Set<UUID>()
-            while let pid = chainParent { chainIDs.insert(pid); chainParent = project.bone(pid)?.parentID }
+            while let pid = chainParent, chainIDs.insert(pid).inserted { chainParent = project.bone(pid)?.parentID }
             let myColumn = bone.tags.first { $0.hasPrefix("cloth_c") }
             let colliders = (d.collide || d.selfCollide) ? project.bones.filter { b in
-                if b.id == bone.id || descendantIDs.contains(b.id) || chainIDs.contains(b.id) { return false }
+                if b.id == bone.id || (!animatedHierarchy && (descendantIDs.contains(b.id) || chainIDs.contains(b.id))) { return false }
                 if b.tags.contains("cloth") {
                     // Cloth bones only collide with other cloth chains when self-collision is on.
                     guard d.selfCollide, b.tags.first(where: { $0.hasPrefix("cloth_c") }) != myColumn else { return false }
@@ -59,7 +57,15 @@ public enum PhysicsBaker {
             var colliderSegments: [(Vec2, Vec2, Double)] = []
             func refreshColliders(_ f: Int) {
                 guard d.collide || d.selfCollide else { return }
-                colliderSegments = colliders.map { c in
+                var excluded = framePose.inactiveBoneIDs
+                if animatedHierarchy {
+                    let current = project.parented(at: framePose.time)
+                    excluded.formUnion(current.descendants(ofBone: bone.id))
+                    var ancestor = current.bone(bone.id)?.parentID
+                    while let id = ancestor, excluded.insert(id).inserted { ancestor = current.bone(id)?.parentID }
+                }
+                colliderSegments = colliders.compactMap { c in
+                    guard !excluded.contains(c.id) else { return nil }
                     let m = framePose.boneWorld[c.id] ?? .identity
                     let cr = c.dynamics?.radius ?? 12
                     return (m.apply(.zero), m.apply(Vec2(c.length, 0)), cr)
@@ -85,14 +91,26 @@ public enum PhysicsBaker {
                     }
                 }
             }
+            var hidden = false, hadHiddenFrames = false
             for f in 0...frames {
-                framePose = Pose(project: project, time: Double(f) * dt)
+                if f != 0 { framePose = Pose(project: project, time: Double(f) * dt) }
+                if framePose.inactiveBoneIDs.contains(bone.id) {
+                    hidden = true
+                    hadHiddenFrames = true
+                    continue
+                }
+                let targetAngle = framePose.boneWorldAngle(bone)
+                // Treat each newly exposed span like frame zero. A spring cannot
+                // build momentum against an identity matrix while switched out.
+                let resetSpring = hidden
+                if hidden { theta = targetAngle; omega = 0; hidden = false }
+                let parentAngle = framePose.parentWorldAngle(of: bone)
                 refreshColliders(f)
                 let root = rootAt(f)
                 let time = Double(f) * dt
-                if f > 0 {
+                if f > 0 && !resetSpring {
                     for _ in 0..<sub {
-                        let diff = Angle.difference(targets[f], theta)
+                        let diff = Angle.difference(targetAngle, theta)
                         var acc = k * diff - c * omega
                         if d.wind > 0 { acc += d.wind * 60 * sin(time * 2.1 + phase) + d.wind * 25 * sin(time * 5.3 + phase * 1.7) }
                         omega += acc * h
@@ -132,13 +150,29 @@ public enum PhysicsBaker {
                     }
                 }
                 resolveCollisions(f)
-                let local = (theta - parents[f] - bone.restAngle * Angle.deg2rad) * Angle.rad2deg
+                var local = (theta - parentAngle - bone.restAngle * Angle.deg2rad) * Angle.rad2deg
+                if animatedHierarchy {
+                    // Project the simulated world heading back through the
+                    // *active* parent basis, including reflection and shear.
+                    let m = framePose.parentBasis(of: bone)
+                    let direction = m.inverted.applyVector(Vec2(cos(theta), sin(theta)))
+                    let sign = bone.anim.scaleX.value(at: time) < 0 ? -1.0 : 1.0
+                    let value = (direction * sign).angle - bone.restAngle * Angle.deg2rad
+                    let previous = (keys.last?.value ?? bone.anim.rotation.value(at: time)) * Angle.deg2rad
+                    local = (previous + Angle.difference(value, previous)) * Angle.rad2deg
+                }
                 keys.append(Keyframe(time: time, value: local, easing: .linear))
             }
-            guard let i = project.boneIndex(bone.id) else { continue }
+            guard !keys.isEmpty, let i = project.boneIndex(bone.id) else { continue }
             if var dyn = project.bones[i].dynamics { dyn.clothCoupling = d.clothCoupling; dyn.torn = d.torn; project.bones[i].dynamics = dyn }
-            project.bones[i].anim.rotation.clear()
-            for key in keys { project.bones[i].anim.rotation.setKey(time: key.time, value: key.value, easing: .linear) }
+            if hadHiddenFrames {
+                // Preserve authored keys, IDs and handles on dormant spans.
+                let dormant = bone.anim.rotation.keys.filter { RigActivation(project, at: $0.time).inactive.contains(bone.id) }
+                project.bones[i].anim.rotation.keys = (keys + dormant).sorted { $0.time < $1.time }
+            } else {
+                // Do not merge adjacent baked samples at high frame rates.
+                project.bones[i].anim.rotation.keys = keys
+            }
             baked += 1
         }
         return baked

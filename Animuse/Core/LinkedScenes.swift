@@ -1,0 +1,868 @@
+import Foundation
+
+/// Local visual references materialize ordinary native layers. The renderer, undo
+/// stack and package exporter need no disk or network access to draw an instance.
+/// Only the library UI may choose or reopen a source. The planner gets no paths.
+enum LinkedScenes {
+    enum Problem: LocalizedError {
+        case selfLink, nested, noSource, noVisuals, sourceLayer, invalid, orphanMask
+        case changed, targeted, overrides, limits, stale, dependencyChanged, placement
+        var errorDescription: String? {
+            switch self {
+            case .selfLink: return "不能把当前工程引用到自己。"
+            case .nested: return "引用会形成循环，或超过 8 级、128 个嵌套实例；已保留原画面。"
+            case .dependencyChanged: return "嵌套引用清单已变化。请从内向外逐个确认并保存新的直接来源，再查看清单并逐级刷新。"
+            case .placement: return "引用组位置、缩放、透明度或时刻无效，或通道被其他动画控制。"
+            case .noSource: return "找不到本机来源。已保留画面，可重新关联改名后的工程。"
+            case .noVisuals: return "来源中没有可绘制的图层。"
+            case .sourceLayer: return "来源图层已移除或移动，未覆盖本地快照。"
+            case .invalid: return "来源包含无效或循环的图层、骨骼或素材关系，未更新。"
+            case .orphanMask: return "选中图层使用了组外蒙版，请改为引用完整画面。"
+            case .changed: return "引用组结构已在本地改变。请撤销改动或解除关联后再操作。"
+            case .targeted: return "其他内容还在使用来源删除的对象，本地快照已保留。"
+            case .overrides: return "来源删除了带本地修改的内容。可先解除关联，或明确选择按来源重置。"
+            case .limits: return "引用数量或图层规模超过本机工作台上限。"
+            case .stale: return "当前工程已切换或继续编辑。为了保留新改动，请重试。"
+            }
+        }
+    }
+
+    @discardableResult static func attach(source: Project, sourceID: String, sourceLayerID: UUID? = nil,
+                                           hostID: String, to host: inout Project, modified: Date? = nil) throws -> UUID {
+        guard host.linkedSceneList.count < 32 else { throw Problem.limits }
+        let link = LinkedScene(sourceID: sourceID, sourceName: source.name, sourceLayerID: sourceLayerID)
+        try install(link, prior: nil, source: source, hostID: hostID, host: &host, modified: modified, reset: false)
+        return link.id
+    }
+
+    static func refresh(_ id: UUID, source: Project, hostID: String, in host: inout Project,
+                        relinkTo sourceID: String? = nil, modified: Date? = nil, reset: Bool = false) throws {
+        guard let old = host.linkedSceneList.first(where: { $0.id == id }) else { throw Problem.changed }
+        try validateOwnership(old, in: host)
+        var link = old
+        if let sourceID {
+            // A renamed or imported copy keeps its source layer UUIDs. Never
+            // silently replace a missing reference with an unrelated document.
+            guard source.layers.contains(where: { old.layers[$0.id] != nil }) else { throw Problem.sourceLayer }
+            link.sourceID = sourceID
+        }
+        // Preview eyes are not authored overrides. Merge with the underlying
+        // eyes, update the return state, then reinstate the current display.
+        // This also lets source deletions remove temporarily hidden objects.
+        guard var originals = host.layerCompRestore else {
+            try install(link, prior: old, source: source, hostID: hostID, host: &host, modified: modified, reset: reset)
+            return
+        }
+        var base = host
+        let owned = Set(old.layers.values)
+        var preview = [UUID: Bool]()
+        for i in base.layers.indices {
+            let localID = base.layers[i].id
+            guard owned.contains(localID), let original = originals[localID] else { continue }
+            preview[localID] = base.layers[i].visible
+            base.layers[i].visible = original
+        }
+        try install(link, prior: old, source: source, hostID: hostID, host: &base, modified: modified, reset: reset)
+        for i in base.layers.indices {
+            let localID = base.layers[i].id
+            guard let eye = preview[localID] else { continue }
+            originals[localID] = base.layers[i].visible
+            base.layers[i].visible = eye
+        }
+        base.layerCompRestore = originals
+        host = base
+    }
+
+    /// Remove only link ownership. Former instance remains editable, including
+    /// its group, its transforms, and the exact visual stacking relationship.
+    @discardableResult static func unlink(_ id: UUID, in host: inout Project) -> Bool {
+        guard let link = host.linkedSceneList.first(where: { $0.id == id }) else { return false }
+        var draft = host
+        draft.linkedScenes?.removeAll { $0.id == id }
+        if draft.linkedScenes?.isEmpty == true { draft.linkedScenes = nil }
+        if let playback = link.actionPlayback { playback.promote(into:&draft) }
+
+        // Named palettes from different files can disagree. Renaming the
+        // now-local palette (once per distinct linked style) preserves all
+        // rendered colours and keyframes without mutating the host palette.
+        let releasing = Set(link.layers.values)
+        let reserved = host.paintReadOnlyLayers
+        var palette = [String:PaintStyle]()
+        for layer in host.layers where !reserved.contains(layer.id) {
+            for shape in layer.art?.shapes ?? [] {
+                if let paint = shape.paintStyle, !paint.name.isEmpty { palette[paint.name] = paint }
+            }
+        }
+        var renamed = [PaintStyle:String]()
+        for i in draft.layers.indices {
+            if draft.layers[i].tags.contains(link.ownerTag) { draft.layers[i].tags.removeAll { $0 == link.ownerTag } }
+            guard releasing.contains(draft.layers[i].id), var art = draft.layers[i].art else { continue }
+            var edited = false
+            for j in art.shapes.indices {
+                guard var paint = art.shapes[j].paintStyle, !paint.name.isEmpty else { continue }
+                if let name = renamed[paint] {
+                    paint.name = name
+                } else if let conflict = palette[paint.name], paint != conflict {
+                    let stem = String(paint.name.unicodeScalars.prefix(44))
+                    var k = 1, name = stem + " · 引用"
+                    while palette[name] != nil { k += 1; name = stem + " · 引用 " + String(k) }
+                    renamed[paint] = name
+                    paint.name = name
+                }
+                if art.shapes[j].paintStyle?.name != paint.name { art.shapes[j].paintStyle = paint; edited = true }
+                palette[paint.name] = paint
+            }
+            if edited { draft.layers[i].art = art }
+        }
+        for i in draft.bones.indices where draft.bones[i].tags.contains(link.ownerTag) {
+            draft.bones[i].tags.removeAll { $0 == link.ownerTag }
+        }
+        do { try ProjectFile.validate(draft) } catch { return false }
+        host = draft
+        return true
+    }
+
+    private static func validateOwnership(_ old: LinkedScene, in host: Project) throws {
+        let layers = Set(old.layers.values), bones = Set(old.bones.values)
+        guard let group = host.layer(old.groupID), group.kind == .group,
+              group.tags.contains(old.ownerTag), group.tags.contains(LinkedScene.stackTag),
+              host.linkedSceneList.filter({ $0.id == old.id }).count == 1,
+              !layers.contains(old.groupID), layers.count == old.layers.count, bones.count == old.bones.count,
+              Set(host.descendants(ofLayer: group.id)) == layers,
+              layers.allSatisfy({ host.layer($0)?.tags.contains(old.ownerTag) == true }),
+              bones.allSatisfy({ host.bone($0)?.tags.contains(old.ownerTag) == true }),
+              Set(old.assets.values).count == old.assets.count,
+              Set(old.assets.values).isSubset(of: Set(host.assets.map(\.id))),
+              Set(old.smartBones.values).count == old.smartBones.count,
+              Set(old.rigs.values).count == old.rigs.count else { throw Problem.changed }
+        let assignedAssets = Set(host.layers.filter { layers.contains($0.id) }.compactMap(\.assetID))
+        guard Set(old.assets.values) == assignedAssets else { throw Problem.changed }
+        let ownedSmart = host.smartBoneList.filter { old.smartBones.values.contains($0.id) }
+        let ownedRigs = host.rigSetList.filter { old.rigs.values.contains($0.id) }
+        guard ownedSmart.count == old.smartBones.count, ownedRigs.count == old.rigs.count,
+              ownedSmart.allSatisfy({ bones.contains($0.boneID) && $0.targets.allSatisfy {
+                  $0.kind == .boneRotation ? bones.contains($0.targetID) : layers.contains($0.targetID)
+              }}), ownedRigs.allSatisfy({ Set($0.rootIDs).isSubset(of: bones) })
+        else { throw Problem.changed }
+        for other in host.linkedSceneList where other.id != old.id {
+            guard other.groupID != group.id, layers.isDisjoint(with: other.layers.values),
+                  bones.isDisjoint(with: other.bones.values), Set(old.assets.values).isDisjoint(with: other.assets.values),
+                  Set(old.smartBones.values).isDisjoint(with: other.smartBones.values),
+                  Set(old.rigs.values).isDisjoint(with: other.rigs.values) else { throw Problem.changed }
+        }
+    }
+
+    /// Reject references spanning unrelated trees or broken parent chains. The
+    /// sorted list and the live IK solver both assume these are acyclic.
+    private static func checkTree<T>(_ rows: [T], id: KeyPath<T, UUID>, parent: KeyPath<T, UUID?>) throws {
+        var links = [UUID: UUID](), known = Set<UUID>(), done = Set<UUID>()
+        for row in rows {
+            let key = row[keyPath: id]
+            guard known.insert(key).inserted else { throw Problem.invalid }
+            if let target = row[keyPath: parent] { links[key] = target }
+        }
+        for key in known where !done.contains(key) {
+            var path = Set<UUID>(), cursor: UUID? = key
+            while let k = cursor, !done.contains(k) {
+                guard known.contains(k), path.insert(k).inserted else { throw Problem.invalid }
+                cursor = links[k]
+            }
+            done.formUnion(path)
+        }
+    }
+
+    struct Scope {
+        var layerIDs: Set<UUID>
+        var boneIDs: Set<UUID>
+        var assetIDs: Set<UUID>
+        var drivers: [SmartBone]
+        var rigs: [RigSet]
+    }
+
+    static func sourceScope(_ source: Project, root: UUID?) throws -> Scope {
+        guard source.linkedSceneList.count <= 32 else { throw Problem.limits }
+        guard source.layers.count <= 8_192, source.bones.count <= 4_096 else { throw Problem.limits }
+        try ProjectFile.validate(source)
+        try checkTree(source.layers, id: \.id, parent: \.parentID)
+        try checkTree(source.bones, id: \.id, parent: \.parentID)
+        let layers: Set<UUID>
+        if let root {
+            guard let item = source.layer(root), item.parentID == nil else { throw Problem.sourceLayer }
+            layers = Set([root] + source.descendants(ofLayer: root))
+        } else { layers = Set(source.layers.filter { $0.stageLane?.clip == nil }.map(\.id)) }
+        let picked = source.layers.filter { layers.contains($0.id) }
+        guard picked.contains(where: \.isRenderable) else { throw Problem.noVisuals }
+        let assets = Set(picked.compactMap(\.assetID))
+        guard assets.isSubset(of: Set(source.assets.map(\.id))) else { throw Problem.invalid }
+        var bones = root == nil ? Set(source.bones.map(\.id)) : Set<UUID>()
+        let byID = Dictionary(uniqueKeysWithValues: source.layers.map { ($0.id, $0) })
+        for layer in picked {
+            guard Set(layer.childIDs).count == layer.childIDs.count,
+                  layer.childIDs.allSatisfy({ layers.contains($0) && byID[$0]?.parentID == layer.id })
+            else { throw Problem.invalid }
+            guard layer.maskStencils.allSatisfy({ layers.contains($0.source) }) else { throw Problem.orphanMask }
+            if let g = layer.pathFollow?.guide, !layers.contains(g) { throw Problem.sourceLayer }
+            var masks = Set([layer.id]), next = layer.maskLayerID
+            while let id = next {
+                guard layers.contains(id) else { throw Problem.orphanMask }
+                guard masks.insert(id).inserted else { throw Problem.invalid }
+                next = byID[id]?.maskLayerID
+            }
+            bones.formUnion(layer.rigDriverIDs)
+            if let patch = layer.jointPatch {
+                guard layers.contains(patch.source) else { throw Problem.sourceLayer }
+                bones.insert(patch.bone)
+            }
+            if let weights = layer.weightOverrides { for influences in weights.values { bones.formUnion(influences.keys) } }
+        }
+
+        // Closure of only the rig dependencies needed by the selected artwork.
+        // Do not bring in unrelated images, tracks or a second character's art.
+        var changed = true
+        while changed {
+            let count = bones.count
+            for b in source.bones where bones.contains(b.id) {
+                if let parent = b.parentID { bones.insert(parent) }
+                bones.formUnion(b.ikHandles)
+                bones.formUnion(b.switchedParentIDs)
+                if let follow = b.fkFollow { bones.formUnion(follow.sources) }
+                if let channels = b.smartChannels { bones.formUnion(channels.map(\.driver)) }
+            }
+            // A layer skinned just to a proximal bone still receives a long
+            // chain driven by a distal joint. Carry its complete dependency.
+            for tip in source.bones {
+                guard tip.ikTargetID != nil else { continue }
+                let ids = source.ikJoints(for: tip, length: tip.ikChain?.count ?? 2).map(\.id)
+                if !bones.isDisjoint(with: ids) { bones.formUnion(ids); bones.formUnion(tip.ikHandles) }
+            }
+            for g in source.rigSetList where !bones.isDisjoint(with: g.rootIDs) { bones.formUnion(g.rootIDs) }
+            for driver in source.smartBoneList where driver.targets.contains(where: {
+                $0.kind == .boneRotation ? bones.contains($0.targetID) : layers.contains($0.targetID)
+            }) { bones.insert(driver.boneID) }
+            changed = bones.count > count
+        }
+        guard bones.isSubset(of: Set(source.bones.map(\.id))) else { throw Problem.invalid }
+        let drivers: [SmartBone] = source.smartBoneList.compactMap { item in
+            var driver = item
+            driver.targets = item.targets.filter { $0.kind == .boneRotation ? bones.contains($0.targetID) : layers.contains($0.targetID) }
+            return driver.targets.isEmpty ? nil : driver
+        }
+        guard Set(drivers.map(\.id)).count == drivers.count else { throw Problem.invalid }
+        let rigs = source.rigSetList.filter { !bones.isDisjoint(with: $0.rootIDs) }
+        return Scope(layerIDs: layers, boneIDs: bones, assetIDs: assets, drivers: drivers, rigs: rigs)
+    }
+
+    /// Events inside an embedded source must keep their identity even if an
+    /// intermediate document has not saved the latest child revision. Derive
+    /// new mapped IDs from (instance, domain, upstream UUID), not from names,
+    /// timing, or refresh count. Existing files retain their stored mappings.
+    fileprivate static func scoped(_ id: UUID, in owner: UUID, domain: String) -> UUID {
+        var a: UInt64 = 0xcbf29ce484222325, b: UInt64 = 0x84222325cbf29ce4
+        for byte in "\(owner)|\(domain)|\(id)".utf8 {
+            a = (a ^ UInt64(byte)) &* 0x100000001b3
+            b = (b &* 0x100000001b3) ^ UInt64(byte)
+        }
+        let high = a.bigEndian, low = b.bigEndian
+        var bytes = withUnsafeBytes(of:high) { Array($0) } + withUnsafeBytes(of:low) { Array($0) }
+        bytes[6] = (bytes[6] & 0x0f) | 0x80
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return bytes.withUnsafeBytes { UUID(uuid:$0.loadUnaligned(as:uuid_t.self)) }
+    }
+
+    private static func idMap<S: Sequence>(_ ids: S, old: [UUID: UUID], owner: UUID, kind: String) -> [UUID: UUID] where S.Element == UUID {
+        var result = [UUID: UUID]()
+        for id in ids { result[id] = old[id] ?? scoped(id, in:owner, domain:kind) }
+        return result
+    }
+
+    /// A selected root can exclude whole independent referenced subtrees.
+    /// If instead it needs one of their bones, keep that dependency as well;
+    /// this never adds unrelated visible artwork to the copied selection.
+    private static func manifest(_ source: Project, selected: Set<UUID>, boneIDs: Set<UUID>) throws -> [LinkedScene.Dependency] {
+        var result: [LinkedScene.Dependency] = []
+        for child in source.linkedSceneList {
+            guard selected.contains(child.groupID) || !selected.isDisjoint(with:child.layers.values) ||
+                  !boneIDs.isDisjoint(with:child.bones.values) else { continue }
+            try validateOwnership(child, in:source)
+            guard result.count + child.dependencyList.count + 1 <= 128 else { throw Problem.limits }
+            result.append(.init(path:[child.id], sourceID:child.sourceID, sourceName:child.sourceName,
+                                scopeID:child.sourceLayerID, scopeName:child.sourceLayerName, modified:child.sourceModified))
+            for var entry in child.dependencyList {
+                entry.path.insert(child.id, at:0)
+                result.append(entry)
+            }
+        }
+        return result
+    }
+
+    static func dependencies(of source: Project, root: UUID?) throws -> [LinkedScene.Dependency] {
+        let scope = try sourceScope(source, root:root)
+        return try manifest(source, selected:scope.layerIDs, boneIDs:scope.boneIDs)
+    }
+
+    /// A reviewed, offline edit. Only the host-owned wrapper is animated;
+    /// no linked child, source file, auto-refresh grant or link identity changes.
+    static func place(_ id: UUID, at time: Double, x: Double, y: Double, scale: Double,
+                      rotation: Double, opacity: Double, in host: inout Project) throws {
+        guard let link = host.linkedSceneList.first(where: { $0.id == id }),
+              let index = host.layerIndex(link.groupID) else { throw Problem.changed }
+        try validateOwnership(link, in:host)
+        guard time >= 0, time < 1_000_000, time <= host.duration, abs(x) <= 16_384, abs(y) <= 16_384,
+              (0.01...10).contains(scale), abs(rotation) <= 3600, (0...1).contains(opacity) else { throw Problem.placement }
+        var draft = host
+        let props: [(LayerProperty,Double)] = [(.x,x),(.y,y),(.scaleX,scale),(.scaleY,scale),(.rotation,rotation),(.opacity,opacity)]
+        for (property,value) in props {
+            var t = draft.layers[index].anim[property]
+            guard t.modifier == nil, !t.isMuted else { throw Problem.placement }
+            if let key = t.key(at:time,tolerance:1e-8) { t.update(id:key.id, value:value) }
+            else {
+                let position = t.keys.firstIndex { $0.time > time } ?? t.keys.count
+                t.keys.insert(Keyframe(time:time,value:value,easing:.linear),at:position)
+            }
+            draft.layers[index].anim[property] = t
+        }
+        try ProjectFile.validate(draft)
+        let current = draft.evaluatingActions(at:time).layers[index].anim
+        guard props.allSatisfy({ abs(current[$0.0].value(at:time) - $0.1) < 1e-6 }) else { throw Problem.placement }
+        host = draft
+    }
+
+    /// Refresh is a three-way merge. Keep local overrides per individual channel,
+    /// not per item: editing X must not stop an upstream update to Y or artwork.
+    private struct Merge {
+        var old: [String: UInt64]
+        var baseline = [String: UInt64]()
+        var kept = 0
+        let reset: Bool
+        private let encoder: JSONEncoder = {
+            let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; return e
+        }()
+
+        private func fingerprint<T: Encodable>(_ value: T) throws -> UInt64 {
+            // A stable change detector, not a security hash. Only ordered,
+            // dictionary-free channel values enter it; UUID-keyed maps do not.
+            let bytes = try encoder.encode(value)
+            var hash: UInt64 = 14695981039346656037
+            for byte in bytes { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+            return hash
+        }
+
+        mutating func channel<T: Encodable>(_ name: String, source: T, local: T) throws -> T {
+            baseline[name] = try fingerprint(source)
+            if !reset, let previous = old[name], try fingerprint(local) != previous {
+                kept += 1
+                return local
+            }
+            return source
+        }
+
+        mutating func merge(_ layer: inout Layer, local: Layer) throws {
+            let key = "L/" + layer.id.uuidString + "/"
+            for p in LayerProperty.allCases {
+                layer.anim[p] = try channel(key + p.rawValue, source: layer.anim[p], local: local.anim[p])
+            }
+            let keptBefore = kept
+            layer.anim.switchIndex = try channel(key + "switch", source: layer.anim.switchIndex, local: local.anim.switchIndex)
+            if kept > keptBefore && layer.childIDs != local.childIDs { throw Problem.overrides }
+            layer.name = try channel(key + "name", source: layer.name, local: local.name)
+            layer.visible = try channel(key + "visible", source: layer.visible, local: local.visible)
+            layer.planeDistance = try channel(key + "distance", source: layer.planeDistance, local: local.planeDistance)
+            if layer.pathFollow != nil || local.pathFollow != nil || old[key + "path"] != nil {
+                layer.pathFollow = try channel(key + "path", source: layer.pathFollow, local: local.pathFollow)
+            }
+            layer.pointAnimation = try channel(key + "points", source: layer.pointAnimation, local: local.pointAnimation)
+            if let motion = layer.pointAnimation, layer.art?.pointTopology != motion.topology { throw Problem.overrides }
+            layer.effects = try channel(key + "effects", source: layer.effects, local: local.effects)
+            layer.blendMode = try channel(key + "blend", source: layer.blendMode, local: local.blendMode)
+        }
+
+        mutating func merge(_ bone: inout Bone, local: Bone) throws {
+            let key = "B/" + bone.id.uuidString + "/"
+            for p in BoneProperty.allCases {
+                bone.anim[p] = try channel(key + p.rawValue, source: bone.anim[p], local: local.anim[p])
+            }
+            bone.name = try channel(key + "name", source: bone.name, local: local.name)
+            bone.constraints = try channel(key + "limits", source: bone.constraints, local: local.constraints)
+            bone.dynamics = try channel(key + "dynamics", source: bone.dynamics, local: local.dynamics)
+        }
+    }
+
+    private static func install(_ input: LinkedScene, prior: LinkedScene?, source: Project, hostID: String,
+                                host: inout Project, modified: Date?, reset: Bool) throws {
+        guard input.sourceID != hostID else { throw Problem.selfLink }
+        guard ProjectFile.isFileName(input.sourceID), ProjectFile.isFileName(hostID) else { throw Problem.noSource }
+        let scope = try sourceScope(source, root: input.sourceLayerID)
+        try ProjectFile.validate(host)
+        guard host.layers.count - input.layers.count + scope.layerIDs.count <= 16_384,
+              host.bones.count - input.bones.count + scope.boneIDs.count <= 8_192,
+              host.maxOrder < Int.max - 1_000 else { throw Problem.limits }
+        var link = input
+        let dependencies = try manifest(source, selected: scope.layerIDs, boneIDs: scope.boneIDs)
+        link.dependencies = dependencies.isEmpty ? nil : dependencies
+        do { try link.validateDependencies(excluding:hostID) }
+        catch { throw Problem.nested }
+        link.sourceName = source.name
+        link.sourceLayerName = source.layer(link.sourceLayerID)?.name
+        link.sourceModified = modified
+        link.layers = idMap(scope.layerIDs, old: input.layers, owner: input.id, kind: "layers")
+        link.assets = idMap(scope.assetIDs, old: input.assets, owner: input.id, kind: "assets")
+        link.bones = idMap(scope.boneIDs, old: input.bones, owner: input.id, kind: "bones")
+        link.smartBones = idMap(scope.drivers.map(\.id), old: input.smartBones, owner: input.id, kind: "smartBones")
+        link.rigs = idMap(scope.rigs.map(\.id), old: input.rigs, owner: input.id, kind: "rigs")
+        link.cuts = idMap(scope.rigs.flatMap { $0.switches.map(\.id) }, old: input.cuts, owner: input.id, kind: "cuts")
+        link.actionPlayback = LinkedActionPlayback.snapshot(of: source, mappedBy: link)
+        var merged = Merge(old: input.baseline, reset: reset)
+        var draft = host
+        let existingLayers = Dictionary(uniqueKeysWithValues: host.layers.map { ($0.id, $0) })
+        let existingBones = Dictionary(uniqueKeysWithValues: host.bones.map { ($0.id, $0) })
+        if let old = prior {
+            try removeOld(old, next: link, from: &draft, reset: reset)
+        }
+        let roots = source.layers.filter { $0.parentID == nil }.compactMap { link.layers[$0.id] }
+        if let i = draft.layerIndex(link.groupID) {
+            draft.layers[i].childIDs = roots
+        } else {
+            // The group belongs to the host: global position, scale, visibility,
+            // opacity, masks and animation always survive refresh and relink.
+            let center = Vec2(source.canvasWidth / 2, source.canvasHeight / 2)
+            let dest = Vec2(host.canvasWidth / 2, host.canvasHeight / 2)
+            let scale = min(1, min(host.canvasWidth / source.canvasWidth, host.canvasHeight / source.canvasHeight))
+            var group = Layer(id: link.groupID, name: "引用 · " + (link.sourceLayerName ?? link.sourceName),
+                              kind: .group, order: host.maxOrder + 10, childIDs: roots,
+                              pivot: center, bounds: Rect(center: center, size: center * 2),
+                              tags: [LinkedScene.stackTag, link.ownerTag])
+            if dest != center {
+                group.anim.x.setKey(time: 0, value: dest.x - center.x)
+                group.anim.y.setKey(time: 0, value: dest.y - center.y)
+            }
+            if scale < 1 {
+                group.anim.scaleX.setKey(time: 0, value: scale)
+                group.anim.scaleY.setKey(time: 0, value: scale)
+            }
+            draft.layers.append(group)
+        }
+        for var item in source.assets {
+            guard let mapped = link.assets[item.id] else { continue }
+            item.id = mapped
+            draft.assets.append(item)
+        }
+        for var b in source.bones {
+            guard let mapped = link.bones[b.id] else { continue }
+            b.id = mapped
+            b.parentID = b.parentID.flatMap { link.bones[$0] }
+            b.ikTargetID = b.ikTargetID.flatMap { link.bones[$0] }
+            b.fkFollow = b.fkFollow?.remap { link.bones[$0] }
+            b.smartChannels = SmartChannelTrack.remap(b.smartChannels) { link.bones[$0] }
+            b.ikChain?.remap(link.bones, renewKeys: false)
+            b.remapParents(link.bones)
+            b.tags.removeAll { $0.hasPrefix("animuse:linked:") }
+            b.tags.append(link.ownerTag)
+            let local = existingBones[mapped] ?? b
+            try merged.merge(&b, local: local)
+            draft.bones.append(b)
+        }
+        for var l in source.layers {
+            guard let mapped = link.layers[l.id] else { continue }
+            l.id = mapped
+            // Linked snapshots carry already-resolved values, not permission
+            // to publish edits into the source or the host's palette.
+            if var art = l.art, art.shapes.contains(where:{ $0.styleLinks != nil }) {
+                for j in art.shapes.indices { art.shapes[j].styleLinks = nil }
+                l.art = art
+            }
+            l.parentID = l.parentID.flatMap { link.layers[$0] } ?? link.groupID
+            l.childIDs = l.childIDs.compactMap { link.layers[$0] }
+            if let guide = l.pathFollow?.guide {
+                guard let id = link.layers[guide] else { throw Problem.sourceLayer }
+                l.pathFollow?.guide = id
+            }
+            l.remapStencils { link.layers[$0] }
+            l.boundBoneIDs = l.boundBoneIDs.compactMap { link.bones[$0] }
+            if l.boundBoneIDs.isEmpty { l.rigidBindOffset = nil }
+            l.mapCurverBones(sharing:[:]) { link.bones[$0] }
+            l.remapStageLane(link.bones)
+            if var patch = l.jointPatch,
+               let source = link.layers[patch.source], let bone = link.bones[patch.bone] {
+                patch.source = source
+                patch.bone = bone
+                l.jointPatch = patch
+            }
+
+            l.assetID = l.assetID.flatMap { link.assets[$0] }
+            if let weights = l.weightOverrides {
+                l.weightOverrides = weights.mapValues { influences in
+                    var mapped: [UUID: Double] = [:]
+                    for (id, value) in influences { if let bone = link.bones[id] { mapped[bone] = value } }
+                    return mapped
+                }
+            }
+            l.tags.removeAll { $0.hasPrefix("animuse:linked:") }
+            l.tags.append(link.ownerTag)
+            let local = existingLayers[mapped] ?? l
+            try merged.merge(&l, local: local)
+            draft.layers.append(l)
+        }
+        for var sb in scope.drivers {
+            guard let mapped = link.smartBones[sb.id], let driver = link.bones[sb.boneID] else { throw Problem.invalid }
+            sb.id = mapped; sb.boneID = driver
+            for i in sb.targets.indices {
+                let t = sb.targets[i]
+                guard let new = t.kind == .boneRotation ? link.bones[t.targetID] : link.layers[t.targetID] else { throw Problem.invalid }
+                sb.targets[i].targetID = new
+            }
+            draft.smartBones = draft.smartBoneList + [sb]
+        }
+        for var rig in scope.rigs {
+            guard let mapped = link.rigs[rig.id], let initial = link.bones[rig.initialRootID] else { throw Problem.invalid }
+            rig.id = mapped; rig.initialRootID = initial
+            rig.rootIDs = rig.rootIDs.compactMap { link.bones[$0] }
+            for i in rig.switches.indices {
+                guard let root = link.bones[rig.switches[i].rootID],
+                      let cut = link.cuts[rig.switches[i].id] else { throw Problem.invalid }
+                rig.switches[i].rootID = root; rig.switches[i].id = cut
+            }
+            draft.rigSets = draft.rigSetList + [rig]
+        }
+        if prior != nil {
+            // Rebuilding is a value replacement, not an implicit reorder. Keep
+            // insertion order for unresolved name#N selectors and host edits.
+            func stable<T: Identifiable>(_ current: [T], prior: [T]) throws -> [T] where T.ID == UUID {
+                var remaining = [UUID: T]()
+                for item in current {
+                    guard remaining.updateValue(item, forKey: item.id) == nil else { throw Problem.changed }
+                }
+                var result = prior.compactMap { remaining.removeValue(forKey: $0.id) }
+                result.append(contentsOf: current.filter { remaining[$0.id] != nil })
+                return result
+            }
+            draft.layers = try stable(draft.layers, prior: host.layers)
+            draft.bones = try stable(draft.bones, prior: host.bones)
+            draft.assets = try stable(draft.assets, prior: host.assets)
+            if let drivers = draft.smartBones { draft.smartBones = try stable(drivers, prior: host.smartBoneList) }
+            if let sets = draft.rigSets { draft.rigSets = try stable(sets, prior: host.rigSetList) }
+        }
+        link.baseline = merged.baseline
+        if let idx = draft.linkedSceneList.firstIndex(where: { $0.id == link.id }) {
+            draft.linkedScenes?[idx] = link
+        } else { draft.linkedScenes = draft.linkedSceneList + [link] }
+        try validateOwnership(link, in: draft)
+        // Include every destination in this very same atomic reference update.
+        // Source reset applies only to referenced children, never to host plates.
+        if let old = prior, !old.plateList.isEmpty {
+            try Continuity.refresh(old: old, new: link, host: host, draft: &draft)
+        }
+        try ProjectFile.validate(draft)
+        host = draft
+    }
+
+    /// Never delete a target still used by a separate host object. Losing its
+    /// mask, a parent, or a binding on source deletion is not a valid refresh.
+    private static func removeOld(_ old: LinkedScene, next: LinkedScene, from p: inout Project, reset: Bool) throws {
+        let layers = Set(old.layers.values), bones = Set(old.bones.values)
+        let assets = Set(old.assets.values), smart = Set(old.smartBones.values), rigs = Set(old.rigs.values)
+        let goneL = layers.subtracting(next.layers.values), goneB = bones.subtracting(next.bones.values)
+        if !reset {
+            var compare = Merge(old: old.baseline, reset: false)
+            for var l in p.layers where goneL.contains(l.id) { let previous = l; try compare.merge(&l, local: previous) }
+            for var b in p.bones where goneB.contains(b.id) { let previous = b; try compare.merge(&b, local: previous) }
+            if compare.kept != 0 { throw Problem.overrides }
+        }
+        for l in p.layers where !layers.contains(l.id) {
+            if let id = l.assetID, assets.contains(id) { throw Problem.targeted }
+            if let id = l.parentID, goneL.contains(id) { throw Problem.targeted }
+            if let id = l.pathFollow?.guide, goneL.contains(id) { throw Problem.targeted }
+            if let patch = l.jointPatch, goneL.contains(patch.source) || goneB.contains(patch.bone) { throw Problem.targeted }
+            if l.maskStencils.contains(where: { goneL.contains($0.source) }) { throw Problem.targeted }
+            guard goneB.isDisjoint(with: l.rigDriverIDs),
+                  l.id == old.groupID || goneL.isDisjoint(with: l.childIDs) else { throw Problem.targeted }
+            if let weights = l.weightOverrides {
+                for influence in weights.values where !goneB.isDisjoint(with: influence.keys) { throw Problem.targeted }
+            }
+        }
+        for b in p.bones where !bones.contains(b.id) {
+            if let id = b.parentID, goneB.contains(id) { throw Problem.targeted }
+            if let f = b.fkFollow, !goneB.isDisjoint(with:f.sources) { throw Problem.targeted }
+            if b.smartChannels?.contains(where: { goneB.contains($0.driver) }) == true { throw Problem.targeted }
+            if !goneB.isDisjoint(with: b.ikHandles) || !goneB.isDisjoint(with: b.switchedParentIDs) { throw Problem.targeted }
+        }
+        if p.camera.smartChannels?.contains(where: { goneB.contains($0.driver) }) == true { throw Problem.targeted }
+        for sb in p.smartBoneList where !smart.contains(sb.id) {
+            guard !goneB.contains(sb.boneID), !sb.targets.contains(where: {
+                $0.kind == .boneRotation ? goneB.contains($0.targetID) : goneL.contains($0.targetID)
+            }) else { throw Problem.targeted }
+        }
+        for rig in p.rigSetList where !rigs.contains(rig.id) && !goneB.isDisjoint(with: rig.rootIDs) { throw Problem.targeted }
+        for clip in p.actionList where !goneL.isDisjoint(with: clip.layers.keys) || !goneB.isDisjoint(with: clip.bones.keys) {
+            throw Problem.targeted
+        }
+        p.layers.removeAll { layers.contains($0.id) }
+        p.bones.removeAll { bones.contains($0.id) }
+        p.assets.removeAll { assets.contains($0.id) }
+        p.smartBones?.removeAll { smart.contains($0.id) }
+        p.rigSets?.removeAll { rigs.contains($0.id) }
+    }
+}
+
+private extension LinkedActionPlayback {
+    static func snapshot(of source: Project, mappedBy link: LinkedScene) -> LinkedActionPlayback? {
+        var clips = [ActionClip](), instances = [ActionInstance](), names = Set<String>()
+        // Child actions render before local ones, as in evaluatingActions.
+        // A duplicated child often has the same source clip and placement
+        // UUIDs; namespace them by child instance, then by target mapping.
+        func append(_ sources:[ActionClip], _ placements:[ActionInstance], child:UUID?) {
+            guard !placements.isEmpty else { return }
+            let needed = Set(placements.map(\.clipID))
+            var remap: [UUID:UUID] = [:]
+            for original in sources where needed.contains(original.id) {
+                var c = original
+                c.layers = [:]; c.bones = [:]
+                for (id, a) in original.layers where !a.isEmpty {
+                    if let mapped = link.layers[id] { c.layers[mapped] = a }
+                }
+                for (id, a) in original.bones where !a.isEmpty {
+                    if let mapped = link.bones[id] { c.bones[mapped] = a }
+                }
+                guard c.hasTracks else { continue }
+                if let child { c.id = LinkedScenes.scoped(original.id, in:child, domain:"clip") }
+                remap[original.id] = c.id
+                clips.append(c)
+            }
+            for var item in placements {
+                guard let clip = remap[item.clipID] else { continue }
+                item.clipID = clip
+                if let child { item.id = LinkedScenes.scoped(item.id, in:child, domain:"placement") }
+                let base = item.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                var name = base, i = 1
+                while !names.insert(name.lowercased()).inserted {
+                    i += 1
+                    name = String(base.unicodeScalars.prefix(48)) + " " + String(i)
+                }
+                item.name = name
+                instances.append(item)
+            }
+        }
+        for child in source.linkedSceneList {
+            if let nested = child.actionPlayback { append(nested.clips, nested.instances, child:child.id) }
+        }
+        append(source.actionList,source.actionInstanceList,child:nil)
+        guard !clips.isEmpty else { return nil }
+        return LinkedActionPlayback(clips:clips,instances:instances)
+    }
+
+    func promote(into host: inout Project) {
+        var names = Set((host.actionList.map(\.name) + host.actionInstanceList.map(\.name)).map { $0.lowercased() })
+        func reserve(_ source: String) -> String {
+            let safe = source.components(separatedBy: .controlCharacters).joined(separator: " ")
+            let stem = "引用 · " + String(safe.unicodeScalars.prefix(42))
+            var title = stem, n = 2
+            while !names.insert(title.lowercased()).inserted { title = stem + " " + String(n); n += 1 }
+            return title
+        }
+        var clipIDs: [UUID: UUID] = [:]
+        var local = [ActionClip]()
+        for var clip in clips {
+            let id = UUID()
+            clipIDs[clip.id] = id
+            clip.id = id; clip.name = reserve(clip.name)
+            local.append(clip)
+        }
+        let promoted = instances.compactMap { original -> ActionInstance? in
+            guard let clipID = clipIDs[original.clipID] else { return nil }
+            var placement = original
+            placement.clipID = clipID; placement.id = UUID()
+            placement.name = reserve(placement.name)
+            return placement
+        }
+        host.actions = host.actionList + local
+        host.actionInstances = promoted + host.actionInstanceList
+    }
+}
+
+extension LinkedScenes {
+    /// Screen-space continuity: an editable vector set and an animated light
+    /// plate. A reference chosen on the shelf is the only allowed source.
+    /// No file lookup, auto-refresh grant, camera or transport changes here.
+    enum Continuity {
+        enum Problem: LocalizedError {
+            case invalid, ownership, conflict, missing, light, time
+            var errorDescription: String? {
+                switch self {
+                case .invalid: return "请选择同一引用组里的两张矢量画稿和本镜两张独立的矢量层。请勿选择骨骼、蒙版或变形层。"
+                case .ownership: return "目标已关联或来源不唯一。请检查工程引用中的布景灯光。"
+                case .conflict: return "布景灯光不再兼容。已保留本镜画面，请先解除该组合。"
+                case .missing: return "布景或灯光层已移除。已保留上一版画面，可解除该组合后重试。"
+                case .light: return "请选择只有一个填色形状的本地矢量层。已有渐变须为独立的双色径向渐变。"
+                case .time: return "请核对镜头偏移、灯光时刻和关键帧数量（每个渐变最多 512 个键）。"
+                }
+            }
+        }
+
+        static func eligible(_ l: Layer) -> Bool {
+            guard l.kind == .vector, let art = l.art, !art.shapes.isEmpty, !art.bounds.isEmpty,
+                  !l.bounds.isEmpty, l.boundBoneIDs.isEmpty, l.childIDs.isEmpty, l.maskLayerID == nil,
+                  l.maskStack == nil, l.jointPatch == nil, l.curvers == nil, l.pointAnimation == nil,
+                  l.pathFollow == nil, l.warpCage == nil, l.smartShapes == nil, l.meshStage == nil,
+                  l.stageLane == nil, l.text == nil, l.assetID == nil, l.weightOverrides == nil else { return false }
+            return art.shapes.allSatisfy { $0.ink == nil && $0.liquidRadiusTrack == nil && $0.paintOrderTrack == nil }
+        }
+
+        /// A delayed track holds its initial value before the shot; an advanced
+        /// track starts at an exact interpolated sample. Do not shift by adding
+        /// a key to an existing channel (that stretches its first segment).
+        static func shifted(_ value: PaintStyle, by offset: Double) throws -> PaintStyle {
+            guard offset.isFinite, abs(offset) <= 86400 else { throw Problem.time }
+            try value.validate()
+            var out = value
+            // A name from another document may collide with a host palette.
+            // Leave the stops and keys fully editable, not linked by name.
+            out.name = ""
+            guard offset != 0, !value.keys.isEmpty else { return out }
+            out.base = value.sample(at: max(0, -offset))
+            out.keys.removeAll()
+            if offset > 0 { out.keys.append(PaintKey(time: offset, gradient: out.base)) }
+            for key in value.keys where key.time > max(0, -offset) {
+                let time = key.time + offset
+                guard time < 1_000_000, time - (out.keys.last?.time ?? -1) > 1e-7 else { throw Problem.time }
+                out.keys.append(PaintKey(time: time, gradient: key.gradient))
+            }
+            guard out.keys.count <= 512 else { throw Problem.time }
+            try out.validate()
+            return out
+        }
+
+        /// Fit without stretching into the host drawing box. Never use a
+        /// previously transformed destination drawing as the next source.
+        static func artwork(_ source: Layer, in destination: Layer, offset: Double) throws -> VectorArt {
+            guard eligible(source), eligible(destination), var art = source.art else { throw Problem.invalid }
+            let from = art.bounds, to = destination.bounds
+            if from != to {
+                let scale = min(to.width / from.width, to.height / from.height)
+                guard (0.001...1000).contains(scale) else { throw Problem.invalid }
+                let center = to.center - from.center * scale
+                let transform = AffineTransform.translation(center) * .scale(scale, scale)
+                for i in art.shapes.indices {
+                    art.shapes[i].commands = VectorArt.transformed(art.shapes[i].commands, by: transform)
+                    art.shapes[i].strokeWidth *= scale
+                }
+                art.bounds = to
+            }
+            for i in art.shapes.indices {
+                if let paint = art.shapes[i].paintStyle {
+                    let output = try shifted(paint, by: offset)
+                    art.shapes[i].paintStyle = output
+                    art.shapes[i].gradient = output.base
+                }
+            }
+            return art
+        }
+
+        private static func validate(_ host: Project) throws {
+            try LinkedScene.validatePlateMappings(host.linkedSceneList)
+        }
+
+        /// Compare against the previous saved source, not the new one. A local
+        /// edit protects that one whole plate, not its companion or another shot.
+        /// Overrides intentionally survive "reset referenced children".
+        private static func install(_ pair: LinkedScene.PlatePair, from link: LinkedScene,
+                                    previous: (LinkedScene, Project)? = nil, in draft: inout Project) throws {
+            for (remote, dest) in [(pair.sourceSet, pair.targetSet), (pair.sourceLight, pair.targetLight)] {
+                guard let sourceID = link.layers[remote], let source = draft.layer(sourceID),
+                      let i = draft.layerIndex(dest) else { throw Problem.missing }
+                let local = draft.layers[i]
+                guard eligible(local), eligible(source), !draft.paintReadOnlyLayers.contains(dest),
+                      source.tags.contains(link.ownerTag), draft.layer(local.parentID)?.meshStage == nil else { throw Problem.conflict }
+                if let (old, host) = previous {
+                    guard let before = old.layers[remote], let input = host.layer(before),
+                          let prior = host.layer(dest) else { throw Problem.missing }
+                    let baseline = try artwork(input, in: prior, offset: pair.offset)
+                    if baseline != prior.art { continue }
+                }
+                draft.layers[i].art = try artwork(source, in: local, offset: pair.offset)
+            }
+        }
+
+        static func refresh(old: LinkedScene, new: LinkedScene, host: Project, draft: inout Project) throws {
+            try validate(draft)
+            for pair in new.plateList {
+                try install(pair, from: new, previous: (old, host), in: &draft)
+            }
+        }
+
+        static func bind(set: UUID, light: UUID, to targetSet: UUID, _ targetLight: UUID,
+                         offset: Double, in project: inout Project) throws {
+            guard Set([set, light, targetSet, targetLight]).count == 4, abs(offset) <= 86400 else { throw Problem.invalid }
+            let links = project.linkedSceneList
+            let matches = links.indices.filter { links[$0].layers.values.contains(set) && links[$0].layers.values.contains(light) }
+            guard matches.count == 1, let i = matches.first,
+                  let first = links[i].layers.first(where: { $0.value == set })?.key,
+                  let second = links[i].layers.first(where: { $0.value == light })?.key else { throw Problem.ownership }
+            try validateOwnership(links[i], in: project)
+            let pair = LinkedScene.PlatePair(sourceSet: first, sourceLight: second, targetSet: targetSet,
+                                             targetLight: targetLight, offset: offset)
+            var draft = project
+            draft.linkedScenes?[i].platePairs = links[i].plateList + [pair]
+            try validate(draft)
+            try install(pair, from: links[i], in: &draft)
+            try ProjectFile.validate(draft)
+            project = draft
+        }
+
+        static func change(set: UUID, light: UUID, detach: Bool, in project: inout Project) throws {
+            var draft = project
+            let links = project.linkedSceneList
+            let matches = links.indices.filter { i in links[i].plateList.contains { $0.targetSet == set && $0.targetLight == light } }
+            guard matches.count == 1, let i = matches.first,
+                  let pair = links[i].plateList.first(where: { $0.targetSet == set && $0.targetLight == light })
+            else { throw Problem.missing }
+            if detach {
+                // Removing a broken mapping must work after a layer was deleted.
+                let rest = links[i].plateList.filter { $0 != pair }
+                draft.linkedScenes?[i].platePairs = rest.isEmpty ? nil : rest
+            } else {
+                try validateOwnership(links[i], in: draft)
+                try validate(draft)
+                try install(pair, from: links[i], in: &draft)
+            }
+            try ProjectFile.validate(draft)
+            project = draft
+        }
+
+        /// Set one radial illumination cue on an independent, editable drawing.
+        /// Layer opacity (exposure), masks, painter order and camera stay intact.
+        static func lightKey(_ id: UUID, at time: Double, center: Vec2, radius: Double,
+                             rgb: String, gain: Double, in project: inout Project) throws {
+            guard time >= 0, time <= project.duration, time < 1_000_000, (0...1).contains(gain),
+                  (0.001...4).contains(radius), (0...1).contains(center.x), (0...1).contains(center.y),
+                  rgb.utf8.count == 7, rgb.first == "#", rgb.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                  let i = project.layerIndex(id), !project.paintReadOnlyLayers.contains(id),
+                  eligible(project.layers[i]), project.layer(project.layers[i].parentID)?.meshStage == nil,
+                  var art = project.layers[i].art, art.shapes.count == 1,
+                  art.shapes[0].commands.contains(.close), art.shapes[0].liquidHollow != true else { throw Problem.light }
+            var shape = art.shapes[0]
+            func gradient(_ inside: String, _ outside: String) -> Gradient {
+                Gradient(stops: [.init(offset: 0, hex: inside), .init(offset: 1, hex: outside)],
+                         start: center, end: center, radial: true, radius: radius)
+            }
+            let alpha = Int((gain * 255).rounded())
+            let color = rgb.uppercased()
+            let cue = gradient(alpha == 255 ? color : color + String(format:"%02X", alpha), color + "00")
+            let base = shape.gradient ?? gradient(shape.fillHex, shape.fillHex)
+            var paint = shape.paintStyle ?? PaintStyle(name: "", base: base)
+            guard paint.name.isEmpty, paint.base.isRadial, paint.base.stops?.count == 2 else { throw Problem.light }
+            if let j = paint.keys.firstIndex(where: { abs($0.time - time) < 1e-7 }) {
+                paint.keys[j].gradient = cue
+            } else {
+                paint.keys.append(PaintKey(time: time, gradient: cue))
+                paint.keys.sort { $0.time < $1.time }
+            }
+            try paint.validate()
+            shape.paintStyle = paint
+            shape.gradient = paint.base
+            art.shapes[0] = shape
+            var draft = project
+            draft.layers[i].art = art
+            try ProjectFile.validate(draft)
+            project = draft
+        }
+    }
+}

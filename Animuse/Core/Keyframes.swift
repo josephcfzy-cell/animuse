@@ -5,6 +5,8 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
     case easeInBack, easeOutBack, easeInOutBack
     case easeOutElastic, easeInElastic
     case easeOutBounce, easeInBounce
+    /// Bounded curves for an outgoing segment; independent of whole-track modifiers.
+    case segmentNoise, segmentOscillate, segmentSmooth, segmentStep
     /// Custom cubic-bezier defined per keyframe (cp1 / cp2); falls back to easeInOut when absent.
     case bezier
 
@@ -21,6 +23,10 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
         case .easeInElastic: return "Elastic In"
         case .easeOutBounce: return "Bounce Out"
         case .easeInBounce: return "Bounce In"
+        case .segmentNoise: return "段内抖动"
+        case .segmentOscillate: return "段内往复"
+        case .segmentSmooth: return "段内平滑"
+        case .segmentStep: return "段内留格"
         case .bezier: return "Custom"
         }
     }
@@ -51,8 +57,29 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
             return -pow(2, 10 * t - 10) * sin((t * 10 - 10.75) * (2 * Double.pi / 3))
         case .easeOutBounce: return bounceOut(t)
         case .easeInBounce: return 1 - bounceOut(1 - t)
+        case .segmentNoise:
+            guard t > 0 && t < 1 else { return t }
+            // Fixed lattice values, quintic interpolation, zero at the keys.
+            // No global RNG, clock, FPS, or project order enters this curve.
+            let p = t * 8
+            let cell = min(7, Int(p))
+            let a = Self.segmentLattice[cell], b = Self.segmentLattice[cell + 1]
+            let n = a + (b - a) * Self.smoother(p - Double(cell))
+            return t + 0.9 * t * (1 - t) * n
+        case .segmentOscillate:
+            if t < 1.0 / 3 { return Self.smoother(3 * t) }
+            if t < 2.0 / 3 { return 1 - Self.smoother(3 * t - 1) }
+            return Self.smoother(3 * t - 2)
+        case .segmentSmooth: return Self.smoother(t)
+        case .segmentStep: return t >= 1 ? 1 : 0
         case .bezier: return t
         }
+    }
+
+    private static let segmentLattice = [0.0, 0.78, -0.66, 0.42, -0.91, 0.84, -0.35, 0.48, 0.0]
+
+    private static func smoother(_ x: Double) -> Double {
+        x * x * x * (x * (6 * x - 15) + 10)
     }
 
     private func bounceOut(_ t: Double) -> Double {
@@ -71,23 +98,136 @@ public enum Easing: String, Codable, CaseIterable, Hashable {
 
 // MARK: - Keyframes
 
+/// Non-default outgoing interpolation. Cycle stores distances to the original
+/// interval, not document coordinates: moving a take and its source together
+/// (or capturing it in an action) preserves the cycle's phase.
+struct SegmentMotion: Codable, Hashable {
+    enum Mode: String, Codable { case neighborSmooth, rangeCycle, customNoise }
+    let mode: Mode
+    let a: Double, b: Double
+    let seed: Int
+
+    static let smooth = SegmentMotion(.neighborSmooth)
+    static func noise(amplitude:Double, frequency:Double, seed:Int) -> Self {
+        .init(.customNoise,amplitude,frequency,seed)
+    }
+    static func cycle(back:Double, gap:Double) -> Self { .init(.rangeCycle,back,gap) }
+
+    private init(_ mode:Mode, _ a:Double = 0, _ b:Double = 0, _ seed:Int = 0) {
+        self.mode = mode; self.a = a; self.b = b; self.seed = seed
+    }
+    var valid: Bool {
+        switch mode {
+        case .neighborSmooth: return a == 0 && b == 0 && seed == 0
+        case .rangeCycle: return (0...86_400).contains(a) && b >= 0 && a-b >= 0.000001 && seed == 0
+        case .customNoise: return (0.000001...100_000).contains(a) && (0.01...240).contains(b)
+                                      && (0...2_147_483_647).contains(seed)
+        }
+    }
+    enum CodingKeys:String,CodingKey { case mode,a,b,seed }
+    init(from decoder:Decoder) throws {
+        let c = try decoder.container(keyedBy:CodingKeys.self)
+        self.init(try c.decode(Mode.self,forKey:.mode),try c.decode(Double.self,forKey:.a),
+                  try c.decode(Double.self,forKey:.b),try c.decode(Int.self,forKey:.seed))
+        guard valid else { throw DecodingError.dataCorruptedError(forKey:.mode,in:c,debugDescription:"Invalid segment motion") }
+    }
+    func label(at t:Double) -> String {
+        switch mode {
+        case .neighborSmooth: return "邻键平滑"
+        case .rangeCycle: return "回指循环 \(t-a)–\(t-b)秒"
+        case .customNoise: return "自定义噪声 幅度\(a) 频率\(b)Hz 种子\(seed)"
+        }
+    }
+
+    /// Evaluate a stationary noise field in the local *seconds* clock. Absolute
+    /// channel units, rather than a percentage of the two key values, make
+    /// flat holds animate as well. End caps smoothly pin both authored keys.
+    func noiseValue(elapsed:Double, remaining:Double?) -> Double {
+        let position = elapsed*b
+        guard position > 0, let i = Int(exactly:floor(position)) else { return 0 }
+        func tap(_ index:Int) -> Double {
+            var rng = SeededRandom(seed:seed &+ index)
+            return rng.range(-1,1)
+        }
+        func fade(_ v:Double) -> Double {
+            let x = min(1,max(0,v))
+            return x*x*x*(x*(x*6-15)+10)
+        }
+        let f = fade(position-Double(i))
+        let field = tap(i)*(1-f)+tap(i &+ 1)*f
+        let width = min(1,(elapsed+(remaining ?? 1/b))*b*0.25)
+        let head = fade(position/max(1e-12,width))
+        let tail = remaining.map { fade($0*b/max(1e-12,width)) } ?? 1
+        return a*field*head*tail
+    }
+
+    /// Source is [start,end); no recursive evaluation and no dependence on
+    /// current frame rate. Snap only floating-point drift at exact wraps.
+    func sourceTime(trigger:Double, at time:Double) -> Double? {
+        let width = a-b, start = max(0,trigger-a)
+        guard valid, trigger+1e-9 >= a, time.isFinite, time >= trigger else { return nil }
+        var phase = (time-trigger).truncatingRemainder(dividingBy:width)
+        let tolerance = min(width*1e-6,8*max(trigger.ulp,time.ulp,width.ulp))
+        if phase < tolerance || width-phase < tolerance { phase = 0 }
+        let result = start+phase
+        guard result.isFinite else { return nil }
+        return min(result,(trigger-b).nextDown)
+    }
+}
+
 public struct Keyframe: Codable, Hashable, Identifiable {
+    public enum EditorialLabel: String, Codable, CaseIterable {
+        case red, orange, green, blue, violet, cadetBlue, coral, pink, tan, turquoise, yellow
+        var title: String {
+            switch self {
+            case .red: return "红"
+            case .orange: return "橙"
+            case .green: return "绿"
+            case .blue: return "蓝"
+            case .violet: return "紫"
+            case .cadetBlue: return "军蓝"
+            case .coral: return "珊瑚"
+            case .pink: return "粉"
+            case .tan: return "棕褐"
+            case .turquoise: return "青绿"
+            case .yellow: return "黄"
+            }
+        }
+    }
+    /// Visual metadata only; never participates in interpolation or visibility.
+    public var editorialLabel: EditorialLabel?
     public var id: UUID
     public var time: Double
     public var value: Double
     /// Easing used when leaving this key towards the next one.
-    public var easing: Easing
+    public var easing: Easing {
+        didSet { motion = nil }
+    }
+    /// Nil on all legacy keys. Replacing an ordinary ease explicitly exits this mode.
+    var motion: SegmentMotion?
     /// Control points for `.bezier` easing (x, y in 0…1, y may overshoot).
     public var cp1: Vec2?
     public var cp2: Vec2?
+    /// A slice of the original outgoing curve, for pose keys inserted without
+    /// re-easing an existing move. Absent on old files and unsplit segments.
+    var curveWindow: Vec2?
 
     public init(id: UUID = UUID(), time: Double, value: Double, easing: Easing = .easeInOut, cp1: Vec2? = nil, cp2: Vec2? = nil) {
         self.id = id; self.time = time; self.value = value; self.easing = easing; self.cp1 = cp1; self.cp2 = cp2
     }
 
-    public func curveValue(_ u: Double) -> Double {
+    func baseCurve(_ u: Double) -> Double {
         if easing == .bezier, let a = cp1, let b = cp2 { return CubicBezier(cp1: a, cp2: b).value(x: u) }
         return easing.apply(u)
+    }
+
+    public func curveValue(_ u: Double) -> Double {
+        guard let w = curveWindow, w.x >= 0, w.y <= 1, w.x < w.y else { return baseCurve(u) }
+        if u <= 0 { return 0 }
+        if u >= 1 { return 1 }
+        let lo = baseCurve(w.x), span = baseCurve(w.y) - lo
+        guard abs(span) > 1e-9 else { return baseCurve(u) }
+        return (baseCurve(w.x + u * (w.y - w.x)) - lo) / span
     }
 }
 
@@ -95,7 +235,14 @@ public struct Track: Codable, Hashable {
     public var defaultValue: Double
     public var isDiscrete: Bool
     public var keys: [Keyframe]
-    public var modifier: TrackModifier?
+    public var modifier: TrackModifier? {
+        didSet { if modifier != oldValue { noiseClockOffset = nil } }
+    }
+    /// A saved action samples seeded noise in the source clock, even when the
+    /// first frame isn't 1/12s aligned. Nil keeps the pre-action wire format.
+    var noiseClockOffset: Double?
+    var muted: Bool?
+    var isMuted: Bool { muted == true }
 
     public init(defaultValue: Double = 0, isDiscrete: Bool = false, keys: [Keyframe] = []) {
         self.defaultValue = defaultValue; self.isDiscrete = isDiscrete; self.keys = keys
@@ -105,50 +252,114 @@ public struct Track: Codable, Hashable {
     public var lastTime: Double { keys.last?.time ?? 0 }
 
     public func value(at t: Double) -> Double {
+        isMuted ? defaultValue : authoredValue(at: t)
+    }
+
+    // Editorial reads (e.g. capturing a held cel into a reusable action)
+    // must never replace the dormant exposure with the current mute preview.
+    func authoredValue(at t: Double) -> Double {
         guard !keys.isEmpty else { return defaultValue }
         let base = sample(at: t)
         guard let mod = modifier else { return base }
         return applyModifier(mod, base: base, t: t)
     }
 
-    private func sample(at t: Double) -> Double {
-        if t <= keys[0].time { return isDiscrete ? defaultValue : keys[0].value }
-        if t >= keys[keys.count - 1].time { return keys[keys.count - 1].value }
-        if isDiscrete {
-            var v = keys[0].value
-            for k in keys where k.time <= t { v = k.value }
-            return v
-        }
-        for i in 0..<(keys.count - 1) {
-            let k0 = keys[i], k1 = keys[i + 1]
-            if t >= k0.time && t <= k1.time {
-                let span = k1.time - k0.time
-                if span <= 1e-9 { return k1.value }
-                let u = k0.curveValue((t - k0.time) / span)
-                return k0.value + (k1.value - k0.value) * u
+    private func sample(at requested: Double) -> Double {
+        let last = keys.count-1
+        var t = requested
+        // Every cycle redirects to a strictly earlier segment. The decreasing
+        // index guard also bounds malformed or recursively authored input.
+        var ceiling = keys.count
+        while true {
+            if t < keys[0].time { return isDiscrete ? defaultValue : keys[0].value }
+            guard t.isFinite else { return isDiscrete ? defaultValue : keys[last].value }
+            if isDiscrete && t == keys[0].time { return keys[0].value }
+            var index:Int
+            if t >= keys[last].time { index = last }
+            else if t == keys[0].time { index = 0 }
+            else {
+                // Lower bound for continuous channels, upper bound for holds:
+                // retain the legacy exact-time behavior for coincident keys.
+                var lo = 1, hi = last
+                while lo < hi {
+                    let mid = lo+(hi-lo)/2
+                    if isDiscrete ? keys[mid].time <= t : keys[mid].time < t { lo = mid+1 }
+                    else { hi = mid }
+                }
+                index = !isDiscrete && t == keys[lo].time ? lo : lo-1
             }
+            let k = keys[index]
+            if isDiscrete { return k.value }
+            let motion = k.motion
+            if let motion, motion.mode == .rangeCycle, index < ceiling,
+               let source = motion.sourceTime(trigger:k.time,at:t), source < k.time {
+                ceiling = index; t = source; continue
+            }
+            if t == k.time { return k.value }
+            if index == last {
+                guard let motion, motion.mode == .customNoise, motion.valid else { return k.value }
+                return k.value + motion.noiseValue(elapsed:t-k.time,remaining:nil)
+            }
+            let next = keys[index+1], duration = next.time-k.time
+            guard duration > 1e-9 else { return next.value }
+            let phase = (t-k.time)/duration
+            if let motion, motion.valid {
+                switch motion.mode {
+                case .neighborSmooth: return neighborValue(index,phase:phase)
+                case .customNoise:
+                    let center = k.value+(next.value-k.value)*phase
+                    return center + motion.noiseValue(elapsed:t-k.time,remaining:next.time-t)
+                case .rangeCycle: break // inactive if edited before its source
+                }
+            }
+            return k.value+(next.value-k.value)*k.curveValue(phase)
         }
-        return keys[keys.count - 1].value
+    }
+
+    /// Weighted harmonic slopes on a nonuniform clock (monotone cubic
+    /// Hermite). A local extremum has zero tangent, adjoining smooth segments
+    /// share the same derivative and neither can ring outside its endpoints.
+    private func neighborValue(_ i:Int, phase u:Double) -> Double {
+        let left = keys[i], right = keys[i+1]
+        let h = right.time-left.time
+        func slope(_ j:Int) -> Double {
+            guard j > 0, j+1 < keys.count else { return (right.value-left.value)/h }
+            let p = keys[j-1], k = keys[j], n = keys[j+1]
+            let a = k.time-p.time, b = n.time-k.time
+            guard a > 1e-9, b > 1e-9 else { return 0 }
+            let first = (k.value-p.value)/a, last = (n.value-k.value)/b
+            guard first != 0, last != 0, first.sign == last.sign else { return 0 }
+            let w1 = 2*b+a, w2 = b+2*a
+            let m = (w1+w2)/(w1/first+w2/last)
+            return m.isFinite ? m : 0
+        }
+        let smooth = u*u*(3-2*u)
+        let tangent = h*u*(1-u)*((1-u)*slope(i)-u*slope(i+1))
+        let value = left.value+(right.value-left.value)*smooth+tangent
+        return min(max(left.value,right.value),max(min(left.value,right.value),value))
     }
 
     private func applyModifier(_ mod: TrackModifier, base: Double, t: Double) -> Double {
-        guard let first = keys.first, let last = keys.last, last.time > first.time else { return base }
+        guard t.isFinite, let first = keys.first, let last = keys.last,
+              last.time > first.time else { return base }
         switch mod {
         case .oscillate:
             let span = last.time - first.time
             let phase = ((t - first.time) / span).truncatingRemainder(dividingBy: 2)
-            let tt = first.time + (phase < 0 ? phase + 2 : phase) * (phase < 1 ? 1 : 1) * span
-            let mirrored = phase >= 1
-            let sampled = sample(at: mirrored ? first.time + (2 - phase) * span : tt)
-            return sampled
+            guard phase.isFinite else { return base }
+            let wrapped = phase < 0 ? phase + 2 : phase
+            return sample(at:first.time + (wrapped >= 1 ? 2 - wrapped : wrapped) * span)
         case .bounce(let decay):
             // Replay the key span back and forth, shrinking by `decay` every cycle.
             let span = last.time - first.time
             guard span > 0 else { return base }
             let cycle = max(0, (t - first.time)) / span
+            guard cycle.isFinite else { return base }
             let whole = floor(cycle)
             let frac = cycle - whole
-            let mirrored = Int(whole) % 2 == 1
+            // Never convert an externally sampled or down-scaled clock to
+            // Int here: finite values above Int.max are valid Doubles.
+            let mirrored = whole.truncatingRemainder(dividingBy:2) == 1
             let tt = first.time + (mirrored ? 1 - frac : frac) * span
             let start = sample(at: first.time)
             let v = sample(at: tt)
@@ -156,7 +367,14 @@ public struct Track: Codable, Hashable {
             let env = cycle <= 1 ? 1 : pow(max(0.05, 1 - decay), cycle - 1)
             return start + (v - start) * env
         case .noise(let amplitude, let seed):
-            var rng = SeededRandom(seed: seed &+ Int(t * 12))
+            let offset = noiseClockOffset ?? 0
+            let phase = (t + offset) * 12
+            // An exact tick can land a few ULPs below the integer after
+            // subtracting and restoring a placement's late start time.
+            let epsilon = min(1e-8,48 * max(t.ulp, offset.ulp, phase.ulp))
+            let tick = abs(phase - phase.rounded()) <= epsilon ? phase.rounded() : phase.rounded(.towardZero)
+            guard let cell = Int(exactly: tick) else { return base }
+            var rng = SeededRandom(seed: seed &+ cell)
             return base + rng.range(-1, 1) * amplitude
         case .smooth:
             let dt = 1.0 / 60.0
@@ -171,9 +389,15 @@ public struct Track: Codable, Hashable {
     /// Insert or replace (within 1/60 s). Non-finite input is ignored so a bad plan cannot poison the track.
     public mutating func setKey(time: Double, value: Double, easing: Easing = .easeInOut, cp1: Vec2? = nil, cp2: Vec2? = nil) {
         guard time.isFinite, value.isFinite, time >= 0, time < 1_000_000 else { return }
-        if let i = keys.firstIndex(where: { abs($0.time - time) < 1.0 / 60.0 }) {
+        // Prefer the exact key even when an earlier key is less than one frame
+        // away (e.g. two manually placed keys around a cut).
+        let near = keys.firstIndex(where: { abs($0.time - time) < 1.0 / 60.0 })
+        if let first = near {
+            let i = abs(keys[first].time - time) <= 1e-8 ? first :
+                (keys[first...].firstIndex(where: { abs($0.time - time) <= 1e-8 }) ?? first)
             keys[i].value = value
             keys[i].easing = easing
+            keys[i].curveWindow = nil
             if easing == .bezier { keys[i].cp1 = cp1 ?? keys[i].cp1; keys[i].cp2 = cp2 ?? keys[i].cp2 }
             return
         }
@@ -190,22 +414,24 @@ public struct Track: Codable, Hashable {
     }
 
     public mutating func update(id: UUID, easing: Easing) {
-        if let i = keys.firstIndex(where: { $0.id == id }) { keys[i].easing = easing }
+        if let i = keys.firstIndex(where: { $0.id == id }) { keys[i].easing = easing; keys[i].curveWindow = nil }
     }
 
     /// Moves a key to a new time, dropping another key that already sits there.
     public mutating func retime(id: UUID, to time: Double) {
         guard time.isFinite else { return }
         guard let i = keys.firstIndex(where: { $0.id == id }) else { return }
-        let k = keys[i]
+        var k = keys[i]
         keys.remove(at: i)
         keys.removeAll { abs($0.time - time) < 1.0 / 120.0 }
-        keys.append(Keyframe(id: k.id, time: max(0, time), value: k.value, easing: k.easing, cp1: k.cp1, cp2: k.cp2))
+        k.time = max(0, time)
+        keys.append(k)
         keys.sort { $0.time < $1.time }
     }
 
     public mutating func update(id: UUID, cp1: Vec2?, cp2: Vec2?) {
         if let i = keys.firstIndex(where: { $0.id == id }) {
+            if cp1 != nil || cp2 != nil { keys[i].curveWindow = nil; keys[i].motion = nil }
             if let cp1 { keys[i].cp1 = Vec2(max(0, min(1, cp1.x)), max(-1, min(2, cp1.y))) }
             if let cp2 { keys[i].cp2 = Vec2(max(0, min(1, cp2.x)), max(-1, min(2, cp2.y))) }
         }
@@ -213,7 +439,16 @@ public struct Track: Codable, Hashable {
 
     @discardableResult
     public mutating func remove(id: UUID) -> Bool {
-        if let i = keys.firstIndex(where: { $0.id == id }) { keys.remove(at: i); return true }
+        if let i = keys.firstIndex(where: { $0.id == id }) {
+            // Undo a split locally when adjacent windows belong to the same curve.
+            if i > 0, let left = keys[i - 1].curveWindow, let right = keys[i].curveWindow,
+               left.y == right.x, keys[i - 1].easing == keys[i].easing,
+               keys[i - 1].cp1 == keys[i].cp1, keys[i - 1].cp2 == keys[i].cp2 {
+                keys[i - 1].curveWindow = left.x == 0 && right.y == 1 ? nil : Vec2(left.x, right.y)
+            }
+            keys.remove(at: i)
+            return true
+        }
         return false
     }
 

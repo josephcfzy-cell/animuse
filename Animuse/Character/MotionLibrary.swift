@@ -252,10 +252,11 @@ public enum MotionLibrary {
             for i in 0...steps {
                 let t = t0 + Double(i) * period / 4
                 let phi = Double(i) * .pi / 2
+                // Keep each bone in one channel: a knee sample keyed by a thigh ID
+                // would overwrite the opposite-signed hip swing at every stride.
                 for b in thighs {
                     let m = mirror(b)
                     thighK[b.id, default: []].append(KF(t, amp * sin(phi) * m, .easeInOut))
-                    shinK[b.id, default: []].append(KF(t, (run ? 30.0 : 14.0) * k * m * max(0, -sin(phi - .pi / 2)), .easeInOut))
                 }
                 for b in shins {
                     let m = mirror(b)

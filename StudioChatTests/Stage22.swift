@@ -1,0 +1,145 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+private final class Router22Transport: URLProtocol {
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let client, let url = request.url, url.host == "example.invalid",
+              let data = request.httpBody,
+              let obj = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let msgs = obj["messages"] as? [[String:Any]],
+              let sys = obj["system"] as? String ?? msgs.first(where: { $0["role"] as? String == "system" })?["content"] as? String,
+              let prompt = msgs.first(where:{ $0["role"] as? String == "user" })?["content"] as? String,
+              prompt == "帮我把天空的底色改成深蓝 #123456" else {
+            client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return
+        }
+        let response:String
+        if sys.contains("Select ordered document-edit") && sys.contains("point_bend") && sys.contains("command.duplicate") {
+            response = #"{"tools":["background"],"reply":""}"#
+        } else if sys.contains("authorized: background.") && sys.contains("- background:") && !sys.contains("- point_bend:") {
+            response = url.path.contains("/bad/") ? #"{"actions":[{"preset":"wave"}]}"# :
+                ##"{"actions":[{"preset":"background","color":"#123456"}]}"##
+        } else { client.urlProtocol(self,didFailWithError:URLError(.badServerResponse)); return }
+        let body:[String:Any] = url.path.hasSuffix("/messages") ?
+            ["content":[["type":"text","text":response]]] : ["choices":[["message":["content":response]]]]
+        let reply = try! JSONSerialization.data(withJSONObject:body)
+        client.urlProtocol(self,didReceive:HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!,cacheStoragePolicy:.notAllowed)
+        client.urlProtocol(self,didLoad:reply)
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func stage22() async throws -> Set<String> {
+        var p = Project(name:"色卡")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        let bounds = Rect(center:Vec2(100,85),size:Vec2(120,90))
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#23354C",commands:Shapes.rect(bounds))])
+        p.layers = [Layer(name:"星",kind:.vector,art:art,pivot:bounds.center,bounds:bounds)]
+        let surface = MeshStage.Surface(width:4,height:1,rgba:Data([255,0,0,255,0,0,128,128,0,0,0,0,255,0,0,255]))
+        let dominant = try SwatchBook.dominant(surface)
+        check(dominant == ["#FF0000","#0000FF"],"22 unpremultiply and discard invisible colors")
+        let source = p
+        let before = try JSONEncoder().encode(p)
+        let old = try JSONDecoder().decode(Project.self,from:before)
+        check(old.swatchBook == nil && old == p,"22 legacy document")
+        let steps = [
+            "新建色板 夜景 #102030 #FBA842 #FAECCC","提取色板 暮色 来自 星","选用色板 夜景",
+            "色板上色 星 0 填充 夜景 1","替换色板 夜景 #173D63 #FFBA50","删除色板 暮色",
+            "基准节点扰动 星 0:1,2 半径 6 种子 17","第1秒横向弯曲 星 0:全部 45度"
+        ]
+        var proven = Set<String>()
+        for prompt in steps {
+            guard let parsed = StudioPhrases.plan(prompt), parsed.actions.count == 1 else {
+                check(false,"22 parse " + prompt); continue
+            }
+            let checked = StudioActions.checkedModelPlan(parsed,prompt:prompt)
+            let proposal = PreparedPlan(checked,project:p,at:0)
+            let epoch = UUID()
+            var history = History()
+            guard let review = StudioReview(proposal,original:p,epoch:epoch,revision:11,request:prompt,at:0,inChat:true,wasPlaying:false),
+                  review.accept(current:p,time:0,epoch:epoch,revision:12,history:&history) == nil, !history.canUndo,
+                  let changed = review.accept(current:p,time:0,epoch:epoch,revision:11,history:&history) else {
+                check(false,"22 commit " + prompt + checked.reply); continue
+            }
+            try ProjectFile.validate(changed)
+            let restored = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(changed))
+            check(restored == changed && history.undo(current:changed,time:0)?.0 == p,"22 reopen + undo " + prompt)
+            if checked.actions.first?.preset == "point_noise" {
+                check(PreparedPlan(checked,project:p,at:0).editedProject == changed,"22 deterministic noise")
+            }
+            p = restored
+            proven.insert(parsed.actions[0].preset)
+        }
+        check(p.swatchBook?.current?.colors == ["#173D63","#FFBA50"] && p.swatchBook?.palettes.count == 1 &&
+              p.layers[0].art?.shapes.first?.fillHex == "#FBA842","22 swatches do not silently recolor art")
+        check(p.layers[0].art != source.layers[0].art && p.layers[0].pointAnimation?.key(at:1) != nil,"22 rest and keyed geometry")
+        var q = p
+        do { try SwatchBook.apply(.paint("夜景",0,p.layers[0].id,[0,77],stroke:false),in:&q); check(false,"22 invalid shape") }
+        catch { check(p == q,"22 atomic rejection") }
+        let call = ##"工具调用 {"request":"新建色板 夜景 #102030","actions":[{"preset":"swatch_new","target":"夜景","text":"#102030"}]}"##
+        check(StudioBridge.literal(call)?.actions.first?.preset == "swatch_new","22 literal accepted")
+        for bad in [call.replacingOccurrences(of:"swatch_new",with:"export"),
+                    call.replacingOccurrences(of:"\"target\":",with:"\"other\":1,\"target\":"),
+                    call.replacingOccurrences(of:"\"actions\":",with:"\"clearFirst\":true,\"actions\":"),
+                    call.replacingOccurrences(of:"夜景 #102030",with:"夜景 #111111")] {
+            check(StudioBridge.literal(bad)?.actions.isEmpty == true,"22 reject mixed, mismatched or invalid calls")
+        }
+        let entries = StudioDirectory.items
+        check(entries.allSatisfy { !$0.prompt.isEmpty } && Set(entries.map(\.id)).count == entries.count,"22 unique directory and usable drafts")
+        check(StudioBridge.documentIDs == Set(StudioToolScope.contracts.keys),"22 every document action has an ordered contract")
+        for entry in entries where [.panel,.command,.desk,.media,.file,.inspect].contains(entry.group) {
+            let text = StudioDirectory.sample(entry)
+            check(text != nil,"22 local request roundtrip " + entry.id)
+        }
+        let wrong = #"本机工具 {"tool":"command.duplicate","request":"执行编辑命令 save"}"#
+        check(StudioDirectory.localRequest(wrong)?.actions.isEmpty == true,"22 never confuse local identifiers")
+        for panel in StudioTool.allCases {
+            check(StudioDirectory.single["panel." + panel.rawValue] == panel.action,"22 panel " + panel.rawValue)
+        }
+        for command in EditorDesk.Command.allCases {
+            let item = StudioDiscovery.localPlan("执行编辑命令 " + command.rawValue)
+            check(item?.actions.first == StudioDesk.action("command",target:command.rawValue),"22 desk " + command.rawValue)
+        }
+        for malformed in [#"{"tools":["command.save","wave"]}"#,#"{"tools":["export"]}"#,#"{"tools":["bogus"]}"#] {
+            if case .stop(let result) = StudioBridge.selection(malformed,body:"给星上色") {
+                check(result.actions.isEmpty,"22 selector refused")
+            } else { check(false,"22 invalid selection accepted") }
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Router22Transport.self]
+        let session = URLSession(configuration:config)
+        defer { session.invalidateAndCancel() }
+        for provider in [CloudProvider.openAI,.anthropic] {
+            for mode in ["good","bad"] {
+                let cloud = CloudPlanner(baseURL:"https://example.invalid/\(mode)/v1",apiKey:"fixture",model:"test",provider:provider,session:session)
+                let plan = try await cloud.plan(prompt:"智能编排：帮我把天空的底色改成深蓝 #123456",context:PlannerContext(project:p))
+                check(plan.actions.map(\.preset) == (mode == "good" ? ["background"] : []),"22 two-stage mock \(provider) \(mode)")
+            }
+        }
+        #if ANIMUSE_CONTROLLER_HOST
+        let vm = AppModel()
+        vm.project = source; vm.plannerKind = .cloud
+        await vm.sendChat(call)
+        if let review = vm.pendingStudioReview {
+            check(vm.lookupCount == 0 && vm.project == source,"22 local-only JSON")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project.swatchBook?.selected == "夜景","22 reviewed literal")
+        } else { check(false,"22 missing literal review") }
+        vm.selection = .layer(source.layers[0].id)
+        for outcome in ["cancel","stale","accept"] {
+            await vm.sendChat("执行编辑命令 duplicate")
+            guard let handoff = vm.pendingStudioHandoff else { check(false,"22 missing typed handoff"); break }
+            if outcome == "stale" { vm.selection = .none }
+            vm.finishStudioHandoff(handoff,confirm:outcome != "cancel")
+            check(vm.project.layers.count == (outcome == "accept" ? 2 : 1) && vm.lookupCount == 0,"22 duplicate " + outcome)
+            vm.selection = .layer(source.layers[0].id)
+        }
+        #endif
+        return proven
+    }
+}

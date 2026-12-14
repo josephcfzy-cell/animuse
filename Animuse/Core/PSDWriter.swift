@@ -1,8 +1,8 @@
 import Foundation
 
 /// Layered PSD writer (8/16-bit RGB, raw channel data, pascal + 'luni' names, layer groups via
-/// section dividers). The composite preview is a transparent canvas; Photoshop / Affinity / Clip Studio
-/// read the layers fine.
+/// section dividers). A supplied merged preview is premultiplied BGRA from the renderer; the
+/// legacy no-preview entry point retains its original three-channel byte layout.
 public enum PSDWriter {
     public enum Section { case folderOpen, folderClosed, sectionEnd }
 
@@ -18,6 +18,9 @@ public enum PSDWriter {
         public var rgba: [UInt8]
         /// Non-nil for group folder / section-end markers (no pixels).
         public var section: Section?
+        /// Optional stable identity and four-byte Photoshop blend key for frame delivery.
+        public var layerID: UInt32?
+        var blendKey = "norm"
         /// Adjustment layer key (curv/levl/hue2…) – written as a pixel-less record.
         public var adjustment: String?
         public init(name: String, width: Int, height: Int, left: Int, top: Int, opacity: UInt8 = 255, visible: Bool = true, rgba: [UInt8], section: Section? = nil, adjustment: String? = nil) {
@@ -41,13 +44,23 @@ public enum PSDWriter {
     }
 
     public static func write(layers: [Layer], canvas: (width: Int, height: Int), depth: Int = 8) -> Data {
+        write(layers: layers, canvas: canvas, depth: depth, mergedBGRA: nil)
+    }
+
+    static func write(layers: [Layer], canvas: (width: Int, height: Int), depth: Int,
+                      mergedBGRA: [UInt8]?) -> Data {
+        let preview = mergedBGRA != nil
+        func identity(_ layer: Layer) -> [UInt8] {
+            guard let id = layer.layerID else { return [] }
+            return Array("8BIMlyid".utf8) + be32(4) + be32(Int(id))
+        }
         let bps = depth == 16 ? 2 : 1
         var out: [UInt8] = []
         // header
         out += Array("8BPS".utf8)
         out += be16(1)
         out += [0, 0, 0, 0, 0, 0]
-        out += be16(3)
+        out += be16(preview ? 4 : 3)
         out += be32(canvas.height)
         out += be32(canvas.width)
         out += be16(depth)
@@ -55,7 +68,7 @@ public enum PSDWriter {
         out += be32(0)  // colour mode data
         out += be32(0)  // image resources
         // layer & mask section
-        var records: [UInt8] = be16(layers.count)
+        var records: [UInt8] = be16(preview ? -layers.count : layers.count)
         var channelData: [UInt8] = []
         for l in layers {
             if let adj = l.adjustment {
@@ -80,7 +93,7 @@ public enum PSDWriter {
                 extra += Array("8BIM".utf8)
                 extra += Array("luni".utf8)
                 extra += be32(luni.count)
-                extra += luni
+                extra += luni + identity(l)
                 records += be32(extra.count) + extra
                 continue
             }
@@ -93,15 +106,14 @@ public enum PSDWriter {
                 }
                 records += Array("8BIM".utf8)
                 records += Array((section == .sectionEnd ? "norm" : "pass").utf8)
-                records += [255, 0, section == .folderClosed ? 2 : 0, 0]
+                records += [l.opacity, 0, l.visible ? 0 : 2, 0]
                 let title = section == .sectionEnd ? "" : l.name
                 let nb = Array(title.utf8.prefix(255))
                 var pascal = [UInt8(nb.count)] + nb
                 while pascal.count % 4 != 0 { pascal.append(0) }
                 var lsct: [UInt8] = []
-                lsct += be32(1)
                 lsct += be32(section == .folderOpen ? 1 : (section == .folderClosed ? 2 : 3))
-                if section != .sectionEnd { lsct += Array("8BIM".utf8) + Array("norm".utf8) }
+                if section != .sectionEnd { lsct += Array("8BIM".utf8) + Array(l.blendKey.utf8) }
                 let units = Array(title.utf16)
                 var luni = be32(units.count)
                 for u in units { luni += be16(Int(u)) }
@@ -117,7 +129,7 @@ public enum PSDWriter {
                 extra += Array("8BIM".utf8)
                 extra += Array("luni".utf8)
                 extra += be32(luni.count)
-                extra += luni
+                extra += luni + identity(l)
                 records += be32(extra.count) + extra
                 continue
             }
@@ -134,7 +146,7 @@ public enum PSDWriter {
                 channelData += be16(0) + p
             }
             records += Array("8BIM".utf8)
-            records += Array("norm".utf8)
+            records += Array(l.blendKey.utf8)
             records += [l.opacity, 0, l.visible ? 0 : 2, 0]
             let nb = Array(l.name.utf8.prefix(255))
             var pascal = [UInt8(nb.count)] + nb
@@ -150,14 +162,42 @@ public enum PSDWriter {
             extra += Array("8BIM".utf8)
             extra += Array("luni".utf8)
             extra += be32(luni.count)
-            extra += luni
+            extra += luni + identity(l)
             records += be32(extra.count) + extra
         }
-        let layerInfo = records + channelData
-        let section = be32(layerInfo.count) + layerInfo + be32(0)
-        out += be32(section.count) + section
-        // composite: transparent, raw
-        out += be16(0) + [UInt8](repeating: 0, count: canvas.width * canvas.height * 3 * bps)
+        let infoLength = records.count + channelData.count
+        // Photoshop's 16-bit table belongs in global tagged layer information.
+        // Do not emit a second, conflicting 8-bit layer list.
+        if depth == 16 && preview {
+            let pad = (4 - infoLength % 4) % 4
+            out += be32(20 + infoLength + pad)
+            out += be32(0) + be32(0) + Array("8BIMLr16".utf8) + be32(infoLength)
+            out += records
+            out += channelData
+            out += [UInt8](repeating: 0, count: pad)
+        } else {
+            out += be32(8 + infoLength) + be32(infoLength)
+            out += records
+            out += channelData
+            out += be32(0)
+        }
+        out += be16(0)
+        let n = canvas.width * canvas.height
+        if let mergedBGRA {
+            // PSD merged RGB has a white matte. Keep the fourth channel
+            // unmodified; layer planes above carry *straight* RGB instead.
+            out.reserveCapacity(out.count + n * 4 * bps)
+            for k in [2, 1, 0, 3] {
+                for j in 0..<n {
+                    let i = j * 4, alpha = mergedBGRA[i+3]
+                    let v = k == 3 ? alpha : min(mergedBGRA[i+k], alpha) + (255-alpha)
+                    out.append(v)
+                    if bps == 2 { out.append(v) }
+                }
+            }
+        } else {
+            out += [UInt8](repeating: 0, count: n * 3 * bps)
+        }
         return Data(out)
     }
 

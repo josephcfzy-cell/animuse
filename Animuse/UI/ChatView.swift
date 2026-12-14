@@ -6,30 +6,39 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @EnvironmentObject var vm: AppModel
     @StateObject private var voice = VoiceInput()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var resumeVoicePlayback: UUID?
+    @State private var resumeProjectPlayback: UUID?
+    @State private var showShortFilm = false
+    @State private var resumeFilmPlayback: UUID?
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotos = false
     @State private var showFile = false
     @State private var fileTypes: [UTType] = [.image]
     @State private var fileAllowsMany = false
     @State private var fileKind = "psd"
+    @State private var importEpoch: UUID?
     @State private var pinchBase = 1.0
     @State private var pinching = false
     @State private var rotationBase = 0.0
     @State private var rotating = false
-    @State private var panBase: Vec2?
-    @State private var panScale: Double = 1
+    @State private var panBase: AppModel.ViewState?
     @FocusState private var inputFocused: Bool
 
-    var body: some View {
+    private var workspace: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
             stage
-            VStack(spacing: 0) {
-                topBar
-                Spacer()
-                centerHint
-                Spacer()
-                bottomBar
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    if !inputFocused || geo.size.height >= 176 {
+                        topBar
+                    }
+                    Spacer(minLength: 0)
+                    bottomBar(height: geo.size.height)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
         }
         .tint(Theme.accent)
@@ -42,6 +51,26 @@ struct ChatView: View {
             if !vm.onboardingSeen && !automated { vm.showOnboarding = true }
         }
         .onChange(of: vm.keyboardDismissRequest) { _, _ in inputFocused = false }
+        .onChange(of: vm.documentEpoch) { _, _ in
+            cancelVoice()
+            importEpoch = nil
+            photoItem = nil
+            showPhotos = false
+            showFile = false
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { cancelVoice() } }
+        .onChange(of: voiceObscured) { _, obscured in if obscured { cancelVoice() } }
+        .onChange(of: inputFocused) { _, focused in if focused { voice.cancel() } }
+        .onChange(of: voice.isPreparing || voice.isListening) { _, busy in if !busy { resumeVoiceIfNeeded() } }
+        .onDisappear { cancelVoice() }
+        .alert("语音输入", isPresented: Binding(get: { voice.errorMessage != nil },
+                                              set: { if !$0 { voice.clearError() } })) {
+            Button("好", role: .cancel) { voice.clearError() }
+        } message: { Text(voice.errorMessage ?? "") }
+    }
+
+    private var presentationHost: some View {
+        workspace
         .task { await vm.runPreviewIfRequested() }
         .sheet(isPresented: $vm.showOnboarding, onDismiss: { vm.onboardingSeen = true }) {
             OnboardingSheet { vm.onboardingSeen = true }.environmentObject(vm)
@@ -51,55 +80,114 @@ struct ChatView: View {
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             vm.debugDump()
         }
-        .sheet(isPresented: $vm.showChatSettings, onDismiss: { vm.resumeAfterSettings() }) { ChatSettingsSheet().environmentObject(vm) }
+        .modifier(StudioReviewPresenter(advanced: false))
+        .sheet(isPresented: $vm.showChatSettings, onDismiss: settingsClosed) { ChatSettingsSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatLog) { ChatLogSheet().environmentObject(vm) }
-        .sheet(isPresented: $vm.showChatProjects) { DocumentSheet().environmentObject(vm) }
+        .sheet(isPresented: $vm.showChatProjects, onDismiss: projectsClosed) { DocumentSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showDiagLog) { DiagLogSheet().environmentObject(vm) }
+        .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) {
+            ShortFilmSheet().environmentObject(vm)
+        }
         .fullScreenCover(isPresented: $vm.showAdvanced) {
             ContentView().environmentObject(vm)
         }
-        .onChange(of: vm.chatImportKind) { _, kind in
-            guard !kind.isEmpty else { return }
-            fileKind = kind
-            switch kind {
-            case "image":
-                photoItem = nil
-                showPhotos = true
-            case "psd":
-                fileTypes = [UTType(filenameExtension: "psd") ?? .data]; fileAllowsMany = false; showFile = true
-            case "video":
-                fileTypes = [.movie, .video]; fileAllowsMany = false; showFile = true
-            case "audio":
-                fileTypes = [.audio]; fileAllowsMany = false; showFile = true
-            case "sequence":
-                fileTypes = [.image]; fileAllowsMany = true; showFile = true
-            case "svg":
-                fileTypes = [UTType.svg]; fileAllowsMany = false; showFile = true
-            default:
-                break
+    }
+
+    var body: some View {
+        presentationHost
+            .onChange(of: vm.chatImportKind) { _, kind in beginImport(kind) }
+            .onChange(of: photoItem) { _, item in importPhoto(item) }
+            .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
+            .fileImporter(isPresented: $showFile, allowedContentTypes: fileTypes,
+                          allowsMultipleSelection: fileAllowsMany) { result in
+                finishFileImport(result)
             }
-            vm.chatImportKind = ""
+    }
+
+    // MARK: Import presentation
+
+    private func beginImport(_ kind: String) {
+        guard !kind.isEmpty else { return }
+        defer { vm.chatImportKind = "" }
+        fileKind = kind
+        importEpoch = vm.documentEpoch
+        if kind == "image" {
+            photoItem = nil
+            showPhotos = true
+            return
         }
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task {
-                let data = try? await item.loadTransferable(type: Data.self)
-                await MainActor.run {
-                    if let data, let img = UIImage(data: data) { vm.chatImportedImage(img) }
-                    photoItem = nil
-                }
-            }
+        switch kind {
+        case "psd": fileTypes = [UTType(filenameExtension: "psd") ?? .data]
+        case "video": fileTypes = [.movie, .video]
+        case "audio": fileTypes = [.audio]
+        case "sequence": fileTypes = [.image]
+        case "svg": fileTypes = [UTType.svg]
+        default: return
         }
-        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
-        .fileImporter(isPresented: $showFile, allowedContentTypes: fileTypes, allowsMultipleSelection: fileAllowsMany) { result in
-            guard case .success(let urls) = result, !urls.isEmpty else { return }
+        fileAllowsMany = kind == "sequence"
+        showFile = true
+    }
+
+    private func importPhoto(_ item: PhotosPickerItem?) {
+        guard let item, let epoch = importEpoch else { return }
+        Task { @MainActor in
+            let data = try? await item.loadTransferable(type: Data.self)
+            // A slow iCloud photo must not land in a new document or
+            // overwrite a more recent photo selected in the same window.
+            guard vm.documentEpoch == epoch, photoItem == item else { return }
+            photoItem = nil
+            if let data, let image = UIImage(data: data) { vm.chatImportedImage(image) }
+            else { vm.showToast("无法读取所选照片，请换一张再试。", error: true) }
+        }
+    }
+
+    private func finishFileImport(_ result: Result<[URL], Error>) {
+        guard importEpoch == vm.documentEpoch else { return }
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
             if fileKind == "sequence" {
                 vm.importSequence(urls: urls, hold: 2)
-                vm.assistantNote("序列帧加进来了，按文件名顺序播放。")
-            } else if let url = urls.first {
-                vm.chatImportedFile(kind: fileKind, url: url)
+                vm.assistantNote("正在按文件名顺序导入序列帧。")
+            } else {
+                vm.chatImportedFile(kind: fileKind, url: first)
+            }
+        case .failure(let error):
+            let reason = error as NSError
+            if reason.domain != NSCocoaErrorDomain || reason.code != NSUserCancelledError {
+                vm.showToast(error.localizedDescription, error: true)
             }
         }
+    }
+
+    private func settingsClosed() {
+        // Present Projects only after Settings is gone. Don't restart the
+        // previous document while a different one is being opened.
+        if vm.pendingAfterSettings == "projects", vm.wasPlayingBeforeSettings {
+            resumeProjectPlayback = vm.documentEpoch
+        }
+        vm.resumeAfterSettings()
+    }
+
+    private func projectsClosed() {
+        defer { resumeProjectPlayback = nil }
+        guard resumeProjectPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
+        vm.play()
+    }
+
+    private func openShortFilm() {
+        let resume = vm.isPlaying || resumeVoicePlayback == vm.documentEpoch
+        inputFocused = false
+        cancelVoice()
+        resumeFilmPlayback = resume ? vm.documentEpoch : nil
+        vm.pause()
+        showShortFilm = true
+    }
+
+    private func shortFilmClosed() {
+        defer { resumeFilmPlayback = nil }
+        guard resumeFilmPlayback == vm.documentEpoch, scenePhase == .active, !vm.isPlaying else { return }
+        vm.play()
     }
 
     // MARK: Stage (view only – nothing here edits the scene)
@@ -112,6 +200,10 @@ struct ChatView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { vm.fitView() }
+            .onTapGesture { inputFocused = false }
+            .accessibilityElement()
+            .accessibilityLabel("动画预览")
+            .accessibilityAction(named: "适合画布") { vm.fitView() }
             .simultaneousGesture(MagnifyGesture()
                 .onChanged { v in
                     if !pinching { pinching = true; pinchBase = vm.viewZoom }
@@ -126,11 +218,13 @@ struct ChatView: View {
                 .onEnded { _ in rotating = false })
             .gesture(DragGesture(minimumDistance: 14)
                 .onChanged { v in
-                    let st = vm.viewState(pose: vm.pose, size: geo.size)
-                    if panBase == nil { panBase = vm.viewCenter ?? st.center; panScale = st.scale }
-                    let base = panBase ?? .zero
-                    vm.viewCenter = Vec2(base.x - Double(v.translation.width) / panScale,
-                                         base.y - Double(v.translation.height) / panScale)
+                    if panBase == nil { panBase = vm.viewState(pose: vm.pose, size: geo.size) }
+                    guard let base = panBase else { return }
+                    // Convert the displacement through the original inverse
+                    // transform, including rotation, instead of only its scale.
+                    let start = base.world(fromScreen: Vec2(v.startLocation.x, v.startLocation.y))
+                    let end = base.world(fromScreen: Vec2(v.location.x, v.location.y))
+                    vm.viewCenter = base.center + (start - end)
                 }
                 .onEnded { _ in panBase = nil })
             .clipped()
@@ -140,144 +234,280 @@ struct ChatView: View {
     // MARK: Chrome
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            Circle().fill(vm.chatBusy ? Theme.accent : Theme.green).frame(width: 8, height: 8)
-            Text(vm.documentName.isEmpty ? "Animuse" : vm.documentName)
-                .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 8)
-            if vm.exportProgress != nil { ProgressView(value: vm.exportProgress ?? 0).frame(width: 54) }
-            if let url = vm.exportResult {
-                ShareLink(item: url) {
-                    Image(systemName: "square.and.arrow.up").font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.text).frame(width: 38, height: 38)
-                        .background(.ultraThinMaterial, in: Circle())
+        AnimuseGlassGroup(spacing: 4) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle().fill(vm.chatBusy ? Theme.accent : Theme.green)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(vm.documentName.isEmpty ? "Animuse" : vm.documentName)
+                            .font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                        if let progress = vm.exportProgress {
+                            ProgressView(value: progress)
+                                .frame(maxWidth: 120)
+                                .accessibilityLabel("导出进度")
+                        }
+                    }
                 }
+                .padding(.horizontal, 13)
+                .frame(minHeight: 44)
+                .animuseGlass()
+                .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    if vm.exportProgress != nil {
+                        actionButton("xmark.circle", title: "取消导出") { vm.cancelExport() }
+                    }
+                    if let url = vm.exportResult {
+                        ShareLink(item: url) {
+                            chatIcon("square.and.arrow.up").foregroundStyle(Theme.accent)
+                        }
+                        .accessibilityLabel("分享导出结果")
+                    }
+                    actionButton("arrow.uturn.backward", title: "撤销", disabled: !vm.history.canUndo || vm.chatBusy) { vm.undo() }
+                    actionButton("arrow.uturn.forward", title: "重做", disabled: !vm.history.canRedo || vm.chatBusy) { vm.redo() }
+                    Divider().frame(height: 20)
+                    actionButton("slider.horizontal.3", title: "高级模式") { vm.pause(); vm.showAdvanced = true }
+                    actionButton("gearshape", title: "设置") { vm.openSettings() }
+                }
+                .animuseGlass()
             }
-            glass("arrow.uturn.backward", disabled: !vm.history.canUndo || vm.chatBusy) { vm.undo() }
-            glass("arrow.uturn.forward", disabled: !vm.history.canRedo || vm.chatBusy) { vm.redo() }
-            glass("slider.horizontal.3") { vm.pause(); vm.showAdvanced = true }
-            glass("gearshape") { vm.openSettings() }
         }
         .foregroundStyle(Theme.text)
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
-    private func glass(_ icon: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 16, weight: .semibold)).frame(width: 38, height: 38)
-                .background(.ultraThinMaterial, in: Circle())
-        }
-        .buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.35 : 1)
-        .accessibilityIdentifier("chat." + icon)
+    private func chatIcon(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.body.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 
-    @ViewBuilder private var centerHint: some View {
-        if vm.chatMessages.isEmpty && !vm.chatBusy && vm.previewScenario == nil {
-            VStack(spacing: 10) {
-                Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(Theme.accent)
-                Text("说一句话，角色就会动").font(.title2.weight(.semibold)).foregroundStyle(Theme.text)
+    private func actionButton(_ icon: String, title: String, disabled: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) { chatIcon(icon) }
+            .buttonStyle(.plain)
+            .disabled(disabled).opacity(disabled ? 0.4 : 1)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("chat." + icon)
+    }
+
+    // Leave the center of the stage free so that the sample can be seen and
+    // manipulated even before the first message.
+    private var firstPrompt: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles").font(.title2).foregroundStyle(Theme.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("说一句话，角色就会动").font(.headline).foregroundStyle(Theme.text)
                 Text("比如：挥挥手，然后跳两下").font(.subheadline).foregroundStyle(Theme.secondary)
             }
-            .padding(.horizontal, 28).padding(.vertical, 26)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 40)
-            .allowsHitTesting(false)
         }
+        .padding(.horizontal, 18).padding(.vertical, 12)
+        .animuseGlass(cornerRadius: 22)
+        .allowsHitTesting(false)
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 10) {
-            if vm.chatBusy {
+    private func bottomBar(height: CGFloat) -> some View {
+        let compact = height < 500 || inputFocused
+        let compressed = height < 225
+        return VStack(spacing: compact ? 6 : 10) {
+            if let toast = vm.toast, !compressed {
+                ToastView(text: toast, error: vm.toastIsError)
+            } else if vm.chatBusy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在制作…").font(.footnote).foregroundStyle(Theme.secondary)
+                    Text("正在制作…").font(.footnote).foregroundStyle(Theme.text)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
+                .animuseGlass()
+                .allowsHitTesting(false)
             } else if vm.showReplyCard, let last = vm.chatMessages.last, last.role == .assistant {
-                replyCard(last.text).transition(.move(edge: .bottom).combined(with: .opacity))
+                replyCard(last.text, lines: compact ? 1 : 6)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            } else if !compact && vm.chatMessages.isEmpty && vm.previewScenario == nil {
+                firstPrompt
             }
-            ScrollView(.horizontal, showsIndicators: false) {
+            if !compressed || !inputFocused {
+                suggestions
+            }
+            composer(lineLimit: compressed ? 1 : compact ? 2 : 5)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: vm.chatBusy)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: vm.showReplyCard)
+        .padding(.horizontal, 12).padding(.bottom, compressed ? 2 : 8)
+        .frame(maxWidth: 760)
+    }
+
+    private var suggestions: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            AnimuseGlassGroup(spacing: 4) {
                 HStack(spacing: 8) {
+                    StudioDirectoryButton(draft:$vm.chatDraft).animuseGlass()
+                    Button(action: openShortFilm) {
+                        Label("AI 短片", systemImage: "film")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 14).frame(minHeight: 44)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .animuseGlass()
+                    .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
+                    .accessibilityIdentifier("chat.shortFilm")
+                    .accessibilityHint("预览分镜，确认后创建独立工程")
+                    Button {
+                        let clock = vm.project.frameClock
+                        guard let count = clock.count(seconds:vm.project.duration),
+                              let position = Int(exactly:floor(vm.currentTime*clock.rate + 1e-7)) else { return }
+                        let first = min(count-1,max(0,position))
+                        let last = min(count-1,first+359)
+                        sendFromComposer("像素审片 \(first)到\(last)帧")
+                    } label: {
+                        Label("像素审片",systemImage:"film.stack")
+                            .font(.footnote.weight(.medium)).foregroundStyle(Theme.text)
+                            .padding(.horizontal,14).frame(minHeight:44).contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain).animuseGlass()
+                    .disabled(!vm.chatDraft.isEmpty || vm.chatBusy || vm.isPlanning || vm.isRecording ||
+                              vm.baking || vm.renderQueue.isRunning || vm.exportTask != nil)
+                    .accessibilityIdentifier("chat.pictureQC")
+                    .accessibilityHint("从播放头起，检查最多 360 帧；确认后才开始渲染")
                     ForEach(vm.suggestions, id: \.self) { suggestion in
-                        Button { Task { await vm.sendChat(suggestion) } } label: {
-                            Text(suggestion).font(.footnote).foregroundStyle(Theme.text)
-                                .padding(.horizontal, 13).padding(.vertical, 8)
-                                .background(.ultraThinMaterial, in: Capsule())
+                        Button { sendFromComposer(suggestion) } label: {
+                            Text(suggestion)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Theme.text)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .animuseGlass()
+                        .disabled(vm.chatBusy)
                         .accessibilityIdentifier("chat.chip." + suggestion)
                     }
                 }
                 .padding(.horizontal, 2)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("描述你想要的动画…", text: $vm.chatDraft, axis: .vertical)
-                    .accessibilityIdentifier("chat.input")
-                    .lineLimit(1...5).font(.body).foregroundStyle(Theme.text)
-                    .focused($inputFocused).submitLabel(.send)
-                    .padding(.horizontal, 16).padding(.vertical, 11)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .onSubmit { Task { await vm.sendChat(vm.chatDraft) } }
-                Button { toggleVoice() } label: {
-                    Image(systemName: voice.isListening ? "waveform" : "mic.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(voice.isListening ? Theme.red : Theme.text)
-                        .frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.mic")
-                Button { Task { await vm.sendChat(vm.chatDraft) } } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.black)
-                        .frame(width: 44, height: 44).background(Theme.accent, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.send")
-                .disabled(vm.chatBusy || vm.chatDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-                .opacity(vm.chatBusy || vm.chatDraft.trimmingCharacters(in: .whitespaces).isEmpty ? 0.4 : 1)
-            }
         }
-        .animation(.easeInOut(duration: 0.22), value: vm.chatBusy)
-        .animation(.easeInOut(duration: 0.22), value: vm.showReplyCard)
-        .padding(.horizontal, 12).padding(.top, 18).padding(.bottom, 8)
-        .background(LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(0.92)], startPoint: .top, endPoint: .bottom)
-            .allowsHitTesting(false))
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func replyCard(_ text: String) -> some View {
+    private func composer(lineLimit: Int) -> some View {
+        let disabled = vm.chatBusy || vm.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(alignment: .bottom, spacing: 4) {
+            TextField("描述你想要的动画…", text: $vm.chatDraft, axis: .vertical)
+                .accessibilityIdentifier("chat.input")
+                .lineLimit(1...lineLimit).font(.body).foregroundStyle(Theme.text)
+                .focused($inputFocused).submitLabel(.send)
+                .padding(.leading, 14).padding(.vertical, 9)
+                .frame(minHeight: 44)
+                .onSubmit { sendFromComposer(vm.chatDraft) }
+            Button { toggleVoice() } label: {
+                chatIcon(voice.isListening ? "waveform" : (voice.isPreparing || voice.isFinishing ? "hourglass" : "mic.fill"))
+                    .foregroundStyle(voice.isListening ? Theme.red : Theme.text)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.mic")
+            .accessibilityLabel(voice.isPreparing ? "取消语音授权" : voice.isListening ? "停止语音输入" : voice.isFinishing ? "取消语音识别" : "开始语音输入")
+            .accessibilityHint(vm.chatDraft.isEmpty ? "识别完成后发送" : "识别结果追加到草稿")
+            Button { sendFromComposer(vm.chatDraft) } label: {
+                Image(systemName: "arrow.up")
+                    .font(.body.bold())
+                    .foregroundStyle(.black)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.accent, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.send")
+            .accessibilityLabel("发送")
+            .disabled(disabled)
+            .opacity(disabled ? 0.42 : 1)
+        }
+        .padding(5)
+        .animuseGlass(cornerRadius: 27)
+    }
+
+    private func replyCard(_ text: String, lines: Int) -> some View {
         Button { vm.showChatLog = true } label: {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "sparkles").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent).padding(.top, 2)
-                Text(text).font(.footnote).foregroundStyle(Theme.text).multilineTextAlignment(.leading).lineLimit(6)
+                Image(systemName: "sparkles").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).padding(.top, 2)
+                Text(text).font(.footnote).foregroundStyle(Theme.text).multilineTextAlignment(.leading).lineLimit(lines)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.up").font(.caption2).foregroundStyle(Theme.secondary)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityHint("打开完整对话记录")
+        .animuseGlass(cornerRadius: 18)
     }
 
     // MARK: Voice
 
+    private var voiceObscured: Bool {
+        vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showAdvanced || vm.showChatSettings || vm.showChatLog || vm.showChatProjects ||
+            vm.showDiagLog || vm.showOnboarding || showPhotos || showFile || showShortFilm
+    }
+
+    private func cancelVoice() {
+        resumeVoicePlayback = nil
+        voice.cancel()
+        voice.clearError()
+    }
+
+    private func resumeVoiceIfNeeded() {
+        defer { resumeVoicePlayback = nil }
+        guard resumeVoicePlayback == vm.documentEpoch, scenePhase == .active,
+              !voiceObscured, !vm.isPlaying else { return }
+        vm.play()
+    }
+
+    private func sendFromComposer(_ text: String) {
+        voice.cancel()
+        let epoch = vm.documentEpoch
+        Task {
+            guard vm.documentEpoch == epoch else { return }
+            await vm.sendChat(text)
+        }
+    }
+
     private func toggleVoice() {
-        if voice.isListening {
-            voice.stop()
-            if !vm.isPlaying { vm.play() }
-            return
-        }
+        if voice.isFinishing { voice.cancel(); return }
+        if voice.isListening || voice.isPreparing { voice.stop(); return }
         inputFocused = false
+        let epoch = vm.documentEpoch
+        let draft = vm.chatDraft
+        let hasDraft = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var lastDraft = draft
+        resumeVoicePlayback = vm.isPlaying ? epoch : nil
         vm.pause()
-        voice.start { partial in vm.chatDraft = partial } onFinal: { final in
-            vm.chatDraft = final
-            if !vm.isPlaying { vm.play() }
-            Task { await vm.sendChat(final) }
+        voice.start { [weak vm] partial in
+            guard let vm, vm.documentEpoch == epoch, vm.chatDraft == lastDraft else { return }
+            lastDraft = hasDraft ? draft + " " + partial : partial
+            vm.chatDraft = lastDraft
+        } onFinal: { [weak vm] final in
+            guard let vm, vm.documentEpoch == epoch, vm.chatDraft == lastDraft else { return }
+            vm.chatDraft = hasDraft ? draft + " " + final : final
+            // Never auto-send text that was already in the editor before dictation.
+            guard !hasDraft, !vm.chatBusy else { return }
+            Task { @MainActor in
+                guard vm.documentEpoch == epoch, vm.chatDraft == final else { return }
+                await vm.sendChat(final)
+            }
         }
+        if !voice.isPreparing && !voice.isListening { resumeVoiceIfNeeded() }
     }
 }
 
 /// Settings: which brain answers, the cloud key, projects, and the door to the manual editor.
 struct ChatSettingsSheet: View {
+    @State private var miMoSettings = false
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
 
@@ -304,13 +534,16 @@ struct ChatSettingsSheet: View {
                     }
                 } header: { Text("AI") }
                 Section {
-                    Button { dismiss(); vm.showChatProjects = true } label: { Label("我的工程", systemImage: "folder") }
+                    Button { vm.pendingAfterSettings = "projects"; dismiss() } label: { Label("我的工程", systemImage: "folder") }
                     Button { vm.saveCurrentDocument() } label: { Label("保存", systemImage: "tray.and.arrow.down") }
                     Button { vm.pause(); vm.pendingAfterSettings = "advanced"; dismiss() } label: {
                         Label("高级模式（手动 K 帧、笔刷、时间轴）", systemImage: "slider.horizontal.3")
                     }
                     Button { vm.pendingAfterSettings = "tour"; dismiss() } label: {
                         Label("新手引导", systemImage: "questionmark.circle")
+                    }
+                    Button { vm.pendingAfterSettings = "history"; dismiss() } label: {
+                        Label("对话历史", systemImage: "bubble.left.and.bubble.right")
                     }
                     Button { vm.pendingAfterSettings = "log"; dismiss() } label: {
                         Label("诊断日志", systemImage: "doc.text.magnifyingglass")
@@ -320,10 +553,22 @@ struct ChatSettingsSheet: View {
                 } footer: {
                     Text("Animuse " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
                 }
+                Section {
+                    Button { miMoSettings = true } label: {
+                        HStack {
+                            Label("小米 MiMo 配音", systemImage: "waveform")
+                            Spacer()
+                            Text(vm.miMoAPIKey.isEmpty ? "未设置" : vm.miMoVoice)
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("mimo.settings")
+                } header: { Text("短片声音") }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("设置")
+            .sheet(isPresented: $miMoSettings) { MiMoVoiceSettings().environmentObject(vm) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
         }

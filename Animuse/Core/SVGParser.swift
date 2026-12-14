@@ -1,7 +1,7 @@
 import Foundation
 
 /// Small dependency-free SVG reader: enough for LLM-generated artwork and simple icons.
-/// Supports path (M L H V C S Q T Z, arcs approximated by lines), circle, ellipse, rect, polygon,
+/// Supports path (M L H V C S Q T Z, rotated A/a arcs converted to cubic curves), circle, ellipse, rect, polygon,
 /// polyline, line, nested <g transform="…">, translate/scale/rotate/matrix/skew, fill/stroke/opacity.
 public enum SVGParser {
     public struct Group {
@@ -179,14 +179,20 @@ public enum SVGParser {
         var cmds: [PathCommand] = []
         var cur = Vec2.zero, start = Vec2.zero, lastKind: Character = " "
         var lastCubicControl: Vec2? = nil, lastQuadControl: Vec2? = nil
-        let tokens = tokenize(d)
+        var tokens = tokenize(d)
         var i = 0
         var cmd: Character = "M"
         func num() -> Double? { guard i < tokens.count, let v = finite(Double(tokens[i])) else { i += 1; return nil }; i += 1; return v }
+        // SVG permits adjacent arc flags and the following coordinate: "0115".
+        func flag() -> Bool? {
+            guard i < tokens.count, let c = tokens[i].first, c == "0" || c == "1" else { return nil }
+            if tokens[i].count == 1 { i += 1 } else { tokens[i].removeFirst() }
+            return c == "1"
+        }
         while i < tokens.count {
             if let c = tokens[i].first, c.isLetter {
                 cmd = c; i += 1
-                if cmd == "z" || cmd == "Z" { cmds.append(.close); cur = start; continue }
+                if cmd == "z" || cmd == "Z" { cmds.append(.close); cur = start; lastKind = "Z"; continue }
             }
             let rel = cmd.isLowercase
             func pt(_ x: Double, _ y: Double) -> Vec2 { rel ? Vec2(cur.x + x, cur.y + y) : Vec2(x, y) }
@@ -222,9 +228,11 @@ public enum SVGParser {
                 cur = pt(x, y)
                 cmds.append(.quad(control: c1, to: cur)); lastQuadControl = c1; lastCubicControl = nil
             case "A":
-                // rx ry rot large sweep x y – approximated with a straight line to the end point.
-                guard let _ = num(), let _ = num(), let _ = num(), let _ = num(), let _ = num(), let x = num(), let y = num() else { return cmds }
-                cur = pt(x, y); cmds.append(.line(cur))
+                guard let rx = num(), let ry = num(), let angle = num(), let large = flag(),
+                      let sweep = flag(), let x = num(), let y = num() else { return cmds }
+                let end = pt(x, y)
+                cmds += arc(from: cur, to: end, rx: rx, ry: ry, angle: angle, large: large, sweep: sweep)
+                cur = end
             default:
                 i += 1
             }
@@ -233,25 +241,53 @@ public enum SVGParser {
         return cmds
     }
 
-    static func tokenize(_ d: String) -> [String] {
-        var out: [String] = []
-        var cur = ""
-        for ch in d {
-            if ch.isLetter {
-                if !cur.isEmpty { out.append(cur); cur = "" }
-                out.append(String(ch))
-            } else if ch == "-" || ch == "+" {
-                if !cur.isEmpty && !cur.hasSuffix("e") && !cur.hasSuffix("E") { out.append(cur); cur = "" }
-                cur.append(ch)
-            } else if ch.isNumber || ch == "." || ch == "e" || ch == "E" {
-                if ch == ".", cur.contains(".") { out.append(cur); cur = "" }
-                cur.append(ch)
-            } else {
-                if !cur.isEmpty { out.append(cur); cur = "" }
-            }
+    /// SVG 2 Appendix B: endpoint parameters to a corrected, rotated ellipse.
+    /// At most 45° per cubic; preserve the exact endpoint for the next relative command.
+    private static func arc(from a: Vec2, to b: Vec2, rx: Double, ry: Double, angle: Double,
+                            large: Bool, sweep: Bool) -> [PathCommand] {
+        if a == b { return [] }
+        var x = abs(rx), y = abs(ry)
+        guard x > 0, y > 0 else { return [.line(b)] }
+        let phi = angle.truncatingRemainder(dividingBy: 360) * Angle.deg2rad
+        let v = ((a - b) * 0.5).rotated(by: -phi)
+        let correction = max(1, hypot(v.x / x, v.y / y))
+        x *= correction; y *= correction
+        guard x.isFinite, y.isFinite, max(x, y) < 1e9 else { return [.line(b)] }
+        let u = Vec2(v.x / x, v.y / y)
+        let distance = hypot(u.x, u.y)
+        guard distance > 1e-14, distance.isFinite else { return [.line(b)] }
+        let factor = (large == sweep ? -1.0 : 1.0) * sqrt(max(0, 1 - distance * distance)) / distance
+        let off = Vec2(u.y, -u.x) * factor
+        func vector(_ q: Vec2) -> Vec2 { Vec2(q.x * x, q.y * y).rotated(by: phi) }
+        let center = (a + b) * 0.5 + vector(off)
+        let start = (u - off).angle
+        var delta = (-u - off).angle - start
+        if sweep && delta < 0 { delta += 2 * .pi }
+        if !sweep && delta > 0 { delta -= 2 * .pi }
+        guard delta.isFinite else { return [.line(b)] }
+        let count = max(1, Int(ceil(abs(delta) * 4 / .pi)))
+        let step = delta / Double(count)
+        let k = 4.0 / 3.0 * tan(step / 4)
+        var output = [PathCommand](), last = a
+        for i in 0..<count {
+            let t = start + Double(i) * step, end = t + step
+            let next = i == count - 1 ? b : center + vector(Vec2(cos(end), sin(end)))
+            let c1 = last + vector(Vec2(-sin(t), cos(t))) * k
+            let c2 = next - vector(Vec2(-sin(end), cos(end))) * k
+            output.append(.cubic(c1: c1, c2: c2, to: next))
+            last = next
         }
-        if !cur.isEmpty { out.append(cur) }
-        return out
+        return output
+    }
+
+    // Parse exponents as part of a number, and only ASCII letters as commands.
+    // Calling Character(ch.uppercased()) on arbitrary Unicode can trap.
+    static let pathTokens = try! NSRegularExpression(pattern: #"[a-zA-Z]|[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"#)
+    static func tokenize(_ d: String) -> [String] {
+        let ns = d as NSString
+        return pathTokens.matches(in: d, range: NSRange(location: 0, length: ns.length)).map {
+            ns.substring(with: $0.range)
+        }
     }
 
     /// Every number read from user / LLM-supplied SVG is sanitised: non-finite values are dropped.
@@ -273,6 +309,16 @@ public enum SVGParser {
     static func head(_ svg: String) -> String { String(svg.prefix(600)) }
 
     static func attribute(_ name: String, in attrs: String) -> String? {
+        if ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "opacity", "color",
+            "stop-color", "stop-opacity", "font-size", "font-weight", "text-anchor"].contains(name),
+           attrs.contains("style"), let style = attribute("style", in: attrs) {
+            for item in style.split(separator: ";").reversed() {
+                let pair = item.split(separator: ":", maxSplits: 1)
+                if pair.count == 2 && pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name {
+                    return pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
         guard let r = attrs.range(of: "(?:^|\\s)\(name)\\s*=\\s*[\"']([^\"']*)[\"']", options: .regularExpression) else { return nil }
         let sub = String(attrs[r])
         guard let q1 = sub.firstIndex(of: "\"") ?? sub.firstIndex(of: "'"), let q2 = sub.lastIndex(of: "\"") ?? sub.lastIndex(of: "'"), q1 < q2 else { return nil }
@@ -291,12 +337,13 @@ public enum SVGParser {
         if s == "none" || s.isEmpty { return nil }
         if s.hasPrefix("#") {
             var h = String(s.dropFirst())
-            if h.count == 3 { h = h.map { "\($0)\($0)" }.joined() }
+            guard h.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+            if h.count == 3 || h.count == 4 { h = h.map { "\($0)\($0)" }.joined() }
             return h.count == 6 ? "#" + h.uppercased() : (h.count == 8 ? "#" + h.uppercased() : nil)
         }
         if let n = named[s] { return n }
-        if s.hasPrefix("rgb"), let a = s.firstIndex(of: "("), let b = s.firstIndex(of: ")") {
-            let parts = s[s.index(after: a)..<b].components(separatedBy: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces).prefix(4)) }
+        if s.hasPrefix("rgb"), let a = s.firstIndex(of: "("), let b = s.firstIndex(of: ")"), b > a {
+            let parts = s[s.index(after: a)..<b].components(separatedBy: ",").compactMap { finite(Double($0.trimmingCharacters(in: .whitespaces))) }
             if parts.count >= 3 {
                 let alpha = parts.count > 3 ? parts[3] : 1
                 return HexColor.format(r: parts[0] / 255, g: parts[1] / 255, b: parts[2] / 255, a: alpha > 1 ? alpha / 255 : alpha)

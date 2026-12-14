@@ -1,0 +1,441 @@
+import Foundation
+
+extension StudioActions {
+    /// In-document operations only. None of these names is an app effect.
+    static let setupPresets = StudioWork.presets + ["rig_set", "rig_cut", "rig_duplicate", "plane_depth", "multiplane", "rack_focus", "follow_path"]
+    static let timedPresets: Set<String> = Set(StudioWork.timed + ["camera_move", "follow_through", "rack_focus", "follow_path"])
+    static let instantPresets: Set<String> = Set(StudioWork.instant + ["freeze_keys", "rig_set", "rig_cut", "rig_duplicate", "plane_depth", "multiplane"])
+
+    // Keep selection of files, refreshed sources and queued exports in their UI.
+    // In particular “批量导出” must not fall through to the old single MP4 shortcut.
+    static func manualWorkflow(_ prompt: String) -> PlanSpec? {
+        let s = prompt.lowercased().filter { !$0.isWhitespace }
+        let output = ["导出", "输出", "渲染", "export", "render"].contains { s.contains($0) }
+        let batch = output && ["批量", "批处理", "分通道", "渲染队列", "导出队列", "渲染通道", "逐层", "分层导出",
+                               "所有工程", "所有项目", "多个工程", "多个项目", "batch", "queue", "renderpasses",
+                               "allprojects", "multipleprojects"].contains { s.contains($0) }
+        let refs = ["跨工程", "跨项目", "引用图层", "图层引用", "刷新引用", "更新引用", "关联工程",
+                    "crossproject", "linkedlayer", "referencelayer", "refreshreference"].contains { s.contains($0) }
+        guard refs || batch else { return nil }
+        var plan = PlanSpec()
+        plan.reply = refs ? "请在图层界面选择引用的来源并确认更新。对话不会读取或刷新其他工程。"
+                          : "请在导出界面选择输出内容和工程，再确认执行。对话不会启动批量或分通道导出。"
+        return plan
+    }
+
+    static func isSetupRequest(_ prompt: String) -> Bool {
+        let s = prompt.lowercased()
+        let normalized = s.filter { !$0.isWhitespace }
+        if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
+        if StudioProduction.multiRequest(normalized) { return true }
+        if ["色板","横向弯曲","纵向弯曲","点群弯曲","节点扰动"].contains(where:normalized.contains) { return true }
+        if StudioPointRig.mentions(normalized) { return true }
+        if StudioDesk.mentions(prompt) { return true }
+        if StudioCraft.matchesVocabulary(normalized) || StudioDynamics.matchesVocabulary(normalized) || StudioWorkspace.matchesVocabulary(normalized) { return true }
+        if ["实时跟随","保姿绑定","骨架切点","透视转身","控制骨","专用层","骨骼层","音频层","视频层","模型层","注释层","改写注释","审片标记","审片意见",
+            "lanerange","rigturn","rigcontrols","stagenote","reviewnote"].contains(where: { normalized.contains($0) }) { return true }
+        if ["针骨","笔迹骨链","矢量画笔","矢量橡皮","曲线变形","曲线拨杆","曲线原轴","共享曲线","曲线共享","整组曲线","关节补片","关节缝补","摄影快门","胶片颗粒","立体相机","媒体关联",
+            "vectorbrush","curver","jointpatch","filmexposure","stereocamera","motionblur"].contains(where: { normalized.contains($0) }) { return true }
+        if ["形状排序","笔触","动态描边","描边进度","笔刷噪声","线段显隐","隐藏线段","显示线段","矢量填色","油漆桶","父骨",
+            "ik关节","框选图层","框选多层","多层变换","多层显隐","多层显示","多层隐藏","三维投影","3d投影","多人排练","多人合成",
+            "inkstop","meshstage","castdemo","vectorbucket"].contains(where: { normalized.contains($0) }) { return true }
+        if ["三维镜头","3d镜头","三维相机","3d相机","camera3d","长链ik","多节ik","ik链","ikchain","点群","点组",
+            "面捕校准","面捕测试","合成面捕","辅助线"].contains(where: { normalized.contains($0) }) { return true }
+        return ["曝光表", "摄影表", "液态形状", "液体形状", "运动跟踪", "运动追踪", "跟踪贴附", "追踪贴附", "稳像", "检查曝光表", "检查跟踪源", "检查动作库", "检查矢量层", "标记关键帧", "标记骨骼", "标记图层", "标记相机", "通道静音", "静音骨骼", "静音图层", "静音相机", "检查工程", "检查图层", "工具清单",
+                "x-sheet", "x sheet", "exposure sheet", "liquid shape", "motion tracking", "track motion",
+                "骨架组", "复制骨架", "多平面", "景深", "透视强度", "移焦", "对焦", "沿路径", "沿着路径",
+                "图层组合", "画格轨", "画格层", "节点关键帧", "矢量点", "记录形状", "引用动作", "更新动作源", "动作源键", "动作源轨", "动作引用", "重定向动作", "录制动作", "复制动作",
+                "混音片段", "声音片段", "音频片段", "layer comp", "point key", "audio clip", "drawing track",
+                "rig set", "duplicate rig", "multiplane", "rack focus", "follow path"].contains { s.contains($0) }
+    }
+
+    static func unsafeEffect(_ plan: PlanSpec) -> ActionSpec? {
+        if let action = plan.actions.first(where: { StudioLocalEffect.ids.contains($0.preset) }) {
+            return plan.actions.count == 1 && !plan.clearFirst && StudioLocalEffect.valid(action) ? nil : action
+        }
+        if let action = plan.actions.first(where: { $0.preset == StudioDesk.id }) {
+            return plan.actions.count == 1 && !plan.clearFirst && StudioDesk.decode(action) != nil ? nil : action
+        }
+        if let one = plan.actions.first(where: { $0.preset == "studio_tool" || $0.preset == "inspect_stage" || StudioSequence.kind($0) != nil || StudioSequence.isEXRImport($0) }) {
+            if plan.actions.count != 1 || plan.clearFirst { return one }
+            return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
+                StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil ? nil : one
+        }
+        if let dedicated = plan.actions.first(where: { $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
+           plan.actions.count != 1 || plan.clearFirst { return dedicated }
+        let editing = plan.actions.contains { setupPresets.contains($0.preset) }
+        let exports = plan.actions.filter { $0.preset == "export" }
+        if exports.count > 1 { return exports.last }
+        let formats = ["mp4", "prores", "gif", "apng", "webp", "html", "png", "pngsequence", "psd"]
+        return plan.actions.first { a in
+            if editing && ActionApplier.appPresets.contains(a.preset) { return true }
+            if a.preset == "export" {
+                let format = a.shape.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !formats.contains(format) || !a.target.isEmpty || !a.text.isEmpty || !a.svg.isEmpty
+            }
+            return false
+        }
+    }
+
+    /// Protect even app effects consumed by the chat controller before PreparedPlan
+    /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
+    static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioBatchEdit.allCases.contains(where:{ prompt.contains($0.title) }) || prompt.contains("摄影快门") || prompt.contains("逐针") ||
+            (prompt.contains("滚动") && prompt.contains("刚体碰撞")) {
+            if let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty,
+               plan.clearFirst || plan.actions != exact.actions {
+                return StudioToolScope.reply("步骤、顺序或参数与输入不同，工程没有改动。")
+            }
+        }
+        // A provider must not turn an animated brush edit into a permanent
+        // change of the shared seed/rate, omit a stroke mode, or erase keys.
+        if ["色板","横向弯曲","纵向弯曲","节点扰动"].contains(where:prompt.contains),
+           let exact = StudioPhrases.plan(prompt), exact.actions.contains(where:{StudioDrawing(rawValue:$0.preset) != nil}),
+           plan.clearFirst || plan.actions != exact.actions {
+            return StudioToolScope.reply("模型更改了指定的色板、节点、顺序或参数。工程没有改动。")
+        }
+        if StudioProduction.multiRequest(prompt) || plan.actions.contains(where:{ $0.preset == "track_motion" && !$0.text.isEmpty }) {
+            guard !plan.clearFirst, plan.actions.count == 1, let tracking = plan.actions.first,
+                  tracking == StudioProduction.multiCommand(prompt) else {
+                return StudioToolScope.reply("请单独指定 3 到 8 个首帧点，例如「多点跟踪 序列 0.2,0.3+0.5,0.7+0.8,0.3 到 星」。未改动工程。")
+            }
+            return plan
+        }
+        let requestedInk = prompt.contains("笔刷噪声键") || prompt.contains("笔刷噪声节拍") ||
+            ((prompt.contains("描边进度") || prompt.contains("动态描边")) &&
+             (prompt.contains("错峰") || InkFlow.allCases.contains(where: { prompt.contains($0.label) })))
+        let plannedInk = plan.actions.contains { a in
+            (a.preset == "ink_key" && !a.shape.isEmpty) || (a.preset == "ink_brush" && ["key","clock"].contains(a.shape)) ||
+                (a.preset == "ink_delete" && a.shape == "brush")
+        }
+        if requestedInk || plannedInk {
+            guard plannedInk, !plan.clearFirst, let exact = StudioPhrases.plan(prompt), exact.actions == plan.actions else {
+                var no = PlanSpec()
+                no.reply = "请核对描边方向、错峰、笔刷强度与时间。例：第1秒描边进度 星 0 0到1 分笔交替 错峰 0.4；第1秒笔刷噪声键 星 0 抖动 3 粗细 0.4 色差 0.2。未修改工程。"
+                return no
+            }
+        }
+        if prompt.contains("多骨保姿绑定") || prompt.contains("删除针骨") {
+            guard let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty, !plan.clearFirst,
+                  plan.actions == exact.actions else {
+                var no = PlanSpec()
+                no.reply = "请核对针骨、图层、绑定时间和骨骼列表。未修改工程。"
+                return no
+            }
+        }
+        if prompt.contains("渐变硬边") || plan.actions.contains(where:{ $0.preset == "paint_edge" }) {
+            guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),
+                  exact.actions.contains(where:{ $0.preset == "paint_edge" }), plan.actions == exact.actions else {
+                var no = PlanSpec()
+                no.reply = "请核对渐变硬边的样式、形状号、色标号和位置。例如「移动渐变硬边 光谱 0 晨线 色标1 到0.4」。未修改工程。"
+                return no
+            }
+        }
+        if prompt.contains("单帧姿态镜像") {
+            // Never let a provider drop the frame-only flag, reinterpret a
+            // frame index as seconds, or substitute a different pair.
+            guard !plan.clearFirst, let local = StudioPhrases.plan(prompt), local.actions == plan.actions,
+                  local.actions.contains(where:{ $0.preset == "pose_reflect" && $0.hint == "singleFrame" }) else {
+                var no = PlanSpec()
+                no.reply = "单帧姿态镜像必须与指定的骨架、帧号、方向和配对完全一致。未修改工程。"
+                return no
+            }
+        }
+        // The camera must be keyed *before* its mesh samples are baked. A
+        // provider may not reorder clauses, add a camera move, substitute a
+        // different radius or drop the requested projection from its reply.
+        let sampling = plan.actions.contains { $0.preset == "mesh_adjust" && ["projectcamera","projectdof"].contains($0.shape) }
+        let marker = prompt.contains("工程镜头") || prompt.contains("工程相机") || prompt.lowercased().contains("projectcamera")
+            || prompt.contains("网格景深") || prompt.lowercased().contains("projectdof")
+        if sampling || (marker && (prompt.contains("三维投影") || prompt.lowercased().contains("3d投影"))) {
+            guard sampling, !plan.clearFirst, let exact = StudioPhrases.plan(prompt), exact.actions == plan.actions else {
+                var no = PlanSpec()
+                no.reply = "工程机位取样与请求不一致。请先写镜头关键帧，再指定轨道和半径比，例如「三维投影 盒 工程镜头 0.24」。设为 0 恢复独立相机。摄影景深可用「三维投影 盒 网格景深 开启」。"
+                return no
+            }
+        }
+        if prompt.contains("框选图层") || prompt.contains("框选多层") ||
+            plan.actions.contains(where:{ $0.preset == "layer_transform_group" && !$0.shape.isEmpty }) {
+            // A model must never expand an explicit rectangle, pick another
+            // pivot, silently drop an operation or substitute raw movement.
+            guard let local = StudioPhrases.plan(prompt), !local.actions.isEmpty, !plan.clearFirst,
+                  local.actions == plan.actions, local.actions.contains(where:{
+                      $0.preset == "layer_transform_group" && LayerMarquee.Rule(rawValue:$0.shape) != nil
+                  }) else {
+                var no = PlanSpec()
+                no.reply = "框选计划与输入不符。请指定矩形、主选和变换，例如：全含框选图层 80,40 到 280,150 主选 星 位移 24,0。"
+                return no
+            }
+        }
+        if prompt.contains("遮挡补间") {
+            guard !plan.clearFirst, plan.actions.count == 1, let tracking = plan.actions.first,
+                  tracking.preset == "track_motion", StudioProduction.matchesSeed(tracking,prompt:prompt) else {
+                var no = PlanSpec()
+                no.reply = "请单独发送带准确坐标和补间上限的跟踪指令，例如：跟踪贴附 序列 0.25,0.48 到 星星 遮挡补间最多3张。未修改工程。"
+                return no
+            }
+            return plan
+        }
+        if let query = StudioDiscovery.localPlan(prompt) { return query }
+        // Never substitute an unrelated edit or a file action for a local
+        // request naming a persistent sharing group, even if the response
+        // drops the curver_link operation entirely.
+        if prompt.contains("曲线原轴") {
+            guard let exact = StudioPhrases.plan(prompt), exact.actions.contains(where:{ $0.preset == "curver_axis" }),
+                  !plan.clearFirst, plan.actions == exact.actions else {
+                var no = PlanSpec()
+                no.reply = "请核对曲线原轴的图层、编号、时间和轴点。示例：第1秒曲线原轴 金带 0 线性 轴点32,110,1 160,96,1.3 288,110,1。未修改工程。"
+                return no
+            }
+        }
+        if ["共享曲线","解除曲线共享","删除整组曲线"].contains(where:prompt.contains),
+           let exact = StudioPhrases.plan(prompt), exact.actions.contains(where:{ $0.preset == "curver_link" }),
+           plan.clearFirst || plan.actions != exact.actions {
+            var rejected = PlanSpec()
+            rejected.reply = "共享曲线的操作、图层或编号与明确指令不符，未修改工程。"
+            return rejected
+        }
+        if let checked = StudioPictureQC.checked(plan,prompt:prompt) { return checked }
+        if StudioFileDesk.mentions(prompt), let files = StudioFileDesk.checked(plan,prompt:prompt) { return files }
+        if StudioMedia.mentions(prompt) { return StudioMedia.checked(plan,prompt:prompt) }
+        if StudioRenderPlan.mentions(prompt), let render = StudioRenderPlan.checked(plan,prompt:prompt) { return render }
+        if let local = StudioLocalEffect.checked(plan,prompt:prompt) { return local }
+        if let desk = StudioDesk.checked(plan,prompt:prompt) { return desk }
+        // A complete local command is authoritative. A model must not turn a
+        // specified removal into an insertion, or substitute another slot.
+        let vocabulary = prompt.lowercased().filter { !$0.isWhitespace }
+        if !plan.actions.isEmpty, StudioCraft.matchesVocabulary(vocabulary) || StudioDynamics.matchesVocabulary(vocabulary) || StudioWorkspace.matchesVocabulary(vocabulary),
+           let exact = StudioPhrases.plan(prompt), exact.actions.contains(where: {
+               StudioContinuity(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
+               StudioLayerEffect(rawValue:$0.preset) != nil || StudioPerformance(rawValue:$0.preset) != nil || StudioInk(rawValue:$0.preset) != nil ||
+               StudioCraft(rawValue:$0.preset) != nil || StudioDynamics(rawValue:$0.preset) != nil || StudioWorkspace(rawValue:$0.preset) != nil || StudioEditorial(rawValue:$0.preset) != nil
+                   || ["vector_bucket","vector_trim"].contains($0.preset)
+           }),
+           plan.clearFirst || plan.actions != exact.actions {
+            var no = PlanSpec()
+            no.reply = "返回的目标、时间或参数与完整指令不一致，未执行。"
+            return no
+        }
+        if StudioPointRig.mentions(vocabulary) || plan.actions.contains(where: { StudioPointRig(rawValue:$0.preset) != nil }) {
+            guard let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty,
+                  exact.actions.contains(where:{ StudioPointRig(rawValue:$0.preset) != nil }),
+                  !plan.clearFirst, plan.actions == exact.actions else {
+                var no = PlanSpec()
+                no.reply = "逐点绑定须指定图层、形状和节点编号；柔性骨组须逐一指定骨骼名。未修改工程。"
+                return no
+            }
+        }
+        let editingActions = plan.actions.contains { StudioActionEdit(rawValue:$0.preset) != nil }
+        let preciseAction = ["动作源键","动作源轨","动作引用","重定向动作","复制动作","录制动作"].contains { vocabulary.contains($0) }
+        if preciseAction, let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty,
+           plan.clearFirst || plan.actions != exact.actions {
+            var no = PlanSpec(); no.reply = "动作源或引用的参数与指令不一致，未修改工程。"; return no
+        }
+        if editingActions && (plan.clearFirst || ["不要","取消","别动","do not","don't"].contains(where:{ prompt.lowercased().contains($0) })) {
+            var no = PlanSpec(); no.reply = "未修改动作源或引用。"; return no
+        }
+        if plan.actions.contains(where: { $0.preset == "studio_tool" }) {
+            var no = PlanSpec(); no.reply = "打开工具需你单独指定。未打开工具，也没有运行代码。"; return no
+        }
+        if let sequence = StudioSequence.plan(prompt) {
+            guard sequence.actions.count == 1, let request = sequence.actions.first else { return sequence }
+            if plan.actions.count == 1, !plan.clearFirst, let output = plan.actions.first,
+               StudioSequence.matches(output, request) { return plan }
+            var no = PlanSpec(); no.reply = "模型返回的序列格式、色彩或范围与请求不符，未执行。"; return no
+        }
+        if plan.actions.contains(where: { StudioSequence.kind($0) != nil || StudioSequence.isEXRImport($0) }) {
+            var no = PlanSpec(); no.reply = "请明确指定导出 PNG 或 EXR 及色彩配置，或单独说「导入 EXR」。"; return no
+        }
+        if let inspection = plan.actions.first(where: { $0.preset == "inspect_stage" }) {
+            if plan.actions.count == 1 && !plan.clearFirst && StudioDiscovery.valid(inspection) { return plan }
+            var no = PlanSpec(); no.reply = "请将检查与编辑分开发送。"; return no
+        }
+        if let tracking = plan.actions.first(where: { $0.preset == "track_motion" }),
+           !StudioProduction.matchesSeed(tracking, prompt: prompt) {
+            var no = PlanSpec(); no.reply = "跟踪需要首帧归一化坐标。例如：运动跟踪 序列 0.25,0.48 到 星星。"; return no
+        }
+        let requestsExport = plan.actions.contains { $0.preset == "export" }
+        let s = prompt.lowercased()
+        let normalized = s.filter { !$0.isWhitespace }
+        let denied = ["不要","别","不需要","do not","don't"].contains { s.contains($0) }
+        if let reason = StudioSuite.refusal(plan, prompt:prompt, denied:denied) {
+            var no = PlanSpec(); no.reply = reason; return no
+        }
+        if plan.actions.contains(where: { $0.preset == "face_demo" }),
+           denied || !["面捕校准","面捕测试","合成面捕","facialcalibration","facedemo"].contains(where: { normalized.contains($0) }) {
+            var no = PlanSpec(); no.reply = "真人面捕请单独发送「打开实时面捕」。合成测试请说「预演面捕测试动作」。"; return no
+        }
+        if plan.actions.contains(where: { ($0.preset == "camera3d" && $0.shape == "reset") || ($0.preset == "ik_chain" && $0.shape == "clear") }),
+           denied || !["重置","解除","清除","移除","reset","clear","detach"].contains(where: { normalized.contains($0) }) {
+            var no = PlanSpec(); no.reply = "请明确指定要解除的骨链或重置的三维镜头。"; return no
+        }
+        if plan.actions.contains(where: { $0.preset == "ik_chain" && $0.shape == "bake" }),
+           denied || !["烘焙","bake"].contains(where: { normalized.contains($0) }) {
+            var no = PlanSpec(); no.reply = "IK 烘焙将替换全片的关节旋转键。请明确指定「烘焙IK链 末骨名」。"; return no
+        }
+        if plan.actions.contains(where: { $0.preset == "ik_remove" || ($0.preset == "camera3d" && $0.shape == "remove") }),
+           denied || !["删除","移除","去掉","清除","remove","delete"].contains(where: { normalized.contains($0) }) {
+            var no = PlanSpec(); no.reply = "请明确指定要删除的关键帧、通道和时间。"; return no
+        }
+        let format = ChatPlanner.format(in: s)
+        let exportWord = ["导出", "输出", "存成", "保存成", "保存为", "下载", "分享", "发到", "export", "render"].contains { s.contains($0) }
+            || (format != nil && ["做成", "生成", "给我", "来一个"].contains { s.contains($0) })
+        let negative = ["不导出", "不要导出", "别导出", "无需导出", "do not export", "don't export"].contains { s.contains($0) }
+        // A model may mistake “新建骨架组” for “新建工程”, or “切到侧面” for a request
+        // to duplicate identical artwork. Require a specific request for the copy.
+        let misrouted = isSetupRequest(prompt) && plan.actions.contains { ActionApplier.appPresets.contains($0.preset) }
+        if plan.actions.contains(where: { $0.preset == "refresh_action" }) {
+            let explicit = ["更新动作源", "替换动作源", "重录动作源", "覆盖动作源", "update action source",
+                            "refresh action source", "replace action source"].contains { s.contains($0) }
+            let denied = ["不要更新", "不更新", "别更新", "不要替换", "别替换", "do not", "don't"].contains { s.contains($0) }
+            if !explicit || denied {
+                var question = PlanSpec()
+                question.reply = "更新动作源会同步改变所有引用。若确定，请指定动作名和时间，例如「更新动作源 偏头，持续 1 秒」。"
+                return question
+            }
+        }
+        let copy = plan.actions.contains { $0.preset == "rig_duplicate" }
+        if copy && !["复制", "副本", "克隆", "duplicate", "copy", "clone"].contains(where: { s.contains($0) }) {
+            var question = PlanSpec()
+            question.reply = "要切到已有角度，还是复制一套骨架和画稿再编辑？复制不会自动绘制新视角。"
+            return question
+        }
+        guard misrouted || unsafeEffect(plan) != nil || (requestsExport && (!exportWord || negative)) else { return plan }
+        var refused = PlanSpec()
+        refused.reply = "请先单独完成当前工程的编辑，再从界面选择工程或导出格式。未执行任何操作。"
+        return refused
+    }
+
+    /// Bounded, data-only hints. No document locations or linked file metadata.
+    static func stageHints(_ p: Project) -> [String] {
+        var result = [String]()
+        if let m = p.camera.multiplane {
+            result.append("multiplane enabled=\(m.enabled), aperture=\(m.aperture), perspective=\(m.perspective), focus keys=\(m.focus.keys.count)")
+        }
+        if !p.rigSetList.isEmpty {
+            var totals = [String: Int](), order = [String: Int](), labels = [UUID: String]()
+            for b in p.bones { totals[TargetResolver.normalize(b.name), default: 0] += 1 }
+            for b in p.bones {
+                let key = TargetResolver.normalize(b.name)
+                order[key, default: 0] += 1
+                let n = order[key] ?? 1
+                labels[b.id] = String(b.name.prefix(80)) + ((totals[key] ?? 0) > 1 ? "#\(n)" : "")
+            }
+            for g in p.rigSetList.prefix(8) {
+                let names = g.rootIDs.prefix(16).compactMap { labels[$0] }.joined(separator: ", ")
+                result.append("rig_set \(g.name): \(names)")
+            }
+        }
+        for l in p.layers where result.count < 24 {
+            if let d = l.planeDistance { result.append("plane \(l.name.prefix(80)): \(d)m") }
+            else if l.kind == .vector, l.boundBoneIDs.isEmpty, l.art?.shapes.count == 1, l.tags.contains("stroke") {
+                result.append("drawn guide candidate: \(l.name.prefix(80))")
+            }
+        }
+        return result
+    }
+
+    static func rig(_ a: ActionSpec, at t: Double, in p: inout Project) -> String {
+        let name = a.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 384, a.switchTo.utf8.count <= 4096 else { return "bad rig name" }
+        do {
+            if a.preset == "rig_duplicate" {
+                let groupName = a.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let root = bone(name, in: p), !groupName.isEmpty, groupName.count <= 48,
+                      !a.switchTo.isEmpty, a.switchTo.count <= 48 else { return "bad rig duplicate" }
+                if let current = p.rigSetList.first(where: { $0.rootIDs.contains(root.id) }),
+                   current.name.caseInsensitiveCompare(groupName) != .orderedSame { return "bad rig duplicate" }
+                // The core enforces final skeleton and layer limits. Bound chat's key-renewal
+                // work too; a full shot can contain many dense per-frame baked tracks.
+                var budget = 200_000
+                for b in p.bones {
+                    for k in [b.anim.x, b.anim.y, b.anim.rotation, b.anim.scaleX, b.anim.scaleY] { budget -= k.keys.count }
+                    guard budget >= 0 else { return "bad rig duplicate size" }
+                }
+                for l in p.layers {
+                    let a = l.anim
+                    for k in [a.x, a.y, a.rotation, a.scaleX, a.scaleY, a.opacity, a.switchIndex] { budget -= k.keys.count }
+                    guard budget >= 0 else { return "bad rig duplicate size" }
+                }
+                try p.duplicateRigAngle(rootID: root.id, name: a.switchTo, groupName: groupName, at: t)
+                return "rig duplicate"
+            }
+            if a.preset == "rig_set" {
+                let refs = a.switchTo.components(separatedBy: CharacterSet(charactersIn: "，,、"))
+                guard a.start == 0, (2...16).contains(refs.count) else { return "bad rig roots" }
+                let ids = refs.compactMap { bone($0, in: p)?.id }
+                guard ids.count == refs.count else { return "no unique bone" }
+                try p.addRigSet(name: name, roots: ids)
+                return "rig set \(ids.count) variants"
+            }
+            let groups = p.rigSetList.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            guard groups.count == 1, let group = groups.first,
+                  let root = bone(a.switchTo, in: p), group.rootIDs.contains(root.id) else { return "bad rig cut" }
+            try p.switchRig(id: group.id, rootID: root.id, at: t)
+            return "rig cut"
+        } catch {
+            if a.preset == "rig_duplicate" { return "bad rig duplicate" }
+            return a.preset == "rig_set" ? "bad rig roots" : "bad rig cut"
+        }
+    }
+
+    static func plane(_ a: ActionSpec, in p: inout Project) -> String {
+        guard a.start == 0 else { return "bad static setting" }
+        var lens = p.camera.multiplane ?? MultiplaneCamera()
+        if a.preset == "plane_depth" {
+            guard let l = layer(a.target, in: p), let i = p.layerIndex(l.id) else { return "no unique layer" }
+            if a.shape == "inherit", a.value == 0 {
+                p.layers[i].planeDistance = nil
+            } else if a.shape.isEmpty, MultiplaneCamera.range.contains(a.value) {
+                p.layers[i].planeDistance = a.value
+            } else { return "bad plane depth" }
+            lens.enabled = true
+        } else {
+            guard a.target.isEmpty else { return "bad lens" }
+            lens.enabled = true
+            switch a.shape {
+            case "on" where a.value == 0: break
+            case "off" where a.value == 0: lens.enabled = false
+            case "aperture" where MultiplaneCamera.apertureRange.contains(a.value): lens.aperture = a.value
+            case "perspective" where (0...1).contains(a.value): lens.perspective = a.value
+            default: return "bad lens"
+            }
+        }
+        p.camera.multiplane = lens
+        return a.preset == "plane_depth" ? "plane depth" : "multiplane \(a.shape)"
+    }
+
+    static func rackFocus(_ a: ActionSpec, at t: Double, in p: inout Project) -> String {
+        var lens = p.camera.multiplane ?? MultiplaneCamera()
+        guard (1...120).contains(p.fps), a.duration >= 1 / p.frameRate,
+              let ease = Easing(rawValue: a.ease), [.linear, .easeIn, .easeOut, .easeInOut].contains(ease),
+              !lens.focus.isMuted, !lens.focus.isDiscrete, lens.focus.modifier == nil, lens.aperture > 0 || lens.photoDefocus?.valid == true
+        else { return "bad focus curve" }
+        let initialOffset = MultiplaneEdit.focusOffset(in:p,at:t)
+        let start = a.from == 0 ? MultiplaneCamera.distance(lens.focusDistance(at:t) + initialOffset) : a.from
+        let end: Double
+        if a.target.isEmpty { end = a.value }
+        else {
+            guard a.value == 0, let l = layer(a.target, in: p) else { return "no unique layer" }
+            end = p.planeDistance(for: l.id)
+        }
+        guard MultiplaneCamera.range.contains(start), MultiplaneCamera.range.contains(end)
+        else { return "bad plane depth" }
+        let finalOffset = MultiplaneEdit.focusOffset(in:p,at:t+a.duration)
+        let first = a.from == 0 ? lens.focusDistance(at:t) : MultiplaneEdit.focusBase(start,offset:initialOffset)
+        guard let initial = first, let final = MultiplaneEdit.focusBase(end,offset:finalOffset) else {
+            return "bad smart focus"
+        }
+        if a.from != 0, t > 0 {
+            let before = max(0, t - 1 / p.frameRate)
+            if !lens.focus.keys.contains(where: { $0.time >= before && $0.time < t }) {
+                replace([Keyframe(time: before, value: lens.focusDistance(at: before), easing: .linear)], in: &lens.focus)
+            }
+        }
+        let keys = [Keyframe(time: t, value: initial, easing: ease), Keyframe(time: t + a.duration, value: final)]
+        replace(keys, in: &lens.focus)
+        lens.enabled = true
+        p.camera.multiplane = lens
+        return "rack focus \(start)→\(end)m"
+    }
+}

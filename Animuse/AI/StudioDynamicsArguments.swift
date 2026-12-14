@@ -1,0 +1,255 @@
+import Foundation
+
+extension StudioDynamics {
+    /// A model may not default a missing index to 0, drop a malformed list
+    /// entry or add an unrelated transform. Required numbers are decoded
+    /// strictly in ActionSpec; this projection also covers offline commands.
+    struct Arguments {
+        struct Matte {
+            let name: String
+            let operation: MaskStencil.Operation
+            let inverted: Bool
+            let opacity: Double
+            let excludeStrokes: Bool
+        }
+        var mattes: [Matte] = []
+        struct Collider {
+            let proxy: RigidStage.Proxy
+            let mass: Double
+            let velocity: Vec2
+
+            init?(_ token: Substring) {
+                let fields = token.split(separator:":",omittingEmptySubsequences:false)
+                guard fields.count == 4, let proxy = RigidStage.Proxy(rawValue:String(fields[0])) else { return nil }
+                var values = [Double]()
+                for f in fields.dropFirst() {
+                    guard f.utf8.count <= 20, f.utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
+                          let v = Double(f), abs(v) <= 4096 else { return nil }
+                    values.append(v)
+                }
+                self.proxy = proxy; mass = values[0]; velocity = Vec2(values[1],values[2])
+                guard (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)) else { return nil }
+            }
+        }
+        var colliders = [Collider]()
+        var clothSettings: ClothStage.Settings?
+        var springMode: SpringFollow.Mode?
+        var names: [String] = []
+        var ease: Easing = .easeInOut
+        var segmentEdit: CurveStudio.Edit?
+        var side: TraceAppearance.Side?
+        var mode: ActionInstance.CycleMode?
+        var reflection: PoseReflectEdit.Mode?
+        var colors: [Int] = []
+        var scale: CurveDeck.Scale?
+
+        static func unique(_ names: [String]) -> Bool {
+            names.allSatisfy(StudioSuite.validName) && Set(names.map(TargetResolver.normalize)).count == names.count
+        }
+
+        private static func channel(_ ref: String) -> Bool {
+            let parts = ref.components(separatedBy:":")
+            if parts.count == 2, parts[0] == "camera" {
+                return CameraProperty(rawValue:parts[1]) != nil
+            }
+            guard parts.count == 3, ["layer","bone"].contains(parts[0]), StudioSuite.validName(parts[1]) else { return false }
+            if parts[0] == "bone" { return BoneProperty(rawValue:parts[2]) != nil }
+            return parts[2] == "switch" || LayerProperty(rawValue:parts[2]) != nil
+        }
+
+        init?(_ kind: StudioDynamics, _ a: ActionSpec) {
+            guard a.preset == kind.rawValue, StudioSuite.validName(a.target),
+                  a.switchTo.utf8.count <= 4096, a.text.utf8.count <= 512 else { return nil }
+            var c = ActionSpec()
+            c.preset = a.preset; c.target = a.target
+            let time = 0.0...86_400.0
+            if [.follow,.progress,.cage].contains(kind) {
+                guard let e = Easing(rawValue:a.ease), [.linear,.easeIn,.easeOut,.easeInOut].contains(e) else { return nil }
+                ease = e; c.ease = a.ease
+            }
+            if [.curves,.removeGroup,.handles,.transform,.easeGroup,.values,.view,.holdFrames].contains(kind), !CurveDeck.validName(a.target) { return nil }
+            switch kind {
+            case .cloth:
+                guard let first = Int(exactly:a.from), let last = Int(exactly:a.to),
+                      let columns = Int(exactly:a.x), let rows = Int(exactly:a.y), let seam = Int(exactly:a.size),
+                      let depth = Int(exactly:a.hold), let trigger = ClothStage.Trigger(rawValue:a.shape),
+                      a.switchTo.isEmpty || Self.unique([a.target,a.switchTo]) else { return nil }
+                var pins = [Int]()
+                for token in a.text.split(separator:",",omittingEmptySubsequences:false) {
+                    guard let pin = Int(token), String(pin) == token else { return nil }
+                    pins.append(pin)
+                }
+                let delay = Int(a.hint) ?? 0
+                guard a.hint.isEmpty || (delay > 0 && String(delay) == a.hint) else { return nil }
+                c.hint = a.hint
+                let settings = ClothStage.Settings(first:first,last:last,columns:columns,rows:rows,seam:seam,pins:pins,
+                    wind:a.wind,gravity:a.moveY,pull:a.moveX,stiffness:a.stiffness,damping:a.intensity,
+                    floorY:a.floorY,trigger:trigger,threshold:a.value,depth:depth,releaseInterval:delay)
+                guard settings.valid else { return nil }
+                clothSettings = settings
+                c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y; c.size = a.size
+                c.switchTo = a.switchTo; c.shape = a.shape; c.text = a.text; c.hold = a.hold; c.value = a.value
+                c.wind = a.wind; c.moveY = a.moveY; c.moveX = a.moveX; c.stiffness = a.stiffness
+                c.intensity = a.intensity; c.floorY = a.floorY
+            case .spring:
+                guard let mode = SpringFollow.Mode(rawValue:a.shape), Self.unique([a.target,a.switchTo]),
+                      StudioSuite.integer(a.from,0...20_736_000), StudioSuite.integer(a.to,0...20_736_000),
+                      a.to > a.from, a.to-a.from <= 600, let delay = Int(exactly:a.rotate),
+                      SpringFollow.Settings.valid(mode:mode,delay:delay,gain:a.intensity,mass:a.value,
+                                                  stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y) else { return nil }
+                springMode = mode
+                c.switchTo = a.switchTo; c.shape = a.shape; c.from = a.from; c.to = a.to
+                c.rotate = a.rotate; c.intensity = a.intensity; c.value = a.value; c.stiffness = a.stiffness
+                c.moveY = a.moveY; c.x = a.x; c.y = a.y
+            case .rigid:
+                guard ["","roll"].contains(a.hint) else { return nil }
+                c.hint = a.hint
+                names = [a.target] + (a.switchTo.isEmpty ? [] : StudioSuite.names(a.switchTo))
+                let parts = a.text.split(separator:" ",omittingEmptySubsequences:false)
+                guard (1...12).contains(names.count), names.count == parts.count,
+                      StudioSuite.names(a.target).count == 1, Self.unique(names),
+                      StudioSuite.integer(a.from,0...20_736_000), StudioSuite.integer(a.to,0...20_736_000),
+                      a.to > a.from, a.to-a.from <= 600, abs(a.x) <= 4096, abs(a.y) <= 4096,
+                      (0...1).contains(a.value), (0...1).contains(a.moveX) else { return nil }
+                for part in parts {
+                    guard let item = Collider(part) else { return nil }
+                    colliders.append(item)
+                }
+                guard colliders.contains(where:{ $0.mass > 0 }) else { return nil }
+                c.switchTo = a.switchTo; c.text = a.text; c.from = a.from; c.to = a.to
+                c.x = a.x; c.y = a.y; c.value = a.value; c.moveX = a.moveX
+            case .follow,.editFollow:
+                guard StudioSuite.validName(a.switchTo), a.switchTo != a.target, StudioSuite.integer(a.value,0...16383),
+                      time.contains(a.from),
+                      ["fixed","tangent","bend"].contains(a.shape), abs(a.rotate) <= 360, a.shape != "fixed" || a.rotate == 0,
+                      abs(a.moveY) <= 16384 else { return nil }
+                c.switchTo = a.switchTo; c.value = a.value; c.from = a.from
+                c.shape = a.shape; c.rotate = a.rotate; c.moveY = a.moveY
+                if kind == .follow {
+                    guard time.contains(a.to), a.from < a.to, abs(a.x) <= 100, abs(a.y) <= 100 else { return nil }
+                    c.to = a.to; c.x = a.x; c.y = a.y
+                }
+            case .progress,.dropProgress,.dropCageKey:
+                guard time.contains(a.from) else { return nil }
+                c.from = a.from
+                if kind == .progress {
+                    guard abs(a.value) <= 100 else { return nil }
+                    c.value = a.value
+                }
+            case .unfollow,.unmask,.removeCage,.removeGroup,.stopCycle: break
+            case .mask:
+                let sources = StudioSuite.names(a.switchTo)
+                let tokens = a.text.split(separator:" ",omittingEmptySubsequences:false)
+                guard (1...MaskStencil.limit).contains(sources.count), tokens.count == sources.count,
+                      Self.unique([a.target] + sources) else { return nil }
+                for (name,word) in zip(sources,tokens) {
+                    let v = word.split(separator:":",omittingEmptySubsequences:false)
+                    guard v.count == 3 || (v.count == 4 && v[3] == "fill"), let op = MaskStencil.Operation(rawValue:String(v[0])),
+                          v[1] == "normal" || v[1] == "invert", v[2].utf8.count <= 20,
+                          v[2].utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
+                          let opacity = Double(v[2]), (0...1).contains(opacity) else { return nil }
+                    mattes.append(Matte(name:name,operation:op,inverted:v[1] == "invert",opacity:opacity,excludeStrokes:v.count == 4))
+                }
+                c.switchTo = a.switchTo; c.text = a.text
+            case .cage:
+                guard time.contains(a.from), StudioSuite.integer(a.x,1...16), StudioSuite.integer(a.y,1...16),
+                      StudioSuite.integer(a.value,0...511), abs(a.moveX) <= 100_000, abs(a.moveY) <= 100_000,
+                      a.hold == 0 || a.hold == 1, ["keep","bind","unbind"].contains(a.shape) else { return nil }
+                if a.shape == "bind" {
+                    guard StudioSuite.validName(a.switchTo) else { return nil }
+                    c.switchTo = a.switchTo
+                }
+                c.shape = a.shape; c.from = a.from; c.x = a.x; c.y = a.y
+                c.value = a.value; c.moveX = a.moveX; c.moveY = a.moveY; c.hold = a.hold
+            case .split:
+                guard StudioSuite.integer(a.from,0...1023), (0.01...0.98).contains(a.x),
+                      (0.01...0.98).contains(a.y), a.x + a.y <= 0.99 else { return nil }
+                c.from = a.from; c.x = a.x; c.y = a.y
+            case .rebind:
+                guard StudioSuite.integer(a.from,0...511), abs(a.x) <= 1e6, abs(a.y) <= 1e6 else { return nil }
+                c.from = a.from; c.x = a.x; c.y = a.y
+            case .flip:
+                guard StudioSuite.integer(a.from,0...511), StudioSuite.integer(a.to,0...511), a.from != a.to else { return nil }
+                c.from = a.from; c.to = a.to
+            case .curves:
+                names = StudioSuite.names(a.switchTo)
+                guard (1...16).contains(names.count), Set(names).count == names.count, names.allSatisfy(Self.channel) else { return nil }
+                c.switchTo = a.switchTo
+            case .transform,.handles:
+                guard time.contains(a.from), time.contains(a.to), a.from <= a.to else { return nil }
+                if kind == .transform {
+                    guard abs(a.x) <= 86400, (0.01...100).contains(a.y), abs(a.moveX) <= 100, abs(a.moveY) <= 1e6,
+                          a.x != 0 || a.y != 1 || a.moveX != 1 || a.moveY != 0 else { return nil }
+                } else {
+                    guard (0...1).contains(a.x), (0...1).contains(a.moveX), (-1...2).contains(a.y),
+                          (-1...2).contains(a.moveY) else { return nil }
+                }
+                c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y; c.moveX = a.moveX; c.moveY = a.moveY
+            case .holdFrames:
+                guard StudioSuite.integer(a.from,0...86_399), StudioSuite.integer(a.to,1...86_400),
+                      a.from < a.to, a.to-a.from <= 3_600, StudioSuite.integer(a.value,2...12),
+                      StudioSuite.integer(a.x,0...11), a.x < a.value else { return nil }
+                c.from = a.from; c.to = a.to; c.value = a.value; c.x = a.x
+            case .easeGroup,.values,.view:
+                guard time.contains(a.from), time.contains(a.to), a.from <= a.to else { return nil }
+                c.from = a.from; c.to = a.to
+                if kind == .easeGroup {
+                    c.shape = a.shape
+                    switch SegmentMotion.Mode(rawValue:a.shape) {
+                    case .neighborSmooth: segmentEdit = .neighborSmooth
+                    case .rangeCycle:
+                        guard a.x >= 0, a.y-a.x >= 0.000001, a.y <= a.from else { return nil }
+                        segmentEdit = .rangeCycle(from:a.x,to:a.y); c.x = a.x; c.y = a.y
+                    case .customNoise:
+                        guard let seed = Int(exactly:a.value),
+                              SegmentMotion.noise(amplitude:a.x,frequency:a.y,seed:seed).valid else { return nil }
+                        segmentEdit = .customNoise(amplitude:a.x,frequency:a.y,seed:seed)
+                        c.x = a.x; c.y = a.y; c.value = a.value
+                    case nil:
+                        guard let mode = Easing(rawValue:a.shape) else { return nil }
+                        ease = mode
+                    }
+                } else if kind == .values {
+                    guard a.value.isFinite else { return nil }
+                    c.value = a.value
+                } else {
+                    guard let mode = CurveDeck.Scale(rawValue:a.shape) else { return nil }
+                    let list = StudioSuite.names(a.switchTo)
+                    guard (1...16).contains(list.count) else { return nil }
+                    for entry in list {
+                        guard let n = Int(entry), String(n) == entry, CurveStudio.palette.indices.contains(n) else { return nil }
+                        colors.append(n)
+                    }
+                    scale = mode; c.shape = a.shape; c.switchTo = a.switchTo
+                }
+            case .cycle:
+                guard let m = ActionInstance.CycleMode(rawValue:a.shape), ["forward","reverse"].contains(a.hint),
+                      (0.125...8).contains(a.value), (0...1).contains(a.from) else { return nil }
+                mode = m; c.shape = a.shape; c.hint = a.hint; c.value = a.value; c.from = a.from
+            case .reflect:
+                names = StudioSuite.names(a.switchTo)
+                let validTime = a.hint == "singleFrame"
+                    ? (0...999_999).contains(a.from) && Int(exactly:a.from) != nil
+                    : a.hint.isEmpty && time.contains(a.from)
+                if a.hint == "singleFrame" {
+                    guard ["","localX","localY"].contains(a.text) else { return nil }
+                    c.text = a.text
+                }
+                c.hint = a.hint
+                guard validTime, let m = PoseReflectEdit.Mode(rawValue:a.shape),
+                      (2...64).contains(names.count), names.count.isMultiple(of:2),
+                      Self.unique([a.target] + names) else { return nil }
+                reflection = m; c.shape = a.shape; c.from = a.from; c.switchTo = a.switchTo
+            case .tint,.resetTint:
+                guard let s = TraceAppearance.Side(rawValue:a.target) else { return nil }
+                side = s
+                if kind == .tint {
+                    guard StudioSuite.color(a.color), (0...1).contains(a.value) else { return nil }
+                    c.color = a.color; c.value = a.value
+                }
+            }
+            guard a == c else { return nil }
+        }
+    }
+    func valid(_ a: ActionSpec) -> Bool { Arguments(self,a) != nil }
+}

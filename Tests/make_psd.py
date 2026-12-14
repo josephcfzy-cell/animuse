@@ -25,7 +25,7 @@ chan = b''
 for (name, t, l, b, r, rgba) in layers:
     for k in range(4):
         chan += struct.pack('>H', 0) + bytes(rgba[k::4])
-section = struct.pack('>I', len(layerinfo)) + layerinfo + chan + struct.pack('>I', 0)
+section = struct.pack('>I', len(layerinfo) + len(chan)) + layerinfo + chan + struct.pack('>I', 0)
 hdr = b'8BPS' + struct.pack('>H', 1) + b'\0' * 6 + struct.pack('>HIIHH', 3, H, W, 8, 3)
 data = hdr + struct.pack('>I', 0) + struct.pack('>I', 0) + struct.pack('>I', len(section)) + section + struct.pack('>H', 0) + b'\0' * (W * H * 3)
 open('test.psd', 'wb').write(data)

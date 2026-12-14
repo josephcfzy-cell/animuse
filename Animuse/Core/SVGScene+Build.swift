@@ -8,7 +8,11 @@ extension SVGScene {
     /// stepped visibility becomes Switch layers and semantically named parts get a rig.
     @discardableResult
     public static func load(_ svg: String, into project: inout Project, options: Options = Options()) -> Summary {
-        let doc = parse(svg)
+        let doc = options.strictArtwork ? TimedReader().read(svg,artwork:true) : parse(svg)
+        guard !doc.invalid, !options.strictArtwork || !hasTiming(svg),
+              options.start.isFinite, options.start >= 0, options.start < 1_000_000,
+              options.center.x.isFinite, options.center.y.isFinite, options.size.isFinite,
+              project.maxOrder <= Int.max - 1_000_000 else { return Summary() }
         var opts = options
         if let t = doc.title, !t.isEmpty, options.rootName == "svg scene" { opts.rootName = t }
         let vb = doc.viewBox
@@ -17,6 +21,7 @@ extension SVGScene {
         let m = AffineTransform.translation(opts.center) * AffineTransform.scale(s, s) * AffineTransform.translation(-vb.center)
         let b = Builder(doc: doc, m: m, scale: s, start: options.start, order: project.maxOrder + 10)
         let root = b.buildRoot(name: opts.rootName)
+        guard !doc.invalid, !doc.strict || b.clipEnd <= 3600 else { return Summary() }
         b.renumber(from: root)
         if options.makeRig { b.makeRig() }
         project.layers.append(contentsOf: b.layers)
@@ -27,7 +32,7 @@ extension SVGScene {
         summary.duration = b.clipEnd
         summary.uses = doc.uses
         if b.clipEnd > project.duration {
-            let fps = Double(max(1, project.fps))
+            let fps = max(1,project.frameRate)
             project.duration = ((b.clipEnd + 0.05) * fps).rounded(.up) / fps
         }
         return summary
@@ -46,6 +51,7 @@ extension SVGScene {
         var order: Int
         var layers: [Layer] = []
         var clipEnd: Double = 0
+        var remainingKeys = 16_384, remainingPoints = 250_000
         var summary = Summary()
         var nameCount: [String: Int] = [:]
         var bones: [Bone] = []
@@ -137,6 +143,14 @@ extension SVGScene {
             let kids = buildChildren(of: doc.root, parentID: root.id)
             var r = root
             r.childIDs = kids
+            if doc.strict {
+                // Keep the hidden, editable shapes part of the imported tree.
+                for i in layers.indices where layers[i].parentID == nil && layers[i].tags.contains("clip") {
+                    layers[i].parentID = r.id
+                    r.childIDs.append(layers[i].id)
+                }
+            }
+            if doc.strict { do { try declarative(doc.root,layer:&r) } catch { doc.invalid = true } }
             summary.parts = kids.compactMap { id in index(id).map { layers[$0].name } }
             return add(r)
         }
@@ -176,8 +190,8 @@ extension SVGScene {
             entries.sort { $0.seq == $1.seq ? $0.tie < $1.tie : $0.seq < $1.seq }
             var ids = entries.map { $0.id }
             for id in ids { if let i = index(id) { layers[i].parentID = parentID } }
-            ids = collapseSwitches(ids, owner: node)
-            if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: node.toUser * node.local.inverted) {
+            if !doc.strict { ids = collapseSwitches(ids, owner: node) }
+            if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.strict ? node.toUser : node.toUser * node.local.inverted) {
                 applyMask(maskID, to: ids)
             }
             return ids
@@ -185,6 +199,7 @@ extension SVGScene {
 
         /// Builds one node; returns the ids that become its parent's direct children.
         func buildNode(_ node: Node) -> [UUID] {
+            guard !doc.invalid else { return [] }
             let name = unique(node.name)
             let tags = SVGScene.semanticTags(node)
             let anim = animation(node)
@@ -193,6 +208,7 @@ extension SVGScene {
                 g.childIDs = buildChildren(of: node, parentID: g.id)
                 applyAnimation(anim, node: node, to: &g)
                 applyOpacity(node, anim: anim, to: &g)
+                if doc.strict { do { try declarative(node,layer:&g) } catch { doc.invalid = true; return [] } }
                 if node.filterID != nil {
                     for id in g.childIDs { applyBlur(node, to: id) }
                 }
@@ -200,13 +216,18 @@ extension SVGScene {
             }
             var ids: [UUID] = []
             let vectorShapes = shapes(of: node)
+            if doc.strict && vectorShapes.isEmpty && (!node.motion.isEmpty || !node.shapes.isEmpty) { doc.invalid = true; return [] }
             if !vectorShapes.isEmpty {
                 let art = VectorArt(shapes: vectorShapes)
                 var l = Layer(name: name, kind: .vector, order: next(), art: art,
                               pivot: art.bounds.center, bounds: art.bounds, bindingMode: .rigid, tags: ["svg"] + tags)
                 applyBlur(node, to: &l)
                 applyAnimation(anim, node: node, to: &l)
-                if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: node.toUser * node.local.inverted) {
+                if doc.strict {
+                    guard PointEditing.points(in:art).allSatisfy({ VectorPointAnimation.valid($0.position) }) else { doc.invalid = true; return [] }
+                    do { try declarative(node,layer:&l) } catch { doc.invalid = true; return [] }
+                }
+                if let clip = node.clipID, let maskID = makeMask(clipID: clip, userBase: doc.strict ? node.toUser : node.toUser * node.local.inverted) {
                     l.maskLayerID = maskID
                 }
                 tagged.append((l.id, tags, l.bounds))
@@ -238,10 +259,25 @@ extension SVGScene {
                 var fillHex = "#00000000"
                 var gradient: Gradient? = nil
                 if fillDecl?.lowercased() != "none", !isLine {
-                    if let gid = SVGScene.urlID(fillDecl), let g = doc.gradients[gid] {
+                    let fragment = doc.strict ? fillDecl.flatMap(SVGScene.TimedReader.fragment) : SVGScene.urlID(fillDecl)
+                    if let gid = fragment, let g = doc.gradients[gid] {
                         let probe = VectorShape(fillHex: "#000000", commands: VectorArt.transformed(localCmds, by: node.toUser * raw.local))
                         let canvasProbe = VectorShape(fillHex: "#000000", commands: cmds)
-                        gradient = resolve(g, userBounds: VectorArt.computeBounds([probe]), canvasBounds: VectorArt.computeBounds([canvasProbe]))
+                        if doc.strict {
+                            // Object-bounding-box gradients are stored in shape-relative
+                            // coordinates. Reject rotated or reflected axes, rather than
+                            // changing the direction of a fill when flattening transforms.
+                            guard world.a > 0, world.d > 0, world.b == 0, world.c == 0 else { doc.invalid = true; return [] }
+                            let alpha = SVGParser.attribute("fill-opacity",in:raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
+                            let stops = g.stops.map { stop in
+                                GradientStop(offset:stop.offset,hex:SVGParser.withAlpha(stop.hex,alpha:alpha * SVGParser.alpha(of:stop.hex)))
+                            }
+                            let value = Gradient(stops:stops,start:g.linear ? g.p0 : g.center,end:g.p1,radial:!g.linear,radius:g.linear ? nil : g.radius)
+                            do { try PaintStyle.check(value) } catch { doc.invalid = true; return [] }
+                            gradient = value
+                        } else {
+                            gradient = resolve(g, userBounds: VectorArt.computeBounds([probe]), canvasBounds: VectorArt.computeBounds([canvasProbe]))
+                        }
                         fillHex = g.stops.first?.hex ?? "#000000"
                         summary.gradients += 1
                     } else {
@@ -249,12 +285,13 @@ extension SVGScene {
                     }
                 }
                 var op = inheritedPaint(node, "opacity", attrs: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
+                if doc.strict { op = 1 } // element opacity is applied once on the native layer
                 op *= SVGParser.attribute("fill-opacity", in: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
                 if op < 1 { fillHex = SVGParser.withAlpha(fillHex, alpha: SVGParser.alpha(of: fillHex) * op) }
                 let strokeDecl = inheritedPaint(node, "stroke", attrs: raw.attrs)
                 var strokeHex: String? = nil
                 if let sd = strokeDecl, sd.lowercased() != "none" {
-                    if let sid = SVGScene.urlID(sd), let g = doc.gradients[sid] { strokeHex = g.stops.last?.hex }
+                    if !doc.strict, let sid = SVGScene.urlID(sd), let g = doc.gradients[sid] { strokeHex = g.stops.last?.hex }
                     else { strokeHex = SVGParser.colorHexOptional(paint(sd, node)) }
                 }
                 var width = inheritedPaint(node, "stroke-width", attrs: raw.attrs).flatMap { SVGParser.finite(Double($0)) } ?? 1
@@ -320,6 +357,7 @@ extension SVGScene {
         // MARK: Animation
 
         func applyAnimation(_ anim: CSSAnimation?, node: Node, to layer: inout Layer) {
+            guard !doc.strict else { return }
             let baseOp = (rule(node, "opacity").flatMap { SVGParser.finite(Double($0)) } ?? 1) * node.chainOpacity
             guard let anim, let kfs = doc.keyframes[anim.name], !kfs.isEmpty else {
                 if baseOp < 1 { layer.anim.opacity = Track(defaultValue: max(0, min(1, baseOp))) }
@@ -379,7 +417,7 @@ extension SVGScene {
 
         /// Group opacity that is not overridden by keyframes.
         func applyOpacity(_ node: Node, anim: CSSAnimation?, to layer: inout Layer, only: Bool = false) {
-            guard layer.anim.opacity.keys.isEmpty else { return }
+            guard !doc.strict, layer.anim.opacity.keys.isEmpty else { return }
             let base = (rule(node, "opacity").flatMap { SVGParser.finite(Double($0)) } ?? 1) * node.chainOpacity
             if base < 1 { layer.anim.opacity = Track(defaultValue: max(0, min(1, base))) }
         }
@@ -521,13 +559,19 @@ extension SVGScene {
                 union = union.isEmpty ? bb : union.union(bb)
                 shapes.append(VectorShape(fillHex: "#FFFFFF", commands: cmds))
             }
-            guard !union.isEmpty else { return nil }
+            guard !union.isEmpty else { if doc.strict { doc.invalid = true }; return nil }
+            if doc.strict {
+                let maskArt = VectorArt(shapes:shapes)
+                guard PointEditing.points(in:maskArt).allSatisfy({ VectorPointAnimation.valid($0.position) }) else {
+                    doc.invalid = true; return nil
+                }
+            }
             let vb = doc.viewBox
             let canvas = Rect.bounding(points: [m.apply(Vec2(vb.minX, vb.minY)), m.apply(Vec2(vb.maxX, vb.maxY))])
             let overlapW = max(0, min(union.maxX, canvas.maxX) - max(union.minX, canvas.minX))
             let overlapH = max(0, min(union.maxY, canvas.maxY) - max(union.minY, canvas.minY))
             // A clip that covers the picture only crops the edges: not worth a mask on every layer.
-            if overlapW * overlapH >= canvas.width * canvas.height * 0.97 { return nil }
+            if !doc.strict && overlapW * overlapH >= canvas.width * canvas.height * 0.97 { return nil }
             let l = Layer(name: unique("clip"), kind: .vector, order: next(), visible: false, art: VectorArt(shapes: shapes),
                           pivot: union.center, bounds: union, bindingMode: .rigid, tags: ["svg", "clip"])
             summary.masks += 1
@@ -580,7 +624,7 @@ extension SVGScene {
             for (tag, parentID, prefix) in [("arm", spine.id, "arm"), ("leg", hips.id, "leg")] {
                 for side in ["left", "right"] {
                     let group = tagged.filter { $0.tags.contains(tag) && $0.tags.contains(side) && !$0.bounds.isEmpty }
-                    guard !group.isEmpty, let pb = tmp.bone(parentID), let pw = rest[parentID] else { continue }
+                    guard !group.isEmpty, tmp.bone(parentID) != nil, let pw = rest[parentID] else { continue }
                     let gb = group.dropFirst().reduce(group[0].bounds) { $0.union($1.bounds) }
                     let root = tag == "arm"
                         ? Vec2(side == "left" ? b.minX : b.maxX, b.minY + b.height * 0.12)
@@ -640,5 +684,133 @@ extension SVGScene {
         if right { tags.append("right") }
         if let r = node.role, !r.isEmpty, !tags.contains(r.lowercased()) { tags.append(r.lowercased()) }
         return tags
+    }
+}
+
+extension SVGScene.Builder {
+    /// Compile once into ordinary editable layer and point keys. Do not store
+    /// external text, a playback interpreter, or sampled raster frames.
+    func declarative(_ node: SVGScene.Node, layer: inout Layer) throws {
+        let baseOpacity = min(1, max(0,node.ownOpacity))
+        if baseOpacity != 1 { layer.anim.opacity = Track(defaultValue:baseOpacity,keys:[Keyframe(time:0,value:baseOpacity)]) }
+        for motion in node.motion {
+            let offset = start + motion.begin
+            let end = offset + Double(motion.cycles) * motion.duration
+            guard offset >= 0, end < 1_000_000 else { throw SVGScene.ImportError.invalid }
+            // Track.setKey intentionally coalesces close user edits. Imported
+            // discontinuities instead get separate, ordered guard keys just
+            // left of the boundary; a reset never lerps across a whole cycle.
+            var events = [(time:Double, index:Int)]()
+            if offset > 0 && !motion.discrete { events.append((max(0,offset - 0.000001),-1)) }
+            if motion.kind == "d" && motion.discrete && offset > 0 { events.append((0,-1)) }
+            for loop in 0..<motion.cycles {
+                for i in motion.values.indices {
+                    let terminal = motion.times[i] == 1
+                    let reset = terminal && (loop + 1 < motion.cycles || !motion.freeze)
+                    if motion.discrete && reset { continue }
+                    let time = offset + (Double(loop) + motion.times[i]) * motion.duration
+                    events.append((reset ? time - 0.000001 : time, i))
+                }
+            }
+            if !motion.freeze { events.append((end,-1)) }
+            guard events.count <= remainingKeys,
+                  zip(events,events.dropFirst()).allSatisfy({ $1.time - $0.time > 1e-7 }) else { throw SVGScene.ImportError.invalid }
+            remainingKeys -= events.count
+
+            func track(_ values: [Double], base: Double) throws -> Track {
+                guard values.allSatisfy({ $0.isFinite && abs($0) <= 1_000_000 }) else { throw SVGScene.ImportError.invalid }
+                var keys = [Keyframe]()
+                for e in events {
+                    var k = Keyframe(time:e.time,value:e.index < 0 ? base : values[e.index],easing:.linear)
+                    if motion.splines.indices.contains(e.index) {
+                        let q = motion.splines[e.index]
+                        k.easing = .bezier; k.cp1 = Vec2(q[0],q[1]); k.cp2 = Vec2(q[2],q[3])
+                    }
+                    keys.append(k)
+                }
+                return Track(defaultValue:base,isDiscrete:motion.discrete,keys:keys)
+            }
+
+            let world = m * node.toUser
+            if motion.kind == "d" {
+                guard let art = layer.art, art.shapes.count == 1, node.shapes.first?.tag == "path" else { throw SVGScene.ImportError.invalid }
+                let base = PointEditing.points(in:art).map(\.position)
+                guard !base.isEmpty, base.count <= 4096, events.count <= remainingPoints / base.count else { throw SVGScene.ImportError.invalid }
+                remainingPoints -= events.count * base.count
+                var poses = [[Vec2]]()
+                for text in motion.values {
+                    guard SVGScene.validMorph(text) else { throw SVGScene.ImportError.invalid }
+                    var shape = art.shapes[0]
+                    shape.commands = VectorArt.transformed(SVGParser.pathCommands(from:text),by:world)
+                    let value = VectorArt(shapes:[shape])
+                    guard value.pointTopology == art.pointTopology else { throw SVGScene.ImportError.invalid }
+                    poses.append(PointEditing.points(in:value).map(\.position))
+                }
+                var animation = VectorPointAnimation(art:art)
+                animation.keys = events.map {
+                    VectorPointKey(time:$0.time,positions:$0.index < 0 ? base : poses[$0.index],easing:.linear,hold:motion.discrete)
+                }
+                try animation.validate(for:art)
+                layer.pointAnimation = animation
+            } else {
+                let v = motion.values.compactMap(SVGScene.Motion.numbers)
+                guard v.count == motion.values.count, node.local == .identity || motion.kind == "opacity" else { throw SVGScene.ImportError.invalid }
+                switch motion.kind {
+                case "opacity":
+                    guard v.allSatisfy({ $0.count == 1 && (0...1).contains($0[0]) }) else { throw SVGScene.ImportError.invalid }
+                    layer.anim.opacity = try track(v.map { $0[0] },base:baseOpacity)
+                case "translate":
+                    guard v.allSatisfy({ (1...2).contains($0.count) }) else { throw SVGScene.ImportError.invalid }
+                    let vectors = v.map { world.applyVector(Vec2($0[0],$0.count == 2 ? $0[1] : 0)) }
+                    layer.anim.x = try track(vectors.map(\.x),base:0)
+                    layer.anim.y = try track(vectors.map(\.y),base:0)
+                case "rotate":
+                    guard v.allSatisfy({ $0.count == 1 || $0.count == 3 }),
+                          abs(world.a-world.d) < 1e-8, abs(world.b+world.c) < 1e-8 else { throw SVGScene.ImportError.invalid }
+                    let pivots = v.map { $0.count == 1 ? Vec2.zero : Vec2($0[1],$0[2]) }
+                    guard Set(pivots).count == 1 else { throw SVGScene.ImportError.invalid }
+                    layer.pivot = world.apply(pivots[0])
+                    layer.anim.rotation = try track(v.map { $0[0] },base:0)
+                case "scale":
+                    guard v.allSatisfy({ (1...2).contains($0.count) && $0.allSatisfy { abs($0) <= 100 } }),
+                          (world.b == 0 && world.c == 0) || v.allSatisfy({ $0.first == $0.last }) else { throw SVGScene.ImportError.invalid }
+                    layer.pivot = world.apply(.zero)
+                    layer.anim.scaleX = try track(v.map { $0[0] },base:1)
+                    layer.anim.scaleY = try track(v.map { $0.count == 2 ? $0[1] : $0[0] },base:1)
+                default: throw SVGScene.ImportError.invalid
+                }
+            }
+            summary.tracks += 1; clipEnd = max(clipEnd,end + 0.01)
+        }
+    }
+}
+
+extension SVGScene {
+    /// Morph paths use matching editable command streams. A malformed value
+    /// must not silently become a valid prefix of a shorter path.
+    static func validMorph(_ d: String) -> Bool {
+        guard d.utf8.count <= 65_536, d.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        let ns = d as NSString
+        let matches = SVGParser.pathTokens.matches(in:d,range:NSRange(location:0,length:ns.length))
+        let arities = ["M":2,"L":2,"H":1,"V":1,"C":6,"S":4,"T":2,"Q":4,"Z":0]
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:","))
+        var cursor = 0, pending = 0, count = 0
+        func gap(_ end: Int) -> Bool {
+            ns.substring(with:NSRange(location:cursor,length:end-cursor)).trimmingCharacters(in:separators).isEmpty
+        }
+        func complete() -> Bool { pending == 0 || (count > 0 && count % pending == 0) }
+        for (i,item) in matches.enumerated() {
+            guard gap(item.range.location) else { return false }
+            let token = ns.substring(with:item.range)
+            cursor = item.range.location + item.range.length
+            if let arity = arities[token.uppercased()] {
+                guard complete(), i > 0 || token.uppercased() == "M" else { return false }
+                pending = arity; count = 0
+            } else {
+                guard pending > 0, SVGParser.finite(Double(token)) != nil else { return false }
+                count += 1
+            }
+        }
+        return !matches.isEmpty && complete() && gap(ns.length)
     }
 }

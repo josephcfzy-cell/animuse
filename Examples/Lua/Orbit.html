@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lua · 轨迹实验</title>
+<!-- Made with Animuse. Picture: SVG. Motion: the project's bones and tracks, sampled below and skinned by the script.
+     Paths, keyframe data and text can be edited here with any text editor; the file plays in any browser. -->
+<style>
+html,body{margin:0;height:100%;background:#0e0e10;overflow:hidden}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#stage{width:100%;height:100%;display:block}
+#sound-status{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);padding:8px 14px;border-radius:18px;background:#16161bcc;color:white;font:14px system-ui,sans-serif;white-space:nowrap}
+#play{border:none;width:100%;height:100%;position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35);color:#fff;font:600 22px -apple-system,system-ui,sans-serif;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#play span{padding:14px 26px;border-radius:999px;background:rgba(255,255,255,.14);backdrop-filter:blur(8px)}
+</style>
+</head>
+<body>
+<div id="wrap">
+<svg id="stage" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid meet">
+<defs></defs>
+<g id="cam">
+<rect width="640" height="360" fill="#0B182C"/><g id="L0"><path d="M400 177.4L401.838 178.162L402.6 180L401.838 181.838L400 182.6L398.162 181.838L397.4 180L398.162 178.162L400 177.4" fill="#42718B"/><path d="M398.785 192.892L399.492 193.185L399.785 193.892L399.492 194.599L398.785 194.892L398.078 194.599L397.785 193.892L398.078 193.185L398.785 192.892" fill="#42718B"/><path d="M395.175 206.362L395.883 206.655L396.175 207.362L395.883 208.069L395.175 208.362L394.468 208.069L394.175 207.362L394.468 206.655L395.175 206.362" fill="#42718B"/><path d="M389.282 217.4L391.121 218.162L391.882 220L391.121 221.838L389.282 222.6L387.444 221.838L386.682 220L387.444 218.162L389.282 217.4" fill="#42718B"/><path d="M381.284 230.423L381.991 230.716L382.284 231.423L381.991 232.13L381.284 232.423L380.576 232.13L380.284 231.423L380.576 230.716L381.284 230.423" fill="#42718B"/><path d="M371.423 240.284L372.13 240.576L372.423 241.284L372.13 241.991L371.423 242.284L370.716 241.991L370.423 241.284L370.716 240.576L371.423 240.284" fill="#42718B"/><path d="M360 246.682L361.838 247.444L362.6 249.282L361.838 251.121L360 251.882L358.162 251.121L357.4 249.282L358.162 247.444L360 246.682" fill="#42718B"/><path d="M347.362 254.175L348.069 254.468L348.362 255.175L348.069 255.883L347.362 256.175L346.655 255.883L346.362 255.175L346.655 254.468L347.362 254.175" fill="#42718B"/><path d="M333.892 257.785L334.599 258.078L334.892 258.785L334.599 259.492L333.892 259.785L333.185 259.492L332.892 258.785L333.185 258.078L333.892 257.785" fill="#42718B"/><path d="M320 257.4L321.838 258.162L322.6 260L321.838 261.838L320 262.6L318.162 261.838L317.4 260L318.162 258.162L320 257.4" fill="#42718B"/><path d="M306.108 257.785L306.815 258.078L307.108 258.785L306.815 259.492L306.108 259.785L305.401 259.492L305.108 258.785L305.401 258.078L306.108 257.785" fill="#42718B"/><path d="M292.638 254.175L293.345 254.468L293.638 255.175L293.345 255.883L292.638 256.175L291.931 255.883L291.638 255.175L291.931 254.468L292.638 254.175" fill="#42718B"/><path d="M280 246.682L281.838 247.444L282.6 249.282L281.838 251.121L280 251.882L278.162 251.121L277.4 249.282L278.162 247.444L280 246.682" fill="#42718B"/><path d="M268.577 240.284L269.284 240.576L269.577 241.284L269.284 241.991L268.577 242.284L267.87 241.991L267.577 241.284L267.87 240.576L268.577 240.284" fill="#42718B"/><path d="M258.716 230.423L259.424 230.716L259.716 231.423L259.424 232.13L258.716 232.423L258.009 232.13L257.716 231.423L258.009 230.716L258.716 230.423" fill="#42718B"/><path d="M250.718 217.4L252.556 218.162L253.318 220L252.556 221.838L250.718 222.6L248.879 221.838L248.118 220L248.879 218.162L250.718 217.4" fill="#42718B"/><path d="M244.825 206.362L245.532 206.655L245.825 207.362L245.532 208.069L244.825 208.362L244.117 208.069L243.825 207.362L244.117 206.655L244.825 206.362" fill="#42718B"/><path d="M241.215 192.892L241.922 193.185L242.215 193.892L241.922 194.599L241.215 194.892L240.508 194.599L240.215 193.892L240.508 193.185L241.215 192.892" fill="#42718B"/><path d="M240 177.4L241.838 178.162L242.6 180L241.838 181.838L240 182.6L238.162 181.838L237.4 180L238.162 178.162L240 177.4" fill="#42718B"/><path d="M241.215 165.108L241.922 165.401L242.215 166.108L241.922 166.815L241.215 167.108L240.508 166.815L240.215 166.108L240.508 165.401L241.215 165.108" fill="#42718B"/><path d="M244.825 151.638L245.532 151.931L245.825 152.638L245.532 153.345L244.825 153.638L244.117 153.345L243.825 152.638L244.117 151.931L244.825 151.638" fill="#42718B"/><path d="M250.718 137.4L252.556 138.162L253.318 140L252.556 141.838L250.718 142.6L248.879 141.838L248.118 140L248.879 138.162L250.718 137.4" fill="#42718B"/><path d="M258.716 127.577L259.424 127.87L259.716 128.577L259.424 129.284L258.716 129.577L258.009 129.284L257.716 128.577L258.009 127.87L258.716 127.577" fill="#42718B"/><path d="M268.577 117.716L269.284 118.009L269.577 118.716L269.284 119.424L268.577 119.716L267.87 119.424L267.577 118.716L267.87 118.009L268.577 117.716" fill="#42718B"/><path d="M280 108.118L281.838 108.879L282.6 110.718L281.838 112.556L280 113.318L278.162 112.556L277.4 110.718L278.162 108.879L280 108.118" fill="#42718B"/><path d="M292.638 103.825L293.345 104.117L293.638 104.825L293.345 105.532L292.638 105.825L291.931 105.532L291.638 104.825L291.931 104.117L292.638 103.825" fill="#42718B"/><path d="M306.108 100.215L306.815 100.508L307.108 101.215L306.815 101.922L306.108 102.215L305.401 101.922L305.108 101.215L305.401 100.508L306.108 100.215" fill="#42718B"/><path d="M320 97.4L321.838 98.162L322.6 100L321.838 101.838L320 102.6L318.162 101.838L317.4 100L318.162 98.162L320 97.4" fill="#42718B"/><path d="M333.892 100.215L334.599 100.508L334.892 101.215L334.599 101.922L333.892 102.215L333.185 101.922L332.892 101.215L333.185 100.508L333.892 100.215" fill="#42718B"/><path d="M347.362 103.825L348.069 104.117L348.362 104.825L348.069 105.532L347.362 105.825L346.655 105.532L346.362 104.825L346.655 104.117L347.362 103.825" fill="#42718B"/><path d="M360 108.118L361.838 108.879L362.6 110.718L361.838 112.556L360 113.318L358.162 112.556L357.4 110.718L358.162 108.879L360 108.118" fill="#42718B"/><path d="M371.423 117.716L372.13 118.009L372.423 118.716L372.13 119.424L371.423 119.716L370.716 119.424L370.423 118.716L370.716 118.009L371.423 117.716" fill="#42718B"/><path d="M381.284 127.577L381.991 127.87L382.284 128.577L381.991 129.284L381.284 129.577L380.576 129.284L380.284 128.577L380.576 127.87L381.284 127.577" fill="#42718B"/><path d="M389.282 137.4L391.121 138.162L391.882 140L391.121 141.838L389.282 142.6L387.444 141.838L386.682 140L387.444 138.162L389.282 137.4" fill="#42718B"/><path d="M395.175 151.638L395.883 151.931L396.175 152.638L395.883 153.345L395.175 153.638L394.468 153.345L394.175 152.638L394.468 151.931L395.175 151.638" fill="#42718B"/><path d="M398.785 165.108L399.492 165.401L399.785 166.108L399.492 166.815L398.785 167.108L398.078 166.815L397.785 166.108L398.078 165.401L398.785 165.108" fill="#42718B"/><path d="M320 153L327.178 153.964L333.627 156.686L339.092 160.908L343.314 166.373L346.036 172.822L347 180L346.036 187.178L343.314 193.627L339.092 199.092L333.627 203.314L327.178 206.036L320 207L312.822 206.036L306.373 203.314L300.908 199.092L296.686 193.627L293.964 187.178L293 180L293.964 172.822L296.686 166.373L300.908 160.908L306.373 156.686L312.822 153.964L320 153" fill="#38777A"/><path d="M320 161L326.005 161.969L331.221 164.666L335.334 168.779L338.031 173.995L339 180L338.031 186.005L335.334 191.221L331.221 195.334L326.005 198.031L320 199L313.995 198.031L308.779 195.334L304.666 191.221L301.969 186.005L301 180L301.969 173.995L304.666 168.779L308.779 164.666L313.995 161.969L320 161" fill="#89E9CF"/></g><g id="L1"><path d="M400 163L406.617 164.336L412.021 167.979L415.664 173.383L417 180L415.664 186.617L412.021 192.021L406.617 195.664L400 197L393.383 195.664L387.979 192.021L384.336 186.617L383 180L384.336 173.383L387.979 167.979L393.383 164.336L400 163" fill="#ED9765"/><path d="M400 171L406.364 173.636L409 180L406.364 186.364L400 189L393.636 186.364L391 180L393.636 173.636L400 171" fill="#FFDB96"/></g>
+</g>
+</svg>
+</div>
+<button id="play" type="button"><span id="play-label">▶ 播放</span></button>
+<div id="sound-status" role="status" hidden>声音无法播放，已切换为静音播放</div>
+
+<script type="application/json" id="animuse-data">{"fps":24,"n":97,"d":4,"loop":true,"w":640,"h":360,"layers":[{"id":"L0","k":"v"},{"id":"L1","k":"v","m":[1,0,0,1,0,0,1,0,0,1,-0.684411,10.442095,1,0,0,1,-2.725934,20.705524,1,0,0,1,-6.089637,30.614675,1,0,0,1,-10.717968,40,1,0,0,1,-16.531733,48.700914,1,0,0,1,-23.431458,56.568542,1,0,0,1,-31.299086,63.468267,1,0,0,1,-40,69.282032,1,0,0,1,-49.385325,73.910363,1,0,0,1,-59.294476,77.274066,1,0,0,1,-69.557905,79.315589,1,0,0,1,-80,80,1,0,0,1,-90.442095,79.315589,1,0,0,1,-100.705524,77.274066,1,0,0,1,-110.614675,73.910363,1,0,0,1,-120,69.282032,1,0,0,1,-128.700914,63.468267,1,0,0,1,-136.568542,56.568542,1,0,0,1,-143.468267,48.700914,1,0,0,1,-149.282032,40,1,0,0,1,-153.910363,30.614675,1,0,0,1,-157.274066,20.705524,1,0,0,1,-159.315589,10.442095,1,0,0,1,-160,0,1,0,0,1,-159.315589,-10.442095,1,0,0,1,-157.274066,-20.705524,1,0,0,1,-153.910363,-30.614675,1,0,0,1,-149.282032,-40,1,0,0,1,-143.468267,-48.700914,1,0,0,1,-136.568542,-56.568542,1,0,0,1,-128.700914,-63.468267,1,0,0,1,-120,-69.282032,1,0,0,1,-110.614675,-73.910363,1,0,0,1,-100.705524,-77.274066,1,0,0,1,-90.442095,-79.315589,1,0,0,1,-80,-80,1,0,0,1,-69.557905,-79.315589,1,0,0,1,-59.294476,-77.274066,1,0,0,1,-49.385325,-73.910363,1,0,0,1,-40,-69.282032,1,0,0,1,-31.299086,-63.468267,1,0,0,1,-23.431458,-56.568542,1,0,0,1,-16.531733,-48.700914,1,0,0,1,-10.717968,-40,1,0,0,1,-6.089637,-30.614675,1,0,0,1,-2.725934,-20.705524,1,0,0,1,-0.684411,-10.442095,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0,1,0,0]}]}</script>
+<script>
+/*ANIMUSE-RUNTIME-BEGIN*/
+(function () {
+  var data = JSON.parse(document.getElementById('animuse-data').textContent);
+  var nf = data.n, layers = data.layers, bones = data.bones || null;
+  function byId(id) { return document.getElementById(id); }
+  for (var i = 0; i < layers.length; i++) (function (L) {
+    L.el = byId(L.id);
+    if (L.sp) { L.paths = []; for (var s = 0; s < L.sp.length; s++) L.paths.push(byId(L.id + 's' + s)); }
+    if (L.pf) { L.inst = []; for (var n = 0; n < L.pi; n++) L.inst.push(byId(L.id + 'i' + n)); }
+  })(layers[i]);
+  var camEl = byId('cam'), playEl = byId('play'), audio = byId('voice');
+  function r(v) { return Math.round(v * 10) / 10; }
+  function mat(a, o) { return 'matrix(' + a[o] + ',' + a[o + 1] + ',' + a[o + 2] + ',' + a[o + 3] + ',' + a[o + 4] + ',' + a[o + 5] + ')'; }
+  // p' = sum over (up to) four bones of weight * (skin matrix * p)
+  function skinPoint(L, pt, bm, bo) {
+    var x = 0, y = 0, px = L.p[pt * 2], py = L.p[pt * 2 + 1];
+    for (var k = 0; k < 4; k++) {
+      var w = L.w[pt * 4 + k];
+      if (!w) continue;
+      var m = bo + L.b[L.i[pt * 4 + k]] * 6;
+      x += w * (bm[m] * px + bm[m + 2] * py + bm[m + 4]);
+      y += w * (bm[m + 1] * px + bm[m + 3] * py + bm[m + 5]);
+    }
+    return [x, y];
+  }
+  // Crop filters to the visible world rectangle plus three sigmas. A
+  // percentage of each sprite's bounds would clip narrow limbs and glyphs.
+  function depthBounds(el, f, pad) {
+    var zoom = data.cam ? Math.max(0.01, data.cam[f * 3]) : 1;
+    var x = data.cam ? -data.cam[f * 3 + 1] / zoom : 0;
+    var y = data.cam ? -data.cam[f * 3 + 2] / zoom : 0;
+    el.setAttribute('x', x - pad); el.setAttribute('y', y - pad);
+    el.setAttribute('width', data.w / zoom + 2 * pad);
+    el.setAttribute('height', data.h / zoom + 2 * pad);
+  }
+  function setPointPaths(prefix, layer, f) {
+    var paths = layer.pt[layer.ptf[f]];
+    for (var i = 0; i < paths.length; i++) {
+      var node = byId(prefix + 'q' + i);
+      if (node) node.setAttribute('d', paths[i]);
+    }
+  }
+  // CSS 3D matrices on SVG <g> can be flattened into affines by browsers.
+  // Transform HTML wrappers instead, with a viewport-sized post-blur parent.
+  var optics = data.pinhole, viewport, lastOpticalFrame = 0, wrap;
+  if (optics) {
+    wrap = byId('wrap');
+    viewport = document.createElement('div');
+    viewport.style.cssText = 'position:absolute;overflow:hidden;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none';
+    wrap.appendChild(viewport);
+    optics.forEach(function (band, i) {
+      var filter = document.createElement('div'), sheet = document.createElement('div');
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      filter.style.cssText = 'position:absolute;inset:0';
+      sheet.style.cssText = 'position:absolute;top:0;left:0;transform-origin:0 0';
+      svg.style.cssText = 'display:block;overflow:visible';
+      svg.setAttribute('width', data.w); svg.setAttribute('height', data.h);
+      svg.appendChild(byId(band.id)); sheet.appendChild(svg);
+      filter.appendChild(sheet); viewport.appendChild(filter);
+      band.filter = filter; band.sheet = sheet; band.index = i;
+    });
+    window.addEventListener('resize', function () { projectSheets(lastOpticalFrame); });
+  }
+  function projectSheets(f) {
+    lastOpticalFrame = f;
+    var scale = Math.min(wrap.clientWidth / data.w, wrap.clientHeight / data.h);
+    viewport.style.width = (data.w * scale) + 'px';
+    viewport.style.height = (data.h * scale) + 'px';
+    var z = data.cam ? data.cam[3*f] : 1;
+    var tx = data.cam ? data.cam[3*f+1] : 0, ty = data.cam ? data.cam[3*f+2] : 0;
+    var o = f * 10;
+    optics.forEach(function (band) {
+      var h = band.h;
+      function col(k) {
+        var w = h[k+2];
+        return [scale*(z*h[k]+tx*w), scale*(z*h[k+1]+ty*w), 0, w];
+      }
+      var matrix = col(o).concat(col(o+3), [0,0,1,0], col(o+6));
+      band.sheet.style.transform = 'matrix3d(' + matrix.join(',') + ')';
+      band.distance = Math.abs(h[o+9]);
+      band.filter.style.display = band.distance < 0.01 ? 'none' : 'block';
+      var sigma = Math.min(64, band.s[f] * z * scale);
+      band.filter.style.filter = sigma < 0.25 ? 'none' : 'blur(' + sigma + 'px)';
+    });
+    optics.slice().sort(function (a,b) { return b.distance - a.distance || a.index - b.index; })
+      .forEach(function (band,i) { band.filter.style.zIndex = i; });
+  }
+  function render(f) {
+    f = Math.max(0, Math.min(nf - 1, f));
+    if (optics) projectSheets(f);
+    else if (data.cam) camEl.setAttribute('transform', 'matrix(' + data.cam[f * 3] + ',0,0,' + data.cam[f * 3] + ',' + data.cam[f * 3 + 1] + ',' + data.cam[f * 3 + 2] + ')');
+    if (data.planes) for (var jz = 0; jz < data.planes.length; jz++) {
+      var plane = data.planes[jz], sigma = plane.s[f], id = plane.id;
+      var group = byId(id), filter = byId(id + 'Filter'), blur = byId(id + 'Blur');
+      blur.setAttribute('stdDeviation', sigma);
+      depthBounds(filter, f, 3 * sigma + 1);
+      group.setAttribute('filter', sigma > 0 ? 'url(#' + id + 'Filter)' : 'none');
+    }
+    var bo = bones ? f * bones.n * 6 : 0;
+    for (var i = 0; i < layers.length; i++) {
+      var L = layers[i];
+      if (!L.el) continue;
+      if (L.pt) setPointPaths(L.id, L, f);
+      if (L.stencil) {
+        var src = layers[L.source];
+        if (src.pt) setPointPaths(L.stencil, src, f);
+        if (!optics) depthBounds(byId(L.stencil), f, 110);
+        var maskTrack = L.sm || src.m;
+        if (maskTrack) byId(L.stencil + 'Shape').setAttribute('transform', mat(maskTrack, f * 6));
+      }
+      if (L.o) L.el.setAttribute('opacity', L.o[f]);
+      if (L.sp && bones) {
+        var pt = 0;
+        for (var s = 0; s < L.sp.length; s++) {
+          var q = skinPoint(L, pt, bones.f, bo), str = 'M' + r(q[0]) + ' ' + r(q[1]);
+          for (var j = 1; j < L.sp[s]; j++) { pt++; q = skinPoint(L, pt, bones.f, bo); str += 'L' + r(q[0]) + ' ' + r(q[1]); }
+          pt++;
+          if (L.paths[s]) L.paths[s].setAttribute('d', str + (L.cl && L.cl[s] ? 'Z' : ''));
+        }
+      }
+      if (L.m) {
+        L.el.setAttribute('transform', mat(L.m, f * 6));
+      }
+      if (L.pf) {
+        var o = f * L.pi * 6;
+        for (var n = 0; n < L.pi; n++) if (L.inst[n]) {
+          L.inst[n].setAttribute('transform', mat(L.pf, o + n * 6));
+          if (L.po) L.inst[n].setAttribute('opacity', L.po[f * L.pi + n]);
+        }
+      }
+    }
+  }
+  var statusEl = byId('sound-status'), labelEl = byId('play-label');
+  var playing = false, paused = false, raf = 0, run = 0;
+  var elapsed = 0, anchor = 0, anchorTime = 0, withVoice = false, stalledSince = 0;
+  function stop() {
+    ++run;
+    playing = false;
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (audio) audio.pause();
+  }
+  function silent(failed) {
+    withVoice = false;
+    if (audio) audio.pause();
+    anchor = elapsed;
+    anchorTime = performance.now();
+    if (failed && statusEl) statusEl.hidden = false;
+  }
+  function clock() {
+    var now = performance.now();
+    if (withVoice) {
+      // Hold the last pose during buffering. If the track ends early continue
+      // from its last media time, not from the original wall-clock start.
+      var t = audio.currentTime;
+      if (isFinite(t) && t > elapsed && !audio.seeking && (audio.readyState >= 2 || audio.ended)) {
+        elapsed = t;
+        stalledSince = now;
+      }
+      if (audio.ended) silent(false);
+      else if (audio.error || now - stalledSince > 5000) silent(true);
+      return elapsed;
+    }
+    elapsed = Math.max(elapsed, anchor + (now - anchorTime) / 1000);
+    return elapsed;
+  }
+  function tick() {
+    if (!playing) return;
+    raf = 0;
+    var t = clock();
+    if (t >= data.d) {
+      if (data.loop) { begin(0, statusEl && !statusEl.hidden); return; }
+      stop();
+      render(nf - 1);
+      if (labelEl) labelEl.textContent = '▶ 重新播放';
+      playEl.style.display = 'flex';
+      return;
+    }
+    render(Math.round(data.spread ? t * (nf - 1) / data.d : t * data.fps));
+    raf = requestAnimationFrame(tick);
+  }
+  function begin(at, mute) {
+    stop();
+    var token = run;
+    paused = false;
+    playing = true;
+    elapsed = anchor = at;
+    anchorTime = stalledSince = performance.now();
+    playEl.style.display = 'none';
+    if (statusEl) statusEl.hidden = !mute;
+    if (at === 0) render(0);
+    withVoice = !!audio && !mute && !(audio.duration > 0 && at >= audio.duration);
+    if (withVoice) {
+      function rejected() {
+        if (run === token && playing && withVoice) silent(true);
+      }
+      try {
+        audio.currentTime = at;
+        var play = audio.play();
+        if (play && typeof play.catch === 'function') play.catch(rejected);
+      } catch (e) { rejected(); }
+    }
+    raf = requestAnimationFrame(tick);
+  }
+  function start() { begin(0, false); }
+  function activate() {
+    if (paused) begin(elapsed, false);
+    else start();
+  }
+  function pause() {
+    if (!playing) return;
+    stop();
+    paused = true;
+    if (labelEl) labelEl.textContent = '▶ 继续播放';
+    playEl.style.display = 'flex';
+  }
+  render(0);
+  playEl.addEventListener('click', activate);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) pause(); });
+  if (window.addEventListener) window.addEventListener('pagehide', pause);
+  document.addEventListener('keydown', function (e) {
+    if (e.repeat || (e.key !== ' ' && e.key !== 'Enter')) return;
+    e.preventDefault();
+    if (playing) pause(); else activate();
+  });
+  window.Animuse = { render: render, start: start, pause: pause, data: data };
+})();
+/*ANIMUSE-RUNTIME-END*/
+</script>
+</body>
+</html>

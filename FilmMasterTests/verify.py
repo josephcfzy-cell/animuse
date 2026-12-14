@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Generate independent EDL fixtures, then check every display frame and sample."""
+from pathlib import Path
+import sys, json, subprocess, array, os, math, zipfile, io, wave
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'ReelRenderTests'))
+import verify as base
+
+def make(root):
+    root.mkdir(parents=True,exist_ok=True)
+    for shot in range(3):
+        source = base.fixture(root,shot,64)
+        if shot != 1:
+            with zipfile.ZipFile(source) as z, wave.open(io.BytesIO(z.read("audio/cue.wav")),"rb") as w:
+                (root/("zero.s16" if shot == 0 else "two.s16")).write_bytes(w.readframes(w.getnframes()))
+    for tag,kwargs in [('wrong',dict(frames=64,fps=24)),('short',dict(frames=5)),('stale',dict(frames=64,stale=True))]:
+        tmp = root/tag
+        tmp.mkdir(exist_ok=True)
+        base.fixture(tmp,2,**kwargs).replace(root/(tag+".animuse-pack"))
+
+def reference_pcm(root):
+    def sample(frame): return (frame * 48000 + 14)//29
+    def signed(frame): return sample(abs(frame))*(1 if frame>=0 else -1)
+    n = sample(75)
+    pcm = [0]*(n*2)
+    # Plan is specified independently of Swift's serialized edit decisions.
+    for start,duration,origin,gain,pre,post,attack,release,channel,tone in [
+        (0,22,4,.65,0,4,3,7,0,440),(22,19,11,.42,3,5,7,5,1,880),(59,16,34,.75,2,0,3,2,0,440)]:
+        t0,t1 = sample(start-pre),sample(start+duration+post)
+        a,r = sample(start-pre+attack),sample(start+duration+post-release)
+        for k in range(t0,t1):
+            envelope = min(1,(k-t0)/(a-t0-1),(t1-k-1)/(t1-r-1))
+            value = base.sine(k+signed(origin-start),tone)*gain*envelope
+            pcm[2*k+channel] = int(math.copysign(math.floor(abs(value)+.5),value))
+    with wave.open(str(root/'Mixed.wav'),'rb') as sound:
+        base.check((sound.getnframes(),sound.getnchannels(),sound.getframerate(),sound.getsampwidth()) == (n,2,48000,2),'mixed WAV clock')
+        mix=array.array('h',sound.readframes(n))
+        if sys.byteorder != 'little': mix.byteswap()
+    max_delta = max(abs(a-b) for a,b in zip(mix,pcm))
+    base.check(max_delta<=1,'PCM routing or envelope error')
+    return mix, max_delta
+
+def prove(tool,root):
+    base.check(not (root/'run').exists(),'choose empty scratch')
+    def invoke(label,source="Master",options=(),ok=True):
+        out=root/label
+        cmd=[str(tool),'--master','--output',str(out),*options,str(root/(source+'.animuse-pack'))]
+        p=subprocess.run(cmd,capture_output=True,text=True,timeout=180)
+        if ok:
+            base.check(p.returncode==0,(p.stdout,p.stderr))
+            return out/'Animuse-Master.mp4',[json.loads(s) for s in p.stdout.splitlines()]
+        base.check(p.returncode!=0 and (not out.exists() or not list(out.iterdir())),(p.stdout,p.stderr))
+    mix,delta=reference_pcm(root)
+    before=base.sha(root/'Master.animuse-pack')
+    movie,rows=invoke('run')
+    base.check([x['frame'] for x in rows[:-1]] == [0,22,31,41,59],'boundary offset')
+    base.check([x['sourceFrame'] for x in rows[:-1]] == [4,11,20,8,34],'trim offset')
+    base.check(rows[-1]['frames']==75 and rows[-1]['stereoSampleFrames']==len(mix)//2,'cli report')
+    w,h=base.timing(movie,75,29)
+    bgra=base.decode(movie,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    position=[]
+    frame=0
+    for source,origin,length in [(0,4,22),(2,11,19),(1,8,18),(0,34,16)]:
+        for k in range(origin,origin+length):
+            i=frame*w*h*3
+            rgb=bgra[i:i+3]
+            base.check(rgb[source] > max(rgb[(source+1)%3],rgb[(source+2)%3])+45,'colour at frame '+str(frame))
+            row=bgra[i+(h//2)*w*3:i+(h//2+1)*w*3]
+            white=[j for j in range(w) if min(row[j*3:j*3+3])>210]
+            base.check(len(white)>6,("missing source marker",frame))
+            pos=sum(white)/len(white)+.5
+            position.append(abs(pos-(20+(w-40)*k/63)))
+            frame+=1
+    base.check(max(position)<2.0, ('wrong source frame',max(position)))
+    decoded=base.pcm(movie,len(mix)//2)
+    corr=[base.correlation(decoded[i::2],mix[i::2]) for i in [0,1]]
+    base.check(min(corr)>.995, ('AAC channels shifted',corr))
+    f=lambda n: base.sample(n,29)
+    # J and L overlaps straddle the visual cut. The middle green shot
+    # begins with the blue tail and ends with the red pre-roll.
+    for start,end,ch in [(20,21,0),(20,21,1),(23,24,0),(23,24,1),(42,43,1),(58,59,0)]:
+        base.check(base.rms(decoded[2*f(start)+ch:2*f(end):2])>100,('lost cross-cut audio',start,ch))
+    base.check(base.rms(decoded[2*f(48):2*f(55)])<3,'middle is not silent')
+    other,_=invoke('presplit',source="BeforeSplit")
+    base.check(base.hashes(other)==base.hashes(movie),'split changes decoded pictures')
+    base.check(base.pcm(other,len(mix)//2)==decoded,'split changes decoded audio')
+    mute,_=invoke('mute',options=['--mute','--half'])
+    base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
+    invoke('broken',source='BadMaster',ok=False)
+    invoke('badflags',options=['--clips'],ok=False)
+    invoke('badresume',options=['--resume'],ok=False)
+    invoke('missing',source='shot-0',ok=False)
+    base.check(base.sha(root/'Master.animuse-pack')==before,'source changed')
+    result=dict(fps=29,frames=frame,pictureSize=[w,h],cutFrames=[0,22,31,41,59],
+                sourceStartFrames=[4,11,20,8,34],maxMarkerErrorPx=round(max(position),4),
+                stereoFrames=len(mix)//2,maxPCMSampleDelta=delta,AACCorrelation=[round(x,6) for x in corr],
+                splitPictureEqual=75,splitSamplesEqual=len(mix)//2,videoSHA256=base.sha(movie),
+                sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
+    (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
+    print("PASS",json.dumps(result,sort_keys=True))
+if __name__=="__main__":
+    if sys.argv[1]=="make": make(Path(sys.argv[2]))
+    else: prove(Path(sys.argv[1]),Path(sys.argv[2]))

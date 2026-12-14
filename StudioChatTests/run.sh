@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/animuse-studiochat.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR="$scratch"
+export CLANG_MODULE_CACHE_PATH="$scratch/clang"
+sources=()
+if [[ "$(uname -s)" == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
+while IFS= read -r -d '' source; do sources+=("$source"); done < <(
+  find Animuse/Core Animuse/Character Animuse/AI -name '*.swift' ! -name FoundationModelsPlanner.swift ! -name DiagLog.swift -type f -print0
+)
+# Platform-independent host: preserve the exact production controllers and
+# recipe declarations while recording requests instead of touching Apple APIs.
+awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"
+awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/ {exit} {print}'   Animuse/Export/Exporter.swift > "$scratch/Recipe.swift"
+# Compile the production key dispatcher, editor choices, navigation, and
+# clipboard logic. Only UIKit and its audio/display boundary are replaced.
+{
+  echo 'import Foundation'
+  sed -n '/^enum Selection:/,/^enum PlannerKind:/{ /^enum PlannerKind:/!p; }' Animuse/App/AppModel.swift
+  echo 'extension AppModel {'
+  sed -n '/^    func copySelected(/,/^    func swapPoseSides(/{ /^    func swapPoseSides(/!p; }' Animuse/App/AppModel.swift
+  sed -n '/^    func swapPoseSides(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    func fitView(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    func stepFrames(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    func jumpTimeline(/,/^    }/p' Animuse/App/AppModel+Timeline.swift
+  sed -n '/^    func addMarkerAtPlayhead(/,/^    }/p' Animuse/App/AppModel+Tools.swift
+  echo '}'
+} > "$scratch/EditorMethods.swift"
+sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift StudioChatTests/Desk.swift)
+sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
+sources+=(StudioChatTests/Web.swift)
+sources+=(LayerBatchTests/MarqueeFixture.swift StudioChatTests/Marquee.swift)
+sources+=(LayerTransferTests/Fixture.swift StudioChatTests/LayerTransfer19.swift)
+sources+=(PointGroupTests/ProjectiveFixture.swift StudioChatTests/Projective20.swift)
+sources+=(StudioChatTests/DeviceCurve.swift)
+sources+=(LayerEffectTests/LayerEffectFixture.swift StudioChatTests/LayerEffect21.swift)
+sources+=(StudioChatTests/OrderedTools20.swift)
+sources+=(StudioChatTests/ToolFinder21.swift)
+sources+=(StudioChatTests/Stage22.swift)
+sources+=(StudioChatTests/Stage23.swift)
+sources+=(StudioChatTests/Segment17.swift Animuse/App/AppModel+CurveStudio.swift)
+sources+=(CurveStudioTests/MotionFixture.swift)
+sources+=(StudioChatTests/HoldFrames18.swift StudioChatTests/Freehand19.swift)
+sources+=(InkStrokeTests/Flow21.swift StudioChatTests/InkFlow21.swift)
+sources+=(StudioChatTests/Pose19.swift PlaybackAppearanceTests/MirrorFixture.swift Animuse/App/AppModel+PoseReflect.swift)
+sources+=(SubjectCameraTests/Projected.swift)
+sources+=(SmartShapeTests/LensFixture.swift StudioChatTests/SmartLens21.swift Animuse/App/AppModel+SmartDial.swift)
+sources+=(MeshSceneTests/UVFixture.swift)
+sources+=(MeshSceneTests/ProjectCameraFixture.swift StudioChatTests/ProjectCamera19.swift)
+sources+=(MeshSceneTests/MeshDepthFixture.swift StudioChatTests/MeshDepth20.swift)
+sources+=(StudioChatTests/RenderPlan.swift Animuse/Export/{StudioRenderPlan+Resolve,MovieBatchPlan}.swift Animuse/Render/RenderInputs.swift)
+sources+=(Animuse/IO/PortableMediaFiles.swift Animuse/Export/{SequenceColor,SequencePNG}.swift)
+sources+=(StudioChatTests/BitmapRig20.swift LocalRigTests/BitmapFixture.swift Animuse/App/AppModel+LocalRig.swift Animuse/App/AppModel+RigidBind.swift)
+sources+=(StudioChatTests/DelayedFK.swift LocalRigTests/DelayedFixture.swift Animuse/App/AppModel+FKFollow.swift)
+sources+=(StudioChatTests/PictureQCProof.swift StudioChatTests/PictureNotesProof.swift Animuse/App/AppModel+PictureQC.swift)
+if [[ -n "${ANIMUSE_TRACK_INPUT:-}" ]]; then
+  sources+=(-DANIMUSE_TRACK_RECOVERY StudioChatTests/TrackingRecovery.swift)
+  if [[ "$(uname -s)" == Linux ]]; then sources+=(-I MotionTrackingTests/HostPNG MotionTrackingTests/HostPNG.swift); fi
+fi
+sources+=(StudioChatTests/PointRig.swift Animuse/App/AppModel+PointRig.swift)
+if [[ "${ANIMUSE_POINT_RIG_BRIDGE:-0}" == 1 ]]; then
+  python3 -B StudioChatTests/point_rig_bridge.py before
+  sources+=(-DANIMUSE_POINT_RIG_BRIDGE StudioChatTests/PointRigNative.swift Animuse/IO/Moho*.swift)
+fi
+sources+=(StudioChatTests/MoviePitch21.swift)
+sources+=(Animuse/App/AppModel+MovieClip.swift StudioChatTests/MovieClip.swift Animuse/Audio/{AudioMixEngine,VoiceSamples}.swift)
+sources+=(StudioChatTests/PSDArchive21.swift)
+sources+=(StudioChatTests/{Timeline,Sound,MediaReview,Continuity,ActionEdit}.swift Animuse/App/AppModel+StudioMedia.swift)
+sources+=(Animuse/App/{AppModel+ActionInstances,AppModel+PortableAction}.swift PortableActionTests/Profile.swift)
+sources+=("$scratch/ChatMethods.swift" "$scratch/Recipe.swift"
+  Animuse/App/AppModel+StudioHandoff.swift Animuse/Export/LayerCompArchive.swift
+  Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift StudioChatTests/PSDDelivery.swift
+  Animuse/Export/{FrameDelivery,FrameBitmap,FrameJPEG,StandaloneSVG}.swift
+  StudioChatTests/{Performance,AudioFixture,GaitFixture,InkScripts}.swift
+  StudioChatTests/Editorial.swift StudioChatTests/Workspace.swift StudioChatTests/Dynamics.swift StudioChatTests/Bucket.swift StudioChatTests/Craft.swift StudioChatTests/ControllerHost.swift StudioChatTests/Suite.swift StudioChatTests/Director.swift StudioChatTests/Stage.swift)
+"${SWIFTC:-swiftc}" -DANIMUSE_CONTROLLER_HOST -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
+  -j "${SWIFT_JOBS:-3}" -o "$scratch/check" "${sources[@]}" StudioChatTests/main.swift
+"$scratch/check"
+if [[ "${ANIMUSE_POINT_RIG_BRIDGE:-0}" == 1 ]]; then
+  python3 -B StudioChatTests/point_rig_bridge.py after
+fi

@@ -1,0 +1,219 @@
+
+enum StudioChatTests {}
+let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory:true)
+var count = 0
+func expect(_ yes: Bool, _ what: String = "", line: Int = #line) {
+    guard yes else { fatalError("Grounded gait \(line) \(what)") }
+    count += 1
+}
+func save(_ p: Project, _ name: String) throws {
+    let pack = out.appendingPathComponent(name + ".animuse-pack")
+    try ProjectPack.save(p, audioURL: nil, to: pack)
+    let loaded = try ProjectPack.load(Data(contentsOf: pack)).0
+    expect(loaded == p)
+    let html = HTMExport.encode(project: loaded, audio: nil, options: .init(fps: p.fps))
+    expect(!html.isEmpty)
+    try html.write(to: out.appendingPathComponent(name + ".html"), atomically: true, encoding: .utf8)
+}
+func rejected(_ input: Project, _ spec: GroundedGaitSpec, line: Int = #line) {
+    var draft = input
+    do { try draft.bakeGroundedGait(spec); fatalError("Expected rejection at \(line)") }
+    catch { expect(draft == input, "atomic rejection \(line)") }
+}
+func id(_ name: String, in p: Project) -> UUID { p.bones.first { $0.name == name }!.id }
+let original = try StudioChatTests.gaitFixture()
+let walker = id("Walker", in: original)
+let near = id("NearShin", in: original), far = id("FarShin", in: original)
+let nearFoot = id("NearFoot", in: original), farFoot = id("FarFoot", in: original)
+let nearArm = id("NearArm", in: original), farArm = id("FarArm", in: original)
+let spec = GroundedGaitSpec(root: walker, nearShin: near, farShin: far, nearFoot: nearFoot, farFoot: farFoot,
+                            first: 0, last: 48, distance: 160, ankleY: 169, steps: 4, lift: 12,
+                            bounce: 2, overlap: 0.1, nearArm: nearArm, farArm: farArm, swing: 20)
+let vm = AppModel()
+vm.project = original
+let preview = try GroundedGaitReview(project: vm.project, spec: spec)
+expect(vm.revisions == 0 && !vm.paused && vm.project == original && preview.report.keys == 490)
+vm.project.name = "different"
+do { try vm.commitGroundedGait(preview, matching: spec); fatalError("stale project") }
+catch { expect(vm.revisions == 0 && vm.project.name == "different" && !vm.paused) }
+vm.project = original
+var changed = spec
+changed.bounce += 0.1
+do { try vm.commitGroundedGait(preview, matching: changed); fatalError("stale parameters") }
+catch { expect(vm.revisions == 0 && vm.project == original && !vm.paused) }
+try vm.commitGroundedGait(preview, matching: spec)
+let output = vm.project
+expect(vm.revisions == 1 && vm.paused && vm.selected == walker)
+expect(vm.history.undo(current: output, time: 0)?.0 == original)
+expect(vm.history.redo(current: original, time: 0)?.0 == output)
+expect(original.layers == output.layers && original.camera == output.camera)
+expect(preview.report.frames == 49 && preview.report.doubleSupport == 5 && preview.report.airborne == 0)
+expect(preview.report.maxError < 1e-8)
+let reopened = try ProjectFile.decode(JSONEncoder().encode(output))
+for f in 0...48 {
+    let t = Double(f) / 24
+    let pose = Pose(project: reopened, time: t)
+    let active = (f / 12) % 2 == 0 ? nearFoot : farFoot
+    let leg = reopened.bone(active)!
+    let mark = Vec2(120 + 40 * Double(f / 12), 169)
+    expect(pose.boneHead(leg).distance(to: mark) < 1e-8 && abs(pose.boneWorldAngle(leg)) < 1e-8)
+    expect(pose.boneTail(leg).distance(to: mark + Vec2(20, 0)) < 1e-8)
+    expect(abs(pose.boneHead(reopened.bone(walker)!).x - 100 - Double(f) * 160 / 48) < 1e-8)
+    let a = reopened.bone(nearArm)!.anim.rotation.value(at: t)
+    let b = reopened.bone(farArm)!.anim.rotation.value(at: t)
+    expect(abs(a + b) < 1e-8 && abs(a - 20 * cos(.pi * Double(f) / 12)) < 1e-8)
+    if f % 12 == 6 {
+        let other = reopened.bone(active == nearFoot ? farFoot : nearFoot)!
+        expect(abs(pose.boneHead(other).y - 157) < 1e-8)
+    }
+}
+try save(reopened, "Sole-Probe")
+var harbor = HarborRun()
+try harbor.exportedStride()
+print("PASS controller review, stale source and input, history, independent ankle, toe and arm checks", count)
+
+// Fractional projects use exact physical seconds, not nominal labels.
+// Legacy high-rate files must retain every sample (Track.setKey merges <1/60s).
+for denominator in [1, 1001] {
+    var p = original
+    if denominator == 1 { p.fps = 120 }
+    else { try p.setFrameRate(numerator: 30000, denominator: 1001) }
+    var plan = spec
+    plan.first = 4
+    plan.last = denominator == 1 ? 164 : 55
+    let r = try p.bakeGroundedGait(plan)
+    let read = try ProjectFile.decode(JSONEncoder().encode(p))
+    let keys = read.bone(near)!.anim.rotation.keys
+    expect(keys.count == plan.last - plan.first + 2)
+    expect(keys[0].time == p.frameClock.seconds(3) && keys[0].value == 0)
+    for f in plan.first...plan.last {
+        expect(keys[f - plan.first + 1].time == p.frameClock.seconds(f))
+    }
+    expect(r.airborne == 0 && r.maxError < 1e-8)
+}
+let hint = try GroundedGaitEstimate(project: original, near: near, far: far, frame: 0)
+var estimated = spec
+estimated.distance = hint.step * Double(spec.steps)
+estimated.ankleY = hint.y; estimated.lift = hint.lift; estimated.bounce = hint.bounce
+var hinted = original
+expect(try hinted.bakeGroundedGait(estimated).maxError < 1e-8)
+
+// Off-grid curves on both sides: sample every quarter frame, not just
+// original key IDs. Preserve both a cubic and a Bezier easing window.
+var curved = original
+curved.duration = 6
+let wi = curved.boneIndex(walker)!, ni = curved.boneIndex(near)!
+let ai = curved.boneIndex(nearArm)!, fi = curved.boneIndex(farFoot)!
+curved.bones[wi].anim.x.setKey(time: 0, value: 0, easing: .easeInOut)
+curved.bones[wi].anim.x.setKey(time: 6, value: 60, easing: .easeInOut)
+curved.bones[ni].anim.rotation.setKey(time: 0, value: -10, easing: .bezier, cp1: Vec2(0.2, 0.1), cp2: Vec2(0.7, 0.8))
+curved.bones[ni].anim.rotation.setKey(time: 6, value: 15)
+curved.bones[ai].anim.rotation.setKey(time: 2.7, value: 38)
+curved.bones[ai].anim.rotation.setKey(time: 3.5, value: -15)
+curved.camera.zoom.setKey(time: 2.8, value: 1.4)
+curved.camera.zoom.setKey(time: 4.4, value: 1)
+var cut = spec
+cut.first = 48; cut.last = 96
+cut.nearArm = nil
+let before = curved
+try curved.bakeGroundedGait(cut)
+expect(before.camera == curved.camera && before.bones[ai] == curved.bones[ai])
+for tick in 0...576 where tick <= 188 || tick >= 388 {
+    let t = Double(tick) / 96
+    expect(abs(before.bones[wi].anim.x.value(at: t) - curved.bones[wi].anim.x.value(at: t)) < 1e-7)
+    expect(abs(before.bones[ni].anim.rotation.value(at: t) - curved.bones[ni].anim.rotation.value(at: t)) < 1e-6)
+}
+
+// A scaled, mirrored and rotated parent plus asynchronous displacement.
+// The two legs still hit absolute world coordinates; unchanged ancestor
+// travel is not incorrectly added a second time.
+var mirrored = original
+var carrier = Bone(name: "Moving set", head: Vec2(30, 40), length: 10, restAngle: 8)
+carrier.anim.x.setKey(time: 0, value: 0)
+carrier.anim.x.setKey(time: 2, value: -70)
+carrier.anim.y.setKey(time: 0, value: 0)
+carrier.anim.y.setKey(time: 2, value: 7)
+carrier.anim.scaleX.defaultValue = -1.25
+carrier.anim.scaleY.defaultValue = 1.25
+mirrored.bones[wi].parentID = carrier.id
+mirrored.bones[wi].head = .zero
+mirrored.bones.append(carrier)
+mirrored.bones.reverse()
+var west = spec
+west.distance = -180; west.ankleY = 126
+let mirrorReport = try mirrored.bakeGroundedGait(west)
+expect(mirrored.bone(carrier.id) == carrier && mirrorReport.maxError < 1e-7)
+for f in 0...48 {
+    let pose = Pose(project: mirrored, time: Double(f) / 24)
+    let ankle = mirrored.bone((f / 12) % 2 == 0 ? nearFoot : farFoot)!
+    let x = 30 - 45 * (Double(f / 12) + 0.5)
+    expect(pose.boneHead(ankle).distance(to: Vec2(x, 126)) < 1e-8)
+    expect(abs(Angle.difference(pose.boneWorldAngle(ankle), .pi - 8 * Angle.deg2rad)) < 1e-8)
+}
+var bare = original
+let nearThigh = bare.boneIndex(id("NearThigh", in: bare))!
+let farThigh = bare.boneIndex(id("FarThigh", in: bare))!
+bare.bones[nearThigh].head = Vec2(2, 0)
+bare.bones[farThigh].head = Vec2(-2, 1)
+bare.bones[nearThigh].restAngle = 64
+bare.bones[ni].head = Vec2(39, 7)
+bare.bones[ni].restAngle = 11
+bare.bones[wi].anim.rotation.setKey(time: 0, value: -4)
+bare.bones[wi].anim.rotation.setKey(time: 1.6, value: 10)
+let originalRotation = bare.bones[wi].anim.rotation
+let bareReport = try bare.bakeGroundedGait(root: walker, nearShin: near, farShin: far, first: 0, last: 48,
+                                            distance: 148, ankleY: 168, steps: 4, lift: 14, bounce: 2)
+expect(bareReport.keys == 294 && bareReport.maxError < 1e-7)
+expect(bare.bones[wi].anim.rotation == originalRotation && bare.bones[fi] == original.bones[fi])
+print("PASS 120 fps + 30000/1001, spliced curves, unselected acting/camera, offset joints, mirrored moving parent", count)
+
+// A rejection never edits the source even if failure occurs at the last frame.
+rejected(output, spec)
+var occupied = original
+occupied.bones[ni].anim.rotation.setKey(time: 2, value: 60)
+rejected(occupied, spec)
+var bad = spec
+bad.distance = .nan; rejected(original, bad)
+bad = spec; bad.ankleY = 179; rejected(original, bad)
+bad = spec; bad.distance = 500; rejected(original, bad)
+bad = spec; bad.first = -1; rejected(original, bad)
+bad = spec; bad.last = Int.max; rejected(original, bad)
+bad = spec; bad.steps = Int.max; rejected(original, bad)
+bad = spec; bad.overlap = -0.5; rejected(original, bad)
+bad = spec; bad.overlap = -0.2; bad.steps = 1; bad.distance = 40; rejected(original, bad)
+bad = spec; bad.nearShin = far; rejected(original, bad)
+bad = spec; bad.nearFoot = farFoot; rejected(original, bad)
+bad = spec; bad.nearArm = far; rejected(original, bad)
+bad = spec; bad.root = nearArm; rejected(original, bad)
+bad = spec; bad.farShin = UUID(); rejected(original, bad)
+var locked = original
+locked.bones[ni].anim.rotation.muted = true
+rejected(locked, spec)
+locked = original; locked.bones[ni].constraints = .init(minDeg: 0, maxDeg: 1)
+rejected(locked, spec)
+locked = original; locked.bones[ni].ikLocked = true
+rejected(locked, spec)
+locked = original; locked.bones[ni].anim.x.defaultValue = 10
+rejected(locked, spec)
+locked = original; locked.bones[wi].anim.scaleX.defaultValue = 1.25
+rejected(locked, spec)
+locked = original; locked.bones[fi].head = .zero
+rejected(locked, spec)
+locked = original; locked.bones[fi].dynamics = BoneDynamics()
+rejected(locked, spec)
+locked = original; locked.bones[fi].anim.rotation.modifier = .oscillate
+rejected(locked, spec)
+locked = original
+let target = Bone(name: "Live handle", head: Vec2(130, 169), isIKTarget: true)
+locked.bones.append(target); locked.bones[ni].ikTargetID = target.id
+rejected(locked, spec)
+var hidden = original
+let other = Bone(name: "Dormant")
+hidden.bones.append(other)
+let group = try hidden.addRigSet(name: "Pair", roots: [walker, other.id])
+try hidden.setRigFacing(group: group, root: walker, facing: .front)
+rejected(hidden, spec)
+try hidden.setRigFacing(group: group, root: walker, facing: .right)
+try hidden.switchRig(id: group, rootID: other.id, at: 2)
+rejected(hidden, spec)
+print("PASS 26 atomic rejection cases; total gait checks", count)

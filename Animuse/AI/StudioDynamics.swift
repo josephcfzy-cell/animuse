@@ -1,0 +1,140 @@
+import Foundation
+
+/// Reviewed, document-only editing of live constraints. The same identifiers
+/// feed the catalog, bounded device brief, offline grammar and cloud parser.
+enum StudioDynamics: String, CaseIterable, StudioOperation {
+    case follow = "live_follow", editFollow = "follow_edit", progress = "follow_key", dropProgress = "follow_key_remove", unfollow = "follow_clear"
+    case mask = "mask_stack", unmask = "mask_clear"
+    case cage = "cage_key", dropCageKey = "cage_key_remove", removeCage = "cage_clear"
+    case split = "cage_split", flip = "cage_flip", rebind = "cage_rebind"
+    case curves = "curve_group", removeGroup = "curve_remove", transform = "curve_transform", handles = "curve_handles"
+    case cycle = "action_cycle", stopCycle = "action_cycle_clear"
+    case easeGroup = "curve_ease", values = "curve_value", view = "curve_view", holdFrames = "curve_hold_frames"
+    case reflect = "pose_reflect"
+    case tint = "trace_tint", resetTint = "trace_reset"
+    case rigid = "rigid_bake"
+    case spring = "spring_bake"
+    case cloth = "cloth_bake"
+
+    var title: String {
+        switch self {
+        case .follow: return "实时沿径"
+        case .editFollow: return "调整实时沿径"
+        case .progress: return "沿径进度键"
+        case .dropProgress: return "删除沿径进度键"
+        case .unfollow: return "解除实时沿径"
+        case .mask: return "蒙版堆栈"
+        case .unmask: return "清除蒙版堆栈"
+        case .cage: return "变形网格键"
+        case .dropCageKey: return "删除变形网格键"
+        case .removeCage: return "解除变形网格"
+        case .rebind: return "重定位网格钉"
+        case .split: return "细分网格面"
+        case .flip: return "翻转网格边"
+        case .curves: return "曲线组"
+        case .removeGroup: return "解散曲线组"
+        case .transform: return "曲线组变换"
+        case .handles: return "曲线组手柄"
+        case .easeGroup: return "曲线组缓动"
+        case .holdFrames: return "曲线组留格"
+        case .values: return "曲线组赋值"
+        case .view: return "曲线组视图"
+        case .cycle: return "动作循环"
+        case .stopCycle: return "解除动作循环"
+        case .reflect: return "姿态镜像"
+        case .tint: return "洋葱皮着色"
+        case .resetTint: return "重置洋葱皮着色"
+        case .rigid: return "刚体碰撞"
+        case .spring: return "骨骼弹性"
+        case .cloth: return "布面烘焙"
+        }
+    }
+
+    var spec: String {
+        switch self {
+        case .follow: return "Create live constraint, NOT baked follow_path. target layer, switchTo other local vector guide, value zero-based shape index. from/to absolute seconds; x/y start/end path progress 0..1 (closed ±100 laps); shape fixed|tangent|bend (bend vector, image or single-line text only), rotate offset ±360 degrees (0 if fixed), moveY normal offset ±16384 px. ease linear|easeIn|easeOut|easeInOut. Existing XY tracks remain offsets."
+        case .editFollow: return "Retarget live follower without discarding progress. target follower, switchTo local guide, value zero-based shape, from preview seconds, shape fixed|tangent|bend, rotate degrees ±360 (0 if fixed), moveY normal offset ±16384 px."
+        case .progress: return "target follower, from absolute seconds, value progress 0..1 (closed ±100 laps), ease linear|easeIn|easeOut|easeInOut."
+        case .dropProgress: return "target follower, from absolute seconds. Only on 删除沿径进度键; remove one progress key."
+        case .unfollow: return "target follower. Only on 解除实时沿径; clear live constraint and progress, keep source and regular XY."
+        case .mask: return "Replace target layer's ordered alpha stack. switchTo comma-separated 1..8 distinct local vector or embedded PNG layer names. text space-separated matching operation:polarity:opacity tokens. Append :fill only for vector sources when 排除描边 is requested. Example switchTo='光,窗', text='add:normal:1 subtract:invert:0.4'. add|subtract|intersect, normal|invert, opacity 0..1. No nested masks. Source visibility unchanged."
+        case .unmask: return "target layer. Only on 清除蒙版堆栈; remove all mask entries, keep source art."
+        case .cage: return "target layer. from absolute seconds, x columns and y rows in 1..16 cells (fixed after creation), value zero-based vertex 0..511 (initially row-major), moveX/moveY rest offsets in local px ±100000, ease linear|easeIn|easeOut|easeInOut, hold 0|1. shape keep existing binding, bind with switchTo exact bone, or unbind on explicit 解绑. No inverted triangles. An unsplit 1x1 cage is a perspective quad; splitting switches to affine triangles."
+        case .dropCageKey: return "target layer, from absolute seconds. Only on 删除变形网格键; removes the full cage pose at one time. Keep at least one key."
+        case .removeCage: return "target layer. Only on 解除变形网格; drop topology, bindings and all cage keys."
+        case .rebind: return "target cage layer, from zero-based interior vertex index, x,y absolute local rest coordinates. Moves the bind pin for all keys while preserving each offset."
+        case .split: return "target cage layer, from zero-based triangle index 0..1023. x,y barycentric u,v with u,v,1-u-v each >=0.01. Insert vertex in all poses."
+        case .flip: return "target cage layer, from/to two distinct zero-based vertex indices of an internal edge; replace diagonal in all poses."
+        case .curves: return "Create or replace target group (1..64 chars). switchTo comma-separated 1..16 keyed channels e.g. layer:云:x,bone:手:rotation,camera:zoom. Bone/layer x|y|rotation|scaleX|scaleY; layer also opacity|switch (compare only); camera x|y|zoom|focus|yaw|pitch|roll|orbitYaw|orbitPitch|dolly|fov."
+        case .removeGroup: return "target group. Only on 解散曲线组; remove grouping without deleting keys."
+        case .transform: return "target curve group, from/to inclusive absolute seconds. x shift seconds ±86400; y time stretch around from 0.01..100. New value=old * moveX (gain ±100) + moveY (offset ±1000000). Supply all six. No collisions or switches."
+        case .handles: return "target curve group. from/to inclusive absolute seconds for outgoing keys. x,y first normalized Bezier handle, moveX,moveY second (X 0..1, Y -1..2). No switches."
+        case .easeGroup: return "target curve group, from/to inclusive absolute seconds. shape outgoing interpolation linear|easeIn|easeOut|easeInOut|easeInBack|easeOutBack|easeInOutBack|easeInElastic|easeOutElastic|easeInBounce|easeOutBounce|bezier|segmentNoise|segmentOscillate|segmentSmooth|segmentStep|neighborSmooth|rangeCycle|customNoise. Exact requests for last 3. rangeCycle x,y earlier source seconds, 0<=x<y<=from. customNoise x amplitude 1e-6..100000, y Hz 0.01..240, value integer seed 0..2147483647. Outgoing only; no switches."
+        case .holdFrames: return "Exact command 曲线组留格 only, target saved curve group. from inclusive and to exclusive zero-based project frames (both already keyed on every channel), value step 2..12 frames, x phase from 0 through step−1. Replaces only the specified editable range. No live constraints, action placements, bones, or sound. Show preview before commit."
+        case .values: return "target curve group, from/to inclusive absolute seconds. value replaces all selected key values within each channel range; no switches."
+        case .view: return "target curve group. from/to inclusive absolute seconds to select keys; shape shared|normalized|stacked. switchTo comma-separated palette indices 0..15, one per track in order. Stores graph view only."
+        case .cycle: return "target existing action placement name, NOT clip. shape loop|pingPong|hold, value speed 0.125..8, from phase 0..1, hint forward|reverse. Preserves source, placement length and legacy repeat count."
+        case .stopCycle: return "target placement. Only on 解除动作循环; restore repeat count without deleting the instance."
+        case .reflect: return "target common root, shape swap|firstToSecond|secondToFirst, switchTo alternating distinct FK names (1..32 pairs), never guess. hint singleFrame ONLY for exact 单帧姿态镜像 胸 第12帧 互换 左腕,右腕: from zero-based frame, reflect endpoints across parents, preserve adjacent frames. Default bind vertical; text localX/localY only if 根骨X轴/根骨Y轴 follows 帧. Otherwise omit hint: from seconds, relative pose, also pair distinct parents."
+        case .tint: return "target past|future onion skin, color #RRGGBB, value opacity 0..1. Stored in project for editor only; not rendered in output."
+        case .resetTint: return "target past|future. Only on 重置洋葱皮着色; reset only that viewer tint to default."
+        case .cloth: return "Only on explicit 布面烘焙. Subdivide target unrigged root vector into editable cloth point keys (axis-aligned rectangle first, optional convex solid insets, no strokes or existing point animation). from/to inclusive 0-based frames 2..241. x,y columns,rows 2..10, size interior seam column 1..<x, text comma-separated 1..32 pin indices, 0-based row-major width x+1. shape none (value=hold=0), frame (value release frame from..<to), strain (value 0.0001..2 stretch fraction); hold how many stitches to release from bottom 1..y+1, unpinned. wind and moveY gravity ±4096, moveX outward pull 0..4096, stiffness .05..1, intensity damping 0..20, floorY 0 disabled or positive up to 65536. switchTo optional static layer as disk obstacle. Optional hint string 1..60 = frame interval between successive stitches only for explicit 逐针N帧. Inspect with inspect_stage shape cloth."
+        case .spring: return "Bake follower bone target from another FK bone switchTo. shape position|rotation|scale|all. from/to inclusive zero-based frames, 2..601 frames. rotate signed delay frames -48..96, intensity gain .01..3. value mass .1..100, stiffness 1..1600, moveY damping ratio 0..2. x wind and y gravity ±4096 px/s², zero unless position/all. For exact offset without spring use stiffness=0, value=moveY=1, x=y=0. Relative to first sample. Empty follower tail only, never a live constraint."
+        case .rigid: return "Bake XY collision keys. Optional hint roll only on explicit 滚动 adds friction-driven rotation keys on centered moving disks. target first root layer, switchTo comma-separated other root layers (1..12 total). text one space-separated circle:mass:vx:vy or box:mass:vx:vy token per layer in that order; transformed bounds, 0.1..100 mass, 0:0:0 fixed, at least one moving. from/to inclusive zero-based project frames, 2..601 frames. x wind, y gravity, ±4096 px/s² (Y down); vx,vy ±4096 px/s. value bounce and moveX friction 0..1. No overlaps, later transform keys, rigs or live drivers. Closed canvas; holds final pose."
+        }
+    }
+
+    var requiredNumbers: [ActionSpec.CodingKeys] {
+        switch self {
+        case .follow: return [.from,.to,.x,.y,.value,.rotate,.moveY]
+        case .editFollow: return [.from,.value,.rotate,.moveY]
+        case .easeGroup,.view: return [.from,.to]
+        case .values: return [.from,.to,.value]
+        case .progress,.cycle: return [.from,.value]
+        case .dropProgress,.dropCageKey,.reflect: return [.from]
+        case .cage: return [.from,.x,.y,.value,.moveX,.moveY,.hold]
+        case .split,.rebind: return [.from,.x,.y]
+        case .flip: return [.from,.to]
+        case .transform,.handles: return [.from,.to,.x,.y,.moveX,.moveY]
+        case .holdFrames: return [.from,.to,.value,.x]
+        case .tint: return [.value]
+        case .cloth: return [.from,.to,.x,.y,.size,.value,.hold,.wind,.moveY,.moveX,.stiffness,.intensity,.floorY]
+        case .rigid: return [.from,.to,.x,.y,.value,.moveX]
+        case .spring: return [.from,.to,.rotate,.intensity,.value,.stiffness,.moveY,.x,.y]
+        default: return []
+        }
+    }
+
+    func timed(_ mode: String) -> Bool { false } // absolute document times, never relative offsets
+    func requiresExactRequest(_ a: ActionSpec) -> Bool {
+        switch self {
+        case .dropProgress,.unfollow,.unmask,.dropCageKey,.removeCage,.removeGroup,.stopCycle,.resetTint: return true
+        case .cloth,.holdFrames: return true
+        case .rigid: return a.hint == "roll"
+        case .easeGroup: return SegmentMotion.Mode(rawValue:a.shape) != nil
+        case .cage: return a.shape == "unbind"
+        case .reflect: return a.hint == "singleFrame"
+        default: return false
+        }
+    }
+    func prerequisite(in p: Project) -> String? {
+        switch self {
+        case .follow:
+            return p.layers.count >= 2 && p.layers.contains { $0.kind == .vector && $0.art?.isEmpty == false } ? nil : "needs_guide_and_target"
+        case .editFollow,.progress,.dropProgress,.unfollow: return p.layers.contains { $0.pathFollow != nil } ? nil : "needs_live_follow"
+        case .mask: return p.layers.count >= 2 && p.layers.contains { $0.kind == .vector || $0.kind == .image } ? nil : "needs_mask_source"
+        case .unmask: return p.layers.contains { !$0.maskStencils.isEmpty } ? nil : "needs_mask"
+        case .cage: return p.layers.contains { $0.kind == .vector || $0.kind == .image } ? nil : "needs_art"
+        case .dropCageKey,.removeCage,.split,.flip,.rebind: return p.layers.contains { $0.warpCage != nil } ? nil : "needs_cage"
+        case .reflect: return p.bones.count < 3 ? "needs_bone_pair" : nil
+        case .curves,.tint: return nil
+        case .removeGroup,.transform,.handles,.easeGroup,.view,.values,.holdFrames: return p.curveGroups?.isEmpty == false ? nil : "needs_curve_group"
+        case .cycle: return p.actionInstanceList.isEmpty ? "needs_placement" : nil
+        case .stopCycle: return p.actionInstanceList.contains { $0.cycle != nil } ? nil : "needs_action_cycle"
+        case .resetTint: return p.traceAppearance == nil ? "needs_trace_tint" : nil
+        case .spring: return p.bones.lazy.filter(SpringFollow.candidate).prefix(2).count == 2 ? nil : "needs_fk_pair"
+        case .cloth: return p.layers.contains(where:ClothStage.candidate) ? nil : "needs_free_vector_cloth"
+        case .rigid: return p.layers.contains(where:RigidStage.candidate) ? nil : "needs_free_root_art"
+        }
+    }
+}

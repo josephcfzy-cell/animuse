@@ -57,7 +57,7 @@ public enum TextFactory {
 /// Scene-level AI actions: content creation (characters, text, props, particles, SVG), look
 /// (effects, gradients), rig intelligence (dynamics, smart bones, binding), and clip reuse.
 extension ActionApplier {
-    static let scenePresets = ["character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "save_action", "apply_action", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "scene", "dressup", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
+    static let scenePresets = StudioActions.setupPresets + ["camera_move", "follow_through", "freeze_keys", "character", "text", "prop", "particles", "effect", "gradient", "background", "dynamics", "smartbone", "cycle", "svg", "bind", "remove", "weights", "constraint", "marker", "scatter", "autorig", "cloth", "template", "scene", "dressup", "autoweights", "modifier", "retime", "iktarget", "blend", "mask", "cutout", "expression"]
 
     /// The head layer of the character named by `target` (or the first character on stage).
     static func dressupHead(_ target: String, in project: Project) -> Layer? {
@@ -81,13 +81,27 @@ extension ActionApplier {
     public static var maskProvider: ((Layer, Project) -> ImageMask?)?
     /// Platform hook for multi-character images: split the layer into one layer per instance and rig each.
     public static var multiRigHandler: ((Layer, inout Project) -> Int)?
-    /// Platform hook: background removal for an image layer (Vision mask), name optional.
-    public static var cutoutHandler: ((String, inout Project) -> Void)?
     static func isScene(_ name: String) -> Bool { scenePresets.contains(name) }
 
     static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
+        if StudioWork.presets.contains(a.preset) { return StudioWork.apply(a, at: t0, in: &project) }
         switch a.preset {
+
+        case "rig_set", "rig_cut", "rig_duplicate":
+            return (t0, StudioActions.rig(a, at: t0, in: &project))
+        case "plane_depth", "multiplane":
+            return (t0, StudioActions.plane(a, in: &project))
+        case "rack_focus":
+            return (t0 + a.duration, StudioActions.rackFocus(a, at: t0, in: &project))
+        case "follow_path":
+            return (t0 + a.duration, StudioActions.followPath(a, at: t0, in: &project))
+        case "freeze_keys":
+            return (t0, StudioActions.freeze(a, at: t0, in: &project))
+        case "camera_move":
+            return (t0 + a.duration, StudioActions.moveCamera(a, at: t0, in: &project))
+        case "follow_through":
+            return (t0 + a.duration, StudioActions.delayed(a, at: t0, in: &project))
 
         case "character":
             // hint carries "hair=long;hairColor=#…;outfit=school;hat=cap;glasses=round;pos=left"
@@ -234,25 +248,7 @@ extension ActionApplier {
             return (t0, "physics \(baked) bones")
 
         case "smartbone":
-            let bone = TargetResolver.bone(a.target, in: project) ?? project.bones.first { $0.tags.contains("head") }
-            let layer = TargetResolver.layer(a.switchTo, in: project) ?? project.layers.first { $0.kind == .switchLayer && $0.tags.contains("eyes") }
-            guard let b = bone, let l = layer, l.kind == .switchLayer else { return (t0, "no bone/switch") }
-            let sb = SmartBone(name: a.text.isEmpty ? "\(b.name) → \(l.name)" : a.text, boneID: b.id,
-                               inputMin: a.from != 0 ? a.from : -45, inputMax: a.to != 0 ? a.to : 45,
-                               targets: [SmartBoneTarget(kind: .layerSwitch, targetID: l.id, from: a.rotate, to: a.moveX != 0 ? a.moveX : 1)])
-            project.smartBones = (project.smartBones ?? []) + [sb]
-            return (t0, "smart bone")
-
-        case "save_action":
-            let name = a.text.isEmpty ? "action" : a.text
-            let clip = ActionLibrary.save(project, name: name, from: t0, to: t0 + max(0.2, a.duration))
-            project.actions = (project.actions ?? []).filter { $0.name != name } + [clip]
-            return (t0, "saved \(name)")
-
-        case "apply_action":
-            guard let clip = project.actionList.first(where: { $0.name.lowercased() == a.text.lowercased() }) else { return (t0, "no action \(a.text)") }
-            ActionLibrary.apply(clip, to: &project, at: t0)
-            return (t0 + clip.duration, "applied \(clip.name)")
+            return (t0, StudioActions.smartBone(a, in: &project))
 
         case "cycle":
             let end = ActionLibrary.cycle(&project, from: t0, to: t0 + max(0.2, a.duration), times: max(1, a.repeatCount))
@@ -261,7 +257,7 @@ extension ActionApplier {
         case "svg":
             let center = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : cy), size = a.size > 0 ? a.size : 400
             // An SVG that animates its parts with CSS keyframes comes in whole: layers, tracks, switches and a rig.
-            if a.svg.contains("@keyframes") {
+            if a.svg.contains("@keyframes") || SVGScene.hasTiming(a.svg) {
                 var options = SVGScene.Options()
                 options.center = center
                 options.size = size
@@ -311,8 +307,12 @@ extension ActionApplier {
                 ?? project.layers.first { $0.tags.contains("body") && !$0.boundBoneIDs.isEmpty }
                 ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty && $0.kind != .particle && $0.parentID == nil }
             guard let l = layer, let i = project.layerIndex(l.id) else { return (t0, "no layer") }
+            guard !l.hasPointRig else { return (t0, "bad point rig weights") }
             let bone = TargetResolver.bone(a.switchTo, in: project) ?? l.boundBoneIDs.first.flatMap { project.bone($0) }
             guard let b = bone, l.boundBoneIDs.contains(b.id) || !l.boundBoneIDs.isEmpty else { return (t0, "no bone") }
+            if (l.pinOverlayCount != nil || l.hasPoseOffsets) && !l.skinBaseIDs.contains(b.id) {
+                return (t0,"bad paint influence")
+            }
             var bid = l.boundBoneIDs
             if !bid.contains(b.id), bid.count < 60 { bid.append(b.id) }
             let spec = l.meshSpec(), g = MeshBuilder.grid(bounds: spec.bounds, columns: spec.columns, rows: spec.rows)
@@ -324,14 +324,14 @@ extension ActionApplier {
                 if f >= f0 - 1e-9, f <= f1 + 1e-9 { over[vi] = [b.id: 1]; n += 1 }
             }
             project.layers[i].boundBoneIDs = bid
-            if bid.count > 1 { project.layers[i].bindingMode = .smooth }
+            if bid.count > 1 && l.pinOverlayCount == nil { project.layers[i].bindingMode = .smooth }
             project.layers[i].weightOverrides = over
             return (t0, "painted \(n) vertices → \(b.name)")
 
         case "constraint":
             guard let b = TargetResolver.bone(a.target, in: project), let i = project.boneIndex(b.id) else { return (t0, "no bone") }
             project.bones[i].constraints = AngleConstraint(minDeg: min(a.from, a.to), maxDeg: max(a.from, a.to))
-            return (t0, "limits \(Int(a.from))…\(Int(a.to))°")
+            return (t0, "limits \(String(format: "%.0f", a.from))…\(String(format: "%.0f", a.to))°")
 
         case "marker":
             project.addMarker(time: t0, name: a.text.isEmpty ? "marker" : a.text, colorHex: ColorNames.hex(a.color, default: "#FF9F0A"))
@@ -361,7 +361,7 @@ extension ActionApplier {
             return (t0, "scatter \(count)× \(sprite)")
 
         case "autorig":
-            let layer = TargetResolver.layer(a.target, in: project) ?? project.sortedLayers.last { $0.kind == .image }
+            let layer = a.target.isEmpty ? project.sortedLayers.last { $0.kind == .image } : StudioActions.layer(a.target, in: project)
             guard let l = layer, l.kind == .image || l.kind == .vector else { return (t0, "no image layer") }
             if let multi = multiRigHandler {
                 let n = multi(l, &project)
@@ -379,7 +379,7 @@ extension ActionApplier {
             guard let l = layer else { return (t0, "no layer") }
             let parent = TargetResolver.bone(a.switchTo, in: project)?.id ?? project.bones.first { $0.tags.contains("spine") }?.id ?? project.bones.first?.id
             guard let pid = parent else { return (t0, "no bones – add a character first") }
-            let cols = a.x > 0 ? Int(a.x) : 3, rows = a.y > 0 ? Int(a.y) : 3
+            let cols = a.x > 0 ? Int(min(6, a.x)) : 3, rows = a.y > 0 ? Int(min(6, a.y)) : 3
             let tear = (a.hint.contains("撕裂") || a.hint.contains("tear")) ? (a.from > 0 ? a.from : 8) : 0
             let r = ClothRigger.makeGrid(layer: l, parent: pid, into: &project, columns: cols, rows: rows,
                                          stiffness: a.stiffness > 0 ? a.stiffness : 90, damping: a.value > 0 ? a.value : 7, wind: a.wind > 0 ? a.wind : 1.5, tearDistance: tear)
@@ -392,44 +392,73 @@ extension ActionApplier {
             return (project.duration, "template \(tid)")
 
         case "autoweights":
-            let layer = TargetResolver.layer(a.target, in: project) ?? project.layers.first { $0.tags.contains("body") } ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty }
-            guard let l = layer, !l.boundBoneIDs.isEmpty else { return (t0, "no bound layer") }
-            let passes = a.value > 0 ? Int(a.value) : 2
+            let layer = a.target.isEmpty ? (project.layers.first { $0.tags.contains("body") } ?? project.sortedLayers.last { $0.isRenderable && !$0.boundBoneIDs.isEmpty }) : StudioActions.layer(a.target, in: project)
+            guard let l = layer, !l.hasPointRig, !l.skinBaseIDs.isEmpty else { return (t0, "no bound layer") }
+            let passes = a.value > 0 ? max(1, Int(min(20, a.value))) : 2
             WeightTools.smooth(project: &project, layerID: l.id, passes: passes)
             WeightTools.normalize(project: &project, layerID: l.id)
-            if a.hint.contains("mirror") || a.hint.contains("镜像") { WeightTools.mirror(project: &project, layerID: l.id) }
+            if a.hint.contains("mirror") || a.hint.contains("镜像") { _ = WeightTools.mirror(project: &project, layerID: l.id) }
             return (t0, "weights smoothed ×\(passes) → \(l.name)")
 
         case "modifier":
-            guard let b = TargetResolver.bone(a.target, in: project), let i = project.boneIndex(b.id) else { return (t0, "no bone") }
+            guard let b = StudioActions.bone(a.target, in: project), let i = project.boneIndex(b.id) else { return (t0, "no unique bone") }
             let kind = (a.shape.isEmpty ? a.hint : a.shape).lowercased()
-            let mod: TrackModifier? = kind.contains("osc") || kind.contains("往复") ? .oscillate : kind.contains("bounce") || kind.contains("弹") ? .bounce(decay: a.value > 0 ? a.value : 0.5) : kind.contains("noise") || kind.contains("随机") ? .noise(amplitude: a.intensity * 3, seed: 7) : kind.contains("smooth") || kind.contains("平滑") ? .smooth : nil
-            guard let m = mod else { return (t0, "unknown modifier \(kind)") }
-            let which = a.switchTo.lowercased()
-            let prop: String
-            if which.contains("scale") { project.bones[i].anim.scaleX.modifier = m; project.bones[i].anim.scaleY.modifier = m; prop = "scale" }
-            else if which.contains("x") { project.bones[i].anim.x.modifier = m; prop = "x" }
-            else if which.contains("y") { project.bones[i].anim.y.modifier = m; prop = "y" }
-            else { project.bones[i].anim.rotation.modifier = m; prop = "rotation" }
-            return (t0, "\(m.name) on \(b.name).\(prop)")
+            let mod: TrackModifier?
+            switch kind {
+            case "oscillate", "往复": mod = .oscillate
+            case "bounce", "弹跳":
+                guard (0...1).contains(a.value) else { return (t0, "bad decay") }
+                mod = .bounce(decay: a.value > 0 ? a.value : 0.5)
+            case "noise", "随机": mod = .noise(amplitude: a.intensity * 3, seed: 7)
+            case "smooth", "平滑": mod = .smooth
+            case "clear", "清除": mod = nil
+            default: return (t0, "unknown modifier")
+            }
+            let prop = a.switchTo.isEmpty ? "rotation" : a.switchTo.lowercased()
+            switch prop {
+            case "scale":
+                project.bones[i].anim.scaleX.modifier = mod
+                project.bones[i].anim.scaleY.modifier = mod
+            case "x": project.bones[i].anim.x.modifier = mod
+            case "y": project.bones[i].anim.y.modifier = mod
+            case "rotation": project.bones[i].anim.rotation.modifier = mod
+            default: return (t0, "unknown channel")
+            }
+            return (t0, "\(mod?.name ?? "clear") on \(b.name).\(prop)")
 
         case "retime":
-            // Speed up / slow down everything inside [from, to] by `value` (2 = twice as fast), keys outside stay.
-            let f0 = min(a.from, a.to), f1 = max(a.from, a.to)
-            let factor = a.value > 0 ? a.value : a.intensity
-            guard f1 > f0, factor > 0.05, factor < 20 else { return (t0, "bad retime range") }
+            // Retime the block, then translate its tail without changing the order of keys.
+            let f0 = a.from, f1 = a.to
+            let factor = a.value == 0 ? a.intensity : a.value
+            guard f0 >= 0, f1.isFinite, f1 > f0, f1 <= project.duration,
+                  factor > 0.05, factor < 20, factor != 1 else { return (t0, "bad retime range") }
+            let shift = (f1 - f0) / factor - (f1 - f0)
+            guard project.duration + shift <= 600,
+                  !project.rigSetList.contains(where: { ($0.switches.last?.time ?? 0) + shift >= 999_999 })
+            else { return (t0, "bad retime length") }
+            var latest = max(project.duration, project.duration + shift)
+            func mapped(_ time: Double) -> Double {
+                if time < f0 { return time }
+                return time > f1 ? time + shift : f0 + (time - f0) / factor
+            }
+            guard StudioWork.retimeExtra(&project, map: mapped) else { return (t0, "bad retime collision") }
             func retimeTrack(_ track: inout Track) {
-                let inside = track.keys.filter { $0.time >= f0 - 1e-9 && $0.time <= f1 + 1e-9 }
-                guard !inside.isEmpty else { return }
-                track.keys.removeAll { $0.time >= f0 - 1e-9 && $0.time <= f1 + 1e-9 }
-                for k in inside {
-                    let nt = f0 + (k.time - f0) / factor
-                    track.keys.append(Keyframe(id: k.id, time: nt, value: k.value, easing: k.easing, cp1: k.cp1, cp2: k.cp2))
+                for j in track.keys.indices {
+                    let t = track.keys[j].time
+                    guard t >= f0 else { continue }
+                    let nt = mapped(t)
+                    track.keys[j].time = nt
+                    latest = max(latest, nt)
                 }
-                track.keys.sort { $0.time < $1.time }
-                // Keys after the range shift so nothing lands on top of the retimed block.
-                let shift = (f1 - f0) / factor - (f1 - f0)
-                if shift < 0 { for j in track.keys.indices where track.keys[j].time > f1 + 1e-6 { track.keys[j].time += shift } }
+            }
+            func retimeDense(_ track: inout Track) {
+                retimeTrack(&track)
+                var keys = [Keyframe]()
+                for key in track.keys {
+                    if let last = keys.last, key.time - last.time <= 1e-8 { keys.removeLast() }
+                    keys.append(key)
+                }
+                track.keys = keys
             }
             for i in project.bones.indices {
                 retimeTrack(&project.bones[i].anim.rotation)
@@ -437,6 +466,17 @@ extension ActionApplier {
                 retimeTrack(&project.bones[i].anim.y)
                 retimeTrack(&project.bones[i].anim.scaleX)
                 retimeTrack(&project.bones[i].anim.scaleY)
+                if var chain = project.bones[i].ikChain {
+                    retimeDense(&chain.influence)
+                    var cuts = [IKChain.Cut]()
+                    for var cut in chain.cuts {
+                        cut.time = mapped(cut.time)
+                        if let last = cuts.last, cut.time <= last.time + 1e-8 { cuts.removeLast() }
+                        cuts.append(cut)
+                    }
+                    chain.cuts = cuts
+                    project.bones[i].ikChain = chain
+                }
             }
             for i in project.layers.indices {
                 retimeTrack(&project.layers[i].anim.x)
@@ -445,15 +485,50 @@ extension ActionApplier {
                 retimeTrack(&project.layers[i].anim.scaleX)
                 retimeTrack(&project.layers[i].anim.scaleY)
                 retimeTrack(&project.layers[i].anim.opacity)
-                retimeTrack(&project.layers[i].anim.switchIndex)
+                if !CelExposure.isTrack(project.layers[i]) { retimeTrack(&project.layers[i].anim.switchIndex) }
             }
             retimeTrack(&project.camera.zoom)
             retimeTrack(&project.camera.x)
             retimeTrack(&project.camera.y)
+            if var lens = project.camera.multiplane {
+                retimeTrack(&lens.focus)
+                if var stops = lens.photoDefocus?.irisStops {
+                    retimeDense(&stops)
+                    lens.photoDefocus?.irisStops = stops.isEmpty ? nil : stops
+                }
+                lens.camera3D?.editTracks { retimeDense(&$0) }
+                project.camera.multiplane = lens
+            }
+            if var sets = project.rigSets {
+                for i in sets.indices {
+                    var cuts = [RigCut]()
+                    for var cut in sets[i].switches {
+                        if cut.time >= f0 {
+                            let fps = max(1,project.frameRate)
+                            let visible = cut.time <= project.duration
+                            cut.time = max(f0, (mapped(cut.time) * fps).rounded() / fps)
+                            if visible { latest = max(latest, cut.time) }
+                        }
+                        // A speed-up can collapse two angles onto the same playback frame.
+                        // Keep the last authored switch, never two contradictory keys.
+                        if let last = cuts.last, cut.time <= last.time { cuts.removeLast() }
+                        cuts.append(cut)
+                    }
+                    sets[i].switches = cuts
+                }
+                project.rigSets = sets
+            }
+            if var markers = project.markers {
+                for i in markers.indices { markers[i].time = mapped(markers[i].time) }
+                project.markers = markers
+            }
+            project.duration = latest
             return (t0, "retime \(String(format: "%.1f", f0))–\(String(format: "%.1f", f1)) ×\(String(format: "%.2f", factor))")
 
         case "iktarget":
-            guard let b = TargetResolver.bone(a.target, in: project), let i = project.boneIndex(b.id), b.parentID != nil else { return (t0, "no bone") }
+            guard let b = StudioActions.bone(a.target, in: project), let i = project.boneIndex(b.id), b.parentID != nil, b.parentCuts == nil, project.bone(b.parentID)?.parentCuts == nil else { return (t0, "no bone") }
+            guard !project.chainOwnsRotation(b.id), b.parentID.map({ !project.chainOwnsRotation($0) }) == true
+            else { return (t0,"bad chain overlap") }
             if project.bones[i].ikTargetID != nil { return (t0, "already has IK target") }
             let tip = Pose(project: project, time: t0).boneTail(b)
             var target = Bone(name: b.name + "_ik", parentID: nil, head: tip, length: 18, restAngle: -90, colorHex: "#FF2D55", tags: ["ik", "target"])
@@ -462,30 +537,26 @@ extension ActionApplier {
             project.bones[i].ikTargetID = target.id
             return (t0, "IK handle for \(b.name)")
 
-        case "blend":
-            let layer = TargetResolver.layer(a.target, in: project) ?? project.sortedLayers.last { $0.isRenderable }
-            guard let l = layer, let i = project.layerIndex(l.id) else { return (t0, "no layer") }
-            let mode = BlendMode.allCases.first { m in a.shape.lowercased().contains(m.rawValue) || (m == .add && a.shape.lowercased().contains("linear dodge")) } ?? .normal
-            project.layers[i].blendMode = mode == .normal ? nil : mode
-            return (t0, "blend \(mode.rawValue)")
-
-        case "mask":
-            guard let l = TargetResolver.layer(a.target, in: project), let m = TargetResolver.layer(a.switchTo, in: project), let i = project.layerIndex(l.id) else { return (t0, "no layer") }
-            project.layers[i].maskLayerID = m.id
-            if let mi = project.layerIndex(m.id) { project.layers[mi].visible = false }
-            return (t0, "\(l.name) masked by \(m.name)")
-
-        case "cutout":
-            ActionApplier.cutoutHandler?(a.target, &project)
-            return (t0, "cutout requested")
+        case "blend", "mask":
+            return (t0, StudioActions.composite(a, in: &project))
 
         case "clip":
+            if a.value >= 1 {
+                guard a.value.isFinite, a.value.rounded() == a.value else { return (t0, "bad clip rate: use frame_rate") }
+                let nominal = Int(min(120, a.value))
+                if nominal <= 60 {
+                    do { try project.setFrameRate(numerator:nominal,denominator:1) }
+                    catch { return (t0, "bad clip rate: " + error.localizedDescription) }
+                } else {
+                    guard project.filmMaster == nil, project.isIntegerFrameRate else { return (t0, "bad clip rate") }
+                    project.fps = nominal
+                }
+            }
             if a.to > 0 { project.duration = max(0.5, min(120, a.to)) }
-            if a.value >= 1 { project.fps = max(1, min(120, Int(a.value))) }
             let clipHint = a.hint.lowercased()
             if clipHint.contains("loop") || clipHint.contains("循环") { project.loop = true }
             if clipHint.contains("once") || clipHint.contains("一次") || clipHint.contains("不循环") { project.loop = false }
-            return (t0, "clip \(String(format: "%.1f", project.duration))s @\(project.fps)fps\(project.loop ? " loop" : "")")
+            return (t0, "clip \(String(format: "%.1f", project.duration))s @\(project.frameClock.label)fps\(project.loop ? " loop" : "")")
 
         case "transform":
             let h = a.hint.lowercased()
@@ -512,7 +583,8 @@ extension ActionApplier {
     /// Binds a layer to the bones whose rest segments lie closest to the layer's bounds.
     @discardableResult
     public static func autoBind(project: inout Project, layerID: UUID, maxBones: Int = 3) -> Int {
-        guard let layer = project.layer(layerID), layer.isRenderable else { return 0 }
+        guard let layer = project.layer(layerID), layer.isRenderable, !layer.hasPointRig, layer.hasPoseOffsets == false,
+              layer.jointPatch == nil, !layer.tags.contains("local-rig:weighted") else { return 0 }
         let pose = Pose(project: project, time: 0)
         let center = layer.bounds.center
         let diag = max(layer.bounds.width, layer.bounds.height)

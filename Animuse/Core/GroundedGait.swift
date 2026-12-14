@@ -1,0 +1,412 @@
+import Foundation
+
+/// User-authored profile rigs. Unlike FilmGroundedGait there are no required
+/// factory names, fixed bone lengths, shoe dimensions or generated artwork.
+/// Positive overlap gives walking double support, negative gives run flight.
+struct GroundedGaitSpec: Equatable {
+    var root: UUID
+    var nearShin: UUID
+    var farShin: UUID
+    var nearFoot: UUID? = nil
+    var farFoot: UUID? = nil
+    var first: Int
+    var last: Int
+    var distance: Double
+    var ankleY: Double
+    var steps: Int
+    var lift: Double
+    var bounce: Double = 0
+    var overlap: Double = 0.1
+    var nearArm: UUID? = nil
+    var farArm: UUID? = nil
+    var swing: Double = 0
+}
+
+struct GroundedGaitReport {
+    var frames = 0
+    var keys = 0
+    var doubleSupport = 0
+    var airborne = 0
+    var maxError = 0.0
+    struct Contact {
+        let near: Bool
+        let position: Vec2
+        let first: Int
+        var last: Int
+    }
+    var contacts: [Contact] = []
+}
+
+enum GroundedGaitError: LocalizedError {
+    case selection, timing, settings, flight, occupied(String), driven(String), direction, geometry(String)
+    case inactive(Int), unreachable(String, Int), mismatch(Int), stale
+    var errorDescription: String? {
+        switch self {
+        case .selection: return "请选择同一根骨下两条独立的大腿和小腿链。脚骨应从小腿末端发出，臂骨需与腿链独立。"
+        case .timing: return "帧率 1–240；片长内选 1–128 步，每步至少 4 帧，总计最多 2400 帧。复杂骨架请分段处理。"
+        case .settings: return "需要非零水平位移和正抬脚高度。交接比例 −35%…35%，摆臂 0°…60°；摆臂时选臂骨。"
+        case .flight: return "跑步需要至少两步，且帧率和交接比例能捕捉腾空。请增加帧数或调高腾空比例。"
+        case .occupied(let name): return "「\(name)」在区间内已有动画，或不能无损分割相邻曲线。请改选空段，或保留手势而不选臂骨。"
+        case .driven(let name): return "「\(name)」受引用、约束、控制器或动作驱动。请先解除冲突，未覆盖原动画。"
+        case .direction: return "所选造型的朝向标记与走位不符。请先切换到同方向侧稿，不会将正稿横移。"
+        case .geometry(let name): return "「\(name)」骨段或比例不适合此步态。请检查关节位置、均匀缩放和脚骨连接。"
+        case .inactive(let frame): return "第 \(frame) 帧骨链未启用。请先选择对应侧稿，或缩短区间。"
+        case .unreachable(let name, let frame): return "第 \(frame) 帧「\(name)」够不到脚印。请缩小步距或起伏，或调整踝线与抬脚高度。"
+        case .mismatch(let frame): return "重算第 \(frame) 帧后未达到预定姿态，可能存在角限或驱动冲突。未写入。"
+        case .stale: return "工程或参数已变化，请重新预演。"
+        }
+    }
+}
+
+extension Project {
+    @discardableResult
+    mutating func bakeGroundedGait(root: UUID, nearShin: UUID, farShin: UUID,
+                                   nearFoot: UUID? = nil, farFoot: UUID? = nil,
+                                   first: Int, last: Int, distance: Double, ankleY: Double,
+                                   steps: Int, lift: Double, bounce: Double = 0, overlap: Double = 0.1,
+                                   nearArm: UUID? = nil, farArm: UUID? = nil, swing: Double = 0) throws -> GroundedGaitReport {
+        try bakeGroundedGait(GroundedGaitSpec(root: root, nearShin: nearShin, farShin: farShin,
+            nearFoot: nearFoot, farFoot: farFoot, first: first, last: last, distance: distance,
+            ankleY: ankleY, steps: steps, lift: lift, bounce: bounce, overlap: overlap,
+            nearArm: nearArm, farArm: farArm, swing: swing))
+    }
+
+    @discardableResult
+    mutating func bakeGroundedGait(_ spec: GroundedGaitSpec) throws -> GroundedGaitReport {
+        let solver = try ProfileStride(self, spec)
+        return try solver.bake(into: &self)
+    }
+}
+
+private struct ProfileStride {
+    typealias Problem = GroundedGaitError
+    struct Leg {
+        let near: Bool
+        let thigh: Bone
+        let shin: Bone
+        let foot: Bone?
+    }
+    struct Goal {
+        var ankle: Vec2
+        var planted: Bool
+        var pitch: Double
+    }
+
+    let spec: GroundedGaitSpec
+    let root: Bone
+    let legs: [Leg]
+    let arms: [Bone]
+    let clock: FrameClock
+    let controlled: Set<UUID>
+    var direction: Double { spec.distance > 0 ? 1 : -1 }
+
+    init(_ p: Project, _ s: GroundedGaitSpec) throws {
+        spec = s
+        clock = p.frameClock
+        guard (1...240).contains(p.fps), p.duration.isFinite, s.first >= 0, s.last > s.first,
+              clock.seconds(s.last) <= p.duration.nextUp, clock.seconds(s.last) < 999_999,
+              (1...128).contains(s.steps), (4 * s.steps ... 2400).contains(s.last - s.first),
+              p.bones.count <= 1_000_000 / (s.last - s.first + 1) else { throw Problem.timing }
+        guard (0.01...1_000_000).contains(abs(s.distance)), abs(s.ankleY) <= 1_000_000,
+              (0.01...1_000_000).contains(s.lift), (0...1_000_000).contains(s.bounce),
+              (-0.35...0.35).contains(s.overlap), (0...60).contains(s.swing),
+              (s.swing > 0) == (s.nearArm != nil || s.farArm != nil) else { throw Problem.settings }
+        try ProjectFile.validate(p)
+        guard let root = p.bone(s.root) else { throw Problem.selection }
+        self.root = root
+        func find(_ id: UUID) throws -> Bone {
+            guard let b = p.bone(id) else { throw Problem.selection }
+            return b
+        }
+        func leg(_ near: Bool, _ id: UUID, _ footID: UUID?) throws -> Leg {
+            let shin = try find(id)
+            guard let thigh = p.bone(shin.parentID) else { throw Problem.selection }
+            let foot = try footID.map(find)
+            if let foot {
+                guard foot.parentID == id, foot.head.distance(to: Vec2(shin.length, 0)) < 1e-6 else {
+                    throw Problem.selection
+                }
+            }
+            guard shin.head.length > 1e-4, shin.length > 1e-4 else { throw Problem.geometry(shin.name) }
+            return Leg(near: near, thigh: thigh, shin: shin, foot: foot)
+        }
+        let chains = try [leg(true, s.nearShin, s.nearFoot), leg(false, s.farShin, s.farFoot)]
+        legs = chains
+        let shoulders = try [s.nearArm, s.farArm].compactMap { $0 }.map(find)
+        arms = shoulders
+        let edits = [root] + shoulders + chains.flatMap { [$0.thigh, $0.shin] + [$0.foot].compactMap { $0 } }
+        let ids = Set(edits.map(\.id))
+        guard edits.count == ids.count else { throw Problem.selection }
+        controlled = ids
+        // Torso and pelvis spacers are allowed. No selected arm can drag
+        // either leg, or vice versa. Never mistake arbitrary parent cycles for
+        // descendants of the requested root.
+        var hierarchy = edits
+        for b in shoulders + chains.map(\.thigh) {
+            var current = b
+            var seen: Set<UUID> = [b.id]
+            while current.parentID != root.id {
+                guard let parent = p.bone(current.parentID), !ids.contains(parent.id),
+                      seen.insert(parent.id).inserted else { throw Problem.selection }
+                hierarchy.append(parent)
+                current = parent
+            }
+        }
+        let direction: RigFacing = s.distance > 0 ? .right : .left
+        var ancestor: Bone? = root
+        var visited = Set<UUID>()
+        while let b = ancestor {
+            guard visited.insert(b.id).inserted, b.id == root.id || !ids.contains(b.id) else { throw Problem.selection }
+            if let facing = b.rigFacing, facing != direction { throw Problem.direction }
+            ancestor = p.bone(b.parentID)
+        }
+        for b in hierarchy where b.isIKTarget || b.parentCuts != nil || b.tags.contains("turn:bridge") ||
+            b.tags.contains("local-rig:anchor") || b.tags.contains("local-rig:pin") {
+            throw Problem.driven(b.name)
+        }
+        for leg in chains {
+            var b: Bone? = leg.thigh
+            while let current = b, current.id != root.id {
+                if let facing = current.rigFacing, facing != direction { throw Problem.direction }
+                b = p.bone(current.parentID)
+            }
+        }
+        let remote = Set(p.linkedSceneList.flatMap { $0.bones.values })
+        var locked = remote
+        for tip in p.bones where tip.ikTargetID != nil {
+            locked.insert(tip.id)
+            locked.formUnion(p.ikJoints(for: tip, length: tip.ikChain?.count ?? 2).map(\.id))
+        }
+        for sb in p.smartBoneList where sb.enabled {
+            locked.formUnion(sb.targets.filter { $0.kind == .boneRotation }.map(\.targetID))
+        }
+        let clips = Set(p.actionInstanceList.filter { !$0.muted && $0.weight > 0 }.map(\.clipID))
+        for clip in p.actionList where clips.contains(clip.id) {
+            for (id, channels) in clip.bones where ids.contains(id) {
+                if id == root.id ? (!channels.x.isEmpty || !channels.y.isEmpty) : !channels.rotation.isEmpty {
+                    locked.insert(id)
+                }
+            }
+        }
+        for b in edits {
+            guard !locked.contains(b.id), b.dynamics == nil, b.fkFollow == nil, b.smartChannels == nil,
+                  b.ikLocked != true else { throw Problem.driven(b.name) }
+            let tracks = b.id == root.id ? [b.anim.x, b.anim.y] : [b.anim.rotation]
+            for track in tracks {
+                guard !track.isMuted, !track.isDiscrete, track.modifier == nil else { throw Problem.driven(b.name) }
+                guard !track.keys.contains(where: { $0.time >= p.frameClock.seconds(s.first) - 1e-8 &&
+                    $0.time <= p.frameClock.seconds(s.last) + 1e-8 }) else { throw Problem.occupied(b.name) }
+            }
+        }
+    }
+
+    /// Alternate fixed world marks. The foot spends [k-o/2, k+1+o/2]
+    /// parked at the centre of stride k. Ease both ends of the lift; even
+    /// with a flight phase, start and end the clip with both feet down.
+    private func goal(leg: Leg, phase q: Double, x: Double) -> Goal {
+        let offset: Double = leg.near ? 0 : 1
+        let half = spec.overlap / 2
+        let k = offset + 2 * floor((q + half - offset) / 2)
+        let start = max(0, k + 1 + half)
+        let end = min(Double(spec.steps), k + 2 - half)
+        let u: Double
+        if k < -1 { u = 1 }
+        else if k + 1 >= Double(spec.steps) { u = 0 }
+        else { u = max(0, min(1, (q - start) / (end - start))) }
+        let t = u * u * (3 - 2 * u)
+        let arc = 16 * u * u * (1 - u) * (1 - u)
+        let step = spec.distance / Double(spec.steps)
+        let mark = x + step * (k + 0.5 + 2 * t)
+        let pitch = direction * arc * sin(2 * .pi * u) * min(0.38, 0.25 * spec.lift / max(1, leg.foot?.length ?? 1))
+        return Goal(ankle: Vec2(mark, spec.ankleY - spec.lift * arc), planted: u == 0 || u == 1, pitch: pitch)
+    }
+
+    private func solve(_ leg: Leg, goal: Goal, at pose: Pose, delta: Vec2, frame: Int) throws -> [UUID: Double] {
+        let thigh = leg.thigh, shin = leg.shin
+        let parent = pose.parentBasis(of: thigh)
+        let det = parent.a * parent.d - parent.b * parent.c
+        guard abs(det) > 1e-8, abs(parent.scaleX - parent.scaleY) < 1e-7,
+              abs(parent.a * parent.c + parent.b * parent.d) < 1e-7 else { throw Problem.geometry(thigh.name) }
+        // Work in the actual parent frame, including rotations and mirror.
+        // Measure hip→knee using the artist's pivot, not the nominal length
+        // of an editor handle. Animated upper-body acting can continue.
+        let hip = parent.inverted.apply(pose.boneHead(thigh))
+        let target = parent.inverted.apply(goal.ankle - delta)
+        let knee = pose.boneHead(shin).distance(to: pose.boneHead(thigh)) / parent.scaleX
+        let lower = pose.boneTail(shin).distance(to: pose.boneHead(shin)) / parent.scaleX
+        let reach = target.distance(to: hip)
+        guard knee > 1e-4, lower > 1e-4, reach > abs(knee - lower) + 1e-6, reach <= knee + lower + 1e-7,
+              goal.ankle.y > pose.boneHead(thigh).y + delta.y else { throw Problem.unreachable(shin.name, frame) }
+        let solution = IK.solve(root: hip, l1: knee, l2: lower, target: target,
+                                bend: det < 0 ? direction : -direction)
+        let upper = solution.a - shin.head.angle
+        var result = [thigh.id: upper * Angle.rad2deg - thigh.restAngle,
+                      shin.id: (solution.b - upper) * Angle.rad2deg - shin.restAngle]
+        if let foot = leg.foot {
+            guard let bind = pose.boneRest[foot.id] else { throw Problem.geometry(foot.name) }
+            let yaw = (det < 0 ? .pi - bind.rotation : bind.rotation) + goal.pitch
+            let axis = parent.inverted.applyVector(Vec2(cos(yaw), sin(yaw)))
+            result[foot.id] = (axis.angle - solution.b) * Angle.rad2deg - foot.restAngle
+        }
+        return result
+    }
+
+    func bake(into p: inout Project) throws -> GroundedGaitReport {
+        var report = GroundedGaitReport()
+        // No renderer, audio or camera dependency. Re-evaluate the resulting
+        // tracks below; no clipped two-bone solution may silently slide.
+        var stage = p
+        stage.layers = []
+        stage.camera = CameraAnimation()
+        let start = clock.seconds(spec.first)
+        let initial = Pose(project: stage, time: start)
+        let origin = initial.boneHead(root)
+        var x: [Keyframe] = [], y: [Keyframe] = [], rotations = [UUID: [Keyframe]]()
+        var samples: [(Vec2, [Goal])] = []
+        let bones = Dictionary(uniqueKeysWithValues: p.bones.map { ($0.id, $0) })
+        for f in spec.first...spec.last {
+            try Task.checkCancellation()
+            let time = clock.seconds(f)
+            let pose = Pose(project: stage, time: time)
+            guard controlled.allSatisfy({ pose.boneWorld[$0] != nil }) else { throw Problem.inactive(f) }
+            let q = Double(f - spec.first) * Double(spec.steps) / Double(spec.last - spec.first)
+            let progress = q / Double(spec.steps)
+            // Walk: vault over the planted leg. Run: compression in
+            // stance, apex at the flight beat. Enter and exit on the ground.
+            let envelope = min(1, 2 * q, 2 * (Double(spec.steps) - q))
+            let rise = spec.overlap < 0 ? cos(.pi * q) * sin(envelope * .pi / 2) : sin(.pi * q)
+            let position = origin + Vec2(progress * spec.distance, -spec.bounce * rise * rise)
+            let delta = position - pose.boneHead(root)
+            let tx = root.anim.x.value(at: time) + delta.x, ty = root.anim.y.value(at: time) + delta.y
+            guard abs(tx) <= 1e7, abs(ty) <= 1e7 else { throw Problem.geometry(root.name) }
+            x.append(Keyframe(time: time, value: tx, easing: .linear))
+            y.append(Keyframe(time: time, value: ty, easing: .linear))
+            let goals = legs.map { goal(leg: $0, phase: q, x: origin.x) }
+            samples.append((position, goals))
+            var local: [UUID: Double] = [:]
+            for (leg, target) in zip(legs, goals) {
+                for b in [leg.thigh, leg.shin, leg.foot].compactMap({ $0 }) {
+                    let sx = b.anim.scaleX.value(at: time), sy = b.anim.scaleY.value(at: time)
+                    guard sx > 1e-5, abs(sx - sy) < 1e-7,
+                          b.id == leg.thigh.id || (abs(b.anim.x.value(at: time)) < 1e-7 &&
+                              abs(b.anim.y.value(at: time)) < 1e-7) else { throw Problem.geometry(b.name) }
+                }
+                let values = try solve(leg, goal: target, at: pose, delta: delta, frame: f)
+                local.merge(values) { _, b in b }
+            }
+            for arm in arms {
+                let angle = direction * spec.swing * cos(.pi * q) * (arm.id == spec.nearArm ? 1 : -1)
+                let basis = pose.parentBasis(of: arm)
+                let sign = basis.a * basis.d - basis.b * basis.c < 0 ? -1.0 : 1.0
+                local[arm.id] = arm.anim.rotation.value(at: start) + sign * angle
+            }
+            for (id, value) in local {
+                guard let b = bones[id], value.isFinite else { throw Problem.mismatch(f) }
+                let prior = rotations[id]?.last?.value ?? b.anim.rotation.value(at: start)
+                let v = prior + Angle.difference(value * Angle.deg2rad, prior * Angle.deg2rad) * Angle.rad2deg
+                guard abs(v) <= 1e7, abs((b.constraints?.clamp(v) ?? v) - v) < 1e-6 else { throw Problem.mismatch(f) }
+                rotations[id, default: []].append(Keyframe(time: time, value: v, easing: .linear))
+            }
+        }
+        for i in stage.bones.indices where controlled.contains(stage.bones[i].id) {
+            let b = stage.bones[i]
+            if b.id == root.id {
+                report.keys += try splice(x, into: &stage.bones[i].anim.x, name: b.name)
+                report.keys += try splice(y, into: &stage.bones[i].anim.y, name: b.name)
+            } else {
+                guard let keys = rotations[b.id] else { throw Problem.selection }
+                report.keys += try splice(keys, into: &stage.bones[i].anim.rotation, name: b.name)
+            }
+        }
+        var contacts: [UUID: Int] = [:]
+        for (index, sample) in samples.enumerated() {
+            try Task.checkCancellation()
+            let frame = index + spec.first
+            let pose = Pose(project: stage, time: clock.seconds(frame))
+            guard controlled.allSatisfy({ pose.boneWorld[$0] != nil }),
+                  pose.boneHead(root).distance(to: sample.0) < 1e-5 else { throw Problem.mismatch(frame) }
+            var supported = 0
+            for (leg, target) in zip(legs, sample.1) {
+                let error = pose.boneTail(leg.shin).distance(to: target.ankle)
+                guard error < 1e-5 else { throw Problem.mismatch(frame) }
+                report.maxError = max(report.maxError, error)
+                if let foot = leg.foot {
+                    guard let rest = pose.boneRest[foot.id], let world = pose.boneWorld[foot.id],
+                          let base = initial.boneWorld[foot.id],
+                          abs(world.scaleX - base.scaleX) < 1e-7, abs(world.scaleY - base.scaleY) < 1e-7,
+                          pose.boneHead(foot).distance(to: target.ankle) < 1e-5 else {
+                        throw Problem.mismatch(frame)
+                    }
+                    let mirror = base.a * base.d - base.b * base.c < 0
+                    let yaw = (mirror ? .pi - rest.rotation : rest.rotation) + target.pitch
+                    guard mirror == (world.a * world.d - world.b * world.c < 0),
+                          abs(Angle.difference(world.rotation, yaw)) < 1e-6 else {
+                        throw Problem.mismatch(frame)
+                    }
+                }
+                if target.planted {
+                    supported += 1
+                    if let i = contacts[leg.shin.id], report.contacts[i].last == frame - 1,
+                       report.contacts[i].position.distance(to: target.ankle) < 1e-6 {
+                        report.contacts[i].last = frame
+                    } else {
+                        contacts[leg.shin.id] = report.contacts.count
+                        report.contacts.append(.init(near: leg.near, position: target.ankle, first: frame, last: frame))
+                    }
+                }
+            }
+            if supported == 2 { report.doubleSupport += 1 }
+            if supported == 0 { report.airborne += 1 }
+            report.frames += 1
+        }
+        if spec.overlap < 0 && report.airborne == 0 { throw Problem.flight }
+        var result = p
+        result.bones = stage.bones
+        try ProjectFile.validate(result)
+        try Task.checkCancellation()
+        p = result
+        return report
+    }
+
+    /// Preserve prior values through the previous frame. A later authored
+    /// key gets an incoming guard one frame after the gait. With no such key,
+    /// hold the exit position instead of teleporting back to the starting mark.
+    /// Never use Track.setKey's touch tolerance here (would merge 120 Hz keys).
+    private func splice(_ keys: [Keyframe], into track: inout Track, name: String) throws -> Int {
+        guard let first = keys.first, let last = keys.last else { throw Problem.timing }
+        let old = track.keys.count
+        var left = track.keys.filter { $0.time < first.time }
+        var right = track.keys.filter { $0.time > last.time }
+        let a = left.last, b = right.first
+        func guardKey(_ t: Double, before: Bool) throws -> Keyframe {
+            let val = track.value(at: t)
+            guard val.isFinite else { throw Problem.occupied(name) }
+            var guardKey = Keyframe(time: t, value: val, easing: .linear)
+            if let a, let b, a.easing != .linear {
+                let w = a.curveWindow ?? Vec2(0, 1)
+                let point = w.x + (w.y - w.x) * (t - a.time) / (b.time - a.time)
+                let window = before ? Vec2(w.x, point) : Vec2(point, w.y)
+                guard w.x >= 0, w.y <= 1, point > w.x, point < w.y,
+                      abs(a.baseCurve(window.y) - a.baseCurve(window.x)) > 1e-9 else { throw Problem.occupied(name) }
+                if before { left[left.count - 1].curveWindow = window }
+                else {
+                    guardKey.easing = a.easing; guardKey.cp1 = a.cp1; guardKey.cp2 = a.cp2
+                    guardKey.curveWindow = window
+                }
+            }
+            return guardKey
+        }
+        let previous = clock.seconds(spec.first - 1)
+        if spec.first > 0 && (a?.time ?? -1) < previous - 1e-8 {
+            let guardKey = try guardKey(previous, before: true)
+            left.append(guardKey)
+        }
+        let next = clock.seconds(spec.last + 1)
+        if let b, b.time > next + 1e-8 {
+            let guardKey = try guardKey(next, before: false)
+            right.insert(guardKey, at: 0)
+        }
+        track.keys = left + keys + right
+        return track.keys.count - old
+    }
+}

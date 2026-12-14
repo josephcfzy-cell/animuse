@@ -1,0 +1,263 @@
+import Foundation
+
+/// All of these actions run the same native operations as the editor. No
+/// submitted script, file, sensor or external resource enters this pipeline.
+enum StudioProfessional {
+    static let edits = StudioSuite.edits + ["guide_line", "camera3d", "ik_chain", "ik_key", "ik_remove", "ik_retarget", "point_group", "point_perspective", "point_restore", "face_demo"]
+    static let instructions = """
+    \(StudioSuite.instructions)
+    Additional preview edits (1–8 per request, clearFirst=false, repeatCount=1, start=seconds relative to the edit origin, inside clip; static start=0). Only precise existing names, never guess indexes.
+    - guide_line: static new vector line, text unique new layer name, shape straight|angle15|angle45|grid16|grid32|gridAngle45. Required from/to=start x/y, moveX/moveY=end x/y (absolute canvas pixels), color #RRGGBB, value width 1..120.
+    - camera3d: shape key, switchTo yaw (±65°)|pitch (±60°)|roll (±720°)|orbitYaw (±70°)|orbitPitch (±55°)|dolly (-80..1.75 metres)|fov (15..125°), value required; ease applies to outgoing segment. shape easing with switchTo and ease changes an exact existing key. First key extends backwards, so supply a start key for animation. shape remove with switchTo removes just that key; static shape on|off keeps keys; reset deletes 3D channels only on explicit request.
+    - ik_chain: static, target tip bone, value 3..16 integer links toward root; optional switchTo independent IK handle, else reuse/create. shape clear disconnects; standalone shape bake samples and REPLACES joint rotations across the clip, then disconnects. Both only on explicit request. ik_key: target configured tip, shape position (x,y required world pixels), influence (value 0..1 FK→IK) or both (x,y,value). ik_retarget: target tip, switchTo an existing independent IK handle at start or shape new to create a fresh handle. ik_remove: target tip, shape position|influence|target, remove only an exact existing key on explicit request.
+    - point_group: target vector layer, from=shape index (0-based required), switchTo comma-separated unique anchor command indices (empty=all) OR "rect:12,24 40,80" (inclusive anchor marquee in local coordinates; empty hit fails), shape key or base (static unkeyed source only); optional scaleX/Y, rotate degrees, x/y shear, moveX/Y local pixel offset; text="pivot:12,34" for an explicit pivot. point_perspective: same selection, text="0,0 32,0 40,24 0,24" four absolute local corners TL TR BR BL, clockwise and convex. May subdivide fully selected curves across all shape keys (0.02 local px); do not reuse stale indices. point_restore: same selection, shape key only, x,y local brush center, size radius, value strength (0..1), requires existing point keys.
+    - face_demo: ONLY for explicit synthetic facial calibration, target new clip name, no capture. For actual camera, Lua templates, Moho file exchange ask user to send respectively 打开实时面捕, 打开 Lua 脚本工作台, 打开 Moho 工程交换. Never submit code, paths, recordings or a studio_tool action. Use inspect_stage shape camera3d or ik for local read-only status.
+    """
+    static let cameraLabels: [String:String] = ["yaw":"偏航", "pitch":"俯仰", "roll":"滚转",
+                                                "orbitYaw":"水平环绕", "orbitPitch":"垂直环绕", "dolly":"轴向位移", "fov":"视场角"]
+
+    static func timed(_ a: ActionSpec) -> Bool {
+        if StudioSuite.edits.contains(a.preset) { return StudioSuite.timed(a) }
+        switch a.preset {
+        case "camera3d": return ["key", "remove", "easing"].contains(a.shape)
+        case "ik_key", "ik_remove", "ik_retarget", "face_demo": return true
+        case "point_group", "point_perspective", "point_restore": return a.shape == "key"
+        default: return false
+        }
+    }
+
+    /// Never drop a bad token: an empty selection means *every* anchor.
+    static func selection(_ list: String) -> [Int]? {
+        if list.isEmpty { return [] }
+        guard list.utf8.count <= 4096 else { return nil }
+        let parts = list.components(separatedBy: CharacterSet(charactersIn: ",，、"))
+        guard (1...512).contains(parts.count) else { return nil }
+        var result = [Int](), seen = Set<Int>()
+        for token in parts {
+            let s = token.trimmingCharacters(in: .whitespaces)
+            guard let i = Int(s), String(i) == s, (0...65535).contains(i), seen.insert(i).inserted else { return nil }
+            result.append(i)
+        }
+        return result
+    }
+
+    private static func coordinates(_ text: String, count:Int) -> [Vec2]? {
+        guard text.utf8.count <= 512 else { return nil }
+        let pairs = text.split { $0 == " " || $0 == "\t" }
+        guard pairs.count == count else { return nil }
+        var result = [Vec2]()
+        for pair in pairs {
+            let xy = pair.split(omittingEmptySubsequences: false) { $0 == "," || $0 == "，" }
+            guard xy.count == 2, let x = Double(xy[0]), let y = Double(xy[1]),
+                  abs(x) <= 1e6, abs(y) <= 1e6 else { return nil }
+            result.append(Vec2(x,y))
+        }
+        return Set(result).count == count ? result : nil
+    }
+
+    private static func marquee(_ text:String) -> [Vec2]? {
+        guard text.hasPrefix("rect:"), let pair = coordinates(String(text.dropFirst(5)),count:2),
+              abs(pair[0].x-pair[1].x) >= 1e-6, abs(pair[0].y-pair[1].y) >= 1e-6 else { return nil }
+        return pair
+    }
+
+    private static func operation(_ a: ActionSpec) -> PointGroupEdit.Operation? {
+        guard (a.shape == "key" || a.shape == "base"), Int(exactly: a.from) != nil, (0...16383).contains(a.from),
+              a.to == 0, selection(a.switchTo) != nil || marquee(a.switchTo) != nil else { return nil }
+        // Do not let a provider smuggle ignored options, raw payloads, or
+        // animation parameters which this native operation cannot honour.
+        var exact = ActionSpec()
+        exact.preset = a.preset; exact.shape = a.shape; exact.target = a.target; exact.start = a.start
+        exact.from = a.from; exact.switchTo = a.switchTo; exact.text = a.text; exact.x = a.x; exact.y = a.y
+        exact.size = a.size; exact.value = a.value; exact.scaleX = a.scaleX; exact.scaleY = a.scaleY
+        exact.moveX = a.moveX; exact.moveY = a.moveY; exact.rotate = a.rotate
+        guard a == exact else { return nil }
+        if a.preset == "point_group" {
+            let pivot: Vec2?
+            if a.text.isEmpty { pivot = nil }
+            else if a.text.hasPrefix("pivot:"), let p = coordinates(String(a.text.dropFirst(6)),count:1)?.first { pivot = p }
+            else { return nil }
+            guard a.size == 0, a.value == 0,
+                  (0.01...20).contains(abs(a.scaleX)), (0.01...20).contains(abs(a.scaleY)),
+                  abs(a.x) <= 10, abs(a.y) <= 10, abs(1 - a.x * a.y) >= 1e-6,
+                  abs(a.rotate) <= 3600, abs(a.moveX) <= 1e6, abs(a.moveY) <= 1e6,
+                  a.scaleX != 1 || a.scaleY != 1 || a.rotate != 0 || a.x != 0 || a.y != 0 || a.moveX != 0 || a.moveY != 0
+            else { return nil }
+            return .affine(scale: Vec2(a.scaleX,a.scaleY), rotation: a.rotate, shear: Vec2(a.x,a.y), offset: Vec2(a.moveX,a.moveY), pivot:pivot)
+        }
+        guard a.scaleX == 1, a.scaleY == 1, a.rotate == 0, a.moveX == 0, a.moveY == 0 else { return nil }
+        if a.preset == "point_perspective", a.x == 0, a.y == 0, a.size == 0, a.value == 0, let q = coordinates(a.text,count:4) {
+            return .perspective(corners: q)
+        }
+        if a.preset == "point_restore", a.shape == "key", a.text.isEmpty, abs(a.x) <= 1e6, abs(a.y) <= 1e6,
+           (0.1...100000).contains(a.size), a.value > 0 && a.value <= 1 {
+            return .restore(center: Vec2(a.x,a.y), radius: a.size, strength: a.value)
+        }
+        return nil
+    }
+
+    private static func cameraEdit(_ a: ActionSpec) -> Camera3DEdit? {
+        guard a.target.isEmpty || a.target == "camera" else { return nil }
+        if ["key", "remove", "easing"].contains(a.shape) {
+            guard let c = Camera3DEdit.Channel(rawValue: a.switchTo) else { return nil }
+            guard let ease = Easing(rawValue: a.ease), ease != .bezier else { return nil }
+            if a.shape == "key" { return c.range.contains(a.value) ? .key(c,a.value) : nil }
+            if a.shape == "easing" { return a.value == 0 ? .easing(c,ease) : nil }
+            return a.value == 0 ? .remove(c) : nil
+        }
+        guard a.value == 0, a.switchTo.isEmpty else { return nil }
+        switch a.shape {
+        case "on": return .enable(true)
+        case "off": return .enable(false)
+        case "reset": return .reset
+        default: return nil
+        }
+    }
+
+    static func valid(_ a: ActionSpec) -> Bool {
+        if StudioSuite.edits.contains(a.preset) { return StudioSuite.valid(a) }
+        if a.preset == "guide_line" {
+            return a.start == 0 && a.repeatCount == 1 && a.svg.isEmpty && a.target.isEmpty && a.hint.isEmpty && a.switchTo.isEmpty &&
+                !a.text.isEmpty && a.text.count <= 64 && a.text.utf8.count <= 256 && a.text == a.text.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                a.text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\;；"))) == nil &&
+                DrawingGuide(rawValue: a.shape) != nil && a.shape != "freehand" && a.color.utf8.count == 7 && a.color.first == "#" && a.color.dropFirst().allSatisfy(\.isHexDigit) &&
+                abs(a.from) <= 1e6 && abs(a.to) <= 1e6 && abs(a.moveX) <= 1e6 && abs(a.moveY) <= 1e6 &&
+                (1...120).contains(a.value) && a.color2.isEmpty && a.x == 0 && a.y == 0
+        }
+        guard (timed(a) ? (0...600).contains(a.start) : a.start == 0), a.repeatCount == 1,
+              a.svg.isEmpty, a.hint.isEmpty, a.side.isEmpty, a.color.isEmpty, a.color2.isEmpty,
+              a.target.utf8.count <= 512, a.switchTo.utf8.count <= 4096,
+              a.target == a.target.trimmingCharacters(in: .whitespacesAndNewlines),
+              !a.target.isEmpty || a.preset == "camera3d" else { return false }
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\;；"))
+        guard a.target.rangeOfCharacter(from: forbidden) == nil, a.switchTo.rangeOfCharacter(from: forbidden) == nil else { return false }
+        if ["point_group","point_perspective","point_restore"].contains(a.preset) { return operation(a) != nil }
+        guard a.text.isEmpty, a.switchTo.utf8.count <= 512, a.from == 0, a.to == 0, a.size == 0,
+              a.scaleX == 1, a.scaleY == 1, a.moveX == 0, a.moveY == 0, a.rotate == 0,
+              a.preset == "ik_key" || (a.x == 0 && a.y == 0) else { return false }
+        switch a.preset {
+        case "camera3d": return cameraEdit(a) != nil
+        case "ik_chain":
+            if a.shape == "clear" || a.shape == "bake" { return a.value == 0 && a.switchTo.isEmpty }
+            return a.shape.isEmpty && Int(exactly: a.value) != nil && (3...16).contains(a.value)
+        case "ik_key":
+            return a.switchTo.isEmpty && ["position","influence","both"].contains(a.shape)
+                && abs(a.x) <= 1e6 && abs(a.y) <= 1e6 && (0...1).contains(a.value)
+                && (a.shape != "influence" || (a.x == 0 && a.y == 0)) && (a.shape != "position" || a.value == 0)
+        case "ik_remove": return a.value == 0 && a.switchTo.isEmpty && IKChainKey(rawValue: a.shape) != nil
+        case "ik_retarget": return a.value == 0 && (a.shape == "new" ? a.switchTo.isEmpty : (a.shape.isEmpty && !a.switchTo.isEmpty))
+        case "face_demo": return a.shape.isEmpty && a.switchTo.isEmpty && a.value == 0 && a.target.count <= 48
+        default: return false
+        }
+    }
+
+    static func apply(_ a: ActionSpec, at t: Double, in p: inout Project) -> (end: Double, status: String) {
+        if StudioSuite.edits.contains(a.preset) { return StudioSuite.apply(a, at:t, in:&p) }
+        guard valid(a), t.isFinite, t >= 0, t <= p.duration else { return (t,"bad studio range") }
+        var staged = p
+        var status = "ok", end = t
+        do {
+            switch a.preset {
+            case "guide_line":
+                guard let guide = DrawingGuide(rawValue: a.shape) else { return (t,"bad guide line") }
+                _ = try DrawingGuide.addLine(from: Vec2(a.from,a.to), to: Vec2(a.moveX,a.moveY), guide: guide,
+                                             name: a.text, color: a.color, width: a.value, in: &staged)
+            case "camera3d":
+                guard let edit = cameraEdit(a) else { return (t, "bad camera3d") }
+                try edit.apply(to: &staged, at: t)
+                if case .key(let channel, _) = edit, let ease = Easing(rawValue: a.ease) {
+                    try Camera3DEdit.easing(channel, ease).apply(to: &staged, at: t)
+                }
+            case "ik_chain", "ik_key", "ik_remove", "ik_retarget":
+                guard let tip = StudioActions.bone(a.target, in: p) else { return (t,"no unique bone") }
+                let handle = StudioActions.bone(a.switchTo, in: p)
+                guard a.switchTo.isEmpty || handle != nil else { return (t,"no unique bone") }
+                if a.preset == "ik_remove", let kind = IKChainKey(rawValue: a.shape) {
+                    try IK.removeChainKey(tipID: tip.id, at: t, kind: kind, in: &staged)
+                } else if a.preset == "ik_chain" && a.shape == "bake" {
+                    status = String(try IK.bakeChain(tipID: tip.id, in: &staged))
+                } else if a.preset == "ik_chain" && a.shape == "clear" {
+                    try IK.clearChain(tipID: tip.id, in: &staged)
+                } else if a.preset == "ik_retarget" && a.shape == "new" {
+                    let id = try IK.addChainHandle(tipID: tip.id, at: t, in: &staged)
+                    status = "手柄 " + StudioDiscovery.label(staged.bone(id)?.name ?? "IK")
+                } else if a.preset == "ik_chain", let count = Int(exactly: a.value) {
+                    let id = try IK.configureChain(tipID: tip.id, count: count, targetID: handle?.id, at: t, in: &staged)
+                    status = "手柄 " + StudioDiscovery.label(staged.bone(id)?.name ?? "IK")
+                } else if a.preset == "ik_retarget", let id = handle?.id {
+                    try IK.retargetChain(tipID: tip.id, at: t, targetID: id, in: &staged)
+                } else {
+                    try PoseKeys.prepareChain(tip.id,position:a.shape != "influence",at:t,in:&staged)
+                    try IK.keyChain(tipID: tip.id, at: t, position: a.shape == "influence" ? nil : Vec2(a.x,a.y),
+                                    influence: a.shape == "position" ? nil : a.value, in: &staged)
+                }
+                try staged.validateIKChains()
+            case "point_group", "point_perspective", "point_restore":
+                guard let layer = StudioActions.exactLayer(a.target, in: p) else { return (t,"no unique layer") }
+                guard let op = operation(a), let shape = Int(exactly:a.from) else { return (t,"bad point group") }
+                let anchors:[Int]
+                if let pair = marquee(a.switchTo), let art = layer.vectorArt(at:t,samplingPaint:false) {
+                    anchors = try PointGroupEdit.marquee(art,shape:shape,from:pair[0],to:pair[1])
+                } else if let ids = selection(a.switchTo) { anchors = ids }
+                else { return (t,"bad point group") }
+                let count = try PointGroupEdit.apply(layerID: layer.id, shape: shape, anchors: anchors, operation: op,
+                                                      time: t, keyed: a.shape == "key", in: &staged)
+                guard count > 0 else { return (t,"bad unchanged edit") }
+                status = "\(count)"
+                if staged.layer(layer.id)?.art?.pointTopology != layer.art?.pointTopology {
+                    status += "（曲线已细分，历史形状帧同步分割，请重查编号）"
+                }
+            case "face_demo":
+                let n = try FacePerformance.demo(in: &staged, start: t, name: a.target)
+                guard n > 0 else { return (t, "bad face demo") }
+                guard let instance = staged.actionInstanceList.first(where: { $0.name == a.target }) else { return (t,"bad face demo") }
+                end = instance.end
+            default: return (t,"bad studio arguments")
+            }
+        } catch {
+            switch a.preset {
+            case "guide_line": return (t,"bad guide line")
+            case "camera3d": return (t,"bad camera3d")
+            case "face_demo": return (t,"bad face demo")
+            case "ik_chain","ik_key","ik_remove","ik_retarget": return (t,"bad ik chain")
+            default: return (t,"bad point group")
+            }
+        }
+        guard staged != p else { return (t,"bad unchanged edit") }
+        p = staged
+        return (end,status)
+    }
+
+    static func detail(_ a: ActionSpec, fallback: String) -> String {
+        if StudioSuite.edits.contains(a.preset) { return StudioSuite.detail(a, fallback:fallback) }
+        switch a.preset {
+        case "guide_line":
+            return "\(a.text) · \(a.shape) · (\(a.from), \(a.to)) → (\(a.moveX), \(a.moveY)) · \(a.color) · \(a.value) px"
+        case "camera3d":
+            let channel = cameraLabels[a.switchTo] ?? ""
+            switch a.shape {
+            case "key": return "\(channel) \(a.value)\(a.switchTo == "dolly" ? " m" : "°") · \(a.ease) · 写入并启用 3D 镜头"
+            case "easing": return "\(channel)关键帧缓动 · \(a.ease)"
+            case "remove": return "删除此时刻的\(channel)关键帧"
+            case "reset": return "重置 3D 镜头并删除全部七个通道的关键帧"
+            default: return a.shape == "on" ? "启用三维镜头" : "关闭三维镜头，保留关键帧"
+            }
+        case "ik_chain":
+            if a.shape == "bake" { return "全片烘焙：每节 \(fallback) 个采样，替换旋转键并解绑定，保留手柄" }
+            return a.shape == "clear" ? "解除长链与全部切换，保留独立手柄" : "从末骨向上 \(Int(exactly: a.value) ?? 0) 节 · \(fallback)"
+        case "ik_key":
+            let pos = "世界坐标 (\(a.x), \(a.y)) px", mix = "IK 权重 \(a.value)"
+            return a.shape == "both" ? pos + " · " + mix : a.shape == "position" ? pos : mix
+        case "ik_remove": return "删除" + (["position":"手柄位置", "influence":"权重", "target":"手柄切换"][a.shape] ?? "IK") + "关键帧"
+        case "ik_retarget": return a.shape == "new" ? "创建并切到新\(fallback)" : "切到手柄 \(a.switchTo)"
+        case "face_demo": return "合成校准片段 · 2 秒 · 新建动作源与引用，不采集人脸"
+        default:
+            let whereTo = a.shape == "key" ? "形状关键帧" : "基准稿"
+            let sel = a.switchTo.isEmpty ? "全部锚点" : (a.switchTo.hasPrefix("rect:") ? "局部框选 " + String(a.switchTo.dropFirst(5)) : "锚点 \(a.switchTo)")
+            let base = "形状 \(Int(exactly: a.from) ?? 0) · \(whereTo) · \(sel) · 改变 \(fallback) 点\n"
+            if a.preset == "point_restore" { return base + "还原中心 (\(a.x), \(a.y)) · 半径 \(a.size) · 强度 \(a.value)" }
+            if a.preset == "point_perspective" { return base + "四角（左上顺时针）：\(a.text) · 完整曲段误差 ≤0.02 局部像素" }
+            return base + (a.text.hasPrefix("pivot:") ? "支点 " + String(a.text.dropFirst(6)) + " · " : "") + "位移 (\(a.moveX), \(a.moveY)) · 缩放 (\(a.scaleX), \(a.scaleY)) · 旋转 \(a.rotate)° · 错切 (\(a.x), \(a.y))"
+        }
+    }
+}

@@ -1,0 +1,108 @@
+import XCTest
+@preconcurrency import AVFoundation
+@testable import Animuse
+
+/// No alternate renderer on a device lacking Metal or H.264 support.
+final class FilmMasterAcceptanceTests: XCTestCase {
+    typealias Fixture = AcceptanceFixture
+
+    @MainActor
+    func testMasterEditUndoReopenAndRender() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let tone = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        try Fixture.writeCues(tone)
+        defer { try? FileManager.default.removeItem(at:tone) }
+        var p = Fixture.scene()
+        p.audio = AudioTrack(fileName:tone.lastPathComponent,displayName:"QA",duration:4)
+        let bin = root.appendingPathComponent("shot.animuse-pack")
+        try ProjectPack.save(p,audioURL:tone,to:bin)
+        let vm = AppModel(); vm.project = p
+        let epoch = vm.documentEpoch, revision = vm.revision
+        var draft = try await NativeFilmMaster.stage(url:bin,project:p,replacing:nil)
+        try draft.masterInsert(source:0,start:0,count:24,at:0,scene:"A")
+        try draft.masterInsert(source:1,start:72,count:24,at:1,scene:"B")
+        try draft.masterMove(from:1,to:0)
+        try draft.masterInsert(source:0,start:24,count:24,at:2,scene:"A")
+        try draft.masterSplit(at:1,offset:9)
+        try draft.masterSound(at:0,gain:0.75,lead:0,tail:0,fadeIn:0,fadeOut:2)
+        try vm.commitFilmMaster(draft.filmMaster,epoch:epoch,revision:revision)
+        XCTAssertThrowsError(try vm.commitFilmMaster(nil,epoch:epoch,revision:revision))
+        XCTAssertEqual(vm.project,draft)
+        vm.undo(); XCTAssertEqual(vm.project,p)
+        vm.redo(); XCTAssertEqual(vm.project,draft)
+        let pack = root.appendingPathComponent("Master.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:tone,to:pack)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        XCTAssertEqual(reopened,draft)
+        let movie = try await NativeFilmMaster.render(project:reopened,settings:.init(),directory:root) { _ in }
+        XCTAssertEqual(movie.spec.frames,72); XCTAssertTrue(movie.spec.hasAudio)
+        try await NativeBatchReel.verify(movie)
+        let asset = AVURLAsset(url:movie.url)
+        let tracks = try await asset.loadTracks(withMediaType:.video)
+        let reader = try AVAssetReader(asset:asset)
+        let out = AVAssetReaderTrackOutput(track:try XCTUnwrap(tracks.first),
+            outputSettings:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
+        guard reader.canAdd(out) else { throw Fixture.Failure.decoding }
+        reader.add(out)
+        guard reader.startReading() else { throw Fixture.Failure.decoding }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var index = 0
+        while let sample = out.copyNextSampleBuffer() {
+            let expected = index < 24 ? 72 + index : index - 24
+            let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+            guard CVPixelBufferLockBaseAddress(buffer,.readOnly) == kCVReturnSuccess else { throw Fixture.Failure.decoding }
+            defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
+            let start = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            _ = try Fixture.inspectBGRA(UnsafeRawBufferPointer(start:start,count:stride*CVPixelBufferGetHeight(buffer)),
+                                        stride:stride,frame:expected)
+            index += 1
+        }
+        XCTAssertEqual(index,72); XCTAssertEqual(reader.status,.completed)
+        let sounds = try await asset.loadTracks(withMediaType:.audio)
+        try Self.verifyAudio(asset:asset,track:XCTUnwrap(sounds.first))
+    }
+
+    private static func verifyAudio(asset:AVAsset,track:AVAssetTrack) throws {
+        let reader = try AVAssetReader(asset:asset)
+        let options:[String:Any] = [AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,
+                                    AVLinearPCMIsFloatKey:false,AVLinearPCMIsBigEndianKey:false,
+                                    AVLinearPCMIsNonInterleaved:false]
+        let out = AVAssetReaderTrackOutput(track:track,outputSettings:options)
+        guard reader.canAdd(out) else { throw Fixture.Failure.sound }
+        reader.add(out)
+        guard reader.startReading() else { throw Fixture.Failure.sound }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var peaks = [0,0,0], counts = [0,0,0]
+        while let sample = out.copyNextSampleBuffer() {
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            let count = CMSampleBufferGetNumSamples(sample)
+            guard count > 0, time.isFinite, let desc = CMSampleBufferGetFormatDescription(sample),
+                  let format = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+                  format.mSampleRate > 0, format.mChannelsPerFrame == 2,
+                  let raw = CMSampleBufferGetDataBuffer(sample), CMBlockBufferGetDataLength(raw) == count*4 else {
+                throw Fixture.Failure.sound
+            }
+            var values = [Int16](repeating:0,count:count*2)
+            let code = values.withUnsafeMutableBytes { bytes in
+                CMBlockBufferCopyDataBytes(raw,atOffset:0,dataLength:bytes.count,destination:bytes.baseAddress!)
+            }
+            guard code == noErr else { throw Fixture.Failure.sound }
+            for n in 0..<count {
+                let t = time + Double(n)/format.mSampleRate
+                let i:Int
+                if (0.6..<0.8).contains(t) { i = 0 }
+                else if (1.2..<1.4).contains(t) { i = 1 }
+                else if (2.1..<2.9).contains(t) { i = 2 }
+                else { continue }
+                counts[i] += 1
+                peaks[i] = max(peaks[i],abs(Int(values[n*2])))
+            }
+        }
+        XCTAssertEqual(reader.status,.completed)
+        XCTAssertTrue(counts.allSatisfy { $0 > 1000 })
+        XCTAssertGreaterThan(peaks[0],2000); XCTAssertGreaterThan(peaks[1],2000); XCTAssertLessThan(peaks[2],250)
+    }
+}

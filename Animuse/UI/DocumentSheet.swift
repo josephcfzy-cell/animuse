@@ -4,14 +4,51 @@ import SwiftUI
 struct DocumentSheet: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsWindows
     @State private var docs: [ProjectStore.DocSummary] = []
     @State private var cloud: [ProjectStore.DocSummary] = []
     @State private var showPack = false
+    @State private var showMoho = false
+    @State private var showPortableMedia = false
+    @State private var showReviewDesk = false
     @State private var renameTarget: ProjectStore.DocSummary?
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink {
+                        SceneReferencesView().environmentObject(vm)
+                    } label: {
+                        HStack {
+                            Label("工程引用", systemImage: "link")
+                            Spacer()
+                            Text("\(vm.project.linkedSceneList.count)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                    .accessibilityIdentifier("references.manage")
+                    Button { showPortableMedia = true } label: {
+                        Label("媒体管理 · 重连外部媒体", systemImage: "externaldrive.badge.checkmark")
+                    }
+                    .accessibilityIdentifier("media.manage")
+                    Button { showReviewDesk = true } label: {
+                        Label("审片与版本", systemImage: "person.2.badge.gearshape")
+                    }
+                    .accessibilityIdentifier("reviewDesk.open")
+                } footer: {
+                    Text("从另一个本机工程复用角色或布景，源工程不会被改写。")
+                }
+                Section {
+                    NavigationLink {
+                        LuaWorkbench().environmentObject(vm)
+                    } label: {
+                        Label("Lua 脚本工作台", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .accessibilityIdentifier("lua.workbench")
+                } footer: {
+                    Text("编写或打开本地脚本，先预演，再决定是否写入当前工程。")
+                }
                 Section {
                     ForEach(docs) { d in
                         Button {
@@ -30,10 +67,22 @@ struct DocumentSheet: View {
                                 if d.id == vm.docID { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                             }
                         }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            if supportsWindows {
+                                Button {
+                                    if d.id == vm.docID && !vm.flushDocumentIfNeeded() { return }
+                                    openWindow(value: DocWindow(id:d.id))
+                                } label: { Label("在窗口中打开",systemImage:"macwindow.badge.plus") }
+                                .accessibilityIdentifier("documents.newWindow")
+                            }
+                        }
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) { vm.deleteDocument(id: d.id); reload() } label: { Label("删除", systemImage: "trash") }
                             Button { vm.duplicateDocument(id: d.id); reload() } label: { Label("复制", systemImage: "plus.square.on.square") }.tint(Theme.blue)
-                            Button { renameTarget = d } label: { Label("重命名", systemImage: "pencil") }.tint(Theme.accent)
+                            Button {
+                                renameText = d.name
+                                renameTarget = d
+                            } label: { Label("重命名", systemImage: "pencil") }.tint(Theme.accent)
                         }
                     }
                 } header: {
@@ -55,7 +104,7 @@ struct DocumentSheet: View {
                                 }
                             }
                         }
-                        Button { vm.uploadToCloud(); reload() } label: { Label("上传当前工程到 iCloud", systemImage: "icloud.and.arrow.up") }
+                        Button { vm.uploadToCloud(); docs = ProjectStore.listDocuments() } label: { Label("上传当前工程到 iCloud", systemImage: "icloud.and.arrow.up") }
                         Toggle("保存时自动同步到 iCloud", isOn: Binding(get: { vm.autoSyncCloud }, set: { vm.autoSyncCloud = $0 }))
                             .font(.caption)
                     } header: {
@@ -63,6 +112,16 @@ struct DocumentSheet: View {
                     }
                 }
                 Section {
+                    NavigationLink {
+                        GLBExportSheet().environmentObject(vm)
+                    } label: {
+                        Label("导出 GLB 骨架与贴图动画", systemImage: "cube.transparent")
+                    }
+                    .accessibilityIdentifier("glb.open")
+                    Button { showMoho = true } label: {
+                        Label("Moho 工程交换", systemImage: "arrow.left.arrow.right.square")
+                    }
+                    .accessibilityIdentifier("moho.exchange.open")
                     Button { showPack = true } label: { Label("导入工程包 (.animuse-pack)…", systemImage: "shippingbox") }
                 }
             }
@@ -86,14 +145,36 @@ struct DocumentSheet: View {
                 }
             }
             .onAppear(perform: reload)
+            .sheet(isPresented: $showPortableMedia) { PortableMediaSheet().environmentObject(vm) }
+            .sheet(isPresented: $showReviewDesk) { ReviewDeskSheet().environmentObject(vm) }
+            .onChange(of: vm.cloudAvailable) { _, available in
+                cloud = available ? ProjectStore.listCloud() : []
+            }
+            .refreshable { await MainActor.run { reload() } }
+            .safeAreaInset(edge: .bottom) {
+                if let toast = vm.toast {
+                    ToastView(text: toast, error: vm.toastIsError).padding()
+                }
+            }
+            .sheet(isPresented: $showMoho, onDismiss: reload) {
+                MohoExchangeSheet().environmentObject(vm)
+            }
             .fileImporter(isPresented: $showPack, allowedContentTypes: [ProjectStore.packType, .zip], allowsMultipleSelection: false) { result in
                 if case .success(let urls) = result, let url = urls.first { vm.importPack(from: url); dismiss() }
             }
             .alert("重命名工程", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
                 TextField("名称", text: $renameText)
                 Button("确定") {
-                    if let d = renameTarget {
-                        if d.id == vm.docID { vm.renameCurrentDocument(renameText) } else { _ = try? ProjectStore.renameDoc(id: d.id, to: renameText) }
+                    if let d = renameTarget, renameText != d.name {
+                        if d.id == vm.docID {
+                            vm.renameCurrentDocument(renameText)
+                        } else {
+                            do {
+                                _ = try ProjectStore.renameDoc(id: d.id, to: renameText)
+                            } catch {
+                                vm.showToast("重命名失败：\(error.localizedDescription)", error: true)
+                            }
+                        }
                     }
                     renameTarget = nil
                     reload()

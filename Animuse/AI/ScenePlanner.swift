@@ -106,7 +106,7 @@ public enum ScenePlanner {
             var a = ActionSpec(); a.preset = "save_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
-        for word in ["用动作", "使用动作", "再来一次", "apply action", "reuse action"] { for r in all(word) {
+        for word in ["用动作", "使用动作", "apply action", "reuse action"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "apply_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
             out.append(SceneMatch(range: r, spec: a, advance: 1))
         } }
@@ -204,10 +204,12 @@ public enum ScenePlanner {
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         }
         for word in ["ik 手柄", "ik手柄", "加个 ik", "ik 目标", "ik target", "ik handle", "加个ik", "ik控制"] { for r in all(word) {
-            var a = ActionSpec(); a.preset = "iktarget"; a.target = impliedBoneName(text, after: r.upperBound) ?? ""
+            var a = ActionSpec(); a.preset = "iktarget"; a.target = impliedBoneName(text, near: r) ?? ""
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
-        for mode in BlendMode.allCases where mode != .normal { for r in all(mode.displayName) {
+        // Do not turn a generic "颜色" (or “颜色减淡”) into a second
+        // color-blend action. The explicit studio phrase handles that mode.
+        for mode in BlendMode.allCases where mode != .normal && mode != .color { for r in all(mode.displayName) {
             var a = ActionSpec(); a.preset = "blend"; a.shape = mode.rawValue; a.target = layerTarget
             out.append(SceneMatch(range: r, spec: a, advance: 0))
         } }
@@ -269,10 +271,13 @@ public enum ScenePlanner {
     }
 
     static var projectHintDuration: Double { 5 }
-    static func impliedBoneName(_ text: String, after idx: String.Index) -> String? {
-        let tail = String(text[idx...].prefix(10))
-        let words = ["手", "脚", "前臂", "小腿", "手臂", "腿", "头", "arm", "leg", "hand", "foot", "head"]
-        return words.first { tail.contains($0) }
+    static func impliedBoneName(_ text: String, near range: Range<String.Index>) -> String? {
+        let before = String(text[..<range.lowerBound].suffix(20))
+        let after = String(text[range.upperBound...].prefix(20))
+        let options = ["左前臂", "右前臂", "左小臂", "右小臂", "左小腿", "右小腿",
+                       "左手", "右手", "左脚", "右脚", "arm_l_fore", "arm_r_fore", "leg_l_lower", "leg_r_lower",
+                       "left forearm", "right forearm", "left shin", "right shin"]
+        return options.first { before.contains($0) } ?? options.first { after.contains($0) }
     }
 
     static func numberNear(_ text: String, _ r: Range<String.Index>) -> Int? {

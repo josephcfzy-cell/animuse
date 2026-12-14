@@ -2,116 +2,144 @@ import Foundation
 import AVFoundation
 
 enum LipSyncError: LocalizedError {
-    case cannotOpen, noAudio, noMouthLayer
+    case cannotOpen, noAudio, noMouthLayer, noInput, microphoneBusy
+    case speechDenied, speechUnavailable, recognitionTimedOut, synthesisTimedOut, synthesisUnavailable, mixTooLarge
+
     var errorDescription: String? {
         switch self {
         case .cannotOpen: return "无法打开音频文件"
         case .noAudio: return "音频里没有可用数据"
-        case .noMouthLayer: return "场景里没有名字含 mouth 的 Switch 图层"
+        case .noMouthLayer: return "场景里没有标记为 mouth 的切换图层"
+        case .noInput: return "没有可用的麦克风输入"
+        case .microphoneBusy: return "麦克风正在使用，请先结束另一个录音或语音输入。"
+        case .speechDenied: return "未获语音识别权限"
+        case .speechUnavailable: return "语音识别暂不可用"
+        case .recognitionTimedOut: return "语音识别超时"
+        case .synthesisTimedOut: return "语音合成超时"
+        case .synthesisUnavailable: return "系统语音不可用"
+        case .mixTooLarge: return "配音混合超出内存预算，请缩短音频或调整开始时间"
         }
     }
 }
 
-/// Energy-based lip sync: RMS per video frame -> 4 mouth shapes.
 enum LipSync {
-    /// RMS loudness per window (one value per 1/fps seconds).
-    static func rms(url: URL, fps: Int, duration: Double) throws -> [Double] {
+    static func rms(url: URL, fps: Double, duration: Double, smoothing: Bool = true) throws -> [Double] {
         let file: AVAudioFile
         do { file = try AVAudioFile(forReading: url) } catch { throw LipSyncError.cannotOpen }
         let format = file.processingFormat
-        let sr = format.sampleRate
-        guard sr > 0, fps > 0 else { throw LipSyncError.noAudio }
-        let totalSeconds = min(duration, Double(file.length) / sr)
-        let frames = max(1, Int(ceil(totalSeconds * Double(fps))))
-        let win = max(1, Int(sr / Double(fps)))
-        var sums = [Double](repeating: 0, count: frames)
-        var counts = [Int](repeating: 0, count: frames)
-        let capacity = AVAudioFrameCount(min(sr, 262144))
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw LipSyncError.noAudio }
+        let rate = format.sampleRate
+        let channels = Int(format.channelCount)
+        guard rate.isFinite, rate > 0, channels > 0, file.length > 0,
+              duration.isFinite, duration > 0, fps > 0 else { throw LipSyncError.noAudio }
+        let target = min(Double(file.length), ceil(rate * duration))
+        guard target >= 1, target < Double(Int.max) else { throw LipSyncError.noAudio }
+        let limit = Int(target)
+        let capacity: AVAudioFrameCount = 8192
+        guard var envelope = AudioEnvelope(sampleCount: limit, sampleRate: rate, fps: fps),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw LipSyncError.noAudio }
         var absolute = 0
-        let limit = Int(sr * totalSeconds) + 1
         while absolute < limit {
-            buffer.frameLength = 0
-            do { try file.read(into: buffer, frameCount: capacity) } catch { break }
+            try Task.checkCancellation()
+            let wanted = AVAudioFrameCount(min(Int(capacity), limit - absolute))
+            try file.read(into: buffer, frameCount: wanted)
             let n = Int(buffer.frameLength)
             if n == 0 { break }
-            guard let channel = buffer.floatChannelData?[0] else { throw LipSyncError.noAudio }
+            guard let data = buffer.floatChannelData else { throw LipSyncError.noAudio }
+            let stride = buffer.stride
             for i in 0..<n {
-                let f = absolute / win
-                if f >= frames { absolute = limit; break }
-                let v = Double(channel[i])
-                sums[f] += v * v
-                counts[f] += 1
-                absolute += 1
+                var power = 0.0
+                for ch in 0..<channels {
+                    let value = Double(data[ch][i * stride])
+                    power += value * value
+                }
+                guard power.isFinite else { throw LipSyncError.noAudio }
+                envelope.add(power: power / Double(channels), at: absolute + i)
             }
+            absolute += n
         }
-        var out: [Double] = (0..<frames).map { counts[$0] > 0 ? (sums[$0] / Double(counts[$0])).squareRoot() : 0 }
-        if out.count > 2 {
-            for i in 1..<(out.count - 1) { out[i] = (out[i - 1] + out[i] * 2 + out[i + 1]) / 4 }
-        }
-        return out
+        guard absolute > 0 else { throw LipSyncError.noAudio }
+        return envelope.rms(smoothing: smoothing)
     }
 
-    /// One mouth level (0...3) per video frame.
-    static func levels(url: URL, fps: Int, duration: Double) throws -> [Int] {
-        let values = try rms(url: url, fps: fps, duration: duration)
-        guard let peak = values.max(), peak > 0.004 else { return [Int](repeating: 0, count: values.count) }
-        return values.map { v in
-            let r = v / peak
-            if r < 0.12 { return 0 }
-            if r < 0.34 { return 1 }
-            if r < 0.62 { return 2 }
-            return 3
-        }
+    static func levels(url: URL, fps: Double, duration: Double) throws -> [Int] {
+        AudioEnvelope.levels(try rms(url: url, fps: fps, duration: duration))
     }
 
-    /// Normalised RMS waveform (0…1) resampled to `buckets` entries, for the timeline strip.
+    /// Normalised RMS waveform (0…1) resampled to buckets entries, for the timeline strip.
     static func waveform(url: URL, buckets: Int, duration: Double) -> [Float] {
-        guard buckets > 0, duration > 0, let values = try? rms(url: url, fps: max(1, Int(Double(buckets) / duration)), duration: duration), !values.isEmpty else { return [] }
+        guard (1...1_000_000).contains(buckets), duration.isFinite, duration > 0 else { return [] }
+        let rate = min(192_000, max(1, ceil(Double(buckets) / duration)))
+        guard let values = try? rms(url: url, fps: rate, duration: duration), !values.isEmpty else { return [] }
         let peak = max(0.01, values.max() ?? 0)
-        var out: [Float] = []
         let ratio = Double(values.count) / Double(buckets)
-        for i in 0..<buckets {
+        return (0..<buckets).map { i in
             let a = Int(Double(i) * ratio), b = max(a + 1, Int(Double(i + 1) * ratio))
             let slice = values[min(a, values.count - 1)..<min(b, values.count)]
-            out.append(Float((slice.max() ?? 0) / peak))
+            return Float((slice.max() ?? 0) / peak)
         }
-        return out
     }
 
-    /// Writes discrete switch-index keys (one per change) onto the project's mouth layer.
     @discardableResult
-    static func apply(levels: [Int], fps: Int, to project: inout Project, offset: Double = 0) -> Bool {
-        MouthTrack.apply(levels: levels, fps: fps, to: &project, offset: offset)
+    static func apply(levels: [Int], clock: FrameClock, to project: inout Project, offset: Double = 0, overlay: Bool = false) -> Bool {
+        MouthTrack.apply(levels: levels, clock: clock, to: &project, offset: offset, overlay: overlay)
     }
 }
 
+@MainActor
 final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
+    private var session: AudioCaptureSession?
+    private var onInterruption: (@MainActor () -> Void)?
     private(set) var url: URL?
 
-    func start() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-        try session.setActive(true)
+    func start(interrupted: @escaping @MainActor () -> Void) throws {
+        guard recorder == nil else { throw LipSyncError.microphoneBusy }
+        session = try AudioCaptureSession(measurement: false, interrupted: interrupted)
+        onInterruption = interrupted
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("rec-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 44100,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-        ]
-        let r = try AVAudioRecorder(url: file, settings: settings)
-        r.delegate = self
-        r.isMeteringEnabled = false
-        guard r.record() else { throw LipSyncError.cannotOpen }
-        recorder = r
         url = file
+        do {
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                AVSampleRateKey: 44100,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+            ]
+            let recorder = try AVAudioRecorder(url: file, settings: settings)
+            recorder.delegate = self
+            self.recorder = recorder
+            guard recorder.record() else { throw LipSyncError.cannotOpen }
+        } catch {
+            cancel()
+            throw error
+        }
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let identity = ObjectIdentifier(recorder)
+        Task { @MainActor [weak self] in
+            guard let self, let active = self.recorder, ObjectIdentifier(active) == identity else { return }
+            self.onInterruption?()
+        }
+    }
+
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        audioRecorderDidFinishRecording(recorder, successfully: false)
     }
 
     func stop() -> URL? {
+        let file = url
+        url = nil
+        onInterruption = nil
+        recorder?.delegate = nil
         recorder?.stop()
         recorder = nil
-        return url
+        session?.close()
+        session = nil
+        return file
+    }
+
+    func cancel() {
+        if let file = stop() { try? FileManager.default.removeItem(at: file) }
     }
 }

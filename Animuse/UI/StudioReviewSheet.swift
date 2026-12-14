@@ -1,0 +1,156 @@
+import SwiftUI
+import UIKit
+
+/// Both editor surfaces share one proposal. Only the currently visible presenter
+/// can own its sheet (ChatView remains mounted underneath Advanced).
+struct StudioReviewPresenter: ViewModifier {
+    @EnvironmentObject var vm: AppModel
+    let advanced: Bool
+    func body(content: Content) -> some View {
+        content
+            .modifier(StudioHandoffPresenter(advanced: advanced))
+            .sheet(item: Binding<StudioReview?>(
+                get: { vm.showAdvanced == advanced ? vm.pendingStudioReview : nil },
+                set: { value in
+                    if value == nil, vm.showAdvanced == advanced, let current = vm.pendingStudioReview {
+                        vm.finishStudioReview(current, apply: false)
+                    }
+                }
+            )) { review in
+                StudioReviewSheet(review: review).environmentObject(vm)
+                    .interactiveDismissDisabled()
+            }
+            .onChange(of: vm.documentEpoch) { _, newEpoch in
+                if let pending = vm.pendingStudioReview, pending.epoch != newEpoch { vm.pendingStudioReview = nil }
+            }
+    }
+}
+
+private struct StudioReviewSheet: View {
+    @EnvironmentObject var vm: AppModel
+    let review: StudioReview
+    @State private var before = false
+    @State private var time: Double
+    @State private var frame: UIImage?
+    @State private var failed = false
+    @State private var painter = ReviewPainter()
+
+    init(review: StudioReview) {
+        self.review = review
+        _time = State(initialValue: review.initialTime)
+    }
+
+    private struct Sample: Equatable { let time: Double; let before: Bool }
+    private var sample: Sample { Sample(time: time, before: before) }
+    private var valid: Bool { review.matches(epoch: vm.documentEpoch, revision: vm.revision) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("画面对照", selection: $before) {
+                        Text("原工程").tag(true)
+                        Text("预演结果").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    if review.plan.actions.contains(where: { StudioEditorial(rawValue:$0.preset)?.master == true }) {
+                        let source = before ? review.original : review.proposed
+                        Text("画面为当前源 0，不是拼接后的影片。请对照以下母时间轴，外部镜头不会在预演中被打开。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        DisclosureGroup("母时间轴 · \(source.filmMaster?.cuts.count ?? 0) 镜 / \(source.filmMaster?.frames ?? 0) 帧") {
+                            Text(verbatim:source.masterSummary).font(.caption.monospacedDigit())
+                                .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+                        }.accessibilityIdentifier("studioReview.master")
+                    }
+                    ZStack {
+                        Checkerboard()
+                        if let frame {
+                            Image(uiImage: frame).resizable().scaledToFit()
+                                .accessibilityLabel(before ? "原工程画面" : "修改后画面")
+                        } else if failed {
+                            Text("当前帧无法渲染，请核对下方操作。").padding(10).background(.regularMaterial)
+                        } else { ProgressView() }
+                    }
+                    .frame(height: 237)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .task(id: sample) {
+                        let key = sample
+                        frame = nil
+                        failed = false
+                        do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
+                        let doc = key.before ? review.original : review.proposed
+                        let bytes = await painter.image(doc, at: min(key.time, doc.duration))
+                        guard !Task.isCancelled, sample == key else { return }
+                        frame = bytes.flatMap { UIImage(data: $0) }
+                        failed = frame == nil
+                    }
+                    HStack {
+                        Slider(value: $time, in: 0...max(0.01, review.proposed.duration))
+                            .accessibilityLabel("预演时间")
+                        Text(String(format: "%.2f 秒", time)).monospacedDigit().font(.caption)
+                    }
+                    if !valid {
+                        Label("工程已更改，请取消并重新预演。", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.red)
+                    }
+                    if review.plan.clearFirst {
+                        Label("会先清空原动画关键帧", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.red)
+                    }
+                    Text(review.request).font(.headline)
+                    ForEach(Array(review.summary.enumerated()), id: \.offset) { idx, line in
+                        HStack(alignment: .top, spacing: 12) {
+                            Text("\(idx + 1)").font(.caption.monospacedDigit()).foregroundStyle(Theme.accent)
+                            Text(line).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(12)
+                        .animuseGlass(cornerRadius: 15)
+                    }
+                    Text("仅预览画面，不播放或合成声音。应用后所有操作可一次撤销。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.padding()
+            }
+            .navigationTitle("预演改动")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { vm.finishStudioReview(review, apply: false) }
+                        .accessibilityIdentifier("studioReview.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") { vm.finishStudioReview(review, apply: true) }
+                        .disabled(!valid).accessibilityIdentifier("studioReview.apply")
+                }
+            }
+        }
+    }
+}
+
+/// One isolated offscreen renderer. Neither the canvas nor the user's file
+/// library is touched while scrubbing the preview.
+actor ReviewPainter {
+    private var renderer: Renderer?
+    func image(_ project: Project, at time: Double) -> Data? {
+        guard !Task.isCancelled else { return nil }
+        guard project.canvasWidth.isFinite, project.canvasWidth >= 1, project.canvasHeight.isFinite,
+              project.canvasHeight >= 1 else { return nil }
+        if renderer == nil || renderer?.setupError != nil { renderer = Renderer.make() }
+        guard let renderer, renderer.setupError == nil else { return nil }
+        let scale = 640 / max(project.canvasWidth, project.canvasHeight)
+        let w = max(1, Int((project.canvasWidth * scale).rounded()))
+        let h = max(1, Int((project.canvasHeight * scale).rounded()))
+        let pose = Pose(project: project, time: time)
+        var ids = Set<UUID>()
+        for l in project.layers where pose.isVisible(l) {
+            // Blank vector cels intentionally have no raster asset.
+            if l.kind == .vector && l.art == nil && l.tags.contains(CelExposure.drawingTag) { continue }
+            ids.insert(l.id)
+            for m in l.maskStencils where pose.layerAt(m.source)?.isRenderable == true { ids.insert(m.source) }
+        }
+        var visible = project
+        visible.layers.removeAll { $0.isRenderable && !ids.contains($0.id) }
+        guard !Task.isCancelled else { return nil }
+        renderer.prepare(project: visible)
+        guard !Task.isCancelled, ids.allSatisfy({ renderer.cache.asset(for: $0) != nil }),
+              let pixels = renderer.renderBGRA(project: project, time: time, width: w, height: h) else { return nil }
+        return Exporter.pngData(from: pixels, width: w, height: h)
+    }
+}

@@ -1,0 +1,11 @@
+import Foundation
+
+extension AppModel {
+    func editVectorOutline(layer: UUID, shape: Int, colorHex: String?, strokeWidth: Double?,
+                           epoch: UUID, revision expected: Int) throws {
+        guard documentEpoch == epoch, revision == expected else { throw VectorOutlineEdit.Failure.stale }
+        var next = project
+        try VectorOutlineEdit.apply(layer: layer, shape: shape, colorHex: colorHex, strokeWidth: strokeWidth, in: &next)
+        mutate(label: "修改形状描边", coalesce: 0) { $0 = next }
+    }
+}

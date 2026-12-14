@@ -1,0 +1,209 @@
+import Foundation
+
+func physicsExchangeChecks() throws {
+    let example = work.appendingPathComponent("Helio.moho")
+    let baseline = try MohoExchange.prepared(Data(contentsOf:example)).1
+    func checkWorld(_ enabled: Bool) throws {
+        var document = baseline
+        let layers = document["layers"] as! [[String:Any]]
+        // The nested child has an ordinary editable transform; the world
+        // is configured on its enclosing group just like a native project.
+        let group: [String:Any] = [
+            "type":"GroupLayer", "uuid":"631E3921-1BB7-4FF3-8B67-50D7FD8498CF", "name":"Physics test",
+            "enable_physics":["type":"Bool","when":[0,9],"val":[false,enabled]],
+            "layers":[layers[0]]
+        ]
+        document["layers"] = [group] + Array(layers.dropFirst())
+        let bytes = try JSONSerialization.data(withJSONObject:document)
+        let url = work.appendingPathComponent("World-\(enabled).moho")
+        try MohoExchange.archive(bytes).write(to:url)
+        let original = try MohoExchange.load(url)
+        check(original.notes.contains { $0.contains("刚体、重力和碰撞") } == enabled)
+        let unchanged = try MohoOverlay.preview(original.project,original:url)
+        let retained = try MohoExchange.prepared(unchanged.output.bytes).0
+        check(retained == bytes)
+        var draft = original.project
+        draft.layers[1].anim.x = track([(0,20),(17,54)])
+        if enabled {
+            do {
+                _ = try MohoOverlay.preview(draft,original:url)
+                check(false,"unexpected physics-dependent patch")
+            } catch MohoOverlay.Failure.dependency { check(true) }
+        } else {
+            let written = try MohoOverlay.preview(draft,original:url)
+            check(written.receipt.changedValues > 0)
+        }
+        let untouched = try MohoExchange.prepared(Data(contentsOf:url)).0
+        check(untouched == bytes)
+    }
+    try checkWorld(true)
+    try checkWorld(false)
+    print("PASS source physics: flags on animated group distinguished; no-change JSON retained; dependent track refused; inactive track still editable")
+}
+
+func officialCourseChecks(_ root: URL) throws {
+    let cases: [(String,Int,Int,Int,Bool)] = [
+        ("Cans.moho",7,0,82,false), ("Cans_physics.moho",10,0,85,true),
+        ("combi.moho",2,6,44,false), ("Kusi.moho",14,39,58,false)
+    ]
+    for (name,layers,bones,shapes,physics) in cases {
+        let url = root.appendingPathComponent(name)
+        let original = try MohoExchange.load(url)
+        check(original.version == 1041 && original.project.fps == 24)
+        check(original.project.layers.count == layers && original.project.bones.count == bones)
+        check(original.shapeCount == shapes)
+        check(original.notes.contains { $0.contains("刚体、重力和碰撞") } == physics)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(original.project))
+        check(reopened == original.project)
+        let clean = try MohoExchange.encode(reopened)
+        check(clean.preview.shapeCount == shapes && clean.preview.project.bones.count == bones)
+        let overlay = try MohoOverlay.preview(reopened,original:url)
+        check(overlay.receipt.changes.isEmpty)
+        let originalJSON = try MohoExchange.prepared(MohoExchange.readSource(url)).0
+        let overlayJSON = try MohoExchange.prepared(overlay.output.bytes).0
+        check(originalJSON == overlayJSON)
+        print("PASS public course \(name): \(layers) layers, \(bones) bones, \(shapes) shapes; physics warning \(physics); original JSON Identical (not desktop app)")
+    }
+}
+
+private func patched(_ name: String, _ dest: String, _ edit: (inout Project) throws -> Void) throws {
+    let url = work.appendingPathComponent(name+".moho")
+    let before = try Data(contentsOf:url)
+    let source = try MohoExchange.load(url)
+    let noChange = try MohoOverlay.preview(source.project,original:url)
+    check(noChange.receipt.changes.isEmpty)
+    let left = try MohoExchange.prepared(before).0
+    let right = try MohoExchange.prepared(noChange.output.bytes).0
+    check(left == right && left.count == noChange.receipt.preservedJSONBytes)
+    var p = source.project
+    try edit(&p)
+    let pack = work.appendingPathComponent(dest+".animuse-pack")
+    try ProjectPack.save(p,audioURL:nil,to:pack)
+    let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+    check(p == reopened && p.mohoOrigin != nil)
+    let result = try MohoOverlay.preview(reopened,original:url)
+    let receipt = result.receipt
+    check(receipt.changedValues > 0 && !receipt.verifiedInDesktopMoho && !receipt.changes.isEmpty)
+    check(receipt.originalJSONBytes > receipt.preservedJSONBytes)
+    let saved = work.appendingPathComponent(dest+".moho")
+    try result.output.bytes.write(to:saved)
+    let after = try MohoExchange.load(saved).project
+    let unmodified = try Data(contentsOf:url)
+    check(unmodified == before)
+    let receiptFile = work.appendingPathComponent(dest+".receipt.json")
+    try JSONEncoder().encode(receipt).write(to:receiptFile)
+    try saveHTML(p,dest+"-Target")
+    try saveHTML(after,dest)
+    let second = try MohoOverlay.preview(after,original:saved)
+    check(second.receipt.changedValues == 0 && second.receipt.originalJSONBytes == second.receipt.preservedJSONBytes)
+    print("PASS overlay \(dest): source hash → edit → pack → reopen → original matched → patched copy → reload → second untouched handoff: \(receipt.changes.count) edits / \(receipt.sampledFrames) channel-frames / \(receipt.preservedJSONBytes) original bytes")
+}
+
+func overlayChecks() throws {
+    try patched("Koi","Reef") { p in
+        let fish = p.layers.firstIndex { $0.name == "锦鲤" }!
+        let eye = p.layers.firstIndex { $0.name == "眨眼" }!
+        let body = p.layers.firstIndex { $0.name == "鱼身" }!
+        p.layers[fish].anim.x = track([(0,10),(25,135),(50,240)])
+        p.layers[fish].anim.y = track([(0,22),(25,-29),(50,10)])
+        p.layers[fish].anim.y.keys[0].easing = .easeInOut
+        p.layers[fish].anim.rotation = track([(0,-8),(25,-2),(50,14)])
+        p.layers[fish].anim.scaleX = Track(defaultValue:1,keys:track([(0,1),(25,1.3),(50,1)]).keys)
+        p.layers[fish].anim.opacity = Track(defaultValue:1,keys:track([(0,1),(25,0.75),(50,1)]).keys)
+        p.layers[body].art!.shapes[2].fillHex = "#52D6C2"
+        // The chosen original shape had no visible stroke. The same core
+        // operation is used by the shape outline sheet and structured AI.
+        let old = p.layers[body].art!.shapes[2]
+        try VectorOutlineEdit.apply(layer:p.layers[body].id,shape:2,colorHex:"#2236B2E0",strokeWidth:6,in:&p)
+        let styled = p.layers[body].art!.shapes[2]
+        check(styled.commands == old.commands && styled.fillHex == old.fillHex)
+        check(styled.strokeHex == "#2236B2E0" && styled.strokeWidth == 6)
+        let oldSibling = p.layers[body].art!.shapes[3]
+        try VectorOutlineEdit.apply(layer:p.layers[body].id,shape:3,colorHex:"#FF9222",strokeWidth:3,in:&p)
+        check(p.layers[body].art!.shapes[3].commands == oldSibling.commands)
+
+        p.layers[body].name = "鱼身 / 重着色"
+        p.layers[eye].anim.switchIndex = Track(defaultValue:0,isDiscrete:true,keys:track([(0,0),(13,1),(19,0),(44,1)]).keys)
+        p.bones[0].anim.rotation = track([(0,0),(10,38),(25,-47),(34,32),(50,-26)])
+        p.bones[1].anim.x = track([(0,0),(25,12),(50,0)])
+        p.bones[1].anim.scaleX = Track(defaultValue:1,keys:track([(0,1),(25,1.2),(50,1)]).keys)
+        p.camera.x = Track(defaultValue:240,keys:track([(0,241),(25,230),(50,243)]).keys)
+        p.camera.y = Track(defaultValue:135,keys:track([(0,133),(25,130),(50,139)]).keys)
+        p.camera.useTrackCenter = true
+        p.camera.zoom = Track(defaultValue:1,keys:track([(0,1),(25,1.2),(50,1)]).keys)
+        p.markers = [.init(time:0,name:"初见"),.init(time:25/24.0,name:"拐点"),.init(time:50/24.0,name:"入海")]
+    }
+    // Removing a positive source stroke must not erase its stored color in a
+    // way the native archive would not reimport. Keep the original untouched.
+    let styledSource = work.appendingPathComponent("Reef.moho")
+    var invalid = try MohoExchange.load(styledSource).project
+    let target = invalid.layers.first { $0.name.contains("重着色") }!
+    try VectorOutlineEdit.apply(layer:target.id,shape:2,colorHex:nil,strokeWidth:0,in:&invalid)
+    rejected { _ = try MohoOverlay.preview(invalid,original:styledSource) }
+    try patched("Helio","Orbit") { p in
+        try p.keyPathProgress(target:p.layers[3].id,time:1,value:0.8,ease:.easeOut)
+        p.layers[2].visible = false
+    }
+    let source = work.appendingPathComponent("Helio.moho")
+    let p = try MohoExchange.load(source).project
+    let summary = MohoPreflight.overlaySummary(p)
+    check(summary.contains("未读取原件") && summary.contains("已记录原件指纹"))
+    check(!summary.contains(p.mohoOrigin!.sha256) && !summary.contains("Helio"))
+    check(MohoPreflight.overlaySummary(Project()).contains("缺少原件指纹"))
+    func refuse(_ change:(inout Project)->Void) {
+        var q=p; change(&q)
+        rejected { _ = try MohoOverlay.preview(q,original:source) }
+    }
+    refuse { $0.mohoOrigin = nil }
+    refuse { $0.mohoOrigin = MediaIdentity(sha256:String(repeating:"0",count:64),bytes:p.mohoOrigin!.bytes) }
+    refuse { $0.duration += 1 }
+    refuse { $0.fps += 1 }
+    refuse { $0.layers.swapAt(0,1) }
+    refuse { $0.layers[0].art!.shapes[0].commands[0] = .move(.zero) }
+    refuse { $0.layers[0].anim.opacity = Track(keys:[Keyframe(time:0.001,value:0.5)]) }
+    refuse { $0.layers[0].anim.opacity = Track(keys:[Keyframe(time:2,value:0.5)]) }
+    refuse { $0.layers[0].anim.opacity = Track(keys:[Keyframe(time:1,value:2)]) }
+    refuse { $0.layers[0].anim.x.modifier = .oscillate }
+    refuse { $0.layers[0].anim.rotation.muted = true }
+    refuse { $0.layers[2].visible = false; $0.layers[0].pivot = .zero }
+    refuse { $0.layers[0].production = .init(tags:[],note:"not in original",color:.red) }
+    refuse { $0.camera.exposure = FilmExposure() }
+    refuse { $0.layers[3].pathFollow?.normal = 8 }
+    rejected { _ = try MohoOverlay.preview(p,original:work.appendingPathComponent("Koi.moho")) }
+    let mock = work.appendingPathComponent("fixture.moho")
+    let unsafe = try MohoExchange.load(mock).project
+    rejected { _ = try MohoOverlay.preview(unsafe,original:mock) }
+    let script = work.appendingPathComponent("fixture.mohoproj")
+    let unsafeDoc = try MohoExchange.load(script).project
+    rejected { _ = try MohoOverlay.preview(unsafeDoc,original:script) }
+    let duplicate = MohoSplice(Data(#"{"a":1,"\u0061":2}"#.utf8))
+    rejected { _ = try duplicate.finish() }
+    let unknown = MohoSplice(Data(#"{"n":1.12345678901234567890123456789,"li\not":"unchanged","a":[{"x":0}]}"#.utf8))
+    try unknown.replace(["a","0","x"],2.5)
+    let text = String(decoding:try unknown.finish(),as:UTF8.self)
+    check(text == #"{"n":1.12345678901234567890123456789,"li\not":"unchanged","a":[{"x":2.5}]}"#)
+    print("PASS overlay: preserves unknown lexical precision and escaped keys, rejects 20 changed / invalid / ambiguous / unsupported inputs, read-only AI inspection")
+}
+
+func overlayPublic(_ root: URL, names: [String]) throws {
+    for name in names {
+        let url = root.appendingPathComponent(name)
+        var p = try MohoExchange.load(url).project
+        let layer = p.layers[0]
+        p.layers[0].visible.toggle()
+        let last = Int((p.duration*Double(p.fps)).rounded())-1
+        let keys = [(0,12.0),(last,48.0)].map { Keyframe(time:Double($0.0)/Double(p.fps),value:$0.1,easing:.linear) }
+        p.layers[0].anim.x = Track(keys:keys)
+        p.layers[0].anim.y = Track(keys:[Keyframe(time:0,value:-7,easing:.linear)])
+        do {
+            let patch = try MohoOverlay.preview(p,original:url)
+            check(patch.receipt.changedValues == 4 && patch.receipt.sampledFrames == last+1)
+            let output = work.appendingPathComponent("SourcePatch-"+name+".moho")
+            try patch.output.bytes.write(to:output)
+            let data:[String:String] = ["id":layer.id.uuidString.lowercased(),"sha256":p.mohoOrigin!.sha256,
+                                      "retained":String(patch.receipt.preservedJSONBytes)]
+            try JSONEncoder().encode(data).write(to:work.appendingPathComponent("SourcePatch-"+name+".json"))
+            print("PASS overlay \(name): same version + original structure; \(patch.receipt.preservedJSONBytes) source bytes retained")
+        } catch { print("FAIL PUBLIC PATCH", name, error); throw error }
+    }
+}

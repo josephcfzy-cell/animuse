@@ -85,8 +85,10 @@ public enum ImageSequence {
 
     @discardableResult
     public static func build(project: inout Project, frames: [Frame], fps: Int, hold: Int, name: String = "sequence") -> Layer? {
-        guard !frames.isEmpty, fps > 0, hold > 0 else { return nil }
+        guard !frames.isEmpty, (1...240).contains(fps), hold > 0,
+              hold <= Int.max / frames.count, project.maxOrder <= Int.max - 10 else { return nil }
         let center = Vec2(project.canvasWidth / 2, project.canvasHeight / 2)
+        let clock = fps == project.fps ? project.frameClock : FrameClock(nominal:fps)
         let fit = min(1.0, (project.canvasWidth * 0.6) / max(1, max(frames[0].width, frames[0].height)))
         let size = Vec2(frames[0].width * fit, frames[0].height * fit)
         let bounds = Rect(center: center, size: size)
@@ -97,9 +99,11 @@ public enum ImageSequence {
             let child = Layer(name: f.name, kind: .image, parentID: sw.id, order: 0, assetID: asset.id, pivot: center, bounds: bounds, tags: ["frame"])
             project.layers.append(child)
             sw.childIDs.append(child.id)
-            sw.anim.switchIndex.setKey(time: Double(i * hold) / Double(fps), value: Double(i), easing: .linear)
+            // These are exact, already sorted exposure times. A fuzzy 1/60 s insert
+            // merges distinct source frames (including some 60/120 Hz pairs).
+            sw.anim.switchIndex.keys.append(Keyframe(time: clock.seconds(i * hold), value: Double(i), easing: .linear))
         }
-        let end = Double(frames.count * hold) / Double(fps)
+        let end = clock.seconds(frames.count * hold)
         if end > project.duration { project.duration = end }
         project.layers.append(sw)
         return sw

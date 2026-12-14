@@ -58,6 +58,11 @@ public enum BuiltInPlanner {
     static let chineseNumbers: [(String, Int)] = [("两", 2), ("二", 2), ("三", 3), ("四", 4), ("五", 5), ("六", 6), ("七", 7), ("八", 8), ("九", 9), ("十", 10)]
 
     public static func plan(prompt: String, layerNames: [String] = []) -> PlanSpec {
+        if let exact = StudioPhrases.plan(prompt) { return exact }
+        return phrases(prompt: prompt, layerNames: layerNames)
+    }
+
+    fileprivate static func phrases(prompt: String, layerNames: [String]) -> PlanSpec {
         let text = prompt.lowercased()
         struct Item { var pos: Int; var action: ActionSpec; var advance: Double }
         var items: [Item] = []
@@ -140,7 +145,7 @@ public enum BuiltInPlanner {
         return ""
     }
 
-    public static let helpText = "试试：挥手 / 点头 / 摇头 / 歪头 / 跳一下 / 走路 / 跑步 / 跳舞 / 转圈 / 拍手 / 指向前方 / 说话 / 眨眼 / 看左边 / 摇尾巴 / 走进来 / 走出去 / 呼吸 / 惊讶 / 思考。可以组合：“挥挥手然后跳两下”、“一边走一边说话”、“左边手打招呼”。"
+    public static let helpText = "试试：挥手 / 点头 / 摇头 / 歪头 / 跳一下 / 走路 / 跑步 / 跳舞 / 转圈 / 拍手 / 指向前方 / 说话 / 眨眼 / 看左边 / 摇尾巴 / 走进来 / 走出去 / 呼吸 / 惊讶 / 思考。可以组合：“挥挥手然后跳两下”、“一边走一边说话”、“左边手打招呼”。专业指令：第 1 秒冻结骨骼 head；镜头右移 120 像素，持续 2 秒；镜头移焦到 5 米，持续 2 秒。输入「预演：镜头右移 120 像素，持续 2 秒」可先对照画面。还可以「保存图层组合 全景」「新建画格轨 草稿」。想限制 AI 只能调用指定工具，可先发「检查AI工具」。"
 }
 
 /// Planner protocol adapter for the built-in phrase planner.
@@ -148,13 +153,22 @@ public struct BuiltInPlannerService: Planner {
     public let name = "Built-in"
     public init() {}
     public func plan(prompt: String, context: PlannerContext) async throws -> PlanSpec {
-        var plan = BuiltInPlanner.plan(prompt: prompt, layerNames: context.layerNames)
+        if let exact = StudioPhrases.plan(prompt) { return exact }
+        var plan = BuiltInPlanner.phrases(prompt: prompt, layerNames: context.layerNames)
         // Chat-level requests (export, projects, clip settings, move / resize / recolour…) sit on top of the phrase planner.
         let hasMotion = plan.actions.contains { MotionLibrary.bonePresets.contains($0.preset) || MotionLibrary.layerPresets.contains($0.preset) }
         let chat = ChatPlanner.matches(original: prompt, lower: prompt.lowercased(), layerNames: context.layerNames,
                                        duration: context.duration, hasMotion: hasMotion)
         let existing = Set(plan.actions.map { $0.preset })
-        for c in chat where !existing.contains(c.preset) || c.preset == "raw" { plan.actions.append(c) }
+        for c in chat where !existing.contains(c.preset) || c.preset == "raw" {
+            // Deliberately ordered: an interval edit is not a second global "speed"
+            // command, and looping playback does not duplicate any keys.
+            if existing.contains("retime") && c.preset == "speed" { continue }
+            if c.preset == "clip" && !c.hint.isEmpty {
+                plan.actions.removeAll { $0.preset == "cycle" }
+            }
+            plan.actions.append(c)
+        }
         // A scene brings its own weather; drop the separate weather action the phrase planner added for the same words.
         if let sc = plan.actions.first(where: { $0.preset == "scene" }) {
             let effective = (sc.shape.isEmpty ? (SceneComposer.theme(id: sc.text)?.weather ?? "") : sc.shape).lowercased()

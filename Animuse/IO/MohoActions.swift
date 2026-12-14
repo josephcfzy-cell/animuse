@@ -1,0 +1,222 @@
+import Foundation
+
+/// Moho names are local to a rig, including the ubiquitous "blink" or
+/// "walk". Never let an identically named action animate another character.
+struct MohoActionID: Hashable {
+    let rig: UUID?
+    let name: String
+}
+
+extension MohoReader {
+    struct Dial {
+        var driver: UUID
+        var rotation: Series
+        func angle(_ frame: Int) -> Double {
+            let a = -(rotation.at(frame) - rotation.at(0)) * Angle.rad2deg
+            // Moho writes some angles rounded to six decimal radians.
+            return abs(abs(a) - 180) < 0.0001 ? (a < 0 ? -180 : 180) : a
+        }
+    }
+
+    /// Parse nested channel.actions[].pose rather than layer.actions[],
+    /// which is only a catalog with integer flags and no motion data.
+    func motions(_ value: Any?, kind: String) throws -> [(String, Obj)] {
+        guard let raw = (value as? Obj)?["actions"] else { return [] }
+        guard let list = raw as? [Obj], list.count <= 256 else { throw Problem.malformed }
+        var names = Set<String>(), result = [(String, Obj)]()
+        for action in list {
+            guard let name = action["name"] as? String, MohoSwitch.validName(name),
+                  names.insert(name).inserted, let pose = action["pose"] as? Obj,
+                  pose["type"] as? String == kind, let when = pose["when"] as? [Int],
+                  let values = pose["val"] as? [Any], when.count == values.count, !when.isEmpty,
+                  when.count <= 16_384, when.first! >= 0, when.last! <= 120 * project.fps + 1,
+                  zip(when, when.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Problem.malformed }
+            if pose["ref"] as? Bool == true || pose["actions"] != nil {
+                notes.insert("动作内的引用或嵌套动作未展开。")
+            }
+            if pose["mute"] as? Bool == true {
+                notes.insert("静音的动作通道已跳过。"); continue
+            }
+            result.append((name, pose))
+        }
+        return result
+    }
+
+    /// Two monotone actions ("Dial", "Dial 2") may drive the two halves of
+    /// one signed native dial. Reversals cannot be represented by angle alone.
+    func registerDials(_ raw: [Obj], ids: [UUID]) throws {
+        let counts = Dictionary(grouping: raw.compactMap { $0["name"] as? String }, by: { $0 })
+        for (i, bone) in raw.enumerated() {
+            guard let name = bone["name"] as? String, counts[name]?.count == 1 else { continue }
+            var signs = Set<Bool>()
+            for (title, pose) in try motions(bone["anim_angle"], kind: "Val")
+                where title == name || (title == name + " 2" && counts[title] == nil) {
+                let rot = try Series(pose, limit: 10_000)
+                let dial = Dial(driver: ids[i], rotation: rot)
+                let angles = rot.frames.map { dial.angle($0) }
+                guard rot.frames.first == 0, angles.count >= 2, let end = angles.last,
+                      (0.01...180).contains(abs(end)), zip(angles, angles.dropFirst()).allSatisfy({
+                          end < 0 ? $0 > $1 : $0 < $1
+                      }), signs.insert(end < 0).inserted else {
+                    notes.insert("非单调、同向重复或越界的智能骨骼动作仅按普通动作读取可用轨道。")
+                    continue
+                }
+                dials[MohoActionID(rig: ids.first, name: title)] = dial
+            }
+        }
+    }
+
+    private func store(_ id: MohoActionID, bone: UUID? = nil, layer: UUID? = nil,
+                       property: SmartProperty, track: Track) throws {
+        if actionClips[id] == nil {
+            guard actionClips.count < 256 else { throw Problem.limit }
+            let name = String(id.name.prefix(64))
+            var title = name, suffix = 1
+            while !actionNames.insert(title.lowercased()).inserted {
+                suffix += 1
+                title = String(name.prefix(56)) + " · \(suffix)"
+            }
+            if title != id.name { notes.insert("同名或过长动作已在本地副本中分开命名。") }
+            actionClips[id] = ActionClip(name: title, duration: 1 / project.frameRate, bones: [:], layers: [:])
+            actionOrder.append(id)
+        }
+        actionClips[id]!.duration = max(actionClips[id]!.duration, track.lastTime)
+        if let b = bone {
+            switch property {
+            case .boneX: actionClips[id]!.bones[b, default: BoneAnimation()].x = track
+            case .boneY: actionClips[id]!.bones[b, default: BoneAnimation()].y = track
+            case .boneRotation: actionClips[id]!.bones[b, default: BoneAnimation()].rotation = track
+            case .boneScaleX: actionClips[id]!.bones[b, default: BoneAnimation()].scaleX = track
+            default: throw Problem.malformed
+            }
+        } else if let l = layer {
+            switch property {
+            case .layerX: actionClips[id]!.layers[l, default: LayerAnimation()].x = track
+            case .layerY: actionClips[id]!.layers[l, default: LayerAnimation()].y = track
+            case .layerScaleX: actionClips[id]!.layers[l, default: LayerAnimation()].scaleX = track
+            case .layerScaleY: actionClips[id]!.layers[l, default: LayerAnimation()].scaleY = track
+            case .layerRotation: actionClips[id]!.layers[l, default: LayerAnimation()].rotation = track
+            case .layerOpacity: actionClips[id]!.layers[l, default: LayerAnimation()].opacity = track
+            case .layerSwitch: actionClips[id]!.layers[l, default: LayerAnimation()].switchIndex = track
+            default: throw Problem.malformed
+            }
+        }
+    }
+
+    private func action(_ value: Any?, kind: String, rig: UUID?, bone: UUID? = nil, layer: Layer? = nil,
+                        properties: [SmartProperty], channels: inout [SmartChannelTrack],
+                        convert: (Series, Int, Int) -> Double) throws {
+        for (name, pose) in try motions(value, kind: kind) {
+            let id = MohoActionID(rig: rig, name: name)
+            let dial = dials[id]
+            if let dial, dial.driver == bone, properties.first == .boneRotation { continue }
+            for (i, property) in properties.enumerated() {
+                let component = properties.count > 1 ? (i == 0 ? "x" : "y") : nil
+                let limit: Double = property == .layerRotation || property == .boneRotation ? 10_000 : 120
+                let s = try Series(pose, component, step: kind == "Bool", limit: limit)
+                keysLeft -= s.frames.count + 1
+                guard keysLeft >= 0 else { throw Problem.limit }
+                let rest = convert(s, i, 0)
+                if let dial, dial.driver != bone {
+                    let stops = s.frames.filter { $0 > 0 }.map { f in
+                        SmartChannelStop(angle: dial.angle(f), delta: convert(s, i, f) - rest, easing: .linear)
+                    }
+                    guard stops.contains(where: { abs($0.delta) > 1e-10 }) else { continue }
+                    let j = channels.firstIndex { $0.driver == dial.driver && $0.property == property }
+                    var all = j.map { channels[$0].stops } ?? []
+                    all.append(contentsOf: stops)
+                    all.sort { $0.angle < $1.angle }
+                    guard (j != nil || channels.count < 128), (try? all.validateDial()) != nil,
+                          all.allSatisfy({ property.accepts($0.delta, layer: layer) }) else {
+                        notes.insert("部分智能骨骼属性超出本地范围或存在重叠角度，未挂接。"); continue
+                    }
+                    if let j { channels[j].stops = all }
+                    else { channels.append(.init(driver: dial.driver, property: property, stops: all)) }
+                    activeDials.insert(id)
+                } else {
+                    let frames = [1] + s.frames.filter { $0 > 1 }
+                    let keys = frames.map { f in
+                        Keyframe(time: project.frameClock.seconds(f-1), value: convert(s, i, f), easing: .linear)
+                    }
+                    try store(id, bone: bone, layer: layer?.id, property: property,
+                              track: Track(defaultValue: rest, keys: keys))
+                }
+            }
+        }
+    }
+
+    func boneActions(_ raw: Obj, bone: inout Bone, rig: UUID?) throws {
+        let start = bone.head - (bone.parentID == nil ? center : .zero)
+        let base = bone.restAngle
+        var tracks = [SmartChannelTrack]()
+        try action(raw["anim_pos"], kind: "Vec2", rig: rig, bone: bone.id,
+                   properties: [.boneX,.boneY], channels: &tracks) { s, i, f in
+            i == 0 ? s.at(f) * unit - start.x : -s.at(f) * unit - start.y
+        }
+        try action(raw["anim_angle"], kind: "Val", rig: rig, bone: bone.id,
+                   properties: [.boneRotation], channels: &tracks) { s, _, f in -s.at(f) * Angle.rad2deg - base }
+        try action(raw["anim_scale"], kind: "Val", rig: rig, bone: bone.id,
+                   properties: [.boneScaleX], channels: &tracks) { s, _, f in s.at(f) }
+        if !tracks.isEmpty { bone.smartChannels = tracks }
+        if raw["constraints"] as? Bool == true {
+            guard let lo = raw["min_constraint"] as? Double, let hi = raw["max_constraint"] as? Double,
+                  lo <= hi, abs(lo) <= 100, abs(hi) <= 100 else { throw Problem.malformed }
+            bone.constraints = AngleConstraint(minDeg: -hi * Angle.rad2deg, maxDeg: -lo * Angle.rad2deg)
+        }
+    }
+
+    func layerActions(_ raw: Obj, at index: Int, rig: UUID?) throws {
+        let l = project.layers[index]
+        let xf = raw["transforms"] as? Obj ?? [:], fx = raw["layer_effects"] as? Obj ?? [:]
+        var tracks = [SmartChannelTrack]()
+        try action(xf["translation"], kind: "Vec3", rig: rig, layer: l,
+                   properties: [.layerX,.layerY], channels: &tracks) { s, i, f in s.at(f) * (i == 0 ? unit : -unit) }
+        try action(xf["scale"], kind: "Vec3", rig: rig, layer: l,
+                   properties: [.layerScaleX,.layerScaleY], channels: &tracks) { s, _, f in s.at(f) }
+        try action(xf["rotation_z"], kind: "Val", rig: rig, layer: l,
+                   properties: [.layerRotation], channels: &tracks) { s, _, f in -s.at(f) * Angle.rad2deg }
+        try action(fx["alpha"], kind: "Val", rig: rig, layer: l,
+                   properties: [.layerOpacity], channels: &tracks) { s, _, f in max(0, min(1,s.at(f))) }
+        if (fx["visibility"] as? Obj)?["actions"] != nil {
+            notes.insert("动作中的可见性近似为透明度渐变；与同名透明度轨重合时只保留一条。")
+            try action(fx["visibility"], kind: "Bool", rig: rig, layer: l,
+                       properties: [.layerOpacity], channels: &tracks) { s, _, f in s.at(f) }
+        }
+        if !tracks.isEmpty { project.layers[index].smartChannels = tracks }
+        if (raw["layer_ordering"] as? Obj)?["actions"] != nil { notes.insert("动作中的图层重排未转换。") }
+        for (name, pose) in try motions(raw["switch_keys"], kind: "String") {
+            guard let frames = pose["when"] as? [Int], let vals = pose["val"] as? [String],
+                  l.kind == .switchLayer else { throw Problem.malformed }
+            let names = l.childIDs.compactMap { project.layer($0)?.name }
+            let rows = zip(frames,vals).compactMap { f, name in
+                f == 0 && name.isEmpty ? nil : MohoSwitch.Entry(frame: f, name: name)
+            }
+            let track = try MohoSwitch.track(rows, names: names, first: 1, last: 120 * project.fps + 1, fps: project.fps,denominator:project.frameRateDenominator)
+            keysLeft -= track.keys.count
+            guard keysLeft >= 0 else { throw Problem.limit }
+            let id = MohoActionID(rig: rig, name: name)
+            if dials[id] != nil { notes.insert("智能骨骼中的切换轨仅转为普通动作，不随角度切换。") }
+            try store(id, layer: l.id, property: .layerSwitch, track: track)
+        }
+    }
+
+    func finishActions(_ doc: Obj) throws {
+        if let refs = doc["action_refs"] as? [Any], !refs.isEmpty { notes.insert("动作引用未还原为时间线实例。") }
+        for (id, dial) in dials where !activeDials.contains(id) {
+            let frames = [1] + dial.rotation.frames.filter { $0 > 1 }
+            keysLeft -= frames.count
+            guard keysLeft >= 0 else { throw Problem.limit }
+            let keys = frames.map { Keyframe(time: project.frameClock.seconds($0-1),
+                                            value: dial.angle($0), easing: .linear) }
+            try store(id, bone: dial.driver, property: .boneRotation, track: Track(keys: keys))
+            notes.insert("没有可用受控轨的智能骨骼动作只保留旋转关键帧。")
+        }
+        if !actionOrder.isEmpty {
+            project.actions = actionOrder.compactMap { actionClips[$0] }
+            notes.insert("动作存入本地库，不自动插入主线。骨骼、平面变换与透明度按线性键近似，切换按名称。")
+        }
+        if !activeDials.isEmpty {
+            notes.insert("同名智能骨骼动作按相对角度重建点、控制柄或属性分档；插值、蒙皮及组合顺序可能不同。")
+        }
+    }
+}

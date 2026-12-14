@@ -314,6 +314,37 @@ public enum SceneComposer {
         return p
     }
 
+    /// Responsive, unanimated key art for the general scene tool and portrait gate.
+    /// The widescreen director separates the bay into individually keyframed planes.
+    static func lighthouseBay(_ w: Double, _ h: Double) -> [Piece] {
+        let x = 0.78 * w, y = 0.38 * h, r = min(w, h) * 0.04
+        var p = [glow(w*0.34, h*0.48, 4*r, "#FFD68A", 0.42),
+                 circle(w*0.34, h*0.48, 1.77*r, "#FFF0BC"),
+                 rect(0, h*0.53, w, h, "#23607B"),
+                 poly([Vec2(w*0.48,h*0.58), Vec2(w*0.67,h*0.51), Vec2(x,h*0.50),
+                       Vec2(w*0.94,h*0.49),Vec2(w,h*0.45), Vec2(w,h*0.59)], "#203953"),
+                 poly([Vec2(x-r*0.64,h*0.53), Vec2(x-r*0.37,y), Vec2(x+r*0.37,y),
+                       Vec2(x+r*0.64,h*0.53)], "#FBE5B3"),
+                 rect(x-r*0.46, y, x+r*0.46, y+h*0.027, "#DC5751"),
+                 rect(x-r*0.53, y+h*0.066, x+r*0.53, y+h*0.089, "#DC5751"),
+                 rect(x-r*0.48, y-r, x+r*0.48, y, "#132D49"),
+                 rect(x-r*0.33, y-r*0.76, x+r*0.33, y-r*0.16, "#FFF7BB"),
+                 poly([Vec2(x-r*0.69,y-r),Vec2(x,y-r*1.5),Vec2(x+r*0.69,y-r)], "#B8434B"),
+                 glow(x,y-r*0.5,r*1.9,"#FFC774",0.60)]
+        for i in 0..<9 {
+            let sy = (0.54 + Double(i) * 0.035) * h
+            let width = r * (0.82 + 0.57 * sin(Double(i)*7.3))
+            p.append(rect(w*0.34-width, sy, w*0.34+width, sy+r*0.08, "#FFCD81", 0.66))
+        }
+        p += bird(w*0.54, h*0.28, r*0.7) + bird(w*0.60, h*0.25, r*0.49)
+        p += [rect(0,h*0.82,w,h,"#362E44"),rect(0,h*0.82,w,h*0.835,"#D98157")]
+        for i in 0...16 {
+            let x0 = w*Double(i)/16
+            p.append(strokeLine(Vec2(x0, h*0.835), Vec2(x0+(x0-w/2)*0.38, h), "#120F2C", 3))
+        }
+        return p
+    }
+
     public static let themes: [SceneTheme] = [
         SceneTheme(id: "rain_night", name: "雨夜街道", summary: "亮着窗的楼群、一盏路灯和湿地反光，默认下雨",
                    keywords: ["雨夜街道", "雨夜", "雨街", "下雨的街", "rainy street", "rainy night", "rain night", "rainy city"],
@@ -351,6 +382,9 @@ public enum SceneComposer {
         SceneTheme(id: "night_roof", name: "天台夜景", summary: "远处的城市灯火、栏杆、水塔和一串彩灯，默认星空",
                    keywords: ["天台", "屋顶", "天台夜景", "rooftop", "roof garden", "roof top"],
                    sky: ("#050918", "#233B7A"), weather: "stars", draw: { w, h in SceneComposer.nightRoof(w, h) }),
+        SceneTheme(id: "lighthouse_bay", name: "灯塔湾", summary: "晚霞下的灯塔、栈桥和海面；宽银幕短片可见归船与掠海的鸥群",
+                   keywords: ["灯塔湾", "灯塔", "港湾", "海港", "渔港", "lighthouse bay", "lighthouse", "harbour", "harbor"],
+                   sky: ("#303559", "#FFB067"), weather: nil, draw: { w, h in SceneComposer.lighthouseBay(w, h) }),
     ]
 
     public static func theme(id: String) -> SceneTheme? {
@@ -372,7 +406,15 @@ public enum SceneComposer {
     /// Replaces the current scenery (layers tagged "scene") with `theme`; returns the number of layers added.
     @discardableResult
     public static func build(_ theme: SceneTheme, into project: inout Project, options: SceneOptions = SceneOptions()) -> Int {
-        project.layers.removeAll { $0.tags.contains("scene") }
+        let removed = Set(project.layers.filter { $0.tags.contains("scene") }.map(\.id))
+        let released = Set(project.layers.lazy.filter { removed.contains($0.id) }.flatMap { ($0.curvers ?? []).compactMap(\.sharedID) })
+        project.layers.removeAll { removed.contains($0.id) }
+        for group in released { project.localizeLastCurver(group) }
+        for i in project.layers.indices {
+            if let guide = project.layers[i].pathFollow?.guide, removed.contains(guide) {
+                project.layers[i].pathFollow = nil
+            }
+        }
         project.backgroundGradient = Gradient(fromHex: theme.sky.top, toHex: theme.sky.bottom, angleDeg: 90)
         project.transparentBackground = false
         let w = project.canvasWidth, h = project.canvasHeight

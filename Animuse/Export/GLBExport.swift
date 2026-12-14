@@ -1,0 +1,388 @@
+import Foundation
+
+/// A real glTF 2.0 binary scene. No URLs, encoded source documents or user scripts.
+/// Geometry uses 200 design pixels/metre. glTF is Y-up, Animuse is Y-down.
+enum GLBExport {
+    struct Texture {
+        let png: Data
+        let bounds: Rect
+    }
+    struct Output {
+        let data: Data
+        let samples: Int
+        let meshes: Int
+        let skeletons: Int
+        let skippedParticles: Int
+        let approximatedLayers: Int
+    }
+    enum Problem: LocalizedError {
+        case empty, limits, graph, transform, texture(String), timing, weights
+        var errorDescription: String? {
+            switch self {
+            case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
+            case .limits: return "工程超出 GLB 工作台预算。请减少图层、分段或仅导出骨架。"
+            case .graph: return "存在循环父级、重复标识或丢失的绑定。请先检查工程。"
+            case .transform: return "变换包含无效值、奇异父骨或无法按 TRS 表示的斜切。请先简化非均匀缩放。"
+            case .texture(let name): return "无法生成「\(name)」的贴图，请检查素材及图层尺寸。"
+            case .timing: return "GLB 支持 1–120 帧/秒、最多 7200 帧。请检查时长和帧率。"
+            case .weights: return "权重或蒙皮索引不合法，无法安全导出。"
+            }
+        }
+    }
+
+    /// Passing nil makes a skinned guide rig without any artwork. Supplying a rasterizer
+    /// makes a cutout stage, with the same weights and grid as the editor. Synchronous;
+    /// callers should run on a worker. No project changes, file I/O or networking.
+    static func encode(_ source: Project, raster: ((Layer) throws -> Texture)? = nil) throws -> Output {
+        try Task.checkCancellation()
+        try ProjectFile.validate(source)
+        guard (1...120).contains(source.fps), source.duration.isFinite, source.duration >= 0.0001,
+              source.duration * source.frameRate <= 7200 else { throw Problem.timing }
+        guard source.layers.count <= 1024, source.bones.count <= 256 else { throw Problem.limits }
+        guard raster != nil || !source.bones.isEmpty else { throw Problem.empty }
+        let bones = source.orderedBones
+        var known = Set<UUID>()
+        for b in bones {
+            if let p = b.parentID, !known.contains(p) { throw Problem.graph }
+            guard b.length.isFinite, abs(b.length) <= 1e7 else { throw Problem.transform }
+            known.insert(b.id)
+        }
+        let ids = Set(source.layers.map(\.id))
+        // Imported indices will be converted to Int by Pose; reject outliers before sampling.
+        func validSwitch(_ track: Track) -> Bool {
+            guard track.defaultValue.isFinite, abs(track.defaultValue) <= 1e7,
+                  track.keys.allSatisfy({ $0.value.isFinite && abs($0.value) <= 1e7 }) else { return false }
+            if case .noise(let amplitude, _) = track.modifier { return amplitude.isFinite && abs(amplitude) <= 1e7 }
+            if case .bounce(let decay) = track.modifier { return decay.isFinite && decay >= 0 }
+            return true
+        }
+        for control in source.smartBoneList where control.enabled {
+            for target in control.targets where target.kind == .layerSwitch {
+                guard abs(target.from) < 1e7, abs(target.to) < 1e7 else { throw Problem.graph }
+            }
+        }
+        for clip in source.actionList {
+            guard clip.layers.values.allSatisfy({ validSwitch($0.switchIndex) }) else { throw Problem.graph }
+        }
+        for layer in source.layers {
+            if layer.kind == .switchLayer, !validSwitch(layer.anim.switchIndex) { throw Problem.graph }
+            var parent = layer.parentID, path = Set<UUID>()
+            while let p = parent {
+                guard ids.contains(p), path.insert(p).inserted else { throw Problem.graph }
+                parent = source.layer(p)?.parentID
+            }
+            guard Set(layer.boundBoneIDs).isSubset(of: known),
+                  Set(layer.boundBoneIDs).count == layer.boundBoneIDs.count else { throw Problem.graph }
+        }
+        // Particle artwork cannot be represented by one textured card. Never ask Pose
+        // to allocate unrelated particle buffers, even for malformed imported counts.
+        var project = source
+        for i in project.layers.indices where project.layers[i].kind == .particle { project.layers[i].particle = nil }
+        let art = raster == nil ? [] : project.renderOrder.filter { $0.kind != .particle }
+        if raster == nil { project.layers.removeAll() }
+        let frameCount = max(1,Int(ceil(project.duration * project.frameRate - 1e-8)))
+        guard art.count <= 256, (frameCount + 1) * (art.count + bones.count) <= 500_000 else { throw Problem.limits }
+        var times = (0..<frameCount).map { Float(project.frameClock.seconds($0)) }
+        if let last = times.last, last < Float(project.duration) { times.append(Float(project.duration)) }
+        guard times.count >= 2 else { throw Problem.timing }
+        let centre = AffineTransform.translation(Vec2(-project.canvasWidth / 2, -project.canvasHeight / 2))
+        var motion = [UUID: [AffineTransform]]()
+        var layerMotion = [UUID: [AffineTransform]](), opacity = [UUID: [Double]]()
+        var rest = [UUID: AffineTransform]()
+        for frame in times.indices {
+            try Task.checkCancellation()
+            let time = frame == times.count - 1 ? project.duration : project.frameClock.seconds(frame)
+            let pose = Pose(project: project, time: time)
+            if frame == 0 { rest = pose.boneRest }
+            for b in bones {
+                let local: AffineTransform
+                if let world = pose.boneWorld[b.id] {
+                    let parent = b.parentID.flatMap { pose.boneWorld[$0] } ?? .identity
+                    guard abs(parent.a * parent.d - parent.b * parent.c) > 1e-12 else { throw Problem.transform }
+                    local = parent.inverted * world
+                } else {
+                    // Inactive rig variants retain their rest axes. In guide mode
+                    // collapse only their own branch, not the active sibling.
+                    let base = AffineTransform.translation(b.head) * AffineTransform.rotation(radians: b.restAngle * Angle.deg2rad)
+                    local = raster == nil ? base * .scale(0, 0) : base
+                }
+                motion[b.id, default: []].append(local)
+            }
+            for layer in art {
+                let alpha = pose.effectiveOpacity(layer)
+                guard alpha.isFinite else { throw Problem.transform }
+                opacity[layer.id, default: []].append(min(1, max(0, alpha)))
+                let m = alpha > 0.001 ? (pose.layerTransform[layer.id] ?? .identity) : .scale(0, 0)
+                layerMotion[layer.id, default: []].append(centre * m)
+            }
+        }
+        let writer = Builder()
+        let clock = try writer.floats(times, type: "SCALAR", size: 1, bounds: true)
+        let lengths = Dictionary(uniqueKeysWithValues: bones.map { ($0.id, $0.length) })
+        var groups = [[AffineTransform]: Int](), approximated = 0
+        func skin(for matrices: [AffineTransform]) throws -> Int {
+            if let old = groups[matrices] { return old }
+            guard groups.count < 128, (groups.count + 1) * bones.count <= 4096,
+                  (groups.count + 1) * bones.count * times.count <= 3_000_000 else { throw Problem.limits }
+            let root = try writer.movingNode("Stage \(groups.count + 1)", matrices, clock)
+            writer.roots.append(root)
+            var indices = [UUID: Int](), joints = [Int](), inverse = [Float]()
+            for b in bones {
+                guard let track = motion[b.id], let bind = rest[b.id] else { throw Problem.graph }
+                let joint = try writer.movingNode(b.name, track, clock)
+                let parent = b.parentID.flatMap { indices[$0] } ?? root
+                writer.child(joint, of: parent)
+                writer.nodes[joint]["extras"] = ["lengthMetres": b.length / 200, "isHandle": b.isIKTarget]
+                indices[b.id] = joint
+                joints.append(joint)
+                let m = bind.inverted
+                inverse += [Float(m.a), -Float(m.b), 0, 0, -Float(m.c), Float(m.d), 0, 0,
+                            0, 0, 1, 0, Float(m.tx / 200), -Float(m.ty / 200), 0, 1]
+            }
+            let bind = try writer.floats(inverse, type: "MAT4", size: 16)
+            let index = writer.skins.count
+            writer.skins.append(["name": "Armature \(index + 1)", "joints": joints,
+                                 "skeleton": root, "inverseBindMatrices": bind])
+            groups[matrices] = index
+            return index
+        }
+        if let raster {
+            let map = Dictionary(uniqueKeysWithValues: bones.enumerated().map { ($0.element.id, $0.offset) })
+            for (order, layer) in art.enumerated() {
+                try Task.checkCancellation()
+                guard let alphas = opacity[layer.id], let peak = alphas.max(), peak > 0.001,
+                      let matrices = layerMotion[layer.id] else { continue }
+                if alphas.contains(where: { $0 > 0.001 && abs($0 - peak) > 0.001 }) ||
+                    layer.effectSettings.animated || layer.hasPointKeys || layer.hasSmartShapes || layer.hasSmartPaint || layer.hasCurvers || layer.maskLayerID != nil || (layer.blendMode != nil && layer.blendMode != .normal) {
+                    approximated += 1
+                }
+                guard layer.effectSettings.padding.isFinite, abs(layer.effectSettings.padding) < 1e6,
+                      layer.bounds.arrayForGLB.allSatisfy({ $0.isFinite && abs($0) < 1e7 }) else { throw Problem.transform }
+                let image = try raster(layer)
+                guard image.png.count >= 33, image.png.prefix(8) == Data([137,80,78,71,13,10,26,10]),
+                      image.bounds.width > 0, image.bounds.height > 0 else { throw Problem.texture(layer.name) }
+                let material = try writer.material(png: image.png, alpha: peak)
+                let palette = Array(layer.boundBoneIDs.prefix(60))
+                let grid = layer.meshSpec()
+                let weighted = !palette.isEmpty
+                let mesh = MeshBuilder.build(bounds: weighted ? grid.bounds : image.bounds,
+                                             columns: weighted ? grid.columns : 1, rows: weighted ? grid.rows : 1,
+                                             bones: palette, mode: layer.bindingMode, rest: rest,
+                                             lengths: lengths, overrides: layer.weightOverrides)
+                let token = try writer.mesh(mesh, name: layer.name, material: material,
+                                            palette: palette.compactMap { map[$0] }, depth: Float(order) * 0.0001)
+                if weighted {
+                    let skinID = try skin(for: matrices)
+                    writer.roots.append(writer.nodes.count)
+                    writer.nodes.append(["name": layer.name, "mesh": token, "skin": skinID])
+                } else {
+                    let node = try writer.movingNode(layer.name, matrices, clock)
+                    writer.nodes[node]["mesh"] = token
+                    writer.roots.append(node)
+                }
+            }
+        } else {
+            let skinID = try skin(for: Array(repeating: centre, count: times.count))
+            var guide = SkinMesh(vertices: [], indices: [])
+            for (i, b) in bones.enumerated() {
+                guard let transform = rest[b.id] else { throw Problem.graph }
+                let n = UInt32(guide.vertices.count), length = max(1.0, abs(b.length)), width = min(13, length / 6)
+                for p in [Vec2(0, 0), Vec2(length * 0.28, width), Vec2(length, 0), Vec2(length * 0.28, -width)] {
+                    guide.vertices.append(SkinVertex(position: transform.apply(p), uv: .zero,
+                                                     boneIndex: [i, 0, 0, 0], boneWeight: [1, 0, 0, 0]))
+                }
+                guide.indices += [n, n+1, n+2, n, n+2, n+3]
+            }
+            let material = try writer.material(png: nil, alpha: 1)
+            let mesh = try writer.mesh(guide, name: "Joint guides", material: material,
+                                       palette: Array(bones.indices), depth: 0)
+            writer.roots.append(writer.nodes.count)
+            writer.nodes.append(["name": "Joint guides", "mesh": mesh, "skin": skinID])
+        }
+        guard !writer.meshes.isEmpty else { throw Problem.empty }
+        let data = try writer.finish(fps: project.frameRate, seconds: project.duration)
+        return Output(data: data, samples: times.count, meshes: writer.meshes.count, skeletons: writer.skins.count,
+                      skippedParticles: raster == nil ? 0 : source.layers.filter { $0.kind == .particle }.count,
+                      approximatedLayers: approximated)
+    }
+}
+
+private extension Rect {
+    var arrayForGLB: [Double] { [minX, minY, maxX, maxY] }
+}
+
+private extension GLBExport {
+    final class Builder {
+        typealias Object = [String: Any]
+        var nodes = [Object](), roots = [Int](), skins = [Object](), meshes = [Object]()
+        private var accessors = [Object](), views = [Object](), channels = [Object](), samplers = [Object]()
+        private var images = [Object](), textures = [Object](), materials = [Object]()
+        private var bytes = Data()
+        private var animatedValues = [Data: Int]()
+
+        func child(_ id: Int, of parent: Int) {
+            let existing = nodes[parent]["children"] as? [Int] ?? []
+            nodes[parent]["children"] = existing + [id]
+        }
+
+        private func view(_ data: Data, _ target: Int? = nil) throws -> Int {
+            while bytes.count % 4 != 0 { bytes.append(0) }
+            guard !data.isEmpty, data.count <= 48 * 1024 * 1024 - bytes.count else { throw Problem.limits }
+            var object: Object = ["buffer": 0, "byteOffset": bytes.count, "byteLength": data.count]
+            if let target { object["target"] = target }
+            bytes.append(data)
+            views.append(object)
+            return views.count - 1
+        }
+
+        func floats(_ values: [Float], type: String, size: Int, bounds: Bool = false,
+                    vertex: Bool = false, reuse: Bool = false) throws -> Int {
+            guard !values.isEmpty, values.count % size == 0, values.allSatisfy(\.isFinite) else { throw Problem.transform }
+            // iOS arm64 and all supported test hosts are little endian. Encode the
+            // integer bit patterns explicitly, including on any future big-endian host.
+            let data = values.map { $0.bitPattern.littleEndian }.withUnsafeBytes { Data($0) }
+            if reuse, let id = animatedValues[data], accessors[id]["type"] as? String == type { return id }
+            var entry: Object = ["bufferView": try view(data, vertex ? 34962 : nil), "componentType": 5126,
+                                 "count": values.count / size, "type": type]
+            if bounds {
+                var minimum = Array(values.prefix(size)), maximum = minimum
+                for (i, x) in values.enumerated() {
+                    minimum[i % size] = min(minimum[i % size], x)
+                    maximum[i % size] = max(maximum[i % size], x)
+                }
+                entry["min"] = minimum
+                entry["max"] = maximum
+            }
+            accessors.append(entry)
+            if reuse { animatedValues[data] = accessors.count - 1 }
+            return accessors.count - 1
+        }
+
+        private func shorts(_ values: [UInt16], joints: Bool) throws -> Int {
+            let data = values.map(\.littleEndian).withUnsafeBytes { Data($0) }
+            let entry: Object = ["bufferView": try view(data, joints ? 34962 : 34963), "componentType": 5123,
+                                 "count": values.count / (joints ? 4 : 1), "type": joints ? "VEC4" : "SCALAR"]
+            accessors.append(entry)
+            return accessors.count - 1
+        }
+
+        func movingNode(_ name: String, _ frames: [AffineTransform], _ clock: Int) throws -> Int {
+            try Task.checkCancellation()
+            let index = nodes.count
+            var node: Object = ["name": name]
+            var position = [Float](), scale = [Float](), rotation = [Float]()
+            for m in frames {
+                // Recover proper rotation and signed scale, including reflected axes.
+                let sx = m.scaleX, sy = m.scaleY
+                let angle = sx > 1e-12 ? atan2(m.b, m.a) : atan2(-m.c, m.d)
+                let dot = m.a * m.c + m.b * m.d
+                guard m.array.allSatisfy(\.isFinite), abs(dot) <= 1e-7 * max(1, sx * sy) else { throw Problem.transform }
+                var z = Float(-sin(angle / 2)), w = Float(cos(angle / 2))
+                if let previous = rotation.last, previous * w + rotation[rotation.count - 2] * z < 0 { z = -z; w = -w }
+                rotation += [0, 0, z, w]
+                position += [Float(m.tx / 200), -Float(m.ty / 200), 0]
+                scale += [Float(sx), Float(m.a * m.d - m.c * m.b < 0 ? -sy : sy), 1]
+            }
+            func track(_ key: String, _ values: [Float], _ n: Int) throws {
+                guard !values.isEmpty, values.allSatisfy(\.isFinite) else { throw Problem.transform }
+                node[key] = Array(values.prefix(n))
+                // The reference pose in the file must remain invertible for tools
+                // (e.g. Blender's armature importer) even if the scene starts on
+                // an invisible angle. The STEP channel still carries true zero at t=0.
+                if key == "scale", values[0] == 0 || values[1] == 0,
+                   let first = stride(from: 0, to: values.count, by: n).first(where: {
+                       values[$0] != 0 && values[$0 + 1] != 0
+                   }) {
+                    node[key] = Array(values[first..<(first + n)])
+                }
+                guard values.indices.contains(where: { values[$0] != values[$0 % n] }) else { return }
+                let id = try floats(values, type: n == 3 ? "VEC3" : "VEC4", size: n, reuse: true)
+                let sampler = samplers.count
+                samplers.append(["input": clock, "output": id, "interpolation": "STEP"])
+                let target: Object = ["node": index, "path": key]
+                channels.append(["sampler": sampler, "target": target])
+            }
+            try track("translation", position, 3)
+            try track("rotation", rotation, 4)
+            try track("scale", scale, 3)
+            nodes.append(node)
+            return index
+        }
+
+        func material(png: Data?, alpha: Double) throws -> Int {
+            var pbr: Object = ["metallicFactor": 0, "roughnessFactor": 1]
+            if let png {
+                let img = images.count
+                images.append(["mimeType": "image/png", "bufferView": try view(png)])
+                pbr["baseColorTexture"] = ["index": textures.count]
+                pbr["baseColorFactor"] = [1.0, 1, 1, alpha]
+                textures.append(["source": img, "sampler": 0])
+            } else { pbr["baseColorFactor"] = [0.12, 0.65, 1.0, 1.0] }
+            let extensions: Object = ["KHR_materials_unlit": Object()]
+            materials.append(["pbrMetallicRoughness": pbr, "doubleSided": true,
+                              "alphaMode": png == nil ? "OPAQUE" : "BLEND", "extensions": extensions])
+            return materials.count - 1
+        }
+
+        func mesh(_ mesh: SkinMesh, name: String, material: Int, palette: [Int], depth: Float) throws -> Int {
+            var positions = [Float](), uvs = [Float](), weights = [Float](), joints = [UInt16]()
+            for v in mesh.vertices {
+                positions += [Float(v.position.x / 200), -Float(v.position.y / 200), depth]
+                uvs += [Float(v.uv.x), Float(v.uv.y)]
+                guard !palette.isEmpty else { continue }
+                let sum = v.boneWeight.reduce(0, +)
+                guard sum.isFinite, sum > 1e-9 else { throw Problem.weights }
+                for (k, weight) in v.boneWeight.enumerated() {
+                    guard weight >= 0, palette.indices.contains(v.boneIndex[k]) else { throw Problem.weights }
+                    joints.append(weight > 0 ? UInt16(palette[v.boneIndex[k]]) : 0)
+                    weights.append(Float(weight / sum))
+                }
+            }
+            var attributes = ["POSITION": try floats(positions, type: "VEC3", size: 3, bounds: true, vertex: true)]
+            if !textures.isEmpty { attributes["TEXCOORD_0"] = try floats(uvs, type: "VEC2", size: 2, vertex: true) }
+            if !palette.isEmpty {
+                attributes["JOINTS_0"] = try shorts(joints, joints: true)
+                attributes["WEIGHTS_0"] = try floats(weights, type: "VEC4", size: 4, vertex: true)
+            }
+            guard mesh.indices.allSatisfy({ $0 < UInt16.max }) else { throw Problem.limits }
+            let indices = try shorts(mesh.indices.map { UInt16($0) }, joints: false)
+            let primitive: Object = ["attributes": attributes, "indices": indices, "material": material]
+            meshes.append(["name": name, "primitives": [primitive]])
+            return meshes.count - 1
+        }
+
+        func finish(fps: Double, seconds: Double) throws -> Data {
+            try Task.checkCancellation()
+            let asset: Object = ["version": "2.0", "generator": "Animuse GLB"]
+            let extras: Object = ["pixelsPerMetre": 200, "framesPerSecond": fps, "duration": seconds]
+            let scene: Object = ["nodes": roots, "name": "Animuse", "extras": extras]
+            var root: Object = ["asset": asset, "scene": 0, "scenes": [scene], "nodes": nodes,
+                                "meshes": meshes, "materials": materials, "accessors": accessors,
+                                "bufferViews": views, "buffers": [["byteLength": bytes.count]],
+                                "extensionsUsed": ["KHR_materials_unlit"]]
+            if !images.isEmpty {
+                root["images"] = images
+                root["textures"] = textures
+                root["samplers"] = [["wrapS": 33071, "wrapT": 33071, "magFilter": 9729, "minFilter": 9729]]
+            }
+            if !skins.isEmpty { root["skins"] = skins }
+            if !channels.isEmpty {
+                let animation: Object = ["name": "Animuse", "samplers": samplers, "channels": channels]
+                root["animations"] = [animation]
+            }
+            var json = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
+            while json.count % 4 != 0 { json.append(0x20) }
+            while bytes.count % 4 != 0 { bytes.append(0) }
+            guard json.count <= 8 * 1024 * 1024 else { throw Problem.limits }
+            var file = Data()
+            func word(_ value: Int) {
+                var bits = UInt32(value).littleEndian
+                withUnsafeBytes(of: &bits) { file.append(contentsOf: $0) }
+            }
+            word(0x46546c67); word(2); word(28 + json.count + bytes.count)
+            word(json.count); word(0x4e4f534a); file.append(json)
+            word(bytes.count); word(0x004e4942); file.append(bytes)
+            return file
+        }
+    }
+}

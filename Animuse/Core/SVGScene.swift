@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Layered, animated SVG import — the shape of output that SVG-generating models and design tools produce:
 /// nested groups per part, gradients / `<use>` / clip paths in `<defs>`, CSS keyframes on the groups.
@@ -12,6 +15,7 @@ public enum SVGScene {
         /// Longest side on the canvas; 0 = fit 90 % of the canvas.
         public var size: Double = 0
         public var makeRig = true
+        var strictArtwork = false
         public var rootName = "svg scene"
         public init() {}
     }
@@ -41,6 +45,7 @@ public enum SVGScene {
         var color: String?
         var clipID: String?
         var filterID: String?
+        var motion: [Motion] = []
         var shapes: [RawShape] = []
         var children: [Node] = []
         var isDefs = false
@@ -115,6 +120,7 @@ public enum SVGScene {
 
     final class Document {
         let root = Node(name: "svg")
+        var strict = false, invalid = false
         var viewBox = Rect(minX: 0, minY: 0, maxX: 100, maxY: 100)
         var pixelWidth: Double = 0
         var pixelHeight: Double = 0
@@ -131,6 +137,7 @@ public enum SVGScene {
     // MARK: Parsing
 
     static func parse(_ svg: String) -> Document {
+        if hasTiming(svg) { return TimedReader().read(svg) }
         let doc = Document()
         var text = strip(svg, "<!--", "-->")
         text = strip(text, "<?", "?>")
@@ -542,7 +549,7 @@ public enum SVGScene {
         let ns = decl as NSString
         for m in regex("([a-zA-Z]+)\\s*\\(([^)]*)\\)").matches(in: decl, range: NSRange(location: 0, length: ns.length)) {
             let op = ns.substring(with: m.range(at: 1)).lowercased()
-            var n = SVGParser.numbers(in: ns.substring(with: m.range(at: 2)))
+            let n = SVGParser.numbers(in: ns.substring(with: m.range(at: 2)))
             if n.isEmpty { continue }
             switch op {
             case "translate": v.x += n[0]; v.y += n.count > 1 ? n[1] : 0
@@ -563,5 +570,330 @@ public enum SVGScene {
             }
         }
         return v
+    }
+}
+
+// MARK: - Declarative SVG profile
+
+extension SVGScene {
+    /// Unlike the legacy design-tool reader this profile is transactional:
+    /// unknown timelines or unsupported element trees never import as stills.
+    static func hasTiming(_ text: String) -> Bool {
+        text.range(of: #"<(?:[\w.-]+:)?(?:animate\w*|set)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    enum ImportError: Error { case invalid }
+    final class TimedReader: NSObject, XMLParserDelegate {
+        let doc = Document()
+        var elements: [String] = []
+        var nodes: [Node] = []
+        var count = 0, channels = 0, geometry = 0
+        let primitives: Set<String> = ["path","circle","ellipse","rect","polygon","polyline","line"]
+        let paints: Set<String> = ["fill","stroke","stroke-width","opacity","fill-opacity","stroke-opacity","color"]
+        var artOnly = false
+        var ids = Set<String>(), fills = Set<String>(), clips = [String]()
+        var active: String?
+        func read(_ source: String, artwork:Bool = false) -> Document {
+            artOnly = artwork
+            doc.strict = true
+            guard source.utf8.count <= 1_048_576, !source.utf8.contains(0),
+                  !["<!doctype","<!entity","javascript:","@import"].contains(where: source.lowercased().contains)
+            else { doc.invalid = true; return doc }
+            let parser = XMLParser(data: Data(source.utf8))
+            parser.delegate = self
+            parser.shouldResolveExternalEntities = false
+            if !parser.parse() || parser.parserError != nil || !elements.isEmpty || geometry == 0 { doc.invalid = true }
+            guard !doc.invalid, fills.allSatisfy({ doc.gradients[$0] != nil }),
+                  doc.gradients.values.allSatisfy({ $0.stops.count >= 2 }),
+                  doc.clips.values.allSatisfy({ !$0.shapes.isEmpty }) else { doc.invalid = true; return doc }
+            var maskBudget = 32_768
+            for id in clips {
+                guard let clip = doc.clips[id] else { doc.invalid = true; return doc }
+                for shape in clip.shapes { maskBudget -= shape.commands.count }
+                if maskBudget < 0 { doc.invalid = true; return doc }
+            }
+            return doc
+        }
+        func parser(_ parser: XMLParser, didStartElement tag: String, namespaceURI: String?,
+                    qualifiedName: String?, attributes a: [String: String]) {
+            func reject() { doc.invalid = true; parser.abortParsing() }
+            count += 1
+            guard count <= 1024, elements.count < 32, a.count <= 60, !doc.invalid,
+                  a.keys.allSatisfy({ !$0.lowercased().hasPrefix("on") && !$0.lowercased().hasSuffix("href") }),
+                  a.allSatisfy({ key, value in
+                      !value.lowercased().contains("url(") || (artOnly && ["style","fill","clip-path"].contains(key))
+                  }) else { reject(); return }
+            if artOnly, let id = a["id"], !ids.insert(id).inserted { reject(); return }
+            let parent = elements.last
+            elements.append(tag)
+            if elements.contains("defs") {
+                do { try define(tag,in:parent,attrs:a) } catch { reject() }
+                return
+            }
+            if parent == nil {
+                guard tag == "svg", count == 1 else { reject(); return }
+                if let vb = a["viewBox"] {
+                    guard let n = Motion.numbers(vb), n.count == 4, n[2] >= 0.001, n[3] >= 0.001 else { reject(); return }
+                    doc.viewBox = Rect(minX:n[0], minY:n[1], maxX:n[0]+n[2], maxY:n[1]+n[3])
+                } else if let w = SVGParser.finite(Double(a["width"] ?? "")), let h = SVGParser.finite(Double(a["height"] ?? "")), w >= 0.001, h >= 0.001 {
+                    doc.viewBox = Rect(minX:0,minY:0,maxX:w,maxY:h)
+                } else { reject(); return }
+                nodes = [doc.root]
+            } else if tag == "animate" || tag == "animateTransform" {
+                guard !artOnly, let target = nodes.last, let parent, parent == "g" || primitives.contains(parent),
+                      channels < 128, let item = Motion(tag:tag, attrs:a),
+                      !target.motion.contains(where: { $0.name == item.name }) else { reject(); return }
+                target.motion.append(item); channels += 1
+                return
+            } else if ["title","desc"].contains(tag), parent == "svg" || parent == "g" {
+                return
+            } else if tag != "g" && !primitives.contains(tag) || !(parent == "g" || parent == "svg") {
+                reject(); return
+            }
+            var attrs = a
+            if let css = attrs.removeValue(forKey:"style") {
+                let props = SVGScene.parseDeclarations(css)
+                guard Set(props.keys).isSubset(of:artOnly ? paints.union(["clip-path"]) : paints) else { reject(); return }
+                attrs.merge(props) { _, new in new }
+            }
+            for (key,value) in attrs where value.lowercased().contains("url(") {
+                guard artOnly, ["fill","clip-path"].contains(key), Self.fragment(value) != nil else { reject(); return }
+            }
+            // Serialize only the bounded, inert geometry/paint fields consumed
+            // by the shared primitive reader. Never retain markup or URLs.
+            let accepted = paints.union(["clip-path","id","data-name","data-role","d","points","transform","x","y","x1","y1","x2","y2","width","height","cx","cy","r","rx","ry"])
+            guard !["mask","filter","display","visibility","stroke-dasharray","fill-rule"].contains(where:{ attrs[$0] != nil }),
+                  let current = nodes.last else { reject(); return }
+            for key in ["x","y","x1","y1","x2","y2","cx","cy","r","rx","ry","stroke-width","opacity","stroke-opacity","fill-opacity"] {
+                if let value = attrs[key], SVGParser.finite(Double(value)) == nil { reject(); return }
+            }
+            if let raw = attrs["clip-path"] {
+                guard artOnly, tag != "svg", let id = Self.fragment(raw), clips.count < 128,
+                      !nodes.contains(where: { $0.clipID != nil }) else { reject(); return }
+                clips.append(id)
+            }
+            for key in ["fill","stroke","color"] {
+                if artOnly, key == "fill", let raw = attrs[key], let id = Self.fragment(raw) {
+                    guard tag != "line", tag != "polyline" else { reject(); return }
+                    fills.insert(id)
+                    continue
+                }
+                if let value = attrs[key], !["none","currentcolor"].contains(value.lowercased()),
+                   SVGParser.colorHexOptional(value) == nil { reject(); return }
+            }
+            let required = ["rect":["width","height"],"circle":["r"],"ellipse":["rx","ry"]]
+            for key in required[tag] ?? [] {
+                guard let value = attrs[key], let n = SVGParser.finite(Double(value)), n > 0 else { reject(); return }
+            }
+            if tag == "polygon" || tag == "polyline" {
+                guard let points = attrs["points"], let n = Motion.numbers(points), n.count.isMultiple(of:2),
+                      n.count >= (tag == "polygon" ? 6 : 4) else { reject(); return }
+            }
+            var text = ""
+            for key in attrs.keys.sorted() where accepted.contains(key) {
+                guard let value = attrs[key], value.utf8.count <= 65536, !value.contains("\""), !value.contains("'") else { reject(); return }
+                text += " \(key)=\"\(value)\""
+            }
+            let local = SVGParser.transform(from:attrs["transform"])
+            let node = SVGScene.makeNode(attrs:text,counter:count,current:current,local:local)
+            guard node.toUser.array.allSatisfy({ $0.isFinite && abs($0) <= 1_000_000 }) else { reject(); return }
+            node.seq = count
+            if tag == "svg" {
+                doc.root.fill = node.fill; doc.root.stroke = node.stroke; doc.root.strokeWidth = node.strokeWidth
+                doc.root.color = node.color; doc.root.toUser = node.toUser; doc.root.ownOpacity = node.ownOpacity
+                return
+            }
+            node.parent = current; current.children.append(node); nodes.append(node)
+            if tag != "g" {
+                geometry += 1
+                guard geometry <= 512 else { reject(); return }
+                node.shapes = [RawShape(tag:tag,attrs:text,local:.identity,text:nil,seq:count)]
+            }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement tag: String, namespaceURI: String?, qualifiedName: String?) {
+            guard elements.popLast() == tag else { doc.invalid = true; parser.abortParsing(); return }
+            if elements.contains("defs") {
+                if elements.last == "defs" { active = nil }
+                return
+            }
+            if tag == "g" || tag == "svg" || primitives.contains(tag) { _ = nodes.popLast() }
+        }
+    }
+
+    struct Motion {
+        let name: String, kind: String, values: [String], times: [Double]
+        let begin: Double, duration: Double, cycles: Int, discrete: Bool, freeze: Bool
+        let splines: [[Double]]
+        static func clock(_ text: String) -> Double? {
+            var s = text.trimmingCharacters(in:.whitespacesAndNewlines), factor = 1.0
+            if s.hasSuffix("ms") { factor = 0.001; s.removeLast(2) } else if s.hasSuffix("s") { s.removeLast() }
+            guard let v = SVGParser.finite(Double(s)), v >= 0 else { return nil }
+            return v * factor
+        }
+        static func numbers(_ s: String) -> [Double]? {
+            let parts = s.split(whereSeparator:{ $0.isWhitespace || $0 == "," })
+            let values = parts.compactMap { SVGParser.finite(Double($0)) }
+            return parts.count == values.count ? values : nil
+        }
+        init?(tag: String, attrs a: [String:String]) {
+            guard Set(a.keys).isSubset(of:["id","attributeName","attributeType","type","begin","dur","repeatCount","fill","from","to","values","keyTimes","calcMode","keySplines","additive","accumulate"]),
+                  (a["additive"] ?? "replace") == "replace", (a["accumulate"] ?? "none") == "none",
+                  let attr = a["attributeName"], let start = Self.clock(a["begin"] ?? "0"), let dur = Self.clock(a["dur"] ?? ""), dur >= 0.001,
+                  let loops = Int(a["repeatCount"] ?? "1"), (1...50).contains(loops), start + dur * Double(loops) <= 600,
+                  ["remove","freeze"].contains(a["fill"] ?? "remove") else { return nil }
+            name = attr; begin = start; duration = dur; cycles = loops; freeze = a["fill"] == "freeze"
+            kind = a["type"] ?? attr
+            if tag == "animateTransform" {
+                guard attr == "transform", ["translate","rotate","scale"].contains(kind) else { return nil }
+            } else { guard ["opacity","d"].contains(attr), kind == attr else { return nil } }
+            let mode = a["calcMode"] ?? "linear"
+            guard ["linear","discrete","spline","paced"].contains(mode), !(attr == "d" && mode == "spline") else { return nil }
+            discrete = mode == "discrete"
+            func list(_ text:String) -> [String] {
+                var items = text.components(separatedBy:";").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+                if items.last == "" { items.removeLast() }
+                return items
+            }
+            let v = a["values"].map(list) ?? [a["from"] ?? "", a["to"] ?? ""]
+            guard (2...128).contains(v.count), !v.contains(""), v.count * loops <= 2048 else { return nil }
+            values = v
+            let divisor = Double(discrete ? v.count : v.count - 1)
+            // SMIL paced timing ignores keyTimes. Measure the translation in
+            // SVG user space or distance on the scalar opacity axis.
+            var rawTimes = a["keyTimes"].map(list)
+            if mode == "paced" {
+                guard kind == "translate" || kind == "opacity" else { return nil }
+                var total = 0.0, lengths = [Double]()
+                var previous: Vec2?
+                for token in v {
+                    guard let pair = Self.numbers(token), pair.count == 1 ||
+                        (kind == "translate" && pair.count == 2) else { return nil }
+                    let point = Vec2(pair[0],pair.count == 2 ? pair[1] : 0)
+                    if let previous {
+                        let gap = point.distance(to:previous)
+                        guard gap.isFinite, gap > 0 else { return nil }
+                        total += gap
+                    }
+                    lengths.append(total)
+                    previous = point
+                }
+                guard total.isFinite, total > 0 else { return nil }
+                rawTimes = lengths.map { String($0/total) }
+            }
+            guard rawTimes == nil || rawTimes?.count == v.count else { return nil }
+            let keys = rawTimes?.compactMap { SVGParser.finite(Double($0)) } ?? v.indices.map { Double($0) / divisor }
+            guard keys.count == v.count, keys.first == 0, (discrete || keys.last == 1),
+                  keys.allSatisfy({ (0...1).contains($0) }),
+                  zip(keys,keys.dropFirst()).allSatisfy({ ($1 - $0) * dur >= 0.00001 }) else { return nil }
+            times = keys
+            let rawCurves = a["keySplines"].map(list) ?? []
+            let curves = rawCurves.compactMap(Self.numbers)
+            guard rawCurves.count == curves.count, mode == "spline" ? curves.count == v.count - 1 : curves.isEmpty,
+                  curves.allSatisfy({ $0.count == 4 && $0.allSatisfy { (0...1).contains($0) } }) else { return nil }
+            splines = curves
+        }
+    }
+}
+
+// MARK: - In-document paint and clip definitions (static svgArt only)
+
+extension SVGScene.TimedReader {
+    /// Fragment-only lookups. Never create URLs, resolve external entities,
+    /// follow href chains or evaluate CSS expressions.
+    static func fragment(_ raw:String) -> String? {
+        guard raw.utf8.count <= 72, raw.hasPrefix("url(#"), raw.hasSuffix(")") else { return nil }
+        let id = String(raw.dropFirst(5).dropLast())
+        return validIdentifier(id) ? id : nil
+    }
+    static func validIdentifier(_ id:String) -> Bool {
+        (1...64).contains(id.utf8.count) && id.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) ||
+                $0 == 45 || $0 == 46 || $0 == 95
+        }
+    }
+    static func unit(_ raw:String) throws -> Double {
+        let t = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        let percent = t.hasSuffix("%")
+        guard let n = SVGParser.finite(Double(percent ? String(t.dropLast()) : t)) else { throw SVGScene.ImportError.invalid }
+        let result = percent ? n/100 : n
+        guard (0...1).contains(result) else { throw SVGScene.ImportError.invalid }
+        return result
+    }
+
+    func define(_ tag:String, in parent:String?, attrs a:[String:String]) throws {
+        let error = SVGScene.ImportError.invalid
+        guard artOnly, !a.values.contains(where:{ $0.lowercased().contains("url(") }) else { throw error }
+        if tag == "defs" {
+            guard parent == "svg", a.isEmpty || Set(a.keys) == ["id"] else { throw error }
+            return
+        }
+        if parent == "defs" {
+            guard doc.gradients.count + doc.clips.count < 64, let id = a["id"], Self.validIdentifier(id) else { throw error }
+            if tag == "clipPath" {
+                guard Set(a.keys).isSubset(of:["id","clipPathUnits"]),
+                      (a["clipPathUnits"] ?? "userSpaceOnUse") == "userSpaceOnUse" else { throw error }
+                active = id; doc.clips[id] = SVGScene.ClipDef()
+                return
+            }
+            guard (a["gradientUnits"] ?? "objectBoundingBox") == "objectBoundingBox",
+                  (a["spreadMethod"] ?? "pad") == "pad" else { throw error }
+            var g = SVGScene.GradientDef()
+            switch tag {
+            case "linearGradient":
+                guard Set(a.keys).isSubset(of:["id","gradientUnits","spreadMethod","x1","y1","x2","y2"]) else { throw error }
+                g.p0 = try Vec2(Self.unit(a["x1"] ?? "0"),Self.unit(a["y1"] ?? "0"))
+                g.p1 = try Vec2(Self.unit(a["x2"] ?? "1"),Self.unit(a["y2"] ?? "0"))
+                guard g.p0.distance(to:g.p1) >= 0.0001 else { throw error }
+            case "radialGradient":
+                guard Set(a.keys).isSubset(of:["id","gradientUnits","spreadMethod","cx","cy","r","fx","fy"]) else { throw error }
+                g.linear = false
+                g.center = try Vec2(Self.unit(a["cx"] ?? "50%"),Self.unit(a["cy"] ?? "50%"))
+                g.radius = try Self.unit(a["r"] ?? "50%")
+                g.p1 = try Vec2(Self.unit(a["fx"] ?? a["cx"] ?? "50%"),Self.unit(a["fy"] ?? a["cy"] ?? "50%"))
+                guard g.radius >= 0.001, g.center.distance(to:g.p1) < g.radius else { throw error }
+            default: throw error
+            }
+            active = id; doc.gradients[id] = g
+            return
+        }
+        guard let id = active else { throw error }
+        if tag == "stop", parent == "linearGradient" || parent == "radialGradient" {
+            guard var g = doc.gradients[id], g.stops.count < 32,
+                  Set(a.keys).isSubset(of:["offset","style","stop-color","stop-opacity","id"]),
+                  let position = a["offset"] else { throw error }
+            let css = SVGScene.parseDeclarations(a["style"] ?? "")
+            guard Set(css.keys).isSubset(of:["stop-color","stop-opacity"]),
+                  let hex = SVGParser.colorHexOptional(css["stop-color"] ?? a["stop-color"] ?? "#000000") else { throw error }
+            let u = try Self.unit(position)
+            guard u >= (g.stops.last?.offset ?? 0) else { throw error }
+            let op = try Self.unit(css["stop-opacity"] ?? a["stop-opacity"] ?? "1")
+            g.stops.append(GradientStop(offset:u,hex:SVGParser.withAlpha(hex,alpha:op * SVGParser.alpha(of:hex))))
+            doc.gradients[id] = g
+            return
+        }
+        guard parent == "clipPath", ["circle","ellipse","rect","polygon","path"].contains(tag),
+              var clip = doc.clips[id], clip.shapes.count < 16 else { throw error }
+        var fields = ""
+        for (k,v) in a {
+            guard v.utf8.count <= 32768, !v.contains("\""), !v.contains("'") else { throw error }
+            if k == "id" { continue }
+            switch (tag,k) {
+            case ("path","d"): guard SVGScene.validMorph(v) else { throw error }
+            case ("polygon","points"):
+                guard let points = SVGScene.Motion.numbers(v), points.count >= 6, points.count.isMultiple(of:2) else { throw error }
+            case ("rect","x"), ("rect","y"), ("rect","width"), ("rect","height"),
+                 ("circle","cx"), ("circle","cy"), ("circle","r"),
+                 ("ellipse","cx"), ("ellipse","cy"), ("ellipse","rx"), ("ellipse","ry"):
+                guard let number = SVGParser.finite(Double(v)), !["r","rx","ry","width","height"].contains(k) || number > 0 else { throw error }
+            default: throw error
+            }
+            fields += " \(k)=\"\(v)\""
+        }
+        let commands = SVGParser.shapeCommands(tag:tag,attrs:fields)
+        guard !commands.isEmpty, commands.count <= 4096, commands.last == .close,
+              !VectorArt.computeBounds([VectorShape(fillHex:"#FFFFFF",commands:commands)]).isEmpty else { throw error }
+        clip.shapes.append(.init(commands:commands,toUser:.identity))
+        doc.clips[id] = clip
     }
 }

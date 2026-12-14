@@ -12,11 +12,13 @@ struct ChatMessage: Identifiable, Hashable {
 // MARK: - Chat-first operation: the user describes, the app does.
 
 extension AppModel {
-    /// Which brain answers: the chosen one, falling back to what actually works on this device.
+    /// A local choice never implies permission to send the prompt to a remote endpoint.
     var effectivePlannerKind: PlannerKind {
-        if plannerKind == .onDevice { return OnDevicePlannerSupport.available ? .onDevice : (cloudAPIKey.isEmpty ? .builtin : .cloud) }
-        if plannerKind == .cloud { return cloudAPIKey.isEmpty ? .builtin : .cloud }
-        return .builtin
+        switch plannerKind {
+        case .onDevice: return OnDevicePlannerSupport.available ? .onDevice : .builtin
+        case .cloud: return cloudAPIKey.isEmpty ? .builtin : .cloud
+        case .builtin: return .builtin
+        }
     }
 
     func chatPlanner(_ kind: PlannerKind) -> any Planner {
@@ -24,119 +26,435 @@ extension AppModel {
         case .onDevice: return makeOnDevicePlanner() ?? BuiltInPlannerService()
         case .cloud:
             return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey,
-                                model: resolvedCloudModel.isEmpty ? cloudModel : resolvedCloudModel, provider: cloudProvider)
+                                model: resolvedCloudModel, provider: cloudProvider)
         case .builtin: return BuiltInPlannerService()
         }
     }
 
-    /// Turns one request into actions, applies them, and answers. Everything the app can do goes through here.
-    func sendChat(_ raw: String) async {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !chatBusy else { return }
-        keyboardDismissRequest += 1   // the answer is watched, not typed
-        chatDraft = ""
-        chatMessages.append(ChatMessage(role: .user, text: text))
-        if chatMessages.count > 60 { chatMessages.removeFirst(chatMessages.count - 60) }
-        chatBusy = true
-        showReplyCard = false
-        defer { chatBusy = false }
-
-        var kind = effectivePlannerKind
-        if kind == .cloud {
-            // With no model name saved, ask the endpoint which models exist and pick one.
-            resolvedCloudModel = await ensureCloudModel() ?? ""
-            if resolvedCloudModel.isEmpty { kind = .builtin }
+    /// Captured on the main actor. Never persist or log this comparison.
+    private func settingsCheck() -> () -> Bool {
+        let selection = plannerKind, provider = cloudProvider, address = cloudBaseURL
+        let model = cloudModel, key = cloudAPIKey
+        return { [weak self] in
+            guard let self else { return false }
+            return self.plannerKind == selection && self.cloudProvider == provider &&
+                self.cloudBaseURL == address && self.cloudModel == model && self.cloudAPIKey == key
         }
-        DiagLog.note("请求", "「\(text)」 · 大脑=\(kind.rawValue)")
-        let lower = text.lowercased()
-        // "然后 / 接着 / 再" appends after the last block; anything else edits the current block.
-        let sequential = ["然后", "接着", "再", "之后", "随后", "最后", "说完", "做完", "then", "after that"].contains { lower.contains($0) }
-        let blockStart = sequential ? lastPlanEnd : lastPlanStart
-        var feedback: [String] = []
-        var reply = ""
-        var effects: [ActionSpec] = []
-        var used: [String] = []
-        var end = blockStart
-        var recorded = false
-        var failed = false
-        var applied = PlanSpec()
+    }
 
-        for pass in 0..<3 {
-            var context = PlannerContext(project: project)
-            context.scene = SceneSummary.describe(project)
-            context.feedback = feedback
-            let plan: PlanSpec
-            do {
-                plan = try await chatPlanner(kind).plan(prompt: text, context: context)
-            } catch {
-                DiagLog.error("AI", "\(kind.rawValue): \(error.localizedDescription)" + (kind != .builtin ? " → 改用内置指令" : ""))
-                if kind != .builtin { kind = .builtin; feedback = []; continue }
-                reply = "没连上 AI（\(error.localizedDescription)）。可以在设置里换成「内置指令」或「端侧」模式。"
-                break
-            }
-            if !plan.reply.isEmpty { reply = plan.reply }
-            DiagLog.note("AI", "\(kind.rawValue) 计划: " + Self.describe(plan))
-            var scene = PlanSpec()
-            scene.title = plan.title
-            scene.clearFirst = plan.clearFirst || lower.contains("从头") || lower.contains("重新做")
-            for a in plan.actions {
-                if ActionApplier.appPresets.contains(a.preset) { effects.append(a) } else { scene.actions.append(a) }
-            }
-            used += plan.actions.map { $0.preset }
-            if !scene.actions.isEmpty {
-                if !recorded { history.record(current: project, time: currentTime, label: text); recorded = true }
-                let at = scene.clearFirst ? 0 : blockStart
-                let report = ActionApplier.apply(scene, to: &project, at: at)
-                lastReport = report
-                applied = scene
-                lastPlan = scene
-                failed = report.items.contains { !$0.isOK }
-                feedback = report.items.map { $0.isOK ? "\($0.action.preset): ok" : "\($0.action.preset): \($0.status)" }
-                DiagLog.note("执行", report.items.map { "\($0.action.preset): \($0.status)" }.joined(separator: " · "))
-                for item in report.items where item.isOK { end = max(end, item.endTime) }
-            } else if effects.isEmpty && feedback.isEmpty {
-                if kind == .builtin || pass == 2 {
-                    if reply.isEmpty { reply = misunderstood() }
-                    break
+    private func planningError(_ error: Error) -> String {
+        if let failure = error as? PlannerError {
+            switch failure {
+            case .notConfigured: return "请检查云端地址、密钥和模型名称。"
+            case .unavailable: return "这台设备暂时无法使用端侧模型。"
+            case .badStatus(let status):
+                switch status {
+                case "401", "403": return "云端认证失败，请核对密钥和访问权限。"
+                case "429": return "云端请求受限，请稍后再试。"
+                default: return "云端暂时无法完成请求。"
                 }
-                feedback = ["nothing matched: the request needs chat-level presets (export, project, import, undo, clip, transform, recolor) or a motion preset"]
-                continue
+            case .parse, .empty: return "没有收到可用的动画计划。"
             }
-            // A model that got something wrong gets one chance to correct the names it used.
-            if kind == .builtin || !failed || pass == 2 { break }
-            feedback.append("Fix the failed actions (use the exact bone and layer names from the scene) and answer again with the complete list.")
+        }
+        if (error as? URLError)?.code == .timedOut { return "等待云端响应超时。" }
+        return "模型请求未完成。"
+    }
+
+    func sendChat(_ raw: String) async {
+        await generateAnimation(raw, inChat: true)
+    }
+
+    /// Chat and the advanced panel share the same transaction and cannot interleave.
+    func generateAnimation(_ raw: String, inChat: Bool) async {
+        let input = StudioReview.request(raw)
+        let qcFollowUp = StudioPictureQC.followUp(input.prompt)
+        let text = qcFollowUp ?? input.prompt
+        guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
+        let epoch = documentEpoch, version = revision, playhead = currentTime
+        var answered = false
+        if inChat {
+            keyboardDismissRequest += 1
+            chatDraft = ""
+            chatMessages.append(ChatMessage(role: .user, text: raw))
+            if chatMessages.count > 60 { chatMessages.removeFirst(chatMessages.count - 60) }
+            chatBusy = true
+            showReplyCard = false
+        } else {
+            isPlanning = true
+            savePlannerSettings()
+        }
+        defer {
+            if inChat {
+                chatBusy = false
+                if !answered && documentEpoch == epoch && chatDraft.isEmpty { chatDraft = raw }
+            } else {
+                isPlanning = false
+            }
+            resolvedCloudModel = ""
         }
 
-        let notes = await performChatEffects(effects)
-        if reply.isEmpty { reply = recorded ? ChatPlanner.summary(for: lastReport ?? ApplyReport()) : "" }
-        if !notes.isEmpty { reply = reply.isEmpty ? notes : reply + "\n" + notes }
-        if reply.isEmpty { reply = "好的。" }
-        if recorded {
-            changed()
-            if applied.clearFirst {
-                lastPlanStart = 0
-                lastPlanEnd = max(0, end)
-            } else if sequential {
-                lastPlanStart = blockStart
-                lastPlanEnd = max(blockStart, end)
-            } else {
-                lastPlanEnd = max(lastPlanEnd, end)
+        // Never expose a copied character, its dependencies or its source
+        // document to a planner. Only these exact local commands can read it.
+        if ["暂存分支","粘贴分支","镜像粘贴分支","清空分支剪贴板"].contains(where:text.hasPrefix) {
+            answered = true
+            func reply(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message) }
             }
-            scrub(to: min(applied.clearFirst ? 0 : blockStart, project.duration))
-            if !isPlaying { play() }
+            guard text.utf8.count <= 1024 else { reply("请单独发送分支命令。"); return }
+            let name = #"([^/\\;；\n\r]{1,80}?)"#
+            let n = #"([+-]?[0-9]{1,6}(?:\.[0-9]{1,9})?)"#
+            let paste = #"(镜像粘贴分支|粘贴分支)\s+改为\s+"# + name + #"(?:\s+偏移\s*"# + n + #"\s*[,，]\s*"# + n + ")?"
+            if let m = StudioPhrases.match(#"暂存分支\s+"# + name,text) {
+                guard !input.preview else { reply("暂存不改工程；请直接发送「暂存分支 图层名」。"); return }
+                branchClipboard = nil
+                guard let layer = StudioActions.exactLayer(m[1],in:project) else { reply("请指定唯一的顶层图层或组。"); return }
+                do {
+                    let snapshot = try LayerTransfer(layer.id,from:project)
+                    branchClipboard = snapshot
+                    reply("本窗口已暂存" + snapshot.summary + "。切换工程后可发「粘贴分支 改为 新名字」。")
+                } catch { reply(error.localizedDescription) }
+            } else if let m = StudioPhrases.match(paste,text), StudioEditorial.name(m[2]), !m[2].contains(" 偏移") {
+                guard let snapshot = branchClipboard else { reply("请先在当前窗口「暂存分支 图层名」。"); return }
+                do {
+                    let offset = m[3].isEmpty ? Vec2.zero : Vec2(Double(m[3]) ?? .nan,Double(m[4]) ?? .nan)
+                    let edit = try PreparedPlan(paste:snapshot,title:m[2],offset:offset,mirrored:m[1] == "镜像粘贴分支",
+                                                project:project,at:playhead)
+                    guard let staged = StudioReview(edit,original:project,epoch:epoch,revision:version,
+                                                    request:text,at:playhead,inChat:inChat,wasPlaying:isPlaying)
+                    else { throw LayerTransfer.Problem.invalid }
+                    pause(); pendingStudioReview = staged
+                } catch { reply(error.localizedDescription) }
+            } else if text == "清空分支剪贴板", !input.preview {
+                branchClipboard = nil; reply("已清空本窗口的分支剪贴板。")
+            } else { reply("请单独发送「暂存分支 船」或「镜像粘贴分支 改为 对岸 偏移0,0」。") }
+            return
         }
-        DiagLog.note("回复", reply.replacingOccurrences(of: "\n", with: " / "))
-        chatMessages.append(ChatMessage(role: .assistant, text: reply))
-        showReplyCard = true
-        let next = ChatPlanner.suggestions(after: used)
-        if !next.isEmpty { suggestions = next }
-        scheduleReplyHide()
+
+        if qcFollowUp != nil && currentPictureReport == nil {
+            answered = true
+            if inChat { assistantNote(StudioPictureQC.missing) } else { showToast(StudioPictureQC.missing) }
+            return
+        }
+        // Keep literal calls local, even if cloud discovery is enabled. The
+        // same preview, stale-document check and single undo cover all edits.
+        if let local = StudioDirectory.localRequest(text) {
+            answered = true
+            let message = local.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? local.reply
+            if inChat { assistantNote(message) } else { showToast(message) }
+            return
+        }
+        let direct = StudioBatchEdit.command(text) == nil ? nil : StudioWorkflow.parse("制作流程：" + text)
+        let literalBatch = direct ?? StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
+        let job = StudioBridge.automatic(text)
+        if job == nil && literalBatch == nil && (text.hasPrefix("智能编排") || text.hasPrefix("工具调用")) {
+            answered = true
+            if inChat { assistantNote(StudioBridge.usage) } else { showToast(StudioBridge.usage,error:true) }
+            return
+        }
+        let routed = job != nil || literalBatch != nil
+        if !routed, let lookup = StudioDiscovery.localPlan(text) {
+            answered = true
+            let reply = lookup.actions.first.map { presentStudioHandoff($0, inChat: inChat) } ?? lookup.reply
+            if inChat { assistantNote(reply) } else { showToast(reply) }
+            return
+        }
+        if !routed, let manual = StudioActions.manualWorkflow(text) {
+            answered = true
+            if inChat { assistantNote(manual.reply) } else { showToast(manual.reply) }
+            return
+        }
+        let scope: StudioToolScope?
+        switch StudioToolScope.parse(text) {
+        case .invalid:
+            answered = true
+            if inChat { assistantNote(StudioToolScope.usage) } else { showToast(StudioToolScope.usage, error:true) }
+            return
+        case .selected(let selected): scope = selected
+        case .ordinary: scope = nil
+        }
+        if let job, let local = StudioDiscovery.localPlan(job) {
+            answered = true
+            let reply = local.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? local.reply
+            if inChat { assistantNote(reply) } else { showToast(reply) }
+            return
+        }
+        if let job, job.isEmpty || job.utf8.count > 1800 || StudioActions.manualWorkflow(job) != nil {
+            answered = true
+            if inChat { assistantNote(StudioBridge.error) } else { showToast(StudioBridge.error,error:true) }
+            return
+        }
+        let literalNote = literalBatch != nil || (scope == nil && StudioPhrases.containsLiteralNote(job ?? text))
+        var kind: PlannerKind = literalNote ? .builtin : effectivePlannerKind
+        var settingsMatch = settingsCheck()
+        func current() -> Bool {
+            guard !Task.isCancelled, documentEpoch == epoch else { return false }
+            guard revision == version, settingsMatch() else {
+                showToast("工程或模型设置已更改，这次结果未应用。", error: true)
+                return false
+            }
+            return true
+        }
+        var notice = ""
+        if scope != nil && !literalNote && kind != plannerKind {
+            answered = true
+            let message = "指定工具的编辑不会自动切换模型。请检查当前模型的配置或改用可用的模型。"
+            if inChat { assistantNote(message) } else { showToast(message,error:true) }
+            return
+        }
+        if !literalNote && kind != plannerKind {
+            let reason = plannerKind == .cloud ? "请先填写云端密钥。" : "端侧模型暂不可用。"
+            guard inChat else { showToast(reason, error: true); return }
+            notice = reason + "已改用内置指令。"
+        }
+        if kind == .cloud {
+            if detecting && cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showToast("正在探测模型，请完成后再发送。")
+                return
+            }
+            if let selected = await ensureCloudModel() {
+                // Detection can legitimately resolve Auto to a specific protocol.
+                settingsMatch = settingsCheck()
+                resolvedCloudModel = selected
+            } else {
+                guard current() else { return }
+                if scope != nil {
+                    answered = true
+                    let message = "未找到可用模型。指定工具的编辑不会自动切换模型。"
+                    if inChat { assistantNote(message) } else { showToast(message,error:true) }
+                    return
+                }
+                guard inChat else { showToast("未找到可用模型，请检查设置。", error: true); return }
+                kind = .builtin
+                notice = "未找到可用模型，已改用内置指令。"
+            }
+        }
+        guard current() else { return }
+        let lower = text.lowercased()
+        let sequential = inChat && !literalNote && ["然后", "接着", "再", "之后", "随后", "最后", "说完", "做完", "then", "after that"].contains { lower.contains($0) }
+        let blockStart = inChat && scope == nil && !routed ? (sequential ? lastPlanEnd : lastPlanStart) : playhead
+        var context = PlannerContext(project: project, at: blockStart)
+        context.studioHints.insert(contentsOf: StudioDiscovery.namedHints(for: text, in: project), at: 0)
+        context.addEditorSelection(project, layerID: selection.layerID, point: selectedPoint, at: blockStart)
+        context.scene = SceneSummary.describe(project)
+        if let receipt = lastStudioReceipt, receipt.matches(epoch,version) {
+            context.studioHints.insert(receipt.hint,at:0)
+        }
+        addPictureHints(to:&context, followUp:qcFollowUp)
+        let attempts = inChat && scope == nil && !routed ? 3 : 1
+
+        func finish(_ reply: String, error: Bool = false, presets: [String] = []) {
+            let message = notice.isEmpty ? reply : notice + "\n" + reply
+            answered = true
+            if inChat {
+                assistantNote(message)
+                let next = ChatPlanner.suggestions(after: presets)
+                if !next.isEmpty { suggestions = next }
+            } else {
+                showToast(message, error: error)
+            }
+        }
+
+        for pass in 0..<attempts {
+            guard current() else { return }
+            var plan: PlanSpec
+            do {
+                if let literalBatch {
+                    plan = literalBatch
+                } else if let job, kind != .cloud {
+                    let response = try await chatPlanner(kind).plan(prompt:job,context:context)
+                    plan = StudioToolScope(ids:response.actions.map(\.preset),body:job).checked(response)
+                } else if let scope, kind == .builtin {
+                    plan = scope.checked(try await chatPlanner(kind).plan(prompt:scope.body, context:context))
+                } else {
+                    plan = try await chatPlanner(kind).plan(prompt:text, context:context)
+                }
+            } catch {
+                guard current(), !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+                let message = planningError(error)
+                DiagLog.error("AI", "\(kind.rawValue): \(message)")
+                if kind != .builtin && pass + 1 < attempts {
+                    kind = .builtin
+                    context.feedback = []
+                    notice = message + "已改用内置指令。"
+                    continue
+                }
+                finish(message, error: true)
+                return
+            }
+            guard current() else { return }
+            DiagLog.note("AI", "\(kind.rawValue) · 第 \(pass + 1) 次 · \(plan.actions.count) 个动作")
+            let retry = kind != .builtin && pass + 1 < attempts
+            if plan.actions.isEmpty {
+                // A legitimate answer or clarifying question must not trigger another billable request.
+                if !plan.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    finish(scope == nil ? plan.reply : "未应用工程改动。\n" + plan.reply)
+                } else if retry {
+                    context.feedback = ["No actions matched. Return a complete plan, or a clarifying reply."]
+                    continue
+                } else {
+                    finish(inChat ? misunderstood() : "没有识别到动作。" + (kind == .builtin ? " " + BuiltInPlanner.helpText : ""), error: true)
+                }
+                return
+            }
+
+            if let scope, !scope.permits(plan) { finish(StudioToolScope.refused,error:true); return }
+            if job != nil, kind == .cloud, !plan.clearFirst, plan.actions.count == 1,
+               let only = plan.actions.first, StudioDirectory.single.values.contains(only) {
+                finish(presentStudioHandoff(only,inChat:inChat))
+                return
+            }
+            if routed && !StudioBridge.allowed(plan) { finish(StudioBridge.error,error:true); return }
+            if scope == nil && !routed && inChat && !literalNote && (lower.contains("从头") || lower.contains("重新做")) { plan.clearFirst = true }
+            let review = StudioReview.required(plan, explicit: routed || scope != nil || input.preview || qcFollowUp != nil, project: project)
+            if review && plan.actions.contains(where: { ActionApplier.appPresets.contains($0.preset) }) {
+                finish("预演只支持当前工程的编辑。请将导出、文件操作等分开发送。", error: true)
+                return
+            }
+            let creating = plan.actions.first { $0.preset == "project" && $0.text.lowercased() == "new" }
+            let base: Project
+            if let creating {
+                // Never apply a combined “new project + edit” to the previous document.
+                guard let fresh = Self.chatDocument(creating.shape) else {
+                    finish("未找到对应的工程模板，后续操作未执行。", error: true)
+                    return
+                }
+                base = fresh
+                plan.actions.removeAll { $0.preset == "project" && $0.text.lowercased() == "new" }
+            } else {
+                base = project
+            }
+            let at = creating != nil || (inChat && plan.clearFirst) ? 0 : blockStart
+            if routed || scope != nil {
+                for action in plan.actions where action.preset == "remove" {
+                    let hits = base.layers.filter { $0.name == action.target }.count + base.bones.filter { $0.name == action.target }.count
+                    let resolved = TargetResolver.bone(action.target,in:base)?.name ??
+                        TargetResolver.layer(action.target,in:base)?.name
+                    guard hits == 1, resolved == action.target else { finish("请指定唯一且完整的待删除名称。",error:true); return }
+                }
+            }
+            let prepared = await PreparedPlan.prepareForEditor(plan, project: base, at: at)
+            guard current() else { return }
+            if let failure = prepared.failure {
+                if retry && !plan.actions.contains(where: { $0.preset == "track_motion" || $0.preset == "vector_bucket" || StudioSequence.kind($0) != nil }) {
+                    context.feedback = prepared.report.items.map { "\($0.action.preset): \($0.status)" }
+                    continue
+                }
+                finish(failure, error: true)
+                return
+            }
+            guard current() else { return }
+            if review {
+                guard let staged = StudioReview(prepared, original: base, epoch: epoch, revision: version,
+                                                request: text, at: at, inChat: inChat, wasPlaying: isPlaying)
+                else { finish("无法验证预演工程，原动画没有改动。", error: true); return }
+                pause()
+                answered = true
+                pendingStudioReview = staged
+                if !notice.isEmpty {
+                    if inChat { assistantNote(notice) } else { showToast(notice) }
+                }
+                return
+            }
+            // There is no suspension between the final validation and the single commit.
+            if creating != nil {
+                guard createDocument(prepared.editedProject ?? base) else {
+                    finish("新建工程失败，后续操作未执行。", error: true)
+                    return
+                }
+                fitView()
+                play()
+            }
+            if let result = prepared.editedProject {
+                history.record(current: base, time: currentTime, label: text, coalesce: 0)
+                if creating == nil {
+                    project = result
+                    changed()
+                }
+                lastReport = prepared.report
+                lastPlan = prepared.scene
+                lastPlanStart = at
+                let end = max(at, prepared.report.end)
+                lastPlanEnd = prepared.scene.clearFirst || !inChat ? end : max(lastPlanEnd, end)
+                if inChat || !isPlaying { scrub(to: min(at, project.duration)) }
+                if inChat && !isPlaying { play() }
+            }
+
+            let notes = performChatEffects(prepared.effects, inChat: inChat)
+            var reply = plan.reply
+            if !inChat && prepared.editedProject != nil {
+                reply = "✓ " + (plan.title.isEmpty ? "已生成动画" : plan.title) + " · " + prepared.report.summary
+            } else if prepared.editedProject != nil && (reply.isEmpty || !prepared.effects.isEmpty) {
+                reply = ChatPlanner.summary(for: prepared.report)
+            }
+            // App-side results (save/export etc.) take precedence over model claims.
+            if !notes.isEmpty { reply = prepared.editedProject == nil ? notes : reply + "\n" + notes }
+            if creating != nil { reply = reply.isEmpty ? "新建好了，告诉我角色要做什么。" : "已新建工程。\n" + reply }
+            finish(reply.isEmpty ? "好的。" : reply, presets: plan.actions.map { $0.preset })
+            return
+        }
+    }
+
+    func finishStudioReview(_ review: StudioReview, apply: Bool) {
+        guard pendingStudioReview?.id == review.id else { return }
+        pendingStudioReview = nil
+        guard review.epoch == documentEpoch else { return }
+        func tell(_ message: String, error: Bool = false) {
+            if review.inChat { assistantNote(message) } else { showToast(message, error: error) }
+        }
+        guard apply else {
+            tell("已取消预演，没有应用改动。")
+            if review.wasPlaying && revision == review.revision { play() }
+            return
+        }
+        guard let result = review.accept(current: project, time: currentTime, epoch: documentEpoch,
+                                         revision: revision, history: &history) else {
+            tell("工程已更改，请重新预演。", error: true)
+            return
+        }
+        project = result
+        selectedKeys = TimelineEditing.validSelection(selectedKeys, in: result)
+        selectedPoint = nil
+        changed()
+        lastStudioReceipt = StudioReceipt(review,result:result,revision:revision)
+        lastReport = review.report
+        lastPlan = review.plan
+        lastPlanStart = review.at
+        let end = max(review.at, review.report.end)
+        lastPlanEnd = review.plan.clearFirst || !review.inChat ? end : max(lastPlanEnd, end)
+        // A timeline operation is not a transport command. In particular,
+        // editing a cue must not start playback on a previously silent device.
+        let quietEdit = review.plan.actions.contains {
+            StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
+                $0.preset == StudioDynamics.holdFrames.rawValue
+        }
+        scrub(to: quietEdit ? review.initialTime : min(review.at,result.duration))
+        if review.wasPlaying || (review.inChat && !quietEdit) { play() }
+        if review.inChat { suggestions = ChatPlanner.suggestions(after: review.plan.actions.map(\.preset)) }
+        let mixer = review.plan.actions.contains {
+            $0.preset == "audio_clip" || StudioSound(rawValue:$0.preset)?.changesMix == true
+        }
+        let shiftedAudio = review.plan.actions.contains { $0.preset == StudioTimeline.sequence.rawValue } &&
+                           review.original.audioArrangement != result.audioArrangement
+        tell(ChatPlanner.summary(for: review.report) + (mixer || shiftedAudio ? "音频编排待手动混音。" : "可一次撤销。"))
+    }
+
+    private static func chatDocument(_ rawShape: String) -> Project? {
+        switch rawShape.lowercased() {
+        case "blank": return SampleProject.blank()
+        case "cat": return SampleProject.character(.cat)
+        case "robot": return SampleProject.character(.robot)
+        case "blob", "": return SampleProject.character(.blob)
+        default:
+            var template = Project()
+            return SceneTemplates.instantiate(rawShape.lowercased(), into: &template) ? template : nil
+        }
     }
 
     func scheduleReplyHide() {
+        let messageID = chatMessages.last?.id
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 9_000_000_000)
-            guard let self, !self.chatBusy else { return }
+            guard let self, !Task.isCancelled, !self.chatBusy, self.chatMessages.last?.id == messageID else { return }
             self.showReplyCard = false
         }
     }
@@ -148,97 +466,146 @@ extension AppModel {
     }
 
     func misunderstood() -> String {
-        "这句我还没学会。可以这样说：让角色挥挥手 / 跳个舞 / 走路 / 笑一下 / 换成夜空背景 / 下雪 / 加个标题「你好」/ 时长改成 8 秒 / 导出 GIF / 保存。\n（在设置里连上 AI 模型后，怎么说都行）"
+        "这句我还没学会。可以这样说：让角色挥挥手 / 跳个舞 / 走路 / 笑一下 / 换成夜空背景 / 下雪 / 加个标题「你好」/ 时长改成 8 秒 / 导出 GIF / 保存。\n（连接 AI 模型后，可以理解更多表达；可执行范围以当前工具与确认页为准。）"
     }
 
     /// Things the planner asks the app itself to do (files, export, undo, projects).
-    func performChatEffects(_ effects: [ActionSpec]) async -> String {
+    func performChatEffects(_ effects: [ActionSpec], inChat: Bool = true) -> String {
+        if let handoff = effects.first(where: { StudioLocalEffect.ids.contains($0.preset) || $0.preset == StudioDesk.id || $0.preset == "studio_tool" || $0.preset == "inspect_stage" || StudioSequence.kind($0) != nil || StudioSequence.isEXRImport($0) }) {
+            guard effects.count == 1 else { return "请单独发起检查、导入或序列导出。" }
+            return presentStudioHandoff(handoff, inChat: inChat)
+        }
         var notes: [String] = []
         for e in effects {
             switch e.preset {
             case "undo":
                 let had = history.canUndo
                 undo()
-                if had { notes.append("已撤销上一步。") }
+                notes.append(had ? "已撤销上一步。" : "没有可以撤销的操作。")
             case "redo":
                 let had = history.canRedo
                 redo()
-                if had { notes.append("已恢复。") }
+                notes.append(had ? "已恢复。" : "没有可以恢复的操作。")
             case "export":
-                let want = e.shape.lowercased()
-                let f: ExportFormat = want == "png" ? .pngSequence : (ExportFormat.allCases.first { $0.rawValue == want } ?? .mp4)
+                if renderQueue.isRunning {
+                    notes.append("渲染队列正在运行，请稍后再导出。")
+                    continue
+                }
+                let want = e.shape.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard let f = ExportFormat.allCases.first(where: { $0.rawValue.lowercased() == want }), !f.isSequence else {
+                    notes.append("未识别导出格式。"); continue
+                }
                 var o = ExportOptions()
                 o.format = f
+                o.fps = max(1, min(60, project.fps))
                 if f.isAnimated { o.fps = 15; o.scale = f == .gif ? 0.5 : 0.75 }
-                if exportTask != nil { exportTask?.cancel(); exportTask = nil }
+                if exportTask != nil { notes.append("已有导出任务运行中。"); continue }
                 startExport(options: o)
                 DiagLog.note("导出", "开始 \(f.title)")
                 notes.append(f.isAnimated ? "正在生成\(f.title) 动图，好了点右上角的分享。" : "正在导出\(f.title)，好了点右上角的分享。")
             case "project":
                 let op = e.text.lowercased()
                 if op == "save" {
-                    saveCurrentDocument()
-                    DiagLog.note("工程", "已保存 \(documentName)")
-                    notes.append("工程已保存。")
+                    notes.append(saveCurrentDocument() ? "工程已保存到本机。" : "原工程未保存，请查看提示。")
                 } else if op == "open" {
                     showChatProjects = true
                     notes.append("挑一个工程打开。")
                 } else {
-                    let shape = e.shape.lowercased()
-                    pause()
-                    if SceneTemplates.all().contains(where: { $0.id == shape }) { newDocumentFromTemplate(shape) }
-                    else { newDocument(["cat", "robot", "blank", "blob"].contains(shape) ? shape : "blob") }
-                    lastPlanStart = 0; lastPlanEnd = 0
-                    fitView()
-                    play()
-                    DiagLog.note("工程", "新建 \(shape)")
-                    notes.append("新建好了，告诉我角色要做什么。")
+                    notes.append("未识别工程操作，未新建或替换工程。")
                 }
+            case "cutout":
+                if !e.target.isEmpty {
+                    guard let layer = TargetResolver.layer(e.target, in: project), layer.kind == .image else {
+                        notes.append("未找到要去背景的图像图层。")
+                        continue
+                    }
+                    selection = .layer(layer.id)
+                }
+                let before = revision
+                cutoutSelected()
+                notes.append(revision == before ? "未能去背景，请检查图层与主体。" : "已去掉背景。")
             case "import":
                 chatImportKind = e.shape.lowercased()
                 notes.append("选一个文件，我来处理。")
             case "say":
                 if !e.text.isEmpty { notes.append(e.text) }
             case "speak":
-                speechQueue.append((text: e.text, at: e.start, style: (e.hint + " " + e.target + " " + e.shape).lowercased()))
+                guard !e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    notes.append("没有可朗读的台词。")
+                    continue
+                }
+                let start = e.start.isFinite ? max(0, min(600, e.start)) : 0
+                speechQueue.append((text: e.text, at: start, style: (e.hint + " " + e.target + " " + e.shape).lowercased()))
                 let line = e.text.count > 16 ? String(e.text.prefix(16)) + "…" : e.text
                 notes.append("让它说「\(line)」。")
             case "help":
-                notes.append("我能让角色做几十种动作、换背景、加文字道具和粒子、调镜头、改时长、改颜色大小位置，还能导出 GIF / 视频 / PSD。\n直接说想要什么就行。")
+                notes.append("输入「工具清单」可查看三维镜头、多节 IK、点群变形、曝光表、液态形状、运动跟踪、面捕校准、Lua 和 Moho 交换入口。我能让角色做几十种动作、换背景、加文字道具和粒子、调镜头、改时长、改颜色大小位置，还能导出 GIF / 视频 / PSD。\n直接说想要什么就行。")
             case "again":
                 if !lastPlan.actions.isEmpty {
-                    history.record(current: project, time: currentTime, label: "再来一次")
-                    let rep = ActionApplier.apply(lastPlan, to: &project, at: lastPlanEnd)
+                    guard !StudioReview.required(lastPlan, explicit: false, project: project) else {
+                        notes.append("这类编辑需要先预演，请重新发送原指令。")
+                        continue
+                    }
+                    var repeatPlan = lastPlan
+                    repeatPlan.clearFirst = false
+                    let repeatEdit = PreparedPlan(repeatPlan, project: project, at: lastPlanEnd)
+                    guard let result = repeatEdit.editedProject else {
+                        notes.append(repeatEdit.failure ?? "没有可重复的动作。")
+                        continue
+                    }
+                    history.record(current: project, time: currentTime, label: "再来一次", coalesce: 0)
+                    project = result
+                    lastReport = repeatEdit.report
                     lastPlanStart = lastPlanEnd
-                    lastPlanEnd = max(lastPlanEnd, rep.end)
+                    lastPlanEnd = max(lastPlanEnd, repeatEdit.report.end)
                     changed()
                     scrub(to: lastPlanStart)
                     if !isPlaying { play() }
                     notes.append("又来了一遍。")
-                }
+                } else { notes.append("还没有可以重复的动作。") }
             case "speed":
                 var a = e
+                a.preset = "retime"
                 if a.value <= 0 { a.value = 1.5 }
-                let from = lastPlanStart, to = max(lastPlanStart + 0.1, lastPlanEnd)
-                if to > from + 0.05 {
-                    history.record(current: project, time: currentTime, label: "变速")
+                let from = e.to > e.from ? e.from : lastPlanStart
+                let to = e.to > e.from ? e.to : lastPlanEnd
+                if to > from {
                     a.from = from; a.to = to
                     var one = PlanSpec()
                     one.actions = [a]
-                    _ = ActionApplier.apply(one, to: &project, at: 0)
+                    let edit = PreparedPlan(one, project: project, at: 0)
+                    guard let result = edit.editedProject else { notes.append("变速范围或倍数无效。"); continue }
+                    history.record(current: project, time: currentTime, label: "变速", coalesce: 0)
+                    project = result
+                    lastPlanStart = from
                     lastPlanEnd = from + (to - from) / a.value
                     changed()
                     scrub(to: from)
                     if !isPlaying { play() }
                     notes.append(a.value < 1 ? "放慢了。" : "加快了。")
-                }
+                } else { notes.append("请先添加要变速的动作。") }
             default: break
             }
         }
         if !speechQueue.isEmpty {
             let queue = speechQueue
             speechQueue = []
-            Task { for item in queue { await speak(item.text, at: item.at, style: item.style) } }
+            let epoch = documentEpoch, previous = speechTask, ticket = UUID()
+            speechTicket = ticket
+            speechTask = Task { @MainActor [weak self] in
+                // A finished task must release the mixer/export lock. An older
+                // job finishing must never clear its queued successor.
+                defer {
+                    if let self, self.documentEpoch == epoch, self.speechTicket == ticket {
+                        self.speechTask = nil
+                    }
+                }
+                await previous?.value
+                for item in queue {
+                    guard let self, !Task.isCancelled, self.documentEpoch == epoch else { return }
+                    await self.speak(item.text, at: item.at, style: item.style)
+                }
+            }
         }
         return notes.joined(separator: "\n")
     }
@@ -263,44 +630,70 @@ extension AppModel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showAdvanced = true }
         case "tour": showOnboarding = true
         case "log": showDiagLog = true
+        case "history": showChatLog = true
+        case "projects": showChatProjects = true
         default: if wasPlayingBeforeSettings { play() }
         }
     }
 
     // MARK: Cloud model auto-detection
 
+    func invalidateCloudModels() {
+        detectedModels = []
+        resolvedCloudModel = ""
+        cloudStatus = ""
+    }
+
     /// Asks the endpoint for its model list (trying both protocols when the choice is "auto").
     @discardableResult
     func detectCloudModels() async -> Bool {
-        guard !detecting else { return false }
-        guard !cloudAPIKey.isEmpty, !cloudBaseURL.trimmingCharacters(in: .whitespaces).isEmpty else {
+        guard !detecting, !Task.isCancelled else { return false }
+        guard !cloudAPIKey.isEmpty, !cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             cloudStatus = "先填写地址和 API Key。"
             return false
         }
         detecting = true
         defer { detecting = false }
-        let attempts: [CloudProvider] = cloudProvider == .auto ? [.openAI, .anthropic] : [cloudProvider]
+        let matches = settingsCheck()
+        let primary = CloudProvider.resolved(cloudProvider, baseURL: cloudBaseURL)
+        let attempts: [CloudProvider] = cloudProvider == .auto ? [primary, primary == .openAI ? .anthropic : .openAI] : [cloudProvider]
         for candidate in attempts {
+            guard matches(), !Task.isCancelled else { return false }
             guard let req = CloudWire.modelsRequest(provider: candidate, baseURL: cloudBaseURL, apiKey: cloudAPIKey) else { continue }
-            guard let (data, response) = try? await URLSession.shared.data(for: req),
-                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+            let data: Data, response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: req)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return false }
+                continue
+            }
+            guard matches(), !Task.isCancelled else { return false }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
             let models = CloudWire.parseModels(data: data)
             if models.isEmpty { continue }
+            // Preserve Auto when the default protocol works. A provider change invalidates the old cache.
+            if cloudProvider == .auto && candidate != primary { cloudProvider = candidate }
             detectedModels = models
-            if cloudProvider == .auto { cloudProvider = candidate }
-            cloudStatus = "找到 \(models.count) 个模型" + (cloudModel.isEmpty ? "，自动选用 \(CloudWire.pickModel(models) ?? "")" : "")
-            DiagLog.note("云端", "\(candidate.rawValue): 找到 \(models.count) 个模型" + (cloudModel.isEmpty ? " · 自动选用 \(CloudWire.pickModel(models) ?? "")" : ""))
+            cloudStatus = "找到 \(models.count) 个模型"
+            if cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                cloudStatus += CloudWire.pickModel(models).map { "，自动选用 \($0)" } ?? "，请手动选择对话模型。"
+            }
+            DiagLog.note("云端", "\(candidate.rawValue): 找到 \(models.count) 个模型")
             savePlannerSettings()
             return true
         }
+        guard matches(), !Task.isCancelled else { return false }
         cloudStatus = "没探测到模型：检查地址和 Key，或直接手填模型名。"
-        DiagLog.note("云端", "没探测到模型 · \(attempts.map { $0.rawValue }.joined(separator: "/")) · \(cloudBaseURL)")
+        DiagLog.note("云端", "没探测到模型 · \(attempts.map { $0.rawValue }.joined(separator: "/"))")
         return false
     }
 
     func ensureCloudModel() async -> String? {
-        if !cloudModel.trimmingCharacters(in: .whitespaces).isEmpty { return cloudModel }
-        if detectedModels.isEmpty { await detectCloudModels() }
+        let manual = cloudModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty { return manual }
+        if detectedModels.isEmpty {
+            guard await detectCloudModels() else { return nil }
+        }
         return CloudWire.pickModel(detectedModels)
     }
 

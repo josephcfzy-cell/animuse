@@ -44,18 +44,48 @@ extension AppModel {
 
     // MARK: - Layer look
 
-    func editEffects(_ edit: @escaping (inout LayerEffects) -> Void) {
+    /// The controls and the director agree on absolute, zero-based frame indices,
+    /// even when playback was stopped between frames or at the end of a clip.
+    var effectEditTime:Double {
+        let n = max(1,project.frameClock.count(seconds:project.duration) ?? 1)
+        let f = Int(exactly:floor(currentTime*project.frameRate + 1e-7)) ?? 0
+        return project.frameClock.seconds(min(n-1,max(0,f)))
+    }
+
+    func editEffects(_ edit: (inout LayerEffects) -> Void) {
         guard case .layer(let id) = selection else { return }
-        mutate { p in
-            guard let i = p.layerIndex(id) else { return }
-            var e = p.layers[i].effectSettings
-            edit(&e)
-            p.layers[i].effects = e.isActive ? e : nil
-        }
+        let t = effectEditTime
+        var draft = project
+        do {
+            try draft.changeLayerEffect(id,at:t) { try $0.edit(at:t,edit) }
+            guard draft != project else { return }
+            pause()
+            mutate(label:"调整图层效果") { $0 = draft }
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
+    func recordEffect(_ slot:LayerEffects.Slot,mode:LayerEffects.Segment,remove:Bool = false) {
+        guard case .layer(let id) = selection else { return }
+        let t = effectEditTime
+        var draft = project
+        do {
+            try draft.changeLayerEffect(id,at:t) { effects in
+                let key = effects.sampled(at:t).state(slot,at:t,mode:mode)
+                try effects.put(key,remove:remove)
+            }
+            guard draft != project else { return }
+            pause()
+            mutate(label:(remove ? "删除" : "记录") + slot.label + "键",coalesce:0) { $0 = draft }
+            scrub(to:t)
+        } catch { showToast(error.localizedDescription,error:true) }
     }
 
     func setTextContent(_ text: String) {
         guard case .layer(let id) = selection, let l = project.layer(id), let spec = l.text, !text.isEmpty else { return }
+        if l.pathFollow?.bend == true && (text.count > 2048 || text.contains(where: \.isNewline)) {
+            showToast("弯曲路径字幕支持最多 2048 个字符的单行文字。", error: true)
+            return
+        }
         mutate { p in
             guard let i = p.layerIndex(id) else { return }
             var s = spec
@@ -138,21 +168,22 @@ extension AppModel {
     func saveAction(named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
-        mutate { p in
-            let clip = ActionLibrary.save(p, name: trimmed, from: 0, to: p.duration)
-            p.actions = p.actionList.filter { $0.name != trimmed } + [clip]
-        }
+        do { try applyActionPlacement(.capture(name: trimmed, from: 0, to: project.duration)) }
+        catch { showToast(error.localizedDescription, error: true); return }
         showToast("已保存动作「\(trimmed)」(\(String(format: "%.1f", project.duration))s)")
     }
 
     func applyAction(named name: String) {
         guard let clip = project.actionList.first(where: { $0.name == name }) else { return }
-        mutate { p in ActionLibrary.apply(clip, to: &p, at: currentTime) }
+        do { try applyActionPlacement(.copy(clip: clip.id, at: currentTime)) }
+        catch { showToast(error.localizedDescription, error: true); return }
         showToast("已在 \(String(format: "%.2f", currentTime))s 应用「\(name)」")
     }
 
     func deleteAction(named name: String) {
-        mutate { p in p.actions = p.actionList.filter { $0.name != name } }
+        guard let clip = project.actionList.first(where: { $0.name == name }) else { return }
+        do { try applyActionPlacement(.deleteSource(clip.id)) }
+        catch { showToast(error.localizedDescription, error: true) }
     }
 
     func cycleAll(times: Int) {
@@ -165,16 +196,29 @@ extension AppModel {
     func attachAudioPlayer() {
         audioPlayer?.stop()
         audioPlayer = nil
-        guard let audio = project.audio else { waveform = nil; return }
-        let url = ProjectStore.audioDirectory.appendingPathComponent(audio.fileName)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        waveformTask?.cancel()
+        waveformTask = nil
+        guard let audio = project.audio, let url = ProjectStore.audioURL(fileName: audio.fileName) else {
+            waveform = nil
+            waveformAudio = nil
+            return
+        }
         audioPlayer = try? AVAudioPlayer(contentsOf: url)
         audioPlayer?.prepareToPlay()
+        if waveformAudio != audio {
+            waveform = nil
+            waveformAudio = audio
+        }
         if waveform == nil {
-            let duration = audio.duration
-            Task.detached(priority: .utility) { [weak self] in
-                let w = LipSync.waveform(url: url, buckets: 240, duration: duration)
-                await MainActor.run { self?.waveform = w }
+            let epoch = documentEpoch
+            waveformTask = Task.detached(priority: .utility) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let buckets = LipSync.waveform(url: url, buckets: 240, duration: audio.duration)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.documentEpoch == epoch, self.project.audio == audio else { return }
+                    self.waveform = buckets
+                }
             }
         }
     }

@@ -21,8 +21,15 @@ enum PhonemeLipSync {
     }
 
     static func requestAuthorization() async -> Bool {
-        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            SFSpeechRecognizer.requestAuthorization { status in cont.resume(returning: status == .authorized) }
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: return true
+        case .notDetermined:
+            return await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    continuation.resume(returning: status == .authorized)
+                }
+            }
+        default: return false
         }
     }
 
@@ -33,26 +40,28 @@ enum PhonemeLipSync {
     }
 
     static func transcribe(url: URL, locale: Locale = Locale(identifier: "zh-CN")) async throws -> [Visemes.Word] {
+        try Task.checkCancellation()
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
-            throw LipSyncError.cannotOpen
+            throw LipSyncError.speechUnavailable
         }
-        guard await requestAuthorization() else { throw LipSyncError.cannotOpen }
+        guard await requestAuthorization() else { throw LipSyncError.speechDenied }
+        try Task.checkCancellation()
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.shouldReportPartialResults = false
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = false }
-        let result: SFSpeechRecognitionResult = try await withCheckedThrowingContinuation { cont in
-            var finished = false
-            let task = recognizer.recognitionTask(with: request) { r, error in
-                if finished { return }
-                if let r { if r.isFinal { finished = true; cont.resume(returning: r) } }
-                else if let error { finished = true; cont.resume(throwing: error) }
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        let operation = VoiceOperation<SFSpeechRecognitionResult>()
+        let result = try await operation.run(timeout: 90, timeoutError: LipSyncError.recognitionTimedOut) { resolve in
+            let task = recognizer.recognitionTask(with: request) { result, error in
+                if let result, result.isFinal { resolve(.success(result)) }
+                else if let error { resolve(.failure(error)) }
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 90) {
-                if !finished { finished = true; task.finish(); cont.resume(throwing: LipSyncError.noAudio) }
-            }
+            return { task.cancel() }
         }
+        try Task.checkCancellation()
         let lang = ["zh": "zh", "ja": "ja", "ko": "ko", "es": "es"][String(locale.identifier.prefix(2))] ?? "en"
-        return result.bestTranscription.segments.map { seg in
+        let words = result.bestTranscription.segments.compactMap { seg -> Visemes.Word? in
+            guard seg.timestamp.isFinite, seg.timestamp >= 0, seg.duration.isFinite,
+                  !seg.substring.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let text: String
             switch lang {
             case "zh": text = toPinyin(seg.substring)
@@ -62,6 +71,8 @@ enum PhonemeLipSync {
             }
             return Visemes.Word(text: text, start: seg.timestamp, duration: max(0.08, seg.duration), language: lang)
         }
+        guard !words.isEmpty else { throw LipSyncError.noAudio }
+        return words
     }
 }
 
@@ -71,9 +82,9 @@ enum MaskProvider {
     /// One mask per subject: Vision foreground instances (iOS 17+), else connected components of the alpha.
     static func instanceMasks(_ image: CGImage) -> [ImageMask] {
         if let list = foregroundInstanceMasks(image), list.count > 1 { return list }
-        let rgba = rgbaBytes(image, maxSide: 128)
+        let (rgba, width, height) = rgbaBytes(image, maxSide: 128)
         guard !rgba.isEmpty else { return [] }
-        let alpha = ImageMask.fromRGBA(rgba, width: image.width, height: image.height)
+        let alpha = ImageMask.fromRGBA(rgba, width: width, height: height)
         let comps = MaskAnalyzer.components(alpha)
         return comps.isEmpty ? [alpha] : comps
     }
@@ -130,22 +141,23 @@ enum MaskProvider {
         ActionApplier.maskProvider = { layer, project in
             guard layer.kind == .image, let aid = layer.assetID, let asset = project.assets.first(where: { $0.id == aid }),
                   let image = VectorRasterizer.image(fromBase64: asset.pngBase64) else { return nil }
-            let rgba = rgbaBytes(image, maxSide: 128)
+            let (rgba, width, height) = rgbaBytes(image, maxSide: 128)
             guard !rgba.isEmpty else { return nil }
-            if hasTransparency(rgba) { return ImageMask.fromRGBA(rgba, width: image.width, height: image.height) }
+            if hasTransparency(rgba) { return ImageMask.fromRGBA(rgba, width: width, height: height) }
             if let fg = foregroundMask(image) { return fg }
             if let person = personMask(image) { return person }
-            return ImageMask.fromRGBA(rgba, width: image.width, height: image.height)
+            return ImageMask.fromRGBA(rgba, width: width, height: height)
         }
     }
 
-    static func rgbaBytes(_ image: CGImage, maxSide: Int) -> [UInt8] {
+    private static func rgbaBytes(_ image: CGImage, maxSide: Int) -> ([UInt8], Int, Int) {
         let scale = min(1.0, Double(maxSide) / Double(max(image.width, image.height)))
         let w = max(1, Int(Double(image.width) * scale)), h = max(1, Int(Double(image.height) * scale))
-        return VectorRasterizer.withRGBAContext(width: w, height: h) { ctx in
+        let bytes = VectorRasterizer.withRGBAContext(width: w, height: h) { ctx in
             ctx.interpolationQuality = .medium
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
+        return (bytes, w, h)
     }
 
     static func hasTransparency(_ rgba: [UInt8]) -> Bool {

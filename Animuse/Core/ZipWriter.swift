@@ -7,20 +7,37 @@ public final class ZipWriter {
     private let handle: FileHandle
     private var entries: [Entry] = []
     private var offset: UInt32 = 0
+    private var directoryBytes: UInt64 = 0
     private var finished = false
     public private(set) var fileCount = 0
 
     public init(url: URL) throws {
-        _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-        guard let h = try? FileHandle(forWritingTo: url) else { throw ZipError.cannotOpen }
+        guard FileManager.default.createFile(atPath: url.path, contents: nil),
+              let h = try? FileHandle(forWritingTo: url) else { throw ZipError.cannotOpen }
         handle = h
     }
 
-    public enum ZipError: Error { case cannotOpen, writeFailed, alreadyFinished }
+    public enum ZipError: LocalizedError {
+        case cannotOpen, writeFailed, alreadyFinished, exceedsZIP32
+        public var errorDescription: String? {
+            switch self {
+            case .cannotOpen: return "无法创建 ZIP 文件。"
+            case .writeFailed: return "ZIP 写入失败，请检查剩余空间。"
+            case .alreadyFinished: return "ZIP 文件已关闭。"
+            case .exceedsZIP32: return "文件大小、名称或条目数量超出 ZIP 格式限制。"
+            }
+        }
+    }
 
     public func add(name: String, data: Data, date: Date = Date()) throws {
         guard !finished else { throw ZipError.alreadyFinished }
         let nameData = Data(name.utf8)
+        // ZIP32 only. Account for the directory and footer *before* writing
+        // this frame so large PNG sequences report an error instead of trapping.
+        let nextDirectoryBytes = directoryBytes + 46 + UInt64(nameData.count)
+        let nextOffset = UInt64(offset) + 30 + UInt64(nameData.count) + UInt64(data.count)
+        guard nameData.count <= Int(UInt16.max), fileCount < Int(UInt16.max),
+              nextOffset + nextDirectoryBytes + 22 <= UInt64(UInt32.max) else { throw ZipError.exceedsZIP32 }
         let crc = ZipCRC32.checksum(data)
         let (dosTime, dosDate) = Self.dosDateTime(date)
         var header = Data()
@@ -36,13 +53,76 @@ public final class ZipWriter {
         header.appendLE(UInt16(nameData.count))
         header.appendLE(UInt16(0))           // extra length
         header.append(nameData)
-        header.append(data)
         do {
             try handle.write(contentsOf: header)
+            try handle.write(contentsOf: data)
         } catch { throw ZipError.writeFailed }
         entries.append(Entry(name: nameData, crc: crc, size: UInt32(data.count), offset: offset))
-        offset += UInt32(header.count)
+        offset = UInt32(nextOffset)
+        directoryBytes = nextDirectoryBytes
         fileCount += 1
+    }
+
+    /// Store a locally rendered movie without first loading the movie into
+    /// memory. A seekable output lets us fill in CRC32 without a descriptor,
+    /// so every entry remains compatible with the ordinary stored ZIP reader.
+    func add(name:String, streaming file:URL, date:Date = Date(),
+             progress:(Double) -> Void = { _ in }) throws {
+        guard !finished else { throw ZipError.alreadyFinished }
+        try Task.checkCancellation()
+        let attrs = try FileManager.default.attributesOfItem(atPath:file.path)
+        guard file.isFileURL, attrs[.type] as? FileAttributeType == .typeRegular,
+              let size = (attrs[.size] as? NSNumber)?.uint64Value else { throw ZipError.cannotOpen }
+        let n = Data(name.utf8)
+        let nextDirectory = directoryBytes + 46 + UInt64(n.count)
+        guard size <= UInt64(UInt32.max), n.count <= Int(UInt16.max), fileCount < Int(UInt16.max)
+        else { throw ZipError.exceedsZIP32 }
+        let nextOffset = UInt64(offset) + 30 + UInt64(n.count) + size
+        guard nextOffset + nextDirectory + 22 <= UInt64(UInt32.max) else { throw ZipError.exceedsZIP32 }
+        let source = try FileHandle(forReadingFrom:file)
+        defer { try? source.close() }
+        var header = Data()
+        let (time,day) = Self.dosDateTime(date)
+        header.appendLE(UInt32(0x04034b50))
+        header.appendLE(UInt16(20)); header.appendLE(UInt16(0x0800)); header.appendLE(UInt16(0))
+        header.appendLE(time); header.appendLE(day)
+        header.appendLE(UInt32(0)) // patched once after the last chunk
+        header.appendLE(UInt32(size)); header.appendLE(UInt32(size))
+        header.appendLE(UInt16(n.count)); header.appendLE(UInt16(0)); header.append(n)
+        var crc:UInt32 = 0xffffffff, written:UInt64 = 0
+        do {
+            try handle.write(contentsOf:header)
+            while written < size {
+                try Task.checkCancellation()
+                let count = Int(min(256 * 1024,size - written))
+                guard let data = try source.read(upToCount:count), !data.isEmpty else { throw ZipError.cannotOpen }
+                data.withUnsafeBytes { (bytes:UnsafeRawBufferPointer) in
+                    for b in bytes { crc = ZipCRC32.table[Int((crc ^ UInt32(b)) & 0xff)] ^ (crc >> 8) }
+                }
+                try handle.write(contentsOf:data)
+                written += UInt64(data.count)
+                progress(Double(written) / Double(size))
+            }
+            try Task.checkCancellation()
+            guard (try source.read(upToCount:1) ?? Data()).isEmpty else { throw ZipError.cannotOpen }
+            crc ^= 0xffffffff
+            var patch = Data(); patch.appendLE(crc)
+            try handle.seek(toOffset:UInt64(offset) + 14)
+            try handle.write(contentsOf:patch)
+            try handle.seek(toOffset:nextOffset)
+        } catch {
+            // Roll back this entry rather than leave the central-directory
+            // offsets pointing inside a cancelled movie.
+            do {
+                try handle.truncate(atOffset:UInt64(offset))
+                try handle.seek(toOffset:UInt64(offset))
+            } catch {
+                finished = true; try? handle.close(); throw ZipError.writeFailed
+            }
+            throw error
+        }
+        entries.append(Entry(name:n,crc:crc,size:UInt32(size),offset:offset))
+        offset = UInt32(nextOffset); directoryBytes = nextDirectory; fileCount += 1
     }
 
     public func finish() throws {

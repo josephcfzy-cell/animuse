@@ -1,0 +1,161 @@
+import SwiftUI
+
+/// Edits one local draft. Reordering a subtraction is significant; do not
+/// coalesce individual moves into project history until the user taps Save.
+struct MaskStackMenu: View {
+    @EnvironmentObject private var vm: AppModel
+    let layer: Layer
+    @State private var editing = false
+    var body: some View {
+        Menu {
+            if layer.jointPatch == nil {
+                Button { vm.pause(); editing = true } label: {
+                    Label("组合蒙版…", systemImage:"square.3.layers.3d")
+                }.accessibilityIdentifier("mask.stack.open")
+                if layer.maskLayerID != nil { Button("清除全部蒙版", role:.destructive) { vm.setMask(nil) } }
+                Menu("替换为单层蒙版") {
+                    ForEach(vm.project.sortedLayers.filter {
+                        $0.isRenderable && $0.kind != .particle && $0.maskLayerID == nil &&
+                        (layer.isolatedGroup != true || ($0.kind != .text && !$0.effectSettings.isActive)) &&
+                        $0.id != layer.id && $0.jointPatch == nil && !(($0.kind == .image || $0.kind == .text) && $0.hasCurvers)
+                    }) { m in Button(m.name) { vm.setMask(m.id) } }
+                }
+            }
+        } label: {
+            let count = layer.maskStencils.count
+            Text(count > 1 ? "\(count) 层" : layer.maskLayerID.flatMap { vm.project.layer($0)?.name } ?? "无")
+                .lineLimit(1)
+        }
+        .disabled(layer.jointPatch != nil)
+        .accessibilityIdentifier("mask.stack.menu")
+        .sheet(isPresented:$editing) { MaskStackEditor(layer:layer) }
+    }
+}
+
+private struct MaskStackEditor: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let layer: Layer
+    @State private var epoch: UUID?
+    @State private var entries: [MaskStencil] = []
+    @State private var original: [MaskStencil] = []
+    @State private var hide = false
+    @State private var error = ""
+
+    private var available: [Layer] {
+        let used = Set(entries.map(\.source))
+        let linked = Set(vm.project.linkedSceneList.flatMap { $0.layers.values })
+        return vm.project.sortedLayers.filter { candidate in
+            guard candidate.id != layer.id, !used.contains(candidate.id), !linked.contains(candidate.id),
+                  !candidate.effectSettings.isActive, candidate.maskLayerID == nil, candidate.jointPatch == nil else { return false }
+            return (candidate.kind == .vector && candidate.art?.isEmpty == false) ||
+                   (candidate.kind == .image && !candidate.hasCurvers && candidate.boundBoneIDs.count <= 1)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("内容", value:layer.name)
+                    Toggle("同时隐藏蒙版源", isOn:$hide).disabled(entries.isEmpty)
+                } footer: {
+                    Text("按从上到下的顺序合成。首项「添加」从全透明开始，首项「减去」或「相交」从完全显示开始。关闭源图层的眼睛仍可保留蒙版。")
+                }
+                ForEach(entries, id:\.source) { row in
+                    if let i = entries.firstIndex(where: { $0.source == row.source }) {
+                        section(row, index:i)
+                    }
+                }
+                Section {
+                    if entries.count < MaskStencil.limit {
+                        let choices = available
+                        Menu {
+                            ForEach(Array(choices.enumerated()),id:\.element.id) { index, source in
+                                Button("\(index + 1). \(source.name) · \(source.kind == .image ? "PNG" : "矢量")") {
+                                    entries.append(MaskStencil(source:source.id)); error = ""
+                                }
+                            }
+                        } label: {
+                            Label("添加蒙版源（\(entries.count)/\(MaskStencil.limit)）",systemImage:"plus.circle")
+                        }
+                        .accessibilityIdentifier("mask.stack.add")
+                        .disabled(choices.isEmpty)
+                        if choices.isEmpty { Text("没有可添加的本地矢量或未变形的 PNG 图层。").font(.footnote) }
+                    }
+                    if !entries.isEmpty { Button("清空列表",role:.destructive) { entries.removeAll() } }
+                    if !error.isEmpty { Text(error).foregroundStyle(.red).font(.footnote) }
+                } footer: { Text("反相作用于源图层的 Alpha，之后按强度合成。需要动态效果时，编辑源图层的透明度和位置关键帧。") }
+            }
+            .navigationTitle("组合蒙版")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("保存") { save() }.disabled(epoch == nil || (entries == original && !hide))
+                        .accessibilityIdentifier("mask.stack.save")
+                }
+            }
+            .onAppear {
+                if epoch == nil { epoch = vm.documentEpoch; original = layer.maskStencils; entries = original }
+            }
+            .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
+        }
+    }
+
+    private func section(_ row: MaskStencil, index i: Int) -> some View {
+        Section {
+            Picker("运算",selection:binding(row,\.operation)) {
+                ForEach(MaskStencil.Operation.allCases,id:\.self) { op in Text(op.label).tag(op) }
+            }.pickerStyle(.segmented)
+            Toggle("反相",isOn:binding(row,\.inverted))
+            if vm.project.layer(row.source)?.kind == .vector {
+                let fill = binding(row,\.excludeStrokes)
+                Toggle("排除描边",isOn:Binding(get:{ fill.wrappedValue == true },
+                                              set:{ fill.wrappedValue = $0 ? true : nil }))
+                    .accessibilityIdentifier("mask.stack.fillOnly." + row.source.uuidString)
+                if row.excludeStrokes == true {
+                    Text("仅采样填充，不会删除原画描边。无填充的线稿将得到透明蒙版。").font(.footnote)
+                }
+            }
+            HStack {
+                Text("强度")
+                Slider(value:binding(row,\.opacity),in:0...1,step:0.01)
+                Text(row.opacity,format:.percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            HStack {
+                Button("上移") { move(row.source, by:-1) }.disabled(i == 0)
+                Button("下移") { move(row.source, by:1) }.disabled(i == entries.count-1)
+                Spacer()
+                Button("移除",role:.destructive) { entries.removeAll { $0.source == row.source } }
+            }.buttonStyle(.borderless)
+        } header: {
+            Text("\(i+1). \(vm.project.layer(row.source)?.name ?? "素材缺失")")
+        }
+    }
+
+    private func binding<T>(_ row: MaskStencil, _ key: WritableKeyPath<MaskStencil,T>) -> Binding<T> {
+        Binding(get: { (entries.first { $0.source == row.source } ?? row)[keyPath:key] }, set: { value in
+            if let i = entries.firstIndex(where: { $0.source == row.source }) { entries[i][keyPath:key] = value }
+        })
+    }
+    private func move(_ id: UUID, by delta:Int) {
+        if let i = entries.firstIndex(where: { $0.source == id }), entries.indices.contains(i+delta) { entries.swapAt(i,i+delta) }
+    }
+    private func save() {
+        guard vm.documentEpoch == epoch, vm.project.layer(layer.id)?.maskStencils == original else {
+            error = "图层已经更改，请取消后重新打开。"; return
+        }
+        var next = vm.project
+        do {
+            let edit: MaskStackEdit.Edit = entries.isEmpty ? .clear(target:layer.id) : .set(target:layer.id,entries:entries)
+            try MaskStackEdit.apply(edit,in:&next)
+            if hide {
+                let ids = Set(entries.map(\.source))
+                for i in next.layers.indices where ids.contains(next.layers[i].id) { next.layers[i].visible = false }
+            }
+            vm.mutate(label:"组合蒙版",coalesce:0) { $0 = next }
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}

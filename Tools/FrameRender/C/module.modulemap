@@ -1,0 +1,4 @@
+module AnimuseSVGHost [system] {
+    header "SVGHost.h"
+    export *
+}

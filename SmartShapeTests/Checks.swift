@@ -1,0 +1,308 @@
+let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+var checks = 0
+func check(_ condition: Bool, _ message: String = "", line: Int = #line) {
+    if !condition { fatalError("Smart dials \(line): \(message)") }
+    checks += 1
+}
+func near(_ actual: Double, _ expected: Double, line: Int = #line) {
+    check(abs(actual - expected) < 0.00001, "got \(actual), expected \(expected)", line: line)
+}
+func near(_ actual: Vec2, _ expected: Vec2, line: Int = #line) {
+    check(actual.distance(to: expected) < 0.00001, "got \(actual), expected \(expected)", line: line)
+}
+func reject(_ body: () throws -> Void, line: Int = #line) {
+    do { try body(); fatalError("accepted invalid dial \(line)") } catch { checks += 1 }
+}
+func stage(_ name: String) -> Project {
+    var p = Project(name: name)
+    p.canvasWidth = 320; p.canvasHeight = 192; p.fps = 24; p.duration = 2.25
+    p.transparentBackground = false; p.backgroundHex = "#0A1530"
+    return p
+}
+func drawing(_ name: String, _ shapes: [VectorShape], order: Int = 0) -> Layer {
+    let v = VectorArt(shapes: shapes)
+    return Layer(name: name, kind: .vector, order: order, art: v, pivot: v.bounds.center, bounds: v.bounds)
+}
+func publish(_ project: Project, _ name: String, frames: [Int]) throws {
+    let url = out.appendingPathComponent(name + ".animuse-pack")
+    try ProjectPack.save(project, audioURL: nil, to: url)
+    let read = try ProjectPack.load(Data(contentsOf: url)).0
+    check(read == project, "project-pack roundtrip")
+    let page = HTMExport.encode(project: read, audio: nil, options: .init(fps: project.fps))
+    check(page.contains("ANIMUSE-RUNTIME-END"))
+    try Data(page.utf8).write(to: out.appendingPathComponent(name + ".html"))
+    for f in frames {
+        let data = try StandaloneSVG.encode(read, time: Double(f)/Double(project.fps))
+        try data.write(to: out.appendingPathComponent("\(name)-\(f).svg"))
+    }
+}
+func sample(_ p: Project, _ time: Double, _ index: Int = 0) -> [ArtPoint] {
+    let pose = Pose(project: p, time: time)
+    return PointEditing.points(in: VectorPointPose(layer: p.layers[index], pose: pose)!.posed)
+}
+
+let rectangle = VectorShape(fillHex: "#FFD851", commands: Shapes.polygon([Vec2(48,68), Vec2(160,68), Vec2(160,108), Vec2(48,108)]))
+let slat = drawing("Slat", [rectangle])
+let width = Bone(name: "Width", head: Vec2(18,148)), lift = Bone(name: "Lift", head: Vec2(18,172))
+let a = width.id, b = lift.id, id = slat.id
+var legacy = stage("Twin dials")
+legacy.layers = [slat]
+legacy.bones = [width, lift]
+let old = try JSONEncoder().encode(legacy)
+check(!String(decoding: old, as: UTF8.self).contains("smartShapes"))
+check(!String(decoding: old, as: UTF8.self).contains("smartChannels"))
+check(try ProjectFile.decode(old) == legacy)
+let vm = AppModel()
+vm.project = legacy
+let epoch = vm.documentEpoch
+reject { try vm.commitSmartDial("stale", epoch: UUID(), revision: 0) { $0.layers = [] } }
+reject { try vm.commitSmartDial("stale", epoch: epoch, revision: 1) { $0.layers = [] } }
+reject {
+    try vm.commitSmartDial("abort", epoch: epoch, revision: 0) { p in
+        try p.setSmartShape(layerID: id, driver: a, angle: 32, indices: [1], deltas: [Vec2(20,0)])
+        try p.keySmartDriver(driver: a, angle: -500, time: 0)
+    }
+}
+check(vm.project == legacy && !vm.paused && vm.history.undoStack.isEmpty)
+try vm.commitSmartDial("signed", epoch: epoch, revision: 0) { p in
+    try p.setSmartShape(layerID: id, driver: a, angle: 60, indices: [1,2], deltas: [Vec2(40,0), Vec2(40,0)], strength: 2)
+    try p.setSmartShape(layerID: id, driver: a, angle: -60, indices: [1,2], deltas: [Vec2(-20,0), Vec2(-20,0)])
+    try p.setSmartShape(layerID: id, driver: a, angle: 30, indices: [1], deltas: [Vec2(2,0)])
+    try p.setSmartShape(layerID: id, driver: a, angle: 30, indices: [1,2], deltas: [Vec2(30,0), Vec2(30,0)])
+    try p.setSmartShape(layerID: id, driver: b, angle: 40, indices: [0,1,2], deltas: [Vec2(0,-32), Vec2(12,-32), Vec2(12,0)])
+    try p.keySmartDriver(driver: a, angle: -60, time: 0)
+    try p.keySmartDriver(driver: a, angle: 60, time: 2)
+    try p.keySmartDriver(driver: b, angle: 40, time: 2)
+}
+let rig = vm.project
+check(vm.paused && vm.revision == 1 && vm.history.undoStack.count == 1)
+check(vm.history.undo(current: rig, time: 0)?.0 == legacy)
+check(vm.history.redo(current: legacy, time: 0)?.0 == rig)
+check(rig.layers[0].smartShapes![0].stops.map(\.angle) == [-60, 30, 60])
+check(rig.layers[0].samplesVectorGeometry && !rig.layers[0].hasPointKeys && rig.layers[0].art == slat.art)
+check(AnimatedLayerIndex(rig).authored.contains(id))
+check(TraceSettings(mode: .selectedKeys).samples(in: rig, at: 1, count: 2, layerID: id).map(\.time).sorted() == [0,2])
+for f in Array(0...48) + [26,0,48,24] {
+    let t = Double(f) / 24
+    let pose = Pose(project: rig, time: t)
+    let source = rig.layers[0]
+    let sample = VectorPointPose(layer: source, pose: pose)!
+    let points = PointEditing.points(in: sample.posed)
+    let dx = t < 1 ? (t - 1)*20 : t < 1.5 ? (t - 1)*60 : 30+(t - 1.5)*100
+    near(points[0].position, Vec2(48,68-16*t))
+    near(points[1].position, Vec2(160+dx+6*t,68-16*t))
+    near(points[2].position, Vec2(160+dx+6*t,108))
+    near(points[3].position, Vec2(48,108))
+    check(sample.local == source.art && source.art == slat.art)
+    near(source.posedDrawingBounds(pose).maxX,161+dx+6*t)
+    let render = RenderInputs.pointFrame(layer: source, pose: pose)!
+    check(render.art == sample.posed && render.boneIDs.isEmpty && render.bounds == sample.posed.bounds)
+    for (rest, shown) in zip(PointEditing.points(in: sample.local), points) {
+        near(sample.localTarget(shown.position, for: shown.ref)!, rest.position)
+    }
+}
+try publish(rig,"calibration",frames:[0,12,24,36,48])
+var mask = rig
+mask.layers[0].visible = false
+let panel = VectorShape(fillHex:"#56EED8",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:320,maxY:192)))
+var matte = drawing("Paper", [panel], order: 1)
+matte.maskLayerID = id
+mask.layers.append(matte)
+try publish(mask,"matte",frames:[0,12,24,36,48])
+
+// Compound authored point keys, constraints, translation, skin and drag inversion.
+var keyed = rig
+let warp = slat.art!.transformed(by: .translation(Vec2(12, 9)))
+try keyed.layers[0].keyVectorArt(warp, at: 2, easing: .linear)
+let capturedKeys = keyed.layers[0].pointAnimation
+keyed.layers[0].boundBoneIDs = [a]
+keyed.layers[0].bindingMode = .rigid
+keyed.layers[0].anim.x.setKey(time: 0, value: 32)
+keyed.layers[0].anim.rotation.setKey(time: 0, value: 13)
+for f in 0...48 {
+    let t = Double(f) / 24
+    let pose = Pose(project: keyed, time: t)
+    let v = VectorPointPose(layer: keyed.layers[0], pose: pose)!
+    let visible = PointEditing.points(in: v.canvas)
+    let local = PointEditing.points(in: v.local)
+    let raw = sample(rig,t)
+    for i in visible.indices {
+        let expected = pose.skinMatrix(forBone:a).apply(raw[i].position + Vec2(12,9)*(t/2))
+        near(visible[i].position, v.world.apply(expected))
+        near(v.localTarget(visible[i].position, for: visible[i].ref)!, local[i].position)
+    }
+}
+check(keyed.layers[0].pointAnimation == capturedKeys && keyed.layers[0].art == slat.art)
+var limited = rig
+limited.bones[0].constraints = AngleConstraint(minDeg: -15, maxDeg: 20)
+near(sample(limited,0)[1].position.x, 155)
+near(sample(limited,2)[1].position.x, 192)
+let unchanged = limited
+reject { try limited.keySmartDriver(driver:a, angle:60, time:1) }
+check(limited == unchanged)
+var fast = legacy
+fast.fps = 120
+try fast.keySmartDriver(driver:a, angle:15, time:1/120)
+try fast.keySmartDriver(driver:a, angle:30, time:2/120)
+let priorID = fast.bones[0].anim.rotation.keys[1].id
+try fast.keySmartDriver(driver:a, angle:17, time:1/120)
+check(fast.bones[0].anim.rotation.keys.map(\.value) == [0,17,30] && fast.bones[0].anim.rotation.keys[1].id == priorID)
+var action = rig
+var wave = BoneAnimation()
+wave.rotation.setKey(time:0,value:-30)
+wave.rotation.setKey(time:2,value:-30)
+let clip = ActionClip(name:"narrow",duration:2,bones:[a:wave],layers:[:])
+try action.storeAction(clip)
+try action.linkAction(clipID:clip.id,name:"blend",start:0,duration:2,weight:0.5)
+near(sample(action,1)[1].position.x, 161)  // (-15°) plus the second driver's 6px.
+let beforeAction = action
+reject { try action.keySmartDriver(driver:a,angle:42,time:1) }
+check(action == beforeAction)
+
+// Real local target capture from a cubic path: anchor, handle and welded seam.
+let oval = VectorShape(fillHex:"#12BCBE", commands:Shapes.ellipse(center:Vec2(130,110),rx:65,ry:30))
+let face = drawing("Draft",[rectangle, oval])
+var curved = legacy
+curved.layers = [face]
+var board = try SmartSculpt(layer:face)
+try board.move(PointRef(shape:1, command:0, role:.anchor),to:Vec2(134,56))
+try board.move(PointRef(shape:1, command:2, role:.controlIn),to:Vec2(202,137))
+check(board.base == face.art && board.base != board.shape)
+try curved.setSmartShape(layerID:face.id,driver:a,angle:-45,shape:board.shape,easing:.easeIn)
+let recorded = curved.layers[0].smartShapes![0].stops[0]
+check(recorded.indices.count >= 4)
+check(try SmartSculpt(layer:face,stop:recorded).shape == board.shape)
+try curved.keySmartDriver(driver:a,angle:-45,time:1)
+let restPts = PointEditing.points(in:board.base), goalPts = PointEditing.points(in:board.shape)
+for (i,point) in sample(curved,0.5).enumerated() { near(point.position, restPts[i].position.lerp(goalPts[i].position,0.125)) }
+for (i,point) in sample(curved,2).enumerated() { near(point.position, goalPts[i].position) }
+var ref = face; ref.id = UUID(); ref.visible = false
+try ref.keyVectorArt(board.shape, at:1, easing:.linear)
+curved.layers.append(ref)
+try curved.setSmartShape(layerID:face.id,driver:b,angle:45,source:ref.id,time:1)
+check(curved.layers[0].smartShapes![1].stops[0].deltas == recorded.deltas)
+check(curved.layers[1] == ref && curved.layers[0].art == face.art)
+try curved.removeSmartShape(layerID:face.id,driver:b,angle:45)
+var beforeStack = sample(curved,1)
+_ = try ShapeStackEdit.apply(layerID:face.id,selection:[1],move:.back,in:&curved)
+try ProjectFile.validate(curved)
+let afterStack = sample(curved,1)
+check(afterStack.map(\.position) == (Array(beforeStack.dropFirst(4)) + Array(beforeStack.prefix(4))).map(\.position))
+Mirror.flipLayer(face.id,in:&curved)
+for (old, now) in zip(afterStack,sample(curved,1)) { near(now.position,Vec2(320-old.position.x,old.position.y)) }
+
+// Multi-stop replacement, removal, sparse indices, clamped endpoints.
+var modest = rig
+try modest.setSmartShape(layerID:id,driver:a,angle:30,indices:[3],deltas:[Vec2(0,-15)])
+near(sample(modest,1.75)[1].position.x,160+40+10.5)
+near(sample(modest,1.75)[3].position.y,100.5)
+try modest.removeSmartShape(layerID:id,driver:a,angle:30)
+try modest.keySmartDriver(driver:a,angle:130,time:2)
+near(sample(modest,2)[1].position,Vec2(252,36))
+try modest.removeSmartShape(layerID:id,driver:a)
+try modest.removeSmartShape(layerID:id,driver:b)
+check(!modest.layers[0].hasSmartShapes && modest.layers[0].art == slat.art)
+var bad = rig
+for angle in [0.0,0.001,181,-182,.nan,.infinity] {
+    reject { try bad.setSmartShape(layerID:id,driver:a,angle:angle,indices:[0],deltas:[.zero]) }
+}
+for ids in [[],[0,0],[-1],[4]] {
+    reject { try bad.setSmartShape(layerID:id,driver:a,angle:45,indices:ids,deltas:ids.map { _ in Vec2(1,1) }) }
+}
+reject { try bad.setSmartShape(layerID:id,driver:a,angle:45,indices:[0],deltas:[Vec2(.nan,0)]) }
+reject { try bad.setSmartShape(layerID:id,driver:a,angle:45,indices:[0],deltas:[Vec2(20000,0)]) }
+reject { try bad.setSmartShape(layerID:id,driver:a,angle:45,indices:[0],deltas:[Vec2(1,0)],strength:2.1) }
+reject { try bad.setSmartShape(layerID:id,driver:UUID(),angle:45,indices:[0],deltas:[.zero]) }
+reject { try bad.setSmartShape(layerID:id,driver:a,angle:45,source:id,time:0) }
+reject { try bad.removeSmartShape(layerID:id,driver:a,angle:37) }
+reject { try bad.layers[0].appendLiquidShape(points:[.zero,.unitX,.unitY],fillHex:"#FF5500",operation:.add) }
+check(bad == rig)
+bad.layers[0].smartShapes![0].stops[0].indices = [9,9]
+reject { _ = try ProjectFile.decode(JSONEncoder().encode(bad)) }
+bad = rig; bad.layers[0].smartShapes![0].driver = UUID()
+reject { _ = try ProjectFile.decode(JSONEncoder().encode(bad)) }
+bad = rig; bad.layers[0].smartShapes![0].stops.reverse()
+reject { _ = try ProjectFile.decode(JSONEncoder().encode(bad)) }
+
+// All fifteen signed additive channels, including keyed channels and camera.
+var props = rig
+let pivot = props.layers[0].pivot
+var dest = Bone(name:"Follower", head:Vec2(112,150))
+dest.anim.x.setKey(time:0,value:10)
+props.bones.append(dest)
+props.layers[0].anim.x.setKey(time:0,value:11)
+props.layers[0].anim.opacity.setKey(time:0,value:0.75)
+let choice = UUID(), first = UUID(), second = UUID()
+props.layers.append(Layer(id:choice,name:"Faces",kind:.switchLayer,childIDs:[first,second]))
+props.layers.append(Layer(id:first,name:"A",kind:.group,parentID:choice))
+props.layers.append(Layer(id:second,name:"B",kind:.group,parentID:choice))
+let offsets: [SmartProperty: Double] = [
+    .layerX: 23, .layerY: 15, .layerRotation: 30, .layerScaleX: 0.2, .layerScaleY: -0.4, .layerOpacity: -0.3, .layerSwitch: 1,
+    .boneX: -8, .boneY: 15, .boneRotation: -20, .boneScaleX: -0.5, .boneScaleY: 0.8,
+    .cameraX: 14, .cameraY: -3, .cameraZoom: 0.15
+]
+for key in SmartProperty.allCases where !key.isPaint && key.optic == nil {
+    let target: UUID? = key.isCamera ? nil : key.isBone ? dest.id : key == .layerSwitch ? choice : id
+    try props.setSmartChannel(target:target,driver:a,property:key,angle:60,delta:offsets[key]!)
+}
+try props.setSmartChannel(target:id,driver:a,property:.layerX,angle:-60,delta:-8)
+try props.setSmartChannel(target:id,driver:b,property:.layerX,angle:40,delta:5)
+let restored = try ProjectFile.decode(JSONEncoder().encode(props))
+check(restored == props)
+let neutral = Pose(project:props,time:1)
+near(neutral.layerTransform[id]!.apply(pivot), pivot+Vec2(13.5,0))
+near(Pose(project:props,time:0).layerTransform[id]!.apply(pivot), pivot+Vec2(3,0))
+for frame in 0...24 {
+    let u = Double(frame)/24, t = 1+u
+    let pose = Pose(project:restored,time:t)
+    let xf = pose.layerTransform[id]!
+    let center = pivot + Vec2(11+u*23+2.5*t,15*u)
+    near(xf.apply(pivot),center)
+    near(xf.apply(pivot + .unitX),center + Vec2(1+u*0.2,0).rotated(by:30*u*Angle.deg2rad))
+    near(xf.apply(pivot + .unitY),center + Vec2(0,1-u*0.4).rotated(by:30*u*Angle.deg2rad))
+    near(pose.layerOpacity[id]!,0.75-u*0.3)
+    check(pose.activeChild[choice] == (u >= 0.5 ? second : first))
+    near(pose.camera.center,Vec2(160+14*u,96-3*u)); near(pose.camera.zoom,1+0.15*u)
+    let head = dest.head + Vec2(10-8*u,15*u)
+    near(pose.boneHead(dest),head)
+    near(pose.boneWorld[dest.id]!.apply(.unitX), head + Vec2(1-u*0.5,0).rotated(by:-20*u*Angle.deg2rad))
+    near(pose.boneWorld[dest.id]!.apply(.unitY), head + Vec2(0,1+u*0.8).rotated(by:-20*u*Angle.deg2rad))
+    near(pose.dialRotations[dest.id]!, -20*u)
+}
+let stored = props
+reject { try props.setSmartChannel(target:a,driver:a,property:.boneX,angle:20,delta:1) }
+reject { try props.setSmartChannel(target:nil,driver:a,property:.layerY,angle:20,delta:1) }
+reject { try props.setSmartChannel(target:id,driver:a,property:.cameraZoom,angle:20,delta:1) }
+reject { try props.setSmartChannel(target:choice,driver:a,property:.layerSwitch,angle:20,delta:2) }
+reject { try props.setSmartChannel(target:id,driver:a,property:.layerOpacity,angle:20,delta:1.2) }
+reject { try props.setSmartChannel(target:id,driver:a,property:.layerRotation,angle:20,delta:.nan) }
+check(props == stored)
+try props.removeSmartChannel(target:id,driver:a,property:.layerX,angle:-60)
+near(Pose(project:props,time:0).layerTransform[id]!.apply(pivot),pivot+Vec2(11,0))
+try props.removeSmartChannel(target:nil,driver:a,property:.cameraX)
+near(Pose(project:props,time:2).camera.center,Vec2(160,93))
+props.removeLayer(second)
+try ProjectFile.validate(props)
+props.removeBone(a)
+check(props.layers[0].smartShapes?.map(\.driver) == [b])
+check(props.layers[0].smartChannels?.map(\.driver) == [b])
+check(props.bones.last?.smartChannels == nil && props.camera.smartChannels == nil)
+try ProjectFile.validate(props)
+
+// Link/clipboard cloning must map the controls, not depend on old UUIDs.
+var clone = stage("Copy")
+_ = Clipboard.paste(Clipboard.copyLayer(id,from:rig,includeBones:true),into:&clone,layerOffset:.zero,boneOffset:.zero)
+check(clone.bones.count == 2 && Set(clone.layers[0].rigDriverIDs).isDisjoint(with:[a,b]))
+try ProjectFile.validate(clone)
+near(sample(clone,2)[1].position,Vec2(252,36))
+var host = stage("Link")
+let link = try LinkedScenes.attach(source:rig,sourceID:"source",sourceLayerID:id,hostID:"host",to:&host)
+let owned = host.linkedSceneList[0]
+let mapped = owned.layers[id]!
+check(host.bones.count == 2)
+near(sample(host,2,host.layerIndex(mapped)!)[1].position,Vec2(252,36))
+reject { try host.removeSmartShape(layerID:mapped,driver:owned.bones[a]!) }
+reject { try host.keySmartDriver(driver:owned.bones[a]!,angle:25,time:1) }
+try LinkedScenes.refresh(link,source:legacy,hostID:"host",in:&host)
+check(host.layer(mapped)?.smartShapes == nil)
+print("PASS \(checks) dial checks: signed multi-driver geometry, 15 additive channels, sculpt, inverse touch, mixed actions, undo, native pack, clipboard and links")

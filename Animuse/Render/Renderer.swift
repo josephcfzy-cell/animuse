@@ -3,7 +3,7 @@ import MetalKit
 import simd
 
 /// Metal renderer for skinned 2D cut-out layers. Everything (vector art, images) is a textured mesh
-/// deformed by up to four bones per layer; unbound layers are simple quads.
+/// deformed by up to four bones per vertex; unbound layers are simple quads.
 final class Renderer: NSObject, MTKViewDelegate {
     weak var viewModel: AppModel?
     let device: MTLDevice
@@ -12,6 +12,68 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var pipeline: MTLRenderPipelineState?
     private var sampler: MTLSamplerState?
     let cache = AssetCache()
+    private let canvases = NSHashTable<MTKView>.weakObjects()
+    private var drawOrder: [Layer] = []
+    private var readbackTexture: MTLTexture?
+    // Serial, renderer-local export selection. Never change project visibility:
+    // siblings may drive a switch, mask, joint patch or tracking transform.
+    private var soloPlate: UUID?
+    private var depthCompositor: MultiplaneCompositor?
+    private var failedPointFrame = false
+    private var failedComposite = false
+
+    private func frameAsset(_ layer: Layer, pose: Pose) -> RenderAsset? {
+        if layer.effectSettings.animated {
+            let source = pose.layerAt(layer.id) ?? layer
+            guard let base = cache.effectAsset(layer:source,pose:pose,device:device,loader:textureLoader) else {
+                failedPointFrame = true; return nil
+            }
+            if source.samplesTextureMesh {
+                guard let warped = curvedImage(base,layer:source,pose:pose) else { failedPointFrame = true; return nil }
+                return warped
+            }
+            return base
+        }
+        if layer.samplesTextureMesh {
+            guard let base = cache.asset(for: layer.id),
+                  let warped = curvedImage(base, layer: layer, pose: pose) else {
+                failedPointFrame = true
+                return nil
+            }
+            return warped
+        }
+        guard layer.samplesVectorGeometry else {
+            let asset = cache.asset(for: layer.id)
+            if asset == nil && layer.art?.hasLiquidShapes == true { failedPointFrame = true }
+            return asset
+        }
+        let source = pose.layerAt(layer.id) ?? layer
+        let asset = cache.pointAsset(layer: source, pose: pose, device: device, loader: textureLoader)
+        if asset == nil { failedPointFrame = true }
+        return asset
+    }
+    /// Reuse the PNG texture but never mutate in-flight vertex memory. We
+    /// already evaluated the original painted skin, so the shader receives
+    /// zero weights and must not apply the bone palette a second time.
+    private func curvedImage(_ base: RenderAsset, layer: Layer, pose: Pose) -> RenderAsset? {
+        let pad = layer.effectSettings.padding
+        let b = layer.kind == .text ? base.meshBounds : layer.bounds.insetBy(-pad,-pad)
+        guard let grid = try? CurverImageGrid(layer:layer,pose:pose,padded:b) else { return nil }
+        var vertices = zip(grid.vertices,grid.uv).map { p, uv in
+            Vertex(position: SIMD2<Float>(Float(p.x), Float(p.y)),
+                   uv: SIMD2<Float>(Float(uv.x), Float(uv.y)),
+                   color: SIMD4<Float>(1,1,1,1), boneIndex:.zero, boneWeight:.zero)
+        }
+        var indices = grid.indices
+        guard let vb = device.makeBuffer(bytes: &vertices, length: MemoryLayout<Vertex>.stride * vertices.count, options: .storageModeShared),
+              let ib = device.makeBuffer(bytes: &indices, length: MemoryLayout<UInt32>.stride * indices.count, options: .storageModeShared)
+        else { return nil }
+        return RenderAsset(vertexBuffer:vb, indexBuffer:ib, indexCount:indices.count, texture:base.texture,
+                           boneIDs:[], meshBounds:b, pixelSize:base.pixelSize)
+    }
+
+    private var shotTextureWindow: ShotTextureWindow?
+    private var shotTextureIDs: Set<UUID>?
     private(set) var setupError: String?
 
     struct ViewTransform {
@@ -41,6 +103,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         commandQueue = queue
         textureLoader = MTKTextureLoader(device: device)
         super.init()
+        cache.onAssetReady = { [weak self] in
+            self?.canvases.allObjects.forEach { $0.setNeedsDisplay() }
+        }
         setup()
     }
 
@@ -93,61 +158,78 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // MARK: MTKViewDelegate
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-
-    func configure(view: MTKView) {
-        view.device = device
-        view.colorPixelFormat = .bgra8Unorm
-        view.isOpaque = false
-        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        view.enableSetNeedsDisplay = false
-        view.isPaused = false
-        view.framebufferOnly = true
-        view.preferredFramesPerSecond = 60
+    @MainActor func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        view.setNeedsDisplay()
     }
 
-    func draw(in view: MTKView) {
+    @MainActor func configure(view: MTKView) {
+        canvases.add(view)
+        view.device = device
+        view.colorPixelFormat = .bgra8Unorm
+        // Same display-referred sRGB contract as texture upload and export.
+        // Core Animation handles conversion to the attached display.
+        view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        view.isOpaque = false
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        // AppModel already publishes the playback clock. A second continuous display
+        // loop redrew idle scenes (including every onion-skin pose) at 60 Hz.
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.framebufferOnly = true
+    }
+
+    @MainActor func draw(in view: MTKView) {
         guard let vm = viewModel else { return }
         let project = vm.project
-        cache.update(project: project, revision: vm.revision, device: device, loader: textureLoader)
-        guard let drawable = view.currentDrawable, let rpd = view.currentRenderPassDescriptor,
-              let cmd = commandQueue.makeCommandBuffer() else { return }
-        let pose = vm.pose   // cached per (revision, time) – shared with the SwiftUI overlay
         let size = view.drawableSize
         guard size.width > 0, size.height > 0 else { return }
+        let pose = vm.pose   // cached per (revision, time) – shared with the SwiftUI overlay
+        if cache.lastRevision != vm.revision { drawOrder = project.renderOrder }
+        cache.update(project: project, revision: vm.revision, device: device, loader: textureLoader, boneRest: pose.boneRest)
+        guard let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+              let cmd = commandQueue.makeCommandBuffer() else { return }
         let transform = vm.viewTransform(pose: pose, pixelWidth: Double(size.width), pixelHeight: Double(size.height))
         let bg = project.transparentBackground ? HexColor.RGBA(r: 0, g: 0, b: 0, a: 0) : HexColor.parse(project.backgroundHex)
         rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].storeAction = .store
         rpd.colorAttachments[0].clearColor = MTLClearColor(red: bg.r, green: bg.g, blue: bg.b, alpha: bg.a)
-        view.isOpaque = !project.transparentBackground
         guard let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else { return }
-        if vm.onionSkin { encodeOnion(scene: project, transform: transform, time: vm.currentTime, into: enc) }
-        encode(scene: project, pose: pose, transform: transform, into: enc)
-        enc.endEncoding()
+        resetFrame()
+        // An opaque gradient must be below, not on top of, the ghost frames.
+        encodeBackground(project: project, transform: transform, into: enc)
+        var canvas = enc
+        if vm.onionSkin {
+            guard let next = encodeOnion(scene:project, transform:transform, time:vm.currentTime,
+                                         into:enc, destination:rpd, command:cmd) else {
+                setupError = "合成组参考帧失败，请检查层级、蒙版和画面尺寸。"
+                return
+            }
+            canvas = next
+        }
+        guard finishFrame(pose: pose, transform: transform, initial: canvas,
+                          destination: rpd, command: cmd) else { return }
+        if failedComposite { setupError = "合成失败：请检查蒙版素材、骨骼绑定或 Metal 支持。"; return }
+        if failedPointFrame { setupError = "节点动画或液态合成失败，请简化矢量路径或缩小画布"; return }
         cmd.present(drawable)
         cmd.commit()
     }
 
-    private var blendPipelines: [BlendMode: MTLRenderPipelineState] = [:]
     private var whiteTexture: MTLTexture?
-    struct BlendUniforms { var mode: Int32 }
+    struct BlendUniforms { var mode: Int32; var count: Int32 }
 
-    private func pipeline(for mode: BlendMode) -> MTLRenderPipelineState? {
-        if mode == .normal { return pipeline }
-        if let p = blendPipelines[mode] { return p }
-        guard let vf = try? library?.makeFunction(name: "vertex_skinned"),
-              let ff = try? library?.makeFunction(name: "fragment_blend") else { return nil }
+    // The mode is a fragment uniform, not a compile-time specialization.
+    private lazy var blendPipeline: MTLRenderPipelineState? = {
+        guard let vf = library?.makeFunction(name: "vertex_skinned"),
+              let ff = library?.makeFunction(name: "fragment_blend") else { return nil }
         let desc = MTLRenderPipelineDescriptor()
-        desc.label = "Blend_\(mode.rawValue)"
+        desc.label = "BlendAndMask"
         desc.vertexFunction = vf
         desc.fragmentFunction = ff
         desc.vertexDescriptor = vertexDescriptor
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        desc.colorAttachments[0].isBlendingEnabled = false   // blending happens in the shader
-        guard let p = try? device.makeRenderPipelineState(descriptor: desc) else { return nil }
-        blendPipelines[mode] = p
-        return p
-    }
+        desc.colorAttachments[0].isBlendingEnabled = false
+        return try? device.makeRenderPipelineState(descriptor: desc)
+    }()
 
     private func placeholderTexture() -> MTLTexture? {
         if let t = whiteTexture { return t }
@@ -162,15 +244,20 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private var library: MTLLibrary?
     private var vertexDescriptor: MTLVertexDescriptor?
-    private var backgroundKey: Int = 0
+    private var backgroundKey: (Gradient, Double, Double)?
     private var backgroundAsset: RenderAsset?
 
     /// Full-canvas quad textured with the project's background gradient (cached).
     private func backgroundQuad(project: Project) -> RenderAsset? {
-        guard let g = project.backgroundGradient else { return nil }
-        let key = g.hashValue ^ Int(project.canvasWidth) ^ (Int(project.canvasHeight) << 20)
-        if key == backgroundKey, let a = backgroundAsset { return a }
-        guard let image = VectorRasterizer.gradientImage(g) else { return nil }
+        guard let g = project.backgroundGradient else {
+            backgroundKey = nil
+            backgroundAsset = nil
+            return nil
+        }
+        let key = (g, project.canvasWidth, project.canvasHeight)
+        if let last = backgroundKey, last == key, let a = backgroundAsset { return a }
+        guard let gradient = VectorRasterizer.gradientImage(g),
+              let image = VectorRasterizer.workingImage(gradient) else { return nil }
         do {
             let tex = try textureLoader.newTexture(cgImage: image, options: [.SRGB: false])
             let g2 = MeshBuilder.build(bounds: Rect(minX: 0, minY: 0, maxX: project.canvasWidth, maxY: project.canvasHeight), columns: 1, rows: 1, bones: [], mode: .rigid, rest: [:], lengths: [:])
@@ -181,7 +268,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             var indices = g2.indices
             guard let vb = device.makeBuffer(bytes: &verts, length: MemoryLayout<Vertex>.stride * verts.count, options: .storageModeShared),
                   let ib = device.makeBuffer(bytes: &indices, length: MemoryLayout<UInt32>.stride * indices.count, options: .storageModeShared) else { return nil }
-            let asset = RenderAsset(vertexBuffer: vb, indexBuffer: ib, indexCount: indices.count, texture: tex, boneIDs: [], hash: key, pixelSize: .zero)
+            let asset = RenderAsset(vertexBuffer: vb, indexBuffer: ib, indexCount: indices.count, texture: tex, boneIDs: [], meshBounds: .zero, pixelSize: .zero)
             backgroundKey = key
             backgroundAsset = asset
             return asset
@@ -190,67 +277,337 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    func encode(scene project: Project, pose: Pose, transform: ViewTransform, into enc: MTLRenderCommandEncoder, tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), includeBackground: Bool = true) {
-        guard let pipeline, let sampler else { return }
+    private func encodeBackground(project: Project, transform: ViewTransform, into enc: MTLRenderCommandEncoder) {
+        guard let pipeline, let sampler, let bg = backgroundQuad(project: project) else { return }
         enc.setCullMode(.none)
         enc.setFragmentSamplerState(sampler, index: 0)
         var proj = transform.matrix
         var identity = matrix_identity_float4x4
-        let white = placeholderTexture()
-        if includeBackground, let bg = backgroundQuad(project: project) {
-            enc.setRenderPipelineState(pipeline)
-            var uniforms = LayerUniforms(layerMatrix: matrix_identity_float4x4, tint: SIMD4<Float>(1, 1, 1, 1), maskRect: SIMD4<Float>(0, 0, 0, 0), maskMatrix: matrix_identity_float4x4)
-            enc.setVertexBuffer(bg.vertexBuffer, offset: 0, index: 0)
-            enc.setVertexBytes(&proj, length: MemoryLayout<simd_float4x4>.stride, index: 1)
-            enc.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 2)
-            enc.setVertexBytes(&uniforms, length: MemoryLayout<LayerUniforms>.stride, index: 3)
-            enc.setFragmentTexture(bg.texture, index: 0)
-            enc.drawIndexedPrimitives(type: .triangle, indexCount: bg.indexCount, indexType: .uint32, indexBuffer: bg.indexBuffer, indexBufferOffset: 0)
+        enc.setRenderPipelineState(pipeline)
+        var uniforms = LayerUniforms(layerMatrix: matrix_identity_float4x4, tint: SIMD4<Float>(1, 1, 1, 1))
+        enc.setVertexBuffer(bg.vertexBuffer, offset: 0, index: 0)
+        enc.setVertexBytes(&proj, length: MemoryLayout<simd_float4x4>.stride, index: 1)
+        enc.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 2)
+        enc.setVertexBytes(&uniforms, length: MemoryLayout<LayerUniforms>.stride, index: 3)
+        enc.setFragmentTexture(bg.texture, index: 0)
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: bg.indexCount, indexType: .uint32, indexBuffer: bg.indexBuffer, indexBufferOffset: 0)
+    }
+
+    /// One private premultiplied texture per active nesting level, reused on
+    /// a serial Metal queue. Two size classes keep in-focus and padded depth
+    /// passes from reallocating each other's buffers for every sibling.
+    private var groupScratch: [Int: MTLTexture] = [:]
+    private var groupQuad: (vertex: MTLBuffer, index: MTLBuffer)?
+    private func surface(like target: MTLTexture, level: Int, padded: Bool) -> MTLTexture? {
+        let slot = level * 2 + (padded ? 1 : 0)
+        if let prior = groupScratch[slot], prior.width == target.width, prior.height == target.height {
+            return prior
         }
-        for layer in project.sortedLayers {
-            guard pose.isVisible(layer), let asset = cache.asset(for: layer.id) else { continue }
-            let opacity = Float(max(0, min(1, pose.effectiveOpacity(layer)))) * tint.w
-            let base = (pose.layerTransform[layer.id] ?? .identity).simd4
-            var palette = asset.boneIDs.map { pose.skinMatrix(forBone: $0).simd4 }
-            while palette.count < 4 { palette.append(matrix_identity_float4x4) }
-            // Mask: another renderable layer's alpha stencils this one (its rest-space rectangle, animated transform applied).
-            var maskRect = SIMD4<Float>(0, 0, 0, 0)
-            var maskMatrix = matrix_identity_float4x4
-            var maskTexture = white
-            if let mid = layer.maskLayerID, let ml = project.layer(mid), let ma = cache.asset(for: mid) {
-                let b = ml.meshSpec().bounds
-                maskRect = SIMD4<Float>(Float(b.minX), Float(b.minY), Float(b.width), Float(b.height))
-                let m = (pose.layerTransform[mid] ?? .identity)
-                maskMatrix = m.inverted.simd4
-                maskTexture = ma.texture
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+            width:target.width, height:target.height, mipmapped:false)
+        d.storageMode = .private
+        d.usage = [.shaderRead,.renderTarget]
+        groupScratch[slot] = nil
+        guard let texture = device.makeTexture(descriptor:d) else { return nil }
+        texture.label = "Animuse · isolated group \(level+1)"
+        groupScratch[slot] = texture
+        return texture
+    }
+
+    private func groupAsset(_ texture: MTLTexture) -> RenderAsset? {
+        if groupQuad == nil {
+            func corner(_ x: Float, _ y: Float) -> Vertex {
+                Vertex(position:SIMD2(x,y),uv:SIMD2((x+1)/2,(1-y)/2),
+                       color:SIMD4(1,1,1,1),boneIndex:.zero,boneWeight:.zero)
             }
-            let mode = layer.blendMode ?? .normal
+            var vertices = [corner(-1,1),corner(1,1),corner(-1,-1),corner(1,-1)]
+            var indices: [UInt32] = [0,2,1, 1,2,3]
+            guard let v = device.makeBuffer(bytes:&vertices,length:4*MemoryLayout<Vertex>.stride,options:.storageModeShared),
+                  let i = device.makeBuffer(bytes:&indices,length:6*MemoryLayout<UInt32>.stride,options:.storageModeShared)
+            else { return nil }
+            groupQuad = (v,i)
+        }
+        guard let quad = groupQuad else { return nil }
+        return RenderAsset(vertexBuffer:quad.vertex, indexBuffer:quad.index, indexCount:6, texture:texture,
+                           boneIDs:[], meshBounds:.zero, pixelSize:.zero)
+    }
+
+    /// Takes ownership of its input encoder; on success the returned encoder
+    /// is active on the same attachment. Failure always ends the active pass.
+    private func drawStack(pose: Pose, transform: ViewTransform, range: Range<Int>,
+                           into first: MTLRenderCommandEncoder, destination: MTLRenderPassDescriptor,
+                           command: MTLCommandBuffer, spans: [GroupCompositeEdit.Span], level: Int = 0,
+                           tint: SIMD4<Float> = SIMD4(1,1,1,1), layout:DepthPlanes.Stack? = nil,
+                           defocus:Bool = true) -> MTLRenderCommandEncoder? {
+        var enc = first
+        var cursor = range.lowerBound
+        for (index,item) in spans.enumerated() where item.level == level && range.contains(item.range.lowerBound) {
+            if cursor < item.range.lowerBound {
+                encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<item.range.lowerBound,isolated:level>0)
+            }
+            guard item.range.upperBound <= range.upperBound, level < GroupCompositeEdit.maxDepth else {
+                enc.endEncoding(); failedComposite = true; return nil
+            }
+            cursor = item.range.upperBound
+            let folder = item.layer
+            // PSD stores isolated-group opacity and blend on its folder,
+            // not once per child (overlaps would otherwise darken).
+            let alpha = (soloPlate == nil ? Float(pose.compositeOpacity(folder)) : 1) * tint.w
+            let mixed = layout?.mixed.contains(index) == true
+            if alpha <= 0.001 || (!mixed && pose.depthPlanes?[folder.id]?.pinhole?.edgeOn == true) { continue }
+            enc.endEncoding()
+            guard let attachment = destination.colorAttachments[0], let target = attachment.texture,
+                  let texture = surface(like:target,level:level,padded:target.storageMode == .private),
+                  let asset = groupAsset(texture), let sampler,
+                  var masks = prepareMasks(for:folder,pose:pose) else {
+                failedComposite = true; return nil
+            }
+            // The resolved surface is in NDC. Each matte samples its own
+            // projected plane, not the virtual depth used to sort the group.
+            // This also handles an eye crossing the group's anchor in orbit.
+            for (j,entry) in folder.maskStencils.enumerated() {
+                let pin = pose.depthPlanes?[entry.source]?.pinhole
+                if pin?.edgeOn == true { masks.uniforms[j].settings.w = 0; continue }
+                let view = transform.matrix
+                let projection = pin.map { view * simd_float4x4(columns:$0.columns) } ?? view
+                masks.uniforms[j].matrix = masks.uniforms[j].matrix * simd_inverse(projection)
+            }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:0)
+            pass.colorAttachments[0].storeAction = .store
+            guard let child = command.makeRenderCommandEncoder(descriptor:pass) else {
+                failedComposite = true; return nil
+            }
+            child.label = "Isolated group · transparent children"
+            let filled: MTLRenderCommandEncoder?
+            if mixed, let layout, let depth = pose.depthPlanes {
+                filled = drawScope(depth:depth,layout:layout,parent:index,pose:pose,transform:transform,into:child,
+                                   destination:pass,command:command,spans:spans,level:level+1,defocus:defocus)
+            } else {
+                filled = drawStack(pose:pose,transform:transform,range:item.range,into:child,
+                                   destination:pass,command:command,spans:spans,level:level+1)
+            }
+            guard let filled else { return nil }
+            filled.endEncoding()
+            attachment.loadAction = .load
+            guard let next = command.makeRenderCommandEncoder(descriptor:destination) else {
+                failedComposite = true; return nil
+            }
+            enc = next
+            enc.setCullMode(.none)
+            enc.setFragmentSamplerState(sampler,index:0)
+            var identity = matrix_identity_float4x4
+            var palette = [identity]
+            var uniforms = LayerUniforms(layerMatrix:identity, tint:SIMD4(tint.x,tint.y,tint.z,alpha))
+            drawAsset(asset,mode:soloPlate == nil ? (folder.blendMode ?? .normal) : .normal,proj:&identity,palette:&palette,
+                      uniforms:&uniforms,masks:masks,into:enc)
+        }
+        if cursor < range.upperBound {
+            encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<range.upperBound,isolated:level>0)
+        }
+        return enc
+    }
+
+    private func resetFrame() {
+        failedPointFrame = false
+        failedComposite = false
+        if setupError?.hasPrefix("合成") == true { setupError = nil }
+        if setupError?.hasPrefix("节点动画") == true { setupError = nil }
+        if setupError?.hasPrefix("多平面景深") == true { setupError = nil }
+    }
+
+    /// Keep the camera's depth sort local to each isolated folder.
+    /// A mixed folder is never blurred wholesale, even when its *anchor*
+    /// is out of focus. This is what prevents a second blur on the children.
+    private func drawScope(depth:DepthPlanes,layout:DepthPlanes.Stack,parent:Int?,pose:Pose,transform:ViewTransform,
+                           into initial:MTLRenderCommandEncoder,destination:MTLRenderPassDescriptor,
+                           command:MTLCommandBuffer,spans:[GroupCompositeEdit.Span],level:Int,
+                           tint:SIMD4<Float> = SIMD4(1,1,1,1),defocus:Bool = true) -> MTLRenderCommandEncoder? {
+        var canvas = initial
+        for part in layout.ordered(in:depth,parent:parent) {
+            guard drawOrder[part.range].contains(where:pose.isVisible) else { continue }
+            let band = depth.band(part,pixelScale:transform.scale)
+            if defocus && band.sigma > 0 {
+                if depthCompositor == nil, let library {
+                    depthCompositor = MultiplaneCompositor(device:device,library:library)
+                }
+                guard let compositor = depthCompositor else {
+                    canvas.endEncoding()
+                    setupError = "多平面景深不可用，请检查 Metal 或把光圈设为 0"
+                    return nil
+                }
+                let result = compositor.composite([band],into:canvas,destination:destination,
+                                                  command:command,transform:transform) { range, view, encoder, pass in
+                    self.drawStack(pose:pose,transform:view,range:range,into:encoder,destination:pass,
+                                   command:command,spans:spans,level:level,tint:tint)
+                }
+                guard let result else {
+                    setupError = "多平面景深渲染失败，请降低画面分辨率或检查组蒙版。"
+                    return nil
+                }
+                canvas = result
+            } else {
+                guard let next = drawStack(pose:pose,transform:transform,range:part.range,into:canvas,
+                                           destination:destination,command:command,spans:spans,level:level,
+                                           tint:tint,layout:layout,defocus:defocus) else { return nil }
+                canvas = next
+            }
+        }
+        return canvas
+    }
+
+    /// Native preview and original-resolution exports share pass boundaries.
+    private func finishFrame(pose: Pose, transform: ViewTransform, initial: MTLRenderCommandEncoder,
+                             destination: MTLRenderPassDescriptor, command: MTLCommandBuffer) -> Bool {
+        guard let spans = try? GroupCompositeEdit.spans(pose.project, order:drawOrder) else {
+            initial.endEncoding()
+            setupError = "合成组层级无效或图层顺序被拆开。"
+            return false
+        }
+        if spans.isEmpty { groupScratch.removeAll(keepingCapacity:true) }
+        let result: MTLRenderCommandEncoder?
+        if let depth = pose.depthPlanes {
+            let layout = DepthPlanes.Stack(depth:depth,order:drawOrder,spans:spans)
+            result = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:transform,into:initial,
+                              destination:destination,command:command,spans:spans,level:0)
+        } else {
+            depthCompositor = nil
+            result = drawStack(pose:pose,transform:transform,range:drawOrder.indices,into:initial,
+                               destination:destination,command:command,spans:spans)
+        }
+        guard let result else {
+            if setupError == nil { setupError = "合成组渲染失败，请检查蒙版、层级或画面尺寸。" }
+            return false
+        }
+        result.endEncoding()
+        return true
+    }
+
+    // Each item is 96 bytes, matching StencilUniforms in Shaders.metal.
+    private struct StencilUniforms {
+        var matrix: simd_float4x4
+        var rect: SIMD4<Float>
+        var settings: SIMD4<Float>
+    }
+    private struct PreparedMasks {
+        var uniforms = [StencilUniforms]()
+        var textures = [MTLTexture]()
+    }
+
+    private func prepareMasks(for layer: Layer, pose: Pose) -> PreparedMasks? {
+        var result = PreparedMasks()
+        guard layer.maskLayerID != nil else { return result }
+        let entries = layer.maskStencils
+        guard entries.count <= MaskStencil.limit else { return nil }
+        for entry in entries {
+            let id = entry.source
+            guard let source = pose.layerAt(id), source.isRenderable else { return nil }
+            // Vector stencils need the *deformed* shape. Sampling an
+            // undeformed texture quad here would lose the skeletal mesh.
+            var m = pose.layerTransform[id] ?? .identity
+            let asset: RenderAsset?
+            if entry.excludeStrokes == true || (source.kind == .vector && !source.boundBoneIDs.isEmpty) {
+                asset = cache.pointAsset(layer:source,pose:pose,device:device,loader:textureLoader,
+                                         excludingStrokes:entry.excludeStrokes == true)
+            } else {
+                if source.kind == .text && source.hasCurvers { return nil }
+                if source.kind == .image && (source.samplesTextureMesh) { return nil }
+                if let bone = source.boundBoneIDs.first { m = m * pose.skinMatrix(forBone:bone) * (source.rigidBindOffset ?? .identity) }
+                asset = frameAsset(source,pose:pose)
+            }
+            guard let mask = asset, !mask.meshBounds.isEmpty else { return nil }
+            var alpha = pose.stencilOpacity[id] ?? 1
+            if abs(m.a*m.d - m.b*m.c) < 1e-12 { alpha = 0 }
+            var inverse = m.inverted
+            if layer.isolatedGroup != true, let optical = pose.depthPlanes?[layer.id]?.pinhole,
+               let plane = pose.depthPlanes?[id]?.pinhole {
+                if let ray = optical.onto(plane) { inverse = inverse * ray }
+                else { alpha = 0 }
+            }
+            let b = mask.meshBounds
+            let op = entry.shaderOperation
+            let item = StencilUniforms(matrix:inverse.simd4,
+                rect:SIMD4(Float(b.minX),Float(b.minY),Float(b.width),Float(b.height)),
+                settings:SIMD4(op,entry.inverted ? 1 : 0,Float(entry.opacity),Float(alpha)))
+            result.uniforms.append(item)
+            result.textures.append(mask.texture)
+        }
+        return result
+    }
+
+    private func encode(pose: Pose, transform: ViewTransform, into enc: MTLRenderCommandEncoder,
+                        tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), range: Range<Int>? = nil, isolated: Bool = false) {
+        guard pipeline != nil, let sampler else { return }
+        enc.setCullMode(.none)
+        enc.setFragmentSamplerState(sampler, index: 0)
+        let viewMatrix = transform.matrix
+        var proj = viewMatrix
+        for i in range ?? drawOrder.indices {
+            let layer = drawOrder[i]
+            if let soloPlate, soloPlate != layer.id { continue }
+            // drawOrder is already renderable-only. Match Pose.isVisible's threshold
+            // without walking the parent/switch chain twice for each visible layer.
+            let effective = isolated ? pose.compositeOpacity(layer) : pose.effectiveOpacity(layer)
+            guard effective > 0.001 else { continue }
+            guard let asset = frameAsset(layer, pose: pose) else {
+                if soloPlate != nil { failedComposite = true }
+                continue
+            }
+            // Preserve W until Metal clips each triangle and does perspective-
+            // correct interpolation, including the animated mesh's UV and mask.
+            let optical = pose.depthPlanes?[layer.id]?.pinhole
+            if optical?.edgeOn == true { continue }
+            proj = optical.map { viewMatrix * simd_float4x4(columns: $0.columns) } ?? viewMatrix
+            let opacity = Float(min(1, effective)) * tint.w
+            let base = (pose.layerTransform[layer.id] ?? .identity).simd4
+            var palette = asset.boneIDs.enumerated().map { index, id in
+                let skin = pose.skinMatrix(forBone:id)
+                return (layer.bindInverse(slot:index).map { skin * $0 } ?? skin).simd4
+            }
+            while palette.count < 4 { palette.append(matrix_identity_float4x4) }
+            // Do not flash unmasked art when a texture is still being built.
+            guard let masks = prepareMasks(for:layer,pose:pose) else { failedComposite = true; continue }
+            let mode: BlendMode = soloPlate == nil ? (layer.blendMode ?? .normal) : .normal
             if layer.kind == .particle, let instances = pose.particleTransforms[layer.id] {
-                for inst in instances {
-                    var uniforms = LayerUniforms(layerMatrix: base * inst.transform.simd4, tint: SIMD4<Float>(tint.x, tint.y, tint.z, opacity * Float(inst.opacity)), maskRect: maskRect, maskMatrix: maskMatrix)
-                    drawAsset(asset, mode: mode, proj: &proj, palette: &palette, uniforms: &uniforms, mask: maskTexture, into: enc)
+                for inst in instances where inst.opacity > 0 {
+                    var uniforms = LayerUniforms(layerMatrix: base * inst.transform.simd4, tint: SIMD4<Float>(tint.x, tint.y, tint.z, opacity * Float(inst.opacity)))
+                    drawAsset(asset, mode: mode, proj: &proj, palette: &palette, uniforms: &uniforms, masks: masks, into: enc)
                 }
                 continue
             }
-            var uniforms = LayerUniforms(layerMatrix: base, tint: SIMD4<Float>(tint.x, tint.y, tint.z, opacity), maskRect: maskRect, maskMatrix: maskMatrix)
-            drawAsset(asset, mode: mode, proj: &proj, palette: &palette, uniforms: &uniforms, mask: maskTexture, into: enc)
+            var uniforms = LayerUniforms(layerMatrix: base, tint: SIMD4<Float>(tint.x, tint.y, tint.z, opacity))
+            drawAsset(asset, mode: mode, proj: &proj, palette: &palette, uniforms: &uniforms, masks: masks, into: enc)
         }
     }
 
-    private func drawAsset(_ asset: RenderAsset, mode: BlendMode, proj: inout simd_float4x4, palette: inout [simd_float4x4], uniforms: inout LayerUniforms, mask: MTLTexture?, into enc: MTLRenderCommandEncoder) {
-        let state = pipeline(for: mode) ?? pipeline
-        guard let state else { return }
+    private func drawAsset(_ asset: RenderAsset, mode: BlendMode, proj: inout simd_float4x4, palette: inout [simd_float4x4], uniforms: inout LayerUniforms, masks: PreparedMasks, into enc: MTLRenderCommandEncoder) {
+        // The normal fast path does not sample a mask; masked normal layers use mode 0.
+        let needsBlend = mode != .normal || !masks.uniforms.isEmpty
+        // Never silently fall back to opaque normal compositing.
+        guard let state = needsBlend ? blendPipeline : pipeline else { failedComposite = true; return }
         enc.setRenderPipelineState(state)
         enc.setVertexBuffer(asset.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&proj, length: MemoryLayout<simd_float4x4>.stride, index: 1)
         enc.setVertexBytes(&palette, length: MemoryLayout<simd_float4x4>.stride * palette.count, index: 2)
         enc.setVertexBytes(&uniforms, length: MemoryLayout<LayerUniforms>.stride, index: 3)
         enc.setFragmentTexture(asset.texture, index: 0)
-        enc.setFragmentTexture(mask, index: 1)
-        if state !== pipeline {
-            var blend = BlendUniforms(mode: Int32(modeIndex(mode)))
-            enc.setFragmentBytes(&blend, length: MemoryLayout<BlendUniforms>.stride, index: 0)
-            enc.setFragmentBytes(&uniforms, length: MemoryLayout<LayerUniforms>.stride, index: 1)
+        if needsBlend {
+            guard let white = placeholderTexture() else { failedComposite = true; return }
+            var blend = BlendUniforms(mode:Int32(modeIndex(mode)), count:Int32(masks.uniforms.count))
+            enc.setFragmentBytes(&blend, length:MemoryLayout<BlendUniforms>.stride, index:0)
+            // Metal validates every bound slot even when a shader branch skips it.
+            for i in 0..<MaskStencil.limit {
+                enc.setFragmentTexture(i < masks.textures.count ? masks.textures[i] : white, index:i+1)
+            }
+            var rows = masks.uniforms
+            if rows.isEmpty { rows.append(StencilUniforms(matrix:matrix_identity_float4x4, rect:.zero, settings:.zero)) }
+            rows.withUnsafeBufferPointer { buffer in
+                if let first = buffer.baseAddress {
+                    enc.setFragmentBytes(first, length:buffer.count * MemoryLayout<StencilUniforms>.stride, index:1)
+                }
+            }
         }
         enc.drawIndexedPrimitives(type: .triangle, indexCount: asset.indexCount, indexType: .uint32,
                                   indexBuffer: asset.indexBuffer, indexBufferOffset: 0)
@@ -264,73 +621,164 @@ final class Renderer: NSObject, MTKViewDelegate {
         case .add: return 3
         case .darken: return 4
         case .lighten: return 5
+        case .overlay: return 6
+        case .hardLight: return 7
+        case .softLight: return 8
+        case .colorDodge: return 9
+        case .colorBurn: return 10
+        case .difference: return 11
+        case .exclusion: return 12
+        case .hue: return 13
+        case .saturation: return 14
+        case .color: return 15
+        case .luminosity: return 16
         }
     }
 
-    /// Reads the pixels of an offscreen render (RGBA8 premultiplied) for GIF/APNG export.
+    /// Serial export readback owns its scratch texture. Only copied bytes escape, so the
+    /// next frame can reuse the allocation without mutating an earlier caller's texture.
+    func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
+        if project.camera.exposure == nil {
+            return sampleBGRA(project: project, time: time, width: width, height: height)
+        }
+        return try? FilmExposureRenderer.render(project: project, time: time, width: width, height: height) { p, t, w, h in
+            try autoreleasepool {
+                guard let pixels = self.sampleBGRA(project: p, time: t, width: w, height: h) else {
+                    throw FilmExposure.Problem.frame
+                }
+                return pixels
+            }
+        }
+    }
+
+    /// One synchronous readback. A nil ID yields the actual merged view, not
+    /// a recomposite of the individual cropped leaves.
+    func readPSDPlate(project: Project, time: Double, width: Int, height: Int, layer: UUID?) -> [UInt8]? {
+        soloPlate = layer
+        defer { soloPlate = nil }
+        return sampleBGRA(project: project, time: time, width: width, height: height)
+    }
+
+    private func sampleBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
+        if readbackTexture?.width != width || readbackTexture?.height != height { readbackTexture = nil }
+        guard let texture = renderOffscreen(project: project, time: time, width: width, height: height,
+                                            reusing: readbackTexture) else { return nil }
+        readbackTexture = texture
+        return Self.readBytes(from: texture)
+    }
+
+    /// GIF/APNG/WebP callers expect RGBA8 premultiplied; PNG/video readback stays BGRA.
     func renderPixels(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
-        guard let tex = renderOffscreen(project: project, time: time, width: width, height: height) else { return nil }
-        var out = [UInt8](repeating: 0, count: width * height * 4)
-        tex.getBytes(&out, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        // Metal textures are top-down in this configuration; rows are already in image order.
+        guard var out = renderBGRA(project: project, time: time, width: width, height: height) else { return nil }
+        PixelChannels.bgraToRGBA(&out)
         return out
     }
 
     /// Builds GPU assets for the project off the main thread so the first frame after a big change does not stall.
     @MainActor func prewarm(project: Project) {
-        cache.prewarm(project: project, revision: 0, device: device, loader: textureLoader)
+        cache.prewarm(project: project, device: device, loader: textureLoader)
     }
 
     /// Ghost frames before/after the playhead (Moho onion skin), tinted red (past) / green-blue (future).
-    @MainActor func encodeOnion(scene project: Project, transform: ViewTransform, time t: Double, into enc: MTLRenderCommandEncoder) {
-        let frame = 1.0 / Double(max(1, project.fps))
-        let count = max(1, min(6, viewModel?.onionFrames ?? 2))
-        let strength = Float(max(0.05, min(1, viewModel?.onionOpacity ?? 0.3)))
-        var ks: [Int] = []
-        for k in 1...count { ks.append(-k); ks.append(k) }
-        for k in ks {
-            let tt = t + Double(k) * frame
-            guard tt >= 0, tt <= project.duration else { continue }
-            let pose = Pose(project: project, time: tt)
-            let alpha = strength * (abs(k) == 1 ? 1.0 : 0.55)
-            let tint: SIMD4<Float> = k < 0 ? SIMD4<Float>(1, 0.55, 0.55, alpha) : SIMD4<Float>(0.6, 0.85, 1, alpha)
-            encode(scene: project, pose: pose, transform: transform, into: enc, tint: tint, includeBackground: false)
+    @MainActor private func encodeOnion(scene project: Project, transform: ViewTransform, time t: Double,
+                                        into enc: MTLRenderCommandEncoder, destination:MTLRenderPassDescriptor,
+                                        command:MTLCommandBuffer) -> MTLRenderCommandEncoder? {
+        guard let spans = try? GroupCompositeEdit.spans(project,order:drawOrder) else {
+            enc.endEncoding(); return nil
         }
+        var active = enc
+        let settings = viewModel?.traceSettings ?? TraceSettings()
+        let strength = viewModel?.onionOpacity ?? 0.3
+        let samples = settings.samples(in: project, at: t, count: viewModel?.onionFrames ?? 2,
+                                       boneID: viewModel?.selection.boneID, layerID: viewModel?.selection.layerID)
+        for sample in samples {
+            let tint=TraceAppearance.tint(project.traceAppearance,side:sample.past ? .past:.future,
+                                          defaultOpacity:strength,distance:sample.distance)
+            if tint.w<=0 {continue}
+            let pose = Pose(project: project, time: sample.time)
+            let placement = sample.past ? settings.past : settings.future
+            let v = placement.applied(center: transform.center, scale: transform.scale, rotation: transform.rotation)
+            var ghost = transform
+            ghost.center = v.center; ghost.scale = v.scale; ghost.rotation = v.rotation
+            let next: MTLRenderCommandEncoder?
+            if let depth = pose.depthPlanes {
+                let layout = DepthPlanes.Stack(depth:depth,order:drawOrder,spans:spans)
+                next = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:ghost,into:active,
+                                 destination:destination,command:command,spans:spans,level:0,tint:tint,defocus:false)
+            } else {
+                next = drawStack(pose:pose,transform:ghost,range:drawOrder.indices,into:active,
+                                 destination:destination,command:command,spans:spans,tint:tint)
+            }
+            guard let next else { return nil }
+            active = next
+        }
+        return active
     }
 
     // MARK: Offscreen (export)
 
-    /// Builds all GPU assets once (the exporter calls this before rendering frames).
-    func prepare(project: Project) {
+    /// Builds resident GPU assets. Cinema exports can prepare the set for each
+    /// shot at the cut, rather than keeping every scene's large plates resident.
+    func prepare(project: Project, streamingShotAssets: Bool = false) {
         cache.invalidate()
-        cache.update(project: project, revision: 1, device: device, loader: textureLoader, synchronous: true)
+        drawOrder = project.renderOrder
+        shotTextureWindow = streamingShotAssets ? ShotTextureWindow(project: project) : nil
+        shotTextureIDs = shotTextureWindow?.pinned
+        cache.update(project: project, revision: 1, device: device, loader: textureLoader,
+                     synchronous: true, assetIDs: shotTextureIDs)
     }
 
     func renderOffscreen(project: Project, time: Double, width: Int, height: Int) -> MTLTexture? {
+        renderOffscreen(project: project, time: time, width: width, height: height, reusing: nil)
+    }
+
+    private func renderOffscreen(project: Project, time: Double, width: Int, height: Int, reusing target: MTLTexture?) -> MTLTexture? {
+        guard width > 0, height > 0, project.canvasWidth > 0, project.canvasHeight > 0,
+              pipeline != nil, sampler != nil else { return nil }
         if cache.lastRevision < 0 { prepare(project: project) }
-        let desc = MTLTextureDescriptor()
-        desc.textureType = .type2D
-        desc.pixelFormat = .bgra8Unorm
-        desc.width = width
-        desc.height = height
-        desc.usage = [.renderTarget, .shaderRead]
-        desc.storageMode = .shared
-        guard let tex = device.makeTexture(descriptor: desc), let cmd = commandQueue.makeCommandBuffer() else { return nil }
+        let pose = Pose(project: project, time: time)
+        if let window = shotTextureWindow {
+            let active = window.active(in: pose)
+            let expected = window.pinned.union(active.map(\.id))
+            if expected != shotTextureIDs {
+                cache.update(project: project, revision: 1, device: device, loader: textureLoader,
+                             synchronous: true, boneRest: pose.boneRest, assetIDs: expected)
+                shotTextureIDs = expected
+            }
+            // A missing shot background should fail this export, not silently render a bare frame.
+            guard active.allSatisfy({ !$0.tags.contains("backdrop") || cache.asset(for: $0.id) != nil }) else { return nil }
+        }
+        let tex: MTLTexture
+        if let target {
+            tex = target
+        } else {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
+                                                              height: height, mipmapped: false)
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .shared
+            guard let texture = device.makeTexture(descriptor: desc) else { return nil }
+            tex = texture
+        }
+        guard let cmd = commandQueue.makeCommandBuffer() else { return nil }
         let rpd = MTLRenderPassDescriptor()
         let bg = project.transparentBackground ? HexColor.RGBA(r: 0, g: 0, b: 0, a: 0) : HexColor.parse(project.backgroundHex)
         guard let ca = rpd.colorAttachments[0] else { return nil }
         ca.texture = tex
         ca.loadAction = .clear
+        ca.storeAction = .store
         ca.clearColor = MTLClearColor(red: bg.r, green: bg.g, blue: bg.b, alpha: bg.a)
         guard let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else { return nil }
-        let pose = Pose(project: project, time: time)
-        let transform = ViewTransform(scale: Double(width) / project.canvasWidth,
-                                      center: Vec2(project.canvasWidth / 2, project.canvasHeight / 2),
-                                      width: Double(width), height: Double(height))
-        encode(scene: project, pose: pose, transform: transform, into: enc)
-        enc.endEncoding()
+        resetFrame()
+        // Bake project camera animation, never the editor's transient pan/zoom or 90% fit margin.
+        let transform = ViewTransform(scale: max(0.01, Double(width) / project.canvasWidth * pose.camera.zoom),
+                                      center: pose.camera.center, width: Double(width), height: Double(height))
+        encodeBackground(project: project, transform: transform, into: enc)
+        guard finishFrame(pose: pose, transform: transform, initial: enc,
+                          destination: rpd, command: cmd) else { return nil }
+        guard !failedPointFrame, !failedComposite else { return nil }
         cmd.commit()
         cmd.waitUntilCompleted()
+        guard cmd.status == .completed else { return nil }
         return tex
     }
 

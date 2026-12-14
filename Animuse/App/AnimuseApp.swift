@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Combine
 
 /// Window value: which document a window shows (nil = the last opened document).
 struct DocWindow: Codable, Hashable {
@@ -18,6 +19,7 @@ struct AnimuseApp: App {
 /// One AppModel per window so several documents can be open at once (iPad Stage Manager / Split View).
 struct WindowRoot: View {
     @StateObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     init(docID: String?) {
         _model = StateObject(wrappedValue: AppModel(openDocID: docID))
@@ -27,9 +29,34 @@ struct WindowRoot: View {
         ChatView()
             .environmentObject(model)
             .preferredColorScheme(.dark)
+            .onReceive(NotificationCenter.default.publisher(for: AppModel.miMoSettingsDidChange)) { _ in
+                model.objectWillChange.send()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AppModel.deskDidChange)) { _ in
+                model.loadDesk(restoreLayout:false)
+            }
             .onAppear {
                 let session = AVAudioSession.sharedInstance()
-                _ = try? session.setCategory(.playback, mode: .default)
+                // Opening another window must not interrupt an active recording.
+                if !AudioCaptureSession.isActive, session.category != .playback, session.category != .record, session.category != .playAndRecord {
+                    try? session.setCategory(.playback, mode: .default)
+                }
+            }
+            .onDisappear {
+                model.endMediaWatch()
+                model.pause()
+                model.flushDocumentIfNeeded()
+            }
+            .onOpenURL { url in
+                guard url.isFileURL, ["animuse", "animuse-pack"].contains(url.pathExtension.lowercased()) else { return }
+                model.openProject(from: url)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    model.endMediaWatch()
+                    model.pause()
+                    model.flushDocumentIfNeeded()
+                }
             }
     }
 }

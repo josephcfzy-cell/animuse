@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/animuse-links.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR="$scratch"
+# Replace only the UIKit/Metal host. Compile real commands, filesystem, commit,
+# history, geometry, package, rig graph and pose evaluation below.
+cat > "$scratch/Shell.swift" <<'SWIFT'
+import Foundation
+enum ProjectStore {
+    static let library = DocumentLibrary(directory: FileManager.default.temporaryDirectory.appendingPathComponent("Library"))
+}
+SWIFT
+awk '/^enum Selection:/ {on=1} on {print} on && /^}/ {exit}' Animuse/App/AppModel.swift >> "$scratch/Shell.swift"
+cat >> "$scratch/Shell.swift" <<'SWIFT'
+@MainActor final class AppModel {
+    var docID: String?
+    var documentEpoch = UUID()
+    var revision = 0
+    var project = Project()
+    var selection = Selection.none
+    var currentTime = 0.0
+    var history = History()
+    var selectedKeys = Set<TimelineKey>()
+    var toast = ""
+    func changed() { revision += 1 }
+    func pause() {}
+    func showToast(_ text: String, error: Bool = false) { toast = text }
+    func selectLayer(_ id: UUID?) { selection = id.map(Selection.layer) ?? .none }
+SWIFT
+awk '/^    func mutate\(label:/ {on=1} on {print} on && /^    }/ {exit}' Animuse/App/AppModel.swift >> "$scratch/Shell.swift"
+echo '}' >> "$scratch/Shell.swift"
+"${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 \
+    Animuse/App/{AppModel+References,AppModel+Documents}.swift Animuse/UI/{DocumentSheet,SceneReferencesView}.swift \
+    Animuse/Core/{LinkedScenes,Project,Pose}.swift NativeTests/NestedReferencesAcceptanceTests.swift
+"${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-2}" \
+    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,PropFactory,HTMExport,LayerComps}.swift \
+    Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
+    LinkedSceneTests/Astrarium.swift Animuse/App/AppModel+References.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/Checks.swift -o "$scratch/check"
+if [[ ${LINKED_SCENE_PIXELS:-0} == 1 ]]; then
+    export LINKED_SCENE_OUTPUT="${LINKED_SCENE_OUTPUT:-$scratch/evidence}"
+fi
+"$scratch/check" "$@"
+if [[ ${LINKED_SCENE_PIXELS:-0} == 1 ]]; then
+    python3 -B LinkedSceneTests/pixels.py "$LINKED_SCENE_OUTPUT"
+fi

@@ -97,6 +97,18 @@ public enum PointEditing {
         return out
     }
 
+    /// Point-tool hit testing and decoration must use exactly the same
+    /// filter. Geometry, animation storage, rig slots and renderers use points().
+    public static func visiblePoints(in art: VectorArt) -> [ArtPoint] {
+        let all = points(in:art)
+        guard art.shapes.contains(where: { $0.hiddenAnchors != nil }) else { return all }
+        let hidden = art.shapes.map { Set($0.hiddenAnchors ?? []) }
+        return all.filter { p in
+            let owner = p.ref.command - (p.ref.role == .controlOut ? 1 : 0)
+            return !hidden[p.ref.shape].contains(owner)
+        }
+    }
+
     /// Index of the command that starts the sub-path containing `command` (the last `.move` at or before it).
     static func subpathStart(_ cmds: [PathCommand], _ command: Int) -> Int {
         var i = command
@@ -115,9 +127,21 @@ public enum PointEditing {
     /// Moves an anchor (optionally with its attached handles) or a single control point.
     public static func move(_ ref: PointRef, in art: inout VectorArt, to target: Vec2, moveHandles: Bool) {
         guard art.shapes.indices.contains(ref.shape), art.shapes[ref.shape].commands.indices.contains(ref.command) else { return }
+        if ref.role == .anchor, let id = art.shapes[ref.shape].pointJunctions?[ref.command] {
+            for member in art.junctionMembers(id) {
+                moveOne(member,in:&art,to:target,moveHandles:moveHandles)
+            }
+        } else { moveOne(ref,in:&art,to:target,moveHandles:moveHandles) }
+        art.bounds = VectorArt.computeBounds(art.shapes)
+    }
+
+    /// Move a single branch, leaving handle directions independent at a tee.
+    static func moveOne(_ ref: PointRef, in art: inout VectorArt, to target: Vec2, moveHandles: Bool) {
+        guard art.shapes.indices.contains(ref.shape), art.shapes[ref.shape].commands.indices.contains(ref.command) else { return }
         let old: Vec2
         switch art.shapes[ref.shape].commands[ref.command] {
-        case .move(let p), .line(let p), .quad(_, let p): old = p
+        case .move(let p), .line(let p): old = p
+        case .quad(let c, let p): old = ref.role == .controlIn ? c : p
         case .cubic(let c1, let c2, let p): old = ref.role == .controlIn ? c2 : (ref.role == .controlOut ? c1 : p)
         case .close: return
         }
@@ -126,10 +150,10 @@ public enum PointEditing {
         switch ref.role {
         case .anchor:
             switch art.shapes[ref.shape].commands[ref.command] {
-            case .move(let p): art.shapes[ref.shape].commands[ref.command] = .move(p + delta)
-            case .line(let p): art.shapes[ref.shape].commands[ref.command] = .line(p + delta)
-            case .quad(let c, let p): art.shapes[ref.shape].commands[ref.command] = .quad(control: shift(c, moveHandles), to: p + delta)
-            case .cubic(let c1, let c2, let p): art.shapes[ref.shape].commands[ref.command] = .cubic(c1: c1, c2: shift(c2, moveHandles), to: p + delta)
+            case .move: art.shapes[ref.shape].commands[ref.command] = .move(target)
+            case .line: art.shapes[ref.shape].commands[ref.command] = .line(target)
+            case .quad(let c, _): art.shapes[ref.shape].commands[ref.command] = .quad(control: shift(c, moveHandles), to: target)
+            case .cubic(let c1, let c2, _): art.shapes[ref.shape].commands[ref.command] = .cubic(c1: c1, c2: shift(c2, moveHandles), to: target)
             case .close: break
             }
             // The next segment's outgoing control belongs to this anchor too.
@@ -150,7 +174,6 @@ public enum PointEditing {
                 art.shapes[ref.shape].commands[ref.command] = .cubic(c1: target, c2: c2, to: p)
             }
         }
-        art.bounds = VectorArt.computeBounds(art.shapes)
     }
 
     /// Inserts an anchor on the nearest segment within `maxDistance`.
@@ -202,7 +225,7 @@ public enum PointEditing {
                 start = end
             }
         }
-        guard let b = best, let rep = replacement else { return nil }
+        guard let b = best, let rep = replacement, !art.shapes[b.0.shape].hasPointLabels else { return nil }
         art.shapes[b.0.shape].commands.replaceSubrange(b.0.command...b.0.command, with: rep)
         art.bounds = VectorArt.computeBounds(art.shapes)
         return PointRef(shape: b.0.shape, command: b.0.command, role: .anchor)
@@ -221,7 +244,7 @@ public enum PointEditing {
 
     /// Deletes an anchor; a deleted `.move` promotes the following segment's end to the new start.
     public static func delete(_ ref: PointRef, in art: inout VectorArt) {
-        guard ref.role == .anchor, art.shapes.indices.contains(ref.shape) else { return }
+        guard ref.role == .anchor, art.shapes.indices.contains(ref.shape), !art.shapes[ref.shape].hasPointLabels else { return }
         var cmds = art.shapes[ref.shape].commands
         guard cmds.indices.contains(ref.command) else { return }
         let removed = cmds[ref.command]
@@ -245,5 +268,383 @@ extension PathCommand {
         case .move(let p), .line(let p), .quad(_, let p), .cubic(_, _, let p): return p
         case .close: return nil
         }
+    }
+}
+
+
+// MARK: - Live and baked Follow Path
+
+/// One connected, posed Bézier contour. Adaptive subdivision includes
+/// collinear reversals; binary search is in stage distance, not Bézier t.
+struct GuidePath {
+    private var points: [Vec2] = []
+    private var lengths: [Double] = []
+    var total: Double { lengths.last ?? 0 }
+
+    var closed = false
+
+    init?(commands mapped: [PathCommand]) {
+        guard (2...8192).contains(mapped.count) else { return nil }
+        if case .close = mapped[mapped.count-1] { closed = true }
+        guard case .move(let origin) = mapped[0], append(origin) else { return nil }
+        for i in 1..<mapped.count {
+            guard let last = points.last else { return nil }
+            switch mapped[i] {
+            case .move: return nil // never draw a bridge over a disconnected contour
+            case .close: guard i == mapped.count - 1, append(origin) else { return nil }
+            case .line(let end): guard append(end) else { return nil }
+            case .quad(let c, let end):
+                guard cubic(last, last.lerp(c, 2 / 3), end.lerp(c, 2 / 3), end, depth: 0) else { return nil }
+            case .cubic(let a, let b, let end):
+                guard cubic(last, a, b, end, depth: 0) else { return nil }
+            }
+        }
+        guard total >= 0.5 else { return nil }
+    }
+
+    private mutating func append(_ p: Vec2) -> Bool {
+        guard abs(p.x) <= 100_000, abs(p.y) <= 100_000, points.count < 8192 else { return false }
+        let step = points.last?.distance(to: p) ?? 0
+        if points.isEmpty || step > 1e-8 {
+            points.append(p)
+            lengths.append(total + step)
+        }
+        return true
+    }
+
+    private mutating func cubic(_ p: Vec2, _ a: Vec2, _ b: Vec2, _ q: Vec2, depth: Int) -> Bool {
+        // A collinear cubic may double back, so flatness alone is insufficient.
+        let excess = p.distance(to: a) + a.distance(to: b) + b.distance(to: q) - p.distance(to: q)
+        guard excess.isFinite else { return false }
+        if excess < 0.05 && a.distanceToSegment(p, q) <= 0.1 && b.distanceToSegment(p, q) <= 0.1 {
+            return append(q)
+        }
+        guard depth < 12 else { return false }
+        let ab = a.lerp(b, 0.5), pa = p.lerp(a, 0.5), bq = b.lerp(q, 0.5)
+        let c = pa.lerp(ab, 0.5), d = ab.lerp(bq, 0.5), mid = c.lerp(d, 0.5)
+        return cubic(p, pa, c, mid, depth: depth + 1) && cubic(mid, d, bq, q, depth: depth + 1)
+    }
+
+    func sample(_ fraction: Double) -> (position: Vec2, direction: Vec2) {
+        let distance = max(0, min(1, fraction)) * total
+        var lo = 0, hi = lengths.count - 1
+        while hi > lo + 1 {
+            let mid = (lo + hi) / 2
+            if lengths[mid] < distance { lo = mid } else { hi = mid }
+        }
+        let u = (distance - lengths[lo]) / (lengths[hi] - lengths[lo])
+        // A constant chord angle would stair-step visibly on a slow, smooth turn.
+        // Blend directions across flat subdivisions, but leave sharp corners intact.
+        let closed = points.first == points.last
+        let segment = (points[hi] - points[lo]).normalized
+        func smooth(_ adjacent: Vec2) -> Vec2 {
+            let n = adjacent.normalized
+            return n.dot(segment) > 0.9 ? (n + segment).normalized : segment
+        }
+        var a = segment, b = segment
+        if lo > 0 || closed { a = smooth(points[lo] - points[lo > 0 ? lo - 1 : points.count - 2]) }
+        if hi + 1 < points.count || closed { b = smooth(points[hi + 1 < points.count ? hi + 1 : 1] - points[hi]) }
+        return (points[lo].lerp(points[hi], u), a.lerp(b, u).normalized)
+    }
+}
+
+extension GuidePath {
+    /// Wrapping happens at the seam, not during key interpolation. An open
+    /// rail extends along its endpoint tangent so a bent tail never collapses.
+    func along(_ distance: Double) -> (position: Vec2, direction: Vec2) {
+        if closed {
+            let value = distance.truncatingRemainder(dividingBy: total)
+            return sample((value < 0 ? value + total : value) / total)
+        }
+        let u = min(total, max(0, distance))
+        let p = sample(u / total)
+        return (p.position + p.direction * (distance - u), p.direction)
+    }
+}
+
+struct PathFollow: Hashable, Codable {
+    var guide: UUID
+    var shape: Int
+    var progress: Track
+    var orientation: Bool
+    var offset: Double
+    var normal: Double
+    var bend: Bool
+}
+
+struct PathSample: Hashable {
+    /// Stage position and travel tangent after the side offset, before
+    /// the follower’s own translation and before optical projection.
+    let position: Vec2
+    let direction: Vec2
+    let distance: Double
+    let length: Double
+    let progress: Double
+}
+
+/// Final local-space deformer: after skinning/Curvers, before the layer
+/// and lens matrices. The stored inverse cancels only the follower matrix,
+/// never the subsequently applied depth projection.
+struct PathBend {
+    let rail: GuidePath
+    let pivot: Vec2
+    let frame: AffineTransform
+    let inverse: AffineTransform
+    let origin: Vec2
+    let tangent: Vec2
+    let distance: Double
+    let normal: Double
+
+    var resolution: Double {
+        max(0.5, min(12, rail.total / 48) / max(0.01, max(frame.scaleX, frame.scaleY)))
+    }
+
+    func apply(_ p: Vec2) -> Vec2 {
+        let d = frame.applyVector(p - pivot)
+        let here = rail.along(distance + d.dot(tangent))
+        let offset = here.direction.perpendicular * (normal + d.dot(tangent.perpendicular))
+        return pivot + inverse.applyVector(here.position + offset - origin)
+    }
+}
+
+extension PathFollow {
+    enum Problem: LocalizedError {
+        case target, source, cycle, range, motion, key, complexity
+        var errorDescription: String? {
+            switch self {
+            case .target: return "请使用未受路径约束的本地图层或组。弯曲支持矢量，以及不充当蒙版的图片、单行文字。"
+            case .source: return "请选择单条连续的矢量轮廓。路径过短、断开或当前帧缩放为零。"
+            case .cycle: return "跟随路径和父组引用不能形成循环，也不能引用缺失图层。"
+            case .range: return "请检查帧范围、转向角度和侧向距离。起止时间需相隔至少一帧。"
+            case .motion: return "开曲线进度为 0–100%，闭合路径最多正反 100 圈。请检查缓动和进度键。"
+            case .key: return "未找到该帧的路径键。至少保留一个进度键，或直接解除路径。"
+            case .complexity: return "单工程最多 256 条跟随约束、每条 8192 个键。请简化引导曲线。"
+            }
+        }
+    }
+
+    static let easings: [Easing] = [.linear, .easeIn, .easeOut, .easeInOut]
+
+    /// Dependencies can include a guide's animated ancestors and even
+    /// another follower. Validate the complete graph, not just source IDs.
+    /// Nonrecursive Kahn ordering avoids stack growth on imported trees.
+    static func order(_ layers: [Layer]) -> [Int]? {
+        var indices = [UUID: Int]()
+        for i in layers.indices {
+            guard indices.updateValue(i, forKey: layers[i].id) == nil else { return nil }
+        }
+        var pending = Array(repeating: 0, count: layers.count)
+        var uses = [[Int]](repeating: [], count: layers.count)
+        var queue = [Int]()
+        for i in layers.indices {
+            for dependency in [layers[i].parentID, layers[i].pathFollow?.guide] {
+                guard let id = dependency else { continue }
+                guard let previous = indices[id] else { return nil }
+                pending[i] += 1
+                uses[previous].append(i)
+            }
+            if pending[i] == 0 { queue.append(i) }
+        }
+        var cursor = 0
+        while cursor < queue.count {
+            for index in uses[queue[cursor]] {
+                pending[index] -= 1
+                if pending[index] == 0 { queue.append(index) }
+            }
+            cursor += 1
+        }
+        return queue.count == layers.count ? queue : nil
+    }
+
+    /// First/last held, reversals on a key use the outgoing segment. At
+    /// standstill use incoming travel (or the first future move at the head).
+    /// This never reads the previous rendered frame.
+    func travelSign(at time: Double) -> Double {
+        let keys = progress.keys
+        guard keys.count > 1 else { return 1 }
+        var incoming: Double?
+        for i in 1..<keys.count {
+            let delta = keys[i].value - keys[i-1].value
+            if keys[i].time <= time {
+                if delta != 0 { incoming = delta }
+                continue
+            }
+            if delta != 0 { return delta < 0 ? -1 : 1 }
+            if let incoming { return incoming < 0 ? -1 : 1 }
+        }
+        return (incoming ?? 1) < 0 ? -1 : 1
+    }
+
+    func validateMotion(closed: Bool) throws {
+        let keys = progress.keys
+        let range: ClosedRange<Double> = closed ? -100...100 : 0...1
+        guard (1...8192).contains(keys.count), Set(keys.map(\.id)).count == keys.count else { throw Problem.complexity }
+        guard !progress.isDiscrete, !progress.isMuted, progress.modifier == nil,
+              range.contains(progress.defaultValue) else { throw Problem.motion }
+        var previous = -1.0
+        for k in keys {
+            guard (0..<1_000_000).contains(k.time), k.time - previous > 1e-7,
+                  range.contains(k.value), Self.easings.contains(k.easing),
+                  k.cp1 == nil, k.cp2 == nil else { throw Problem.motion }
+            if let w = k.curveWindow {
+                guard k.easing.valid(window: w) else { throw Problem.motion }
+            }
+            previous = k.time
+        }
+    }
+}
+
+extension Project {
+    func validatePathFollows() throws {
+        let followers = layers.filter { $0.pathFollow != nil }
+        guard !followers.isEmpty else { return }
+        guard followers.count <= 256 else { throw PathFollow.Problem.complexity }
+        guard PathFollow.order(layers) != nil else { throw PathFollow.Problem.cycle }
+        let table = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, $0) })
+        let masks = Set(layers.flatMap { $0.maskStencils.map(\.source) })
+        var checked = [UUID: [Int: Bool]]()
+        var remaining = 262_144
+        var accounted = Set<UUID>()
+        for l in followers {
+            guard let f = l.pathFollow, l.stageLane == nil, l.jointPatch == nil else { throw PathFollow.Problem.target }
+            guard abs(f.offset) <= 360, abs(f.normal) <= 16_384,
+                  f.orientation || (!f.bend && f.offset == 0) else { throw PathFollow.Problem.range }
+            if f.bend {
+                switch l.kind {
+                case .vector:
+                    guard let drawing = l.art, !drawing.isEmpty else { throw PathFollow.Problem.target }
+                case .image:
+                    guard let asset = assets.first(where: { $0.id == l.assetID }),
+                          MaskStackEdit.validPNG(asset.pngBase64), !l.bounds.isEmpty, !masks.contains(l.id)
+                    else { throw PathFollow.Problem.target }
+                case .text:
+                    guard let text = l.text, text.boxWidth == 0, !text.text.isEmpty, text.text.count <= 2048,
+                          !text.text.contains(where: \.isNewline), !l.bounds.isEmpty, !masks.contains(l.id)
+                    else { throw PathFollow.Problem.target }
+                default: throw PathFollow.Problem.target
+                }
+            }
+            guard let g = table[f.guide], g.kind == .vector, g.jointPatch == nil,
+                  let art = g.art, art.shapes.indices.contains(f.shape) else { throw PathFollow.Problem.source }
+            if accounted.insert(g.id).inserted {
+                for shape in art.shapes {
+                    remaining -= shape.commands.count
+                    if remaining < 0 { throw PathFollow.Problem.complexity }
+                }
+            }
+            if let closed = checked[g.id]?[f.shape] {
+                try f.validateMotion(closed: closed)
+            } else {
+                guard let path = GuidePath(commands: art.shapes[f.shape].commands) else { throw PathFollow.Problem.source }
+                checked[g.id, default: [:]][f.shape] = path.closed
+                try f.validateMotion(closed: path.closed)
+            }
+        }
+    }
+}
+
+extension GuidePath {
+    var polyline: [Vec2] { points }
+
+    /// Touch projection uses the *same* distances as playback. For coincident
+    /// crossings, keep the branch nearest the previous progress instead of
+    /// jumping to the first segment in drawing order.
+    func nearestFraction(to point: Vec2, around progress: Double) -> Double {
+        var best = Double.infinity, fraction = progress
+        for i in 1..<points.count {
+            let ab = points[i] - points[i-1]
+            let t = min(1, max(0, (point - points[i-1]).dot(ab) / ab.dot(ab)))
+            let error = point.distance(to: points[i-1] + ab * t)
+            var u = (lengths[i-1] + t * (lengths[i] - lengths[i-1])) / total
+            if closed { u += (progress - u).rounded() }
+            if error < best - 1e-7 || (abs(error-best) <= 1e-7 && abs(u-progress) < abs(fraction-progress)) {
+                best = error
+                fraction = u
+            }
+        }
+        return min(100, max(-100, fraction))
+    }
+}
+
+
+// MARK: - D06 / persistent source-point identity
+
+extension VectorArt {
+    var hasPointLabels:Bool { shapes.contains(where: \.hasPointLabels) }
+    func junctionMembers(_ id:Int) -> [PointRef] {
+        var refs = [PointRef]()
+        for (s,shape) in shapes.enumerated() {
+            guard let slots = shape.pointJunctions else { continue }
+            for (c,n) in slots where n == id {
+                refs.append(PointRef(shape:s,command:c,role:.anchor))
+            }
+        }
+        return refs
+    }
+
+    /// Only explicit links count. Coincidence at a particular frame is never
+    /// an instruction to attach another stroke. One knot per shape per link.
+    func validatePointLabels() throws {
+        guard shapes.count <= 2048 else { throw VectorPointError.limit }
+        var shared = [Int:(point:Vec2,count:Int)]()
+        var total = 0
+        for s in shapes {
+            total += s.commands.count
+            guard total <= 8192 else { throw VectorPointError.limit }
+            if let hidden = s.hiddenAnchors {
+                guard !hidden.isEmpty, hidden.count <= s.commands.count else { throw VectorPointError.topology }
+                var prior = -1
+                for c in hidden {
+                    guard c > prior, s.commands.indices.contains(c), s.commands[c].endPoint != nil
+                    else { throw VectorPointError.point }
+                    prior = c
+                }
+            }
+            guard let slots = s.pointJunctions else { continue }
+            guard !slots.isEmpty, slots.count <= s.commands.count, Set(slots.values).count == slots.count
+            else { throw VectorPointError.topology }
+            var open = false
+            // Detect eligible open subpaths in one pass, including multiple M's.
+            var pending = false
+            for (i,c) in s.commands.enumerated() {
+                if case .move = c { open = true; pending = false }
+                if case .close = c {
+                    guard !pending else { throw VectorPointError.topology }
+                    open = false
+                }
+                guard let id = slots[i] else { continue }
+                guard open, (1...4096).contains(id), let q = c.endPoint,
+                      VectorPointAnimation.valid(q) else { throw VectorPointError.point }
+                pending = true
+                let other = shared[id] ?? (point:q,count:0)
+                guard q == other.point, other.count < 32 else { throw VectorPointError.topology }
+                shared[id] = (point:q,count:other.count+1)
+            }
+            guard slots.keys.allSatisfy(s.commands.indices.contains) else { throw VectorPointError.point }
+        }
+        guard shared.values.allSatisfy({ $0.count > 1 }) else { throw VectorPointError.topology }
+    }
+
+    /// A precision brush, transform or warp can move multiple source knots
+    /// together. Follow each changed anchor exactly once, preserving the
+    /// follower's local handle offsets rather than copying handle directions.
+    mutating func propagateJunctions(from index:Int) throws {
+        guard let source = shapes[index].pointJunctions else { return }
+        var targets = [Int:Vec2]()
+        for (c,id) in source {
+            guard shapes[index].commands.indices.contains(c),
+                  let q = shapes[index].commands[c].endPoint else { throw VectorPointError.point }
+            targets[id] = q
+        }
+        for i in shapes.indices where i != index {
+            guard let slots = shapes[i].pointJunctions else { continue }
+            for (c,id) in slots {
+                guard let q = targets[id] else { continue }
+                let ref = PointRef(shape:i,command:c,role:.anchor)
+                PointEditing.moveOne(ref,in:&self,to:q,moveHandles:true)
+            }
+        }
+        bounds = VectorArt.computeBounds(shapes)
+        try validatePointLabels()
     }
 }

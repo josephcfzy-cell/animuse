@@ -5,13 +5,23 @@ extension AppModel {
     // MARK: - Tool dispatch
 
     func toolBegan(at p: Vec2, size: CGSize, force: Double = 1) {
+        pointSnapDrag = nil
+        if usePointGuide {
+            pause()
+            if let gridTime = try? CanvasSnap.frame(currentTime,in:project) { currentTime = gridTime }
+        }
+        if tool == .draw, useVectorBrush { startVectorStroke() }
+        else if tool == .draw, selectedCelTrack != nil { pause() }
         forceAtStart = force > 0.05 ? force : 1
         let st = viewState(pose: pose, size: size)
         let world = st.world(fromScreen: p)
         inputActive = true
+        activeCanvasSnap = canvasSnapForStage
         switch tool {
         case .draw:
-            strokePoints = [world]
+            activeDrawingGuide = drawingGuide
+            let start = activeDrawingGuide == .straight ? activeCanvasSnap.point(world) : activeDrawingGuide.start(world)
+            strokePoints = [start]
             strokeForces = [forceAtStart]
         case .weight:
             paintWeights(at: world)
@@ -29,7 +39,14 @@ extension AppModel {
         let world = st.world(fromScreen: p)
         switch tool {
         case .draw:
+            if activeDrawingGuide != .freehand, let first = strokePoints.first {
+                let end = activeDrawingGuide == .straight ? activeCanvasSnap.endpoint(world, from:first) : activeDrawingGuide.end(world, from:first)
+                strokePoints = [first, end]
+                strokeForces = [forceAtStart, force > 0.05 ? force : 1]
+                return
+            }
             if let last = strokePoints.last, last.distance(to: world) < 2 / st.scale { return }
+            reduceVectorStrokeIfNeeded()
             strokePoints.append(world)
             strokeForces.append(force > 0.05 ? force : 1)   // finger touches report 0
         case .weight:
@@ -44,10 +61,19 @@ extension AppModel {
     }
 
     func toolEnded() {
+        defer { pointSnapDrag = nil }
         switch tool {
         case .draw:
             finishStroke()
         case .points:
+            if let snap = pointSnapDrag, usePointGuide, snap.target != nil {
+                do {
+                    var draft = project
+                    if try snap.finish(in:&draft,selected:selection.layerID,epoch:documentEpoch,revision:revision,playhead:currentTime) {
+                        mutate(label:"吸附节点",coalesce:0) { $0 = draft }
+                    }
+                } catch { showToast(error.localizedDescription,error:true) }
+            }
             selectedPoint = nil
         default:
             dragEnded()
@@ -57,19 +83,29 @@ extension AppModel {
 
     // MARK: - Freehand
 
+    func legacyStrokeShape() throws -> VectorShape {
+        let constrained = activeDrawingGuide != .freehand
+        return try VectorBrush.freehand(strokePoints,pressure:strokeForces,width:brushWidth,color:brushColor,
+                                         smooth:brushSmooth && !constrained,closed:brushFill && !constrained,guided:constrained)
+    }
+
     private func finishStroke() {
-        defer { strokePoints = [] }
-        let raw = strokePoints
-        guard raw.count >= 2 else { return }
-        let pts = PathBuilder.simplify(PathBuilder.decimate(raw, minDistance: 3), tolerance: 2.5)
-        guard pts.count >= 2 else { return }
-        let cmds = brushSmooth ? PathBuilder.smoothPath(pts, closed: brushFill) : PathBuilder.polygonPath(pts, closed: brushFill)
-        let avg = strokeForces.isEmpty ? 1 : strokeForces.reduce(0, +) / Double(strokeForces.count)
-        let shape = VectorShape(fillHex: brushFill ? brushColor : "#00000000", strokeHex: brushFill ? HexColor.darker(brushColor, 0.3) : brushColor,
-                                strokeWidth: brushWidth * max(0.25, min(2.5, avg)), commands: cmds)
+        if vectorTouch != nil { commitVectorStroke(); return }
+        defer { strokePoints = []; strokeForces = [] }
+        guard strokePoints.count >= 2, let shape = try? legacyStrokeShape() else { return }
+        if let root = selectedCelTrack {
+            drawInCel(shape, root: root)
+            return
+        }
         let art = VectorArt(shapes: [shape])
         if brushAppend, let last = project.layers.last(where: { $0.tags.contains("stroke") }), let i = project.layerIndex(last.id) {
-            mutate { p in
+            guard !last.hasPointKeys, !last.hasSmartShapes,
+                  last.tags.allSatisfy({ !$0.hasPrefix("animuse:linked:") }),
+                  !project.linkedSceneList.contains(where:{ $0.groupID == last.id || $0.layers.values.contains(last.id) }) else {
+                showToast("该图层已有节点动画或智能修形，不能追加笔画。请关闭追加。", error: true)
+                return
+            }
+            mutate(label:"绘制笔画",coalesce:0) { p in
                 guard var art = p.layers[i].art else { return }
                 art.shapes.append(shape)
                 art.bounds = VectorArt.computeBounds(art.shapes)
@@ -81,7 +117,7 @@ extension AppModel {
             let layer = Layer(name: "stroke \(project.layers.filter { $0.tags.contains("stroke") }.count + 1)", kind: .vector,
                               order: project.maxOrder + 10, art: art, pivot: art.bounds.center, bounds: art.bounds,
                               bindingMode: .smooth, tags: ["stroke", "drawn"])
-            mutate { $0.layers.append(layer) }
+            mutate(label:"绘制笔画",coalesce:0) { $0.layers.append(layer) }
             selection = .layer(layer.id)
         }
     }
@@ -89,8 +125,14 @@ extension AppModel {
     // MARK: - Weight brush
 
     var selectedLayerForWeights: Layer? {
-        guard case .layer(let id) = selection, let l = project.layer(id), l.isRenderable, l.kind != .particle, !l.boundBoneIDs.isEmpty else { return nil }
-        return l
+        guard case .layer(let id) = selection, let l = project.layer(id), l.isRenderable, l.kind != .particle, !l.hasPointRig, !l.skinBaseIDs.isEmpty else { return nil }
+        // The menu, heat map and brush share a value projection. Pin motion
+        // is an independent field, never an ordinary paint influence.
+        guard l.pinOverlayCount != nil else { return l }
+        var brush = l
+        brush.boundBoneIDs = l.skinBaseIDs
+        brush.pinOverlayCount = nil
+        return brush
     }
 
     /// Vertices of the selected layer's mesh in world space (row-major index = weight override key).
@@ -153,7 +195,7 @@ extension AppModel {
 
     /// Auto weight the whole layer towards the chosen bone over a vertical band (AI uses the same path).
     func paintBand(_ bone: UUID, from f0: Double, to f1: Double) {
-        guard let layer = selectedLayerForWeights, let i = project.layerIndex(layer.id) else { return }
+        guard let layer = selectedLayerForWeights, layer.boundBoneIDs.contains(bone), let i = project.layerIndex(layer.id) else { return }
         let spec = layer.meshSpec()
         let grid = MeshBuilder.grid(bounds: spec.bounds, columns: spec.columns, rows: spec.rows)
         var over = project.layers[i].weightOverrides ?? [:]
@@ -207,13 +249,66 @@ extension AppModel {
 
     var editableArt: VectorArt? {
         guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art else { return nil }
+        if usePointGuide || l.hasPointRig || l.hasPointKeys || l.hasSmartShapes || l.hasCurvers || art.hasLiquidShapes || art.hasInk || art.hasPointLabels { return VectorPointPose(layer: l, pose: pose)?.canvas }
         return art
     }
 
-    func editablePoints() -> [ArtPoint] { editableArt.map { PointEditing.points(in: $0) } ?? [] }
+    func editablePoints() -> [ArtPoint] {
+        if usePointGuide, let layer = selectedLayer {
+            if let snap = pointSnapDrag, layer.id == snap.layer && revision == snap.revision &&
+               documentEpoch == snap.epoch && currentTime == snap.playhead { return snap.stage.points }
+            return (try? CanvasSnap.PointStage(layer,pose:pose).points) ?? []
+        }
+        return editableArt.map { PointEditing.visiblePoints(in:$0) } ?? []
+    }
 
     private func beginPointEdit(at world: Vec2, tolerance: Double) {
+        selectedPoint = nil
+        pointGrabOffset = .zero
         guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art else { return }
+        if usePointGuide {
+            do {
+                let stage = try CanvasSnap.PointStage(l,pose:pose)
+                pointSnapDrag = CanvasSnap.PointDrag(stage:stage,layer:id,at:world,tolerance:tolerance,
+                    preset:activeCanvasSnap,axis:pointSnapAxis,epoch:documentEpoch,revision:revision,playhead:currentTime)
+                selectedPoint = pointSnapDrag?.hit.ref
+            } catch { showToast(error.localizedDescription,error:true) }
+            return
+        }
+        if l.hasPointRig || l.hasPointKeys || l.hasSmartShapes || l.hasCurvers || art.hasLiquidShapes || art.hasInk || art.hasPointLabels {
+            if isPlaying { pause() }
+            guard pointMode == .move else {
+                if art.hasPointLabels {
+                    showToast("请先在精调路径中解除节点联动、恢复隐藏锚点，再增删节点。",error:true)
+                    return
+                }
+                if l.hasPointRig {
+                    showToast("请先在属性中解除逐点绑定，再增删节点。",error:true)
+                    return
+                }
+                if l.hasSmartShapes {
+                    showToast("智能修形保留原拓扑。增删节点前，请在骨骼面板移除修形。", error: true)
+                    return
+                }
+                if l.hasCurvers {
+                    showToast("请先解除曲线变形、变形网格或沿径弯曲，再改变路径拓扑。", error: true)
+                    return
+                }
+                if art.hasInk {
+                    showToast("请先清除线型，再改变路径节点数。", error: true)
+                    return
+                }
+                showToast(art.hasLiquidShapes ? "请先把液态形状改回普通并关闭空心，再改变拓扑。" : "节点动画要保持相同拓扑。先在属性中烘焙当前形状，再增删节点。", error: true)
+                return
+            }
+            let points = editablePoints()
+            if let hit = points.min(by: { $0.position.distance(to: world) < $1.position.distance(to: world) }),
+               hit.position.distance(to: world) <= tolerance {
+                selectedPoint = hit.ref
+                pointGrabOffset = hit.position - world
+            }
+            return
+        }
         let pts = PointEditing.points(in: art)
         switch pointMode {
         case .move:
@@ -248,6 +343,35 @@ extension AppModel {
     }
 
     private func movePointEdit(to world: Vec2) {
+        if pointSnapDrag != nil || usePointGuide {
+            do { try pointSnapDrag?.move(world) }
+            catch { pointSnapDrag = nil; selectedPoint = nil; showToast(error.localizedDescription,error:true) }
+            return
+        }
+        if var layer = selectedLayer, layer.hasPointRig || layer.hasPointKeys || layer.hasSmartShapes || layer.hasCurvers || layer.art?.hasLiquidShapes == true || layer.art?.hasInk == true || layer.art?.hasPointLabels == true {
+            guard pointMode == .move, let ref = selectedPoint,
+                  let shape = VectorPointPose(layer: layer, pose: pose),
+                  let local = shape.localTarget(world + pointGrabOffset, for: ref),
+                  let old = PointEditing.points(in: shape.local).first(where: { $0.ref == ref }),
+                  old.position.distance(to: local) > 0.00001 else { return }
+            let t = currentTime
+            do {
+                let easing = layer.pointAnimation?.key(at: t)?.easing ?? .easeInOut
+                let keyed = layer.hasPointKeys
+                // Reuse the welded-seam implementation for static operands;
+                // temporary keys never enter the project or undo history.
+                try layer.keyPoint(ref, to: local, at: t, easing: easing)
+                if layer.art?.hasLiquidShapes == true { _ = try layer.vectorArt(at: t)?.resolvingLiquidShapes() }
+                if !keyed { layer.bakePointShape(at: t) }
+                mutate(label: "拖动节点 · " + layer.name) { p in
+                    if let i = p.layerIndex(layer.id) { p.layers[i] = layer }
+                }
+            } catch {
+                selectedPoint = nil
+                showToast(error.localizedDescription, error: true)
+            }
+            return
+        }
         guard let ref = selectedPoint, ref.role != .controlIn, ref.role != .controlOut else {
             // Handles: dragging directly
             guard let ref = selectedPoint else { return }
@@ -267,6 +391,30 @@ extension AppModel {
     }
 
     func toggleClosePath() {
+        if selectedLayer?.art?.shapes.first?.hasPointLabels == true {
+            showToast("请先解除这一笔的节点联动、恢复隐藏锚点，再改变闭合状态。",error:true)
+            return
+        }
+        if selectedLayer?.hasPointRig == true {
+            showToast("请先在属性中解除逐点绑定，再改变路径闭合状态。",error:true)
+            return
+        }
+        if selectedLayer?.art?.hasInk == true {
+            showToast("请先清除线型，再改变路径闭合状态。", error: true)
+            return
+        }
+        if selectedLayer?.art?.hasLiquidShapes == true {
+            showToast("液态合成需要闭合路径。请先恢复普通形状。", error: true)
+            return
+        }
+        if selectedLayer?.hasSmartShapes == true {
+            showToast("请先在骨骼面板移除智能修形，再改变路径闭合状态。", error: true)
+            return
+        }
+        if selectedLayer?.hasPointKeys == true {
+            showToast("请先在属性中烘焙当前形状，再改变路径闭合状态。", error: true)
+            return
+        }
         guard case .layer(let id) = selection, let i = project.layerIndex(id), var art = project.layers[i].art, !art.shapes.isEmpty else { return }
         if case .close = art.shapes[0].commands.last {
             art.shapes[0].commands.removeLast()
@@ -348,106 +496,61 @@ extension AppModel {
 
     // MARK: - PSD / image sequence import
 
+    /// The chat attachment button already presented the system picker.
+    /// Model requests and the layers menu instead present StudioMediaApproval.
+    /// Both paths share the same bounded snapshot, decoder and transaction.
     func importPSD(from url: URL) {
-        Task { await importPSDAsync(url) }
-    }
-
-    private func importPSDAsync(_ url: URL) async {
-        DiagLog.note("导入", "PSD \(url.lastPathComponent)")
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        struct Parsed { var layers: [Layer]; var union: Rect; var assets: [Asset] }
-        let parsed: Parsed? = await Task.detached(priority: .userInitiated) { () -> Parsed? in
+        let epoch = documentEpoch, nonce = revision
+        Task {
             do {
-                let data = try Data(contentsOf: url)
-                let layers = try PSDParser.parse(data)
-                guard !layers.isEmpty else { return nil }
-                var built: [Layer] = []
-                var union = Rect.zero
-                var assets: [Asset] = []
-                var groupIDs: [String: UUID] = [:]
-                for psd in layers {
-                var parentID: UUID? = nil
-                if let adj = psd.adjustment {
-                    // Adjustment layers carry no pixels: keep them as hidden group markers so the stack survives.
-                    if let g = psd.groupName, groupIDs[g] == nil {
-                        let group = Layer(name: g, kind: .group, order: 0, tags: ["psd", "group"])
-                        groupIDs[g] = group.id
-                        built.append(group)
-                    }
-                    let marker = Layer(name: "调整: \(psd.name) (\(adj))", kind: .group, parentID: psd.groupName.flatMap { groupIDs[$0] }, order: built.count * 10,
-                                       visible: false, tags: ["psd", "adjustment", adj])
-                    built.append(marker)
-                    continue
-                }
-                if let g = psd.groupName {
-                    if groupIDs[g] == nil {
-                        let group = Layer(name: g, kind: .group, order: 0, tags: ["psd", "group"])
-                        groupIDs[g] = group.id
-                        built.append(group)
-                    }
-                    parentID = groupIDs[g]
-                }
-                guard let cg = Self.cgImage(rgba: psd.rgba, width: psd.width, height: psd.height) else { continue }
-                let png = UIImage(cgImage: cg).pngData()?.base64EncodedString() ?? ""
-                let asset = Asset(name: psd.name, pngBase64: png)
-                assets.append(asset)
-                let b = Rect(minX: Double(psd.left), minY: Double(psd.top), maxX: Double(psd.left + psd.width), maxY: Double(psd.top + psd.height))
-                union = union.union(b)
-                var l = Layer(name: psd.name, kind: .image, parentID: parentID, order: built.count * 10, visible: psd.visible, assetID: asset.id, pivot: b.center, bounds: b, tags: ["psd"])
-                l.anim.opacity.defaultValue = Double(psd.opacity) / 255
-                built.append(l)
+                try await importChosenPSD(from:url,epoch:epoch,revision:nonce)
+            } catch is CancellationError {} catch {
+                guard documentEpoch == epoch else { return }
+                showToast((error as? LocalizedError)?.errorDescription ?? "无法完整导入 PSD。",error:true)
             }
-                return built.isEmpty ? nil : Parsed(layers: built, union: union, assets: assets)
-            } catch {
-                return nil
-            }
-        }.value
-        guard let p = parsed else { showToast("PSD 里没有可解码的图层", error: true); return }
-        var built = p.layers
-        let scale = min(1.0, (project.canvasWidth * 0.9) / max(1, p.union.width), (project.canvasHeight * 0.9) / max(1, p.union.height))
-        let offset = Vec2(project.canvasWidth / 2 - p.union.center.x * scale, project.canvasHeight / 2 - p.union.center.y * scale)
-        for i in built.indices {
-            let b = built[i].bounds
-            let nb = Rect(minX: b.minX * scale + offset.x, minY: b.minY * scale + offset.y, maxX: b.maxX * scale + offset.x, maxY: b.maxY * scale + offset.y)
-            built[i].bounds = nb
-            built[i].pivot = nb.center
         }
-        mutate { pr in
-            pr.assets.append(contentsOf: p.assets)
-            pr.layers.append(contentsOf: built)
-        }
-        showToast("已导入 PSD：\(built.count) 个图层")
-    }
-
-    nonisolated static func cgImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {
-        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return nil }
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     func importSequence(urls: [URL], hold: Int) {
+        let epoch = documentEpoch, rate = project.fps, baseClock = project.frameClock
         DiagLog.note("导入", "图片序列 \(urls.count) 张 · 每帧 \(hold) 帧")
         Task {
-            let frames: [ImageSequence.Frame] = await Task.detached(priority: .userInitiated) { () -> [ImageSequence.Frame] in
+            let (frames, identities) = await Task.detached(priority: .userInitiated) { () -> ([ImageSequence.Frame], [MediaIdentity?]) in
                 let sorted = urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
                 var frames: [ImageSequence.Frame] = []
+                var identities = [MediaIdentity?]()
                 for u in sorted {
                     let accessed = u.startAccessingSecurityScopedResource()
                     defer { if accessed { u.stopAccessingSecurityScopedResource() } }
-                    guard let data = try? Data(contentsOf: u), let img = UIImage(data: data) else { continue }
+                    guard let data = try? Data(contentsOf: u), let img = UIImage(data: data) else { break }
                     let prepared = img.normalized(maxSide: 1400)
-                    guard let png = prepared.pngData() else { continue }
+                    guard let png = prepared.pngData() else { break }
+                    identities.append(PortableMediaFiles.imported(data))
                     frames.append(ImageSequence.Frame(name: u.deletingPathExtension().lastPathComponent, pngBase64: png.base64EncodedString(),
                                                       width: Double(prepared.size.width), height: Double(prepared.size.height)))
                 }
-                return frames
+                return (frames, identities)
             }.value
-            guard !frames.isEmpty else { showToast("没有读到图片", error: true); return }
-            mutate { p in _ = ImageSequence.build(project: &p, frames: frames, fps: p.fps, hold: max(1, hold), name: "sequence") }
-            if let sw = project.layers.last(where: { $0.kind == .switchLayer && $0.tags.contains("sequence") }) { selection = .layer(sw.id) }
+            guard documentEpoch == epoch, !Task.isCancelled else { return }
+            guard frames.count == urls.count, !frames.isEmpty else {
+                showToast("图片序列未完整读取。为保留全部曝光的时间，未导入。", error: true)
+                return
+            }
+            guard baseClock == project.frameClock else {
+                showToast("工程帧率已变更，请重新导入。", error: true)
+                return
+            }
+            var candidate = project
+            guard let sequence = ImageSequence.build(project: &candidate, frames: frames, fps: rate,
+                                                      hold: max(1, hold), name: "sequence") else {
+                showToast("无法建立图片序列。", error: true)
+                return
+            }
+            for (id, identity) in zip(sequence.childIDs, identities) {
+                if let i = candidate.layerIndex(id) { candidate.layers[i].externalMedia = identity }
+            }
+            mutate(label: "导入图片序列") { $0 = candidate }
+            selection = .layer(sequence.id)
             showToast("已导入 \(frames.count) 帧序列（每帧停 \(max(1, hold)) 帧）")
         }
     }

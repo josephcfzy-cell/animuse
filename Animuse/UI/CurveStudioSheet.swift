@@ -1,0 +1,539 @@
+import SwiftUI
+
+@MainActor
+struct CurveStudioSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var vertical
+    @State private var draft: CurveSession
+    let commit: (CurveSession) throws -> Void
+    @State private var active: TimelineChannel?
+    @State private var time: Double
+    @State private var window: ClosedRange<Double>
+    @State private var mode = CurveGestureMode.move
+    @State private var add = false, compare = true, snap = true
+    @State private var showChannels = false, askReplace = false, askRemove = false
+    @State private var name: String
+    @State private var problem: String?
+    @State private var from = "0", to: String
+    @State private var shift = "0", stretch = "1", gain = "1", offset = "0"
+    @State private var value = "0"
+    @State private var holdFrom = "0", holdTo = "24", holdStep = "2", holdPhase = "0"
+    @State private var c1x = "0.42", c1y = "0", c2x = "0.58", c2y = "1"
+    @State private var cycleSource = "0", cycleEnd = "1"
+    @State private var noiseAmount = "8", noiseFrequency = "4", noiseSeed = "73"
+    @State private var operation = Operation.scale
+    @FocusState private var typing: Bool
+
+    private enum Operation: String, CaseIterable {
+        case scale = "时值变换", direct = "精确值", bezier = "贝塞尔"
+    }
+
+    init(session: CurveSession, time: Double, commit: @escaping (CurveSession) throws -> Void) {
+        _draft = State(initialValue: session)
+        _active = State(initialValue: session.state.lanes.first?.row)
+        _name = State(initialValue: session.state.name ?? "")
+        _time = State(initialValue: time)
+        _to = State(initialValue: String(session.state.project.duration))
+        _window = State(initialValue: 0...session.state.project.duration)
+        self.commit = commit
+    }
+
+    private var p: Project { draft.state.project }
+    private var selection: Set<TimelineKey> { draft.state.selected }
+    private var lanes: [CurveStudio.Lane] { draft.state.lanes }
+    private var canSave: Bool { CurveDeck.validName(name) && !lanes.isEmpty }
+    private var replacing: Bool { p.curveGroups?.contains { $0.name == name } == true }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if vertical != .compact && !lanes.isEmpty { graph.padding(.horizontal, 14) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if vertical == .compact && !lanes.isEmpty { graph }
+                        if !draft.status.isEmpty {
+                            Text(draft.status).font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("curves.status")
+                        }
+                        if lanes.isEmpty {
+                            Text(draft.available.isEmpty ? "请先在时间线上记录姿势或添加关键帧。" : "从全工程中添加要比较的轨道。")
+                                .font(.callout)
+                        }
+                        trackList
+                        if !lanes.isEmpty {
+                            intervals
+                            editing
+                            segmentEditing
+                            holdEditing
+                        }
+                        library
+                    }
+                    .padding(14)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+            .navigationTitle("多轨曲线")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { draft.undo(); sync() } label: { Image(systemName: "arrow.uturn.backward") }
+                        .disabled(!draft.canUndo).accessibilityLabel("撤销草稿")
+                        .accessibilityIdentifier("curves.undo")
+                    Button { draft.redo(); sync() } label: { Image(systemName: "arrow.uturn.forward") }
+                        .disabled(!draft.canRedo).accessibilityLabel("重做草稿")
+                        .accessibilityIdentifier("curves.redo")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") { attempt { try commit(draft); dismiss() } }
+                        .accessibilityIdentifier("curves.apply")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起键盘") { typing = false }
+                }
+            }
+            .sheet(isPresented: $showChannels) {
+                CurveChannelPicker(draft: $draft)
+                    .onDisappear { repairActive() }
+            }
+            .alert("未改动工程", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("知道了") { problem = nil }
+            } message: { Text(problem ?? "") }
+            .confirmationDialog("更新「\(name)」的轨道、顺序、颜色和选帧？", isPresented: $askReplace, titleVisibility: .visible) {
+                Button("更新轨道组") { attempt { try draft.save(name) } }
+            }
+            .confirmationDialog("删除这一组？原动画不受影响。", isPresented: $askRemove, titleVisibility: .visible) {
+                Button("删除轨道组", role: .destructive) { attempt { try draft.remove(); name = "" } }
+            }
+        }
+        .interactiveDismissDisabled(draft.state.project != draft.baseline)
+        .preferredColorScheme(.dark)
+        .presentationDetents([.large])
+    }
+
+    private var graph: some View {
+        let plot = CurvePlot(project: p, baseline: compare ? draft.baseline : nil,
+                             lanes: lanes, scale: draft.state.scale, window: window)
+        let focus = plot.series.first(where: { $0.lane.row == active }) ?? plot.series.first
+        return VStack(spacing: 7) {
+            HStack {
+                Picker("纵轴", selection: $draft.state.scale) {
+                    ForEach(CurveDeck.Scale.allCases, id: \.self) { scale in Text(scale.title).tag(scale) }
+                }.pickerStyle(.segmented).accessibilityIdentifier("curves.scale")
+                Button { compare.toggle() } label: {
+                    Image(systemName: compare ? "square.on.square.fill" : "square.on.square")
+                }.accessibilityLabel("虚线对照编辑前").accessibilityValue(compare ? "开" : "关")
+            }
+            if let focus {
+                HStack {
+                    Text(CurveStudio.title(focus.lane.row, in: p)).lineLimit(1)
+                    Spacer()
+                    Text(String(format: "%.4g – %.4g", focus.lower, focus.upper))
+                    Text("已选 \(selection.count)").foregroundStyle(Theme.accent).accessibilityIdentifier("curves.count")
+                }.font(.caption.monospacedDigit()).foregroundStyle(Color(hexString: focus.lane.ink))
+            }
+            CurveStudioCanvas(plot: plot, mode: mode, time: time, fps: p.frameRate, snap: snap,
+                              active: active, selected: selection) { a, b, size in
+                finish(a, b, size: size, plot: plot)
+            }
+            .frame(height: vertical == .compact ? 208 : 164)
+            HStack(spacing: 8) {
+                Text(String(format: "%.3fs", window.lowerBound))
+                Slider(value: $time, in: window).accessibilityLabel("曲线取样时间")
+                Text(String(format: "%.3fs", window.upperBound))
+            }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Picker("拖动模式", selection: $mode) {
+                ForEach(CurveGestureMode.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+            }.pickerStyle(.segmented).accessibilityIdentifier("curves.tool")
+            HStack {
+                Toggle("加选", isOn: $add)
+                Toggle("吸附帧", isOn: $snap)
+                Spacer()
+                Button("清空") { draft.state.selected = [] }.disabled(selection.isEmpty)
+                Text(String(format: "%.4fs", time)).monospacedDigit()
+            }.font(.caption).toggleStyle(.button)
+            if plot.series.contains(where: \.condensed) {
+                Text("密集区域已抽样显示。缩放后框选，或用下面的按区间全选。").font(.caption2).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func finish(_ a: Vec2, _ b: Vec2, size: Vec2, plot: CurvePlot) {
+        typing = false
+        let delta = b - a, dragged = Vec2(delta.x * size.x, delta.y * size.y).length >= 4
+        let target = max(0, min(1, b.x)) * plot.span + plot.window.lowerBound
+        if mode == .box && dragged {
+            let keys = plot.inside(a,b)
+            let chosen = add ? selection.union(keys) : keys
+            guard chosen.count <= CurveDeck.keyLimit else { problem = CurveStudio.Problem.selection.localizedDescription; return }
+            draft.state.selected = chosen
+            return
+        }
+        guard let dot = plot.nearest(a, size: size, preferred: active) else { time = target; return }
+        active = dot.ref.row
+        if dragged {
+            let previous = selection
+            if !previous.contains(dot.ref) {
+                draft.state.selected = add ? previous.union([dot.ref]) : [dot.ref]
+            }
+            do {
+                try draft.drag(mode.filtered(delta), plot: plot, snap: snap)
+                if let key = dot.ref.row.track(in: p)?.keys.first(where: { $0.id == dot.ref.keyID }) {
+                    useKey(key)
+                }
+            } catch {
+                draft.state.selected = previous
+                if (error as? CurveStudio.Problem) != .unchanged { problem = error.localizedDescription }
+            }
+        } else {
+            if add {
+                if selection.contains(dot.ref) { draft.state.selected.remove(dot.ref) }
+                else if selection.count < CurveDeck.keyLimit { draft.state.selected.insert(dot.ref) }
+                else { problem = CurveStudio.Problem.selection.localizedDescription }
+            } else { draft.state.selected = [dot.ref] }
+            if let key = dot.ref.row.track(in: p)?.keys.first(where: { $0.id == dot.ref.keyID }) { useKey(key) }
+        }
+    }
+
+    private func useKey(_ key: Keyframe) {
+        time = max(window.lowerBound, min(window.upperBound, key.time))
+        value = String(key.value)
+        if key.easing == .bezier, let a = key.cp1, let b = key.cp2 {
+            c1x = String(a.x); c1y = String(a.y); c2x = String(b.x); c2y = String(b.y)
+        }
+    }
+
+    private var trackList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("轨道 · \(lanes.count)/\(CurveDeck.trackLimit)").font(.headline)
+                Spacer()
+                Button { showChannels = true } label: { Label("选择轨道", systemImage: "list.bullet") }
+                    .accessibilityIdentifier("curves.channels")
+            }
+            ForEach(lanes) { lane in laneRow(lane) }
+            Text("显示原始关键帧，不含修饰器、约束和动作叠加。虚线是打开时的曲线。点圆点选键，拖动可一起调整多轨。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func laneRow(_ lane: CurveStudio.Lane) -> some View {
+        let row = lane.row
+        var track = row.track(in: p) ?? Track()
+        let muted = track.isMuted
+        track.modifier = nil; track.muted = nil
+        let index = lanes.firstIndex(of: lane) ?? 0
+        let count = selection.filter { $0.row == row }.count
+        let ink = Color(hexString: lane.ink)
+        let readOnly = !CurveStudio.editable(row, in: p)
+        return HStack(spacing: 10) {
+            Button {
+                active = row
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: active == row ? "largecircle.fill.circle" : "circle.fill")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(CurveStudio.title(row, in: p)).font(.callout).lineLimit(2)
+                        Text("\(count)/\(track.keys.count) 键" + (muted ? " · 静音" : "") + (readOnly ? " · 只读" : ""))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }.foregroundStyle(ink).accessibilityIdentifier("curves.track." + lane.id)
+            Spacer()
+            Text(String(format: "%.6g", track.value(at: time))).font(.caption.monospacedDigit())
+            Menu {
+                Button("仅选本轨窗口内的键") { select([row], range: window, extending: false) }
+                Button("加选本轨窗口内的键") { select([row], range: window, extending: true) }
+                Button("取消本轨选帧") { draft.state.selected = selection.filter { $0.row != row } }
+                Menu("颜色") {
+                    ForEach(CurveStudio.palette.indices, id: \.self) { color in
+                        Button { draft.state.lanes[index].color = color } label: {
+                            Label("\(color + 1)  " + CurveStudio.palette[color], systemImage: lane.color == color ? "checkmark" : "circle.fill")
+                                .foregroundStyle(Color(hexString: CurveStudio.palette[color]))
+                        }
+                    }
+                }
+                Button("上移") { draft.state.lanes.swapAt(index,index-1) }.disabled(index == 0)
+                Button("下移") { draft.state.lanes.swapAt(index,index+1) }.disabled(index+1 >= lanes.count)
+                Button("移出视图", role: .destructive) { attempt { try draft.toggle(row); repairActive() } }
+            } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 42) }
+            .accessibilityLabel("调整轨道 " + CurveStudio.title(row, in: p))
+        }
+    }
+
+    private var intervals: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("按区间选帧 · 秒").font(.headline)
+            HStack {
+                field("从", $from, "from")
+                field("到", $to, "to")
+                Button("全片") { from = "0"; to = String(p.duration); window = 0...p.duration }
+            }
+            HStack {
+                Button("选中此段") {
+                    attempt {
+                        let range = try readRange()
+                        select(lanes.map(\.row).filter { CurveStudio.editable($0, in: p) }, range: range, extending: add)
+                    }
+                }.accessibilityIdentifier("curves.range")
+                Button("仅此刻") { from = String(time); to = String(time) }
+                Button("放大此段") {
+                    attempt {
+                        let range = try readRange()
+                        guard range.upperBound - range.lowerBound > 1e-8 else { throw CurveStudio.Problem.range }
+                        window = range
+                        time = max(range.lowerBound,min(range.upperBound,time))
+                    }
+                }
+            }.buttonStyle(.bordered).font(.subheadline)
+            Text("含首尾；按区间全选只选可编辑通道。选帧会保留在放大窗口外。")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(12).animuseGlass(cornerRadius: 16)
+    }
+
+    private var holdEditing: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("逐帧节奏 · 拍二／拍三").font(.headline)
+            Text("所有当前轨道须在入点和出点已有关键帧。替换区间内的普通数值轨，出点和区间外不变。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                field("入帧", $holdFrom, "holdFrom")
+                field("出帧", $holdTo, "holdTo")
+                field("步长", $holdStep, "holdStep")
+                field("相位", $holdPhase, "holdPhase")
+            }
+            Button("预演留格") {
+                attempt {
+                    guard let first = Int(holdFrom), let last = Int(holdTo),
+                          let step = Int(holdStep), let phase = Int(holdPhase) else { throw CurveStudio.Problem.range }
+                    try draft.stepFrames(from:first,to:last,step:step,phase:phase)
+                }
+            }.buttonStyle(.borderedProminent).accessibilityIdentifier("curves.holdPreview")
+        }.padding(12).animuseGlass(cornerRadius:16)
+    }
+
+    private func select(_ rows: [TimelineChannel], range: ClosedRange<Double>, extending: Bool) {
+        attempt {
+            let found = try CurveStudio.selection(rows, from: range.lowerBound, to: range.upperBound, in: p)
+            let chosen = extending ? selection.union(found) : found
+            guard chosen.count <= CurveDeck.keyLimit else { throw CurveStudio.Problem.selection }
+            draft.state.selected = chosen
+        }
+    }
+
+    private var editing: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("编辑 \(selection.count) 个选帧").font(.headline)
+            Picker("编辑类型", selection: $operation) {
+                ForEach(Operation.allCases, id: \.self) { op in Text(op.rawValue).tag(op) }
+            }.pickerStyle(.segmented)
+            switch operation {
+            case .scale:
+                HStack { field("位移（秒）", $shift, "shift"); field("时间倍率", $stretch, "stretch") }
+                HStack { field("值倍率", $gain, "gain"); field("值偏移", $offset, "offset") }
+                Text("以区间起点为时间锚点，先缩放后偏移。每个选帧都使用相同的数值参数。")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .direct:
+                field("把所有选帧改为", $value, "value")
+            case .bezier:
+                tangents
+            }
+            HStack {
+                Button("预览修改") { preview() }
+                    .buttonStyle(.borderedProminent).disabled(selection.isEmpty)
+                    .accessibilityIdentifier("curves.preview")
+                Spacer()
+                Menu("套用缓动") {
+                    ForEach(Easing.allCases, id: \.self) { ease in
+                        Button(ease.displayName) { attempt { try draft.edit(.easing(ease)) } }
+                    }
+                }.disabled(selection.isEmpty)
+            }
+            Text("先预览修改，再点右上角「应用」写入。仅填写参数不会改变动画。").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var segmentEditing: some View {
+        DisclosureGroup("逐键运动 · 平滑、回指与噪声") {
+            VStack(alignment:.leading,spacing:10) {
+                Text("作用于选中的出发键。要取消运动，选回出发键并套用线性。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if selection.count == 1, let ref = selection.first,
+                   let key = ref.row.track(in:p)?.keys.first(where:{ $0.id == ref.keyID }),
+                   let motion = key.motion {
+                    Text("当前：" + motion.label(at:key.time)).font(.callout.monospacedDigit())
+                    Button("读入参数") {
+                        switch motion.mode {
+                        case .rangeCycle: cycleSource = String(key.time-motion.a); cycleEnd = String(key.time-motion.b)
+                        case .customNoise: noiseAmount = String(motion.a); noiseFrequency = String(motion.b); noiseSeed = String(motion.seed)
+                        case .neighborSmooth: break
+                        }
+                    }.disabled(motion.mode == .neighborSmooth)
+                }
+                Button("预览邻键平滑") { attempt { try draft.edit(.neighborSmooth) } }
+                    .disabled(selection.isEmpty).accessibilityIdentifier("curves.neighborSmooth")
+                Divider()
+                HStack { field("旧段起点（秒）",$cycleSource,"cycleFrom"); field("旧段终点（秒）",$cycleEnd,"cycleTo") }
+                Button("预览回指循环") {
+                    attempt { try draft.edit(.rangeCycle(from:number(cycleSource),to:number(cycleEnd))) }
+                }.disabled(selection.isEmpty).accessibilityIdentifier("curves.rangeCycle")
+                Text("从选中键开始重复较早区间，含起点、不含终点，直到下一键或片尾。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                HStack { field("幅度",$noiseAmount,"noiseAmount"); field("频率 Hz",$noiseFrequency,"noiseFrequency"); field("种子",$noiseSeed,"noiseSeed") }
+                Button("预览自定义噪声") {
+                    attempt {
+                        guard let seed = Int(exactly:try number(noiseSeed)) else { throw CurveStudio.Problem.motion }
+                        try draft.edit(.customNoise(amplitude:number(noiseAmount),frequency:number(noiseFrequency),seed:seed))
+                    }
+                }.disabled(selection.isEmpty).accessibilityIdentifier("curves.customNoise")
+                Text("幅度用轨道单位；频率 0.01–240 Hz；种子为 0–2147483647 的整数。两端保持原值。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(.top,6)
+        }.accessibilityIdentifier("curves.segmentEditing")
+    }
+
+    private var tangents: some View {
+        let a = handle(c1x,c1y) ?? CubicBezier.smooth.cp1
+        let b = handle(c2x,c2y) ?? CubicBezier.smooth.cp2
+        return VStack(alignment: .leading, spacing: 8) {
+            CurveHandlePad(a: a, b: b) { first, second in
+                c1x = String(first.x); c1y = String(first.y); c2x = String(second.x); c2y = String(second.y)
+            }
+            HStack {
+                field("出 X", $c1x, "c1x"); field("出 Y", $c1y, "c1y")
+                field("入 X", $c2x, "c2x"); field("入 Y", $c2y, "c2y")
+            }
+            Text("拖动蓝、绿手柄或输入精确值。X 取 0–1，Y 取 −1–2。作用于每个选帧到下一键的曲段；末键跳过。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("我的轨道组").font(.headline)
+                Spacer()
+                Menu("载入") {
+                    ForEach(p.curveGroups ?? []) { group in
+                        Button(group.name) { draft.load(group); sync() }
+                    }
+                }.disabled(p.curveGroups?.isEmpty != false)
+            }
+            TextField("轨道组名称", text: $name).textFieldStyle(.roundedBorder)
+                .focused($typing).accessibilityIdentifier("curves.name")
+            HStack {
+                Button(replacing ? "更新组" : "保存新组") {
+                    if replacing { askReplace = true } else { attempt { try draft.save(name) } }
+                }.disabled(!canSave).accessibilityIdentifier("curves.save")
+                Spacer()
+                if let current = draft.state.name {
+                    Button("删除「\(current)」", role: .destructive) { askRemove = true }
+                        .lineLimit(1).accessibilityIdentifier("curves.remove")
+                }
+            }
+            Text("保存轨道顺序、颜色、纵轴模式和当前选帧。点「应用」后，可在时间线左上角的筛选菜单重开。")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(12).animuseGlass(cornerRadius: 16)
+    }
+
+    private func preview() {
+        attempt {
+            switch operation {
+            case .scale:
+                let edit = CurveStudio.Edit.transform(anchor: try number(from), shift: try number(shift),
+                    stretch: try number(stretch), gain: try number(gain), offset: try number(offset))
+                try draft.edit(edit)
+            case .direct: try draft.edit(.setValue(try number(value)))
+            case .bezier:
+                guard let first = handle(c1x,c1y), let second = handle(c2x,c2y) else { throw CurveStudio.Problem.handle }
+                try draft.edit(.handles(first,second))
+            }
+        }
+    }
+
+    private func field(_ label: String, _ text: Binding<String>, _ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            TextField(label, text: text)
+                .textFieldStyle(.roundedBorder).font(.callout.monospacedDigit())
+                .keyboardType(.numbersAndPunctuation).focused($typing)
+                .accessibilityLabel(label).accessibilityIdentifier("curves." + id)
+        }
+    }
+    private func sync() {
+        active = draft.state.lanes.first?.row
+        name = draft.state.name ?? ""
+    }
+    private func repairActive() {
+        if !lanes.contains(where: { $0.row == active }) { active = lanes.first?.row }
+    }
+    private func attempt(_ action: () throws -> Void) {
+        typing = false
+        do { try action() } catch { problem = error.localizedDescription }
+    }
+    private func readRange() throws -> ClosedRange<Double> {
+        try CurveStudio.interval(number(from), number(to), in: p)
+    }
+    private func number(_ text: String) throws -> Double {
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let result = Double(token), result.isFinite else { throw CurveStudio.Problem.value }
+        return result
+    }
+    private func handle(_ x: String, _ y: String) -> Vec2? {
+        guard let x = try? number(x), let y = try? number(y), (0...1).contains(x), (-1...2).contains(y) else { return nil }
+        return Vec2(x,y)
+    }
+}
+
+private struct CurveChannelPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var draft: CurveSession
+    @State private var search = ""
+    @State private var error = ""
+
+    private var rows: [TimelineChannel] {
+        if search.isEmpty { return draft.available }
+        return draft.available.filter {
+            CurveStudio.title($0, in: draft.state.project).localizedCaseInsensitiveContains(search) ||
+            CurveStudio.external($0, in: draft.state.project).localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+                ForEach(rows) { row in
+                    let chosen = draft.state.lanes.contains { $0.row == row }
+                    Button {
+                        do { try draft.toggle(row); error = "" }
+                        catch let issue { error = issue.localizedDescription }
+                    } label: {
+                        HStack {
+                            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                            Text(CurveStudio.title(row, in: draft.state.project))
+                            Spacer()
+                            Text("\(row.track(in: draft.state.project)?.keys.count ?? 0) 键")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityValue(chosen ? "已选" : "未选")
+                    .accessibilityIdentifier("curves.choose." + row.id)
+                }
+            }
+            .navigationTitle("轨道 \(draft.state.lanes.count)/16")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "名称、属性或 camera:zoom")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("清空") { draft.state.lanes = []; draft.state.selected = []; error = "" }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.accessibilityIdentifier("curves.channels.done")
+                }
+            }
+        }
+    }
+}

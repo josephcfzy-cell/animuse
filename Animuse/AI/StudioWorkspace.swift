@@ -1,0 +1,289 @@
+import Foundation
+
+/// In-memory editorial operations only. Source discovery, refresh, file I/O and
+/// render submission are NOT in this registry. Reuse the editors' typed mutators
+/// on a draft, with the normal revision-bound review and one-step history.
+enum StudioWorkspace: String, CaseIterable, StudioOperation {
+    case bone = "bone_label"
+    case create = "group_create"
+    case reel = "extend_reel", snap = "layer_snap", pointSnap = "point_snap"
+    case group = "group_composite", pass = "group_passthrough"
+    case iris = "depth_iris", gaussian = "depth_gaussian"
+    case aperture = "aperture_key", removeAperture = "aperture_remove"
+    case metadata = "layer_metadata", erase = "layer_metadata_clear"
+    case place = "link_place", local = "link_local"
+    case segment = "render_checkpoint", whole = "render_checkpoint_clear"
+
+    var title: String {
+        switch self {
+        case .bone: return "控制骨标牌"
+        case .create: return "新建隔离组"
+        case .reel: return "延长片长"
+        case .snap: return "吸附图层"
+        case .pointSnap: return "吸附节点"
+        case .group: return "隔离合成"
+        case .pass: return "恢复穿透"
+        case .aperture: return "光圈键"
+        case .removeAperture: return "删除光圈键"
+        case .iris: return "光斑光阑"
+        case .gaussian: return "恢复高斯散焦"
+        case .metadata: return "制作标注"
+        case .erase: return "清除制作标注"
+        case .place: return "定位引用组"
+        case .local: return "引用组转本地"
+        case .segment: return "分段恢复"
+        case .whole: return "清除分段恢复"
+        }
+    }
+
+    var spec: String {
+        switch self {
+        case .bone: return "Explicit 控制骨标牌 only. target CSV 1..64 local bones, color #RRGGBB; text exact label or empty to erase. Does not rename or affect animation."
+        case .create: return "target NEW local group name. switchTo comma-separated 2..64 distinct sibling layers. Can preserve different child depths within one externally anchored group. Wrap in one identity isolated group at highest selected stacking slot, preserving local animation."
+        case .reel: return "target project, value final total integer frame count, never a delta. Extend only, max 3600s at 1..60fps, no mixer clips. Does not stretch action, audio or submit renders."
+        case .pointSnap: return "吸附节点 only. Exact local visible vector target. from absolute seconds; to shape index, value command index (both zero-based); shape anchor|controlIn|controlOut; switchTo grid8|grid16|grid32|angle15|angle45|grid16Angle45. Optional text x|y for single grid axis. Key projected point (depth: film pixels); angle from prior anchor or handle owner. Never guess indices."
+        case .snap: return "target ordered comma-separated 1..64 local layer names; first is primary. shape grid8|grid16|grid32|angle15|angle45|grid16Angle45. from absolute seconds. Align primary in document space; preserve relative arrangement."
+        case .group: return "target local group. Isolated compositing after projecting each child at its own depth; shape one of \(BlendMode.allCases.map(\.rawValue).joined(separator:"|")), from absolute seconds; opacity -1 to preserve keys or 0..1 to key the group (not each child)."
+        case .pass: return "target isolated group. Only on 恢复穿透. Requires no group mask. Restore pass-through; keep authored opacity."
+        case .aperture: return "target camera. Lens enabled. from absolute seconds to nearest frame; value aperture 1.2..22; ease linear|easeIn|easeOut|easeInOut. Key iris opening, not blade shape."
+        case .removeAperture: return "target camera. Only 删除光圈键; from exact key in seconds. Delete that one stop, leave shape and focal calibration alone."
+        case .iris: return "target camera. Requires enabled physical depth (depth_lens). value integer iris blade count 0 (round) or 3..11, rotate angle -180..180 degrees, scaleX squeeze 0.5..2."
+        case .gaussian: return "target camera. Only on 恢复高斯散焦. Clear iris shape, retain depth and lens calibration."
+        case .metadata: return "Explicit 制作标注 only. target comma-separated 1..64 local layer names. Replace artist metadata only: switchTo CSV tags (max 32), shape red|orange|yellow|green|cyan|blue|purple|pink|gray|none, text exact note. Never infer missing note or tags. No engine tags."
+        case .erase: return "Explicit 清除制作标注 only. target comma-separated 1..64 local layer names. Remove artist tags, note and label; never touch bindings."
+        case .place: return "target existing linked wrapper by exact group name. from absolute seconds, x/y local pixel offsets ±16384, scaleX uniform scale 0.01..10, rotate ±3600 degrees, opacity 0..1. Host transform only. No source access."
+        case .local: return "Explicit 引用组转本地 only. target exact existing linked wrapper name. Keep visible local snapshot, remove live association. No source access."
+        case .segment: return "target project, value integer checkpoint duration in seconds 1..600. Save a recovery recipe only. Does not queue, render, overwrite or export."
+        case .whole: return "target project, only on 清除分段恢复. Clear checkpoint recipe only, not queue files, media or completed frames."
+        }
+    }
+
+    var requiredNumbers: [ActionSpec.CodingKeys] {
+        switch self {
+        case .group: return [.from,.opacity]
+        case .iris: return [.value,.rotate,.scaleX]
+        case .place: return [.from,.x,.y,.scaleX,.rotate,.opacity]
+        case .segment,.reel: return [.value]
+        case .aperture: return [.from,.value]
+        case .removeAperture,.snap: return [.from]
+        case .pointSnap: return [.from,.to,.value]
+        default: return []
+        }
+    }
+    func timed(_ mode: String) -> Bool { false }
+    func requiresExactRequest(_ a: ActionSpec) -> Bool {
+        switch self {
+        case .bone,.pass,.gaussian,.metadata,.erase,.local,.whole,.removeAperture,.pointSnap: return true
+        default: return false
+        }
+    }
+    func prerequisite(in p: Project) -> String? {
+        switch self {
+        case .bone: return p.bones.isEmpty ? "needs_local_bones" : nil
+        case .create: return p.layers.count < 2 ? "needs_sibling_layers" : nil
+        case .group:
+            let local = LayerMetadataEdit.localIDs(in:p).subtracting(p.linkedSceneList.map(\.groupID))
+            return p.layers.contains { $0.kind == .group && $0.stageLane == nil && local.contains($0.id) } ? nil : "needs_local_group"
+        case .reel: return (1...60).contains(p.fps) && p.duration < 3600 && p.audioArrangement?.clips.isEmpty != false ? nil : "needs_unmixed_extensible_timeline"
+        case .pass: return p.layers.contains { $0.isolatedGroup == true } ? nil : "needs_isolated_group"
+        case .removeAperture: return p.camera.multiplane?.enabled == true && p.camera.multiplane?.photoDefocus?.irisStops?.isEmpty == false ? nil : "needs_keyed_lens"
+        case .aperture,.iris: return p.camera.multiplane?.enabled == true && p.camera.multiplane?.photoDefocus != nil ? nil : "needs_enabled_lens"
+        case .gaussian: return p.camera.multiplane?.photoDefocus?.iris == nil ? "needs_iris" : nil
+        case .pointSnap: return p.layers.contains { $0.kind == .vector && $0.art?.isEmpty == false && $0.jointPatch == nil && $0.pointAnimation?.clothLayout == nil && !p.paintReadOnlyLayers.contains($0.id) } ? nil : "needs_local_vector"
+        case .metadata,.snap: return p.layers.isEmpty ? "needs_local_layers" : nil
+        case .erase: return p.layers.contains { $0.production != nil } ? nil : "needs_artist_metadata"
+        case .place,.local: return p.linkedSceneList.isEmpty ? "needs_existing_local_reference" : nil
+        case .segment: return (1...60).contains(p.fps) && p.duration > 0 && p.duration <= 3600 ? nil : "needs_delivery_frame_rate_and_duration"
+        case .whole: return p.renderCheckpointSeconds == nil ? "needs_checkpoint_recipe" : nil
+        }
+    }
+
+    static func tags(_ raw: String) -> [String]? {
+        if raw.isEmpty { return [] }
+        guard raw.utf8.count <= 4096 else { return nil }
+        let tags = StudioSuite.names(raw)
+        guard tags.allSatisfy(StudioSuite.validName), LayerProduction.cleanedTags(tags) == tags else { return nil }
+        return tags
+    }
+
+    /// Reconstituting a canonical action prevents unrelated fields (including
+    /// silently supplied transforms, lifecycle flags and external payloads).
+    func valid(_ a: ActionSpec) -> Bool {
+        guard a.preset == rawValue, StudioSuite.validName(a.target) else { return false }
+        var c = ActionSpec()
+        c.preset = rawValue; c.target = a.target
+        switch self {
+        case .bone:
+            let names = StudioSuite.names(a.target)
+            guard (1...64).contains(names.count), StudioDynamics.Arguments.unique(names),
+                  RigVisibility.validColor(a.color), a.text.isEmpty || Bone.validControlLabel(a.text) else { return false }
+            c.color = a.color; c.text = a.text
+        case .create:
+            guard a.switchTo.utf8.count <= 4096, StudioSuite.names(a.target).count == 1 else { return false }
+            let members = StudioSuite.names(a.switchTo)
+            guard (2...64).contains(members.count), StudioDynamics.Arguments.unique(members) else { return false }
+            c.switchTo = a.switchTo
+        case .group:
+            guard BlendMode(rawValue:a.shape) != nil, (0...86400).contains(a.from),
+                  a.opacity == -1 || (0...1).contains(a.opacity) else { return false }
+            c.shape = a.shape; c.from = a.from; c.opacity = a.opacity
+        case .pass,.local: break
+        case .iris:
+            guard a.target == "camera", a.value == 0 || StudioSuite.integer(a.value,3...11),
+                  abs(a.rotate) <= 180, (0.5...2).contains(a.scaleX) else { return false }
+            c.value = a.value; c.rotate = a.rotate; c.scaleX = a.scaleX
+        case .aperture,.removeAperture:
+            guard a.target == "camera", (0...86400).contains(a.from) else { return false }
+            c.from = a.from
+            if self == .aperture {
+                guard (1.2...22).contains(a.value), let e = Easing(rawValue:a.ease), e != .bezier else { return false }
+                c.ease = a.ease; c.value = a.value
+            }
+        case .gaussian: guard a.target == "camera" else { return false }
+        case .pointSnap:
+            guard (0...86400).contains(a.from), StudioSuite.integer(a.to,0...4095),
+                  StudioSuite.integer(a.value,0...8191), PointRef.Role(rawValue:a.shape) != nil,
+                  let preset = CanvasSnap.Preset(rawValue:a.switchTo), preset != .off,
+                  a.text.isEmpty || (preset.angleDegrees == nil && ["x","y"].contains(a.text)) else { return false }
+            c.from = a.from; c.to = a.to; c.value = a.value
+            c.switchTo = a.switchTo; c.shape = a.shape; c.text = a.text
+        case .metadata,.erase,.snap:
+            let names = StudioSuite.names(a.target)
+            guard (1...64).contains(names.count), StudioDynamics.Arguments.unique(names) else { return false }
+            if self == .snap {
+                guard (0...86400).contains(a.from), a.shape != "off", CanvasSnap.Preset(rawValue:a.shape) != nil else { return false }
+                c.shape = a.shape; c.from = a.from
+            }
+            if self == .metadata {
+                guard let tags = Self.tags(a.switchTo),
+                      a.shape == "none" || LayerProduction.Color(rawValue:a.shape) != nil,
+                      LayerProduction.cleanedNote(a.text) == a.text,
+                      a.text.isEmpty || (a.text.rangeOfCharacter(from:.controlCharacters.union(.init(charactersIn:"/\\;；"))) == nil),
+                      !(tags.isEmpty && a.shape == "none" && a.text.isEmpty) else { return false }
+                c.shape = a.shape; c.switchTo = a.switchTo; c.text = a.text
+            }
+        case .place:
+            guard (0...86400).contains(a.from), abs(a.x) <= 16384, abs(a.y) <= 16384,
+                  (0.01...10).contains(a.scaleX), abs(a.rotate) <= 3600, (0...1).contains(a.opacity) else { return false }
+            c.from = a.from; c.x = a.x; c.y = a.y; c.scaleX = a.scaleX; c.rotate = a.rotate; c.opacity = a.opacity
+        case .reel:
+            guard a.target == "project", StudioSuite.integer(a.value,1...216000) else { return false }
+            c.value = a.value
+        case .segment:
+            guard a.target == "project", StudioSuite.integer(a.value,1...600) else { return false }
+            c.value = a.value
+        case .whole: guard a.target == "project" else { return false }
+        }
+        return c == a
+    }
+
+    func apply(_ a: ActionSpec, at t: Double, in p: inout Project) -> (end: Double, status: String) {
+        guard valid(a), t.isFinite, t >= 0, t <= p.duration else { return (t,"bad studio arguments") }
+        let bad = "bad " + rawValue
+        guard prerequisite(in:p) == nil else { return (t,bad) }
+        var draft = p
+        var result = "ok"
+        do {
+            switch self {
+            case .bone:
+                let names = StudioSuite.names(a.target)
+                let ids = names.compactMap { StudioActions.exactBone($0,in:p)?.id }
+                guard ids.count == names.count else { return (t,bad) }
+                let changed = try RigVisibility.annotate(bones:ids,label:a.text.isEmpty ? nil : a.text,color:a.color,in:&draft)
+                result = "\(changed) 根控制骨 · \(a.color) · " + (a.text.isEmpty ? "移除标牌" : "标牌「\(a.text)」")
+            case .create:
+                let names = StudioSuite.names(a.switchTo)
+                let ids = names.compactMap { StudioActions.exactLayer($0,in:p)?.id }
+                guard ids.count == names.count, Set(ids).count == ids.count,
+                      !p.layers.contains(where:{ TargetResolver.normalize($0.name) == TargetResolver.normalize(a.target) }) else { return (t,bad) }
+                _ = try GroupCompositeEdit.create(name:a.target,members:ids,in:&draft)
+                result = "把 \(ids.count) 个同级层合成为隔离组，按所选最高层安排组顺序\n\(a.switchTo)"
+            case .group,.pass:
+                guard let l = StudioActions.exactLayer(a.target,in:p), l.kind == .group,
+                      LayerMetadataEdit.localIDs(in:p).contains(l.id),
+                      a.from <= p.duration,
+                      self != .pass || l.isolatedGroup == true else { return (t,bad) }
+                let blend = BlendMode(rawValue:a.shape) ?? .normal
+                try GroupCompositeEdit.apply(target:l.id,isolate:self == .group,blend:blend,
+                                             opacity:a.opacity == -1 ? nil : a.opacity,at:a.from,in:&draft)
+                result = self == .group ? "整组合成一次 · " + blend.displayName : "恢复子图层穿透，保留组透明度轨"
+            case .iris:
+                try PhotographicDepthEdit.apply(.iris(blades:Int(a.value),angle:a.rotate,squeeze:a.scaleX),in:&draft)
+                result = StudioWorkspaceReadback.optics(draft,at:t)
+            case .aperture,.removeAperture:
+                if self == .aperture {
+                    guard let ease = Easing(rawValue:a.ease) else { return (t,bad) }
+                    try PhotographicDepthEdit.apply(.apertureKey(time:a.from,fNumber:a.value,ease:ease),in:&draft)
+                    let keyTime = draft.camera.multiplane?.photoDefocus?.irisStops?.key(at:a.from,tolerance:1e-8)?.time ??
+                        min(draft.duration,(a.from * draft.frameRate).rounded()/draft.frameRate)
+                    result = "\(keyTime)s · f/\(a.value) · \(a.ease)"
+                } else {
+                    try PhotographicDepthEdit.apply(.removeApertureKey(time:a.from),in:&draft)
+                    result = "删除 \(a.from)s 光圈键，不改变光阑形状"
+                }
+            case .gaussian:
+                try PhotographicDepthEdit.apply(.gaussian,in:&draft)
+                result = "只重置散焦形状；保留焦距、光圈及对焦轨"
+            case .place,.local:
+                guard let layer = StudioActions.exactLayer(a.target,in:p) else { return (t,bad) }
+                let links = p.linkedSceneList.filter { $0.groupID == layer.id }
+                guard links.count == 1, let link = links.first else { return (t,bad) }
+                if self == .place {
+                    try LinkedScenes.place(link.id,at:a.from,x:a.x,y:a.y,scale:a.scaleX,rotation:a.rotate,opacity:a.opacity,in:&draft)
+                    result = "仅写本机摆放组，不读取来源"
+                } else {
+                    guard LinkedScenes.unlink(link.id,in:&draft) else { return (t,bad) }
+                    result = "保留 \(link.layers.count) 层并解除 \(link.dependencyList.count) 个嵌套依赖的关联，不再跟随来源刷新"
+                }
+            case .pointSnap:
+                guard let l = StudioActions.exactLayer(a.target,in:p), let preset = CanvasSnap.Preset(rawValue:a.switchTo),
+                      let role = PointRef.Role(rawValue:a.shape), let shape = Int(exactly:a.to),
+                      let command = Int(exactly:a.value) else { return (t,bad) }
+                let ref = PointRef(shape:shape,command:command,role:role)
+                let axis = CanvasSnap.Axis(rawValue:a.text) ?? .xy
+                let move = try CanvasSnap.alignPoint(id:l.id,ref:ref,preset:preset,axis:axis,time:a.from,in:&draft)
+                let unit = p.camera.multiplane?.enabled == true ? "成片像素" : "画布像素"
+                let hits = String(format:"(%.3f,%.3f) → (%.3f,%.3f)",move.from.x,move.from.y,move.to.x,move.to.y)
+                result = "\(move.time)s 形状\(shape) 命令\(command) \(a.shape) · \(preset.title) \(axis.title) · \(unit) \(hits)；写节点帧，保留原稿和绑定"
+            case .metadata,.erase,.snap:
+                let names = StudioSuite.names(a.target)
+                let ids = names.compactMap { StudioActions.exactLayer($0,in:p)?.id }
+                guard ids.count == names.count, Set(ids).count == ids.count else { return (t,bad) }
+                if self == .snap {
+                    guard let primary = ids.first, let preset = CanvasSnap.Preset(rawValue:a.shape), a.from <= p.duration else { return (t,bad) }
+                    let count = try CanvasSnap.alignLayers(ids:ids,primary:primary,preset:preset,time:a.from,in:&draft)
+                    result = "\(a.from)s · \(a.shape) · 以 \(names[0]) 为主选，吸附 \(count) 层"
+                    break
+                }
+                let count: Int
+                if self == .erase { count = try LayerMetadataEdit.apply(.clear(ids:ids),in:&draft) }
+                else {
+                    guard let tags = Self.tags(a.switchTo) else { return (t,bad) }
+                    count = try LayerMetadataEdit.apply(.replace(ids:ids,tags:tags,note:a.text,
+                                                                color:LayerProduction.Color(rawValue:a.shape)),in:&draft)
+                }
+                result = "\(count)/\(ids.count) 层制作信息有变动，骨架标签不变"
+            case .reel:
+                try draft.extendProduction(frames:Int(a.value))
+                result = "工程 \(p.duration)s → \(draft.duration)s（\(Int(a.value)) 帧），不拉伸已有动作，未入队"
+            case .segment,.whole:
+                try draft.setRenderCheckpoint(seconds:self == .whole ? nil : Int(a.value))
+                result = draft.renderCheckpointSummary
+            }
+            guard draft != p else { return (t,"bad unchanged edit") }
+            try ProjectFile.validate(draft)
+        } catch { return (t,bad) }
+        p = draft
+        return (t,result)
+    }
+
+    func detail(_ a: ActionSpec, result: String) -> String {
+        switch self {
+        case .group: return result + (a.opacity == -1 ? " · 保留透明度轨" : " · \(a.from)s 透明度 \(a.opacity)")
+        case .place: return "\(a.from)s · 位移 (\(a.x),\(a.y)) · 缩放 \(a.scaleX) · 旋转 \(a.rotate)° · 透明度 \(a.opacity)\n\(result)"
+        case .metadata: return result + "\n\(a.target)\n替换：标签 [\(a.switchTo)] · 色标 \(a.shape) · 注释「\(a.text)」"
+        case .erase: return "\(result)\n清除 \(a.target) 的全部制作标签、色标和注释"
+        default: return result
+        }
+    }
+}

@@ -11,6 +11,7 @@ struct PropertiesPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                MultiplaneControls()
                 if let b = vm.selectedBone {
                     boneEditor(b)
                 } else if let l = vm.selectedLayer {
@@ -99,6 +100,20 @@ struct PropertiesPanel: View {
                 Button("改名") { vm.renameSelected(name) }.font(.caption).buttonStyle(.bordered)
             }
             Toggle("显示", isOn: Binding(get: { l.visible }, set: { _ in vm.toggleLayerVisibility(l.id) }))
+            if l.kind == .group && l.stageLane == nil {
+                GroupCompositeControls(layer:l).id(l.id)
+            }
+            if (l.kind == .image || (l.kind == .vector && l.art?.isEmpty == false)), l.jointPatch == nil {
+                CurverButton(layer:l).id("curver-" + l.id.uuidString)
+                WarpCageButton(layer:l).id("warpCage-" + l.id.uuidString)
+            }
+            if l.kind == .vector, l.art?.isEmpty == false {
+                PaintStyleButton(layer: l).id("paint-" + l.id.uuidString)
+                InkStrokeControls(layer: l).id("ink-" + l.id.uuidString)
+                LiquidShapeControls(layer: l).id("liquid-" + l.id.uuidString)
+                PointRigButton(layer:l).id("pointRig-" + l.id.uuidString)
+                PointAnimationControls(layer: l).id(l.id)
+            }
             if l.kind == .text, let spec = l.text {
                 Divider2()
                 Label2(text: "文字内容")
@@ -146,40 +161,35 @@ struct PropertiesPanel: View {
                     }.pickerStyle(.menu)
                     Spacer()
                     Label2(text: "蒙版")
-                    Menu {
-                        Button("无") { vm.setMask(nil) }
-                        ForEach(vm.project.sortedLayers.filter { $0.isRenderable && $0.id != l.id }) { m in
-                            Button(m.name) { vm.setMask(m.id) }
-                        }
-                    } label: {
-                        Text(l.maskLayerID.flatMap { vm.project.layer($0)?.name } ?? "无")
-                    }
+                    MaskStackMenu(layer:l).id(l.id)
                 }
                 Divider2()
                 Label2(text: "外观效果")
-                let e = l.effectSettings
+                let e = l.effectSettings.sampled(at:vm.effectEditTime)
+                LayerEffectKeys(settings:e,time:vm.effectEditTime)
                 HStack(spacing: 8) {
                     Toggle(isOn: Binding(get: { e.shadow }, set: { v in vm.editEffects { $0.shadow = v } })) { Text("阴影").font(.caption) }.toggleStyle(.button).tint(e.shadow ? Theme.accent : Theme.secondary)
                     Toggle(isOn: Binding(get: { e.glow }, set: { v in vm.editEffects { $0.glow = v } })) { Text("发光").font(.caption) }.toggleStyle(.button).tint(e.glow ? Theme.accent : Theme.secondary)
                     Toggle(isOn: Binding(get: { e.outline }, set: { v in vm.editEffects { $0.outline = v } })) { Text("描边").font(.caption) }.toggleStyle(.button).tint(e.outline ? Theme.accent : Theme.secondary)
                     Toggle(isOn: Binding(get: { e.blur > 0 }, set: { v in vm.editEffects { $0.blur = v ? 6 : 0 } })) { Text("模糊").font(.caption) }.toggleStyle(.button).tint(e.blur > 0 ? Theme.accent : Theme.secondary)
                 }
+                LayerEffectTweaks(e:e)
                 if e.glow {
                     HStack {
                         Label2(text: "发光色")
-                        ColorPicker("", selection: Binding(get: { Color(hexString: e.glowColorHex) }, set: { c in vm.editEffects { $0.glowColorHex = c.hexString } }), supportsOpacity: false)
+                        ColorPicker("", selection: Binding(get: { Color(hexString: e.glowColorHex) }, set: { c in vm.editEffects { $0.glowColorHex = c.hexString } }), supportsOpacity: true)
                         Spacer()
                         Label2(text: "半径")
-                        Slider(value: Binding(get: { e.glowRadius }, set: { v in vm.editEffects { $0.glowRadius = v } }), in: 2...40)
+                        Slider(value: Binding(get: { e.glowRadius }, set: { v in vm.editEffects { $0.glowRadius = v } }), in: 0.1...64)
                     }
                 }
                 if e.outline {
                     HStack {
                         Label2(text: "描边色")
-                        ColorPicker("", selection: Binding(get: { Color(hexString: e.outlineColorHex) }, set: { c in vm.editEffects { $0.outlineColorHex = c.hexString } }), supportsOpacity: false)
+                        ColorPicker("", selection: Binding(get: { Color(hexString: e.outlineColorHex) }, set: { c in vm.editEffects { $0.outlineColorHex = c.hexString } }), supportsOpacity: true)
                         Spacer()
                         Label2(text: "宽度")
-                        Slider(value: Binding(get: { e.outlineWidth }, set: { v in vm.editEffects { $0.outlineWidth = v } }), in: 1...24)
+                        Slider(value: Binding(get: { e.outlineWidth }, set: { v in vm.editEffects { $0.outlineWidth = v } }), in: 0.1...32)
                     }
                 }
             }
@@ -188,7 +198,11 @@ struct PropertiesPanel: View {
                 let hasKey = l.anim[prop].key(at: vm.currentTime) != nil
                 HStack(spacing: 10) {
                     Text(prop.title).font(.caption).foregroundStyle(Theme.secondary).frame(width: 56, alignment: .leading)
-                    Slider(value: Binding(get: { value }, set: { vm.setLayerValue(l.id, prop, $0) }), in: prop == .opacity ? 0...1 : prop == .rotation ? -180...180 : prop == .scaleX || prop == .scaleY ? 0.1...3 : -800...800)
+                    Slider(value: Binding(get: { value }, set: { v in
+                        if prop == .opacity && l.isolatedGroup == true {
+                            vm.setGroupComposite(id:l.id,isolated:true,blend:l.blendMode ?? .normal,opacity:v)
+                        } else { vm.setLayerValue(l.id,prop,v) }
+                    }), in: prop == .opacity ? 0...1 : prop == .rotation ? -180...180 : prop == .scaleX || prop == .scaleY ? 0.1...3 : -800...800)
                     Text(String(format: "%.2f", value)).font(.caption.monospacedDigit()).frame(width: 48, alignment: .trailing)
                     Button {
                         if let k = l.anim[prop].key(at: vm.currentTime) {
@@ -211,8 +225,16 @@ struct PropertiesPanel: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .disabled(l.anim.switchIndex.isMuted)
+                if l.anim.switchIndex.isMuted {
+                    Button("正在显示默认画稿 · 恢复换画通道") { vm.setTimelineMute(false,row:.switchLayer(l.id)) }
+                        .accessibilityIdentifier("layer.switch.unmute")
+                }
             }
-            if l.isRenderable {
+            if l.hasPointRig {
+                Label2(text: "此层使用逐点绑定。请在上方「逐点绑定／柔性骨组」里调整，避免替换已有锚点的骨骼。")
+                Button("重置图层动画") { vm.resetLayerAnimation(l.id) }.font(.caption).buttonStyle(.bordered)
+            } else if l.isRenderable {
                 Divider2()
                 HStack {
                     Label2(text: "绑定骨骼（最多 4 根）")
@@ -306,5 +328,74 @@ struct PropertiesPanel: View {
     private func validSelection(_ keys: [Keyframe], _ id: UUID?) -> UUID? {
         guard let id, keys.contains(where: { $0.id == id }) else { return nil }
         return id
+    }
+}
+
+/// Dedicated effect rails stay separate from vector stroke and shutter controls.
+private struct LayerEffectKeys:View {
+    @EnvironmentObject var vm:AppModel
+    let settings:LayerEffects
+    let time:Double
+    var body:some View {
+        HStack(spacing:8) {
+            ForEach(LayerEffects.Slot.allCases,id:\.self) { slot in
+                let keys = settings.keys?.filter { $0.slot == slot } ?? []
+                let current = settings.key(slot,at:time)
+                Menu {
+                    ForEach(LayerEffects.Segment.allCases,id:\.self) { mode in
+                        Button {
+                            vm.recordEffect(slot,mode:mode)
+                        } label: {
+                            Label((current == nil ? "在此帧打键 · " : "出段 · ") + mode.label,
+                                  systemImage:current?.mode == mode ? "checkmark" : "diamond")
+                        }
+                    }
+                    if let first = keys.last(where:{ $0.time < time - LayerEffects.epsilon }) {
+                        Button("上一个键") { vm.pause(); vm.scrub(to:first.time) }
+                    }
+                    if let next = keys.first(where:{ $0.time > time + LayerEffects.epsilon }) {
+                        Button("下一个键") { vm.pause(); vm.scrub(to:next.time) }
+                    }
+                    if current != nil {
+                        Button("删除此键",role:.destructive) { vm.recordEffect(slot,mode:.linear,remove:true) }
+                    }
+                } label: {
+                    Label("\(slot.label) \(keys.count)",systemImage:current == nil ? "diamond" : "diamond.fill")
+                        .font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .accessibilityIdentifier("layer.effect." + slot.rawValue)
+            }
+        }
+        Text("先在效果菜单打键，再移动时间线调参数。仅已打键的效果自动记录到当前帧。")
+            .font(.caption2).foregroundStyle(Theme.secondary)
+    }
+}
+
+private struct LayerEffectTweaks:View {
+    @EnvironmentObject var vm:AppModel
+    let e:LayerEffects
+    private func scalar(_ title:String,_ key:WritableKeyPath<LayerEffects,Double>,
+                        _ range:ClosedRange<Double>) -> some View {
+        HStack {
+            Label2(text:title)
+            Slider(value:Binding(get:{ e[keyPath:key] },set:{ value in
+                vm.editEffects { $0[keyPath:key] = value }
+            }),in:range)
+            Text(String(format:"%.1f",e[keyPath:key])).font(.caption2.monospacedDigit()).frame(width:44)
+        }
+    }
+    var body:some View {
+        if e.shadow {
+            HStack {
+                Label2(text:"阴影色")
+                ColorPicker("",selection:Binding(get:{ Color(hexString:e.shadowColorHex) },set:{ color in
+                    vm.editEffects { $0.shadowColorHex = color.hexString }
+                }),supportsOpacity:true).labelsHidden()
+                scalar("柔化",\.shadowBlur,0...64)
+            }
+            scalar("水平偏移",\.shadowOffset.x,-128...128)
+            scalar("垂直偏移",\.shadowOffset.y,-128...128)
+        }
+        if e.blur > 0 { scalar("模糊半径",\.blur,0.1...64) }
     }
 }

@@ -1,0 +1,1028 @@
+import Foundation
+
+/// Artwork lies on parallel sheets. A nil camera3D keeps the old perpendicular lens.
+/// Distances are stage Z coordinates in metres from the neutral eye. At 10 m the original 2D registration is exact.
+public struct MultiplaneCamera: Hashable, Codable {
+    public static let reference = 10.0
+    public static let range = 2.0...100.0
+    public static let apertureRange = 0.0...36.0
+    public var enabled: Bool
+    /// Defocus gain in canvas pixels per 0.1 m⁻¹ difference in optical power; not f-stops.
+    public var aperture: Double
+    /// 0 preserves flat registration, 1 uses the full pinhole projection.
+    public var perspective: Double
+    public var focus: Track
+    /// Nil preserves exact legacy flat or multiplane behavior.
+    var camera3D: Camera3D?
+    /// Master settings, not a permanently shifted camera. Only render snapshots select a side.
+    var stereo: StereoSettings?
+    /// Independent lens calibration for defocus; no implicit FOV change.
+    var photoDefocus: PhotographicDefocus?
+
+    public init(enabled: Bool = true, aperture: Double = 8, perspective: Double = 0.35,
+                focus: Track = Track(defaultValue: MultiplaneCamera.reference)) {
+        self.enabled = enabled
+        self.aperture = Self.safeAperture(aperture)
+        self.perspective = Self.safePerspective(perspective)
+        self.focus = focus
+    }
+
+    public static func distance(_ d: Double) -> Double {
+        d.isFinite ? min(range.upperBound, max(range.lowerBound, d)) : reference
+    }
+    public static func safeAperture(_ a: Double) -> Double {
+        a.isFinite ? min(apertureRange.upperBound, max(0, a)) : 0
+    }
+    public static func safePerspective(_ p: Double) -> Double {
+        p.isFinite ? min(1, max(0, p)) : 0
+    }
+
+    public func focusDistance(at time: Double) -> Double { Self.distance(focus.value(at: time)) }
+
+    public func magnification(at distance: Double) -> Double {
+        guard enabled else { return 1 }
+        return 1 + Self.safePerspective(perspective) * (Self.reference / Self.distance(distance) - 1)
+    }
+
+    /// A bounded Gaussian approximation to the circle of confusion. Equal depths are exactly sharp.
+    /// This is measured *after* projecting a plane and *before* the common camera zoom.
+    public func sigma(at distance: Double, focusDistance: Double, canvasWidth: Double? = nil, time: Double = 0) -> Double {
+        guard enabled else { return 0 }
+        if let lens=photoDefocus, let width=canvasWidth, width.isFinite, width>0, lens.valid {
+            // A uniformly filled circle has sigma = radius / 2 per axis.
+            // Advance circle-of-confusion calibration independently of the
+            // underlying Gaussian premultiplied compositing implementation.
+            return min(36,lens.blurDiameterMM(objectMetres:Self.distance(distance),focusMetres:Self.distance(focusDistance),time:time)*width/lens.sensorMM/4)
+        }
+        let power = abs(Self.reference / Self.distance(distance) - Self.reference / Self.distance(focusDistance))
+        return min(36, Self.safeAperture(aperture) * power)
+    }
+}
+
+/// Thin-lens circle of confusion on a physical sensor, measured in mm.
+/// Without a pupil it uses the legacy matched-variance Gaussian.
+struct PhotographicDefocus: Codable, Hashable {
+    var focalMM:Double
+    var fNumber:Double
+    var sensorMM:Double
+    var iris: CineIris?
+    var irisStops: Track?
+    var validKeys: Bool {
+        guard let t = irisStops else { return true }
+        guard !t.isDiscrete, t.modifier == nil, !t.isEmpty, t.keys.count <= 8192,
+              (1.2...22).contains(t.defaultValue) else { return false }
+        var time = -1.0, ids = Set<UUID>()
+        for k in t.keys {
+            guard k.time >= 0, k.time < 1_000_000, k.time > time + 1e-8,
+                  (1.2...22).contains(k.value), ids.insert(k.id).inserted,
+                  k.easing != .bezier, k.cp1 == nil, k.cp2 == nil else { return false }
+            if let w = k.curveWindow, !(w.x >= 0 && w.y <= 1 && w.x < w.y) { return false }
+            time = k.time
+        }
+        return true
+    }
+    func fNumber(at time:Double) -> Double {
+        guard let t = irisStops, time.isFinite else { return fNumber }
+        let value = t.value(at:time)
+        return value.isFinite ? min(22,max(1.2,value)) : fNumber
+    }
+    var valid:Bool {
+        (18...200).contains(focalMM) && (1.2...22).contains(fNumber) && (16...70).contains(sensorMM) && (iris?.valid ?? true)
+    }
+    func blurDiameterMM(objectMetres:Double,focusMetres:Double,time:Double = 0)->Double {
+        guard valid, objectMetres.isFinite, focusMetres.isFinite else { return 0 }
+        let u=1000*objectMetres,v=1000*focusMetres,f=focalMM
+        guard u>f,v>f else { return 0 }
+        return f*f*abs(u-v)/(fNumber(at:time)*u*(v-f))
+    }
+}
+
+/// Finite entrance pupil. The circle of confusion determines the UNSQUEEZED
+/// circumradius R = 2*sigma. Squeeze is the horizontal/vertical axis ratio at
+/// constant pupil area. The angle rotates both the blades and the long axis.
+struct CineIris: Codable, Hashable {
+    var blades: Int
+    var angle: Double
+    var squeeze: Double
+
+    var valid: Bool {
+        (blades == 0 || (3...11).contains(blades)) &&
+        (-180...180).contains(angle) && (0.5...2.0).contains(squeeze)
+    }
+
+    /// Equal-area quadrature. A disk uses three annuli containing 4, 12,
+    /// and 20 cells. A regular polygon is partitioned into congruent
+    /// triangles, then each sector into n² equal-area subtriangles.
+    /// The centre of each cell is stable across an entire focus pull.
+    struct Footprint {
+        let taps: [Vec2]
+        /// Per-axis anti-alias Gaussian, in units of the unsqueezed radius.
+        let prefilter: Double
+        var support: Double {
+            let outer = taps.map { max(abs($0.x),abs($0.y)) }.max() ?? 0
+            return outer + 3 * prefilter
+        }
+    }
+
+    func footprint() -> Footprint {
+        guard valid else { return Footprint(taps:[Vec2.zero],prefilter:0) }
+        let a = angle * Double.pi / 180, c = cos(a), s = sin(a)
+        let stretch = sqrt(squeeze)
+        func mapped(_ p: Vec2) -> Vec2 {
+            let x = p.x * stretch, y = p.y / stretch
+            return Vec2(c*x - s*y, s*x + c*y)
+        }
+        func polar(_ x:Double) -> Vec2 { Vec2(cos(x),sin(x)) }
+        var taps = [Vec2]()
+        var variance = 0.0
+        if blades == 0 {
+            for i in 0..<3 {
+                let count = 4+8*i
+                let delta = Double.pi / Double(count)
+                let lo = Double(i)/3, hi = Double(i+1)/3
+                let r = 2*(hi*hi*hi-lo*lo*lo)/(3*(hi*hi-lo*lo))*sin(delta)/delta
+                for j in 0..<count {
+                    let theta = 2*delta*(Double(j)+Double(i)*0.375)
+                    taps.append(mapped(polar(theta)*r))
+                }
+                variance += Double(count)*((hi*hi+lo*lo)/2-r*r)/72
+            }
+        } else {
+            let n = blades < 5 ? 3 : 2
+            let delta = 2*Double.pi/Double(blades)
+            for k in 0..<blades {
+                let p = polar(Double(k)*delta)/Double(n)
+                let q = polar(Double(k+1)*delta)/Double(n)
+                let step = (p+q)/3
+                for i in 0..<n {
+                    for j in 0..<(n-i) {
+                        let base = p*Double(i)+q*Double(j)
+                        taps.append(mapped(base+step))
+                        if i+j+1 < n { taps.append(mapped(base+step*2)) }
+                    }
+                }
+            }
+            // Subtract the squared centroid of one cell from its mean
+            // squared radius. Rotational symmetry shares the residual
+            // equally over X and Y: ((2+c)/6 - (2+2c)/9) / (2*n²).
+            variance = (2 - cos(delta)) / (36*Double(n*n))
+        }
+        // Unrotated residual blur approximates each cell; use the narrow
+        // axis to avoid softening an anamorphic highlight into a circle.
+        return Footprint(taps:taps,prefilter:sqrt(variance)/max(stretch,1/stretch))
+    }
+}
+
+// MARK: - Smart-bone lens controls
+//
+// Apply after the authored lens keys, not as edits to their default value.
+// A disabled optical mode keeps its stops but must not consume or expose them
+// as an effective adjustment to a different camera model.
+extension SmartProperty {
+    enum Optic {
+        case stage(Camera3DEdit.Channel)
+        case focus, blur, perspective, fNumber, focalMM, sensorMM
+
+        var title: String {
+            switch self {
+            case .stage(let channel): return channel.title
+            case .focus: return "对焦距离"
+            case .blur: return "虚化强度"
+            case .perspective: return "透视强度"
+            case .fNumber: return "光圈值"
+            case .focalMM: return "景深焦距"
+            case .sensorMM: return "感光面宽度"
+            }
+        }
+
+        var unit: String {
+            switch self {
+            case .stage(let c): return c == .dolly ? "m" : "°"
+            case .focus: return "m"
+            case .blur: return "px"
+            case .perspective: return ""
+            case .fNumber: return "（f 值）"
+            case .focalMM, .sensorMM: return "mm"
+            }
+        }
+
+        var range: ClosedRange<Double> {
+            switch self {
+            case .stage(let c): return c.range
+            case .focus: return MultiplaneCamera.range
+            case .blur: return MultiplaneCamera.apertureRange
+            case .perspective: return 0...1
+            case .fNumber: return 1.2...22
+            case .focalMM: return 18...200
+            case .sensorMM: return 16...70
+            }
+        }
+
+        var span: Double { range.upperBound - range.lowerBound }
+        var hint: String {
+            String(format:"增量 ±%g%@，合成值限制在 %g…%g%@。",span,unit,range.lowerBound,range.upperBound,unit)
+        }
+        enum Problem: LocalizedError {
+            case planes, stage, parallel, physical, legacy
+            var errorDescription: String? {
+                switch self {
+                case .planes: return "请先启用多平面镜头。"
+                case .stage: return "请先开启三维镜头。"
+                case .parallel: return "请先停用三维镜头；透视强度用于平行画片。"
+                case .physical: return "请先启用摄影景深。"
+                case .legacy: return "请先恢复传统景深；摄影景深请调光圈值。"
+                }
+            }
+        }
+
+        func issue(_ lens: MultiplaneCamera?) -> Problem? {
+            guard let lens, lens.enabled else { return .planes }
+            switch self {
+            case .stage: return lens.camera3D?.enabled == true ? nil : .stage
+            case .perspective: return lens.camera3D?.enabled == true ? .parallel : nil
+            case .blur: return lens.photoDefocus == nil ? nil : .legacy
+            case .fNumber, .focalMM, .sensorMM: return lens.photoDefocus?.valid == true ? nil : .physical
+            case .focus: return nil
+            }
+        }
+
+        func value(in lens: MultiplaneCamera, at time: Double) -> Double? {
+            guard issue(lens) == nil else { return nil }
+            switch self {
+            case .stage(let c): return lens.camera3D?.sample(c, at:time)
+            case .focus: return lens.focusDistance(at:time)
+            case .blur: return lens.aperture
+            case .perspective: return lens.perspective
+            case .fNumber: return lens.photoDefocus?.fNumber(at:time)
+            case .focalMM: return lens.photoDefocus?.focalMM
+            case .sensorMM: return lens.photoDefocus?.sensorMM
+            }
+        }
+
+        /// The signed contributions from ALL active drivers were summed
+        /// by SmartChannelTrack.sample. Saturate only once after mixing them.
+        func resolve(_ delta: Double, at time: Double, into lens: inout MultiplaneCamera) {
+            guard delta.isFinite, delta != 0, let base = value(in:lens,at:time) else { return }
+            let v = max(range.lowerBound,min(range.upperBound,base + delta))
+            switch self {
+            case .stage(let c): lens.camera3D?[keyPath:c.path] = Track(defaultValue:v)
+            case .focus: lens.focus = Track(defaultValue:v)
+            case .blur: lens.aperture = v
+            case .perspective: lens.perspective = v
+            case .fNumber:
+                lens.photoDefocus?.fNumber = v
+                lens.photoDefocus?.irisStops = nil
+            case .focalMM: lens.photoDefocus?.focalMM = v
+            case .sensorMM: lens.photoDefocus?.sensorMM = v
+            }
+        }
+    }
+
+    var optic: Optic? {
+        switch self {
+        case .cameraYaw: return .stage(.yaw)
+        case .cameraPitch: return .stage(.pitch)
+        case .cameraRoll: return .stage(.roll)
+        case .cameraOrbitYaw: return .stage(.orbitYaw)
+        case .cameraOrbitPitch: return .stage(.orbitPitch)
+        case .cameraDolly: return .stage(.dolly)
+        case .cameraFOV: return .stage(.fov)
+        case .cameraFocus: return .focus
+        case .cameraBlur: return .blur
+        case .cameraPerspective: return .perspective
+        case .cameraIris: return .fNumber
+        case .cameraFocalMM: return .focalMM
+        case .cameraSensorMM: return .sensorMM
+        default: return nil
+        }
+    }
+}
+
+/// Resolved for one pose, shared by the editor, Metal export and SVG playback.
+public struct DepthPlanes {
+    public struct Plane {
+        public let distance: Double
+        public let magnification: Double
+        public let projection: AffineTransform
+        let pinhole: PlaneHomography?
+        public let sigma: Double
+        let pupilSign: Double
+    }
+    private let byID: [UUID: Double]
+    private let planes: [Double: Plane]
+    /// Pre-integrated mesh sheets keep geometric depth for ordering and
+    /// perspective, but cannot share a second blur pass with flat neighbors.
+    private let integrated: Set<UUID>
+    public let focus: Double
+    let frame: Camera3DFrame?
+    let iris: CineIris?
+
+    /// Pose-local lens. Mesh resampling must see the same iris as 2D sheets.
+    let resolvedLens: MultiplaneCamera
+
+    init?(project: Project, center: Vec2, time: Double, smart: [SmartProperty:Double] = [:]) {
+        guard var lens = project.camera.multiplane, lens.enabled else { return nil }
+        for (property,delta) in smart { property.optic?.resolve(delta,at:time,into:&lens) }
+        resolvedLens = lens
+        let camera = lens.camera3D.flatMap { $0.enabled ? Camera3DFrame(rig: $0, center: center, width: project.canvasWidth, time: time, stereo: lens.stereo) : nil }
+        frame = camera
+        iris = lens.photoDefocus.flatMap { $0.valid ? $0.iris : nil }
+        let distances = project.planeDistances()
+        byID = distances
+        var baked = Set<UUID>()
+        for layer in project.layers where layer.kind == .switchLayer && layer.meshStage?.projectPupil == true {
+            baked.insert(layer.id)
+        }
+        if !baked.isEmpty {
+            let parents = baked
+            for l in project.layers where l.kind == .image && l.tags.contains("animuse:mesh-frame") {
+                if let id = l.parentID, parents.contains(id) { baked.insert(l.id) }
+            }
+        }
+        integrated = baked
+        let focal = lens.focusDistance(at: time)
+        focus = focal
+        var table: [Double: Plane] = [:]
+        for d in distances.values where table[d] == nil {
+            let pinhole = camera?.plane(at: d)
+            let k = pinhole == nil ? lens.magnification(at: d) : 1
+            // Project about the animated world camera centre, not about the layer pivot.
+            // Subtracting the common camera afterwards produces true depth-dependent pan.
+            // A parallel lens borrows the 60° registration of a neutral 3D camera.
+            // Perspective strength controls flat art magnification, not eye spacing.
+            let dx = pinhole == nil ? (lens.stereo?.shift(width: project.canvasWidth, depth: d) ?? 0) : 0
+            let projection = k == 1 && dx == 0 ? AffineTransform.identity :
+                AffineTransform(a: k, b: 0, c: 0, d: k, tx: (1 - k) * center.x + dx, ty: (1 - k) * center.y)
+            // Existing blur is per-sheet, not a per-pixel lens simulator.
+            let focusDepth = pinhole.map { abs($0.signedDistance) } ?? d
+            // Keep the inspector's rack-focus target attached to its stage sheet
+            // even as the lens dollies; focus keys live in stage coordinates.
+            let focalDepth = camera.map { abs(focal - $0.eyeZ) } ?? focal
+            table[d] = Plane(distance: d, magnification: k, projection: projection, pinhole: pinhole,
+                             sigma: lens.sigma(at:focusDepth,focusDistance:focalDepth,canvasWidth:project.canvasWidth,time:time),
+                             pupilSign: focusDepth < focalDepth ? -1 : 1)
+        }
+        planes = table
+    }
+
+    public subscript(id: UUID) -> Plane? {
+        guard let distance = byID[id], let plane = planes[distance] else { return nil }
+        guard integrated.contains(id) else { return plane }
+        return Plane(distance:distance,magnification:plane.magnification,projection:plane.projection,
+                     pinhole:plane.pinhole,sigma:0,pupilSign:plane.pupilSign)
+    }
+
+    private func samePass(_ lhs: UUID,_ rhs: UUID) -> Bool {
+        byID[lhs] == byID[rhs] && integrated.contains(lhs) == integrated.contains(rhs)
+    }
+
+    struct Band {
+        let range: Range<Int>
+        /// Final render-target sigma, not multiplied again by layer transforms.
+        let sigma: Double
+        var iris: CineIris? = nil
+        var pupilSign: Double = 1
+        var padding: Int {
+            if let iris { return Int(ceil(2*sigma*iris.footprint().support))+2 }
+            return Int(ceil(3*sigma))
+        }
+    }
+
+    /// Mixed folders are separate stacking contexts. Homogeneous folders
+    /// stay *inside* a sheet so rig seams, blur and old projects are intact.
+    /// No leaf is rendered twice or inherits a second blur from a folder.
+    struct Stack {
+        struct Part {
+            let range: Range<Int>
+            let group: Int?     // index into spans for a mixed folder
+            let id: UUID        // anchor of the group or first leaf of sheet
+            let parent: Int?    // nil for the root stacking context
+        }
+        let parts: [Part]
+        let mixed: Set<Int>
+        var sheets: [Part] { parts.filter { $0.group == nil } }
+
+        init(depth:DepthPlanes, order:[Layer], spans:[GroupCompositeEdit.Span]) {
+            var mixed = Set<Int>()
+            // A child grouping can use a different anchor even if its
+            // leaves happen to lie on the outer group's plane.
+            for i in spans.indices.reversed() {
+                let span = spans[i]
+                if order[span.range].contains(where:{ !depth.samePass($0.id,span.layer.id) }) {
+                    mixed.insert(i)
+                }
+                if mixed.contains(i), span.level > 0,
+                   let p = spans[..<i].lastIndex(where:{ $0.level == span.level-1 && $0.range.contains(span.range.lowerBound) }) {
+                    mixed.insert(p)
+                }
+            }
+            var parts = [Part]()
+            let starts = Dictionary(grouping:spans.indices.filter(mixed.contains), by:{ spans[$0].level })
+            func append(_ range:Range<Int>, to owner:Int?) {
+                var pos = range.lowerBound
+                while pos < range.upperBound {
+                    let id = order[pos].id
+                    var end = pos + 1
+                    while end < range.upperBound, depth.samePass(order[end].id,id) { end += 1 }
+                    parts.append(Part(range:pos..<end, group:nil, id:id, parent:owner))
+                    pos = end
+                }
+            }
+            func collect(_ range:Range<Int>, level:Int, owner:Int?) {
+                var pos = range.lowerBound
+                for i in starts[level] ?? [] where range.contains(spans[i].range.lowerBound) {
+                    let s = spans[i]
+                    append(pos..<s.range.lowerBound, to:owner)
+                    parts.append(Part(range:s.range, group:i, id:s.layer.id, parent:owner))
+                    collect(s.range, level:level+1, owner:i)
+                    pos = s.range.upperBound
+                }
+                append(pos..<range.upperBound, to:owner)
+            }
+            collect(order.indices, level:0, owner:nil)
+            self.mixed = mixed; self.parts = parts
+        }
+
+        func ordered(in depth:DepthPlanes, parent:Int?) -> [Part] {
+            let local = parts.filter { $0.parent == parent }
+            guard let frame = depth.frame else { return local }
+            return local.sorted {
+                let a = abs((depth.byID[$0.id] ?? 10) - frame.eyeZ)
+                let b = abs((depth.byID[$1.id] ?? 10) - frame.eyeZ)
+                return a == b ? $0.range.lowerBound < $1.range.lowerBound : a > b
+            }
+        }
+
+        func flattened(in depth:DepthPlanes, parent:Int? = nil) -> [Range<Int>] {
+            ordered(in:depth,parent:parent).flatMap { item -> [Range<Int>] in
+                if let group = item.group { return flattened(in:depth,parent:group) }
+                return [item.range]
+            }
+        }
+    }
+
+    func band(_ part:Stack.Part, pixelScale:Double) -> Band {
+        let scale = pixelScale.isFinite ? abs(pixelScale) : 1
+        let sigma = part.group != nil ? 0 : min(64,scale * (self[part.id]?.sigma ?? 0))
+        return Band(range:part.range,sigma:sigma < 0.25 ? 0 : sigma,
+                    iris:iris,pupilSign:self[part.id]?.pupilSign ?? 1)
+    }
+
+    /// Skip hidden shot plates. Out-of-focus passes are bounded for very large zooms.
+    func bands(in ordered: [Layer], pixelScale: Double, visible: (Layer) -> Bool) -> [Band] {
+        let scale = pixelScale.isFinite ? abs(pixelScale) : 1
+        var spans = ranges(in: ordered)
+        // When the orbit crosses a sheet the back-facing rays see reverse Z
+        // order. Opposite half-spaces cannot overlap along any positive ray.
+        if let frame {
+            spans.sort {
+                let a = abs((byID[ordered[$0.lowerBound].id] ?? 10) - frame.eyeZ)
+                let b = abs((byID[ordered[$1.lowerBound].id] ?? 10) - frame.eyeZ)
+                return a == b ? $0.lowerBound < $1.lowerBound : a > b
+            }
+        }
+        return spans.compactMap { range in
+            guard ordered[range].contains(where: visible) else { return nil }
+            let sigma = min(64, scale * (self[ordered[range.lowerBound].id]?.sigma ?? 0))
+            return Band(range: range, sigma: sigma < 0.25 ? 0 : sigma, iris: iris,
+                        pupilSign: self[ordered[range.lowerBound].id]?.pupilSign ?? 1)
+        }
+    }
+
+    /// A plane is composited as a single premultiplied image, not one blur per
+    /// cutout: doing the latter would reveal seams at joints of a rig.
+    func ranges(in ordered: [Layer]) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var first = 0
+        while first < ordered.count {
+            let id = ordered[first].id
+            var end = first + 1
+            while end < ordered.count, samePass(ordered[end].id,id) { end += 1 }
+            ranges.append(first..<end)
+            first = end
+        }
+        return ranges
+    }
+}
+
+extension Project {
+    /// Nil inherits the closest explicitly placed ancestor. Never add the parent's
+    /// distance twice. Malformed cycles and dangling parents fall back to the stage.
+    func planeDistances() -> [UUID: Double] {
+        var index: [UUID: Int] = [:]
+        for (i, layer) in layers.enumerated() where index[layer.id] == nil { index[layer.id] = i }
+        var resolved: [UUID: Double] = [:]
+        for layer in layers where resolved[layer.id] == nil {
+            var id: UUID? = layer.id
+            var seen = Set<UUID>()
+            var distance = MultiplaneCamera.reference
+            while let current = id, let i = index[current], seen.insert(current).inserted {
+                if let known = resolved[current] { distance = known; break }
+                if let value = layers[i].planeDistance { distance = MultiplaneCamera.distance(value); break }
+                id = layers[i].parentID
+            }
+            for member in seen { resolved[member] = distance }
+        }
+        return resolved
+    }
+
+    public func planeDistance(for id: UUID) -> Double {
+        planeDistances()[id] ?? MultiplaneCamera.reference
+    }
+
+    /// Artist stacking order remains editable and is the exact tiebreaker inside each plane.
+    /// The default path does not even allocate a depth table.
+    public var renderOrder: [Layer] {
+        guard let sorted = try? MemberMask.resolve(sortedLayers) else { return [] }
+        guard camera.multiplane?.enabled == true else { return GroupCompositeEdit.arranged(sorted) }
+        let z = planeDistances()
+        // Sort containers and leaves before expanding the hierarchy. A
+        // folder competes with its own siblings at its anchor distance;
+        // children compete with each other, never with outside siblings.
+        let ordered = sorted.enumerated().sorted { lhs, rhs in
+            let a = z[lhs.element.id] ?? MultiplaneCamera.reference
+            let b = z[rhs.element.id] ?? MultiplaneCamera.reference
+            return a == b ? lhs.offset < rhs.offset : a > b
+        }.map { $0.element }
+        return GroupCompositeEdit.arranged(ordered)
+    }
+}
+
+/// Property-inspector commands are also testable without SwiftUI. No key is made by
+/// a static adjustment; once the first diamond is set, later adjustments auto-key.
+enum MultiplaneEdit {
+    case enable(Bool)
+    case place(UUID, Double?)
+    case aperture(Double)
+    case perspective(Double)
+    case focus(Double)
+    case toggleKey
+    case pull(UUID)
+
+    static func key(in lens: MultiplaneCamera, at time: Double) -> Keyframe? {
+        lens.focus.key(at: time, tolerance: 1e-7)
+    }
+
+    /// The ordinary slider edits the base. Targeted commands ("focus this
+    /// sheet" and rack focus) promise a resolved stage distance instead.
+    /// Solve that inverse BEFORE modifying keys; never clamp an unreachable
+    /// target into a different, apparently successful focus distance.
+    static func focusOffset(in p: Project, at t: Double, rotations: [UUID:Double]? = nil) -> Double {
+        guard let tracks = p.camera.smartChannels, tracks.contains(where: { $0.property == .cameraFocus }) else { return 0 }
+        let solved = rotations ?? Pose(project:p,time:t).dialRotations
+        return SmartChannelTrack.sample(tracks,rotations:solved)[.cameraFocus] ?? 0
+    }
+
+    static func focusBase(_ target: Double, offset: Double) -> Double? {
+        guard target.isFinite, offset.isFinite, MultiplaneCamera.range.contains(target) else { return nil }
+        let value = MultiplaneCamera.distance(target-offset)
+        return abs(MultiplaneCamera.distance(value+offset)-target) < 1e-7 ? value : nil
+    }
+
+    /// Never overwrite an upcoming editorial key. Leave one frame before it,
+    /// or decline the shortcut if there is no room for a move.
+    static func pullEnd(in project: Project, at time: Double, to distance: Double) -> Double? {
+        guard let lens = project.camera.multiplane, lens.enabled,
+              time.isFinite, time >= 0, time < project.duration,
+              !lens.focus.isMuted, !lens.focus.isDiscrete, lens.focus.modifier == nil else { return nil }
+        let current = MultiplaneCamera.distance(lens.focusDistance(at:time) + focusOffset(in:project,at:time))
+        guard abs(current-distance) > 1e-6 else { return nil }
+        let frame = 1 / max(1,project.frameRate)
+        var end = min(project.duration, time + 1)
+        if let next = lens.focus.keys.first(where: { $0.time > time + 1e-7 }) {
+            end = min(end, next.time - frame)
+        }
+        guard end-time >= 2 * frame - 1e-7,
+              focusBase(distance,offset:focusOffset(in:project,at:end)) != nil else { return nil }
+        return end
+    }
+
+    func apply(to project: inout Project, at time: Double) {
+        let old = project
+        var lens = project.camera.multiplane ?? MultiplaneCamera()
+        let t = min(max(0, time.isFinite ? time : 0), project.duration)
+        func putKey(_ value: Double, time: Double, track: inout Track) {
+            if let current = track.key(at: time, tolerance: 1e-7) {
+                track.update(id: current.id, value: value)
+            } else {
+                let index = track.keys.firstIndex { $0.time > time } ?? track.keys.endIndex
+                track.keys.insert(Keyframe(time: time, value: value), at: index)
+            }
+        }
+        switch self {
+        case .enable(let on):
+            lens.enabled = on
+        case .place(let id, let value):
+            guard let i = project.layerIndex(id) else { return }
+            project.layers[i].planeDistance = value.map(MultiplaneCamera.distance)
+        case .aperture(let value):
+            lens.aperture = MultiplaneCamera.safeAperture(value)
+        case .perspective(let value):
+            lens.perspective = MultiplaneCamera.safePerspective(value)
+        case .focus(let value):
+            let d = MultiplaneCamera.distance(value)
+            if lens.focus.isEmpty { lens.focus.defaultValue = d }
+            else { putKey(d, time: t, track: &lens.focus) }
+        case .toggleKey:
+            if let key = Self.key(in: lens, at: t) {
+                lens.focus.remove(id: key.id)
+                if lens.focus.isEmpty { lens.focus.defaultValue = MultiplaneCamera.distance(key.value) }
+            } else {
+                let d = lens.focusDistance(at: t)
+                putKey(d, time: t, track: &lens.focus)
+            }
+        case .pull(let id):
+            guard project.layer(id) != nil else { return }
+            let d = project.planeDistance(for: id)
+            guard let end = Self.pullEnd(in: project, at: t, to: d),
+                  let target = Self.focusBase(d,offset:Self.focusOffset(in:project,at:end)) else { return }
+            let current = lens.focusDistance(at: t)
+            putKey(current, time: t, track: &lens.focus)
+            putKey(target, time: end, track: &lens.focus)
+        }
+        project.camera.multiplane = lens
+        if (try? GroupCompositeEdit.validate(project)) == nil { project = old }
+    }
+}
+
+
+// MARK: - Off-axis world camera for parallel sheets
+//
+// All axes are in metres: X right, Y down, Z into the scene. Legacy registration is
+// exactly one canvas width across a 60° lens at ten metres. Changing the FOV changes
+// the focal length, not the units. The old screen-space zoom is applied afterwards.
+struct Camera3D: Codable, Hashable {
+    var enabled = true
+    var yaw = Track(), pitch = Track(), roll = Track()
+    var orbitYaw = Track(), orbitPitch = Track(), dolly = Track()
+    var fov = Track(defaultValue: 60)
+
+    typealias Channel = Camera3DEdit.Channel
+    func track(_ channel: Channel) -> Track { self[keyPath: channel.path] }
+    var animated: Bool { Channel.allCases.contains { !track($0).isEmpty } }
+    mutating func editTracks(_ body: (inout Track) -> Void) {
+        for c in Channel.allCases { body(&self[keyPath: c.path]) }
+    }
+    func sample(_ channel: Channel, at time: Double) -> Double {
+        let v = track(channel).value(at: time)
+        return v.isFinite ? max(channel.range.lowerBound, min(channel.range.upperBound, v)) : channel.initial
+    }
+    func validate() throws {
+        var count = 0, seen = Set<UUID>()
+        for channel in Channel.allCases {
+            let t = track(channel)
+            count += t.keys.count
+            guard count <= 32_768, !t.isDiscrete, t.modifier == nil, channel.range.contains(t.defaultValue)
+            else { throw Camera3DEdit.Problem.invalid }
+            var last = -1.0
+            for k in t.keys {
+                guard k.time >= 0, k.time < 1_000_000, k.time > last + 1e-8, channel.range.contains(k.value),
+                      seen.insert(k.id).inserted else { throw Camera3DEdit.Problem.invalid }
+                for p in [k.cp1, k.cp2].compactMap({ $0 }) {
+                    guard (0...1).contains(p.x), (-16...16).contains(p.y) else { throw Camera3DEdit.Problem.invalid }
+                }
+                if let w = k.curveWindow {
+                    guard w.x >= 0, w.y <= 1, w.x < w.y else { throw Camera3DEdit.Problem.invalid }
+                }
+                last = k.time
+            }
+        }
+    }
+}
+
+enum Camera3DEdit {
+    enum Channel: String, CaseIterable, Identifiable {
+        case yaw, pitch, roll, orbitYaw, orbitPitch, dolly, fov
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .yaw: return "偏航"
+            case .pitch: return "俯仰"
+            case .roll: return "滚转"
+            case .orbitYaw: return "水平环绕"
+            case .orbitPitch: return "垂直环绕"
+            case .dolly: return "推轨"
+            case .fov: return "水平视角"
+            }
+        }
+        var range: ClosedRange<Double> {
+            switch self {
+            case .yaw: return -65...65
+            case .pitch: return -60...60
+            case .roll: return -720...720
+            case .orbitYaw: return -70...70
+            case .orbitPitch: return -55...55
+            case .dolly: return -80...1.75
+            case .fov: return 15...125
+            }
+        }
+        var initial: Double { self == .fov ? 60 : 0 }
+        var path: WritableKeyPath<Camera3D,Track> {
+            switch self {
+            case .yaw: return \.yaw
+            case .pitch: return \.pitch
+            case .roll: return \.roll
+            case .orbitYaw: return \.orbitYaw
+            case .orbitPitch: return \.orbitPitch
+            case .dolly: return \.dolly
+            case .fov: return \.fov
+            }
+        }
+    }
+    enum Problem: LocalizedError {
+        case invalid, missing
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "三维镜头参数、时间或关键帧不正确。"
+            case .missing: return "当前没有可移除的镜头关键帧。"
+            }
+        }
+    }
+    case enable(Bool), key(Channel,Double), easing(Channel,Easing), remove(Channel), reset
+    func apply(to p: inout Project, at time: Double) throws {
+        guard time.isFinite, time >= 0, time <= p.duration, time < 1_000_000 else { throw Problem.invalid }
+        var lens = p.camera.multiplane ?? MultiplaneCamera(enabled: true, aperture: 0, perspective: 0)
+        var rig = lens.camera3D ?? Camera3D()
+        switch self {
+        case .enable(let on):
+            if !on, lens.camera3D == nil { return }
+            if on { lens.enabled = true }
+            rig.enabled = on
+        case .key(let channel, let value):
+            guard channel.range.contains(value) else { throw Problem.invalid }
+            var t = rig.track(channel)
+            if let k = t.key(at: time, tolerance: 1e-7) {
+                t.update(id: k.id, value: value)
+            } else {
+                let slot = t.keys.firstIndex { $0.time > time } ?? t.keys.count
+                t.keys.insert(Keyframe(time: time, value: value), at: slot)
+            }
+            rig[keyPath: channel.path] = t
+            lens.enabled = true
+            rig.enabled = true
+        case .easing(let channel, let easing):
+            guard let key = rig.track(channel).key(at: time, tolerance: 1e-7) else { throw Problem.missing }
+            rig[keyPath: channel.path].update(id: key.id, easing: easing)
+        case .remove(let channel):
+            guard let key = rig.track(channel).key(at: time, tolerance: 1e-7) else { throw Problem.missing }
+            rig[keyPath: channel.path].remove(id: key.id)
+        case .reset:
+            if lens.camera3D == nil { return }
+            lens.camera3D = nil
+            p.camera.multiplane = lens
+            return
+        }
+        try rig.validate()
+        lens.camera3D = rig
+        p.camera.multiplane = lens
+    }
+}
+
+// The matrix stores projected X, projected Y, and optical depth W (metres).
+// Orthographic view and zoom multiply the first two homogeneous rows. Never
+// divide vertices early: Metal clips against the near plane and interpolates UVs.
+struct PlaneHomography: Hashable {
+    static let near = 0.01
+    let x, y, w: SIMD3<Double>
+    let signedDistance: Double
+    let eye: Vec2
+    var edgeOn: Bool { abs(signedDistance) < Self.near }
+    func screen(_ p: Vec2) -> Vec2? {
+        let z = w.x * p.x + w.y * p.y + w.z
+        guard !edgeOn, z >= Self.near else { return nil }
+        return Vec2((x.x * p.x + x.y * p.y + x.z) / z,
+                    (y.x * p.x + y.y * p.y + y.z) / z)
+    }
+
+    /// Recover a point on a specific depth plane from a projected canvas position.
+    func unproject(_ p: Vec2) -> Vec2? {
+        guard !edgeOn else { return nil }
+        let a = x - w * p.x, b = y - w * p.y
+        let den = a.x * b.y - a.y * b.x
+        guard abs(den) > 1e-14 && den.isFinite else { return nil }
+        let q = Vec2((a.y * b.z - a.z * b.y) / den, (a.z * b.x - a.x * b.z) / den)
+        return screen(q) == nil ? nil : q
+    }
+
+    /// Ray-plane intersection between parallel sheets is itself affine. This
+    /// keeps *moving masks at a different Z* aligned in both Metal and SVG.
+    func onto(_ target: PlaneHomography) -> AffineTransform? {
+        guard !edgeOn, !target.edgeOn, signedDistance * target.signedDistance > 0 else { return nil }
+        let scale = target.signedDistance / signedDistance
+        return AffineTransform(a: scale, b: 0, c: 0, d: scale,
+                               tx: (1 - scale) * eye.x, ty: (1 - scale) * eye.y)
+    }
+
+    /// Homogeneous columns sent to Metal, kept portable for direct verification.
+    /// clip.z = eyeDepth - near; clip.w = eyeDepth. Converted floats must not
+    /// round clip.z past clip.w. The Z column is unused by the flat layer mesh.
+    var columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        (SIMD4(Float(x.x),Float(y.x),Float(w.x),Float(w.x)),
+         SIMD4(Float(x.y),Float(y.y),Float(w.y),Float(w.y)),
+         SIMD4(0,0,1,0),
+         SIMD4(Float(x.z),Float(y.z),Float(w.z-Self.near),Float(w.z)))
+    }
+
+    var html: [Double] { [x.x,y.x,w.x,x.y,y.y,w.y,x.z,y.z,w.z, signedDistance] }
+}
+
+struct Camera3DFrame {
+    let eyeZ: Double
+    let eyeXY: Vec2
+    let center: Vec2
+    let focalPixels: Double
+    let pitch: Double
+    let yaw: Double
+    let metresPerPixel: Double
+    private let right, down, forward: SIMD3<Double>
+    private let principalShift: Double
+
+    init(rig: Camera3D, center: Vec2, width: Double, time: Double, stereo: StereoSettings? = nil) {
+        let orbitX = rig.sample(.orbitYaw, at: time) * Angle.deg2rad
+        let orbitY = rig.sample(.orbitPitch, at: time) * Angle.deg2rad
+        let radius = MultiplaneCamera.reference - rig.sample(.dolly, at: time)
+        let metres = 2 * MultiplaneCamera.reference * tan(Double.pi / 6) / max(1, width)
+        self.metresPerPixel = metres
+        self.center = center
+        self.focalPixels = max(1, width) * 0.5 / tan(rig.sample(.fov, at: time) * Double.pi / 360)
+        let a = orbitX + rig.sample(.yaw, at: time) * Angle.deg2rad
+        let b = orbitY + rig.sample(.pitch, at: time) * Angle.deg2rad
+        let roll = rig.sample(.roll, at: time) * Angle.deg2rad
+        yaw = a; pitch = b
+        let u = SIMD3(cos(a), 0, -sin(a))
+        let v = SIMD3(-sin(a)*sin(b), cos(b), -cos(a)*sin(b))
+        right = u * cos(roll) + v * sin(roll)
+        down = v * cos(roll) - u * sin(roll)
+        forward = SIMD3(sin(a)*cos(b),sin(b),cos(a)*cos(b))
+        // Move along the *rolled optical right* vector, never the world X
+        // axis. Off-axis frusta meet at convergenceM without toe-in or vertical
+        // disparity. The eye position is also used to align cross-Z masks.
+        let offset = stereo?.offsetM ?? 0
+        let base = center - Vec2(sin(orbitX)*cos(orbitY), sin(orbitY)) * (radius / metres)
+        self.eyeXY = base + Vec2(right.x, right.y) * (offset / metres)
+        self.eyeZ = MultiplaneCamera.reference - radius * cos(orbitX) * cos(orbitY) + right.z * offset
+        self.principalShift = offset == 0 ? 0 : offset * focalPixels / (stereo?.convergenceM ?? 10)
+    }
+    func plane(at depth: Double) -> PlaneHomography {
+        let z = depth - eyeZ
+        func line(_ axis: SIMD3<Double>) -> SIMD3<Double> {
+            let a = metresPerPixel * axis.x, b = metresPerPixel * axis.y
+            return SIMD3(a, b, z * axis.z - a * eyeXY.x - b * eyeXY.y)
+        }
+        let w = line(forward)
+        let x = line(right) * focalPixels + w * (center.x + principalShift)
+        let y = line(down) * focalPixels + w * center.y
+        return PlaneHomography(x: x, y: y, w: w, signedDistance: z, eye: eyeXY)
+    }
+}
+
+extension Project {
+    var isPerspectiveCamera: Bool {
+        camera.multiplane?.enabled == true && camera.multiplane?.camera3D?.enabled == true
+    }
+}
+
+extension Pose {
+    /// A canvas tap chooses the foremost visible projected drawing by its posed
+    /// rectangular bounds. Coordinates here have already undone editor zoom/pan.
+    func perspectiveLayer(at point: Vec2, in project: Project) -> UUID? {
+        guard let depth = depthPlanes, depth.frame != nil else { return nil }
+        let ordered = project.renderOrder
+        guard let spans = try? GroupCompositeEdit.spans(project,order:ordered) else { return nil }
+        let stack = DepthPlanes.Stack(depth:depth,order:ordered,spans:spans)
+        for range in stack.flattened(in:depth).reversed() {
+            guard let pin = depth[ordered[range.lowerBound].id]?.pinhole,
+                  let world = pin.unproject(point) else { continue }
+            for index in range.reversed() {
+                let layer = ordered[index]
+                guard isVisible(layer) else { continue }
+                let m = layerTransform[layer.id] ?? .identity
+                let bounds = layer.posedDrawingBounds(self)
+                guard abs(m.a * m.d - m.b * m.c) > 1e-12, bounds.contains(m.inverted.apply(world)) else { continue }
+                let masked = [layer] + spans.filter { $0.range.contains(index) }.map(\.layer)
+                let outside = masked.contains { item in
+                    if !item.visible { return true }
+                    guard item.maskLayerID != nil else { return false }
+                    // This is still bounds-based picking, not a GPU alpha readback.
+                    let hit = MaskStencil.coverage(item.maskStencils) { id in
+                        guard let mask = layerAt(id), let q = depth[id]?.pinhole?.unproject(point) else { return 0 }
+                        var m = layerTransform[id] ?? .identity
+                        if mask.kind == .image, let bone = mask.boundBoneIDs.first { m = m * skinMatrix(forBone: bone) }
+                        return mask.posedDrawingBounds(self).contains(m.inverted.apply(q)) ? (stencilOpacity[id] ?? 1) : 0
+                    }
+                    return hit <= 0.001
+                }
+                if !outside { return layer.id }
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Stereoscopic camera
+
+enum StereoLayout: String, Codable, CaseIterable, Identifiable {
+    case pair, sideBySide, topBottom, anaglyph, rows, columns, checker
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .pair: return "独立左右眼"
+        case .sideBySide: return "左右并排"
+        case .topBottom: return "上下排列"
+        case .anaglyph: return "红青立体"
+        case .rows: return "逐行交错"
+        case .columns: return "逐列交错"
+        case .checker: return "棋盘交错"
+        }
+    }
+}
+
+enum StereoEye: Int, Hashable { case left = -1, center = 0, right = 1 }
+
+struct StereoSettings: Hashable, Codable {
+    var baselineMM = 64.0
+    var convergenceM = 10.0
+    var layout: StereoLayout = .pair
+    var swapEyes = false
+    // A readback pass cannot accidentally leave the project in one eye.
+    fileprivate var eye: StereoEye = .center
+    enum CodingKeys: String, CodingKey { case baselineMM, convergenceM, layout, swapEyes }
+
+    enum Problem: LocalizedError {
+        case invalid, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "立体眼距应为 0–400 毫米，零视差距离应为 2–100 米。"
+            case .unavailable: return "请先启用多平面并设置立体摄影机。"
+            }
+        }
+    }
+
+    func validate() throws {
+        guard (0...400).contains(baselineMM), (2...100).contains(convergenceM) else { throw Problem.invalid }
+    }
+
+    var offsetM: Double {
+        guard eye != .center, (0...400).contains(baselineMM), (2...100).contains(convergenceM) else { return 0 }
+        return Double(eye.rawValue) * (swapEyes ? -1 : 1) * baselineMM / 2_000
+    }
+
+    func shift(width: Double, depth: Double) -> Double {
+        guard offsetM != 0 else { return 0 }
+        let focal = max(1, width) * 0.5 / tan(Double.pi / 6)
+        return focal * offsetM * (1 / convergenceM - 1 / MultiplaneCamera.distance(depth))
+    }
+
+    var edit: StereoEdit { .set(baselineMM: baselineMM, convergenceM: convergenceM, layout: layout, swapEyes: swapEyes) }
+}
+
+enum StereoEdit {
+    case set(baselineMM: Double, convergenceM: Double, layout: StereoLayout, swapEyes: Bool), clear
+
+    func apply(to project: inout Project) throws {
+        switch self {
+        case let .set(b, c, layout, swap):
+            let settings = StereoSettings(baselineMM: b, convergenceM: c, layout: layout, swapEyes: swap)
+            try settings.validate()
+            var lens = project.camera.multiplane ?? MultiplaneCamera(aperture: 0, perspective: 0)
+            lens.enabled = true
+            lens.stereo = settings
+            project.camera.multiplane = lens
+        case .clear:
+            project.camera.multiplane?.stereo = nil
+        }
+    }
+}
+
+extension Project {
+    func stereoView(_ eye: StereoEye) throws -> Project {
+        guard let lens = camera.multiplane, lens.enabled, let settings = lens.stereo else {
+            throw StereoSettings.Problem.unavailable
+        }
+        try settings.validate()
+        var copy = self
+        copy.camera.multiplane?.stereo?.eye = eye
+        return copy
+    }
+
+    /// Inspection-only fourth view: discard the *copy's* pan/tilt rig,
+    /// orbit independently around Z=10, and never key the authored scene.
+    func stereoOrbit(yaw: Double, pitch: Double) throws -> Project {
+        guard (-70...70).contains(yaw), (-55...55).contains(pitch) else { throw Camera3DEdit.Problem.invalid }
+        var copy = try stereoView(.center)
+        var rig = Camera3D()
+        rig.orbitYaw.defaultValue = yaw
+        rig.orbitPitch.defaultValue = pitch
+        copy.camera.multiplane?.camera3D = rig
+        // An inspection orbit replaces the authored camera. Preserve focus
+        // controls, but do not add animation from the discarded 3D rig.
+        if let tracks = copy.camera.smartChannels {
+            let kept = tracks.filter { track in
+                if case .stage? = track.property.optic { return false }
+                return true
+            }
+            copy.camera.smartChannels = kept.isEmpty ? nil : kept
+        }
+        return copy
+    }
+}

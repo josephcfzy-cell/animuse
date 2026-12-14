@@ -1,0 +1,26 @@
+文档结构通过：154 项核对，17 组验收。未运行应用或验证外部网站。
+制作行为：已有 87；局部 38；缺项 0；待验 18
+Animuse AI：已有 3；局部 3；缺项 2；待验 3
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.031s
+
+OK
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 0.006s
+
+OK
+Source entries {'document': 351, 'inspection': 71, 'command': 37, 'panel': 54, 'workspace': 34, 'file': 9, 'media': 19} including 223 registered director operations
+PASS sample pack structure, IDs and 8 embedded reference pictures
+Independent 4-point PNG reference rigid max error 0.000 px
+Independent 4-point PNG reference drift max error 7.000 px
+PASS 120 similarity reference transforms and 48 bend derivatives. Swift execution not covered.
+PASS 38 workflow rows, 20 typed IDs, contracts, switch branches, test references and no removed IDs
+PASS 5-layer practice project, archive CRC, embedded alpha image and 20 JSON calls
+PASS 45 shutter quadrature reference cases
+PASS 1000 independent solid-disk no-slip and reciprocal-focus examples
+PASS reference continuity of 400 frame and audio plans across four clocks
+PASS 30 independent leave-one-out fit fixtures, 4 to 8 markers
+Swift build, device rendering and provider execution are not included in the source-only run.
+PASS row IDs, per-row source paths, examples and the three source-edit paths

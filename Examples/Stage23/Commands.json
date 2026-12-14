@@ -1,0 +1,22 @@
+{
+  "bend_subdivide": "工具调用 {\"request\":\"细分弯曲 星 0 横 35 8\",\"actions\":[{\"preset\":\"bend_subdivide\",\"target\":\"星\",\"text\":\"0 横 35 8\"}]}",
+  "ink_profile": "工具调用 {\"request\":\"沿线笔压 星 0 1,8,3 #1565C0 #EF476F\",\"actions\":[{\"preset\":\"ink_profile\",\"target\":\"星\",\"text\":\"0 1,8,3 #1565C0 #EF476F\"}]}",
+  "stamp_image": "工具调用 {\"request\":\"图像印章 星 纹理 alpha 24 #3564AA 60,80 130,80\",\"actions\":[{\"preset\":\"stamp_image\",\"target\":\"星\",\"text\":\"纹理 alpha 24 #3564AA 60,80 130,80\"}]}",
+  "bucket_batch": "工具调用 {\"request\":\"多区上色 星 recolor 0 70,70,#2196F3 135,85,#FFE045\",\"actions\":[{\"preset\":\"bucket_batch\",\"target\":\"星\",\"text\":\"recolor 0 70,70,#2196F3 135,85,#FFE045\"}]}",
+  "liquid_envelope": "工具调用 {\"request\":\"融合包络 星 1 0,2 12,14 24,3\",\"actions\":[{\"preset\":\"liquid_envelope\",\"target\":\"星\",\"text\":\"1 0,2 12,14 24,3\"}]}",
+  "alpha_rig": "工具调用 {\"request\":\"轮廓建骨 纹理 布偶 96\",\"actions\":[{\"preset\":\"alpha_rig\",\"target\":\"纹理\",\"text\":\"布偶 96\"}]}",
+  "pin_field": "工具调用 {\"request\":\"叠加针场 星 布 120 60,65 140,65 60,105 140,105\",\"actions\":[{\"preset\":\"pin_field\",\"target\":\"星\",\"text\":\"布 120 60,65 140,65 60,105 140,105\"}]}",
+  "ik_mix_bake": "工具调用 {\"request\":\"双源牵引 手尖 左标 右标 0 24 0 1\",\"actions\":[{\"preset\":\"ik_mix_bake\",\"target\":\"手尖\",\"text\":\"左标 右标 0 24 0 1\"}]}",
+  "parent_sequence": "工具调用 {\"request\":\"换父序列 道具 4,左手 16,右手 30,-\",\"actions\":[{\"preset\":\"parent_sequence\",\"target\":\"道具\",\"text\":\"4,左手 16,右手 30,-\"}]}",
+  "cage_patch": "工具调用 {\"request\":\"网格多钉 星 2 2 12 3,2,1 4,5,-1 5,2,1\",\"actions\":[{\"preset\":\"cage_patch\",\"target\":\"星\",\"text\":\"2 2 12 3,2,1 4,5,-1 5,2,1\"}]}",
+  "bone_effect_bake": "工具调用 {\"request\":\"骨骼效果驱动 星 手腕 blur 0 24 0 90 0 12\",\"actions\":[{\"preset\":\"bone_effect_bake\",\"target\":\"星\",\"text\":\"手腕 blur 0 24 0 90 0 12\"}]}",
+  "mask_distribute": "工具调用 {\"request\":\"分发蒙版 月 星,云 0.8 normal\",\"actions\":[{\"preset\":\"mask_distribute\",\"target\":\"月\",\"text\":\"星,云 0.8 normal\"}]}",
+  "layer_time_map": "工具调用 {\"request\":\"分段变速 星 0,0 12,18 36,36\",\"actions\":[{\"preset\":\"layer_time_map\",\"target\":\"星\",\"text\":\"0,0 12,18 36,36\"}]}",
+  "camera_path3d": "工具调用 {\"request\":\"立体运镜 camera 0,0,0,0,60,10 24,25,5,3,50,6\",\"actions\":[{\"preset\":\"camera_path3d\",\"target\":\"camera\",\"text\":\"0,0,0,0,60,10 24,25,5,3,50,6\"}]}",
+  "lane_stagger": "工具调用 {\"request\":\"专用层错帧 提示 提示二,提示三 0 12 8\",\"actions\":[{\"preset\":\"lane_stagger\",\"target\":\"提示\",\"text\":\"提示二,提示三 0 12 8\"}]}",
+  "ensemble_build": "工具调用 {\"request\":\"合演模板 剧组 robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952\",\"actions\":[{\"preset\":\"ensemble_build\",\"target\":\"剧组\",\"text\":\"robot,90,205,0.26,#4795B4 cat,255,205,0.26,#D88952\"}]}",
+  "media_reuse_leaf": "工具调用 {\"request\":\"同源登记 media 1 2 3\",\"actions\":[{\"preset\":\"media_reuse_leaf\",\"target\":\"media\",\"text\":\"1 2 3\"}]}",
+  "psd_source_comp": "工具调用 {\"request\":\"分稿组合 夜景 1 1,3\",\"actions\":[{\"preset\":\"psd_source_comp\",\"target\":\"夜景\",\"text\":\"1 1,3\"}]}",
+  "performance_mix": "工具调用 {\"request\":\"表演混合 timeline 1,0.8 2,0.4\",\"actions\":[{\"preset\":\"performance_mix\",\"target\":\"timeline\",\"text\":\"1,0.8 2,0.4\"}]}",
+  "review_range": "工具调用 {\"request\":\"区间审片 timeline 0 24 6 核对口型\",\"actions\":[{\"preset\":\"review_range\",\"target\":\"timeline\",\"text\":\"0 24 6 核对口型\"}]}"
+}

@@ -11,12 +11,121 @@ enum Theme {
     static let red = Color(hex: 0xFF453A)
     static let purple = Color(hex: 0xBF5AF2)
     static let text = Color.white.opacity(0.92)
-    static let secondary = Color.white.opacity(0.55)
+    static let secondary = Color.white.opacity(0.68)
     static let stroke = Color.white.opacity(0.08)
 
     static func bone(_ hex: String) -> Color {
         let c = HexColor.parse(hex)
         return Color(red: c.r, green: c.g, blue: c.b)
+    }
+}
+
+// Keep the editor, keyboard focus and gestures alive as accessibility settings
+// change. Only the background swaps materials, never the content subtree.
+private struct AnimuseGlassSurface: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var opaque: Bool { reduceTransparency || contrast == .increased }
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+
+    private var solidBackground: some View {
+        shape.fill(Theme.card)
+            .overlay(shape.strokeBorder(Color.white.opacity(contrast == .increased ? 0.52 : 0.18)))
+            .allowsHitTesting(false)
+    }
+
+    private func legacy(_ content: Content) -> some View {
+        content.background {
+            if opaque {
+                solidBackground
+            } else {
+                shape.fill(Material.regular)
+                    .overlay(shape.strokeBorder(Color.white.opacity(0.14)))
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .background { if opaque { solidBackground } }
+                .glassEffect(opaque ? .identity : .regular, in: shape)
+        } else {
+            legacy(content)
+        }
+        #else
+        legacy(content)
+        #endif
+    }
+}
+
+extension View {
+    /// Apply after sizing and padding. Use on control groups, not on the artwork.
+    func animuseGlass(cornerRadius: CGFloat = 22) -> some View {
+        modifier(AnimuseGlassSurface(cornerRadius: cornerRadius))
+    }
+}
+
+struct AnimuseGlassGroup<Content: View>: View {
+    let spacing: CGFloat
+    let content: Content
+
+    init(spacing: CGFloat = 6, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    @ViewBuilder
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// One glass surface per strip. Selection also changes the outline, text
+/// weight and VoiceOver trait, so it does not rely on color alone.
+struct EditorChoiceLabel: View {
+    let title: String
+    let icon: String
+    let selected: Bool
+    let count: Int
+    @ScaledMetric(relativeTo: .caption2) private var minimumWidth: CGFloat = 44
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: icon).font(.subheadline)
+            Text(title).font(.caption2).lineLimit(1)
+        }
+        .fontWeight(selected ? .bold : .medium)
+        .foregroundStyle(selected ? Theme.accent : Theme.text)
+        .frame(minHeight: 44)
+        .containerRelativeFrame(.horizontal) { length, _ in
+            max(44, minimumWidth, floor(length / CGFloat(max(1, count))))
+        }
+        .background {
+            if selected {
+                let pill = RoundedRectangle(cornerRadius: 18, style: .continuous)
+                pill.fill(Theme.accent.opacity(0.16))
+                    .overlay(pill.strokeBorder(Theme.accent.opacity(0.6)))
+                    .padding(1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -67,6 +176,7 @@ struct Chip: View {
             .foregroundStyle(selected ? Theme.accent : Theme.text)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -84,20 +194,20 @@ struct Divider2: View {
 struct Checkerboard: View {
     var body: some View {
         Canvas { ctx, size in
-            let s: CGFloat = 12
-            var x: CGFloat = 0
-            var row = 0
-            while x < size.width {
-                var y: CGFloat = 0
-                var col = 0
-                while y < size.height {
-                    let shade = (row + col) % 2 == 0
-                    ctx.fill(Path(CGRect(x: x, y: y, width: s, height: s)), with: .color(Color(white: shade ? 0.26 : 0.20)))
-                    y += s; col += 1
+            // Two fills instead of a separate drawing operation per square.
+            let tile: CGFloat = 12
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.20)))
+            var highlights = Path()
+            var offset: CGFloat = 0
+            for y in stride(from: CGFloat.zero, to: size.height, by: tile) {
+                for x in stride(from: offset, to: size.width, by: tile * 2) {
+                    highlights.addRect(CGRect(x: x, y: y, width: tile, height: tile))
                 }
-                x += s; row += 1
+                offset = tile - offset
             }
+            ctx.fill(highlights, with: .color(Color(white: 0.26)))
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

@@ -1,0 +1,90 @@
+import XCTest
+@testable import Animuse
+
+/// No CPU fallback: a missing Metal renderer is an explicit failure.
+final class PhysicsBakeAcceptanceTests: XCTestCase {
+    private func review(_ request:String, preset:String, project p:Project) async throws -> Project {
+        let plan = try XCTUnwrap(StudioPhrases.plan(request))
+        XCTAssertEqual(plan.actions.map(\.preset),[preset])
+        let prepared = await PreparedPlan.prepareForEditor(plan,project:p,at:0)
+        let id = UUID()
+        let ticket = try XCTUnwrap(StudioReview(prepared,original:p,epoch:id,revision:2,request:request,
+                                                at:0,inChat:true,wasPlaying:false))
+        var history = History()
+        XCTAssertNil(ticket.accept(current:p,time:0,epoch:id,revision:3,history:&history))
+        XCTAssertFalse(history.canUndo)
+        let accepted = try XCTUnwrap(ticket.accept(current:p,time:0,epoch:id,revision:2,history:&history))
+        XCTAssertEqual(accepted,ticket.proposed)
+        XCTAssertEqual(history.undo(current:accepted,time:0)?.0,p)
+        XCTAssertEqual(history.redo(current:p,time:0)?.0,accepted)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".animuse-pack")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try ProjectPack.save(accepted,audioURL:nil,to:file)
+        let restored = try ProjectPack.load(Data(contentsOf:file)).0
+        XCTAssertEqual(restored,accepted)
+        return restored
+    }
+
+    func testCollisionPromptPackAndMetal() async throws {
+        var p = Project(name:"Rigid test")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        p.transparentBackground = true
+        for i in 0...1 {
+            let c = Vec2(i == 0 ? 92 : 172,90)
+            let shape = VectorShape(fillHex:i == 0 ? "#FF0000" : "#0000FF",commands:Shapes.circle(center:c,r:10))
+            let art = VectorArt(shapes:[shape])
+            p.layers.append(Layer(name:i == 0 ? "红球":"蓝球",kind:.vector,order:i,art:art,pivot:c,bounds:art.bounds))
+        }
+        let gap = p.layers[1].bounds.minX - p.layers[0].bounds.maxX
+        let request = "刚体碰撞 红球,蓝球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:120:0 圆:1:0:0"
+        let result = try await review(request,preset:"rigid_bake",project:p)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:result)
+        for f in 0...24 {
+            let t = result.frameClock.seconds(f)
+            let frame = try XCTUnwrap(renderer.renderBGRA(project:result,time:t,width:320,height:180))
+            let x = [92+min(gap,t*120),172+max(0,t*120-gap)]
+            for i in 0...1 {
+                let k = (90*320+Int(x[i]))*4, channel = i == 0 ? 2 : 0
+                XCTAssertGreaterThan(frame[k+channel],240)
+                XCTAssertLessThan(frame[k+2-channel],10)
+                XCTAssertGreaterThan(frame[k+3],240)
+            }
+        }
+    }
+}
+
+extension PhysicsBakeAcceptanceTests {
+    func testDelayedSpringPromptPackAndMetal() async throws {
+        var p = Project(name:"Spring test")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        p.transparentBackground = true
+        var a = Bone(name:"主动",head:Vec2(48,40),length:40)
+        let b = Bone(name:"浮标",head:Vec2(48,118),length:40)
+        a.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:0.5,value:96,easing:.linear)]
+        a.anim.rotation.keys = [.init(time:0,value:0,easing:.linear),.init(time:0.5,value:15,easing:.linear)]
+        a.anim.scaleX.keys = [.init(time:0,value:1,easing:.linear),.init(time:0.5,value:1.4,easing:.linear)]
+        p.bones = [a,b]
+        let shape = VectorShape(fillHex:"#FF0000",commands:Shapes.rect(Rect(center:Vec2(68,118),size:Vec2(40,14))))
+        let drawing = VectorArt(shapes:[shape])
+        p.layers = [Layer(name:"标记",kind:.vector,art:drawing,bounds:drawing.bounds,boundBoneIDs:[b.id],bindingMode:.rigid)]
+        let request = "骨骼弹性 浮标 源 主动 全部 0到24帧 错帧2 增益1 质量1 刚度144 阻尼0.6 风0 重力120"
+        let result = try await review(request,preset:"spring_bake",project:p)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:result)
+        for f in 0...24 {
+            let t = result.frameClock.seconds(f)
+            let expected = try XCTUnwrap(Pose(project:result,time:t).boneWorld[b.id]).apply(Vec2(20,0))
+            let frame = try XCTUnwrap(renderer.renderBGRA(project:result,time:t,width:320,height:180))
+            let coords = [Int(expected.x),Int(expected.y)]
+            guard (0..<320).contains(coords[0]), (0..<180).contains(coords[1]) else { XCTFail("Unexpected position"); return }
+            let k = (coords[1]*320+coords[0])*4
+            XCTAssertGreaterThan(frame[k+2],240)
+            XCTAssertGreaterThan(frame[k+3],240)
+            if f == 24 {
+                XCTAssertGreaterThan(expected.x,155)
+                XCTAssertLessThan(frame[(118*320+68)*4+3],10)
+            }
+        }
+    }
+}

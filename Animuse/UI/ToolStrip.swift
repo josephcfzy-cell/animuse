@@ -1,38 +1,41 @@
 import SwiftUI
 
-/// Horizontal tool strip (bones · draw · edit) shown under the top bar.
+/// Scroll only when the eight touch targets cannot fit at the current text size.
 struct ToolStrip: View {
     @EnvironmentObject var vm: AppModel
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(Tool.allCases) { t in
-                    Button {
-                        vm.tool = t
-                        vm.savePlannerSettings()
-                        if t == .points { vm.pointMode = .move }
-                    } label: {
-                        VStack(spacing: 2) {
-                            Image(systemName: t.icon).font(.footnote)
-                            Text(t.title).font(.system(size: 9))
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(vm.deskLayout.strip.compactMap { Tool(rawValue:$0.rawValue) }) { t in
+                        Button {
+                            if let command = EditorDesk.Command(rawValue:t.rawValue) { vm.dispatchDesk(command) }
+                        } label: {
+                            EditorChoiceLabel(title: t.title, icon: t.icon, selected: vm.tool == t,
+                                              count: Tool.allCases.count)
                         }
-                        .frame(width: 44, height: 40)
-                        .background(vm.tool == t ? Theme.accent.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(vm.tool == t ? Theme.accent : Theme.secondary)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(t.title)
+                        .accessibilityAddTraits(vm.tool == t ? .isSelected : [])
+                        .accessibilityIdentifier("tool.\(t.rawValue)")
+                        .id(t.id)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("tool.\(t.rawValue)")
                 }
             }
-            .padding(.horizontal, 8).padding(.vertical, 3)
+            .onAppear { proxy.scrollTo(vm.tool.id, anchor: .center) }
+            .onChange(of:vm.tool) { _, tool in proxy.scrollTo(tool.id,anchor:.center) }
         }
-        .background(Theme.panel)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(3)
+        .animuseGlass(cornerRadius: 24)
     }
 }
 
 /// Floating options for the active paint tool.
 struct ToolOptionsBar: View {
     @EnvironmentObject var vm: AppModel
+    @State private var bucketSource: Layer?
+    @State private var showBrushShelf = false
 
     var body: some View {
         Group {
@@ -44,25 +47,42 @@ struct ToolOptionsBar: View {
             default: EmptyView()
             }
         }
-        .font(.caption2)
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
-    }
-
-    private var colorPicker: some View {
-        ColorPicker("", selection: Binding(get: { Color(hexString: vm.brushColor) }, set: { vm.brushColor = $0.hexString }), supportsOpacity: false)
-            .labelsHidden().frame(width: 26)
+        .fixedSize(horizontal: false, vertical: true)
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 46)
+        .animuseGlass(cornerRadius: 22)
+        .sheet(isPresented:$showBrushShelf) { BrushShelf().environmentObject(vm) }
+        .sheet(item:$bucketSource) { source in
+            VectorBucketSheet(layerID:source.id).environmentObject(vm)
+        }
     }
 
     private var drawOptions: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ColorPicker("", selection: Binding(get: { Color(hexString: vm.brushColor) }, set: { vm.brushColor = $0.hexString }), supportsOpacity: false).labelsHidden().frame(width: 26)
-                miniSlider("粗细", value: $vm.brushWidth, range: 1...60, unit: "px")
-                Toggle("填充", isOn: $vm.brushFill).toggleStyle(.button).tint(vm.brushFill ? Theme.accent : Theme.secondary)
-                Toggle("平滑", isOn: $vm.brushSmooth).toggleStyle(.button).tint(vm.brushSmooth ? Theme.accent : Theme.secondary)
-                Toggle("接到上一层", isOn: $vm.brushAppend).toggleStyle(.button).tint(vm.brushAppend ? Theme.accent : Theme.secondary)
+                Button {
+                    vm.pause()
+                    showBrushShelf = true
+                } label: {
+                    Label(vm.useVectorBrush ? vm.vectorBrush.tip.title : "画笔库", systemImage: "paintbrush.pointed")
+                }.buttonStyle(.bordered).accessibilityIdentifier("brush.shelf")
+                if vm.useVectorBrush {
+                    BrushQuickBar()
+                } else {
+                    ColorPicker("画笔颜色", selection: Binding(get: { Color(hexString: vm.brushColor) }, set: { vm.brushColor = $0.hexString }), supportsOpacity: false)
+                        .labelsHidden().frame(minWidth: 36, minHeight: 44).accessibilityLabel("画笔颜色")
+                    miniSlider("粗细", value: $vm.brushWidth, range: 1...60, unit: "px")
+                    Picker("绘制辅助", selection: $vm.drawingGuide) {
+                        ForEach(DrawingGuide.allCases) { guide in Text(guide.title).tag(guide) }
+                    }.pickerStyle(.menu).accessibilityIdentifier("drawing.guide")
+                    CanvasSnapMenu()
+                    if vm.drawingGuide == .freehand {
+                        Toggle("填充", isOn: $vm.brushFill).toggleStyle(.button).tint(vm.brushFill ? Theme.accent : Theme.secondary)
+                        Toggle("平滑", isOn: $vm.brushSmooth).toggleStyle(.button).tint(vm.brushSmooth ? Theme.accent : Theme.secondary)
+                    }
+                    Toggle("接到上一层", isOn: $vm.brushAppend).toggleStyle(.button).tint(vm.brushAppend ? Theme.accent : Theme.secondary)
+                }
             }
         }
     }
@@ -70,11 +90,16 @@ struct ToolOptionsBar: View {
     private var pointOptions: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Picker("", selection: $vm.pointMode) {
+                Picker("路径点操作", selection: $vm.pointMode) {
                     ForEach(PointMode.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented).frame(width: 150)
+                .pickerStyle(.segmented).frame(minWidth: 150)
+                CanvasSnapMenu()
                 Button("闭合/打开路径") { vm.toggleClosePath() }.buttonStyle(.bordered)
+                if let name = vm.selectedLayer, name.kind == .vector {
+                    Button("矢量桶填色…") { vm.pause(); bucketSource = name }
+                        .buttonStyle(.bordered).accessibilityIdentifier("bucket.open")
+                }
                 if vm.editableArt == nil { Text("先在图层里选一个矢量图层").foregroundStyle(Theme.secondary) }
             }
         }
@@ -91,11 +116,14 @@ struct ToolOptionsBar: View {
                             }
                         }
                     } label: {
-                        Label(vm.project.bone(vm.weightBoneID ?? layer.boundBoneIDs.first ?? UUID())?.name ?? "选骨骼", systemImage: "bone")
+                        let boneID = vm.weightBoneID.flatMap { layer.boundBoneIDs.contains($0) ? $0 : nil }
+                            ?? layer.boundBoneIDs.first
+                        Label(boneID.flatMap { vm.project.bone($0)?.name } ?? "选骨骼", systemImage: "bone")
+                            .lineLimit(1)
                     }
-                    .frame(width: 110)
-                    Picker("", selection: $vm.weightAdd) { Text("加权重").tag(true); Text("减权重").tag(false) }
-                        .pickerStyle(.segmented).frame(width: 120)
+                    .frame(maxWidth: 160)
+                    Picker("权重方向", selection: $vm.weightAdd) { Text("加权重").tag(true); Text("减权重").tag(false) }
+                        .pickerStyle(.segmented).frame(minWidth: 136)
                     Toggle("热力图", isOn: $vm.weightHeatMap).toggleStyle(.button).tint(vm.weightHeatMap ? Theme.accent : Theme.secondary)
                     miniSlider("半径", value: $vm.weightRadius, range: 10...400, unit: "px")
                     Button("重置") { vm.resetWeights() }.buttonStyle(.bordered)
@@ -116,8 +144,8 @@ struct ToolOptionsBar: View {
                 } label: {
                     Label(PropFactory.labels[vm.scatterSprite] ?? vm.scatterSprite, systemImage: "sparkles")
                 }
-                .frame(width: 84)
-                ColorPicker("", selection: Binding(get: { Color(hexString: vm.scatterColor) }, set: { vm.scatterColor = $0.hexString }), supportsOpacity: false).labelsHidden().frame(width: 26)
+                ColorPicker("散布颜色", selection: Binding(get: { Color(hexString: vm.scatterColor) }, set: { vm.scatterColor = $0.hexString }), supportsOpacity: false)
+                    .labelsHidden().frame(minWidth: 36, minHeight: 44).accessibilityLabel("散布颜色")
                 miniSlider("范围", value: $vm.scatterRadius, range: 8...300, unit: "px")
                 miniSlider("大小", value: $vm.scatterSize, range: 16...300, unit: "px")
                 Button("新散布层") { vm.startNewScatterLayer() }.buttonStyle(.bordered)
@@ -127,9 +155,13 @@ struct ToolOptionsBar: View {
 
     private func miniSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String) -> some View {
         HStack(spacing: 4) {
-            Text(title).foregroundStyle(Theme.secondary)
-            Slider(value: value, in: range).frame(width: 90)
-            Text("\(Int(value.wrappedValue))\(unit)").monospacedDigit().foregroundStyle(Theme.secondary).frame(width: 44, alignment: .leading)
+            let valueText = "\(Int(value.wrappedValue))\(unit)"
+            Text(title).foregroundStyle(Theme.secondary).accessibilityHidden(true)
+            Slider(value: value, in: range).frame(width: 110)
+                .accessibilityLabel(title)
+                .accessibilityValue(valueText)
+            Text(valueText).monospacedDigit().foregroundStyle(Theme.text)
+                .frame(minWidth: 44, alignment: .leading).accessibilityHidden(true)
         }
     }
 }
@@ -164,21 +196,31 @@ struct CurveEditor: View {
     private var numberFields: some View {
         HStack(spacing: 6) {
             Text("cp1").font(.caption2).foregroundStyle(Theme.secondary)
-            field($x1) { v in onChange(Vec2(v, cp1.y), cp2) }
-            field($y1) { v in onChange(Vec2(cp1.x, v), cp2) }
+            field("控制点一 X", $x1) { v in onChange(Vec2(v, cp1.y), cp2) }
+            field("控制点一 Y", $y1) { v in onChange(Vec2(cp1.x, v), cp2) }
             Text("cp2").font(.caption2).foregroundStyle(Theme.secondary)
-            field($x2) { v in onChange(cp1, Vec2(v, cp2.y)) }
-            field($y2) { v in onChange(cp1, Vec2(cp2.x, v)) }
+            field("控制点二 X", $x2) { v in onChange(cp1, Vec2(v, cp2.y)) }
+            field("控制点二 Y", $y2) { v in onChange(cp1, Vec2(cp2.x, v)) }
         }
         .onAppear(perform: syncFields)
         .onChange(of: cp1) { _, _ in syncFields() }
         .onChange(of: cp2) { _, _ in syncFields() }
     }
 
-    private func field(_ text: Binding<String>, _ apply: @escaping (Double) -> Void) -> some View {
-        TextField("0", text: text, onCommit: { if let v = Double(text.wrappedValue.replacingOccurrences(of: ",", with: ".")) { apply(max(-1, min(2, v))) } })
-            .textFieldStyle(.roundedBorder).frame(width: 44).font(.caption2.monospacedDigit())
-            .onSubmit { if let v = Double(text.wrappedValue.replacingOccurrences(of: ",", with: ".")) { apply(max(-1, min(2, v))) } }
+    private func field(_ title: String, _ text: Binding<String>, _ apply: @escaping (Double) -> Void) -> some View {
+        TextField("0", text: text)
+            .textFieldStyle(.roundedBorder).frame(width: 56).font(.caption.monospacedDigit())
+            .accessibilityLabel(title)
+            .onSubmit {
+                // Commit once. Running both onCommit and onSubmit produced two edits.
+                guard let v = Double(text.wrappedValue.replacingOccurrences(of: ",", with: ".")), v.isFinite else {
+                    syncFields()
+                    return
+                }
+                let number = max(-1, min(2, v))
+                text.wrappedValue = String(format: "%.2f", number)
+                apply(number)
+            }
     }
 
     var body: some View {
@@ -230,15 +272,53 @@ struct CurveEditor: View {
                     dragging = d1 <= d2 ? 1 : 2
                 }
                 if dragging == 1 { onChange(Vec2(max(0, min(1, p.x)), p.y), cp2) } else { onChange(cp1, Vec2(max(0, min(1, p.x)), p.y)) }
-            }.onEnded { _ in dragging = 0 })
-            numberFields
-            HStack(spacing: 6) {
-                ForEach([("Snappy", CubicBezier.snappy), ("Smooth", .smooth), ("Heavy", .heavy), ("Overshoot", .overshoot)], id: \.0) { name, preset in
-                    Chip(text: name) { onChange(preset.cp1, preset.cp2) }
+            }.onEnded { _ in dragging = 0; syncFields() })
+            ScrollView(.horizontal, showsIndicators: false) { numberFields }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach([("Snappy", CubicBezier.snappy), ("Smooth", .smooth), ("Heavy", .heavy), ("Overshoot", .overshoot)], id: \.0) { name, preset in
+                        Chip(text: name) { onChange(preset.cp1, preset.cp2) }
+                    }
                 }
             }
         }
     }
 
     private func pt(_ p: CGPoint) -> Vec2 { Vec2(Double(p.x / side), Double(1 - p.y / side)) }
+}
+
+
+struct CanvasSnapMenu: View {
+    @EnvironmentObject var vm: AppModel
+
+    var body: some View {
+        Menu {
+            Picker("画布吸附", selection: $vm.canvasSnap) {
+                ForEach(CanvasSnap.Preset.allCases) { Text($0.title).tag($0) }
+            }
+            if vm.usePointGuide {
+                if vm.canvasSnap.angleDegrees == nil {
+                    Picker("节点吸附轴", selection: $vm.pointSnapAxis) {
+                        ForEach(CanvasSnap.Axis.allCases,id:\.self) { Text($0.title).tag($0) }
+                    }.accessibilityIdentifier("canvas.snap.axis")
+                } else { Text("角度以同段前一锚点或笔柄所属锚点为准；组合网格从该点起算。") }
+                Text("拖动预览十字，松手应用。绑定和多平面节点写入当前帧，原稿不变。")
+            }
+            if vm.project.camera.multiplane?.enabled == true {
+                Text("节点移动按成片像素吸附；图层对齐仍按平面坐标。")
+            }
+            if let id = vm.selection.layerID, vm.canvasSnap != .off {
+                Button("对齐所选图层到画布…") {
+                    do { try vm.alignLayersToCanvas([id],primary:id) }
+                    catch { vm.showToast(error.localizedDescription,error:true) }
+                }
+                .accessibilityIdentifier("canvas.snap.layer")
+            }
+        } label: {
+            Label(vm.canvasSnap.title, systemImage: "grid")
+                .lineLimit(1)
+        }
+        .accessibilityLabel("画布吸附：" + vm.canvasSnap.title)
+        .accessibilityIdentifier("canvas.snap")
+    }
 }

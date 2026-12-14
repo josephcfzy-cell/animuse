@@ -1,0 +1,326 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+
+/// App-private per-window journal, not a document interchange format or a job
+/// description accepted from a model. The only paths on disk are output *leaf*
+/// names. Never trust a saved absolute URL, a file:// link or a saved graph.
+struct BatchCheckpoint: Codable, Sendable {
+    struct Result: Codable, Sendable {
+        let file: String
+        let spec: BatchMovieSpec
+        let digest: String
+    }
+    struct Row: Codable, Sendable {
+        let id: UUID
+        let document: String? // nil → a final hard-cut reel of the preceding documents
+        let title: String
+        let movie: Result?
+    }
+
+    let version: Int
+    let settings: BatchRenderSettings
+    let rows: [Row]
+    static let byteLimit = 512 * 1024
+
+    init(jobs: [BatchJob], settings: BatchRenderSettings) throws {
+        version = 1
+        self.settings = settings
+        rows = try jobs.map { job in
+            var result: Result?
+            if case .completed(let movie) = job.state {
+                guard let digest = movie.digest else { throw BatchRenderProblem.checkpoint }
+                result = Result(file: movie.url.lastPathComponent, spec: movie.spec, digest: digest)
+            }
+            var document: String?
+            if case .document(let id) = job.source { document = id }
+            return Row(id: job.id, document: document, title: job.title, movie: result)
+        }
+        try validate()
+    }
+
+    static func validID(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count <= 255 && s != "." && s != ".." &&
+        !s.contains("/") && !s.contains("\\") && !s.contains("\0")
+    }
+
+    private func validate() throws {
+        guard (0...600).contains(settings.segmentSeconds ?? 0), version == 1, (1...BatchRenderQueue.maximumJobs).contains(rows.count),
+              Set(rows.map(\.id)).count == rows.count else { throw BatchRenderProblem.checkpoint }
+        var files = Set<String>()
+        for (i, row) in rows.enumerated() {
+            guard row.title.utf8.count <= 2048 else { throw BatchRenderProblem.checkpoint }
+            if let id = row.document {
+                guard Self.validID(id) else { throw BatchRenderProblem.checkpoint }
+            } else if i < 2 || i != rows.count - 1 { throw BatchRenderProblem.checkpoint }
+            if let output = row.movie {
+                let leaf = output.file
+                guard Self.validID(leaf), leaf.hasPrefix("Animuse-"), leaf.hasSuffix(".mp4"),
+                      UUID(uuidString: String(leaf.dropLast(4).suffix(36))) != nil,
+                      files.insert(leaf).inserted, (1...128).contains(output.digest.utf8.count) else {
+                    throw BatchRenderProblem.checkpoint
+                }
+                try output.spec.validate()
+            }
+        }
+    }
+
+    static func read(_ url: URL) throws -> Self {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              let size = (attrs[.size] as? NSNumber)?.intValue, (1...byteLimit).contains(size) else {
+            throw BatchRenderProblem.checkpoint
+        }
+        let data = try Data(contentsOf: url)
+        guard data.count == size else { throw BatchRenderProblem.checkpoint }
+        let value = try JSONDecoder().decode(Self.self, from: data)
+        try value.validate()
+        return value
+    }
+
+    func save(to url: URL) throws {
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= Self.byteLimit else { throw BatchRenderProblem.checkpoint }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+
+    /// Compute on the worker, not on the main actor. Use bounded buffers even
+    /// when an export is several gigabytes. iOS and macOS use CryptoKit.
+    static func digest(_ url: URL) throws -> String {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              let size = (attrs[.size] as? NSNumber)?.int64Value, size > 0 else {
+            throw BatchRenderProblem.badMedia
+        }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var count: Int64 = 0
+        #if canImport(CryptoKit)
+        var sha = SHA256()
+        #elseif ANIMUSE_REEL_CLI
+        // Same bounded storage as the application's Linux SHA-256 adapter;
+        // a chain of fixed-size chunk hashes, *not* a file SHA-256 string.
+        var chunks = Data()
+        #else
+        // Minimal host-only queue state tests, built without CryptoKit or Core.
+        var checksum: UInt64 = 14695981039346656037
+        #endif
+        while let block = try file.read(upToCount: 1 << 20), !block.isEmpty {
+            try Task.checkCancellation()
+            count += Int64(block.count)
+            guard count <= size else { throw BatchRenderProblem.badMedia }
+            #if canImport(CryptoKit)
+            sha.update(data: block)
+            #elseif ANIMUSE_REEL_CLI
+            chunks.append(contentsOf: PortableMedia.fingerprint(block).sha256.utf8)
+            #else
+            for byte in block { checksum = (checksum ^ UInt64(byte)) &* 1099511628211 }
+            #endif
+        }
+        guard count == size else { throw BatchRenderProblem.badMedia }
+        #if canImport(CryptoKit)
+        return sha.finalize().map { String(format: "%02x", $0) }.joined()
+        #elseif ANIMUSE_REEL_CLI
+        return "tree1:" + PortableMedia.fingerprint(chunks).sha256
+        #else
+        return "test:" + String(checksum, radix: 16)
+        #endif
+    }
+
+    /// Only intact completed files survive. If a part changed, its dependent
+    /// reel also becomes pending; all originals remain on disk. No work starts.
+    func restore(in directory: URL) throws -> [BatchJob] {
+        var result = [BatchJob]()
+        for row in rows {
+            try Task.checkCancellation()
+            let source: BatchJob.Source = row.document.map(BatchJob.Source.document)
+                ?? .reel(result.map(\.id))
+            var job = BatchJob(id: row.id, title: row.title, source: source)
+            if let output = row.movie {
+                let url = directory.appendingPathComponent(output.file)
+                let parts = result.compactMap { item -> BatchMovie? in
+                    if case .completed(let movie) = item.state { return movie }
+                    return nil
+                }
+                let eligible = !job.isReel || (parts.count == result.count &&
+                    (try? BatchReelPlan(parts).result) == output.spec)
+                if eligible, (try? Self.digest(url)) == output.digest {
+                    job.state = .completed(BatchMovie(url: url, spec: output.spec, digest: output.digest))
+                    job.progress = 1
+                }
+            }
+            result.append(job)
+        }
+        try Task.checkCancellation()
+        return result
+    }
+}
+
+/// Independently verifiable *silent* H.264 spans. Audio is never cached as AAC
+/// here: the published master is laid back once, after the picture is complete.
+/// Only the enclosing queue selects the cache directory; record data can never
+/// supply a filesystem path. One writer per job via the shelf/CLI queue lease.
+struct BatchSliceCache: Sendable {
+    private struct Stamp: Codable, Equatable {
+        let revision: Int
+        let engine: String
+        let source: String
+        let full: BatchMovieSpec
+        let lower: Int
+        let upper: Int
+    }
+    private struct Receipt: Codable {
+        let stamp: Stamp
+        let digest: String
+    }
+    struct Event: Equatable, Sendable {
+        let completed: Int
+        let total: Int
+        let reused: Int
+        let lastSpan: Range<Int>
+        let reusedLast: Bool
+    }
+    let folder: URL
+    let report: @Sendable (Event) -> Void
+
+    init(parent: URL, job: UUID, report: @escaping @Sendable (Event) -> Void = { _ in }) {
+        folder = parent.appendingPathComponent(".animuse-slices-" + job.uuidString, isDirectory: true)
+        self.report = report
+    }
+
+    private init(folder:URL, observer:@escaping @Sendable (Event) -> Void) {
+        self.folder = folder; self.report = observer
+    }
+
+    func withObserver(_ extra:@escaping @Sendable (Event) -> Void) -> Self {
+        Self(folder:folder) { value in report(value); extra(value) }
+    }
+
+    static func spans(spec: BatchMovieSpec, seconds: Int?) throws -> [Range<Int>] {
+        try spec.validate()
+        guard let seconds, seconds != 0 else { return [] }
+        guard (1...600).contains(seconds) else { throw BatchRenderProblem.checkpoint }
+        let n = Int((spec.rate * Double(seconds)).rounded())
+        guard n < spec.frames else { return [] }
+        return stride(from: 0, to: spec.frames, by: n).map { $0..<min($0 + n, spec.frames) }
+    }
+
+    private func ensureFolder() throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: folder.path) {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions:0o700])
+        }
+        guard try fm.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory else {
+            throw BatchRenderProblem.checkpoint
+        }
+        #if os(iOS)
+        var local = folder
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try local.setResourceValues(flags)
+        #endif
+    }
+
+    /// Never follow symlinks or remove an unrecognized path. Retire the private
+    /// namespace synchronously so an immediate retry cannot lose a new piece.
+    func discard() {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath:folder.path),
+              attrs[.type] as? FileAttributeType == .typeDirectory else { return }
+        let old = folder.deletingLastPathComponent().appendingPathComponent(".animuse-retired-" + UUID().uuidString)
+        guard (try? fm.moveItem(at:folder,to:old)) != nil else { return }
+        let retire: @Sendable () -> Void = {
+            let fs = FileManager.default
+            guard let paths = try? fs.contentsOfDirectory(at:old,includingPropertiesForKeys:nil) else { return }
+            for path in paths {
+                guard ["mp4","json"].contains(path.pathExtension),
+                      let n = Int(path.deletingPathExtension().lastPathComponent),
+                      (0..<3600).contains(n), String(n) == path.deletingPathExtension().lastPathComponent,
+                      let attrs = try? fs.attributesOfItem(atPath:path.path),
+                      attrs[.type] as? FileAttributeType == .typeRegular else { continue }
+                try? fs.removeItem(at:path)
+            }
+            if (try? fs.contentsOfDirectory(atPath:old.path).isEmpty) == true { try? fs.removeItem(at:old) }
+        }
+        #if ANIMUSE_REEL_CLI
+        retire() // Process may exit immediately at end of the last clip.
+        #else
+        Task.detached(priority:.utility) { retire() }
+        #endif
+    }
+
+    private func regularOrMissing(_ path: URL) throws -> Bool {
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: path.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else { throw BatchRenderProblem.checkpoint }
+            return true
+        } catch let e as CocoaError where e.code == .fileNoSuchFile || e.code == .fileReadNoSuchFile { return false }
+    }
+
+    private func matching(_ stamp: Stamp, metadata: URL, video: URL) throws -> String? {
+        guard try regularOrMissing(video), try regularOrMissing(metadata),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: metadata.path),
+              let size = (attrs[.size] as? NSNumber)?.intValue, (1...4096).contains(size),
+              let data = try? Data(contentsOf: metadata), data.count == size,
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: data), receipt.stamp == stamp,
+              (try? BatchCheckpoint.digest(video)) == receipt.digest else { return nil }
+        return receipt.digest
+    }
+
+    /// Span timestamps start at zero in the MP4, but the render closure receives
+    /// the absolute scene frame window. This is crucial for constraints, camera
+    /// exposure and grain; neither time nor the scene is sliced/remapped.
+    func collect(spec: BatchMovieSpec, seconds: Int, source: String, engine: String, scratch: URL,
+                 progress: @escaping @Sendable (Double) -> Void,
+                 make: (Range<Int>, BatchMovieSpec, URL) async throws -> Void) async throws -> [BatchMovie] {
+        let ranges = try Self.spans(spec:spec,seconds:seconds)
+        guard ranges.count >= 2, !source.isEmpty, source.utf8.count <= 512, !engine.isEmpty, engine.utf8.count <= 256 else {
+            throw BatchRenderProblem.checkpoint
+        }
+        try ensureFolder()
+        var movies: [BatchMovie] = [], reused = 0
+        for (i, range) in ranges.enumerated() {
+            try Task.checkCancellation()
+            let stamp = Stamp(revision:1, engine:engine, source:source, full:spec,
+                              lower:range.lowerBound, upper:range.upperBound)
+            let video = folder.appendingPathComponent("\(i).mp4"), meta = folder.appendingPathComponent("\(i).json")
+            let chunk = BatchMovieSpec(width:spec.width,height:spec.height,fps:spec.fps,frames:range.count,hasAudio:false,
+                                       frameRateDenominator:spec.frameRateDenominator)
+            let digest: String
+            let hit: Bool
+            if let saved = try matching(stamp,metadata:meta,video:video) {
+                digest = saved
+                reused += 1
+                hit = true
+            } else {
+                try Task.checkCancellation()
+                let pending = scratch.appendingPathComponent("span-" + UUID().uuidString + ".mp4")
+                defer { try? FileManager.default.removeItem(at:pending) }
+                try await make(range,chunk,pending)
+                try Task.checkCancellation()
+                digest = try BatchCheckpoint.digest(pending)
+                let receipt = try JSONEncoder().encode(Receipt(stamp:stamp,digest:digest))
+                guard receipt.count <= 4096 else { throw BatchRenderProblem.checkpoint }
+                // A power loss after either operation leaves a missing or
+                // mismatched receipt, never a false successful resume.
+                _ = try regularOrMissing(meta)
+                if try regularOrMissing(video) { try FileManager.default.removeItem(at:video) }
+                try FileManager.default.moveItem(at:pending,to:video)
+                try receipt.write(to:meta,options:.atomic)
+                hit = false
+            }
+            movies.append(BatchMovie(url:video,spec:chunk,digest:digest))
+            report(Event(completed:i+1,total:ranges.count,reused:reused,lastSpan:range,reusedLast:hit))
+            progress(0.8 * Double(range.upperBound) / Double(spec.frames))
+        }
+        // A previously validated early span could have changed during the rest
+        // of a long render. A final audit precedes stream copy on both backends.
+        for movie in movies {
+            try Task.checkCancellation()
+            guard try BatchCheckpoint.digest(movie.url) == movie.digest else { throw BatchRenderProblem.badMedia }
+        }
+        return movies
+    }
+}

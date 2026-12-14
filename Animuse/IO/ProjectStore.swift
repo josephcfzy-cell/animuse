@@ -4,17 +4,28 @@ import UniformTypeIdentifiers
 
 enum Keychain {
     @discardableResult
-    static func save(key: String, value: String) -> Bool {
+    static func save(key: String, value: String, deviceOnly: Bool = false) -> Bool {
         let data = Data(value.utf8)
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
             kSecAttrService as String: "Animuse",
         ]
-        SecItemDelete(base as CFDictionary)
+        // Do not erase the previous credential if an update fails (e.g. device locked).
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        var changes: [String: Any] = [kSecValueData as String: data]
+        if deviceOnly {
+            changes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
+        let status = SecItemUpdate(base as CFDictionary, changes as CFDictionary)
+        if status != errSecItemNotFound { return status == errSecSuccess }
         var attrs = base
         attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        attrs[kSecAttrAccessible as String] = deviceOnly
+            ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock
         return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
     }
 
@@ -48,156 +59,109 @@ enum ProjectStore {
         return url
     }
 
-    // MARK: Multi-document library (Documents/Projects/<name>-<uuid>.animuse)
+    // MARK: - Projects & backups
 
-    struct DocSummary: Identifiable, Hashable {
-        var id: String
-        var name: String
-        var modified: Date
-        var url: URL
-    }
+    static let library = DocumentLibrary(directory: documents.appendingPathComponent("Projects", isDirectory: true))
+    typealias DocSummary = DocumentLibrary.DocSummary
 
-    static var projectsDirectory: URL {
-        let url = documents.appendingPathComponent("Projects", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
-    static func docURL(id: String) -> URL { projectsDirectory.appendingPathComponent(id + ".animuse") }
-
-    static func newDocID(name: String) -> String {
-        let safe = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        return "\(safe)-\(UUID().uuidString.prefix(8))"
-    }
-
-    static func listDocuments() -> [DocSummary] {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: projectsDirectory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls.filter { $0.pathExtension == "animuse" }.compactMap { url in
-            let id = url.deletingPathExtension().lastPathComponent
-            guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
-            // id = "<name>-<8 hex chars>"
-            let name = id.count > 9 ? String(id.dropLast(9)) : id
-            return DocSummary(id: id, name: name.isEmpty ? id : name, modified: date, url: url)
-        }.sorted { $0.modified > $1.modified }
-    }
-
-    static func saveDoc(id: String, project: Project) throws {
-        let data = try encoder.encode(project)
-        try data.write(to: docURL(id: id), options: .atomic)
-    }
-
-    static func loadDoc(id: String) throws -> Project {
-        try JSONDecoder().decode(Project.self, from: Data(contentsOf: docURL(id: id)))
-    }
-
-    static func deleteDoc(id: String) {
-        try? FileManager.default.removeItem(at: docURL(id: id))
-    }
+    static func listDocuments() -> [DocSummary] { library.list() }
 
     static func renameDoc(id: String, to name: String) throws -> String {
-        let project = try loadDoc(id: id)
-        let newID = newDocID(name: name)
-        try saveDoc(id: newID, project: project)
-        deleteDoc(id: id)
-        return newID
+        let (project, handle) = try library.open(id: id)
+        return try library.rename(handle, project: project, to: name).1.id
     }
 
-    static func duplicateDoc(id: String) throws -> String {
-        let project = try loadDoc(id: id)
-        let newID = newDocID(name: (project.name.isEmpty ? id : project.name) + " 副本")
-        try saveDoc(id: newID, project: project)
-        return newID
+    static func audioURL(fileName: String) -> URL? {
+        DocumentLibrary.audioURL(fileName: fileName, in: audioDirectory)
     }
 
-    /// JSONEncoder is not documented as thread-safe (autosave, export and iCloud can overlap) – one per call.
-    static func makeEncoder() -> JSONEncoder {
-        let e = JSONEncoder()
-        e.outputFormatting = [.sortedKeys]
-        return e
-    }
-    static var encoder: JSONEncoder { makeEncoder() }
-
-    static func saveAutosave(_ project: Project) {
-        if let data = try? encoder.encode(project) {
-            try? data.write(to: autosaveURL, options: .atomic)
-        }
-    }
-
+    /// Read-only migration source from before the multi-document library. Never
+    /// overwrite this file with the last window that happened to finish saving.
     static func loadAutosave() -> Project? {
-        guard let data = try? Data(contentsOf: autosaveURL) else { return nil }
-        return try? JSONDecoder().decode(Project.self, from: data)
+        guard let data = try? Data(contentsOf: autosaveURL, options: .mappedIfSafe) else { return nil }
+        return try? ProjectFile.decode(data)
+    }
+
+    /// Import a copy; never write an external original without explicit intent.
+    static func externalData(at url: URL) throws -> Data {
+        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        var error: NSError?
+        var result: Result<Data, Error>?
+        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { coordinatedURL in
+            // Own these bytes after leaving the coordinated/security-scoped access.
+            result = Result { try Data(contentsOf: coordinatedURL) }
+        }
+        if let error { throw error }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
     }
 
     static func load(url: URL) throws -> Project {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        return try JSONDecoder().decode(Project.self, from: data)
+        try ProjectFile.decode(externalData(at: url))
     }
 
-    static func save(_ project: Project, to url: URL) throws {
-        let data = try encoder.encode(project)
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        try data.write(to: url, options: .atomic)
+    static func saveCopy(_ project: Project, suggestedName: String) throws -> URL {
+        let url = DocumentLibrary.copyDestination(in: documents, suggestedName: suggestedName, extension: "animuse")
+        try DocumentLibrary.encoded(project).write(to: url, options: .atomic)
+        return url
     }
-
-    // MARK: Pack & iCloud
 
     static var packType: UTType { UTType(filenameExtension: "animuse-pack") ?? .zip }
 
     static func savePackCopy(_ project: Project, audioURL: URL?, suggestedName: String) throws -> URL {
-        let safe = suggestedName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        let url = documents.appendingPathComponent((safe.isEmpty ? "Project" : safe) + ".animuse-pack")
-        try ProjectPack.save(project, audioURL: audioURL, to: url)
+        guard project.audio == nil || audioURL != nil else { throw DocumentLibrary.LibraryError.missingAudio }
+        let url = DocumentLibrary.copyDestination(in: documents, suggestedName: suggestedName, extension: "animuse-pack")
+        try ProjectPack.save(project, audioURL: audioURL, to: url, sourceDirectory: audioDirectory)
         return url
     }
 
-    /// Ubiquity container folder for iCloud Drive (nil when the account/entitlement is unavailable).
-    /// `url(forUbiquityContainerIdentifier:)` can block for seconds, so it is probed once in the background
-    /// (`probeCloudDirectory`) and views only read the cached value.
-    private static var _cloudDir: URL?? 
-    static var cloudDirectory: URL? {
-        if let cached = _cloudDir { return cached }
-        return resolveCloudDirectory()
-    }
+    // MARK: - iCloud
 
-    static func resolveCloudDirectory() -> URL? {
-        guard let base = FileManager.default.url(forUbiquityContainerIdentifier: nil) else { return nil }
-        let dir = base.appendingPathComponent("Documents/Animuse", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
+    /// Container discovery can block for seconds; views read only the result.
+    @MainActor private(set) static var cloudDirectory: URL?
+    private static let cloudWrites = DispatchQueue(label: "com.minis.animuse.cloud-writes", qos: .utility)
 
-    /// Kick off once at launch; completion runs on the main queue.
-    static func probeCloudDirectory(_ completion: @escaping (Bool) -> Void) {
+    static func probeCloudDirectory(_ completion: @escaping @MainActor (Bool) -> Void) {
         DispatchQueue.global(qos: .utility).async {
-            let dir = resolveCloudDirectory()
+            let dir = FileManager.default.url(forUbiquityContainerIdentifier: nil)?
+                .appendingPathComponent("Documents/Animuse", isDirectory: true)
+            let resolved = dir.flatMap { url -> URL? in
+                do {
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                    return url
+                } catch { return nil }
+            }
             DispatchQueue.main.async {
-                _cloudDir = .some(dir)
-                completion(dir != nil)
+                cloudDirectory = resolved
+                completion(resolved != nil)
             }
         }
     }
 
-    static func listCloud() -> [DocSummary] {
+    @MainActor static func listCloud() -> [DocSummary] {
         guard let dir = cloudDirectory else { return [] }
-        let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls.filter { $0.pathExtension == "animuse" }.compactMap { url in
-            guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
-            let id = url.deletingPathExtension().lastPathComponent
-            let name = id.count > 9 ? String(id.dropLast(9)) : id
-            return DocSummary(id: id, name: name, modified: date, url: url)
-        }.sorted { $0.modified > $1.modified }
+        return DocumentLibrary.summaries(in: dir)
     }
 
-    /// A shareable copy in the app's Documents folder (visible in Files app).
-    static func saveCopy(_ project: Project, suggestedName: String) throws -> URL {
-        let safe = suggestedName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        let name = safe.hasSuffix(".animuse") ? safe : safe + ".animuse"
-        let url = documents.appendingPathComponent(name)
-        let data = try encoder.encode(project)
-        try data.write(to: url, options: .atomic)
-        return url
+    /// An accepted local write to iCloud Drive is not a guarantee of server sync.
+    static func enqueueCloudCopy(_ data: Data, id: String, directory: URL,
+                                 completion: @escaping @MainActor (Error?) -> Void) {
+        cloudWrites.async {
+            let url = directory.appendingPathComponent(id + ".animuse")
+            var error: NSError?
+            var writeError: Error?
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &error) { destination in
+                do {
+                    if let conflicts = NSFileVersion.unresolvedConflictVersionsOfItem(at: destination), !conflicts.isEmpty {
+                        throw DocumentLibrary.LibraryError.conflict
+                    }
+                    try data.write(to: destination, options: .atomic)
+                } catch { writeError = error }
+            }
+            let failure: Error? = writeError ?? error
+            DispatchQueue.main.async { completion(failure) }
+        }
     }
 }

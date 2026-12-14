@@ -1,0 +1,167 @@
+import Foundation
+
+extension StudioDynamics {
+    static func placement(_ name: String, in p: Project) -> ActionInstance? {
+        let items = p.actionInstanceList.filter { $0.name == name }
+        return items.count == 1 ? items.first : nil
+    }
+
+    /// Build the same Core edits as the panels, on a private value. Resolve
+    /// names at execution time: an earlier command may have created a key,
+    /// changed topology, or removed the referenced layer.
+    func apply(_ a: ActionSpec, at t: Double, in p: inout Project) -> (end:Double, status:String) {
+        guard let args = Arguments(self,a), t.isFinite, t >= 0, t <= p.duration else {
+            return (t,"bad studio arguments")
+        }
+        let bad = "bad " + rawValue
+        guard prerequisite(in:p) == nil else { return (t,bad) }
+        var draft = p, status = "ok"
+        func layer(_ name: String) -> UUID? { StudioActions.exactLayer(name,in:p)?.id }
+        func bone(_ name: String) -> UUID? { StudioActions.exactBone(name,in:p)?.id }
+        do {
+            switch self {
+            case .cloth:
+                guard let settings = args.clothSettings, let id = layer(a.target) else { return (t,bad) }
+                let circle = a.switchTo.isEmpty ? nil : layer(a.switchTo)
+                guard a.switchTo.isEmpty || circle != nil else { return (t,bad) }
+                do { status = try ClothStage.bake(settings,layerID:id,circleID:circle,in:&draft).summary }
+                catch { return (t,bad + ": " + error.localizedDescription) }
+            case .spring:
+                guard let source = bone(a.switchTo), let follower = bone(a.target), let mode = args.springMode
+                else { return (t,bad) }
+                let settings = SpringFollow.Settings(source:source,follower:follower,mode:mode,first:Int(a.from),last:Int(a.to),
+                    delay:Int(a.rotate),gain:a.intensity,mass:a.value,stiffness:a.stiffness,damping:a.moveY,wind:a.x,gravity:a.y)
+                do { status = try SpringFollow.bake(settings,in:&draft) }
+                catch { return (t,bad + ": " + error.localizedDescription) }
+            case .rigid:
+                var settings = RigidStage.Settings(first:Int(a.from),last:Int(a.to),wind:a.x,gravity:a.y,
+                                                   restitution:a.value,friction:a.moveX)
+                settings.rolling = a.hint == "roll"
+                for (name,body) in zip(args.names,args.colliders) {
+                    guard let id = layer(name) else { return (t,bad) }
+                    settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity))
+                }
+                do { status = try RigidStage.bake(settings,in:&draft).summary }
+                catch { return (t,bad + ": " + error.localizedDescription) }
+            case .follow,.editFollow:
+                guard let id = layer(a.target), let rail = layer(a.switchTo), id != rail else { return (t,bad) }
+                if self == .follow {
+                    try draft.setPathFollow(target:id,guide:rail,shape:Int(a.value),orientation:a.shape != "fixed",
+                                            offset:a.rotate,normal:a.moveY,start:a.from,end:a.to,
+                                            from:a.x,to:a.y,ease:args.ease,bend:a.shape == "bend")
+                    guard let keys = draft.layer(id)?.pathFollow?.progress.keys, let first = keys.first, let last = keys.last else { return (t,bad) }
+                    status = "\(first.time)–\(last.time)s · 进度 \(first.value)→\(last.value) · \(a.ease)"
+                } else {
+                    try draft.editPathFollow(target:id,guide:rail,shape:Int(a.value),orientation:a.shape != "fixed",
+                                             offset:a.rotate,normal:a.moveY,bend:a.shape == "bend",time:a.from)
+                    status = "整段替换引导参数，保留全部进度键 · 预览 \(a.from)s"
+                }
+            case .progress,.dropProgress,.unfollow:
+                guard let id = layer(a.target) else { return (t,bad) }
+                if self == .progress {
+                    try draft.keyPathProgress(target:id,time:a.from,value:a.value,ease:args.ease)
+                    guard let keys = draft.layer(id)?.pathFollow?.progress.keys,
+                          let key = keys.min(by:{ abs($0.time - a.from) < abs($1.time - a.from) }) else { return (t,bad) }
+                    status = "\(key.time)s · 进度 \(key.value) · \(key.easing.rawValue)"
+                } else if self == .dropProgress {
+                    try draft.removePathProgress(target:id,time:a.from)
+                } else { try draft.clearPathFollow(target:id) }
+            case .mask,.unmask:
+                guard let id = layer(a.target), let art = draft.layer(id) else { return (t,bad) }
+                if self == .unmask {
+                    try MaskStackEdit.apply(.clear(target:id),in:&draft)
+                    status = "移除 \(art.maskStencils.count) 个蒙版源，保留原图层"
+                } else {
+                    var entries = [MaskStencil]()
+                    for item in args.mattes {
+                        guard let source = layer(item.name) else { return (t,bad) }
+                        entries.append(.init(source:source,operation:item.operation,inverted:item.inverted,opacity:item.opacity,
+                                             excludeStrokes:item.excludeStrokes ? true : nil))
+                    }
+                    guard entries != art.maskStencils else { return (t,"bad unchanged edit") }
+                    try MaskStackEdit.apply(.set(target:id,entries:entries),in:&draft)
+                    status = "\(art.maskStencils.count) → \(entries.count) 个蒙版源，源图层显隐不变"
+                    let fill = args.mattes.filter(\.excludeStrokes).map(\.name)
+                    if !fill.isEmpty { status += "；只采样填充、排除描边：" + fill.joined(separator:"、") }
+                    else if art.maskStencils.contains(where:{ $0.excludeStrokes == true }) { status += "；全部计入描边" }
+                }
+            case .cage,.dropCageKey,.removeCage,.split,.flip,.rebind:
+                guard let id = layer(a.target) else { return (t,bad) }
+                switch self {
+                case .cage:
+                    let binding = a.shape == "bind" ? bone(a.switchTo) : nil
+                    guard a.shape != "bind" || binding != nil else { return (t,bad) }
+                    if a.shape == "unbind" {
+                        guard let cage = draft.layer(id)?.warpCage, cage.bones.indices.contains(Int(a.value)),
+                              cage.bones[Int(a.value)] != nil else { return (t,bad) }
+                    }
+                    try draft.setWarpCage(layerID:id,columns:Int(a.x),rows:Int(a.y),vertex:Int(a.value),
+                                          offset:Vec2(a.moveX,a.moveY),time:a.from,easing:args.ease,hold:a.hold == 1,
+                                          bone:binding,unbind:a.shape == "unbind")
+                case .dropCageKey:
+                    guard (draft.layer(id)?.warpCage?.keys.count ?? 0) > 1 else { return (t,bad) }
+                    try draft.removeWarpCage(layerID:id,time:a.from)
+                case .removeCage: try draft.removeWarpCage(layerID:id)
+                case .rebind: try draft.rebindWarpPin(layerID:id,vertex:Int(a.from),local:Vec2(a.x,a.y),time:t)
+                case .split: try draft.splitWarpCage(layerID:id,face:Int(a.from),u:a.x,v:a.y,time:t)
+                case .flip: try draft.flipWarpEdge(layerID:id,vertex:Int(a.from),other:Int(a.to),time:t)
+                default: return (t,bad)
+                }
+                if let cage = draft.layer(id)?.warpCage {
+                    status = "\(cage.rest.count) 点 · \(cage.triangles.count / 3) 面 · \(cage.keys.count) 帧"
+                }
+            case .curves: status = try CurveStudio.group(a.target,channels:args.names,in:&draft)
+            case .removeGroup: status = try CurveStudio.remove(a.target,in:&draft)
+            case .transform:
+                status = try CurveStudio.transform(a.target,from:a.from,to:a.to,shift:a.x,stretch:a.y,
+                                                   gain:a.moveX,offset:a.moveY,in:&draft)
+            case .handles:
+                status = try CurveStudio.handles(a.target,from:a.from,to:a.to,cp1:Vec2(a.x,a.y),
+                                                 cp2:Vec2(a.moveX,a.moveY),in:&draft)
+            case .easeGroup:
+                status = try CurveStudio.apply(args.segmentEdit ?? .easing(args.ease),a.target,from:a.from,to:a.to,in:&draft)
+            case .holdFrames:
+                status = try CurveStudio.holdFrames(a.target,from:Int(a.from),to:Int(a.to),
+                                                     step:Int(a.value),phase:Int(a.x),in:&draft)
+            case .values:
+                status = try CurveStudio.apply(.setValue(a.value),a.target,from:a.from,to:a.to,in:&draft)
+            case .view:
+                guard let scale = args.scale else { return (t,bad) }
+                status = try CurveStudio.view(a.target,from:a.from,to:a.to,scale:scale,colors:args.colors,in:&draft)
+            case .cycle,.stopCycle:
+                guard let item = Self.placement(a.target,in:p) else { return (t,bad) }
+                if self == .cycle {
+                    guard let mode = args.mode else { return (t,bad) }
+                    try ActionCycleEdit.apply(.set(id:item.id,mode:mode,rate:a.value,phase:a.from,reverse:a.hint == "reverse"),in:&draft)
+                    status = "\(item.start)–\(item.end)s · \(mode.title)"
+                } else {
+                    try ActionCycleEdit.apply(.clear(id:item.id),in:&draft)
+                    status = "恢复按时段重复 \(item.repeats) 次，保留动作源和实例"
+                }
+            case .reflect:
+                guard let root = bone(a.target), let mode = args.reflection else { return (t,bad) }
+                var pairs = [PoseReflectEdit.Pair]()
+                for i in stride(from:0,to:args.names.count,by:2) {
+                    guard let first = bone(args.names[i]), let second = bone(args.names[i+1]),
+                          first != root, second != root else { return (t,bad) }
+                    pairs.append(.init(first:first,second:second))
+                }
+                let count: Int
+                if a.hint == "singleFrame" {
+                    count = try PoseReflectEdit.applyFrame(root:root,pairs:pairs,mode:mode,frame:Int(a.from),axis:PoseReflectEdit.Axis(rawValue:a.text) ?? .bindVertical,in:&draft)
+                } else {
+                    count = try PoseReflectEdit.apply(root:root,pairs:pairs,mode:mode,at:a.from,in:&draft)
+                }
+                status = "\(mode.title) · \(count) 根骨骼"
+            case .tint,.resetTint:
+                guard let side = args.side else { return (t,bad) }
+                if self == .tint { try TraceTintEdit.apply(.set(side:side,color:a.color,opacity:a.value),in:&draft) }
+                else { try TraceTintEdit.apply(.reset(side:side),in:&draft) }
+                status = side.title
+            }
+        } catch { return (t,bad) }
+        guard draft != p else { return (t,"bad unchanged edit") }
+        p = draft
+        return (t,status)
+    }
+}

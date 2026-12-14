@@ -91,90 +91,6 @@ enum PlannerKind: String, CaseIterable, Identifiable {
     }
 }
 
-enum BoneProperty: String, CaseIterable, Identifiable {
-    case rotation, x, y, scaleX, scaleY
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .rotation: return "旋转 °"
-        case .x: return "X"
-        case .y: return "Y"
-        case .scaleX: return "缩放 X"
-        case .scaleY: return "缩放 Y"
-        }
-    }
-    var range: ClosedRange<Double> {
-        switch self {
-        case .rotation: return -180...180
-        case .x, .y: return -800...800
-        case .scaleX, .scaleY: return 0.1...3
-        }
-    }
-}
-
-extension BoneAnimation {
-    subscript(_ key: BoneProperty) -> Track {
-        get {
-            switch key {
-            case .rotation: return rotation
-            case .x: return x
-            case .y: return y
-            case .scaleX: return scaleX
-            case .scaleY: return scaleY
-            }
-        }
-        set {
-            switch key {
-            case .rotation: rotation = newValue
-            case .x: x = newValue
-            case .y: y = newValue
-            case .scaleX: scaleX = newValue
-            case .scaleY: scaleY = newValue
-            }
-        }
-    }
-}
-
-enum LayerProperty: String, CaseIterable, Identifiable {
-    case x, y, rotation, scaleX, scaleY, opacity
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .x: return "X"
-        case .y: return "Y"
-        case .rotation: return "旋转 °"
-        case .scaleX: return "缩放 X"
-        case .scaleY: return "缩放 Y"
-        case .opacity: return "不透明度"
-        }
-    }
-}
-
-extension LayerAnimation {
-    subscript(_ key: LayerProperty) -> Track {
-        get {
-            switch key {
-            case .x: return x
-            case .y: return y
-            case .rotation: return rotation
-            case .scaleX: return scaleX
-            case .scaleY: return scaleY
-            case .opacity: return opacity
-            }
-        }
-        set {
-            switch key {
-            case .x: x = newValue
-            case .y: y = newValue
-            case .rotation: rotation = newValue
-            case .scaleX: scaleX = newValue
-            case .scaleY: scaleY = newValue
-            case .opacity: opacity = newValue
-            }
-        }
-    }
-}
-
 @MainActor
 final class AppModel: ObservableObject {
     @Published var project: Project
@@ -190,9 +106,28 @@ final class AppModel: ObservableObject {
     // Brush / weight / scatter / point-editing state
     @Published var brushColor: String = "#FF9F0A"
     @Published var brushWidth: Double = 12
+    @Published var useVectorBrush = false
+    @Published var vectorBrush = VectorBrush.Recipe()
+    @Published var brushOnSelection = false
+    var vectorTouch: VectorBrush.Touch?
     @Published var brushFill = false
     @Published var brushSmooth = true
     @Published var brushAppend = false
+    @Published var drawingGuide: DrawingGuide = .freehand
+    @Published var canvasSnap: CanvasSnap.Preset = CanvasSnap.Preset(rawValue: UserDefaults.standard.string(forKey:"canvasSnapPreset") ?? "") ?? .off {
+        didSet { UserDefaults.standard.set(canvasSnap.rawValue, forKey:"canvasSnapPreset") }
+    }
+    var activeCanvasSnap: CanvasSnap.Preset = .off
+    @Published var pointSnapAxis: CanvasSnap.Axis = .xy
+    @Published var pointSnapDrag: CanvasSnap.PointDrag?
+    var canvasSnapForStage: CanvasSnap.Preset {
+        if tool == .points && pointMode == .move { return canvasSnap }
+        return project.camera.multiplane?.enabled == true ? .off : canvasSnap
+    }
+    var usePointGuide: Bool {
+        tool == .points && pointMode == .move && (inputActive ? activeCanvasSnap : canvasSnapForStage) != .off
+    }
+    var activeDrawingGuide: DrawingGuide = .freehand
     @Published var strokePoints: [Vec2] = []
     @Published var weightBoneID: UUID?
     @Published var weightRadius: Double = 70
@@ -203,18 +138,24 @@ final class AppModel: ObservableObject {
     @Published var scatterColor: String = "#FFD60A"
     @Published var pointMode: PointMode = .move
     @Published var selectedPoint: PointRef?
+    var pointGrabOffset = Vec2.zero
     @Published var selectedMarker: UUID?
     @Published var cloudAvailable = false
     @Published var baking = false
     // Undo / clipboard
     @Published var history = History()
     var clipboard = Clipboard()
-    // Timeline multi-select (rowID + "/" + keyID)
-    @Published var selectedKeys: Set<String> = []
+    // Explicit in-app branch shelf. The system pasteboard is never consulted.
+    @Published var branchClipboard: LayerTransfer?
+    // Keys are only unique within a track: pasted skeletons can reuse key IDs.
+    @Published var trackBrowser: TimelineFinder.Window?
+    @Published var selectedKeys: Set<TimelineKey> = []
     // Onion skin
     @Published var onionFrames = 2
     @Published var onionOpacity: Double = 0.3
     @Published var onionShowBones = false
+    @Published var traceSettings = TraceSettings()
+    var traceLog = StudioTrace.Log()
     // Canvas rotation (two-finger rotate)
     @Published var viewRotation: Double = 0
     // Weight heat map
@@ -226,11 +167,17 @@ final class AppModel: ObservableObject {
     }
     @Published var panel: Panel = .ai
     @Published var panelHeight: Double = 300
+    let deskStore = EditorDesk.Store()
+    @Published var deskBook = EditorDesk.Book()
+    @Published var deskLayout = EditorDesk.Layout()
+    @Published var deskOpen = false
     @Published var toast: String?
     @Published var toastIsError = false
     // Chat-first UI
     @Published var chatMessages: [ChatMessage] = []
     @Published var chatBusy = false
+    @Published var pendingStudioReview: StudioReview?
+    @Published var pendingStudioHandoff: StudioHandoff?
     @Published var chatDraft = ""
     @Published var suggestions: [String] = ChatPlanner.initialSuggestions
     @Published var showReplyCard = false
@@ -253,26 +200,78 @@ final class AppModel: ObservableObject {
     @Published var chatImportKind = ""
     /// Speech requested by the chat; rendered one after another so several lines queue up in the clip.
     var speechQueue: [(text: String, at: Double, style: String)] = []
+    @Published var speechTask: Task<Void, Never>?
+    var speechTicket = UUID()
     var lastPlanStart = 0.0
     var lastPlanEnd = 0.0
     var lastPlan = PlanSpec()
+    var lastStudioReceipt: StudioReceipt?
+    var lastPictureResult: StudioPictureQC.Receipt?
+    var pictureRunID: UUID?
     @Published var lastReport: ApplyReport?
     @Published var plannerKind: PlannerKind = .onDevice
-    @Published var cloudProvider: CloudProvider
+    @Published var cloudProvider: CloudProvider {
+        didSet { if oldValue != cloudProvider { invalidateCloudModels() } }
+    }
     @Published var detectedModels: [String] = []
     @Published var cloudStatus = ""
     @Published var detecting = false
     /// Model chosen by auto-detection for the request in flight (empty = use the saved model name).
     var resolvedCloudModel = ""
-    @Published var cloudBaseURL: String
-    @Published var cloudModel: String
-    @Published var cloudAPIKey: String
+    @Published var cloudBaseURL: String {
+        didSet { if oldValue != cloudBaseURL { invalidateCloudModels() } }
+    }
+    @Published var cloudModel: String {
+        didSet { if oldValue != cloudModel { resolvedCloudModel = "" } }
+    }
+    @Published var cloudAPIKey: String {
+        didSet { if oldValue != cloudAPIKey { invalidateCloudModels() } }
+    }
+    // Read live so another iPad window cannot retain a deleted/replaced credential.
+    static let miMoSettingsDidChange = Notification.Name("Animuse.MiMoSettingsDidChange")
+    private static var miMoSettingsToken = UUID()
+    var miMoConfigurationVersion: UUID { Self.miMoSettingsToken }
+    var miMoAPIKey: String { Keychain.load(key: "speech.mimo.apiKey") ?? "" }
+    var miMoVoice: String {
+        let voice = UserDefaults.standard.string(forKey: "speech.mimo.voice") ?? "冰糖"
+        return MiMoTTS.voices.contains(voice) ? voice : "冰糖"
+    }
+    // Main-actor gate for concurrent submissions while voice synthesis is awaiting I/O.
+    var filmInstallationInProgress = false
+
+    @discardableResult
+    func saveMiMoSettings(apiKey: String, voice: String) -> Bool {
+        let value = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixCheck = value.lowercased()
+        guard MiMoTTS.voices.contains(voice),
+              !prefixCheck.hasPrefix("tp-"), !prefixCheck.hasPrefix("ttp-"),
+              value.utf8.count <= 512,
+              value.utf8.allSatisfy({ (33...126).contains($0) }) else { return false }
+        if value != miMoAPIKey || value.isEmpty {
+            guard Keychain.save(key: "speech.mimo.apiKey", value: value, deviceOnly: true) else { return false }
+        }
+        UserDefaults.standard.set(voice, forKey: "speech.mimo.voice")
+        Self.miMoSettingsToken = UUID()
+        NotificationCenter.default.post(name: Self.miMoSettingsDidChange, object: nil)
+        return true
+    }
     @Published var isPlanning = false
+    let renderQueue = BatchRenderQueue.native()
     @Published var exportProgress: Double?
     @Published var exportResult: URL?
+    @Published var fileDeskSession = StudioFileDesk.Session()
     @Published var exportMessage: String?
     @Published var documentName: String
     @Published var docID: String?
+    var documentHandle: DocumentLibrary.Handle?
+    // Lifetimes of asynchronous work are tied to the document that started it.
+    var documentEpoch = UUID()
+    @Published var watchedMedium: PortableMedia.Target?
+    @Published var watchedMediaTargets: Set<PortableMedia.Target> = []
+    var mediaWatchTask: Task<Void, Never>?
+    var documentSavePending = false
+    var audioRequestID = UUID()
+    var exportEpoch = UUID()
     @Published var isRecording = false
     @Published var canvasSize: CGSize = .zero
     @Published var inputActive = false
@@ -283,6 +282,8 @@ final class AppModel: ObservableObject {
     var forceAtStart: Double = 1
     var audioPlayer: AVAudioPlayer?
     @Published var waveform: [Float]?
+    var waveformAudio: AudioTrack?
+    var waveformTask: Task<Void, Never>?
     /// `-preview wave|jump|dance|talk|all` launch argument: auto-builds a clip and plays (used by CI screenshots).
     let previewScenario: String? = {
         let a = CommandLine.arguments
@@ -292,7 +293,7 @@ final class AppModel: ObservableObject {
     var exportTask: Task<Void, Never>?
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
-    private var autosaveWork: DispatchWorkItem?
+    var autosaveWork: DispatchWorkItem?
     private var toastTask: Task<Void, Never>?
 
     struct DragState {
@@ -319,7 +320,7 @@ final class AppModel: ObservableObject {
         var rotation: Double = 0
         /// Screen → world: unrotate around the screen centre, unscale, translate.
         func world(fromScreen p: Vec2) -> Vec2 {
-            let q = p - Vec2(size.width / 2, size.height / 2)
+            let q = p - Vec2(Double(size.width) / 2, Double(size.height) / 2)
             let c = cos(-rotation), s = sin(-rotation)
             let r = Vec2(q.x * c - q.y * s, q.x * s + q.y * c) / scale
             return r + center
@@ -328,7 +329,7 @@ final class AppModel: ObservableObject {
             let d = (w - center) * scale
             let c = cos(rotation), s = sin(rotation)
             let r = Vec2(d.x * c - d.y * s, d.x * s + d.y * c)
-            return r + Vec2(size.width / 2, size.height / 2)
+            return r + Vec2(Double(size.width) / 2, Double(size.height) / 2)
         }
     }
 
@@ -355,9 +356,10 @@ final class AppModel: ObservableObject {
                 return out as Data?
             }
         }
-        if plannerKind == .onDevice, !OnDevicePlannerSupport.available { plannerKind = .cloud }
+        if plannerKind == .onDevice, !OnDevicePlannerSupport.available { plannerKind = .builtin }
         if plannerKind == .cloud, cloudAPIKey.isEmpty { plannerKind = .builtin }
         bootstrapDocument()
+        loadDesk(restoreLayout:true)
     }
 
     // MARK: - View transform
@@ -416,12 +418,13 @@ final class AppModel: ObservableObject {
     func togglePlay() { if isPlaying { pause() } else { play() } }
     func play() {
         guard !isPlaying else { return }
-        if currentTime >= project.duration - 0.001 { currentTime = 0 }
+        currentTime = PlaybackClock.start(from:currentTime,duration:project.duration,area:project.previewTimes)
         isPlaying = true
         lastTick = 0
         attachAudioPlayer()
         startAudioPlayback()
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        let target = PlaybackDisplayTarget(model: self)
+        let link = CADisplayLink(target: target, selector: #selector(PlaybackDisplayTarget.pulse(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -431,40 +434,46 @@ final class AppModel: ObservableObject {
         displayLink = nil
         stopAudioPlayback()
     }
-    @objc private func tick(_ link: CADisplayLink) {
-        guard project.duration > 0 else { pause(); return }
+    fileprivate func tick(_ link: CADisplayLink) {
         if lastTick == 0 { lastTick = link.timestamp; return }
-        let dt = min(0.1, link.timestamp - lastTick)
+        let step = PlaybackClock.advance(
+            from: currentTime, by: link.timestamp - lastTick, duration: project.duration, loop: project.loop,
+            area: project.previewTimes
+        )
         lastTick = link.timestamp
-        var t = currentTime + dt
-        if t >= project.duration {
-            if project.loop { t = t.truncatingRemainder(dividingBy: project.duration); startAudioPlayback() } else { t = project.duration; pause() }
-        }
-        currentTime = t
+        currentTime = step.time
+        if step.stopped { pause() }
+        else if step.wrapped { startAudioPlayback() }
     }
-    func scrub(to t: Double) { currentTime = max(0, min(project.duration, t)) }
+
+    func scrub(to t: Double) {
+        guard t.isFinite else { return }
+        if isPlaying, let area = project.previewTimes, t < area.start || t >= area.end { pause() }
+        currentTime = max(0, min(project.duration, t))
+        if isPlaying { startAudioPlayback() }
+    }
+
     func stepFrames(_ n: Int) {
-        let f = 1.0 / Double(max(1, project.fps))
-        scrub(to: ((currentTime / f).rounded() + Double(n)) * f)
+        guard let count = project.frameClock.count(seconds:project.duration),
+              let frame = Int(exactly:floor(currentTime * project.frameRate + 1e-7)) else { return }
+        let start = min(count-1,max(0,frame))
+        let (next,overflow) = start.addingReportingOverflow(n)
+        guard !overflow else { return }
+        pause()
+        scrub(to:project.frameClock.seconds(min(count-1,max(0,next))))
     }
     var frameLabel: String {
-        let f = Int((currentTime * Double(project.fps)).rounded())
+        let count = project.frameClock.count(seconds:project.duration) ?? 1
+        let f = min(count-1,max(0,Int(exactly:floor(currentTime * project.frameRate + 1e-7)) ?? 0))
         return String(format: "%.2fs  f%d", currentTime, f)
     }
 
     // MARK: - Mutation / persistence
 
-    func mutate(label: String = "编辑", _ edit: (inout Project) -> Void) {
-        history.record(current: project, time: currentTime, label: label)
+    func mutate(label: String = "编辑", coalesce: Double = 0.6, _ edit: (inout Project) -> Void) {
+        history.record(current: project, time: currentTime, label: label, coalesce: coalesce)
         edit(&project)
-        selectedKeys = selectedKeys.filter { ref in
-            // Drop selections whose key no longer exists.
-            let parts = ref.split(separator: "/").map(String.init)
-            guard parts.count == 2, let kid = UUID(uuidString: parts[1]) else { return false }
-            return project.bones.contains { $0.anim.rotation.keys.contains { $0.id == kid } } || project.layers.contains { l in
-                l.anim.switchIndex.keys.contains { $0.id == kid } || l.anim.opacity.keys.contains { $0.id == kid } || l.anim.x.keys.contains { $0.id == kid } || l.anim.y.keys.contains { $0.id == kid } || l.anim.rotation.keys.contains { $0.id == kid }
-            }
-        }
+        if !selectedKeys.isEmpty { selectedKeys = TimelineEditing.validSelection(selectedKeys, in: project) }
         changed()
     }
 
@@ -472,8 +481,7 @@ final class AppModel: ObservableObject {
 
     func undo() {
         guard let (p, t) = history.undo(current: project, time: currentTime) else { return }
-        project = p
-        currentTime = min(t, p.duration)
+        restoreHistoryProject(p, time: t)
         selection = .none
         selectedKeys = []
         changed()
@@ -482,12 +490,23 @@ final class AppModel: ObservableObject {
 
     func redo() {
         guard let (p, t) = history.redo(current: project, time: currentTime) else { return }
-        project = p
-        currentTime = min(t, p.duration)
+        restoreHistoryProject(p, time: t)
         selection = .none
         selectedKeys = []
         changed()
         showToast("重做：\(history.undoLabel ?? "")")
+    }
+
+    private func restoreHistoryProject(_ restored: Project, time: Double) {
+        endMediaWatch()
+        let oldAudio = project.audio
+        audioRequestID = UUID()
+        project = restored
+        // Rename belongs to the open document, not to its editor undo history.
+        project.name = documentName
+        currentTime = max(0, min(time, restored.duration))
+        if oldAudio != restored.audio { attachAudioPlayer() }
+        if isPlaying { startAudioPlayback() }
     }
 
     // MARK: - Copy / paste / duplicate / mirror
@@ -506,42 +525,100 @@ final class AppModel: ObservableObject {
     }
 
     func paste(offset: Vec2 = Vec2(40, 40)) {
-        guard !(clipboard.layers.isEmpty && clipboard.bones.isEmpty) else { showToast("剪贴板是空的", error: true); return }
-        history.record(current: project, time: currentTime, label: "粘贴")
-        let ids = Clipboard.paste(clipboard, into: &project, layerOffset: offset, boneOffset: Vec2(0, 40))
-        guard !ids.isEmpty else { return }
-        if let l = project.layer(ids.first ?? UUID()) { selection = .layer(l.id) }
-        changed()
-        showToast("已粘贴 \(ids.count) 个图层")
+        pasteSelection(clipboard,offset:offset,asDuplicate:false)
     }
 
     func duplicateSelected() {
-        copySelected(includeBones: true)
-        paste()
-        showToast("已创建副本")
+        let source: Clipboard
+        switch selection {
+        case .layer(let id): source = Clipboard.copyLayer(id,from:project,includeBones:true)
+        case .bone(let id): source = Clipboard.copyBones(id,from:project)
+        case .none: showToast("先选中一个图层或骨骼",error:true); return
+        }
+        // Duplicate does not overwrite the user's prior pasteboard, including
+        // in the no-selection case. Failed edits create no history entries.
+        pasteSelection(source,offset:Vec2(40,40),asDuplicate:true)
+    }
+
+    private func pasteSelection(_ source: Clipboard, offset: Vec2, asDuplicate: Bool) {
+        var candidate = project
+        let ids = Clipboard.paste(source,into:&candidate,layerOffset:offset,boneOffset:Vec2(0,40))
+        guard let first = ids.first else { showToast("剪贴板为空或依赖不完整",error:true); return }
+        do { try ProjectFile.validate(candidate) }
+        catch { showToast("粘贴失败：" + error.localizedDescription,error:true); return }
+        let label = asDuplicate ? "创建副本" : "粘贴"
+        mutate(label:label,coalesce:0) { $0 = candidate }
+        let bonesOnly = source.layers.isEmpty
+        selection = bonesOnly ? .bone(first) : .layer(first)
+        let unit = bonesOnly ? "根骨骼" : "个图层"
+        showToast("已" + label + " · \(ids.count) " + unit)
+    }
+
+    func copyBranch(_ id:UUID) {
+        do {
+            let snapshot = try LayerTransfer(id,from:project)
+            branchClipboard = snapshot
+            showToast("已复制分支" + snapshot.summary)
+        } catch {
+            // Never paste an earlier character believing this copy succeeded.
+            branchClipboard = nil
+            showToast(error.localizedDescription,error:true)
+        }
+    }
+
+    func pasteBranch(mirrored:Bool = false,offset:Vec2 = .zero) {
+        guard let snapshot = branchClipboard else { showToast("请先复制分支",error:true); return }
+        do {
+            var candidate = project
+            let root = try snapshot.paste(into:&candidate,offset:offset,mirrored:mirrored)
+            let label = mirrored ? "镜像粘贴分支" : "粘贴分支"
+            mutate(label:label,coalesce:0) { $0 = candidate }
+            selection = .layer(root)
+            showToast("已" + label + " · " + snapshot.summary)
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
+    func mirrorBranch(_ id:UUID) {
+        do {
+            var candidate = project
+            let group = try LayerTransfer.mirror(id,in:&candidate)
+            mutate(label:"水平镜像分支",coalesce:0) { $0 = candidate }
+            selection = .layer(group)
+            showToast("已用独立组水平镜像，原画与动画键未改写")
+        } catch { showToast(error.localizedDescription,error:true) }
     }
 
     func flipSelected() {
         guard case .layer(let id) = selection else { showToast("先选中一个图层", error: true); return }
+        if let item = project.layer(id), item.parentID == nil,
+           item.kind != .vector || !item.rigDriverIDs.isEmpty || item.hasPaintKeys ||
+           !item.maskStencils.isEmpty || item.art?.shapes.contains(where:{ $0.gradient != nil }) == true {
+            mirrorBranch(id)
+            return
+        }
         mutate(label: "水平翻转") { Mirror.flipLayer(id, in: &$0) }
         showToast("已水平翻转")
     }
 
     func swapPoseSides() {
-        mutate(label: "左右交换姿势") { _ = Mirror.swapPose(project: &$0, at: currentTime) }
-        showToast("已把左侧姿势镜像到右侧")
+        do {
+            let count = try swapNamedPoseFrame()
+            showToast("已在当前帧交换 \(count) 对骨骼")
+        } catch { showToast(error.localizedDescription,error:true) }
     }
 
     // MARK: - Weight tools / cutout
 
     func smoothWeights(passes: Int = 1) {
         guard case .layer(let id) = selection else { return }
+        guard project.layer(id)?.hasPointRig != true else { showToast("请在逐点绑定中编辑柔性骨组。",error:true); return }
         mutate(label: "平滑权重") { WeightTools.smooth(project: &$0, layerID: id, passes: passes) }
         showToast("已平滑权重")
     }
 
     func mirrorWeights() {
         guard case .layer(let id) = selection else { return }
+        guard project.layer(id)?.hasPointRig != true else { showToast("请在逐点绑定中编辑柔性骨组。",error:true); return }
         mutate(label: "镜像权重") { _ = WeightTools.mirror(project: &$0, layerID: id) }
         showToast("已左右镜像权重")
     }
@@ -566,6 +643,7 @@ final class AppModel: ObservableObject {
         mutate(label: "去背景") { p in
             guard let i = p.layerIndex(id) else { return }
             if let ai = p.assets.firstIndex(where: { $0.id == aid }) { p.assets[ai].pngBase64 = png.base64EncodedString() }
+            PortableMedia.sourceEdited(aid, in: &p)
             p.layers[i].bounds = b
             p.layers[i].pivot = b.center
             p.layers[i].weightOverrides = nil
@@ -579,17 +657,7 @@ final class AppModel: ObservableObject {
         scheduleAutosave()
     }
     private func scheduleAutosave() {
-        autosaveWork?.cancel()
-        let p = project
-        let id = docID
-        let work = DispatchWorkItem {
-            DispatchQueue.global(qos: .utility).async {
-                ProjectStore.saveAutosave(p)
-                if let id { try? ProjectStore.saveDoc(id: id, project: p) }
-            }
-        }
-        autosaveWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+        scheduleDocumentAutosave()
     }
 
     func showToast(_ text: String, error: Bool = false) {
@@ -613,6 +681,10 @@ final class AppModel: ObservableObject {
     // MARK: - Property editing (always writes a keyframe at the playhead)
 
     func setBoneValue(_ id: UUID, _ key: BoneProperty, _ value: Double) {
+        if project.autoFreezePoses == true {
+            writePose([.init(id,key,value)],at:currentTime,label:key == .rotation ? "旋转骨骼" : "骨骼属性")
+            return
+        }
         mutate(label: key == .rotation ? "旋转骨骼" : "骨骼属性") { p in
             guard let i = p.boneIndex(id) else { return }
             p.bones[i].anim[key].setKey(time: currentTime, value: value)
@@ -625,6 +697,18 @@ final class AppModel: ObservableObject {
         }
     }
     func setSwitchIndex(_ layerID: UUID, _ index: Int) {
+        if let root = project.layer(layerID), CelExposure.isTrack(root) {
+            // The generic 1/60 s merge tolerance would overwrite adjacent
+            // exposures at 120 or 240 fps and desynchronise the zero anchor.
+            let time = currentTime
+            if runCelEdit("切换画格", { candidate in
+                try CelExposure.chooseDrawing(rootID: layerID, index: index, at: time, in: &candidate)
+                return layerID
+            }), let snapped = try? CelExposure.frameTime(time, in: project) {
+                scrub(to: snapped)
+            }
+            return
+        }
         mutate(label: "切换子图层") { p in
             guard let i = p.layerIndex(layerID) else { return }
             p.layers[i].anim.switchIndex.setKey(time: currentTime, value: Double(index), easing: .linear)
@@ -639,5 +723,19 @@ final class AppModel: ObservableObject {
     func clearAnimation() {
         mutate { p in ActionApplier.clearAnimation(&p) }
         showToast("已清空动画")
+    }
+}
+
+
+/// CADisplayLink retains its target; the clock must not keep a closed window's model alive.
+@MainActor
+private final class PlaybackDisplayTarget: NSObject {
+    weak var model: AppModel?
+
+    init(model: AppModel) { self.model = model }
+
+    @objc func pulse(_ link: CADisplayLink) {
+        guard let model else { link.invalidate(); return }
+        model.tick(link)
     }
 }

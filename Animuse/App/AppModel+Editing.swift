@@ -12,6 +12,7 @@ extension AppModel {
         let st = viewState(pose: pose, size: size)
         let world = st.world(fromScreen: p)
         inputActive = true
+        activeCanvasSnap = canvasSnapForStage
         if tool == .pan {
             drag = DragState(kind: .pan, boneID: nil, startWorld: world, startState: st, startCenter: st.center,
                              accum: 0, lastRaw: 0, baseRot: 0, baseX: 0, baseY: 0, parentAngle: 0, restAngle: 0)
@@ -32,7 +33,7 @@ extension AppModel {
             case .pan: ds.kind = .pan
             }
             // IK handles translate instead of rotating; the chain follows through live IK.
-            if hit.isIKTarget { ds.kind = .move }
+            if hit.isIKTarget || hit.tags.contains("local-rig:pin") { ds.kind = .move }
             drag = ds
         } else {
             drag = DragState(kind: .pan, boneID: nil, startWorld: world, startState: st, startCenter: st.center,
@@ -49,6 +50,7 @@ extension AppModel {
         guard var ds = drag else { return }
         let world = ds.startState.world(fromScreen: p)
         let pose = self.pose
+        if let id = ds.boneID, pose.inactiveBoneIDs.contains(id) { return }
         switch ds.kind {
         case .pan:
             viewCenter = ds.startCenter - (world - ds.startWorld)
@@ -58,10 +60,37 @@ extension AppModel {
             ds.accum += Angle.difference(raw, ds.lastRaw) * Angle.rad2deg
             ds.lastRaw = raw
             drag = ds
-            setBoneValue(bone.id, .rotation, ds.accum)
+            setBoneValue(bone.id, .rotation, activeCanvasSnap.angle(ds.accum))
         case .move:
             guard let bone = project.bone(ds.boneID) else { return }
-            let delta = world - ds.startWorld
+            let unsnapped = world - ds.startWorld
+            let initialHead = bone.head + Vec2(ds.baseX, ds.baseY)
+            // Root heads, pins and standalone handles are in project space.
+            // Do not pass a world grid adjustment into a nested parent-local track.
+            let delta = bone.parentID == nil && bone.parentCut(at:currentTime) == nil
+                ? activeCanvasSnap.point(initialHead + unsnapped) - initialHead : unsnapped
+            if bone.tags.contains("local-rig:pin") {
+                var copy = project
+                let position = bone.head + Vec2(ds.baseX, ds.baseY) + delta
+                if copy.autoFreezePoses == true {
+                    do {
+                        try PoseKeys.capture(bone.id,at:currentTime,requiring:[.bone(bone.id,.x),.bone(bone.id,.y)],in:&copy)
+                    } catch { showToast(error.localizedDescription,error:true); return }
+                }
+                if (try? LocalRigTools.apply(.movePin(id:bone.id,time:currentTime,position:position),in:&copy)) != nil,
+                   copy != project { mutate(label:"局部针骨") { $0 = copy } }
+                return
+            }
+            if bone.isIKTarget, let tip = project.bones.first(where: {
+                $0.ikChain != nil && $0.ikHandle(at: currentTime) == bone.id && !pose.inactiveBoneIDs.contains($0.id)
+            }) {
+                dragChain(tip: tip.id, position: bone.head + Vec2(ds.baseX, ds.baseY) + delta)
+                return
+            }
+            if project.autoFreezePoses == true {
+                writePose([.init(bone.id,.x,ds.baseX+delta.x),.init(bone.id,.y,ds.baseY+delta.y)],at:currentTime,label:"移动骨骼")
+                return
+            }
             mutate { p in
                 guard let i = p.boneIndex(bone.id) else { return }
                 p.bones[i].anim.x.setKey(time: currentTime, value: ds.baseX + delta.x)
@@ -69,12 +98,53 @@ extension AppModel {
             }
         case .ik:
             guard let bone = project.bone(ds.boneID) else { return }
-            if let parent = bone.parentID.flatMap({ project.bone($0) }) {
+            if bone.ikChain != nil {
+                dragChain(tip: bone.id, position: activeCanvasSnap.point(world))
+                return
+            }
+            if project.chainOwnsRotation(bone.id) || (bone.parentID.map { project.chainOwnsRotation($0) } ?? false) {
+                showToast("请拖动多段 IK 的末端或目标手柄", error: true)
+                return
+            }
+            if let handle = project.bone(bone.ikTargetID), handle.isIKTarget, handle.parentID == nil {
+                let delta = activeCanvasSnap.point(world) - handle.head
+                if project.autoFreezePoses == true {
+                    writePose([.init(handle.id,.x,delta.x),.init(handle.id,.y,delta.y)],at:currentTime,label:"拖动 IK 手柄")
+                    return
+                }
+                mutate(label: "拖动 IK 手柄") { p in
+                    guard let i = p.boneIndex(handle.id) else { return }
+                    IK.setChainKey(delta.x, at: currentTime, on: &p.bones[i].anim.x)
+                    IK.setChainKey(delta.y, at: currentTime, on: &p.bones[i].anim.y)
+                }
+                return
+            }
+            let ancestor = project.bone(bone.parentID)
+            if bone.ikLocked == true || ancestor?.ikLocked == true ||
+                bone.parentCut(at: currentTime) != nil || ancestor?.parentCut(at: currentTime) != nil {
+                let keys = IK.gestureAngles(tip: bone, at: world, pose: pose)
+                guard !keys.isEmpty else { return }
+                if project.autoFreezePoses == true {
+                    writePose(keys.map { .init($0.0,.rotation,$0.1) },at:currentTime,label:"拖动受限 IK")
+                    return
+                }
+                mutate(label: "拖动受限 IK") { p in
+                    for (id, value) in keys {
+                        if let i = p.boneIndex(id) { IK.setChainKey(value, at: currentTime, on: &p.bones[i].anim.rotation) }
+                    }
+                }
+                return
+            }
+            if let parent = ancestor {
                 let root = pose.boneHead(parent)
                 let sol = IK.solve(root: root, l1: parent.length, l2: bone.length, target: world, bend: bone.bendSign)
                 let parentRestWorld = pose.parentWorldAngle(of: parent) + parent.restAngle * Angle.deg2rad
                 let parentDelta = Angle.difference(sol.a, parentRestWorld) * Angle.rad2deg
                 let boneDelta = Angle.difference(sol.b, sol.a + bone.restAngle * Angle.deg2rad) * Angle.rad2deg
+                if project.autoFreezePoses == true {
+                    writePose([.init(parent.id,.rotation,parentDelta),.init(bone.id,.rotation,boneDelta)],at:currentTime,label:"拖动 IK")
+                    return
+                }
                 mutate { p in
                     if let i = p.boneIndex(parent.id) { p.bones[i].anim.rotation.setKey(time: currentTime, value: parentDelta) }
                     if let i = p.boneIndex(bone.id) { p.bones[i].anim.rotation.setKey(time: currentTime, value: boneDelta) }
@@ -120,7 +190,14 @@ extension AppModel {
     func deleteSelected() {
         switch selection {
         case .bone(let id): mutate { $0.removeBone(id) }
-        case .layer(let id): mutate { $0.removeLayer(id) }
+        case .layer(let id):
+            if let root = CelExposure.parent(for: id, in: project), id != root {
+                // Switch values are ordered drawing indices. A generic deletion
+                // would silently retarget every later exposure.
+                showToast("请在曝光表移除切点或置空，不能直接删除画格轨中的画稿。", error: true)
+                return
+            }
+            mutate { $0.removeLayer(id) }
         case .none: break
         }
         selection = .none
@@ -150,7 +227,7 @@ extension AppModel {
 
     // MARK: - Layers
 
-    func addImageLayer(image: UIImage, name: String) {
+    func addImageLayer(image: UIImage, name: String, stamp: MediaIdentity? = nil) {
         let prepared = image.normalized(maxSide: 1600)
         guard let data = prepared.pngData() else { showToast("无法读取图片", error: true); return }
         let w = Double(prepared.size.width * prepared.scale)
@@ -160,8 +237,9 @@ extension AppModel {
         let size = Vec2(w * fit, h * fit)
         let center = canvasCenter
         let asset = Asset(name: name, pngBase64: data.base64EncodedString())
-        let layer = Layer(name: name, kind: .image, order: project.maxOrder + 10, assetID: asset.id,
+        var layer = Layer(name: name, kind: .image, order: project.maxOrder + 10, assetID: asset.id,
                           pivot: center, bounds: Rect(center: center, size: size))
+        layer.externalMedia = stamp
         mutate { p in
             p.assets.append(asset)
             p.layers.append(layer)
@@ -190,6 +268,10 @@ extension AppModel {
     }
 
     func toggleBinding(layer: UUID, bone: UUID) {
+        if let source = project.layer(layer), source.hasPointRig || source.hasPoseOffsets || source.tags.contains("local-rig:weighted") || source.jointPatch != nil {
+            showToast("请在专用工具里编辑该图层的绑定。",error:true)
+            return
+        }
         mutate { p in
             guard let i = p.layerIndex(layer) else { return }
             if let k = p.layers[i].boundBoneIDs.firstIndex(of: bone) {
@@ -202,7 +284,8 @@ extension AppModel {
     }
 
     func setBindingMode(_ mode: BindingMode) {
-        guard case .layer(let id) = selection else { return }
+        guard case .layer(let id) = selection, let l = project.layer(id),
+              !l.hasPointRig, l.hasPoseOffsets == false, l.jointPatch == nil, !l.tags.contains("local-rig:weighted") else { return }
         mutate { p in if let i = p.layerIndex(id) { p.layers[i].bindingMode = mode } }
     }
 
@@ -221,59 +304,24 @@ extension AppModel {
 
     // MARK: - AI planning
 
-    func savePlannerSettings() {
+    func savePlannerSettings(credentialChanged: Bool = false) {
+        // A different window changing tools must never overwrite (or clear) a newer key.
+        if credentialChanged && !Keychain.save(key: "cloud.apiKey", value: cloudAPIKey) {
+            let warning = "钥匙串更新失败，已保留原密钥。请解锁设备后重试。"
+            cloudStatus = warning
+            showToast(warning, error: true)
+            return
+        }
         let d = UserDefaults.standard
         d.set(cloudBaseURL, forKey: "cloud.baseURL")
         d.set(cloudModel, forKey: "cloud.model")
         d.set(cloudProvider.rawValue, forKey: "cloud.provider")
         d.set(detectedModels, forKey: "cloud.models")
         d.set(plannerKind.rawValue, forKey: "planner.kind")
-        d.set(tool.rawValue, forKey: "tool")
-        Keychain.save(key: "cloud.apiKey", value: cloudAPIKey)
-    }
-
-    func currentPlanner() -> any Planner {
-        switch plannerKind {
-        case .builtin:
-            return BuiltInPlannerService()
-        case .cloud:
-            return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: resolvedCloudModel.isEmpty ? cloudModel : resolvedCloudModel, provider: cloudProvider)
-        case .onDevice:
-            return makeOnDevicePlanner() ?? CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: resolvedCloudModel.isEmpty ? cloudModel : resolvedCloudModel, provider: cloudProvider)
-        }
     }
 
     func runPlanner(prompt: String) async {
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        savePlannerSettings()
-        isPlanning = true
-        defer { isPlanning = false }
-        let context = PlannerContext(project: project)
-        do {
-            let plan = try await currentPlanner().plan(prompt: text, context: context)
-            DiagLog.note("AI", "高级模式「\(text)」: " + Self.describe(plan))
-            guard !plan.actions.isEmpty else {
-                showToast("没有识别到动作。" + (plannerKind == .builtin ? " " + BuiltInPlanner.helpText : ""), error: true)
-                return
-            }
-            let start = currentTime
-            // Exporting, importing, speaking, undo… are done by the app itself; everything else goes to the timeline.
-            let effects = plan.actions.filter { ActionApplier.appPresets.contains($0.preset) }
-            var scene = plan
-            scene.actions = plan.actions.filter { !ActionApplier.appPresets.contains($0.preset) }
-            let report = scene.actions.isEmpty ? ApplyReport() : ActionApplier.apply(scene, to: &project, at: start)
-            lastReport = report
-            changed()
-            var message = "✓ " + (plan.title.isEmpty ? "已生成动画" : plan.title)
-            if !scene.actions.isEmpty { message += " · " + report.summary }
-            let notes = await performChatEffects(effects)
-            if !notes.isEmpty { message += "\n" + notes }
-            showToast(message)
-            if !isPlaying && scene.actions.isEmpty == false { scrub(to: start) }
-        } catch {
-            showToast(error.localizedDescription, error: true)
-        }
+        await generateAnimation(prompt, inChat: false)
     }
 
     func runPreviewIfRequested() async {

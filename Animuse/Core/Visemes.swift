@@ -140,30 +140,52 @@ public enum Visemes {
 
     /// Discrete switch keys for the mouth layer (child index = shape index, same order as the factory).
     public static func keys(words: [Word], fps: Int, childCount: Int, endTime: Double) -> [Keyframe] {
-        let frame = 1.0 / Double(max(1, fps))
-        var keys: [Keyframe] = []
-        var lastTime = -1.0
-        func put(_ t: Double, _ v: Int) {
-            let tt = (max(0, t / frame).rounded() * frame)
-            guard tt > lastTime + 1e-9 else { return }
-            keys.append(Keyframe(time: tt, value: Double(max(0, min(childCount - 1, v))), easing: .linear))
-            lastTime = tt
+        keys(words: words, clock: FrameClock(nominal: fps), childCount: childCount, endTime: endTime)
+    }
+
+    /// Quantize recognized word spans as a unit. Do not let a long phoneme
+    /// sequence spill into a later word or past the end of the shot.
+    public static func keys(words: [Word], clock: FrameClock, childCount: Int, endTime: Double) -> [Keyframe] {
+        guard (1...240).contains(clock.rate), childCount > 0,
+              let end = clock.count(seconds: endTime), end <= 1_000_000 else { return [] }
+        let spoken = words.filter {
+            $0.start.isFinite && $0.start >= 0 && $0.start < endTime &&
+            $0.duration.isFinite && $0.duration > 0 && !$0.text.isEmpty && $0.text.utf8.count <= 16_384
+        }.sorted { $0.start < $1.start }
+        guard !spoken.isEmpty else { return [] }
+        func frame(_ time: Double) -> Int {
+            min(end, Int((min(endTime, time) * clock.rate).rounded()))
         }
-        var cursor = 0.0
-        for w in words.sorted(by: { $0.start < $1.start }) {
-            if w.start - cursor > 0.12 { put(cursor, 0); put(max(cursor, w.start - frame), 0) }
+        var keys = [Keyframe]()
+        func put(_ n: Int, _ slot: Int) {
+            let t = min(endTime, clock.seconds(n))
+            let value = Double(max(0, min(childCount - 1, slot)))
+            if keys.last?.time == t { keys[keys.count - 1].value = value; return }
+            keys.append(Keyframe(time: t, value: value, easing: .linear))
+        }
+        put(0, 0)
+        for (i, w) in spoken.enumerated() {
+            let a = min(end - 1, frame(w.start))
+            let next = i + 1 < spoken.count ? min(end - 1, frame(spoken[i + 1].start)) : end
+            let b = min(next, max(a + 1, frame(w.start + w.duration)))
+            guard b > a else { continue }
             let seq: [Int]
             switch w.language {
             case "en": seq = index(forEnglishWord: w.text)
             case "zh": seq = sequence(forWord: w.text)
             default: seq = sequence(forWord: w.text, language: w.language)
             }
-            let per = max(frame * 1.5, w.duration / Double(seq.count))
-            for (i, v) in seq.enumerated() { put(w.start + per * Double(i), v) }
-            cursor = w.start + w.duration
+            guard !seq.isEmpty else { continue }
+            let span = b - a, steps = min(span, seq.count)
+            for j in 0..<steps {
+                let from = j * seq.count / steps, to = (j + 1) * seq.count / steps
+                // On a very short syllable, keep its vowel rather than just a closure.
+                let level = seq[from..<to].max() ?? 0
+                put(a + (j * span / steps), level)
+            }
+            put(b, 0)
         }
-        put(cursor, 0)
-        put(max(cursor + frame, endTime), 0)
+        put(end, 0)
         return keys
     }
 }

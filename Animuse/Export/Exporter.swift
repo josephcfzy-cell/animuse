@@ -3,9 +3,10 @@ import AVFoundation
 import ImageIO
 import UIKit
 import Photos
+import UniformTypeIdentifiers
 
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case mp4, proRes, gif, apng, webp, html, pngSequence, psd
+    case mp4, proRes, gif, apng, webp, html, pngSequence, exrSequence, psd
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -16,6 +17,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .webp: return "WebP 动图"
         case .html: return "网页动画"
         case .pngSequence: return "PNG 序列"
+        case .exrSequence: return "EXR 序列"
         case .psd: return "PSD 分层"
         }
     }
@@ -24,23 +26,192 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .mp4: return "H.264，可带原音频，可直接分享"
         case .proRes: return ".mov 带透明通道，给剪辑软件用"
         case .gif: return "动图，256 色 + 透明，社交平台通用（默认 50% 尺寸、15 fps）"
-        case .apng: return "动图，全彩 + 透明，体积比 GIF 小、无毛边"
-        case .webp: return "动图，全彩 + 透明，体积最小（微信/抖音网页支持）"
+        case .apng: return "无损动图，保留半透明，文件大小随画面而变"
+        case .webp: return "内置无损 WebP，保留半透明；复杂画面可能较大"
         case .html: return "单个 HTML 文件：矢量画面、动作数据、字幕和声音都在里面，任何浏览器能开，能用文本编辑器改"
-        case .pngSequence: return "每帧一张 PNG，保留 Alpha，ZIP 打包"
-        case .psd: return "每个图层一层（含效果），当前帧的姿势，给 Photoshop / Affinity"
+        case .pngSequence: return "8 / 16 位 PNG，直通 Alpha，可选 sRGB、Display P3 或不嵌入配置，ZIP 打包"
+        case .exrSequence: return "OpenEXR 扫描线序列，预乘 Alpha，ZIP 打包，不含音轨"
+        case .psd: return "当前姿势或工程帧，可导出逐帧分层 PSD 序列（ZIP）"
         }
     }
+    var isSequence: Bool { self == .pngSequence || self == .exrSequence }
     /// Frame-based formats render every frame offscreen (no audio track).
     var isAnimated: Bool { self == .gif || self == .apng || self == .webp }
+}
+
+/// Name the primaries independently from PNG's transfer function. For PNG,
+/// the first two cases correspond to tagged sRGB and Display P3 respectively.
+enum SequenceColor: String, CaseIterable, Hashable, Sendable {
+    case linearSRGB, linearP3, linearRec2020, linearACEScg, gammaSRGB, untagged
+
+    var title: String {
+        switch self {
+        case .linearSRGB: return "线性 Rec.709（sRGB 原色）"
+        case .linearP3: return "线性 P3-D65"
+        case .linearRec2020: return "线性 Rec.2020"
+        case .linearACEScg: return "ACEScg（AP1 / D60）"
+        case .gammaSRGB: return "sRGB（非线性）"
+        case .untagged: return "不嵌入色彩配置"
+        }
+    }
+    var pngTitle: String {
+        switch self {
+        case .linearSRGB: return "sRGB"
+        case .linearP3: return "Display P3"
+        default: return title
+        }
+    }
+    static let pngChoices: [SequenceColor] = [.linearSRGB, .linearP3, .untagged]
+    static let exrChoices: [SequenceColor] = [.linearSRGB, .linearP3, .linearRec2020, .linearACEScg, .gammaSRGB]
+}
+
+/// Header codes and block heights are defined by OpenEXR's scanline format.
+/// ZIP here means *internal* deflate, distinct from the delivery archive.
+enum EXRCompression: String, CaseIterable, Hashable, Sendable {
+    case zip, zips, none, piz, pxr24, b44
+    var code: UInt8 {
+        switch self {
+        case .none: return 0
+        case .zips: return 2
+        case .zip: return 3
+        case .piz: return 4
+        case .pxr24: return 5
+        case .b44: return 6
+        }
+    }
+    var rows: Int {
+        switch self {
+        case .none, .zips: return 1
+        case .zip, .pxr24: return 16
+        case .piz, .b44: return 32
+        }
+    }
+    func label(float32: Bool) -> String {
+        switch self {
+        case .none: return "不压缩"
+        case .zips: return "ZIPS · 逐行无损"
+        case .zip: return "ZIP · 无损"
+        case .piz: return "PIZ · 小波无损"
+        case .pxr24: return float32 ? "PXR24 · 有损，24 位" : "PXR24 · HALF 无损"
+        case .b44: return float32 ? "B44 · FLOAT 原样存储" : "B44 · 有损，4×4 分块"
+        }
+    }
 }
 
 struct ExportOptions: Hashable {
     var format: ExportFormat = .mp4
     var scale: Double = 1.0
     var fps: Int = 30
+    /// The project-rate choice follows its exact rational clock; other choices
+    /// are explicit resampling rates. GIF cannot describe a 59.94 Hz clock.
+    func clock(for project: Project) -> FrameClock {
+        let output = format == .gif ? min(50,fps) : fps
+        return output == project.fps ? project.frameClock : FrameClock(nominal:output)
+    }
+    func frameCount(in project: Project) -> Int {
+        clock(for:project).count(seconds:project.duration) ?? 1
+    }
     var includeAudio = true
+    var htmlEverySourceFrame = false
+    var highQualityMP4 = false
+    /// Queue edits use a whole final frame, even for a fractional input duration.
+    var completeLastFrame = false
     var psd16 = false
+    var psdTime: Double = 0
+    /// nil preserves the original unquantized, non-Metal current-pose export.
+    /// A one-frame sequence still writes an archive, not a standalone PSD.
+    var psdFrames: Range<Int>?
+    var psdArchive = false
+    var psdScope: String {
+        guard let r = psdFrames, !r.isEmpty else { return "当前姿势" }
+        return psdArchive ? "第 \(r.lowerBound)–\(r.upperBound-1) 帧 · \(r.count) 张 · ZIP" : "第 \(r.lowerBound) 帧 · PSD"
+    }
+    var layerCompLabel: String?
+    var splitLayerComps = false
+    var sequenceColor: SequenceColor = .linearSRGB
+    var exrFloat32 = false
+    var png16 = false
+    /// EXR backplate requests contain no pathname on the AI wire. Only the
+    /// local document picker can attach the concrete URL before snapshotting.
+    var requiresEXRBackplate = false
+    var exrBackplateURL: URL?
+    mutating func clearBackplate() {
+        requiresEXRBackplate = false
+        exrBackplateURL = nil
+    }
+    var exrCompression: EXRCompression = .zip
+    // Compatibility for older callers toggling only ZIP/off.
+    var exrZIP: Bool {
+        get { exrCompression == .zip }
+        set { exrCompression = newValue ? .zip : .none }
+    }
+    var uncompressedEXR: Bool { exrCompression == .none || (exrCompression == .b44 && exrFloat32) }
+    var sequenceTransparent = true
+    var sequenceFrames: Range<Int>?
+    var singlePNG = false
+
+    /// Shared by local and model-planned exports. Never resolve a filename,
+    /// URL or preset supplied by a model. An unknown color is not an MP4.
+    static func sequenceRecipe(format: String, color: String = "", split: Bool = false,
+                               fps: Int, scale: Double = 1) throws -> ExportOptions {
+        var options = ExportOptions()
+        switch format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "png", "pngsequence": options.format = .pngSequence
+        case "exr", "openexr", "exrsequence": options.format = .exrSequence
+        default: throw ExportError.unsupportedFormat("请指定 PNG 或 EXR 序列。")
+        }
+        switch color.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "srgb", "rec709": options.sequenceColor = .linearSRGB
+        case "p3", "displayp3": options.sequenceColor = .linearP3
+        case "untagged": options.sequenceColor = .untagged
+        case "acescg": options.sequenceColor = .linearACEScg
+        case "rec2020": options.sequenceColor = .linearRec2020
+        case "gamma": options.sequenceColor = .gammaSRGB
+        default: throw ExportError.unsupportedFormat("未识别序列色彩空间。")
+        }
+        options.splitLayerComps = split
+        options.includeAudio = false
+        options.fps = fps
+        options.scale = scale
+        try options.validateSequence()
+        return options
+    }
+
+    func validateSequence(readyToRender: Bool = false) throws {
+        if requiresEXRBackplate {
+            guard format == .exrSequence, sequenceColor != .gammaSRGB, sequenceTransparent else {
+                throw ExportError.setupFailed("浮点底片须选线性 EXR 并去掉工程画布底色。")
+            }
+            if let url = exrBackplateURL {
+                guard url.isFileURL, url.pathExtension.lowercased() == "exr" else {
+                    throw ExportError.setupFailed("请通过文件选择器选取本地 EXR 底片。")
+                }
+            } else if readyToRender {
+                throw ExportError.setupFailed("请先选择浮点 EXR 底片。")
+            }
+        } else if exrBackplateURL != nil {
+            throw ExportError.setupFailed("未启用浮点底片，请重新选择。")
+        }
+        guard format.isSequence, (1...60).contains(fps), [0.5, 0.75, 1.0].contains(scale) else {
+            throw ExportError.setupFailed("图像序列的格式、帧率或缩放无效。")
+        }
+        if singlePNG, format != .pngSequence || splitLayerComps || sequenceFrames?.count != 1 {
+            throw ExportError.setupFailed("单帧 PNG 需要恰好一帧，不能和全部图层组合同时导出。")
+        }
+        let choices = format == .exrSequence ? SequenceColor.exrChoices : SequenceColor.pngChoices
+        guard choices.contains(sequenceColor) else { throw ExportError.unsupportedFormat("此格式不支持所选色彩配置。") }
+        guard !splitLayerComps || layerCompLabel == nil else {
+            throw ExportError.setupFailed("不能同时指定单独组合与全部组合。")
+        }
+    }
+
+
+    /// A user-provided comp label must never become an absolute path or a
+    /// path component separator. Leave room for the unique ID and extension.
+    func outputStem(_ base: String = "Animuse") -> String {
+        guard let name = layerCompLabel else { return base }
+        return base + "-" + LayerCompArchive.safeLabel(name)
+    }
 }
 
 enum ExportError: LocalizedError {
@@ -68,19 +239,50 @@ final class Exporter {
         renderer = Renderer.make()
     }
 
-    static func frameCount(duration: Double, fps: Int) -> Int { max(1, Int(ceil(duration * Double(fps) - 1e-6))) }
+    static func frameCount(duration: Double, fps: Int) -> Int {
+        max(1, Int(exactly: ceil(duration * Double(fps) - 1e-6)) ?? 1)
+    }
+
+    private static func outputURL(_ ext: String, stem: String = "Animuse", directory: URL? = nil) -> URL {
+        let id = "\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))"
+        return (directory ?? ProjectStore.exportsDirectory).appendingPathComponent("\(stem)-\(id).\(ext)")
+    }
+
+    /// Validate before the floating-point to integer conversions and buffer allocations.
+    static func dimensions(project: Project, options: ExportOptions) throws -> (Int, Int) {
+        let w = project.canvasWidth * options.scale, h = project.canvasHeight * options.scale
+        guard w > 0, h > 0, w <= 16384, h <= 16384, w * h <= 67_108_864,
+              project.duration.isFinite, project.duration > 0,
+              (1...60).contains(options.fps), project.duration * Double(options.fps) < Double(Int32.max) else {
+            throw ExportError.setupFailed("画布尺寸、时长或帧率超出支持范围")
+        }
+        if project.camera.exposure?.active == true && options.format != .psd && options.format != .html &&
+            Int(w) * Int(h) > FilmExposure.pixelLimit {
+            throw FilmExposure.Problem.budget
+        }
+        let video = options.format == .mp4 || options.format == .proRes
+        return video ? (max(16, Int(w) & ~1), max(16, Int(h) & ~1)) : (max(1, Int(w)), max(1, Int(h)))
+    }
 
     /// Layered PSD of the current pose (no Metal needed – vector/text/images are rasterised with CoreGraphics).
-    func exportPSD(project: Project, depth: Int = 8, progress: @escaping @Sendable (Double) -> Void) throws -> Output {
-        let stamp = Int(Date().timeIntervalSince1970)
-        let url = ProjectStore.exportsDirectory.appendingPathComponent("Animuse-\(stamp).psd")
+    func exportPSD(project: Project, depth: Int = 8, time: Double = 0, progress: @escaping @Sendable (Double) -> Void) throws -> Output {
+        let url = Self.outputURL("psd")
         var layers: [PSDWriter.Layer] = []
         let renderables = project.sortedLayers
-        let pose = Pose(project: project, time: 0)
+        let sampleTime = time.isFinite ? min(project.duration, max(0, time)) : 0
+        let pose = Pose(project: project, time: sampleTime)
+        func opacity(_ layer: Layer) -> UInt8 {
+            let o = layer.visible ? (pose.layerOpacity[layer.id] ?? 1) : layer.anim.opacity.value(at: sampleTime)
+            return UInt8(max(0, min(255, (o * 255).rounded())))
+        }
+        func visible(_ layer: Layer) -> Bool {
+            PSDLayerVisibility.isVisible(layer, in: pose)
+        }
         var stack: [Layer] = []
         var done = 0
-        let total = max(1, renderables.filter { $0.isRenderable }.count)
+        let total = max(1, renderables.filter { $0.isRenderable && $0.kind != .particle }.count)
         for layer in renderables {
+            try Task.checkCancellation()
             // Close groups that are not the direct parent of this layer.
             while let top = stack.last, top.id != layer.parentID {
                 layers.append(PSDWriter.Layer(name: "", width: 0, height: 0, left: 0, top: 0, rgba: [], section: .sectionEnd))
@@ -91,42 +293,69 @@ final class Exporter {
                 continue
             }
             if layer.isContainer {
-                layers.append(PSDWriter.Layer(name: layer.name, width: 0, height: 0, left: 0, top: 0, visible: layer.visible, rgba: [], section: .folderOpen))
+                layers.append(PSDWriter.Layer(name: layer.name, width: 0, height: 0, left: 0, top: 0, opacity: opacity(layer), visible: visible(layer), rgba: [], section: .folderOpen))
                 stack.append(layer)
                 continue
             }
-            guard layer.isRenderable, layer.kind != .particle, layer.visible else { continue }
+            guard layer.isRenderable, layer.kind != .particle else { continue }
             defer { done += 1; progress(Double(done) / Double(total)) }
-            let layer = layer
             var raster: VectorRasterizer.Raster?
             switch layer.kind {
             case .vector:
-                if let art = layer.art { raster = VectorRasterizer.rasterize(art, effects: layer.effectSettings) }
+                if let art = layer.art { raster = VectorRasterizer.rasterize(art, effects: layer.effectSettings.sampled(at:sampleTime)) }
             case .text:
-                if let spec = layer.text { raster = VectorRasterizer.rasterizeText(spec, bounds: layer.bounds, effects: layer.effectSettings) }
+                if let spec = layer.text { raster = VectorRasterizer.rasterizeText(spec, bounds: layer.bounds, effects: layer.effectSettings.sampled(at:sampleTime)) }
             case .image:
                 if let aid = layer.assetID, let asset = project.assets.first(where: { $0.id == aid }), let cg = VectorRasterizer.image(fromBase64: asset.pngBase64) {
-                    raster = VectorRasterizer.rasterize(image: cg, effects: layer.effectSettings, maxSide: max(layer.bounds.width, layer.bounds.height))
+                    raster = VectorRasterizer.rasterize(image: cg, effects: layer.effectSettings.sampled(at:sampleTime), maxSide: max(layer.bounds.width, layer.bounds.height), designSize:Vec2(layer.bounds.width,layer.bounds.height))
                 }
             default: break
             }
             guard let r = raster else { continue }
-            var rgba = Self.rgbaBytes(r.image, width: r.image.width, height: r.image.height)
-            PSDWriter.unpremultiply(&rgba)
+            // A raster may have a 2x backing scale. PSD positions and dimensions
+            // are in canvas pixels, not raw backing pixels. Apply the sampled pose.
+            var matrix = pose.layerTransform[layer.id] ?? .identity
+            if layer.boundBoneIDs.count == 1, let bone = layer.boundBoneIDs.first {
+                matrix = matrix * pose.skinMatrix(forBone: bone)
+            }
             let size = Vec2(r.size.x + r.pad * 2, r.size.y + r.pad * 2)
-            let center = (pose.layerTransform[layer.id] ?? .identity).apply(layer.pivot)
-            let origin = Vec2(center.x - size.x / 2, center.y - size.y / 2)
-            let opacity = UInt8(max(0, min(255, layer.anim.opacity.value(at: 0) * 255)))
-            layers.append(PSDWriter.Layer(name: layer.name, width: r.image.width, height: r.image.height,
-                                          left: Int(origin.x.rounded()), top: Int(origin.y.rounded()), opacity: opacity, visible: true, rgba: rgba))
+            let local = Rect(center: layer.bounds.center, size: size)
+            let corners = [Vec2(local.minX, local.minY), Vec2(local.maxX, local.minY),
+                           Vec2(local.maxX, local.maxY), Vec2(local.minX, local.maxY)]
+            let box = Rect.bounding(points: corners.map { matrix.apply($0) })
+            let x = floor(box.minX), y = floor(box.minY)
+            let w = ceil(box.maxX) - x, h = ceil(box.maxY) - y
+            guard abs(x) < 1_000_000_000, abs(y) < 1_000_000_000,
+                  w >= 0, h >= 0, w <= 16_384, h <= 16_384, w * h <= 67_108_864 else {
+                throw ExportError.setupFailed("图层尺寸超出 PSD 导出范围：\(layer.name)")
+            }
+            let width = max(1, Int(w)), height = max(1, Int(h))
+            var rgba = VectorRasterizer.withRGBAContext(width: width, height: height) { ctx in
+                ctx.interpolationQuality = .high
+                ctx.translateBy(x: 0, y: CGFloat(height))
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.translateBy(x: -x, y: -y)
+                ctx.concatenate(CGAffineTransform(a: matrix.a, b: matrix.b, c: matrix.c,
+                                                  d: matrix.d, tx: matrix.tx, ty: matrix.ty))
+                ctx.translateBy(x: local.minX, y: local.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(r.image, in: CGRect(x: 0, y: 0, width: size.x, height: size.y))
+            }
+            PSDWriter.unpremultiply(&rgba)
+            layers.append(PSDWriter.Layer(name: layer.name, width: width, height: height, left: Int(x), top: Int(y),
+                                          opacity: opacity(layer), visible: visible(layer), rgba: rgba))
         }
         while stack.last != nil {
             layers.append(PSDWriter.Layer(name: "", width: 0, height: 0, left: 0, top: 0, rgba: [], section: .sectionEnd))
             stack.removeLast()
         }
+        try Task.checkCancellation()
         let data = PSDWriter.write(layers: layers, canvas: (Int(project.canvasWidth), Int(project.canvasHeight)), depth: depth)
+        try Task.checkCancellation()
         try data.write(to: url, options: .atomic)
-        return Output(url: url, frameCount: layers.count)
+        if Task.isCancelled { try? FileManager.default.removeItem(at: url); throw ExportError.cancelled }
+        progress(1)
+        return Output(url: url, frameCount: layers.filter { $0.section == nil }.count)
     }
 
     static func rgbaBytes(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
@@ -136,57 +365,29 @@ final class Exporter {
         }
     }
 
-    /// GIF / APNG / animated WebP: every frame is rendered offscreen at `options.fps` and encoded in-process.
+    /// Frame-by-frame encoding keeps peak raw pixel storage independent of clip duration.
     func exportAnimated(project: Project, options: ExportOptions, progress: @escaping @Sendable (Double) -> Void) throws -> Output {
         guard let renderer else { throw ExportError.noRenderer }
-        let fps = max(1, min(60, options.format == .gif ? min(options.fps, 20) : options.fps))
-        let scale = options.format == .gif ? min(options.scale, 0.5) : min(options.scale, 0.75)
-        let width = max(16, Int(project.canvasWidth * scale) & ~1), height = max(16, Int(project.canvasHeight * scale) & ~1)
-        let frames = max(2, Int(ceil(project.duration * Double(fps))))
-        renderer.prepare(project: project)
-        var gifFrames: [GIFEncoder.Frame] = []
-        var apngFrames: [APNGEncoder.Frame] = []
-        var webpFrames: [Data] = []
-        for i in 0..<frames {
-            try Task.checkCancellation()
-            let t = min(project.duration - 1e-4, Double(i) / Double(fps))
-            guard var px = renderer.renderPixels(project: project, time: t, width: width, height: height) else { throw ExportError.noRenderer }
-            if project.transparentBackground == false { /* opaque canvas: nothing to do */ }
-            gifFrames.append(GIFEncoder.Frame(rgba: px, width: width, height: height, delayCs: max(2, Int((100.0 / Double(fps)).rounded()))))
-            apngFrames.append(APNGEncoder.Frame(rgba: px, width: width, height: height, delayNum: 1, delayDen: fps))
-            if options.format == .webp {
-                guard let cg = Self.cgImage(rgba: &px, width: width, height: height), let vp8l = Self.webPBitstream(cg) else { throw ExportError.unsupportedFormat("此设备不能编码 WebP，请改用 APNG") }
-                webpFrames.append(vp8l)
-            }
-            progress(Double(i + 1) / Double(frames))
+        let (width, height) = try Self.dimensions(project: project, options: options)
+        let fps = options.format == .gif ? min(options.fps, 50) : options.fps
+        let clock = options.clock(for:project), frames = options.frameCount(in:project)
+        guard let format = AnimatedFileWriter.Format(rawValue: options.format.rawValue) else {
+            throw ExportError.unsupportedFormat("请选择动图格式")
         }
-        let stamp = Int(Date().timeIntervalSince1970)
-        let url = ProjectStore.exportsDirectory.appendingPathComponent("Animuse-\(stamp).\(options.format == .gif ? "gif" : (options.format == .apng ? "png" : "webp"))")
-        let data: Data
-        switch options.format {
-        case .gif: data = GIFEncoder.encode(frames: gifFrames)
-        case .apng: data = APNGEncoder.encode(frames: apngFrames)
-        default: data = WebPEncoder.wrap(frames: webpFrames, width: width, height: height, delayMs: Int((1000.0 / Double(fps)).rounded()))
-        }
-        try data.write(to: url, options: .atomic)
+        let ext = format == .apng ? "png" : format.rawValue
+        let url = Self.outputURL(ext, stem: options.outputStem())
+        var animatedProject = project
+        if animatedProject.camera.exposure?.active == true { animatedProject.fps = fps }
+        renderer.prepare(project: animatedProject, streamingShotAssets: true)
+        try AnimatedFileWriter.write(to:url, format:format, width:width, height:height, frames:frames,
+                                     numerator:clock.numerator, denominator:clock.denominator, render: { i in
+            guard var px = renderer.renderPixels(project: animatedProject, time: clock.seconds(i),
+                                                  width: width, height: height),
+                  px.count == width * height * 4 else { throw ExportError.renderFailed }
+            PSDWriter.unpremultiply(&px)
+            return px
+        }, progress:progress)
         return Output(url: url, frameCount: frames)
-    }
-
-    static func cgImage(rgba: inout [UInt8], width: Int, height: Int) -> CGImage? {
-        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-    }
-
-    /// Lossless WebP frame through ImageIO (iOS 14+); nil when the encoder is unavailable.
-    static func webPBitstream(_ image: CGImage) -> Data? {
-        let out = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.webP.identifier as CFString, 1, nil) else { return nil }
-        // The property-key constant is not exposed to Swift on this SDK; the default quality is fine.
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return out as Data
     }
 
     /// PNG through ImageIO (faster than UIImage.pngData and thread-safe).
@@ -197,63 +398,112 @@ final class Exporter {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
-    func export(project: Project, options: ExportOptions, progress: @escaping @Sendable (Double) -> Void) async throws -> Output {
+    func export(project: Project, options: ExportOptions, workingDirectory: URL? = nil,
+                videoSpan: Range<Int>? = nil,
+                progress: @escaping @Sendable (Double) -> Void) async throws -> Output {
+        try Task.checkCancellation()
+        if let span = videoSpan {
+            guard options.format == .mp4, !options.includeAudio, options.completeLastFrame,
+                  !span.isEmpty, span.lowerBound >= 0,
+                  span.upperBound <= options.frameCount(in:project) else {
+                throw BatchRenderProblem.invalidSource
+            }
+        }
         if options.format.isAnimated {
-            return try await Task.detached(priority: .userInitiated) { try self.exportAnimated(project: project, options: options, progress: progress) }.value
+            // The caller already runs the export off-main. Do not detach again:
+            // a second unstructured task would ignore the user's cancellation.
+            return try exportAnimated(project: project, options: options, progress: progress)
         }
         if options.format == .psd {
-            return try exportPSD(project: project, depth: options.psd16 ? 16 : 8, progress: progress)
+            var fullSize = options
+            fullSize.scale = 1
+            let (w,h) = try Self.dimensions(project: project, options: fullSize)
+            if let range = options.psdFrames {
+                guard let renderer else { throw ExportError.noRenderer }
+                guard !options.splitLayerComps, options.fps == project.fps else {
+                    throw ExportError.setupFailed("分层 PSD 仅支持工程原帧率与当前图层状态。")
+                }
+                let url = Self.outputURL(options.psdArchive ? "zip" : "psd", stem:"Animuse-PSD", directory:workingDirectory)
+                let count = try PSDSequence.write(project:project,range:range,archive:options.psdArchive,
+                    depth:options.psd16 ? 16 : 8,to:url,prepare:{ pass in
+                        renderer.prepare(project:pass,streamingShotAssets:true)
+                    },render:{ pass,time,layer in
+                        try autoreleasepool {
+                            guard let bytes = renderer.readPSDPlate(project:pass,time:time,width:w,height:h,layer:layer)
+                            else { throw ExportError.renderFailed }
+                            return bytes
+                        }
+                    },progress:progress)
+                return Output(url:url,frameCount:count)
+            }
+            guard !options.psdArchive else { throw PSDSequence.Problem.range }
+            return try exportPSD(project: project, depth: options.psd16 ? 16 : 8, time: options.psdTime, progress: progress)
         }
         guard let renderer else { throw ExportError.noRenderer }
+        let (width, height) = try Self.dimensions(project: project, options: options)
+        let fps = options.fps
+        let clock = options.clock(for:project)
+        let frames = videoSpan?.count ?? options.frameCount(in:project)
         var p = project
-        p.fps = options.fps
-        // H.264 needs even dimensions.
-        let width = max(16, Int(project.canvasWidth * options.scale) & ~1)
-        let height = max(16, Int(project.canvasHeight * options.scale) & ~1)
-        let frames = Self.frameCount(duration: project.duration, fps: options.fps)
-        let stamp = Int(Date().timeIntervalSince1970)
-        let dir = ProjectStore.exportsDirectory
-        let fps = max(1, options.fps)
-        renderer.prepare(project: p)
-
-        if options.format == .pngSequence {
-            p.transparentBackground = true
-            let zipURL = dir.appendingPathComponent("Animuse-frames-\(stamp).zip")
-            try? FileManager.default.removeItem(at: zipURL)
-            let zip = try ZipWriter(url: zipURL)
-            for f in 0..<frames {
-                try Task.checkCancellation()
-                let t = Double(f) / Double(fps)
-                guard let tex = renderer.renderOffscreen(project: p, time: t, width: width, height: height),
-                      let bytes = Renderer.readBytes(from: tex),
-                      let png = Self.pngData(from: bytes, width: width, height: height) else { throw ExportError.renderFailed }
-                try zip.add(name: String(format: "frame_%05d.png", f), data: png)
-                progress(Double(f + 1) / Double(frames))
-            }
-            try zip.finish()
-            return Output(url: zipURL, frameCount: frames)
-        }
-
+        p.fps = fps
         let proRes = options.format == .proRes
-        if proRes { p.transparentBackground = true }
-        let url = dir.appendingPathComponent(proRes ? "Animuse-\(stamp).mov" : "Animuse-\(stamp).mp4")
-        try? FileManager.default.removeItem(at: url)
+        if options.format.isSequence {
+            let stem = options.singlePNG ? "Animuse-still" : options.format == .exrSequence ? "Animuse-EXR" : "Animuse-frames"
+            let url = Self.outputURL(options.singlePNG ? "png" : "zip", stem: options.outputStem(stem), directory: workingDirectory)
+            let count = try SequenceArchive.write(project: p, options: options, width: width, height: height,
+                                                  frames: frames, to: url, prepare: { pass in
+                renderer.prepare(project: pass, streamingShotAssets: true)
+            }, render: { pass, time in
+                try autoreleasepool {
+                    guard let bytes = renderer.renderBGRA(project: pass, time: time, width: width, height: height) else {
+                        throw ExportError.renderFailed
+                    }
+                    return bytes
+                }
+            }, progress: progress)
+            return Output(url: url, frameCount: count)
+        }
+        if proRes {
+            p.transparentBackground = true
+            if options.layerCompLabel != nil { p.backgroundGradient = nil }
+        }
+        renderer.prepare(project: p, streamingShotAssets: true)
+
+        guard options.format == .mp4 || proRes else { throw ExportError.unsupportedFormat("请选择视频格式") }
+        let audioURL: URL?
+        if options.includeAudio, !proRes, let audio = project.audio {
+            guard let source = ProjectStore.audioURL(fileName: audio.fileName) else { throw ExportError.noAudioFile }
+            audioURL = source
+        } else { audioURL = nil }
+        let url = Self.outputURL(proRes ? "mov" : "mp4", stem: options.outputStem(), directory: workingDirectory)
+        var keepVideo = false
+        defer { if !keepVideo { try? FileManager.default.removeItem(at: url) } }
         let writer = try AVAssetWriter(outputURL: url, fileType: proRes ? .mov : .mp4)
-        let bitRate = max(3_000_000, Double(width * height * fps) * 0.10)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        let pixelsPerSecond = Double(width * height) * clock.rate
+        let bitRate = options.highQualityMP4
+            ? max(5_000_000, min(48_000_000, pixelsPerSecond * 0.26))
+            : max(3_000_000, pixelsPerSecond * 0.10)
         var settings: [String: Any] = [
             AVVideoCodecKey: proRes ? AVVideoCodecType.proRes4444 : AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
         ]
-        if proRes {
-        } else {
+        if !proRes {
             settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: bitRate]
+            writer.shouldOptimizeForNetworkUse = true
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
-        // 32ARGB and 32BGRA share the same little-endian byte layout (B,G,R,A), so frames copy straight in.
+        if clock.denominator != 1 {
+            // AVFoundation otherwise often picks 600 ticks/sec, which cannot
+            // represent every NTSC frame, notably 1001/24000.
+            writer.movieTimeScale = 240_000
+            input.mediaTimeScale = CMTimeScale(clock.numerator)
+        }
+        // The offscreen Metal texture is BGRA; both codecs receive that exact byte order.
         let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: proRes ? kCVPixelFormatType_32ARGB : kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height,
         ]
@@ -264,29 +514,47 @@ final class Exporter {
         writer.startSession(atSourceTime: .zero)
         for f in 0..<frames {
             try Task.checkCancellation()
-            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 4_000_000) }
+            let waitStart = ProcessInfo.processInfo.systemUptime
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw ExportError.setupFailed(writer.error?.localizedDescription ?? "视频写入已停止")
+                }
+                guard ProcessInfo.processInfo.systemUptime - waitStart < 60 else {
+                    throw ExportError.setupFailed("等待编码器超时，请尝试缩小尺寸后重试")
+                }
+                try await Task.sleep(nanoseconds: 4_000_000)
+            }
             guard let pool = adaptor.pixelBufferPool else { throw ExportError.setupFailed("no pixel buffer pool") }
             var pb: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-            guard let buffer = pb else { throw ExportError.setupFailed("pixel buffer") }
-            let t = Double(f) / Double(fps)
-            guard let tex = renderer.renderOffscreen(project: p, time: t, width: width, height: height),
-                  let bytes = Renderer.readBytes(from: tex) else { throw ExportError.renderFailed }
-            CVPixelBufferLockBaseAddress(buffer, [])
-            if let dst = CVPixelBufferGetBaseAddress(buffer) {
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb) == kCVReturnSuccess,
+                  let buffer = pb else { throw ExportError.setupFailed("pixel buffer") }
+            // The writer starts at local frame zero, but all visual sampling
+            // stays in the unchanged project at the global editorial time.
+            let t = clock.seconds((videoSpan?.lowerBound ?? 0) + f)
+            try autoreleasepool {
+                guard let bytes = renderer.renderBGRA(project: p, time: t, width: width, height: height),
+                      bytes.count == width * height * 4,
+                      CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw ExportError.renderFailed }
+                defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
                 let bpr = CVPixelBufferGetBytesPerRow(buffer)
-                bytes.withUnsafeBytes { raw in
-                    guard let src = raw.baseAddress else { return }
+                guard let dst = CVPixelBufferGetBaseAddress(buffer), bpr >= width * 4 else { throw ExportError.renderFailed }
+                try bytes.withUnsafeBytes { raw in
+                    guard let src = raw.baseAddress else { throw ExportError.renderFailed }
                     for y in 0..<height {
-                        memcpy(dst + y * bpr, src + y * width * 4, width * 4)
+                        memcpy(dst.advanced(by: y * bpr), src.advanced(by: y * width * 4), width * 4)
                     }
                 }
             }
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: CMTimeScale(fps))) else {
+            try Task.checkCancellation()
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f * clock.denominator), timescale: CMTimeScale(clock.numerator))) else {
                 throw ExportError.setupFailed(writer.error?.localizedDescription ?? "append frame \(f)")
             }
             progress(Double(f + 1) / Double(frames))
+        }
+        // Frame-aligned projects (including AI short films) have an exact editorial out point.
+        // Retain the encoder's existing behavior for arbitrary imported fractional durations.
+        if options.completeLastFrame || clock.denominator != 1 || abs(project.duration * clock.rate - Double(frames)) < 1e-6 {
+            writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames * clock.denominator), timescale: CMTimeScale(clock.numerator)))
         }
         input.markAsFinished()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -294,19 +562,23 @@ final class Exporter {
         }
         guard writer.status == .completed else { throw ExportError.setupFailed(writer.error?.localizedDescription ?? "finishWriting") }
 
-        if options.includeAudio, !proRes, let audio = project.audio {
-            let audioURL = ProjectStore.audioDirectory.appendingPathComponent(audio.fileName)
-            if FileManager.default.fileExists(atPath: audioURL.path) {
-                let muxed = dir.appendingPathComponent("Animuse-\(stamp)-audio.mp4")
-                try? FileManager.default.removeItem(at: muxed)
-                do {
-                    try await Self.mux(video: url, audio: audioURL, duration: project.duration, to: muxed)
-                    return Output(url: muxed, frameCount: frames)
-                } catch {
-                    return Output(url: url, frameCount: frames)
-                }
+        try Task.checkCancellation()
+        if let audioURL {
+            let muxed = Self.outputURL("mp4", stem: options.outputStem("Animuse-audio"), directory: workingDirectory)
+            var keepMuxed = false
+            defer { if !keepMuxed { try? FileManager.default.removeItem(at: muxed) } }
+            do {
+                let end = options.completeLastFrame || clock.denominator != 1 ? clock.seconds(frames) : project.duration
+                try await Self.mux(video: url, audio: audioURL, duration: end, to: muxed)
+                try Task.checkCancellation()
+                keepMuxed = true
+                return Output(url: muxed, frameCount: frames)
+            } catch {
+                if Task.isCancelled { throw ExportError.cancelled }
+                throw ExportError.setupFailed("合并音频失败，请检查音频或关闭带音频后重试。\(error.localizedDescription)")
             }
         }
+        keepVideo = true
         return Output(url: url, frameCount: frames)
     }
 
@@ -326,26 +598,35 @@ final class Exporter {
         let aAsset = AVURLAsset(url: audio)
         let vTracks = try await vAsset.loadTracks(withMediaType: .video)
         guard let vTrack = vTracks.first else { throw ExportError.setupFailed("no video track") }
-        let vDuration = try await vAsset.load(.duration)
+        let videoRange = try await vTrack.load(.timeRange)
+        let vDuration = videoRange.duration
         guard let cv = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw ExportError.setupFailed("composition video") }
-        try cv.insertTimeRange(CMTimeRange(start: CMTime.zero, duration: vDuration), of: vTrack, at: .zero)
+        try cv.insertTimeRange(videoRange, of: vTrack, at: .zero)
         let aTracks = try await aAsset.loadTracks(withMediaType: .audio)
-        if let aTrack = aTracks.first {
-            let aDuration = try await aAsset.load(.duration)
-            if let ca = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                let d = min(aDuration.seconds, duration)
-                try ca.insertTimeRange(CMTimeRange(start: CMTime.zero, duration: CMTime(seconds: d, preferredTimescale: 600)), of: aTrack, at: .zero)
-            }
+        guard let aTrack = aTracks.first,
+              let ca = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw ExportError.setupFailed("找不到可用音轨")
         }
+        let range = try await aTrack.load(.timeRange)
+        let d = min(range.duration.seconds, duration, vDuration.seconds)
+        guard d.isFinite, d > 0 else { throw ExportError.setupFailed("音轨时长无效") }
+        let trimmed = CMTimeRange(start: range.start, duration: CMTime(seconds: d, preferredTimescale: 240_000))
+        try ca.insertTimeRange(trimmed, of: aTrack, at: .zero)
+        try Task.checkCancellation()
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
             throw ExportError.setupFailed("export session")
         }
         exporter.outputURL = output
         exporter.outputFileType = .mp4
         exporter.shouldOptimizeForNetworkUse = true
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            exporter.exportAsynchronously { cont.resume() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                exporter.exportAsynchronously { cont.resume() }
+            }
+        } onCancel: {
+            exporter.cancelExport()
         }
+        try Task.checkCancellation()
         guard exporter.status == .completed else { throw ExportError.setupFailed(exporter.error?.localizedDescription ?? "mux") }
     }
 

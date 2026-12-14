@@ -1,0 +1,443 @@
+import SwiftUI
+
+/// References are never attached by merely previewing a source. The full
+/// snapshot is committed in one undo step only after explicit confirmation.
+struct SceneReferencesView: View {
+    @EnvironmentObject private var vm: AppModel
+    @State private var docs: [DocumentLibrary.DocSummary] = []
+    @State private var automatic = Set<UUID>()
+    @State private var preview: ReferenceShelf.Preview?
+    @State private var root: UUID?
+    @State private var request: ReferenceShelf.Request?
+    @State private var worker: Task<Void, Never>?
+    @State private var problem: String?
+    @State private var pendingAuto: LinkedScene?
+    @State private var placing: LinkedScene?
+    @State private var shots: LinkedScene?
+    @State private var editingLight = false
+
+    private var candidates: [DocumentLibrary.DocSummary] { docs.filter { $0.id != vm.docID } }
+
+    var body: some View {
+        List {
+            addSource
+            if let preview { sourceSelection(preview) }
+            Button { editingLight = true } label: {
+                Label("为本镜画稿打照明键", systemImage:"light.max")
+            }
+            .disabled(worker != nil)
+            .accessibilityIdentifier("references.light")
+            if worker != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("正在检查本机工程…")
+                    Spacer()
+                    Button("取消") { stop() }.buttonStyle(.borderless)
+                }
+            }
+            if vm.project.linkedSceneList.count > 1 {
+                Button { request = .refreshAll } label: {
+                    Label("刷新全部引用", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(worker != nil)
+                .accessibilityIdentifier("references.refreshAll")
+            }
+            if vm.project.linkedSceneList.count > 1, vm.project.linkedSceneList.contains(where: { !$0.dependencyList.isEmpty }) {
+                Button("逐级刷新所有引用") { request = .refreshDependencies(vm.project.linkedSceneList) }
+                    .disabled(worker != nil).accessibilityIdentifier("references.deep.all")
+            }
+            ForEach(vm.project.linkedSceneList) { link in
+                instance(link).disabled(worker != nil)
+            }
+            Section("保留哪些本地编辑？") {
+                Text("引用组的位置、缩放和动画始终保留。普通刷新还保留子层和骨骼上改过的独立动画轨、名称、显隐、效果、景深距离及关节参数。原画、贴图、蒙皮、层级和骨架组以来源为准；若要完全独立编辑，请先解除关联。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text("缺少源文件仍能播放最近的本地快照。从工程包导入后，自动刷新默认关闭。源工程更名后，可从「更多」关联同一个工程的副本。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("工程引用")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .onAppear { reload() }
+        .sheet(item:$placing) { link in ReferencePlacementSheet(link:link).environmentObject(vm) }
+        .sheet(item:$shots) { link in PlateEditingSheet(link:link).environmentObject(vm) }
+        .sheet(isPresented:$editingLight) { PlateEditingSheet(link:nil).environmentObject(vm) }
+        .onDisappear { stop() }
+        .refreshable { await MainActor.run { reload() } }
+        .onChange(of: vm.docID) { _, _ in stop(); preview = nil; request = nil; pendingAuto = nil; reload() }
+        .confirmationDialog("确认操作", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }),
+                            titleVisibility: .visible, presenting: request) { item in
+            Button(item.label) { run(item) }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text(explanation(item))
+            if vm.project.linkedSceneList.contains(where: { !$0.plateList.isEmpty }) {
+                Text("刷新会一并更新关联的本镜画稿；本地改过的画稿逐层保留。解除工程引用时，这些画面仍保留，但以后不再跟随更新。")
+            }
+        }
+        .alert("打开工程时自动刷新？", isPresented: Binding(get: { pendingAuto != nil }, set: { if !$0 { pendingAuto = nil } }),
+               presenting: pendingAuto) { link in
+            Button("启用") {
+                vm.setReferenceAuto(link, enabled: true)
+                reload()
+            }
+            Button("取消", role: .cancel) {}
+        } message: { link in
+            Text("仅在此设备打开本工程时读取「" + sourceName(link) + "」的已保存画面，保留本地轨道覆盖。将按工程现有的自动保存与 iCloud 设置处理。")
+        }
+        .alert("引用未更改", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("好") { problem = nil }
+        } message: { Text(problem ?? "") }
+    }
+
+    private var addSource: some View {
+        Section {
+            Menu {
+                ForEach(candidates) { entry in
+                    Button(entry.name) { inspect(entry) }
+                }
+            } label: {
+                Label("选择本机来源工程", systemImage: "plus.rectangle.on.folder")
+            }
+            .accessibilityIdentifier("references.source")
+            .disabled(candidates.isEmpty || worker != nil)
+            if candidates.isEmpty {
+                Text("先新建或导入另一个本机工程。").foregroundStyle(.secondary).font(.footnote)
+            }
+        } header: { Text(vm.documentName) } footer: {
+            Text("导入画面、关联骨骼和贴图。当前工程的相机、片长、帧率、声音和标记不变。支持嵌套引用，加入时只读取直接来源里保存的快照。逐级读取其他来源需要单独确认。")
+        }
+    }
+
+    private func sourceSelection(_ value: ReferenceShelf.Preview) -> some View {
+        Section {
+            Picker("引用范围", selection: $root) {
+                Text("完整画面（\(value.count) 层）").tag(UUID?.none)
+                ForEach(value.roots) { option in
+                    Text(option.title).tag(Optional(option.id))
+                }
+            }
+            .accessibilityIdentifier("references.scope")
+            if value.nestedCount > 0 {
+                Text("来源含 \(value.nestedCount) 个引用组；选定的范围会保留其内部层级与动画。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button("加入当前工程") { request = .attach(value.id, root) }
+                .accessibilityIdentifier("references.add")
+            Button("取消选择", role: .cancel) { preview = nil; root = nil }
+        } header: { Text("来源：" + value.name) }
+        .disabled(worker != nil)
+    }
+
+    private func sourceName(_ link: LinkedScene) -> String {
+        docs.first { $0.id == link.sourceID }?.name ?? link.sourceName
+    }
+
+    private func instance(_ link: LinkedScene) -> some View {
+        let source = docs.first { $0.id == link.sourceID && $0.id != vm.docID }
+        let group = vm.project.layer(link.groupID)
+        return Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(sourceName(link) + " / " + (link.sourceLayerName ?? "完整画面"))
+                    .font(.headline).lineLimit(2)
+                Text("\(link.layers.count) 个图层 · \(link.bones.count) 根骨骼").font(.caption).foregroundStyle(.secondary)
+                if let item = source, group != nil {
+                    if item.modified != link.sourceModified {
+                        Label("来源有更新，当前显示已存快照", systemImage: "arrow.clockwise").font(.caption).foregroundStyle(Theme.accent)
+                    } else {
+                        Label("直接来源未变", systemImage: "checkmark.circle").font(.caption).foregroundStyle(Theme.green)
+                    }
+                } else {
+                    Text(group == nil ? "本地引用组已移除，可解除关联。" : "找不到来源，已保留本地画面。")
+                        .font(.caption).foregroundStyle(Theme.accent)
+                }
+            }
+            Button("跨镜布景灯光 · \(link.plateList.count) 组") { shots = link }
+                .accessibilityIdentifier("references.plates." + link.id.uuidString)
+            Button("为引用组打位置键") { placing = link }
+                .disabled(group == nil).accessibilityIdentifier("references.place." + link.id.uuidString)
+            Button("刷新来源") { request = .refresh(link.id, reset: false) }
+                .disabled(source == nil || group == nil).accessibilityIdentifier("references.refresh." + link.id.uuidString)
+            if !link.dependencyList.isEmpty {
+                DisclosureGroup("嵌套来源 · \(link.dependencyList.count) 个引用，最多 \(link.dependencyDepth) 层") {
+                    ForEach(link.dependencyList) { child in
+                        let file = docs.first { $0.id == child.sourceID && $0.id != vm.docID }
+                        VStack(alignment:.leading,spacing:2) {
+                            Text((file?.name ?? child.sourceName) + " / " + (child.scopeName ?? "完整画面"))
+                            Text(file == nil ? "来源缺失，仍能播放快照" :
+                                 (file?.modified == child.modified ? "已保存版本一致" : "有新版本"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.leading, CGFloat(min(7,max(0,child.depth - 1))) * 10)
+                    }
+                }
+                Button("逐级刷新已列来源") { request = .refreshDependencies([link]) }
+                    .disabled(source == nil || group == nil)
+                    .accessibilityIdentifier("references.deep." + link.id.uuidString)
+                Text("逐级刷新会从最内层合并本地覆盖，不改写任何来源。直接刷新和自动刷新只读取第一层已保存的工程。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Toggle("打开此工程时自动刷新", isOn: Binding(get: { automatic.contains(link.id) }, set: { on in
+                if on { pendingAuto = link }
+                else { vm.setReferenceAuto(link, enabled: false); reload() }
+            }))
+            .disabled((source == nil || group == nil) && !automatic.contains(link.id))
+            Menu("更多") {
+                if group != nil {
+                    Button("选中本地引用组") {
+                        vm.selectLayer(link.groupID)
+                        vm.showToast("已选中引用组，可在「属性」中调整")
+                    }
+                    Menu("重新关联同一工程的副本") {
+                        ForEach(candidates.filter { $0.id != link.sourceID }) { item in
+                            Button(item.name) { request = .relink(link.id, item.id) }
+                        }
+                    }.disabled(!candidates.contains { $0.id != link.sourceID })
+                }
+                Button("重置子层和骨骼的本地覆盖", role: .destructive) { request = .refresh(link.id, reset: true) }
+                    .disabled(source == nil || group == nil)
+                Button("解除关联，保留当前画面") { request = .unlink(link.id) }
+            }
+        } header: {
+            Text(group?.name ?? "引用组已移除")
+        }
+    }
+
+    private func explanation(_ item: ReferenceShelf.Request) -> String {
+        let detail: String
+        switch item {
+        case .unlink: return "解除后画面与已复制的骨架留在本工程，不再读取来源。此操作可以撤销。"
+        case .attach(let id, _):
+            let name = docs.first { $0.id == id }?.name ?? "本机来源"
+            detail = "引用「" + name + "」的已保存画面。不会导入来源的相机或声音。"
+        case .refresh(_, true):
+            detail = "引用组本身的变换保留。子层与骨骼的本地修改将改回来源版本。"
+        case .refresh(_, false):
+            detail = "使用直接来源保存的画稿、贴图、蒙皮和层级，保留本地动画轨覆盖。不会读取嵌套工程，可能改回上级保存的旧快照。"
+        case .refreshAll:
+            detail = "只读取直接来源保存的版本，可能覆盖本地较新的嵌套快照。任意来源无法合并时，本工程不做改动。"
+        case .refreshDependencies(let links):
+            let ids = Set(links.flatMap { [$0.sourceID] + $0.dependencyList.map(\.sourceID) })
+            let names = ids.sorted().map { id in
+                (docs.first(where:{ $0.id == id })?.name ?? "已缺失") + "（" + id + "）"
+            }
+            detail = "只读以下本机来源，从最内层更新到本工程。合并失败时整批撤销，不回写来源。\n" + names.joined(separator:"\n")
+        case .relink(_, let id):
+            let name = docs.first { $0.id == id }?.name ?? "本机工程"
+            detail = "重新关联「" + name + "」并刷新，仅接受含原图层标识的工程。"
+        }
+        return vm.autoSyncCloud ? detail + " 当前已开启 iCloud 自动同步，引用画面也会随工程同步。" : detail
+    }
+
+    private func stop() { worker?.cancel(); worker = nil }
+
+    private func reload() {
+        docs = ProjectStore.listDocuments()
+        automatic = Set(vm.project.linkedSceneList.filter { vm.referenceAutoEnabled($0) }.map(\.id))
+    }
+
+    private func inspect(_ entry: DocumentLibrary.DocSummary) {
+        guard worker == nil else { return }
+        preview = nil; root = nil
+        worker = Task { @MainActor in
+            defer { if !Task.isCancelled { worker = nil } }
+            do { preview = try await vm.previewReferenceSource(entry.id) }
+            catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+
+    private func run(_ item: ReferenceShelf.Request) {
+        guard worker == nil else { return }
+        worker = Task { @MainActor in
+            defer { if !Task.isCancelled { worker = nil } }
+            do {
+                try await vm.editReference(item)
+                preview = nil; root = nil; reload()
+            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+}
+
+private struct ReferencePlacementSheet: View {
+    @EnvironmentObject private var vm:AppModel
+    @Environment(\.dismiss) private var dismiss
+    let link:LinkedScene
+    @State private var seconds = "", x = "", y = "", scale = "", angle = "", alpha = ""
+    @State private var failure = ""
+    @State private var epoch:UUID?
+    @State private var start = 0
+    private func field(_ title:String,_ binding:Binding<String>) -> some View {
+        LabeledContent(title) {
+            TextField(title,text:binding).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section(vm.project.layer(link.groupID)?.name ?? link.sourceName) {
+                    field("时间（秒）",$seconds)
+                    field("水平偏移（像素）",$x)
+                    field("垂直偏移（像素）",$y)
+                    field("等比缩放（倍）",$scale)
+                    field("旋转（度）",$angle)
+                    field("不透明度（0–1）",$alpha)
+                }
+                Text("只给本工程引用组打键，横纵缩放设为同一值，不改来源或子层。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
+            }
+            .navigationTitle("引用组定位")
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("打键") { commit() }.accessibilityIdentifier("references.placement.apply")
+                }
+            }
+            .onAppear {
+                guard let layer = vm.project.layer(link.groupID) else { dismiss(); return }
+                epoch = vm.documentEpoch; start = vm.revision
+                let t = vm.currentTime, a = layer.anim
+                seconds = String(t); x = String(a.x.value(at:t)); y = String(a.y.value(at:t))
+                scale = String(a.scaleX.value(at:t)); angle = String(a.rotation.value(at:t)); alpha = String(a.opacity.value(at:t))
+            }
+            .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
+        }
+    }
+    private func commit() {
+        guard epoch == vm.documentEpoch, start == vm.revision else { failure = LinkedScenes.Problem.stale.localizedDescription; return }
+        func number(_ s:String) -> Double? { Double(s.replacingOccurrences(of:",",with:".")) }
+        guard let t = number(seconds), let dx = number(x), let dy = number(y),
+              let zoom = number(scale), let a = number(angle), let o = number(alpha) else {
+            failure = "请输入有效数值。"; return
+        }
+        do {
+            try vm.placeReference(link.id, at:t, x:dx, y:dy, scale:zoom, rotation:a, opacity:o)
+            dismiss()
+        } catch { failure = error.localizedDescription }
+    }
+}
+
+/// Keep native controls available even with no AI provider or source file.
+private struct PlateEditingSheet: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let link: LinkedScene?
+    @State private var epoch: UUID?
+    @State private var revision = 0
+    @State private var sourceSet: UUID?, sourceLight: UUID?, targetSet: UUID?, targetLight: UUID?
+    @State private var offset = "0", seconds = "0", x = "0.5", y = "0.5", radius = "0.6"
+    @State private var hex = "#FFAB53", gain = "1"
+    @State private var failure = ""
+    @State private var pending: ReferenceShelf.PlateEdit?
+
+    private var local: [Layer] {
+        let imported = vm.project.paintReadOnlyLayers
+        return vm.project.layers.filter { !imported.contains($0.id) && LinkedScenes.Continuity.eligible($0) }
+    }
+    private var sources: [Layer] {
+        guard let link else { return [] }
+        let ids = Set(link.layers.values)
+        return vm.project.layers.filter { ids.contains($0.id) && LinkedScenes.Continuity.eligible($0) }
+    }
+    private func label(_ id: UUID?) -> String {
+        guard let layer = vm.project.layer(id) else { return "已移除" }
+        return layer.name + " · " + String(layer.id.uuidString.prefix(4))
+    }
+    private func choice(_ title: String, _ items: [Layer], _ id: Binding<UUID?>) -> some View {
+        Picker(title,selection:id) {
+            Text("请选择").tag(UUID?.none)
+            ForEach(items) { item in Text(label(item.id)).tag(Optional(item.id)) }
+        }
+    }
+    private func field(_ name: String, _ v: Binding<String>) -> some View {
+        LabeledContent(name) {
+            TextField(name,text:v).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+        }
+    }
+    private func number(_ s: String) -> Double? { Double(s.replacingOccurrences(of:",",with:".")) }
+
+    @ViewBuilder private func mappings(_ item: LinkedScene) -> some View {
+        Section("从已选引用提取画稿") {
+            choice("源布景",sources,$sourceSet)
+            choice("源灯光",sources,$sourceLight)
+            choice("本镜布景",local,$targetSet)
+            choice("本镜灯光",local,$targetLight)
+            field("渐变偏移（秒）",$offset)
+            Text("以原比例放入本镜画框，偏移正数为延迟、负数为提前。不会隐藏引用组；仅作素材时，请在图层中自行关闭该组。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("关联并替换两层画稿") {
+                guard let a = sourceSet, let b = sourceLight, let c = targetSet, let d = targetLight,
+                      let t = number(offset) else { failure = "请指定四个图层和有效的偏移量。"; return }
+                pending = .bind(a,b,c,d,t)
+            }.accessibilityIdentifier("references.plates.bind")
+        }
+        ForEach(item.plateList) { pair in
+            Section("已关联 · 偏移 \(pair.offset) 秒") {
+                Text(label(item.layers[pair.sourceSet]) + " → " + label(pair.targetSet))
+                Text(label(item.layers[pair.sourceLight]) + " → " + label(pair.targetLight))
+                Text("引用刷新时，本地改过的画稿会保留。还原将覆盖这两层本地画稿。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("从引用还原两层画稿",role:.destructive) { pending = .restore(pair) }
+                    .accessibilityIdentifier("references.plates.restore." + pair.id.uuidString)
+                Button("解除这对关联，保留画面") { pending = .detach(pair) }
+                    .accessibilityIdentifier("references.plates.detach." + pair.id.uuidString)
+            }
+        }
+    }
+
+    private var lights: some View {
+        Section("本镜径向照明") {
+            choice("灯光层",local.filter { $0.art?.shapes.count == 1 },$targetLight)
+            field("时刻（秒）",$seconds)
+            field("灯心 X（0–1）",$x)
+            field("灯心 Y（0–1）",$y)
+            field("半径（0.001–4）",$radius)
+            LabeledContent("颜色") {
+                TextField("#RRGGBB",text:$hex).autocorrectionDisabled().textInputAutocapitalization(.characters)
+                    .multilineTextAlignment(.trailing)
+            }
+            field("强度（0–1）",$gain)
+            Text("仅适用于单个闭合填色形状，或已有的独立双色径向渐变。添加后可在渐变面板调整或删除键。修改关联灯光会成为本镜覆盖。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("在指定时刻打键") {
+                guard let id = targetLight, let t = number(seconds), let cx = number(x), let cy = number(y),
+                      let r = number(radius), let g = number(gain) else { failure = "请选择灯光层并检查数值。"; return }
+                pending = .light(id,t,Vec2(cx,cy),r,hex,g)
+            }.accessibilityIdentifier("references.light.add")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let link { mappings(link) } else { lights }
+            }
+            .navigationTitle(link == nil ? "照明键" : "跨镜布景灯光")
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } } }
+            .onAppear {
+                guard epoch == nil else { return }
+                epoch = vm.documentEpoch
+                revision = vm.revision
+                seconds = String(vm.currentTime)
+                if let id = vm.selection.layerID, local.contains(where:{ $0.id == id }) { targetLight = id }
+            }
+            .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
+            .confirmationDialog("确认修改本镜画稿？",isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
+                                titleVisibility:.visible,presenting:pending) { action in
+                Button(action.label) {
+                    guard let epoch else { return }
+                    do {
+                        try vm.editPlate(action,epoch:epoch,revision:revision)
+                        dismiss()
+                    } catch { failure = error.localizedDescription }
+                }.accessibilityIdentifier("references.plates.confirm")
+                Button("取消",role:.cancel) {}
+            } message: { _ in Text("不会改写来源文件、相机、曝光或变换轨。可以一步撤销。") }
+            .alert("未修改画稿",isPresented:Binding(get:{ !failure.isEmpty },set:{ if !$0 { failure = "" } })) {
+                Button("好") { failure = "" }
+            } message: { Text(failure) }
+        }
+    }
+}

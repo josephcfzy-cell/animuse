@@ -1,0 +1,64 @@
+{
+  "title": "星星回家那一夜",
+  "synopsis": "有颗星星落在雨里。巡夜的小机器人领它跑上屋顶，指给它看天上空着的那个位置。",
+  "format": "cinema",
+  "character": "robot",
+  "duration": 20,
+  "shots": [
+    {
+      "title": "雨里的访客",
+      "duration": 4.5,
+      "look": "rain_night",
+      "motion": "surprise",
+      "camera": "wide",
+      "framing": "establish",
+      "blocking": "left",
+      "subtitle": "",
+      "narration": ""
+    },
+    {
+      "title": "认路",
+      "duration": 3.5,
+      "look": "rain_night",
+      "motion": "tilt",
+      "camera": "push",
+      "framing": "medium",
+      "blocking": "left",
+      "subtitle": "我知道一条近路。",
+      "narration": ""
+    },
+    {
+      "title": "追风",
+      "duration": 4,
+      "look": "night_roof",
+      "motion": "run",
+      "camera": "pan_right",
+      "framing": "establish",
+      "blocking": "left",
+      "subtitle": "",
+      "narration": ""
+    },
+    {
+      "title": "空着的位置",
+      "duration": 3.25,
+      "look": "night_roof",
+      "motion": "point",
+      "camera": "close",
+      "framing": "detail",
+      "blocking": "left",
+      "subtitle": "看，那里还给你留着。",
+      "narration": ""
+    },
+    {
+      "title": "晚安",
+      "duration": 4.75,
+      "look": "space",
+      "motion": "wave",
+      "camera": "pull",
+      "framing": "establish",
+      "blocking": "left",
+      "subtitle": "明晚见。",
+      "narration": ""
+    }
+  ]
+}

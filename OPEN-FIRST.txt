@@ -1,0 +1,8 @@
+Animuse Stage 23 · iOS 源码
+
+请完整解压 ZIP，保留所有子文件夹。
+在 Mac 上用 Xcode 打开本文件旁的 Animuse.xcodeproj，选择 Animuse 和 iPhone 模拟器。
+无需先安装 XcodeGen。project.yml 保留供开发者重新生成工程使用。
+如需真机签名，在 Signing & Capabilities 选择开发团队，核对包标识和 iCloud 容器。
+应用入口位于 Animuse/App/AnimuseApp.swift，AI 指令位于 Animuse/AI。
+本包已经过压缩包和工程引用检查，尚未在 Xcode 中编译。

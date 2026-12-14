@@ -1,0 +1,5 @@
+module zlib [system] {
+    header "AnimuseTestZlib.h"
+    link "z"
+    export *
+}

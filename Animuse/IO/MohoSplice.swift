@@ -1,0 +1,140 @@
+import Foundation
+
+/// A patch names exact existing JSON values, never a new key, a model
+/// provided path or an archive member. Unrecognised fields, including
+/// unusually precise numbers, are copied verbatim rather than decoded and
+/// re-encoded via NSNumber. The JSON has already passed MohoExchange.prepared.
+final class MohoSplice {
+    typealias Failure = MohoOverlay.Failure
+    private final class Node {
+        var children = [String: Node]()
+        var replacement: Data?
+    }
+    private let root = Node()
+    private let data: [UInt8]
+    private var pos = 0, copiedTo = 0, pending = 0, bytesReserved = 0
+    private var output = Data()
+    private(set) var retained = 0
+    private(set) var referenceFields = 0
+    private(set) var noteFields = 0
+    private(set) var count = 0
+
+    init(_ input: Data) { data = Array(input) }
+
+    func replace(_ path: [String], _ new: Any) throws {
+        guard !path.isEmpty, count < 40_000 else { throw Failure.budget }
+        var node = root
+        for key in path {
+            guard node.replacement == nil else { throw Failure.collision }
+            if node.children[key] == nil { node.children[key] = Node() }
+            node = node.children[key]!
+        }
+        guard node.children.isEmpty, node.replacement == nil else { throw Failure.collision }
+        let data = try JSONSerialization.data(withJSONObject: new, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        bytesReserved += data.count
+        guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
+        node.replacement = data
+        count += 1
+    }
+
+    private func spaces() {
+        while pos < data.count {
+            switch data[pos] { case 9, 10, 13, 32: pos += 1; default: return }
+        }
+    }
+
+    private func take(_ x: UInt8) -> Bool {
+        guard pos < data.count, data[pos] == x else { return false }
+        pos += 1
+        return true
+    }
+
+    private func string(key: Bool = false) throws -> String {
+        let start = pos
+        guard take(34) else { throw Failure.syntax }
+        var escaped = false
+        while pos < data.count {
+            let c = data[pos]
+            pos += 1
+            if c == 34 {
+                guard key else { return "" }
+                guard pos-start <= 4096 else { throw Failure.budget }
+                if !escaped { return String(decoding: data[start+1 ..< pos-1], as: UTF8.self) }
+                return try JSONDecoder().decode(String.self, from: Data(data[start..<pos]))
+            }
+            if c == 92 { escaped = true; pos += 1 }
+        }
+        throw Failure.syntax
+    }
+
+    private func inspect(_ key: String) throws {
+        // We do not execute script text, carry script-bearing projects forward
+        // automatically, resolve references, or reveal note/path values.
+        if pos+1 < data.count, data[pos] == 34, data[pos+1] == 34 { return }
+        let k = key.lowercased()
+        if k.contains("script") && !k.contains("description") { throw Failure.script }
+        if k == "path" || k.hasSuffix("_path") || k == "soundtrack" || k == "switch_data" { referenceFields += 1 }
+        if k == "layer_user_comments" || k == "layer_user_tags" { noteFields += 1 }
+    }
+
+    private func value(_ node: Node?, depth: Int) throws {
+        spaces()
+        guard depth <= 96, pos < data.count else { throw Failure.syntax }
+        let start = pos
+        if take(123) {
+            spaces()
+            var keys = Set<String>()
+            if !take(125) {
+                while true {
+                    let key = try string(key: true)
+                    guard keys.insert(key).inserted else { throw Failure.collision }
+                    spaces()
+                    guard take(58) else { throw Failure.syntax }
+                    spaces()
+                    try inspect(key)
+                    try value(node?.children[key], depth: depth+1)
+                    spaces()
+                    if take(125) { break }
+                    guard take(44) else { throw Failure.syntax }
+                    spaces()
+                }
+            }
+        } else if take(91) {
+            spaces()
+            var index = 0
+            if !take(93) {
+                while true {
+                    try value(node?.children[String(index)], depth: depth+1)
+                    index += 1; spaces()
+                    if take(93) { break }
+                    guard take(44) else { throw Failure.syntax }
+                }
+            }
+        } else if data[pos] == 34 { _ = try string() }
+        else {
+            while pos < data.count && data[pos] > 32 && data[pos] != 44 && data[pos] != 93 && data[pos] != 125 { pos += 1 }
+            guard pos > start else { throw Failure.syntax }
+        }
+        if let bytes = node?.replacement {
+            guard start >= copiedTo, output.count + start - copiedTo + bytes.count <= MohoExchange.maxJSON else {
+                throw Failure.budget
+            }
+            output.append(contentsOf: data[copiedTo..<start])
+            retained += start - copiedTo
+            output.append(bytes)
+            copiedTo = pos
+            pending -= 1
+        }
+    }
+
+    func finish() throws -> Data {
+        pending = count
+        try value(root, depth: 0)
+        spaces()
+        guard pending == 0, pos == data.count else { throw Failure.syntax }
+        guard output.count + pos - copiedTo <= MohoExchange.maxJSON else { throw Failure.budget }
+        retained += pos - copiedTo
+        output.append(contentsOf: data[copiedTo..<pos])
+        return output
+    }
+}

@@ -1,0 +1,229 @@
+import Foundation
+#if canImport(zlib)
+import zlib
+#elseif canImport(Compression)
+import Compression
+#endif
+
+/// Moho 12+ uses a ZIP with one root Project.mohoproj JSON member (manual,
+/// Appendix F). This is an edit-oriented subset, not a lossless document clone.
+enum MohoExchange {
+    typealias Object = [String: Any]
+    static let mime = "application/x-vnd.lm_mohodoc"
+    static let member = "Project.mohoproj"
+    static let maxBytes = 32 * 1_048_576
+    static let maxJSON = 16 * 1_048_576
+
+    struct Draft {
+        var project: Project
+        var version: Int
+        var notes: [String]
+        var receipt: MohoPreflight.Receipt?
+        var shapeCount: Int { project.layers.reduce(0) { $0 + ($1.art?.shapes.count ?? 0) } }
+        var pointKeys: Int { project.layers.reduce(0) { $0 + ($1.pointAnimation?.keys.count ?? 0) } }
+
+        /// Preview on a transient copy. Creating or saving the document
+        /// always uses the unmodified draft, never this audition placement.
+        func audition(_ id: UUID?) -> Project {
+            guard let id, let clip = project.actionList.first(where: { $0.id == id }) else { return project }
+            var copy = project
+            copy.actionInstances = [ActionInstance(clipID: id, name: "试演", start: 0, duration: clip.duration,
+                                                   weight: 1, repeats: 1)]
+            copy.duration = clip.duration + copy.frameClock.seconds(1)
+            return copy
+        }
+    }
+
+    struct Output {
+        var bytes: Data
+        /// Decoded from the actual exported bytes, not the original input.
+        var preview: Draft
+    }
+
+    enum Problem: LocalizedError {
+        case limit, format, container, inflate, malformed, empty, changed
+        var errorDescription: String? {
+            switch self {
+            case .limit: return "超出安全限制：文件 32 MiB、工程 JSON 16 MiB、画布 8192、时长 120 秒，或几何/关键帧过多。"
+            case .format: return "请选择 Moho 12 及之后的 .moho 或 Project.mohoproj。暂不读取 .anme。"
+            case .container: return "工程压缩包损坏、加密或缺少唯一的 Project.mohoproj。"
+            case .inflate: return "工程压缩数据无效或当前环境不支持 DEFLATE。"
+            case .malformed: return "工程数据不完整，或图形、关键帧、层级结构不受支持。"
+            case .empty: return "没有可转换的矢量形状或骨骼。未写入工程。"
+            case .changed: return "当前工程已切换或修改，请重新预览。"
+            }
+        }
+    }
+
+    /// Only a user-selected regular file is read. Archive members never
+    /// become filesystem paths. No referenced assets, scripts or URLs are opened.
+    static func load(_ url: URL) throws -> Draft {
+        let bytes = try readSource(url)
+        var draft = try decode(bytes, name: url.deletingPathExtension().lastPathComponent)
+        draft.project.mohoOrigin = PortableMedia.fingerprint(bytes)
+        return draft
+    }
+
+    static func readSource(_ url: URL) throws -> Data {
+        guard url.isFileURL, ["moho", "mohoproj"].contains(url.pathExtension.lowercased()) else { throw Problem.format }
+        #if canImport(Darwin)
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        #endif
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,
+              (1...maxBytes).contains(size) else { throw Problem.limit }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var bytes = Data()
+        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+            guard bytes.count + chunk.count <= size else { throw Problem.limit }
+            bytes.append(chunk)
+        }
+        guard bytes.count == size else { throw Problem.malformed }
+        return bytes
+    }
+
+    static func decode(_ bytes: Data, name: String) throws -> Draft {
+        let (_, doc, version) = try prepared(bytes)
+        return try MohoReader().read(doc, version: version, name: name)
+    }
+
+    static func prepared(_ bytes: Data, overlay: Bool = false) throws -> (Data, Object, Int) {
+        guard bytes.count <= maxBytes else { throw Problem.limit }
+        let json = bytes.starts(with: [0x50, 0x4b]) ? try extract(bytes, overlay: overlay) : Data(bytes)
+        guard !json.isEmpty, json.count <= maxJSON else { throw Problem.limit }
+        // Limit the object graph before Foundation allocates millions of tiny
+        // arrays, and reject deep input before descending into nested layers.
+        var depth = 0, nodes = 0, quoted = false, escaped = false
+        for byte in json {
+            if escaped { escaped = false; continue }
+            if quoted && byte == 92 { escaped = true; continue }
+            if byte == 34 { quoted.toggle(); continue }
+            if quoted { continue }
+            switch byte {
+            case 91, 123: depth += 1; nodes += 1
+            case 93, 125: depth -= 1
+            case 44: nodes += 1
+            case 0: throw Problem.format
+            default: continue
+            }
+            guard (0...96).contains(depth), nodes <= 1_200_000 else { throw Problem.limit }
+        }
+        guard let doc = try? JSONSerialization.jsonObject(with: json) as? Object,
+              doc["mime_type"] as? String == mime, doc["major_version"] as? Int == 1,
+              let version = doc["version"] as? Int, version >= 1038 else { throw Problem.format }
+        return (json, doc, version)
+    }
+
+    static func encode(_ project: Project, includeProduction: Bool = false) throws -> Output {
+        try ProjectFile.validate(project)
+        let writer = MohoWriter(project)
+        writer.includeProduction = includeProduction
+        let doc = try writer.build()
+        guard JSONSerialization.isValidJSONObject(doc) else { throw Problem.malformed }
+        // Channel order is carried by arrays. Sorting every object's keys
+        // performs locale-aware comparisons for tens of thousands of tiny
+        // control dictionaries without affecting the interchange semantics.
+        let json = try JSONSerialization.data(withJSONObject: doc, options: [.withoutEscapingSlashes])
+        guard json.count <= maxJSON else { throw Problem.limit }
+        let bytes = try archive(json)
+        var preview = try decode(bytes, name: project.name)
+        preview.notes = Array(Set(preview.notes).union(writer.notes)).sorted()
+        preview.receipt = MohoPreflight.inspect(project, includeProduction: includeProduction)
+        return Output(bytes: bytes, preview: preview)
+    }
+
+    static func archive(_ json: Data) throws -> Data {
+        guard !json.isEmpty, json.count <= maxJSON else { throw Problem.limit }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".moho")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let zip = try ZipWriter(url: url)
+        try zip.add(name: member, data: json)
+        try zip.finish()
+        return try Data(contentsOf: url)
+    }
+
+    // Read only the bounded JSON entry. Do not inflate the thumbnail, assets
+    // or unknown members, including entries containing traversal sequences.
+    private static func extract(_ input: Data, overlay: Bool) throws -> Data {
+        let b = input.startIndex == 0 ? input : Data(input)
+        func u16(_ i: Int) -> Int { ZipReader.u16(b, i) }
+        func u32(_ i: Int) -> Int { ZipReader.u32(b, i) }
+        guard b.count >= 22 else { throw Problem.container }
+        let last = b.count - 22
+        guard let end = stride(from: last, through: max(0, last - 65535), by: -1).first(where: {
+            u32($0) == 0x06054b50 && $0 + u16($0 + 20) == last
+        }) else { throw Problem.container }
+        let count = u16(end + 10), start = u32(end + 16)
+        guard (1...256).contains(count), count == u16(end + 8), u32(end + 4) == 0,
+              start + u32(end + 12) == end else { throw Problem.container }
+        var pos = start, found: Data?
+        let target = Data(member.utf8)
+        for _ in 0..<count {
+            guard pos + 46 <= end, u32(pos) == 0x02014b50 else { throw Problem.container }
+            let n = u16(pos + 28), i = pos + 46
+            let next = i + n + u16(pos + 30) + u16(pos + 32)
+            guard next <= end else { throw Problem.container }
+            defer { pos = next }
+            guard b[i..<(i+n)] == target else {
+                // Stale preview.jpg is not part of the editable document.
+                // Reject any other resources instead of silently losing them.
+                if overlay && b[i..<(i+n)] != Data("preview.jpg".utf8) { throw MohoOverlay.Failure.members }
+                continue
+            }
+            let local = u32(pos + 42), method = u16(pos + 10), flags = u16(pos + 8)
+            let packed = u32(pos + 20), size = u32(pos + 24), crc = u32(pos + 16)
+            guard found == nil, u16(pos + 34) == 0, flags & ~0x080e == 0,
+                  local + 30 + n <= start, u32(local) == 0x04034b50,
+                  u16(local + 6) == flags, u16(local + 8) == method, u16(local + 26) == n,
+                  b[(local+30)..<(local+30+n)] == target,
+                  flags & 8 != 0 || (u32(local + 14) == crc && u32(local + 18) == packed &&
+                                     u32(local + 22) == size) else { throw Problem.container }
+            let dataStart = local + 30 + n + u16(local + 28)
+            guard packed > 0, dataStart + packed <= start else { throw Problem.container }
+            guard (1...maxJSON).contains(size) else { throw Problem.limit }
+            let raw = b[dataStart..<(dataStart+packed)]
+            let data: Data
+            switch method {
+            case 0: data = Data(raw)
+            case 8: data = try unpack(raw, size)
+            default: throw Problem.container
+            }
+            guard data.count == size, Int(ZipCRC32.checksum(data)) == crc else { throw Problem.container }
+            found = data
+        }
+        guard pos == end, let found else { throw Problem.container }
+        return found
+    }
+
+    private static func unpack(_ raw: Data, _ size: Int) throws -> Data {
+        #if canImport(zlib)
+        var stream = z_stream()
+        guard inflateInit2_(&stream, -15, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+            throw Problem.inflate
+        }
+        defer { inflateEnd(&stream) }
+        var input = [UInt8](raw), output = [UInt8](repeating: 0, count: size + 1)
+        let ok = input.withUnsafeMutableBufferPointer { src in
+            output.withUnsafeMutableBufferPointer { dst in
+                stream.next_in = src.baseAddress; stream.avail_in = uInt(src.count)
+                stream.next_out = dst.baseAddress; stream.avail_out = uInt(dst.count)
+                return inflate(&stream, Z_FINISH) == Z_STREAM_END && stream.avail_in == 0 && stream.avail_out == 1
+            }
+        }
+        guard ok else { throw Problem.inflate }
+        return Data(output.prefix(size))
+        #elseif canImport(Compression)
+        var result = [UInt8](repeating: 0, count: size + 1)
+        let n = raw.withUnsafeBytes { src -> Int in
+            guard let p = src.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compression_decode_buffer(&result, size + 1, p, src.count, nil, COMPRESSION_ZLIB)
+        }
+        guard n == size else { throw Problem.inflate }
+        return Data(result.prefix(n))
+        #else
+        throw Problem.inflate
+        #endif
+    }
+}
