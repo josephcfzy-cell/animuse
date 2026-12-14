@@ -102,6 +102,7 @@ private func patched(_ name: String, _ dest: String, _ edit: (inout Project) thr
 
 func overlayChecks() throws {
     try overlayOrderEndChecks()
+    try fractionalOverlayChecks()
     try patched("Koi","Reef") { p in
         let fish = p.layers.firstIndex { $0.name == "锦鲤" }!
         let eye = p.layers.firstIndex { $0.name == "眨眼" }!
@@ -384,4 +385,85 @@ private func overlayOrderEndChecks() throws {
         }
     }
     print("PASS W06 two nested permutations, new name + 114 sampled frames (source 7…120); strict invalid slots/dependencies/hidden keys refused")
+}
+
+/// A one-frame drift becomes visible after 1000 samples if the editor
+/// accidentally divides times by the nominal rate. Test both decimal and
+/// canonical spellings, preserving the original token in each document.
+private func fractionalOverlayChecks() throws {
+    typealias Obj = MohoExchange.Object
+    let source = work.appendingPathComponent("Koi.moho")
+    var doc = try MohoExchange.prepared(Data(contentsOf:source)).1
+    var settings = doc["project_data"] as! Obj
+    let count = 1002
+    for nominal in [24,30,60] {
+        let clock = try FrameClock(numerator:nominal*1000,denominator:1001)
+        for (suffix,value) in [("decimal",Double(clock.display)!),("exact",clock.rate)] {
+            let key = "Clock-\(nominal)-\(suffix)"
+            let url = work.appendingPathComponent(key+".mohoproj")
+            settings["fps"] = value
+            doc["project_data"] = settings
+            let bytes = try JSONSerialization.data(withJSONObject:doc)
+            try bytes.write(to:url)
+            let original = try MohoExchange.load(url).project
+            check(original.frameClock == clock && original.duration == clock.seconds(51))
+            let unchanged = try MohoOverlay.preview(original,original:url)
+            let originalCopy = try MohoExchange.prepared(unchanged.output.bytes).0
+            check(unchanged.receipt.changedValues == 0 && bytes == originalCopy)
+            var p = original
+            try p.extendProduction(frames:count)
+            let fish = p.layers.firstIndex { $0.name == "锦鲤" }!
+            let eye = p.layers.firstIndex { $0.name == "眨眼" }!
+            let body = p.layers.firstIndex { $0.name == "鱼身" }!
+            func keyframe(_ slot:Int, _ v: Double) -> Keyframe {
+                Keyframe(time:clock.seconds(slot),value:v,easing:.linear)
+            }
+            p.layers[fish].anim.x = Track(keys:[keyframe(0,10),keyframe(1001,145)])
+            p.layers[fish].anim.y = Track(keys:[keyframe(0,0),keyframe(1001,-27)])
+            p.layers[eye].anim.switchIndex = Track(defaultValue:0,isDiscrete:true,keys:[
+                keyframe(0,0),keyframe(299,1),keyframe(999,0),keyframe(1001,1)])
+            let start = MohoReader.uniformPaint(p.layers[body].art!.shapes[2].fillHex)
+            let end = MohoReader.uniformPaint("#037D97")
+            p.layers[body].art!.shapes[2].gradient = start
+            p.layers[body].art!.shapes[2].paintStyle = PaintStyle(name:"",base:start,keys:[
+                PaintKey(time:0,gradient:start),PaintKey(time:clock.seconds(1001),gradient:end)])
+            p.markers = [.init(time:clock.seconds(299),name:"转场"),.init(time:clock.seconds(1001),name:"片尾")]
+            let pack = work.appendingPathComponent(key+".animuse-pack")
+            try ProjectPack.save(p,audioURL:nil,to:pack)
+            let saved = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(saved == p)
+            let patch = try MohoOverlay.preview(saved,original:url)
+            check(patch.receipt.sampledFrames == 3*count)
+            let out = work.appendingPathComponent(key+".moho")
+            try patch.output.bytes.write(to:out)
+            let copy = try MohoExchange.load(out).project
+            check(copy.frameClock == clock && copy.duration == clock.seconds(count))
+            check(copy.markersList.map(\.time) == [clock.seconds(299),clock.seconds(1001)])
+            check(copy.layers[eye].anim.switchIndex.keys.map(\.time) == [0,299,999,1001].map(clock.seconds))
+            check(copy.layers[body].art?.shapes[2].paintStyle?.keys.last?.time == clock.seconds(1001))
+            for i in 0..<count {
+                let t = Double(i)*1001/Double(nominal*1000)
+                near(copy.layers[fish].anim.x.value(at:t),10+135*Double(i)/1001)
+                near(copy.layers[fish].anim.y.value(at:t),-27*Double(i)/1001)
+                check(copy.layers[eye].anim.switchIndex.value(at:t) == ((299..<999).contains(i) || i == 1001 ? 1.0 : 0.0))
+            }
+            let untouched = try Data(contentsOf:url)
+            check(untouched == bytes)
+            var offClock = original
+            try offClock.setFrameRate(numerator:nominal,denominator:1)
+            offClock.duration = offClock.frameClock.seconds(51)
+            rejected { _ = try MohoOverlay.preview(offClock,original:url) }
+            var offGrid = original
+            offGrid.markers = [.init(time:1.0/Double(nominal),name:"不是原帧")]
+            rejected { _ = try MohoOverlay.preview(offGrid,original:url) }
+            print("PASS W06 \(key): source clock retained, 1002 XY + switch + paint frames, two marker offsets, pack + reread; nominal substitutions refused")
+        }
+    }
+    settings["fps"] = 29.98 // The display fallback must not authorize a source edit.
+    doc["project_data"] = settings
+    let unusual = work.appendingPathComponent("Clock-nonstandard.mohoproj")
+    try JSONSerialization.data(withJSONObject:doc).write(to:unusual)
+    let approximate = try MohoExchange.load(unusual).project
+    check(approximate.isIntegerFrameRate && approximate.fps == 30)
+    rejected { _ = try MohoOverlay.preview(approximate,original:unusual) }
 }

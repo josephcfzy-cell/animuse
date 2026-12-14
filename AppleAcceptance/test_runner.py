@@ -40,6 +40,24 @@ class RunnerContract(unittest.TestCase):
             run.check_manifest(run.TESTS + run.EXTRA, out)
         self.assertEqual(run.provenance(), original)
 
+    def test_snapshot_refuses_a_nonmatching_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(run.Blocked, "snapshot differs"):
+                run.make_snapshot(Path(tmp) / "copy", "org.example.acceptance", expected="0" * 64)
+
+    def test_snapshot_refuses_copied_source_divergence(self):
+        old_copytree = run.shutil.copytree
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "copy"
+            def copy_with_drift(src, dst, *args, **kw):
+                result = old_copytree(src, dst, *args, **kw)
+                if dst == out / "NativeTests":
+                    (dst / "Unexpected.swift").write_text("// inconsistent copy")
+                return result
+            with patch("run.shutil.copytree", side_effect=copy_with_drift):
+                with self.assertRaisesRegex(run.Blocked, "snapshot differs"):
+                    run.make_snapshot(out, "org.example.acceptance")
+
     def test_destination_kind(self):
         self.assertEqual(self.verify(), sorted(run.TESTS))
         with self.assertRaises(run.Blocked):

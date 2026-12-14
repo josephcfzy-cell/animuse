@@ -24,6 +24,7 @@ def raw(path, output=False):
 
 def verify(work):
     order_end(work)
+    fractional_clocks(work)
     data = []
     for key, names in (("MOHO_FIXTURES",BASE),("MOHO_SWITCH_FIXTURES",MORE)):
         if not os.getenv(key): continue
@@ -236,3 +237,49 @@ def order_pixels(work, render):
             changed = sum(b[i] != before[i] for i in range(n))
             assert changed >= 90, changed
         print("PASS W06",name,"HTML target vs reloaded",diff.count(0),"/",n,"exact; max differing BGRA bytes",max(diff))
+
+
+def fractional_clocks(work):
+    """Independent 1001/nominal clock oracle; keep source actions and every other field."""
+    for n,display in [(24,23.976),(30,29.97),(60,59.94)]:
+        for suffix, rate in [("decimal",display),("exact",n*1000/1001)]:
+            label=f"Clock-{n}-{suffix}"
+            source=raw(work/(label+".mohoproj"))
+            result=raw(work/(label+".moho"),True)
+            def token(data):
+                hits=re.findall(rb'"fps"\s*:\s*([.0-9e+-]+)',data)
+                assert len(hits)==1
+                return hits[0]
+            assert token(source)==token(result) and isclose(float(token(source)),rate,abs_tol=1e-12)
+            left,right=json.loads(source),json.loads(result)
+            assert left["project_data"]["end_frame"]==51
+            left["project_data"]["end_frame"]=1002
+            with ZipFile(work/(label+".animuse-pack")) as z:
+                assert z.namelist()==["project.json"] and z.testzip() is None
+                edited=json.loads(z.read("project.json"))
+                assert edited["fps"]==n and edited["frameRateDenominator"]==1001
+                assert edited["duration"]==1002*1001/(n*1000)
+                assert [m["time"] for m in edited["markers"]]==[k*1001/(n*1000) for k in [299,1001]]
+            def channels(doc):
+                lookup={row["name"]:row for row in layers(doc)}
+                return (lookup["锦鲤"]["transforms"]["translation"],
+                        lookup["眨眼"]["switch_keys"],
+                        lookup["鱼身"]["mesh"]["shapes"][2]["style"]["fill_color"],
+                        doc["animated_values"]["timeline_markers"])
+            xy,swap,paint,marks=channels(right)
+            assert xy["when"]==list(range(1003))
+            for slot,value in enumerate(xy["val"][1:]):
+                assert isclose(value["x"]*135,10+135*slot/1001,abs_tol=1e-8)
+                assert isclose(value["y"]*135,27*slot/1001,abs_tol=1e-8)
+                assert value["z"]==xy["val"][0]["z"]
+            assert marks["when"][1:]==[300,1002] and marks["val"][1:]==["转场","片尾"]
+            assert swap["when"]==[0,1,300,1000,1002] and swap["val"]==["睁","睁","闭","睁","闭"]
+            assert paint["when"]==[0,1,1002]
+            assert [round(paint["val"][-1][k]*255) for k in "rgba"]==[3,125,151,255]
+            for a,b in zip(channels(left),channels(right)):
+                assert len(b["val"])==len(b["interp"])==len(b["when"])
+                for field in ["when","val","interp"]:
+                    assert a[field][0]==b[field][0]
+                    del a[field],b[field]
+            assert left==right
+    print("PASS W06 Python clock proof: six 1002-frame documents, exact native FPS tokens, XY, switch, paint, markers, pack timing, non-target JSON unchanged")

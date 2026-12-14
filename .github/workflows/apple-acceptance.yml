@@ -1,0 +1,73 @@
+name: Apple acceptance (source candidate)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Disposable simulator family
+        required: true
+        type: choice
+        default: iPhone
+        options:
+          - iPhone
+          - iPad
+      selection:
+        description: Acceptance manifest
+        required: true
+        type: choice
+        default: smoke
+        options:
+          - smoke
+          - extended
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    name: Native acceptance / ${{ inputs.device }}
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Xcode and install XcodeGen
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          brew install xcodegen
+          xcodegen --version
+          python3 -B AppleAcceptance/test_runner.py
+      - name: Run isolated native acceptance
+        env:
+          FAMILY: ${{ inputs.device }}
+          SELECTION: ${{ inputs.selection }}
+        run: |
+          args=()
+          case "$FAMILY" in
+            iPhone) ;;
+            iPad) args+=(--ipad) ;;
+            *) echo "Unknown simulator family" >&2; exit 2 ;;
+          esac
+          case "$SELECTION" in
+            smoke) ;;
+            extended) args+=(--extended) ;;
+            *) echo "Unknown acceptance selection" >&2; exit 2 ;;
+          esac
+          python3 -B AppleAcceptance/run.py "${args[@]}"
+      - name: Save native evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-acceptance-${{ inputs.device }}-${{ inputs.selection }}
+          path: |
+            build/apple-acceptance/*/receipt.json
+            build/apple-acceptance/*/xcodebuild.log
+            build/apple-acceptance/*/summary.json
+            build/apple-acceptance/*/tests.json
+            build/apple-acceptance/*/tests.xcresult
+          if-no-files-found: warn
+          retention-days: 14

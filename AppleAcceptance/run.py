@@ -164,7 +164,7 @@ def run(*args, cwd=None, timeout=90):
         raise Blocked(f"{args[0]} command failed: {exc}") from exc
 
 
-def provenance(root=ROOT):
+def provenance(root=ROOT, project_spec=None):
     """Hash only the app, both test suites and generation spec—not local app data."""
     digest = hashlib.sha256()
     files = [root / "project.yml"]
@@ -181,7 +181,9 @@ def provenance(root=ROOT):
     for p in sorted(files):
         if p.is_symlink() or root.resolve() not in p.resolve().parents:
             raise Blocked("A test source is a symbolic link outside the accepted snapshot")
-        digest.update(p.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(p.read_bytes()).digest())
+        path = p.relative_to(root).as_posix()
+        data = project_spec if path == "project.yml" and project_spec is not None else p.read_bytes()
+        digest.update(path.encode() + b"\0" + hashlib.sha256(data).digest())
     return digest.hexdigest()
 
 
@@ -199,12 +201,17 @@ def check_manifest(tests, root=ROOT):
         raise Blocked("Duplicate test identifier in manifest")
 
 
-def make_snapshot(folder, bundle, root=ROOT):
+def make_snapshot(folder, bundle, root=ROOT, expected=None):
     """Build a disposable copy so XcodeGen never touches an existing project."""
+    baseline = expected if expected is not None else provenance(root)
+    original_spec = (root / "project.yml").read_bytes()
     folder.mkdir()
     for name in ("Animuse", "UITests", "NativeTests"):
         shutil.copytree(root / name, folder / name, ignore=shutil.ignore_patterns(*EXCLUDE))
-    spec = (root / "project.yml").read_text()
+    # Check what Xcode will actually receive before any isolation rewrites.
+    if provenance(folder, project_spec=original_spec) != baseline:
+        raise Blocked("Source snapshot differs from the recorded source hash")
+    spec = original_spec.decode("utf-8")
     for suffix in ("", ".uitests", ".nativetests"):
         key = "PRODUCT_BUNDLE_IDENTIFIER: "
         original = key + OLD_ID + suffix + "\n"
@@ -365,7 +372,9 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="AnimuseAccept-") as temp:
             src = Path(temp) / "input"
-            make_snapshot(src, args.bundle or OLD_ID + ".acceptance")
+            make_snapshot(src, args.bundle or OLD_ID + ".acceptance", expected=receipt["source_sha256"])
+            receipt["isolated_snapshot_sha256"] = provenance(src)
+            save()
             run("xcodegen", "generate", cwd=src)
             signing = []
             if args.device:
@@ -402,8 +411,9 @@ def main():
             if status.returncode:
                 raise Blocked("xcodebuild failed; see the local log and xcresult")
             passed = validate_results(data["summary"], data["tests"], tests, uid, bool(args.device))
-            if provenance() != receipt["source_sha256"]:
-                raise Blocked("Sources changed during testing; rerun for a matching receipt")
+            if (provenance() != receipt["source_sha256"]
+                    or provenance(src) != receipt["isolated_snapshot_sha256"]):
+                raise Blocked("Sources or isolated build inputs changed during testing; rerun for a matching receipt")
             receipt["passed"] = passed
             receipt["outcome"] = "PASS (selected Apple cases only)"
             save()

@@ -23,7 +23,7 @@ final class MohoOverlay {
             case .structure: return "源图层、骨架、画布或时间范围已改变，无法逐项对应。"
             case .dependency: return "所改轨道有偏时、翻转、引用、静音、活动深度、物理模拟或其他依赖，不能安全回写。"
             case .budget: return "改动超过写回上限。请减少同时修改的轨道或帧数。"
-            case .time: return "仅支持整帧键和原整数帧率。片尾可延长至 120 秒，不能缩短、变速或改第 0 帧。"
+            case .time: return "请保留原帧率并使用整帧键。支持整数帧率和 23.976、29.97、59.94。片尾可延长至 120 秒，不能缩短、变速或改第 0 帧。"
             case .order: return "只可重排同一父级内连续的普通矢量层。请检查切换层、遮罩、排序动画、外部引用或物理依赖。"
             case .tail: return "原件含片尾以外的键、固定回放范围、外部素材、物理或其他时间依赖，不能安全延长。请在桌面端核对。"
             case .verification: return "重新解码后与本地改动不符，未提供副本。"
@@ -65,10 +65,10 @@ final class MohoOverlay {
     private init(_ project: Project, _ json: Data, _ doc: Obj) throws {
         guard let settings = doc["project_data"] as? Obj, let a = Self.integer(settings["start_frame"]),
               let b = Self.integer(settings["end_frame"]), (1...1_000_000).contains(a), a <= b,
-              project.isIntegerFrameRate, Self.integer(settings["fps"]) == project.fps,
+              Self.matchesClock(settings["fps"],project.frameClock),
               project.duration > 0, project.duration <= 120 else { throw Failure.time }
-        let count = Int((project.duration * Double(project.fps)).rounded())
-        guard count >= b-a+1, a+count-1 <= 1_000_000, project.frameClock.seconds(count) == project.duration
+        guard let count = project.frameClock.count(seconds:project.duration),
+              count >= b-a+1, a+count-1 <= 1_000_000, project.frameClock.seconds(count) == project.duration
         else { throw Failure.time }
         p = project; start = a; sourceEnd = b; end = a+count-1
         expectedLayerIDs = project.layers.map(\.id)
@@ -91,7 +91,7 @@ final class MohoOverlay {
         let archive = try MohoExchange.archive(result)
         var decoded = try MohoExchange.decode(archive, name: project.name)
         guard decoded.version == version, decoded.project.layers.map(\.id) == plan.expectedLayerIDs,
-              decoded.project.duration == project.duration, decoded.project.fps == project.fps,
+              decoded.project.duration == project.duration, decoded.project.frameClock == project.frameClock,
               decoded.project.bones.count == project.bones.count else { throw Failure.verification }
         // Channel checks use the editor's original storage indices, not the
         // physical order in the returned document. Check identity and painter
@@ -215,6 +215,14 @@ final class MohoOverlay {
         return number as? Int
     }
 
+    /// Do not let the reader's integer fallback legitimize an arbitrary
+    /// decimal rate. The source FPS token itself is never re-serialized.
+    private static func matchesClock(_ value: Any?, _ clock: FrameClock) -> Bool {
+        guard clock.denominator != 1 else { return integer(value) == clock.nominal }
+        guard let source = value as? Double else { return false }
+        return MohoReader.fractionalClock(source) == clock
+    }
+
     private static func off(_ value: Any?) -> Bool {
         guard let value else { return true }
         guard let n = value as? NSNumber else { return false }
@@ -325,7 +333,7 @@ final class MohoOverlay {
 
     private func prepare(_ base: Project, _ doc: Obj) throws {
         guard base.canvasWidth == p.canvasWidth, base.canvasHeight == p.canvasHeight,
-              base.fps == p.fps, base.layers.map(\.id) == p.layers.map(\.id),
+              base.frameClock == p.frameClock, base.layers.map(\.id) == p.layers.map(\.id),
               base.bones.count == p.bones.count, let rows = doc["layers"] as? [Obj] else { throw Failure.structure }
         try collect(rows, path: ["layers"])
         guard sourceBones.count == p.bones.count else { throw Failure.structure }
@@ -398,11 +406,11 @@ final class MohoOverlay {
         guard sampledFrames <= 64_000 else { throw Failure.budget }
     }
 
-    private func verify(_ tracks: [Track], against read: [Track], count: Int, fps: Int) throws {
+    private static func verify(_ tracks: [Track], against read: [Track], count: Int, clock: FrameClock) throws {
         guard read.count == tracks.count else { throw Failure.verification }
         for (t,r) in zip(tracks,read) {
             for f in 0..<count {
-                let time = Double(f)/Double(fps)
+                let time = clock.seconds(f)
                 guard abs(t.value(at: time) - r.value(at: time)) <= 1e-6 else { throw Failure.verification }
             }
         }
@@ -416,20 +424,19 @@ final class MohoOverlay {
                   track.defaultValue.isFinite else { throw Failure.invalidTrack }
             var last = -1.0
             for key in track.keys {
-                let slot = key.time * Double(p.fps)
+                let slot = key.time * p.frameRate
                 guard key.value.isFinite, key.editorialLabel == nil else { throw Failure.invalidTrack }
                 guard slot.isFinite, slot >= 0, slot.rounded() < Double(frameCount), abs(slot.rounded()-slot) <= 1e-6,
                       slot > last else { throw Failure.time }
                 last = slot
             }
         }
-        let values = try (0..<frameCount).map { try value(Double($0)/Double(p.fps)) }
+        let values = try (0..<frameCount).map { try value(p.frameClock.seconds($0)) }
         try replace(channel,kind:kind,path:path,frames:Array(start...end),values:values)
         changes.append("\(label) · \(frameCount) 帧")
-        let count = frameCount, fps = p.fps
-        checks.append { [weak self] copy in
-            guard let self else { throw Failure.verification }
-            try self.verify(tracks, against: read(copy), count: count, fps: fps)
+        let count = frameCount, clock = p.frameClock
+        checks.append { copy in
+            try Self.verify(tracks, against: read(copy), count: count, clock: clock)
         }
     }
 
@@ -508,14 +515,14 @@ final class MohoOverlay {
             let names = new.childIDs.compactMap { p.layer($0)?.name }
             guard (raw["layers"] as? [Obj])?.compactMap({ $0["name"] as? String }) == names else { throw Failure.structure }
             _ = try MohoSwitch.index(names)
-            let rows = try MohoSwitch.entries(b.switchIndex,names:names,fps:p.fps,end:frameCount,exact:true).rows
+            let rows = try MohoSwitch.entries(b.switchIndex,names:names,fps:p.fps,end:frameCount,
+                                              exact:true,denominator:p.frameRateDenominator).rows
             try reserve(frameCount)
             try replace(raw["switch_keys"],kind:"String",path:path+["switch_keys"],
                         frames:rows.map { $0.frame+start-1 },values:rows.map(\.name))
-            let count = frameCount, fps = p.fps
-            checks.append { [weak self] copy in
-                guard let self else { throw Failure.verification }
-                try self.verify([b.switchIndex],against:[copy.layers[i].anim.switchIndex],count:count,fps:fps)
+            let count = frameCount, clock = p.frameClock
+            checks.append { copy in
+                try Self.verify([b.switchIndex],against:[copy.layers[i].anim.switchIndex],count:count,clock:clock)
             }
             changes.append(prefix+"切换曝光 · \(rows.count) 键")
         }
@@ -620,10 +627,10 @@ final class MohoOverlay {
             }
             let keys = after.paintStyle?.keys ?? []
             guard keys.count <= 510 else { throw Failure.budget }
-            let fps = p.fps
+            let clock = p.frameClock
             var slots = Set([0])
             for k in keys {
-                let f = k.time * Double(fps)
+                let f = k.time * clock.rate
                 guard f.isFinite, abs(f.rounded()-f) < 1e-6, f >= 0, f.rounded() < Double(frameCount) else { throw Failure.time }
                 slots.insert(Int(f.rounded()))
             }
@@ -633,7 +640,7 @@ final class MohoOverlay {
                 s.paintStyle?.sample(at:t).fromHex ?? s.gradient?.fromHex ?? s.fillHex
             }
             let values: [Obj] = try offsets.map { f in
-                let hex = color(after,Double(f)/Double(fps))
+                let hex = color(after,clock.seconds(f))
                 guard [7,9].contains(hex.utf8.count), hex.first == "#", hex.dropFirst().allSatisfy({ $0.isHexDigit })
                 else { throw Failure.invalidTrack }
                 let c = HexColor.parse(hex)
@@ -650,7 +657,7 @@ final class MohoOverlay {
             checks.append { copy in
                 guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j) else { throw Failure.verification }
                 for f in 0..<count {
-                    let t = Double(f)/Double(fps)
+                    let t = clock.seconds(f)
                     guard HexColor.parse(color(after,t)) == HexColor.parse(color(shapes[j],t)) else { throw Failure.verification }
                 }
             }
@@ -750,7 +757,7 @@ final class MohoOverlay {
         guard list.count <= 4095 else { throw Failure.budget }
         var frames = [Int]()
         for m in list {
-            let t = m.time * Double(p.fps)
+            let t = m.time * p.frameRate
             guard t.isFinite, t >= 0, t.rounded() < Double(frameCount), abs(t.rounded()-t) <= 1e-6,
                   start + Int(t.rounded()) > (frames.last ?? 0), !m.name.isEmpty, m.name.count <= 256,
                   m.colorHex == "#FF9F0A" else { throw Failure.time }

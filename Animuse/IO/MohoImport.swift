@@ -50,6 +50,14 @@ final class MohoReader {
         return (value as? Bool) == true
     }
 
+    /// Both read and source-preserving write must recognize exactly the
+    /// same 1001-based rates, including their rounded UI spellings.
+    static func fractionalClock(_ fps: Double) -> FrameClock? {
+        FrameClock.presets.first {
+            $0.denominator == 1001 && (abs($0.rate-fps) <= 1e-8 || Double($0.display) == fps)
+        }
+    }
+
     func read(_ doc: Obj, version: Int, name: String) throws -> MohoExchange.Draft {
         guard let data = doc["project_data"] as? Obj,
               let w = data["width"] as? Int, let h = data["height"] as? Int,
@@ -63,9 +71,7 @@ final class MohoReader {
         project.canvasWidth = Double(w); project.canvasHeight = Double(h)
         // Accept the three canonical SMPTE fractions and their usual rounded
         // UI spellings. Never treat a rounded decimal as the physical clock.
-        if let clock = FrameClock.presets.first(where: {
-            $0.denominator == 1001 && (abs($0.rate-fps) <= 1e-8 || Double($0.display) == fps)
-        }) {
+        if let clock = Self.fractionalClock(fps) {
             try project.setFrameRate(numerator:clock.numerator,denominator:clock.denominator)
             if fps != clock.rate { notes.insert("帧率按 \(clock.label) fps 解读，保留帧号。") }
         } else {

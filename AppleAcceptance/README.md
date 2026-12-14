@@ -7,7 +7,7 @@ python3 AppleAcceptance/run.py --list
 python3 AppleAcceptance/run.py
 ```
 
-第二条命令会在临时目录生成专用测试工程，启动全新 iPhone 模拟器，运行 6 项宿主 XCTest 和 2 项界面测试，结束时只清理本次创建的模拟器。原工程、个人模拟器及生产 App 的 Bundle ID 不变。也可以运行：
+第二条命令会在临时目录生成专用测试工程，启动全新 iPhone 模拟器，按当前清单运行宿主 XCTest 与界面测试，结束时只清理本次创建的模拟器。原工程、个人模拟器及生产 App 的 Bundle ID 不变。也可以运行：
 
 ```bash
 python3 AppleAcceptance/run.py --ipad
@@ -23,11 +23,11 @@ python3 AppleAcceptance/run.py --ios-major 17 \
   --case AnimuseNativeTests/NativeAcceptanceTests/testMP4AndThreeCutReelDecodeWithAudioGaps
 ```
 
-票据的 `selection` 区分 `focused`、`smoke`（默认 8 项）和 `extended`。单项通过只确认所选用例；不能替全部 Apple 项目或完整 Moho 迁移代签。
+票据的 `selection` 区分 `focused`、`smoke`（默认清单）和 `extended`。单项通过只确认所选用例；不能替全部 Apple 项目或完整 Moho 迁移代签。
 
 ## 没有本机 Mac：可在私有 GitHub 仓库手动跑模拟器
 
-将源码合入你自己的仓库后，可以在 Actions 选择 **Apple acceptance (source candidate)**，手动运行 iPhone 或 iPad 模拟器。源码包含此流程，但没有推送、启动或登录 GitHub。工作流选择 Xcode 26.3，权限只读，使用隔离测试 app，不读 API Key，不签名/发布，保存 14 天的测试日志和结果包。仓库为公开时要先检查工作流运行日志、工件的可见范围，只使用合成验收素材。自托管或缺少 Xcode/Metal 的环境应使用本机验收；模拟器成绩不能替代真机。参考 [GitHub 托管的 macOS 15 软件清单](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)。
+将源码合入你自己的仓库后，可以在 Actions 选择 **Apple acceptance (source candidate)**，手动运行 iPhone 或 iPad 模拟器。选择平台与测试范围，不会自动执行或发布 App。工作流选择 Xcode 26.3，权限只读，使用隔离测试 app，不读 API Key，不签名/发布，保存 14 天的测试日志和结果包。仓库为公开时要先检查工作流运行日志、工件的可见范围，只使用合成验收素材。自托管或缺少 Xcode/Metal 的环境应使用本机验收；模拟器成绩不能替代真机。参考 [GitHub 托管的 macOS 15 软件清单](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)。
 
 ## 真机，不覆盖自己的 App
 
@@ -43,7 +43,7 @@ python3 AppleAcceptance/run.py --device "$TEST_UDID" --team "$TEAM_ID" --bundle 
 
 每次运行在 `build/apple-acceptance/<本次编号>/` 留下独立的 `xcodebuild.log`、`tests.xcresult`、结果树和 `receipt.json`。在 Xcode 中打开 `tests.xcresult` 查看失败步骤、界面截图、可编辑测试工程包与 4 秒测试片附件。日志及结果包可能含本地路径和设备标识，只保存在本机，分享前请先检查。环境预检失败时不会生成虚假的测试结果。
 
-只有 xcodebuild 成功、结果树中**所选每一项恰好通过一次**、没有跳过/预期失败、目标设备与平台匹配、期间源码和工程配置未改变，才写入 PASS。缺少检查项、结果结构不兼容、超时或找不到设备均不会判通过。真机与模拟器的结果**分别记录**。不要仅凭编译成功、截图、附件文件名、UI 的“分享”按钮或票据里的帧数作判断。
+只有 xcodebuild 成功、结果树中**所选每一项恰好通过一次**、没有跳过/预期失败、目标设备与平台匹配、隔离副本在构建前与记录的源码哈希相符，且期间源码和隔离工程配置未改变，才写入 PASS。缺少检查项、结果结构不兼容、超时或找不到设备均不会判通过。真机与模拟器的结果**分别记录**。不要仅凭编译成功、截图、附件文件名、UI 的“分享”按钮或票据里的帧数作判断。
 
 | 测试 | 核对内容 |
 |---|---|
