@@ -18,7 +18,7 @@ struct SceneReferencesView: View {
 
     private var candidates: [DocumentLibrary.DocSummary] { docs.filter { $0.id != vm.docID } }
 
-    var body: some View {
+    @ViewBuilder private var referenceList: some View {
         List {
             addSource
             if let preview { sourceSelection(preview) }
@@ -56,6 +56,10 @@ struct SceneReferencesView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+
+    @ViewBuilder private var referenceEditors: some View {
+        referenceList
         .navigationTitle("工程引用")
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden)
@@ -67,6 +71,10 @@ struct SceneReferencesView: View {
         .onDisappear { stop() }
         .refreshable { await MainActor.run { reload() } }
         .onChange(of: vm.docID) { _, _ in stop(); preview = nil; request = nil; pendingAuto = nil; reload() }
+    }
+
+    var body: some View {
+        referenceEditors
         .confirmationDialog("确认操作", isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } }),
                             titleVisibility: .visible, presenting: request) { item in
             Button(item.label) { run(item) }
@@ -264,7 +272,12 @@ private struct ReferencePlacementSheet: View {
     @EnvironmentObject private var vm:AppModel
     @Environment(\.dismiss) private var dismiss
     let link:LinkedScene
-    @State private var seconds = "", x = "", y = "", scale = "", angle = "", alpha = ""
+    @State private var seconds = ""
+    @State private var x = ""
+    @State private var y = ""
+    @State private var scale = ""
+    @State private var angle = ""
+    @State private var alpha = ""
     @State private var failure = ""
     @State private var epoch:UUID?
     @State private var start = 0
@@ -326,9 +339,17 @@ private struct PlateEditingSheet: View {
     let link: LinkedScene?
     @State private var epoch: UUID?
     @State private var revision = 0
-    @State private var sourceSet: UUID?, sourceLight: UUID?, targetSet: UUID?, targetLight: UUID?
-    @State private var offset = "0", seconds = "0", x = "0.5", y = "0.5", radius = "0.6"
-    @State private var hex = "#FFAB53", gain = "1"
+    @State private var sourceSet: UUID?
+    @State private var sourceLight: UUID?
+    @State private var targetSet: UUID?
+    @State private var targetLight: UUID?
+    @State private var offset = "0"
+    @State private var seconds = "0"
+    @State private var x = "0.5"
+    @State private var y = "0.5"
+    @State private var radius = "0.6"
+    @State private var hex = "#FFAB53"
+    @State private var gain = "1"
     @State private var failure = ""
     @State private var pending: ReferenceShelf.PlateEdit?
 

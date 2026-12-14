@@ -3,11 +3,14 @@ import SwiftUI
 struct PhotographicDepthControl: View {
     @EnvironmentObject private var vm: AppModel
     @State private var open = false
-    @State private var f = "50", aperture = "2.8", sensor = "36"
+    @State private var f = "50"
+    @State private var aperture = "2.8"
+    @State private var sensor = "36"
     @State private var errorMessage = ""
     @State private var keyEase = Easing.easeInOut
     @State private var blades = -1
-    @State private var angle = 0.0, squeeze = 1.0
+    @State private var angle = 0.0
+    @State private var squeeze = 1.0
     private var saved: PhotographicDefocus? { vm.project.camera.multiplane?.photoDefocus }
     private var footprint: CineIris.Footprint {
         CineIris(blades:blades,angle:angle,squeeze:squeeze).footprint()

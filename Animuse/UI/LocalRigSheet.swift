@@ -7,7 +7,9 @@ struct LocalRigSheet: View {
     @State private var epoch: UUID?
     @State private var name = ""
     @State private var positions = "60,100\n108,100\n145,77"
-    @State private var x = "", y = "", radius = "70"
+    @State private var x = ""
+    @State private var y = ""
+    @State private var radius = "70"
     @State private var message = ""
     @State private var committing = false
     @State private var freehand = true

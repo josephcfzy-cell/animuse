@@ -189,7 +189,7 @@ struct LiveCastSheet: View {
     }
 
     @ViewBuilder private func review(_ draft: LiveCast.Draft) -> some View {
-        Section(m.origin) {
+        Section {
             Text("\(draft.clips.count) 位角色 · \(draft.frames) 帧 · \(draft.keyCount) 个关键帧")
                 .accessibilityIdentifier("cast.stats")
             HStack {
@@ -210,7 +210,7 @@ struct LiveCastSheet: View {
                     }
                 }
             }
-        } footer: {
+        } header: { Text(m.origin) } footer: {
             Text(m.standalone ? "仅在内置演员上播放，不会写入当前工程。拨杆动作映射到左上臂。" :
                     "开关只影响试听。补录只启动该轨的输入，完整录一遍，其余轨保留。写入后可在动作库编辑各轨关键帧，全部写入可一步撤销。")
         }

@@ -5,7 +5,8 @@ struct ActionCycleSheet:View {
     @Environment(\.dismiss) private var dismiss
     let actionID:UUID
     @State private var mode=ActionInstance.CycleMode.loop
-    @State private var rate="1",phase="0"
+    @State private var rate="1"
+    @State private var phase="0"
     @State private var reverse=false
     @State private var failure=""
     @State private var epoch:UUID?

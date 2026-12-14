@@ -86,144 +86,152 @@ struct LayersPanel: View {
         } else { Text("请先复制顶层图层或组") }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                if vm.project.canRestoreLayerComp {
-                    Button("组合预览 · 还原") {
-                        do { try vm.editLayerComp(.restore) }
-                        catch { vm.showToast(error.localizedDescription, error: true) }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("layers.restoreComp")
-                } else {
-                    Label2(text: "图层 · 点眼睛切换显隐")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Menu {
-                    Button("查找制作图层…") { showProductionFinder = true }
-                        .accessibilityIdentifier("production.find.open")
-                    if groupPick && !picked.isEmpty {
-                        Button("批量标注所选图层…") { openProduction(picked) }
-                        if let primaryPick, vm.canvasSnap != .off {
-                            Button("按主选对齐画布网格或角度…") {
-                                do { try vm.alignLayersToCanvas(picked,primary:primaryPick) }
-                                catch { vm.showToast(error.localizedDescription,error:true) }
-                            }.accessibilityIdentifier("canvas.snap.group")
-                        }
-                    } else if let current = vm.selection.layerID {
-                        Button("编辑当前图层标注…") { openProduction([current]) }
-                    }
-                } label: {
-                    Image(systemName: "magnifyingglass").frame(width: 32, height: 32)
-                }.accessibilityLabel("制作图层管理").accessibilityIdentifier("production.menu")
-                Button { toggleGroup() } label: {
-                    Image(systemName: groupPick ? "checkmark.square.fill" : "checkmark.square")
-                        .frame(width: 34, height: 32)
-                        .foregroundStyle(groupPick ? Theme.accent : Theme.secondary)
-                }.buttonStyle(.plain)
-                    .accessibilityLabel(groupPick ? "退出多选" : "多选图层")
-                    .accessibilityIdentifier("layers.batch.toggle")
-                Button { showComps = true } label: {
-                    Image(systemName: vm.project.canRestoreLayerComp ? "square.3.layers.3d.top.filled" : "square.3.layers.3d")
-                        .frame(width: 34, height: 32)
-                        .foregroundStyle(vm.project.canRestoreLayerComp ? Theme.accent : Theme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("图层组合")
-                .accessibilityIdentifier("layers.comps")
-                Button { animatedOnly.toggle() } label: {
-                    Image(systemName: animatedOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .frame(width: 34, height: 32)
-                        .foregroundStyle(animatedOnly ? Theme.accent : Theme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(animatedOnly ? "显示所有图层" : "仅显示动画图层")
-                .accessibilityIdentifier("layers.filterAnimated")
-                Menu {
-                    if vm.branchClipboard != nil {
-                        Menu("粘贴分支（当前窗口）") { branchPasteButtons }
-                    }
-                    Menu("添加角色") {
-                        Button("Blob") { vm.addCharacter(CharacterSpec(preset: .blob, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                        Button("Robot") { vm.addCharacter(CharacterSpec(preset: .robot, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                        Button("Cat") { vm.addCharacter(CharacterSpec(preset: .cat, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
-                    }
-                    Menu("添加道具") {
-                        ForEach(PropFactory.names, id: \.self) { n in
-                            Button(PropFactory.labels[n] ?? n) { vm.addProp(n) }
-                        }
-                    }
-                    Menu("添加粒子") {
-                        Button("雨") { vm.addParticles("rain") }
-                        Button("雪") { vm.addParticles("snow") }
-                        Button("星星") { vm.addParticles("stars") }
-                        Button("彩纸") { vm.addParticles("confetti") }
-                        Button("气泡") { vm.addParticles("bubbles") }
-                        Button("爱心") { vm.addParticles("hearts") }
-                        Button("萤火") { vm.addParticles("fireflies") }
-                    }
-                    Button("绘制几何形状…") {
-                        geometryDraft = GeometryDraft(project: vm.project, document: vm.documentEpoch, revision: vm.revision)
-                    }
-                        .accessibilityIdentifier("geometry.open")
-                    Button("添加文字…") { inputText = ""; showText = true }
-                    Button("导入 SVG / 路径数据…") { inputText = ""; showSVG = true }
-                    Divider()
-                    Button("专用图层 · 骨骼 / 音频 / 视频 / 注记 / 三维…") {
-                        vm.selectLayer(nil); showStageLanes = true
-                    }.accessibilityIdentifier("stage.open")
-                    Button("三维网格 · OBJ / 矢量挤出…") { showMeshStage = true }
-                        .accessibilityIdentifier("mesh.open")
-                    Button("导入 PSD（分层）…") { startPSD(.init(.psd)) }
-                        .accessibilityIdentifier("layers.importPSD")
-                    if !StudioMedia.psdBatches(in:vm.project).isEmpty {
-                        Menu("刷新 PSD 图稿") {
-                            ForEach(StudioMedia.psdBatches(in:vm.project).indices,id:\.self) { i in
-                                Button("第 \(i+1) 批…") { startPSD(.init(.psdUpdate,i+1)) }
-                            }
-                        }.accessibilityIdentifier("layers.refreshPSD")
-                        Menu("合并 PSD 图层") {
-                            ForEach(StudioMedia.psdBatches(in:vm.project).indices,id:\.self) { i in
-                                Button("第 \(i+1) 批 · 新增与排序…") { startPSD(.init(.psdMerge,i+1)) }
-                            }
-                        }.accessibilityIdentifier("layers.mergePSD")
-                        Menu("合并 PSD 并归档移除层") {
-                            ForEach(StudioMedia.psdBatches(in:vm.project).indices,id:\.self) { i in
-                                Button("第 \(i+1) 批 · 保留在隐藏组…") { startPSD(.init(.psdArchive,i+1)) }
-                            }
-                        }.accessibilityIdentifier("layers.archivePSD")
-                    }
-                    Button("导入 EXR（转为 8 位 sRGB 图层）…") {
-                        exrEpoch = vm.documentEpoch
-                        exrRevision = vm.revision
-                        showEXR = true
-                    }
-                    .accessibilityIdentifier("layers.importEXR")
-                    Button("导入图片序列（逐帧）…") { showSequence = true }
-                    Button("电影片段 · 导入原声 / 重剪 / 倒放…") {
-                        vm.pause()
-                        movieRequest = nil
-                        movieDraft = MovieDraft(epoch:vm.documentEpoch,revision:vm.revision)
-                    }.accessibilityIdentifier("layers.movie")
-                    Button("导入视频抽帧作参考…") { showVideo = true }
-                    Button("运动跟踪与稳像…") { showTracking = true }
-                        .accessibilityIdentifier("tracking.open")
-                    Button("为未绑定图层自动搭骨架") { vm.autoRigLooseParts() }
-                    Button("单图自动绑骨（识别四肢）") { vm.autoRigImage() }
-                    Button("布料网格绑骨 3×3（风+碰撞+自碰撞）") { vm.clothRigSelected() }
-                    Button("可撕裂布料（拉伸过度会撕开）") { vm.clothRigSelected(tear: 8) }
-                } label: {
-                    Image(systemName: "plus").frame(width: 34, height: 32)
-                }
-                .accessibilityLabel("添加")
-                .accessibilityIdentifier("layers.add")
-                PhotosPicker(selection: $photoItem, matching: .images) {
-                    Image(systemName: "photo.badge.plus").frame(width: 34, height: 32)
+    @ViewBuilder private var creationMenu: some View {
+        Menu {
+            if vm.branchClipboard != nil {
+                Menu("粘贴分支（当前窗口）") { branchPasteButtons }
+            }
+            Menu("添加角色") {
+                Button("Blob") { vm.addCharacter(CharacterSpec(preset: .blob, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
+                Button("Robot") { vm.addCharacter(CharacterSpec(preset: .robot, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
+                Button("Cat") { vm.addCharacter(CharacterSpec(preset: .cat, position: Vec2(vm.project.canvasWidth / 2, vm.project.canvasHeight * 0.78))) }
+            }
+            Menu("添加道具") {
+                ForEach(PropFactory.names, id: \.self) { n in
+                    Button(PropFactory.labels[n] ?? n) { vm.addProp(n) }
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 6)
+            Menu("添加粒子") {
+                Button("雨") { vm.addParticles("rain") }
+                Button("雪") { vm.addParticles("snow") }
+                Button("星星") { vm.addParticles("stars") }
+                Button("彩纸") { vm.addParticles("confetti") }
+                Button("气泡") { vm.addParticles("bubbles") }
+                Button("爱心") { vm.addParticles("hearts") }
+                Button("萤火") { vm.addParticles("fireflies") }
+            }
+            Button("绘制几何形状…") {
+                geometryDraft = GeometryDraft(project: vm.project, document: vm.documentEpoch, revision: vm.revision)
+            }
+                .accessibilityIdentifier("geometry.open")
+            Button("添加文字…") { inputText = ""; showText = true }
+            Button("导入 SVG / 路径数据…") { inputText = ""; showSVG = true }
+            Divider()
+            Button("专用图层 · 骨骼 / 音频 / 视频 / 注记 / 三维…") {
+                vm.selectLayer(nil); showStageLanes = true
+            }.accessibilityIdentifier("stage.open")
+            Button("三维网格 · OBJ / 矢量挤出…") { showMeshStage = true }
+                .accessibilityIdentifier("mesh.open")
+            Button("导入 PSD（分层）…") { startPSD(.init(.psd)) }
+                .accessibilityIdentifier("layers.importPSD")
+            if !StudioMedia.psdBatches(in:vm.project).isEmpty {
+                Menu("刷新 PSD 图稿") {
+                    ForEach(StudioMedia.psdBatches(in:vm.project).indices,id:\.self) { i in
+                        Button("第 \(i+1) 批…") { startPSD(.init(.psdUpdate,i+1)) }
+                    }
+                }.accessibilityIdentifier("layers.refreshPSD")
+                Menu("合并 PSD 图层") {
+                    ForEach(StudioMedia.psdBatches(in:vm.project).indices,id:\.self) { i in
+                        Button("第 \(i+1) 批 · 新增与排序…") { startPSD(.init(.psdMerge,i+1)) }
+                    }
+                }.accessibilityIdentifier("layers.mergePSD")
+                Menu("合并 PSD 并归档移除层") {
+                    ForEach(StudioMedia.psdBatches(in:vm.project).indices,id:\.self) { i in
+                        Button("第 \(i+1) 批 · 保留在隐藏组…") { startPSD(.init(.psdArchive,i+1)) }
+                    }
+                }.accessibilityIdentifier("layers.archivePSD")
+            }
+            Button("导入 EXR（转为 8 位 sRGB 图层）…") {
+                exrEpoch = vm.documentEpoch
+                exrRevision = vm.revision
+                showEXR = true
+            }
+            .accessibilityIdentifier("layers.importEXR")
+            Button("导入图片序列（逐帧）…") { showSequence = true }
+            Button("电影片段 · 导入原声 / 重剪 / 倒放…") {
+                vm.pause()
+                movieRequest = nil
+                movieDraft = MovieDraft(epoch:vm.documentEpoch,revision:vm.revision)
+            }.accessibilityIdentifier("layers.movie")
+            Button("导入视频抽帧作参考…") { showVideo = true }
+            Button("运动跟踪与稳像…") { showTracking = true }
+                .accessibilityIdentifier("tracking.open")
+            Button("为未绑定图层自动搭骨架") { vm.autoRigLooseParts() }
+            Button("单图自动绑骨（识别四肢）") { vm.autoRigImage() }
+            Button("布料网格绑骨 3×3（风+碰撞+自碰撞）") { vm.clothRigSelected() }
+            Button("可撕裂布料（拉伸过度会撕开）") { vm.clothRigSelected(tear: 8) }
+        } label: {
+            Image(systemName: "plus").frame(width: 34, height: 32)
+        }
+        .accessibilityLabel("添加")
+        .accessibilityIdentifier("layers.add")
+    }
+
+    @ViewBuilder private var layerHeader: some View {
+        HStack(spacing: 12) {
+            if vm.project.canRestoreLayerComp {
+                Button("组合预览 · 还原") {
+                    do { try vm.editLayerComp(.restore) }
+                    catch { vm.showToast(error.localizedDescription, error: true) }
+                }
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("layers.restoreComp")
+            } else {
+                Label2(text: "图层 · 点眼睛切换显隐")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Menu {
+                Button("查找制作图层…") { showProductionFinder = true }
+                    .accessibilityIdentifier("production.find.open")
+                if groupPick && !picked.isEmpty {
+                    Button("批量标注所选图层…") { openProduction(picked) }
+                    if let primaryPick, vm.canvasSnap != .off {
+                        Button("按主选对齐画布网格或角度…") {
+                            do { try vm.alignLayersToCanvas(picked,primary:primaryPick) }
+                            catch { vm.showToast(error.localizedDescription,error:true) }
+                        }.accessibilityIdentifier("canvas.snap.group")
+                    }
+                } else if let current = vm.selection.layerID {
+                    Button("编辑当前图层标注…") { openProduction([current]) }
+                }
+            } label: {
+                Image(systemName: "magnifyingglass").frame(width: 32, height: 32)
+            }.accessibilityLabel("制作图层管理").accessibilityIdentifier("production.menu")
+            Button { toggleGroup() } label: {
+                Image(systemName: groupPick ? "checkmark.square.fill" : "checkmark.square")
+                    .frame(width: 34, height: 32)
+                    .foregroundStyle(groupPick ? Theme.accent : Theme.secondary)
+            }.buttonStyle(.plain)
+                .accessibilityLabel(groupPick ? "退出多选" : "多选图层")
+                .accessibilityIdentifier("layers.batch.toggle")
+            Button { showComps = true } label: {
+                Image(systemName: vm.project.canRestoreLayerComp ? "square.3.layers.3d.top.filled" : "square.3.layers.3d")
+                    .frame(width: 34, height: 32)
+                    .foregroundStyle(vm.project.canRestoreLayerComp ? Theme.accent : Theme.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("图层组合")
+            .accessibilityIdentifier("layers.comps")
+            Button { animatedOnly.toggle() } label: {
+                Image(systemName: animatedOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .frame(width: 34, height: 32)
+                    .foregroundStyle(animatedOnly ? Theme.accent : Theme.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(animatedOnly ? "显示所有图层" : "仅显示动画图层")
+            .accessibilityIdentifier("layers.filterAnimated")
+            creationMenu
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                Image(systemName: "photo.badge.plus").frame(width: 34, height: 32)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+
+    @ViewBuilder private var layerContents: some View {
+        VStack(spacing: 0) {
+            layerHeader
             if groupPick { batchControls }
             let index = animatedOnly ? AnimatedLayerIndex(vm.project) : nil
             let visible = vm.project.sortedLayers.filter { index?.listed.contains($0.id) ?? true }
@@ -239,6 +247,10 @@ struct LayersPanel: View {
             assetsSection.padding(.horizontal, 12).padding(.vertical, 6)
             .scrollContentBackground(.hidden)
         }
+    }
+
+    @ViewBuilder private var inspectorSheets: some View {
+        layerContents
         .sheet(item: $outlineDraft) { source in
             VectorOutlineSheet(source: source)
         }
@@ -268,6 +280,10 @@ struct LayersPanel: View {
         .sheet(item: $patchLayer) { target in
             JointPatchSheet(layerID: target.id).environmentObject(vm)
         }
+    }
+
+    @ViewBuilder private var editingSheets: some View {
+        inspectorSheets
         .fullScreenCover(item:$marquee) { draft in
             LayerMarqueeSheet(draft) { selection in
                 picked = selection.ids; primaryPick = selection.main
@@ -309,6 +325,10 @@ struct LayersPanel: View {
         .sheet(isPresented: $showComps) {
             LayerCompsSheet().environmentObject(vm)
         }
+    }
+
+    @ViewBuilder private var importControls: some View {
+        editingSheets
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             let epoch = vm.documentEpoch
@@ -340,6 +360,10 @@ struct LayersPanel: View {
         .fileImporter(isPresented: $showSequence, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { vm.importSequence(urls: urls, hold: 2) }
         }
+    }
+
+    var body: some View {
+        importControls
         .alert("添加文字", isPresented: $showText) {
             TextField("内容", text: $inputText)
             Button("添加") { if !inputText.isEmpty { vm.addText(inputText) } }

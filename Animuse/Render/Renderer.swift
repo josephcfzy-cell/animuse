@@ -1,5 +1,6 @@
 import Foundation
 import MetalKit
+import QuartzCore
 import simd
 
 /// Metal renderer for skinned 2D cut-out layers. Everything (vector art, images) is a textured mesh
@@ -168,7 +169,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.colorPixelFormat = .bgra8Unorm
         // Same display-referred sRGB contract as texture upload and export.
         // Core Animation handles conversion to the attached display.
-        view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         view.isOpaque = false
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         // AppModel already publishes the playback clock. A second continuous display

@@ -30,7 +30,8 @@ struct VectorAuthoringSheet: View {
     @State private var role = PointRef.Role.anchor
     @State private var link = VectorAuthoring.Link.free
     @State private var keyed = false
-    @State private var x = "", y = ""
+    @State private var x = ""
+    @State private var y = ""
     @State private var amount = 0.5
     @State private var split = 0.5
     @State private var samples:[Vec2] = []

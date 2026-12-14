@@ -6,7 +6,10 @@ struct LayerBatchSheet: View {
     let ids: [UUID]
     let primary: UUID
 
-    @State private var dx = "0", dy = "0", degrees = "0", scale = "1"
+    @State private var dx = "0"
+    @State private var dy = "0"
+    @State private var degrees = "0"
+    @State private var scale = "1"
     @State private var staged: Staged?
     @State private var status = ""
     private struct Staged {

@@ -133,8 +133,9 @@ struct CurveHandlePad: View {
     }
     private func moved(_ drag: DragGesture.Value, size: CGSize) -> (Vec2,Vec2) {
         let pt = drag.location, start = drag.startLocation
-        let p = Vec2(max(0,min(1,(pt.x - 10) / max(1,size.width - 20))),
-                     max(-1,min(2,2 - 3 * (pt.y - 10) / max(1,size.height - 20))))
+        let x = (Double(pt.x) - 10) / max(1, Double(size.width) - 20)
+        let y = (Double(pt.y) - 10) / max(1, Double(size.height) - 20)
+        let p = Vec2(max(0, min(1, x)), max(-1, min(2, 2 - 3 * y)))
         let first = pos(a,size), second = pos(b,size)
         let near = hypot(start.x - first.x,start.y - first.y) <= hypot(start.x - second.x,start.y - second.y)
         return near ? (p,b) : (a,p)

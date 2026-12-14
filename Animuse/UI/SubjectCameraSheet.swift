@@ -7,7 +7,12 @@ struct SubjectCameraSheet: View {
     @State private var chosen=Set<UUID>()
     @State private var mode=SubjectCameraCue.Mode.frame
     @State private var motion=SubjectCameraCue.Motion.steady
-    @State private var a="",b="",margin="0.15",look="0.08",smooth="0.12",blend="0.18"
+    @State private var a=""
+    @State private var b=""
+    @State private var margin="0.15"
+    @State private var look="0.08"
+    @State private var smooth="0.12"
+    @State private var blend="0.18"
     @State private var status=""
     @State private var epoch:UUID?
     private var windows:[SubjectCameraCue] { vm.project.camera.subjectCues ?? [] }

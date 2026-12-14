@@ -77,7 +77,7 @@ struct ShortFilmSheet: View {
         draft?.shots.contains { !$0.narration.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
     }
 
-    var body: some View {
+    @ViewBuilder private var storyScreen: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -108,6 +108,10 @@ struct ShortFilmSheet: View {
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(busy || unsaved)
+    }
+
+    @ViewBuilder private var storyInputs: some View {
+        storyScreen
         .onChange(of: brief) { _, _ in copied = false }
         .onChange(of: seconds) { _, _ in copied = false }
         .onChange(of: format) { _, _ in copied = false }
@@ -116,6 +120,10 @@ struct ShortFilmSheet: View {
         .onChange(of: narrate) { _, enabled in if !enabled { useMiMo = false; miMoApproval = nil } }
         .onChange(of: vm.miMoConfigurationVersion) { _, _ in miMoApproval = nil }
         .sheet(isPresented: $showMiMoSettings, onDismiss: resumePreview) { MiMoVoiceSettings().environmentObject(vm) }
+    }
+
+    @ViewBuilder private var storyPreview: some View {
+        storyInputs
         .onChange(of: draft) { _, value in
             copiedDraft = false
             clearMotion()
@@ -136,6 +144,10 @@ struct ShortFilmSheet: View {
             if phase == .active { resumePreview() }
         }
         .onDisappear { stopWork() }
+    }
+
+    var body: some View {
+        storyPreview
         .alert("无法完成操作", isPresented: Binding(get: { failure != nil },
                                               set: { if !$0 { failure = nil } })) {
             Button("好", role: .cancel) { failure = nil }

@@ -10,17 +10,34 @@ struct CurveStudioSheet: View {
     @State private var time: Double
     @State private var window: ClosedRange<Double>
     @State private var mode = CurveGestureMode.move
-    @State private var add = false, compare = true, snap = true
-    @State private var showChannels = false, askReplace = false, askRemove = false
+    @State private var add = false
+    @State private var compare = true
+    @State private var snap = true
+    @State private var showChannels = false
+    @State private var askReplace = false
+    @State private var askRemove = false
     @State private var name: String
     @State private var problem: String?
-    @State private var from = "0", to: String
-    @State private var shift = "0", stretch = "1", gain = "1", offset = "0"
+    @State private var from = "0"
+    @State private var to: String
+    @State private var shift = "0"
+    @State private var stretch = "1"
+    @State private var gain = "1"
+    @State private var offset = "0"
     @State private var value = "0"
-    @State private var holdFrom = "0", holdTo = "24", holdStep = "2", holdPhase = "0"
-    @State private var c1x = "0.42", c1y = "0", c2x = "0.58", c2y = "1"
-    @State private var cycleSource = "0", cycleEnd = "1"
-    @State private var noiseAmount = "8", noiseFrequency = "4", noiseSeed = "73"
+    @State private var holdFrom = "0"
+    @State private var holdTo = "24"
+    @State private var holdStep = "2"
+    @State private var holdPhase = "0"
+    @State private var c1x = "0.42"
+    @State private var c1y = "0"
+    @State private var c2x = "0.58"
+    @State private var c2y = "1"
+    @State private var cycleSource = "0"
+    @State private var cycleEnd = "1"
+    @State private var noiseAmount = "8"
+    @State private var noiseFrequency = "4"
+    @State private var noiseSeed = "73"
     @State private var operation = Operation.scale
     @FocusState private var typing: Bool
 

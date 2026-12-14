@@ -22,6 +22,54 @@ struct ChainIKSheet: View {
     }
     private var tip: Bone? { vm.project.bone(selected) }
 
+    @ViewBuilder private var chainConfiguration: some View {
+        Section("控制链") {
+            Picker("末端骨骼", selection: $selected) {
+                ForEach(tips) { b in
+                    Text(b.name + (b.ikChain == nil ? "" : " · IK")).tag(Optional(b.id))
+                }
+            }
+            .accessibilityIdentifier("chainIK.tip")
+            if let tip {
+                Stepper("向上包含 \(count) 段", value: $count, in: 3...maxCount(tip))
+                let chain = vm.project.ikJoints(for: tip, length: count)
+                Text(chain.reversed().map(\.name).joined(separator: " → "))
+                    .font(.footnote).foregroundStyle(.secondary)
+                if tip.ikChain?.count != count {
+                    Button(tip.ikChain == nil ? "启用多段 IK" : "应用新链长") {
+                        run(.configure(tip: tip.id, length: count, target: nil))
+                    }
+                    .accessibilityIdentifier("chainIK.configure")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var chainPlayback: some View {
+        if let tip, let cfg = tip.ikChain, let handle = vm.project.bone(tip.ikHandle(at: vm.currentTime)) {
+            let pose = vm.pose
+            preview(tip, handle, cfg, pose)
+            if pose.inactiveBoneIDs.contains(tip.id) || pose.inactiveBoneIDs.contains(handle.id) {
+                Text("此角度未激活。请先移动到该角度有效的帧。").foregroundStyle(.secondary)
+            } else {
+                positionEditor(tip, handle)
+                mixEditor(tip, cfg)
+                switchEditor(tip, cfg, handle)
+            }
+            Button("烘焙为逐帧 FK 旋转") { confirmBake = true }
+                .accessibilityIdentifier("chainIK.bake")
+                .confirmationDialog("将按工程帧率重写本片段内的关节旋转帧并解除多段 IK。保留所有手柄。可撤销。",
+                                    isPresented: $confirmBake, titleVisibility: .visible) {
+                    Button("烘焙为 FK") { bake(tip.id) }
+                }
+            Button("解除多段 IK", role: .destructive) { confirmDetach = true }
+                .confirmationDialog("解除控制并移除本链切换、混合关键帧？所有独立手柄和位移动画都会保留。",
+                                    isPresented: $confirmDetach, titleVisibility: .visible) {
+                    Button("解除控制", role: .destructive) { run(.detach(tip: tip.id)) }
+                }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -29,48 +77,8 @@ struct ChainIKSheet: View {
                     Text("在骨骼面板选择一根根骨骼，连续添加至少两根子骨骼，再选择末端。")
                         .foregroundStyle(.secondary)
                 } else {
-                    Section("控制链") {
-                        Picker("末端骨骼", selection: $selected) {
-                            ForEach(tips) { b in
-                                Text(b.name + (b.ikChain == nil ? "" : " · IK")).tag(Optional(b.id))
-                            }
-                        }
-                        .accessibilityIdentifier("chainIK.tip")
-                        if let tip {
-                            Stepper("向上包含 \(count) 段", value: $count, in: 3...maxCount(tip))
-                            let chain = vm.project.ikJoints(for: tip, length: count)
-                            Text(chain.reversed().map(\.name).joined(separator: " → "))
-                                .font(.footnote).foregroundStyle(.secondary)
-                            if tip.ikChain?.count != count {
-                                Button(tip.ikChain == nil ? "启用多段 IK" : "应用新链长") {
-                                    run(.configure(tip: tip.id, length: count, target: nil))
-                                }
-                                .accessibilityIdentifier("chainIK.configure")
-                            }
-                        }
-                    }
-                    if let tip, let cfg = tip.ikChain, let handle = vm.project.bone(tip.ikHandle(at: vm.currentTime)) {
-                        let pose = vm.pose
-                        preview(tip, handle, cfg, pose)
-                        if pose.inactiveBoneIDs.contains(tip.id) || pose.inactiveBoneIDs.contains(handle.id) {
-                            Text("此角度未激活。请先移动到该角度有效的帧。").foregroundStyle(.secondary)
-                        } else {
-                            positionEditor(tip, handle)
-                            mixEditor(tip, cfg)
-                            switchEditor(tip, cfg, handle)
-                        }
-                        Button("烘焙为逐帧 FK 旋转") { confirmBake = true }
-                            .accessibilityIdentifier("chainIK.bake")
-                            .confirmationDialog("将按工程帧率重写本片段内的关节旋转帧并解除多段 IK。保留所有手柄。可撤销。",
-                                                isPresented: $confirmBake, titleVisibility: .visible) {
-                                Button("烘焙为 FK") { bake(tip.id) }
-                            }
-                        Button("解除多段 IK", role: .destructive) { confirmDetach = true }
-                            .confirmationDialog("解除控制并移除本链切换、混合关键帧？所有独立手柄和位移动画都会保留。",
-                                                isPresented: $confirmDetach, titleVisibility: .visible) {
-                                Button("解除控制", role: .destructive) { run(.detach(tip: tip.id)) }
-                            }
-                    }
+                    chainConfiguration
+                    chainPlayback
                 }
             }
             .disabled(bakeJob != nil)
@@ -100,7 +108,9 @@ struct ChainIKSheet: View {
             .onAppear {
                 let id = vm.selectedBone?.id
                 let related = tips.first { $0.ikChain != nil && $0.ikHandle(at: vm.currentTime) == id }
-                selected = tips.first { $0.id == id }?.id ?? related?.id ?? tips.first { $0.ikChain != nil }?.id ?? tips.first?.id
+                let existing = tips.first { $0.id == id }
+                let active = tips.first { $0.ikChain != nil }
+                selected = existing?.id ?? related?.id ?? active?.id ?? tips.first?.id
                 load()
             }
             .onChange(of: selected) { _, _ in load() }

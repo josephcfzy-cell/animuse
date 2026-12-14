@@ -10,11 +10,21 @@ struct PointGroupSheet: View {
     @State private var useAll = true
     @State private var keyed = true
     @State private var kind: Kind = .affine
-    @State private var sx = "1", sy = "1", sxShear = "0", syShear = "0", rotation = "0"
-    @State private var dx = "0", dy = "0"
+    @State private var sx = "1"
+    @State private var sy = "1"
+    @State private var sxShear = "0"
+    @State private var syShear = "0"
+    @State private var rotation = "0"
+    @State private var dx = "0"
+    @State private var dy = "0"
     @State private var corners = Array(repeating: "", count: 8)
-    @State private var cx = "0", cy = "0", radius = "80", strength = "1"
-    @State private var bendAngle = "45", noiseRadius = "5", noiseSeed = "17"
+    @State private var cx = "0"
+    @State private var cy = "0"
+    @State private var radius = "80"
+    @State private var strength = "1"
+    @State private var bendAngle = "45"
+    @State private var noiseRadius = "5"
+    @State private var noiseSeed = "17"
     @State private var message = ""
     @State private var preview: VectorArt?
     @State private var before: Project?
@@ -22,7 +32,8 @@ struct PointGroupSheet: View {
     @State private var revision = 0
     @State private var previewOp: PointGroupEdit.Operation?
     @State private var previewTime = 0.0
-    @State private var pivotX = "", pivotY = ""
+    @State private var pivotX = ""
+    @State private var pivotY = ""
     @State private var customPivot = false
     @State private var mode: DragMode = .marquee
     @State private var touch: Touch?
@@ -44,91 +55,99 @@ struct PointGroupSheet: View {
         case recover = "局部恢复笔"
     }
 
+    @ViewBuilder private func pointSelection(_ layer: Layer, _ art: VectorArt) -> some View {
+        Section {
+            if art.shapes.count > 1 {
+                Picker("形状", selection: $shape) {
+                    ForEach(art.shapes.indices, id: \.self) { i in Text("形状 \(i)").tag(i) }
+                }
+                .onChange(of: shape) { _, _ in chosen = []; resetPreview(); seedCorners(art) }
+            }
+            Toggle("全部锚点", isOn: $useAll)
+                .onChange(of: useAll) { _, _ in resetPreview(); seedCorners(art) }
+            if kind == .affine {
+                Picker("拖动",selection:$mode) {
+                    ForEach(DragMode.allCases,id:\.self) { t in Text(t.rawValue).tag(t) }
+                }.pickerStyle(.segmented)
+            }
+            plane(art, compare: preview)
+            if kind == .perspective {
+                Text("拖动编号角点调整目标四边形，空白处拖框重选锚点。").font(.caption)
+            } else if kind == .affine {
+                Text("在图中拖动。缩放和斜切以支点为轴；旋转沿支点画弧。").font(.caption)
+            }
+            if !useAll {
+                Text(chosen.isEmpty ? "点按图中的蓝色锚点选择" : "已选 \(chosen.count) 个锚点")
+                NavigationLink("按编号选择") { picker(art) }
+                Button("反选") {
+                    chosen = Set(PointGroupEdit.anchorList(art,shape:shape).map { $0.ref.command }).subtracting(chosen)
+                    resetPreview(); seedCorners(art)
+                }
+            }
+            Toggle("写入当前形状帧", isOn: $keyed)
+                .disabled(kind == .recover || layer.hasPointKeys)
+                .onChange(of: keyed) { _, _ in resetPreview() }
+        } footer: {
+            Text("局部坐标。使用从 0 起的形状和命令号。框选含隐藏锚点；边界段只移动所选锚点及其控制柄，同结点联动。")
+        }
+    }
+
+    @ViewBuilder private func pointTransform(_ art: VectorArt) -> some View {
+        Section {
+            Picker("方式", selection: $kind) {
+                ForEach(Kind.allCases, id: \.self) { t in Text(t.rawValue).tag(t) }
+            }
+            .onChange(of: kind) { _, mode in
+                if mode == .recover { keyed = true }
+                resetPreview()
+                seedCorners(art)
+            }
+            switch kind {
+            case .affine:
+                Toggle("指定变换支点",isOn:$customPivot).onChange(of:customPivot) { _, on in resetPreview(); if !on { seedCorners(art) } }
+                if customPivot { field("支点 X",$pivotX); field("支点 Y",$pivotY) }
+                field("X 缩放", $sx); field("Y 缩放", $sy)
+                field("旋转角度", $rotation); field("X 斜切", $sxShear); field("Y 斜切", $syShear)
+                field("X 位移", $dx); field("Y 位移", $dy)
+            case .perspective:
+                ForEach(0..<4, id: \.self) { i in
+                    HStack {
+                        Text(["左上","右上","右下","左下"][i])
+                        TextField("X", text: $corners[i*2]).keyboardType(.numbersAndPunctuation).monospacedDigit()
+                        TextField("Y", text: $corners[i*2+1]).keyboardType(.numbersAndPunctuation).monospacedDigit()
+                    }
+                }
+                Button("取当前点群外框") { seedCorners(art) }
+            case .horizontal, .vertical:
+                field("弧角（度）", $bendAngle)
+                Text("拖动画面调整角度，反向拖动可反弯。只移动已选节点和控制柄，长直线可先细分。").font(.footnote)
+            case .noise:
+                field("最大偏移（像素）", $noiseRadius)
+                field("随机种子", $noiseSeed)
+                Button("更换种子") { noiseSeed = String(Int.random(in:0...2147483647)) }
+            case .recover:
+                field("笔触中心 X", $cx); field("笔触中心 Y", $cy)
+                field("半径", $radius); field("强度 0–1", $strength)
+                Text("只把半径内节点按距离拉回基准画稿；与笔触中心越远，变化越小。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        } footer: {
+            if kind == .perspective {
+                Text("整段入选的曲线按局部误差 ≤0.02 像素自适应细分；旧形状帧同步精确分割，节点编号可能改变。")
+            } else if kind == .noise {
+                Text("相同种子和节点编号可复现偏移。相连手柄跟随各自的锚点。")
+            } else if kind == .affine {
+                Text("默认支点为选中锚点的外框中心。按缩放、斜切、旋转、平移的顺序应用。")
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 if let layer = vm.project.layer(layerID), let art = layer.vectorArt(at: vm.currentTime) {
-                    Section {
-                        if art.shapes.count > 1 {
-                            Picker("形状", selection: $shape) {
-                                ForEach(art.shapes.indices, id: \.self) { i in Text("形状 \(i)").tag(i) }
-                            }
-                            .onChange(of: shape) { _, _ in chosen = []; resetPreview(); seedCorners(art) }
-                        }
-                        Toggle("全部锚点", isOn: $useAll)
-                            .onChange(of: useAll) { _, _ in resetPreview(); seedCorners(art) }
-                        if kind == .affine {
-                            Picker("拖动",selection:$mode) {
-                                ForEach(DragMode.allCases,id:\.self) { t in Text(t.rawValue).tag(t) }
-                            }.pickerStyle(.segmented)
-                        }
-                        plane(art, compare: preview)
-                        if kind == .perspective {
-                            Text("拖动编号角点调整目标四边形，空白处拖框重选锚点。").font(.caption)
-                        } else if kind == .affine {
-                            Text("在图中拖动。缩放和斜切以支点为轴；旋转沿支点画弧。").font(.caption)
-                        }
-                        if !useAll {
-                            Text(chosen.isEmpty ? "点按图中的蓝色锚点选择" : "已选 \(chosen.count) 个锚点")
-                            NavigationLink("按编号选择") { picker(art) }
-                            Button("反选") {
-                                chosen = Set(PointGroupEdit.anchorList(art,shape:shape).map { $0.ref.command }).subtracting(chosen)
-                                resetPreview(); seedCorners(art)
-                            }
-                        }
-                        Toggle("写入当前形状帧", isOn: $keyed)
-                            .disabled(kind == .recover || layer.hasPointKeys)
-                            .onChange(of: keyed) { _, _ in resetPreview() }
-                    } footer: {
-                        Text("局部坐标。使用从 0 起的形状和命令号。框选含隐藏锚点；边界段只移动所选锚点及其控制柄，同结点联动。")
-                    }
-                    Section {
-                        Picker("方式", selection: $kind) {
-                            ForEach(Kind.allCases, id: \.self) { t in Text(t.rawValue).tag(t) }
-                        }
-                        .onChange(of: kind) { _, mode in
-                            if mode == .recover { keyed = true }
-                            resetPreview()
-                            seedCorners(art)
-                        }
-                        switch kind {
-                        case .affine:
-                            Toggle("指定变换支点",isOn:$customPivot).onChange(of:customPivot) { _, on in resetPreview(); if !on { seedCorners(art) } }
-                            if customPivot { field("支点 X",$pivotX); field("支点 Y",$pivotY) }
-                            field("X 缩放", $sx); field("Y 缩放", $sy)
-                            field("旋转角度", $rotation); field("X 斜切", $sxShear); field("Y 斜切", $syShear)
-                            field("X 位移", $dx); field("Y 位移", $dy)
-                        case .perspective:
-                            ForEach(0..<4, id: \.self) { i in
-                                HStack {
-                                    Text(["左上","右上","右下","左下"][i])
-                                    TextField("X", text: $corners[i*2]).keyboardType(.numbersAndPunctuation).monospacedDigit()
-                                    TextField("Y", text: $corners[i*2+1]).keyboardType(.numbersAndPunctuation).monospacedDigit()
-                                }
-                            }
-                            Button("取当前点群外框") { seedCorners(art) }
-                        case .horizontal, .vertical:
-                            field("弧角（度）", $bendAngle)
-                            Text("拖动画面调整角度，反向拖动可反弯。只移动已选节点和控制柄，长直线可先细分。").font(.footnote)
-                        case .noise:
-                            field("最大偏移（像素）", $noiseRadius)
-                            field("随机种子", $noiseSeed)
-                            Button("更换种子") { noiseSeed = String(Int.random(in:0...2147483647)) }
-                        case .recover:
-                            field("笔触中心 X", $cx); field("笔触中心 Y", $cy)
-                            field("半径", $radius); field("强度 0–1", $strength)
-                            Text("只把半径内节点按距离拉回基准画稿；与笔触中心越远，变化越小。")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    } footer: {
-                        if kind == .perspective {
-                            Text("整段入选的曲线按局部误差 ≤0.02 像素自适应细分；旧形状帧同步精确分割，节点编号可能改变。")
-                        } else if kind == .noise {
-                            Text("相同种子和节点编号可复现偏移。相连手柄跟随各自的锚点。")
-                        } else if kind == .affine {
-                            Text("默认支点为选中锚点的外框中心。按缩放、斜切、旋转、平移的顺序应用。")
-                        }
-                    }
+                    pointSelection(layer, art)
+                    pointTransform(art)
                     Section {
                         Button("查看变形预览") { prepare() }
                             .disabled(!useAll && chosen.isEmpty)

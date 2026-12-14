@@ -59,7 +59,7 @@ struct MiMoVoiceSettings: View {
             : "看，那颗小星星，找到回家的路了。"
     }
 
-    var body: some View {
+    @ViewBuilder private var settingsScreen: some View {
         NavigationStack {
             Form {
                 credentialSection
@@ -101,6 +101,10 @@ struct MiMoVoiceSettings: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var observedSettings: some View {
+        settingsScreen
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(dirty || running)
@@ -125,12 +129,16 @@ struct MiMoVoiceSettings: View {
             if phase == .background { clearAudition(); deleteRequest = nil; replacement = "" }
         }
         .onDisappear { clearAudition(); replacement = "" }
+    }
+
+    var body: some View {
+        observedSettings
         .alert("删除小米配音密钥？", isPresented: Binding(
             get: { deleteRequest != nil }, set: { if !$0 { deleteRequest = nil } }
         ), presenting: deleteRequest) { version in
             Button("删除", role: .destructive) { removeKey(version: version) }
             Button("取消", role: .cancel) {}
-        } message: { Text("仅删除这台设备上的小米密钥，不影响已有工程或分镜模型。") }
+        } message: { _ in Text("仅删除这台设备上的小米密钥，不影响已有工程或分镜模型。") }
         .alert("放弃未保存的更改？", isPresented: $discardRequest) {
             Button("放弃并返回", role: .destructive) { dismiss() }
             Button("继续编辑", role: .cancel) {}

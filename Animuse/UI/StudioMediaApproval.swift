@@ -205,8 +205,13 @@ struct MovieCutSheet: View {
     let revision:Int
     let submit:(StudioMedia.Request)->Void
     @State private var slot = 0
-    @State private var first = "0", last = "23", position = "0", speed = "100"
-    @State private var backwards = false, voice = false, keepPitch = false
+    @State private var first = "0"
+    @State private var last = "23"
+    @State private var position = "0"
+    @State private var speed = "100"
+    @State private var backwards = false
+    @State private var voice = false
+    @State private var keepPitch = false
     @State private var warning = ""
 
     private var reels:[Layer] { StudioMovie.reels(in:vm.project) }

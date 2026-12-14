@@ -12,8 +12,13 @@ struct PathFollowSheet: View {
     @State private var contour = 0
     @State private var mode: Mode = .tangent
     @State private var ease: Easing = .linear
-    @State private var start = "0", end = "1", from = "0", to = "100"
-    @State private var angle = "0", normal = "0", message = ""
+    @State private var start = "0"
+    @State private var end = "1"
+    @State private var from = "0"
+    @State private var to = "100"
+    @State private var angle = "0"
+    @State private var normal = "0"
+    @State private var message = ""
     @State private var epoch: UUID?
     @State private var revision: Int?
     @State private var clearing = false

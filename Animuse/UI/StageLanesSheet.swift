@@ -79,8 +79,10 @@ struct StageLanesSheet: View {
     @State private var name = ""
     @State private var note = ""
     @State private var source: UUID?
-    @State private var start = "0", end = "1"
-    @State private var offset = "0", rate = "1"
+    @State private var start = "0"
+    @State private var end = "1"
+    @State private var offset = "0"
+    @State private var rate = "1"
     @State private var loop = false
     @State private var problem: String?
     @State private var detach = false

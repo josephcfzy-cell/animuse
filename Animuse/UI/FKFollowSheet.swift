@@ -6,7 +6,8 @@ struct FKFollowSheet:View {
     let boneID:UUID
     @State private var group:FKFollowEdit.Group = .rotation
     @State private var source:UUID?
-    @State private var frames = "3", mix = "100"
+    @State private var frames = "3"
+    @State private var mix = "100"
     @State private var message = ""
     @State private var epoch:UUID?
     @State private var revision:Int?
