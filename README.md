@@ -1,5 +1,11 @@
 # Animuse — 说一句话就动起来的 AI 动画工作室（iOS）
 
+## 2.3.0 · 动画导演
+
+输入「导演：生成一段武松打虎的动画视频，12 秒」，查看双角色六镜样例。可调度原创分层矢量、已有角色组和云端文本模型生成的矢量轮廓，编辑动作与机位，按镜头配乐，预演后创建工程并导出 MP4。
+
+[操作说明、能力边界与验收步骤](docs/ANIMATION-DIRECTOR.md) · [原生测试](NativeTests/ProductionAgentTests.swift)
+
 ## Stage 23 制作流程与 AI 调用
 
 本轮扩展原有 38 个局部制作项目，新增 20 个可预演编辑命令。导入 [五层示例工程](Examples/Stage23/Production.animuse-pack)，在「AI 工具」中选择「制作流程与本机预设」。输入 `检查制作流程 R06` 查看用法。

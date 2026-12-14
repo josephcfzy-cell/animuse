@@ -95,12 +95,17 @@ private enum FilmRequestError: LocalizedError {
     }
 }
 
-private enum FilmCloudPlanner {
+enum FilmCloudPlanner {
     // The response may also contain the provider's metadata and JSON string escapes.
     static let envelopeLimit = 128 * 1024
 
     static func request(_ input: CloudWire.ChatInput, seconds: Double, format: String?,
                         continuity: String?, protocolClass: AnyClass?) async throws -> ShortFilmDraft {
+        let content = try await text(input,protocolClass:protocolClass)
+        return try ShortFilmPrompt.parse(content, requestedSeconds: seconds, format: format, continuity: continuity)
+    }
+
+    static func text(_ input: CloudWire.ChatInput, protocolClass:AnyClass? = nil) async throws -> String {
         try Task.checkCancellation()
         guard !input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let url = CloudWire.chatURL(provider: input.provider, baseURL: input.baseURL),
@@ -142,7 +147,7 @@ private enum FilmCloudPlanner {
         guard let content = try? CloudWire.extractText(provider: input.provider, data: data) else {
             throw ShortFilmPrompt.Problem.invalidDraft
         }
-        return try ShortFilmPrompt.parse(content, requestedSeconds: seconds, format: format, continuity: continuity)
+        return content
     }
 
     private static func validate(_ response: URLResponse) throws {

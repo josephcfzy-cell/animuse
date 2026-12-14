@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 @MainActor
 struct DirectorSheet:View {
@@ -21,6 +22,9 @@ struct DirectorSheet:View {
     @State private var frames:[UIImage] = []
     @State private var sample = 0
     @State private var playing = true
+    @State private var music = true
+    @State private var player: AVAudioPlayer?
+    @State private var pendingAudio: URL?
     @State private var approved = false
     @State private var started = false
     @State private var epoch = UUID()
@@ -84,10 +88,12 @@ struct DirectorSheet:View {
             seconds = DirectorRequest.length(brief,fallback:request.seconds)
             trace.begin(brief,route:"打开动画导演")
             if DirectorRequest.legend(brief) { useLegend() }
+            if brief.contains("无声") || brief.contains("不要配乐") { music = false }
         }
         .onChange(of:scenePhase) { _,state in if state != .active { job?.cancel(); playing = false } }
         .onDisappear {
             job?.cancel()
+            releaseScore()
             if resume && current { vm.play() }
         }
     }
@@ -120,6 +126,9 @@ struct DirectorSheet:View {
         let b = binding.wrappedValue
         Section("导演方案") {
             Text(clean).font(.callout).foregroundStyle(.secondary)
+            if localLegend {
+                Text("当前为武松与猛虎的本地六镜方案，额外角色或情节请重新分镜。").font(.footnote)
+            }
             TextField("片名",text:binding.title)
             Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
             Picker("场景",selection:binding.setting) {
@@ -156,6 +165,7 @@ struct DirectorSheet:View {
             }
         }
         Section {
+            Toggle("按分镜配乐 · 本地合成",isOn:$music)
             Button("制作并检查预演") { render() }.buttonStyle(.borderedProminent)
             Text("制作独立草稿。确认审片后才会创建工程。").font(.footnote)
         }
@@ -167,9 +177,17 @@ struct DirectorSheet:View {
                 Image(uiImage:frames[min(sample,frames.count-1)]).resizable().aspectRatio(contentMode:.fit)
                     .clipShape(RoundedRectangle(cornerRadius:10))
                     .task(id:playing) {
+                        guard playing else { player?.pause(); return }
+                        if let player {
+                            player.currentTime = Double(sample)/4
+                            player.numberOfLoops = -1
+                            player.play()
+                        }
                         while playing && !Task.isCancelled {
                             do { try await Task.sleep(nanoseconds:250_000_000) } catch { return }
-                            if !frames.isEmpty { sample = (sample+1)%frames.count }
+                            if let player, player.isPlaying {
+                                sample = max(0,min(frames.count-1,Int(player.currentTime*4)))
+                            } else if !frames.isEmpty { sample = (sample+1)%frames.count }
                         }
                     }
                 HStack {
@@ -184,11 +202,12 @@ struct DirectorSheet:View {
                 Text("4 fps 抽帧预演，成片为 24 fps。").font(.caption)
             }
             Section("交付检查") {
+                Label("逐镜首、中、尾帧角色边界检查通过",systemImage:"checkmark.circle")
                 Label("\(b.cast.count) 位演员 · \(p.layers.count) 图层 · \(b.shots.count) 镜",systemImage:"checkmark.circle")
                 Label("工程校验通过 · 已渲染 \(frames.count) 个采样帧",systemImage:"checkmark.circle")
-                Text("请核对角色外形、动作穿插和构图。当前成片无声，可在工程中继续配音、配乐。").font(.caption)
+                Text(music ? "已加入分镜配乐，可在混音台单独编辑。请核对外形、动作、构图与声音。" : "无声预演。请核对角色外形、动作穿插和构图。").font(.caption)
                 Toggle("选角和画面符合要求",isOn:$approved)
-                Button("返回调镜或换素材") { result = nil; frames = []; approved = false; failure = nil }
+                Button("返回调镜或换素材") { releaseScore(); result = nil; frames = []; approved = false; failure = nil }
             }
             Section {
                 Button("创建可编辑工程") { install(false) }
@@ -264,6 +283,9 @@ struct DirectorSheet:View {
         guard let b = board else { return }
         work("检查选角与镜头") {
             _ = try b.checked(brief:clean)
+            if !localLegend && !cloud && branches.count != b.cast.count {
+                throw DirectionFailure("请为每个角色选择已导入的顶层素材。没有可选项时请先导入分层文件。")
+            }
             var sources:[DirectorStage.Source] = []
             for i in b.cast.indices {
                 try Task.checkCancellation()
@@ -289,7 +311,7 @@ struct DirectorSheet:View {
             }
             status = "编排动作与镜头"
             let builder = ShortFilmFrameBuilder()
-            let film = try await builder.stage(b,brief:clean,seconds:seconds,sources:sources,original:vm.project)
+            var film = try await builder.stage(b,brief:clean,seconds:seconds,sources:sources,original:vm.project)
             for (i,s) in b.shots.enumerated() {
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
@@ -299,9 +321,32 @@ struct DirectorSheet:View {
             try Task.checkCancellation()
             let images = data.compactMap { UIImage(data:$0) }
             guard current,images.count == times.count else { throw DirectionFailure("预演不完整或工程已更改，请重试。") }
+            if music {
+                status = "制作分镜配乐"
+                let mix = try b.music(seconds)
+                let audio = try await AudioMixFiles.render(mix,duration:film.duration,preview:false)
+                var held = false
+                defer { if !held { try? FileManager.default.removeItem(at:audio.url) } }
+                try Task.checkCancellation()
+                guard current else { throw CancellationError() }
+                film.audioArrangement = mix
+                try AudioMixEngine.publish(audio.track,mix:mix,to:&film)
+                try ProjectFile.validate(film)
+                player = try AVAudioPlayer(contentsOf:audio.url)
+                pendingAudio = audio.url
+                held = true
+                trace.step("本地配乐 · \(mix.clips.count) 分轨 · 48 kHz")
+            }
             sample = 0; playing = true; frames = images; result = film; approved = false
             trace.step("质检通过 · \(images.count) 采样帧 · \(film.layers.count) 图层 · 等待审片")
         }
+    }
+
+    private func releaseScore() {
+        player?.stop()
+        player = nil
+        if let pendingAudio { try? FileManager.default.removeItem(at:pendingAudio) }
+        pendingAudio = nil
     }
 
     private func install(_ export:Bool) {
@@ -309,6 +354,9 @@ struct DirectorSheet:View {
             failure = "工程状态变化或正在导出、录音，请检查后重新制作。"; return
         }
         guard vm.createDocument(p) else { failure = "无法保存工程，请检查存储空间。"; trace.step("创建失败",failed:true); return }
+        pendingAudio = nil
+        player?.stop()
+        playing = false
         vm.fitView()
         trace.step("已确认并创建工程 · \(p.fps)fps · MP4=\(export)")
         if export {
@@ -316,6 +364,7 @@ struct DirectorSheet:View {
             options.format = .mp4
             options.fps = p.fps
             options.scale = 1
+            options.includeAudio = p.audio != nil
             options.highQualityMP4 = true
             vm.startExport(options:options)
         } else { vm.play() }
@@ -334,6 +383,12 @@ private struct DirectorShotEditor:View {
             TextField("镜头目的",text:$shot.beat,axis:.vertical)
             Picker("景别",selection:$shot.lens) {
                 ForEach(DirectorBoard.lenses,id:\.self) { Text($0).tag($0) }
+            }
+            Picker("点缀道具",selection:$shot.prop) {
+                Text("无").tag(nil as String?)
+                ForEach(PropFactory.names,id:\.self) { key in
+                    Text(PropFactory.labels[key] ?? key).tag(Optional(key))
+                }
             }
             Stepper("时长权重 \(shot.weight)",value:$shot.weight,in:1...8)
             ForEach(cast.indices,id:\.self) { i in

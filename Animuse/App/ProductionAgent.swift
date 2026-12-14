@@ -32,9 +32,11 @@ struct DirectorRequest: Identifiable {
     static func conflict(_ shape:String, with text:String) -> Bool {
         let s = text.lowercased()
         switch shape.lowercased() {
-        case "cat","猫","小猫": return !["猫","cat","kitten"].contains(where:s.contains) || s.contains("熊猫") || s.contains("猫头鹰")
-        case "robot","机器人": return !s.contains("机器人") && !s.contains("robot")
-        case "blob","团子","": return !["团子","blob","团团","默认角色","新建工程","新建项目","新建角色"].contains(where:s.contains)
+        case "cat","猫","小猫","猫咪":
+            let stripped = s.replacingOccurrences(of:"熊猫",with:"").replacingOccurrences(of:"猫头鹰",with:"")
+            return !stripped.contains("猫") && s.range(of:#"\b(cats?|kittens?)\b"#,options:.regularExpression) == nil
+        case "robot","机器人","小机器人": return !s.contains("机器人") && !s.contains("robot")
+        case "blob","团子","小团子","": return !["团子","blob","团团","默认角色","新建工程","新建项目","新建角色"].contains(where:s.contains)
         default: return false
         }
     }
@@ -42,9 +44,9 @@ struct DirectorRequest: Identifiable {
 
 struct ProductionTrace {
     let id = String(UUID().uuidString.prefix(8))
-    private let start = Date()
+    private let start = ProcessInfo.processInfo.systemUptime
     func step(_ detail:String, failed:Bool = false) {
-        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        let ms = Int((ProcessInfo.processInfo.systemUptime-start) * 1000)
         let line = "\(id) +\(ms)ms \(detail)"
         if failed { DiagLog.error("制作",line) } else { DiagLog.note("制作",line) }
     }
@@ -54,7 +56,7 @@ struct ProductionTrace {
         return s
     }
     func begin(_ brief:String, route:String) {
-        var detail = "\(route) · \(brief.count) 字 · 武松与虎=\(DirectorRequest.legend(brief))"
+        var detail = "\(route) · \(brief.count) 字"
         if UserDefaults.standard.bool(forKey:"diagnostics.includeBrief") {
             let cleaned = DiagLog.redacted(brief)
                 .replacingOccurrences(of:#"(?i)(https?://|file:|data:)\S+|[A-Za-z0-9_+/=-]{24,}"#,with:"…",options:.regularExpression)
@@ -88,6 +90,7 @@ struct DirectorBoard: Codable, Equatable {
         var moves:[String]
         var end:[Int]
         var weight:Int
+        var prop:String? = nil
     }
     var title:String
     var setting:String
@@ -96,7 +99,7 @@ struct DirectorBoard: Codable, Equatable {
 
     static let lenses = ["全景","推进","双人","主角","对手","拉远"]
     static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场"]
-    static let settings = ["暮色竹林","月夜山谷","晨雾松岭"]
+    static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
         Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),
         Role(name:"猛虎",design:"橙背黑纹、白颊长尾，压低肩胛潜行")
@@ -121,11 +124,11 @@ struct DirectorBoard: Codable, Equatable {
         let input = brief.lowercased()
         if (input.contains("武松") && !names.contains("武松")) ||
             ((input.contains("虎") || input.contains("tiger")) && !(names.contains("虎") || names.contains("tiger"))) ||
-            (["猫","cat","robot","机器人","blob","团子"].contains { names.contains($0) && DirectorRequest.conflict($0,with:input) }) {
+            cast.contains(where:{ DirectorRequest.conflict($0.name,with:input) }) {
             throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
         }
         for (i,s) in shots.enumerated() {
-            guard valid(s.beat,90), Self.lenses.contains(s.lens), (1...8).contains(s.weight),
+            guard valid(s.beat,90), Self.lenses.contains(s.lens), (s.prop.map { PropFactory.names.contains($0) } ?? true), (1...8).contains(s.weight),
                   s.moves.count == cast.count, s.end.count == cast.count,
                   s.moves.allSatisfy(Self.moves.contains), s.end.allSatisfy({ (12...88).contains($0) }),
                   zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= 18 }) else {
@@ -143,8 +146,27 @@ struct DirectorBoard: Codable, Equatable {
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
-    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
+    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
+
+    /// All cuts land on integer frames. At 24 fps each frame equals 2,000 stereo samples per channel.
+    func music(_ seconds:Int) throws -> AudioArrangement {
+        guard (6...30).contains(seconds), (3...8).contains(shots.count), shots.allSatisfy({(1...8).contains($0.weight)}) else {
+            throw DirectionFailure("配乐时长与分镜不符。")
+        }
+        let bed = AudioArrangement.Score(kind:.strings,bpm:72,root:57,frames:seconds*48000,duck:0.4)
+        var clips = [bed.makeClip(start:0,gain:0.33,pan:0)]
+        for (i,range) in cuts(seconds).enumerated() {
+            let fast = shots[i].moves.contains { ["反击","扑跃","闪避"].contains($0) }
+            let cue = AudioArrangement.Score(kind:fast ? .pulse : .felt,bpm:fast ? 132 : 72,
+                root:fast ? 69 : [57,60,62,64,67,69,64,62][i],frames:range.count*2000,duck:0.5)
+            let pan = Double(shots[i].end.first ?? 50)/160-0.3125
+            clips.append(cue.makeClip(start:Double(range.lowerBound)/24,gain:fast ? 0.66 : 0.42,pan:pan))
+        }
+        let mix = AudioArrangement(clips:clips)
+        try mix.validate()
+        return mix
+    }
 
     func cuts(_ seconds:Int) -> [Range<Int>] {
         let sum = shots.reduce(0) { $0+$1.weight }
@@ -178,16 +200,17 @@ struct DirectorService {
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
             request.maxTokens = 4096
-            let session = URLSession(configuration:.ephemeral)
-            defer { session.invalidateAndCancel() }
-            let (bytes,response) = try await session.data(for:CloudWire.chatRequest(request))
-            try Task.checkCancellation()
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<300).contains(status), bytes.count < 1_000_000 else {
-                throw DirectionFailure("模型响应异常（HTTP \(status)）。没有替换为默认角色。")
+            let raw:String
+            do { raw = try await FilmCloudPlanner.text(request) }
+            catch {
+                try Task.checkCancellation()
+                if let safe = error as? LocalizedError, let message = safe.errorDescription, !(error is URLError) {
+                    throw DirectionFailure(message)
+                }
+                throw DirectionFailure("请求失败，请检查网络和云端设置。")
             }
+            try Task.checkCancellation()
             do {
-                let raw = try CloudWire.extractText(provider:wire,data:bytes)
                 guard raw.utf8.count <= 48000, let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }

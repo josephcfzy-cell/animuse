@@ -7,6 +7,7 @@ struct DiagLogSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [DiagLog.Entry] = []
     @AppStorage("diagnostics.includeBrief") private var includeBrief = false
+    @State private var diskFailed = false
     @State private var copied = false
 
     var body: some View {
@@ -28,6 +29,9 @@ struct DiagLogSheet: View {
                     Text("默认只记流程、模型、参数和结果。开启后会保存最多 360 字的提示词，分享前请检查隐私。关闭不会删除旧记录。")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding()
+                if diskFailed {
+                    Text("日志写入失败，当前记录仍可复制。请检查设备空间。").foregroundStyle(.orange)
+                }
                 if lines.isEmpty { empty }
                 ForEach(Array(lines.reversed())) { entry in
                     row(entry)
@@ -36,7 +40,7 @@ struct DiagLogSheet: View {
             }
             .padding(.bottom, 20)
         }
-        .onAppear(perform: reload)
+        .onAppear { DiagLog.shared.flush(); reload() }
         // The log keeps growing while this is open.
         .task {
             while !Task.isCancelled {
@@ -78,6 +82,7 @@ struct DiagLogSheet: View {
             }
             .accessibilityLabel("复制").accessibilityIdentifier("diag.copy")
             ShareLink(item: DiagLog.shared.fileURL) { Image(systemName: "square.and.arrow.up") }
+                .disabled(diskFailed)
                 .accessibilityLabel("分享").accessibilityIdentifier("diag.share")
             Button(role: .destructive) {
                 DiagLog.shared.clear()
@@ -90,6 +95,7 @@ struct DiagLogSheet: View {
     }
 
     private func reload() {
+        diskFailed = DiagLog.shared.writeFailed
         let now = DiagLog.shared.lines
         if now.map(\.id) != lines.map(\.id) { lines = now }
     }

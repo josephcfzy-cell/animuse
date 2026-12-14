@@ -19,6 +19,7 @@ public final class DiagLog {
     private let lock = NSLock()
     private var entries: [Entry] = []
     private var nextID = 0
+    private var writePending = false
     private let formatter: DateFormatter
 
     public init(fileURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("animuse-log.txt")) {
@@ -38,9 +39,7 @@ public final class DiagLog {
         let entry = Entry(id: nextID, stamp: formatter.string(from: Date()), category: category, message: clean)
         entries.append(entry)
         if entries.count > DiagLog.maxLines { entries.removeFirst(entries.count - DiagLog.maxLines) }
-        let all = entries
-        // A few hundred short lines: rewriting the file is simpler than trimming it in place.
-        queue.async { try? (all.map { $0.line }.joined(separator: "\n") + "\n").write(to: self.fileURL, atomically: true, encoding: .utf8) }
+        enqueueWriteLocked()
         lock.unlock()
     }
 
@@ -55,8 +54,41 @@ public final class DiagLog {
     public func clear() {
         lock.lock()
         entries = []
-        queue.async { try? "".write(to: self.fileURL, atomically: true, encoding: .utf8) }
+        enqueueWriteLocked()
         lock.unlock()
+    }
+
+    // Bursts of action details share a snapshot. Holding the lock while enqueuing
+    // also orders clear() and concurrent additions before a following flush().
+    private func enqueueWriteLocked() {
+        guard !writePending else { return }
+        writePending = true
+        queue.async {
+            self.lock.lock()
+            let all = self.entries
+            self.writePending = false
+            self.lock.unlock()
+            let value = all.isEmpty ? "" : all.map { $0.line }.joined(separator:"\n") + "\n"
+            do {
+                try FileManager.default.createDirectory(at:self.fileURL.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try value.write(to:self.fileURL,atomically:true,encoding:.utf8)
+            } catch {
+                self.lock.lock()
+                self.diskFailed = true
+                self.lock.unlock()
+                return
+            }
+            self.lock.lock()
+            self.diskFailed = false
+            self.lock.unlock()
+        }
+    }
+
+    private var diskFailed = false
+    public var writeFailed:Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return diskFailed
     }
 
     /// Waits until everything added so far is on disk.
@@ -64,7 +96,9 @@ public final class DiagLog {
 
     /// Earlier runs, oldest first.
     public func loadFromDisk() {
-        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard nextID == 0, let raw = try? String(contentsOf:fileURL,encoding:.utf8) else { return }
         var loaded: [Entry] = []
         for line in raw.split(separator: "\n").suffix(DiagLog.maxLines) {
             // "HH:mm:ss.SSS [category] message"
@@ -73,9 +107,7 @@ public final class DiagLog {
             nextID += 1
             loaded.append(Entry(id: nextID, stamp: parts[0], category: String(parts[1].dropFirst().dropLast()), message: parts[2]))
         }
-        lock.lock()
         entries = loaded
-        lock.unlock()
     }
 
     private static let patterns: [(pattern: String, template: String)] = [

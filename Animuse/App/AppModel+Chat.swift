@@ -244,6 +244,7 @@ extension AppModel {
             }
         }
         guard current() else { return }
+        if !notice.isEmpty { trace.step("切换 · "+notice) }
         let lower = text.lowercased()
         let sequential = inChat && !literalNote && ["然后", "接着", "再", "之后", "随后", "最后", "说完", "做完", "then", "after that"].contains { lower.contains($0) }
         let blockStart = inChat && scope == nil && !routed ? (sequential ? lastPlanEnd : lastPlanStart) : playhead

@@ -16,6 +16,14 @@ enum DirectorStage {
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
     static func scenery(_ setting:String,_ p:inout Project) {
+        if let theme = SceneComposer.themes.first(where:{ $0.name == setting }) {
+            SceneComposer.build(theme,into:&p)
+            for i in p.layers.indices {
+                let front = p.layers[i].kind == .particle || p.layers[i].name == "scene_front"
+                p.layers[i].order = (front ? 400 : -600) + i
+            }
+            return
+        }
         let night = setting == "月夜山谷", dawn = setting == "晨雾松岭"
         let top = night ? "#0C1838" : dawn ? "#447084" : "#372C4A"
         let sun = night ? "#B7E6FF" : "#FFF2BF"
@@ -157,11 +165,11 @@ enum DirectorStage {
         let strike = action == "反击"
         let crouch = action == "蓄力" ? pulse : (leap || strike ? prep : 0)
         let jump = leap ? 176*pow(sin(Double.pi*max(0,(u-0.18)/0.82)),2) : evade ? 65*pulse : 0
-        let lean = (evade ? -13*pulse : strike ? 16*hit : 0)+8*crouch
+        let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch
         let ground = 869.0 + Double(actor)*11
         let pivot = p.layers[rig.base].pivot
-        let bob = run ? -15*abs(cycle) : -3*pulse
-        let px = x*19.2 + side*(strike ? 83*hit : 0)
+        let bob = run ? -7*abs(cycle) : 0
+        let px = x*19.2 + side*(strike ? 92*hit : 0)
         let sy = rig.scale*(1-0.16*crouch-0.06*hit*(evade ? 1 : 0))
         var a = p.layers[rig.base].anim
         a.x.setKey(time:t,value:px-pivot.x,easing:.linear)
@@ -174,18 +182,32 @@ enum DirectorStage {
         p.layers[rig.shadow].anim.y.setKey(time:t,value:ground)
         p.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-jump/430)
         p.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-jump/250)
+        var lowest = -Double.infinity
         for (label,i) in rig.joints {
             let rotation:Double
             switch label {
             case "头": rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6)
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
             case "近臂": rotation = side*(run ? 21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse)
-            case "远臂": rotation = side*(run ? -20*cycle : leap ? -25*hit : 15*pulse)
+            case "远臂": rotation = side*(run ? -20*cycle : leap ? -25*hit : strike ? -12*hit : 15*pulse)
             case "近腿": rotation = run ? -16*cycle : leap ? -30*hit : 0
             case "远腿": rotation = run ? 16*cycle : leap ? -17*hit : 0
             default: continue
             }
             p.layers[i].anim.rotation.setKey(time:t,value:rotation,easing:.linear)
+            // Solve support height in stage coordinates after each articulated pose.
+            // Arms only count for a quadruped whose paw actually reaches the floor.
+            let bounds = p.layers[i].bounds
+            guard bounds.maxY >= -36, label.hasSuffix("腿") || label.hasSuffix("臂") else { continue }
+            let hinge = p.layers[i].pivot
+            let foot = Vec2(bounds.center.x,bounds.maxY)
+            let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad)
+            let scaled = Vec2(point.x*rig.scale*(1+0.05*crouch),point.y*sy)
+            lowest = max(lowest,scaled.rotated(by:side*lean*Angle.deg2rad).y)
+        }
+        if lowest.isFinite && jump < 1 {
+            let corrected = ground-pivot.y-jump-min(48,max(-18,lowest))
+            p.layers[rig.base].anim.y.setKey(time:t,value:corrected,easing:.linear)
         }
     }
 
@@ -214,6 +236,25 @@ enum DirectorStage {
             try Task.checkCancellation()
             let cut = cuts[k]
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
+            if let prop = shot.prop {
+                let art = PropFactory.art(prop,colorHex:"#FFDB73")
+                let label = PropFactory.labels[prop] ?? prop
+                var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
+                let start = Double(cut.lowerBound)/24, end = Double(cut.upperBound-1)/24
+                layer.anim.opacity.setKey(time:start,value:0)
+                layer.anim.opacity.setKey(time:start+(end-start)*0.18,value:1)
+                layer.anim.opacity.setKey(time:start+(end-start)*0.85,value:1)
+                layer.anim.opacity.setKey(time:end,value:0)
+                let target = shot.lens == "对手" ? rigs.count-1 : 0
+                let direction = target == 0 ? 1.0 : -1.0
+                layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
+                layer.anim.x.setKey(time:end,value:Double(shot.end[target])*19.2+direction*198)
+                layer.anim.y.setKey(time:start,value:412)
+                layer.anim.y.setKey(time:end,value:285)
+                layer.anim.rotation.setKey(time:start,value:-12)
+                layer.anim.rotation.setKey(time:end,value:12)
+                p.layers.append(layer)
+            }
             let steps = min(cut.count-1,24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
@@ -247,6 +288,41 @@ enum DirectorStage {
             from = shot.end
         }
         try ProjectFile.validate(p)
+        try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         return p
+    }
+
+    /// A camera can deliberately exclude a supporting actor in a close-up.
+    /// Check projected layer bounds, leaving silhouette and occlusion review to the artist.
+    private static func checkFraming(_ board:DirectorBoard,cuts:[Range<Int>],rigs:[Rig],project p:Project) throws {
+        let members = rigs.map { rig -> [Layer] in
+            let ids = Set(p.descendants(ofLayer:p.layers[rig.base].id))
+            return p.layers.filter { ids.contains($0.id) && $0.isRenderable }
+        }
+        var seen = Set<Int>()
+        for (k,cut) in cuts.enumerated() {
+            let lens = board.shots[k].lens
+            let required = lens == "主角" ? [0] : lens == "对手" ? [rigs.count-1] : Array(rigs.indices)
+            for frame in [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1] {
+                try Task.checkCancellation()
+                let pose = Pose(project:p,time:Double(frame)/24)
+                let c = pose.camera.center
+                let w = 960/pose.camera.zoom, h = 540/pose.camera.zoom
+                for i in required {
+                    let visible = members[i].contains { layer in
+                        guard pose.isVisible(layer), let m = pose.layerTransform[layer.id] else { return false }
+                        let b = layer.bounds
+                        let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.minX,b.maxY),Vec2(b.maxX,b.maxY)]
+                        let box = Rect.bounding(points:points.map { m.apply($0) })
+                        let dx = min(c.x+w,box.maxX)-max(c.x-w,box.minX)
+                        let dy = min(c.y+h,box.maxY)-max(c.y-h,box.minY)
+                        return dx > 8 && dy > 8
+                    }
+                    guard visible else { throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧角色 \(i+1) 不在画面，请调整落点、景别或素材。") }
+                    seen.insert(i)
+                }
+            }
+        }
+        guard seen.count == rigs.count else { throw DirectionFailure("部分角色没有出镜，请至少安排一个全景。") }
     }
 }

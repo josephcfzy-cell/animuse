@@ -45,6 +45,38 @@ final class ProductionAgentTests:XCTestCase {
         try ProjectFile.validate(reread)
     }
 
+    func testScoreFollowsExactFrames() throws {
+        let b = DirectorBoard.legend
+        for seconds in [6,12,30] {
+            let mix = try b.music(seconds)
+            XCTAssertEqual(mix.clips.count,1+b.shots.count)
+            for (i,range) in b.cuts(seconds).enumerated() {
+                let cue = mix.clips[i+1]
+                XCTAssertEqual(cue.score?.frames,range.count*2000)
+                XCTAssertEqual(cue.start,Double(range.lowerBound)/24,accuracy:0.00001)
+            }
+        }
+    }
+
+    func testLogPersistenceAndReset() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:path) }
+        let log = DiagLog(fileURL:path)
+        for i in 0..<500 { log.add("制作","镜号 \(i)") }
+        log.flush()
+        XCTAssertFalse(log.writeFailed)
+        let copy = DiagLog(fileURL:path)
+        copy.loadFromDisk()
+        XCTAssertEqual(copy.lines.count,400)
+        XCTAssertEqual(copy.lines.first?.message,"镜号 100")
+        log.clear()
+        log.add("制作","第一行\n第二行")
+        log.flush()
+        let latest = DiagLog(fileURL:path)
+        latest.loadFromDisk()
+        XCTAssertEqual(latest.lines.map(\.message),["第一行 第二行"])
+    }
+
     func testBadBoardAndDiagnostics() {
         var b = DirectorBoard.legend
         b.shots[2].end = [32,33]
