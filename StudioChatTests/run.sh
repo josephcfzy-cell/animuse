@@ -10,6 +10,10 @@ if [[ "$(uname -s)" == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
 while IFS= read -r -d '' source; do sources+=("$source"); done < <(
   find Animuse/Core Animuse/Character Animuse/AI -name '*.swift' ! -name FoundationModelsPlanner.swift ! -name DiagLog.swift -type f -print0
 )
+# Exercise the actual director routing, data validation and timeline on the CPU.
+# Exclude only the Apple network adapter, which FilmPlannerTests supplies separately.
+sed '/^struct DirectorService {/,$d' Animuse/App/ProductionAgent.swift > "$scratch/DirectorHost.swift"
+sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift)
 # Platform-independent host: preserve the exact production controllers and
 # recipe declarations while recording requests instead of touching Apple APIs.
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"

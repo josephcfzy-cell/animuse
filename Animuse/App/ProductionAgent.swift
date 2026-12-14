@@ -17,10 +17,12 @@ struct DirectorRequest: Identifiable {
         let s = text.lowercased()
         if s.hasPrefix("导演：") || s.hasPrefix("动画制作：") { return true }
         if ["工具调用","智能编排","制作流程","导出","删除","重命名","选择","移动","隐藏","显示","给图层","调整","设置","暂存分支","粘贴分支"].contains(where:s.hasPrefix) { return false }
+        if ["导出","转码","导入","当前工程","当前动画","当前图层","当前角色","现有角色","撤销","重做"].contains(where:s.contains) { return false }
         if legend(s) { return true }
         let film = ["短片","电影","影视级","动画视频","动画片","cinematic","short film","分镜","一段动画","视频"].contains(where:s.contains)
         let make = ["做","生成","制作","创作","拍","导演","create","make","animate","generate"].contains(where:s.contains)
-        return film && make && !["导出","转码","导入","当前工程","当前动画","当前图层"].contains(where:s.contains)
+        let original = ["生成","创作","制作","拍一","做一个","做一段"].contains(where:s.contains)
+        return (film && make) || (original && s.contains("动画") && !s.contains("关键帧"))
     }
 
     static func length(_ text:String, fallback:Int = 12) -> Int {
@@ -34,6 +36,7 @@ struct DirectorRequest: Identifiable {
         switch shape.lowercased() {
         case "cat","猫","小猫","猫咪":
             let stripped = s.replacingOccurrences(of:"熊猫",with:"").replacingOccurrences(of:"猫头鹰",with:"")
+            if s.range(of:#"(不要|别用|不能|禁止|不要用|不是)(小猫|猫咪|猫)"#,options:.regularExpression) != nil { return true }
             return !stripped.contains("猫") && s.range(of:#"\b(cats?|kittens?)\b"#,options:.regularExpression) == nil
         case "robot","机器人","小机器人": return !s.contains("机器人") && !s.contains("robot")
         case "blob","团子","小团子","": return !["团子","blob","团团","默认角色","新建工程","新建项目","新建角色"].contains(where:s.contains)
@@ -111,6 +114,13 @@ struct DirectorBoard: Codable, Equatable {
         Shot(beat:"武松迎面反击，虎向后跃开",lens:"双人",moves:["反击","闪避"],end:[39,69],weight:3),
         Shot(beat:"猛虎退入林中，落叶归于平静",lens:"拉远",moves:["静候","退场"],end:[39,88],weight:5)
     ])
+
+    func verifyCast(_ required:[String]) throws {
+        let names = Set(cast.map(\.name))
+        guard Set(required).isSubset(of:names) else {
+            throw DirectionFailure("缺少必选角色，已停止。请保留完整角色名并重新分镜。")
+        }
+    }
 
     func checked(brief:String) throws -> Self {
         func valid(_ v:String,_ n:Int) -> Bool {

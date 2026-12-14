@@ -33,6 +33,11 @@ struct DirectorSheet:View {
     @State private var discard = false
     @State private var notes = ""
     @State private var localLegend = false
+    @State private var requiredNames = ""
+    private var castList:[String] {
+        requiredNames.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+            .map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+    }
     private var trace:ProductionTrace { request.trace }
     private var busy:Bool { job != nil }
     private var cloud:Bool { !request.localOnly && vm.effectivePlannerKind == .cloud }
@@ -47,8 +52,6 @@ struct DirectorSheet:View {
                     Label(result != nil ? "03   交付审片" : board == nil ? "01   故事与片长" : "02   选角与分镜",systemImage:"movieclapper.fill")
                         .font(.headline).foregroundStyle(Theme.accent)
                     Text("1920 × 1080   ·   24 fps   ·   \(seconds) 秒   ·   2D 分层").font(.caption.monospacedDigit())
-                    if busy { ProgressView(status) }
-                    if let failure { Text(failure).foregroundStyle(.orange).textSelection(.enabled) }
                 }
                 if result != nil {
                     review
@@ -59,6 +62,7 @@ struct DirectorSheet:View {
                 }
             }
             .id(result != nil ? 3 : board == nil ? 1 : 2)
+            .safeAreaInset(edge:.bottom) { taskBar }
             .navigationTitle("动画导演")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -98,9 +102,29 @@ struct DirectorSheet:View {
         }
     }
 
+    @ViewBuilder private var taskBar:some View {
+        if busy {
+            HStack {
+                ProgressView()
+                Text(status).font(.subheadline.weight(.medium))
+                Spacer()
+                Button("停止") { job?.cancel() }
+            }.padding().background(.regularMaterial)
+        } else if let failure {
+            HStack {
+                Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(failure).font(.footnote).textSelection(.enabled)
+                Spacer()
+                Button { self.failure = nil } label: { Image(systemName:"xmark.circle") }.accessibilityLabel("关闭提示")
+            }.padding().background(.regularMaterial)
+        }
+    }
+
     @ViewBuilder private var setup:some View {
         Section("创作要求") {
             TextField("主角、场景、冲突和结局",text:$brief,axis:.vertical).lineLimit(3...8)
+                .onChange(of:brief) { _,text in seconds = DirectorRequest.length(text,fallback:seconds) }
+            if clean.utf8.count > 4800 { Text("请将故事缩短到 4800 字节以内。").foregroundStyle(.orange) }
             Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
             if clean.isEmpty || DirectorRequest.legend(clean) {
                 Button("载入《武松打虎》· 双角色六镜") {
@@ -109,8 +133,9 @@ struct DirectorSheet:View {
                 }
             }
             if cloud {
+                TextField("必选角色（可选，逗号分隔）",text:$requiredNames)
                 Button("AI 编排分镜") { plan() }.disabled(clean.isEmpty || clean.utf8.count > 4800)
-                Text("向已配置的云端模型发送要求和时长。每次规划或绘制每个角色最多请求两次，可能产生费用。").font(.caption)
+                Text("向已配置的云端模型发送要求、必选角色和时长。每次规划或绘制每个角色最多请求两次，可能产生费用。").font(.caption)
             } else {
                 Text("本地可用武松打虎样片或自选素材。自由故事自动分镜与绘制需要在 AI 设置中选择云端模型。").font(.footnote)
             }
@@ -134,8 +159,9 @@ struct DirectorSheet:View {
             Picker("场景",selection:binding.setting) {
                 ForEach(DirectorBoard.settings,id:\.self) { Text($0).tag($0) }
             }
-            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; failure = nil }
+            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; requiredNames = ""; notes = ""; failure = nil }
             if cloud {
+                TextField("必选角色（可选，逗号分隔）",text:$requiredNames)
                 TextField("修改意见，例如第三镜慢一点",text:$notes,axis:.vertical)
                 Button("交给云端重新分镜") { plan() }.disabled(notes.isEmpty || notes.utf8.count > 1200)
                 Text("发送创作要求、分镜文字和修改意见。成功后重新选材。").font(.caption)
@@ -218,6 +244,7 @@ struct DirectorSheet:View {
 
     private func useLegend() {
         localLegend = true
+        requiredNames = "武松，猛虎"
         board = .legend
         branches = [:]; drawings = [:]; failure = nil
         trace.step("离线分镜 · 武松、猛虎 · 6 镜 · \(seconds)s")
@@ -233,6 +260,7 @@ struct DirectorSheet:View {
         }
         do {
             board = try DirectorBoard(title:"分层短片",setting:DirectorBoard.settings[0],cast:cast,shots:shots).checked(brief:clean+" "+localCast)
+            requiredNames = localCast
             if clean.isEmpty { brief = localCast }
             localLegend = false; failure = nil
             trace.step("本地草稿 · \(cast.count) 角色")
@@ -266,11 +294,22 @@ struct DirectorSheet:View {
         work("正在编排镜头") {
             trace.begin(clean,route:"云端分镜")
             var input = "\(seconds)秒 · "+clean
+            let names = castList
+            guard names.count <= 3, Set(names).count == names.count,
+                  names.allSatisfy({ $0.count <= 22 && $0.utf8.count <= 132 }),clean.utf8.count <= 4800 else {
+                throw DirectionFailure("必选角色最多三位，不能重名，每位最多 22 字；创作要求最多 4800 字节。")
+            }
+            if !names.isEmpty {
+                input += "\nRequired cast names, copy exactly: "+String(decoding:try JSONEncoder().encode(names),as:UTF8.self)
+            }
             if let b = board {
                 input += "\n"+String(decoding:try JSONEncoder().encode(b),as:UTF8.self)+"\n修改："+notes
             }
             let client = try await service()
-            let response = try await client.ask(DirectorBoard.self,system:DirectorBoard.instructions,input:input) { _ = try $0.checked(brief:clean) }
+            let response = try await client.ask(DirectorBoard.self,system:DirectorBoard.instructions,input:input) {
+                _ = try $0.checked(brief:clean+" "+names.joined(separator:" "))
+                try $0.verifyCast(names)
+            }
             try Task.checkCancellation()
             guard current else { throw CancellationError() }
             board = response
@@ -282,7 +321,8 @@ struct DirectorSheet:View {
     private func render() {
         guard let b = board else { return }
         work("检查选角与镜头") {
-            _ = try b.checked(brief:clean)
+            _ = try b.checked(brief:clean+" "+requiredNames)
+            try b.verifyCast(castList)
             if !localLegend && !cloud && branches.count != b.cast.count {
                 throw DirectionFailure("请为每个角色选择已导入的顶层素材。没有可选项时请先导入分层文件。")
             }
@@ -311,7 +351,7 @@ struct DirectorSheet:View {
             }
             status = "编排动作与镜头"
             let builder = ShortFilmFrameBuilder()
-            var film = try await builder.stage(b,brief:clean,seconds:seconds,sources:sources,original:vm.project)
+            var film = try await builder.stage(b,brief:clean+" "+requiredNames,seconds:seconds,sources:sources,original:vm.project)
             for (i,s) in b.shots.enumerated() {
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }

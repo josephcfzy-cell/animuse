@@ -9,6 +9,7 @@ enum OnDevicePlannerSupport { static let available = false }
 func makeOnDevicePlanner() -> (any Planner)? { nil }
 // Never create or replace a real user's application log from a host run.
 enum DiagLog {
+    static func redacted(_ input:String) -> String { "" }
     static func note(_ channel: String, _ text: String) {}
     static func error(_ channel: String, _ text: String) {}
 }
@@ -23,6 +24,7 @@ final class AppModel {
     var deskOpen = false, showAdvanced = false, inputActive = false, isRecording = false, baking = false
     var traceSettings = TraceSettings(), traceLog = StudioTrace.Log(), onionFrames = 2, onionOpacity = 0.3
     var showBones = true, onionSkin = false, clipboard = Clipboard(), selectedMarker: UUID?
+    var editorDirector: DirectorRequest?, chatDirector: DirectorRequest?
     var branchClipboard: LayerTransfer?
     func togglePlay() { isPlaying.toggle() }
     func mutate(label:String = "编辑",coalesce:Double = 0.6,_ edit:(inout Project)->Void) {
@@ -95,6 +97,20 @@ extension StudioChatTests {
             func send(_ s: String) async {
                 if inChat { await vm.sendChat(s) }
                 else { await vm.generateAnimation(s, inChat: false) }
+            }
+            await send("生成一段武松打虎的动画视频，影视级")
+            let direction = inChat ? vm.chatDirector : vm.editorDirector
+            check(direction != nil && vm.project == original && vm.lookupCount == 0 && vm.exportRequests.isEmpty,
+                  "film brief opens review without auto-export, silent asset substitution or network discovery")
+            vm.chatDirector = nil
+            vm.editorDirector = nil
+            if let request = direction {
+                let candidate = try DirectorStage.compile(.legend,brief:request.brief,seconds:12,
+                    sources:[.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)],original:original)
+                check(candidate.markersList.count == 6 && candidate.layers.filter({$0.kind == .group}).count == 2,
+                      "six cut legend creates two independent character stacks")
+                let score = try DirectorBoard.legend.music(12)
+                check(score.clips.count == 7, "music bed and per-shot accents")
             }
             let command = "新建画格轨 QA123；曝光表 QA123 12 帧起 8 帧 空白"
             await send(command)
