@@ -131,8 +131,105 @@ extension StudioChatTests {
             check(history.undo(current:edited,time:0)?.0 == original && history.redo(current:original,time:0)?.0 == edited,
                   "T10 restore each original key and edit")
         }
+        try await cadence24(original)
+        try await fbx24(original)
         if failures.count == failed {
             print("PASS T10 AI: \(total-initial) native and controller assertions including rational clock, preview/cancel/stale, exact pack, undo, two simulated model transports; no device execution.")
+        }
+    }
+    @MainActor private static func fbx24(_ original:Project) async throws {
+        let initial = total, failed = failures.count
+        var p = original
+        var bone = Bone(name:"旋转",head:Vec2(100,40),length:60)
+        bone.anim.rotation.keys = [.init(time:0,value:-20),.init(time:1,value:45)]
+        p.bones = [bone]; p.layers[0].boundBoneIDs = [bone.id]
+        for (text,tool) in [("导出 FBX 骨架",StudioTool.fbx),("导出带贴图的 FBX",.fbxArt),("打开面板 FBX 贴图动画",.fbxArt)] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            await vm.sendChat(text)
+            guard let pending = vm.pendingStudioHandoff, case .tool(let proposed) = pending.kind else {
+                check(false,"O12 no FBX proposal " + text); continue
+            }
+            check(proposed == tool && vm.lookupCount == 0 && vm.exportRequests.isEmpty && vm.project == p,
+                  "O12 local-only, exact output scope " + text)
+            vm.finishStudioHandoff(pending,confirm:false)
+            check(vm.pendingStudioHandoff == nil && vm.project == p && !vm.history.canUndo,
+                  "O12 decline does not write " + text)
+        }
+        for text in ["不要导出 FBX","导出 FBX；挥手","导出 FBX 到 /tmp/t.fbx","导入模型.fbx"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            await vm.sendChat(text)
+            check(vm.lookupCount == 0 && vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil &&
+                  vm.project == p && vm.exportRequests.isEmpty,"O12 ambiguous request must not export " + text)
+        }
+        if failures.count == failed { print("PASS O12 FBX route: \(total-initial) request, refusal and cancellation assertions; save sheet not executed.") }
+    }
+    @MainActor private static func cadence24(_ original:Project) async throws {
+        let initial = total, failed = failures.count
+        var p = original
+        let clock = p.frameClock
+        var accent = LayerAnimation()
+        accent.y.keys = [.init(time:0,value:-8,easing:.linear),.init(time:clock.seconds(24),value:8,easing:.linear)]
+        let layer = p.layers[0].id
+        let clip = ActionClip(name:"起伏",duration:clock.seconds(24),bones:[:],layers:[layer:accent])
+        try p.storeAction(clip)
+        try p.linkAction(clipID:clip.id,name:"背景动作",start:0,duration:p.duration,repeats:2)
+        p.camera.x.keys = [0,6,30,48].map { Keyframe(time:clock.seconds($0),value:150+Double($0)/4,easing:.linear) }
+        p.camera.y.keys = [.init(time:0,value:70)]
+        var elbow = Bone(name:"肘",head:Vec2(28,30),length:14)
+        elbow.anim.rotation.keys = [0,6,30,48].map { Keyframe(time:clock.seconds($0),value:Double($0),easing:.linear) }
+        p.bones.append(elbow)
+        let rows:[TimelineChannel] = [.camera(.x),.bone(elbow.id,.rotation),.layer(layer,.x)]
+        try CurveStudio.group("镜头组",channels:rows.map { CurveStudio.external($0,in:p) },in:&p)
+        for (text,step,phase) in [("把曲线组镜头组第6到30帧，每13帧留一格",13,0),
+                                 ("曲线组留格 镜头组 6到30帧 每1帧",1,0),
+                                 ("曲线组留格 镜头组 6到30帧 每1000帧 相位123",1000,123),
+                                 ("曲线组留格 镜头组 6到30帧 每211帧 相位17",211,17)] {
+            let editor = AppModel(); editor.project = p
+            var draft = editor.startCurves(rows:rows,group:"镜头组")
+            try draft.stepFrames(from:6,to:30,step:step,phase:phase)
+            try editor.commitCurves(draft,visible:rows)
+            let vm = AppModel(); vm.project = p
+            await vm.sendChat(text)
+            guard let review = vm.pendingStudioReview else { check(false,"T10 missing cadence proposal " + text); continue }
+            check(vm.project == p && review.plan.actions.first?.value == Double(step) &&
+                  review.plan.actions.first?.x == Double(phase),"T10 parsed phase/step in dry run")
+            vm.finishStudioReview(review,apply:true)
+            let q = vm.project
+            check(q.actionList == p.actionList && q.actionInstanceList == p.actionInstanceList &&
+                  vm.lastStudioReceipt?.tools == ["curve_hold_frames"],"T10 applies without changing linked action")
+            for f in 0...48 {
+                let t = clock.seconds(f)
+                let after = q.evaluatingActions(at:t)
+                check(after.layers[0].anim.y == p.evaluatingActions(at:t).layers[0].anim.y,
+                      "T10 action still evaluated on independent axis")
+                for row in rows {
+                    check(row.track(in:after)?.value(at:t) == row.track(in:editor.project)?.value(at:t),
+                          "T10 matching camera, free FK and layer via editor/chat")
+                }
+            }
+            var h = vm.history
+            check(h.undo(current:q,time:0)?.0 == p && h.redo(current:p,time:0)?.0 == q,"T10 single undo/redo")
+            if step == 13, let folder = performanceFolder?.appendingPathComponent("T10-Holds",isDirectory:true) {
+                let url = folder.appendingPathComponent("Cadence24.animuse-pack")
+                try ProjectPack.save(q,audioURL:nil,to:url)
+                let fresh = try ProjectPack.load(Data(contentsOf:url)).0
+                check(fresh == q,"T10 reopened three-channel cadence")
+                let html = HTMExport.encode(project:fresh,audio:nil,options:.init(fps:24,everySourceFrame:true))
+                try Data(html.utf8).write(to:folder.appendingPathComponent("Cadence24.html"))
+            }
+        }
+        var blocked = p
+        blocked.actions?[0].layers[layer]?.x = accent.y
+        let vm = AppModel(); vm.project = blocked
+        await vm.sendChat("曲线组留格 镜头组 6到30帧 每13帧")
+        check(vm.pendingStudioReview == nil && !vm.history.canUndo && vm.project == blocked,"T10 blocked action conflict on a single track is atomic")
+        for args in ["每0帧","每17帧 相位17","每9999999999帧"] {
+            let vm = AppModel(); vm.project = p
+            await vm.sendChat("曲线组留格 镜头组 6到30帧 " + args)
+            check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo,"T10 invalid cadence rejected: " + args)
+        }
+        if failures.count == failed {
+            print("PASS T10 cadence AI: \(total-initial) controller assertions; active reference, preserved Y while camera/X/FK step, four rhythms, atomic refusal.")
         }
     }
 }

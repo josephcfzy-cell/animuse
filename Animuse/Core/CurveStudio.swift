@@ -11,13 +11,14 @@ enum CurveStudio {
         "#CE96FF","#F7F1CA","#93F7CF","#CFCCFF"
     ]
     enum Problem: LocalizedError, Equatable {
-        case name, missing, duplicate, stale, locked, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange
+        case name, missing, duplicate, stale, locked, drivenHold, selection, range, order, value, handle, terminal, unchanged, motion, sourceRange
         var errorDescription: String? {
             switch self {
             case .name: return "轨道组名称限 1–64 字，请勿使用控制字符或首尾空格。"
             case .missing: return "未找到唯一匹配的轨道组或已有关键帧的通道。"
             case .duplicate: return "同组请选 1–16 条不同的轨道。"
             case .stale: return "工程、轨道或选帧已有变化，请重新打开或重新选择。"
+            case .drivenHold: return "留格范围内有动作覆盖或实时约束。请换轨、错开时间，或暂停对应的动作引用。"
             case .locked: return "换画轨和外部引用仅供对照。请先取消这些轨道的选帧。"
             case .selection: return "请在图中选择 1–20000 个有效关键帧。"
             case .range: return "时间范围、比例或偏移无效，或移动后超出片长。"
@@ -374,7 +375,37 @@ enum CurveStudio {
         return "曲线组「\(name)」· \(scale.title) · \(keys.count) 个选帧"
     }
 
-    /// Bounded authored-key readback. Names are data, never paths or syntax.
+    /// Same authoring range as FrameClock.timecode. Limit the number of new
+    /// keys rather than rejecting a long take or an uncommon cadence.
+    static let holdFrameLimit = Int(Int32.max)
+
+    /// Action playback replaces only nonempty, unmuted source tracks for
+    /// the given destination. The in-point belongs to this operation, the
+    /// out-point does not. The camera has no action-clip channel.
+    private static func actionOwns(_ row: TimelineChannel, from a: Double, to b: Double,
+                                   in p: Project) -> Bool {
+        if case .camera = row { return false }
+        func owns(_ clips: [ActionClip], _ items: [ActionInstance]) -> Bool {
+            for item in items where !item.muted && item.weight > 0 && item.start < b && item.end.nextUp >= a {
+                if item.timing?.openEnd == true && a >= item.end - 1e-10 { continue }
+                guard let clip = clips.first(where: { $0.id == item.clipID }) else { return true }
+                let source: Track?
+                switch row {
+                case .layer(let id, let axis): source = clip.layers[id]?[axis]
+                case .bone(let id, let axis): source = clip.bones[id]?[axis]
+                default: return true
+                }
+                if let source, !source.isEmpty && !source.isMuted { return true }
+            }
+            return false
+        }
+        if owns(p.actionList,p.actionInstanceList) { return true }
+        return p.linkedSceneList.contains { link in
+            guard let playback = link.actionPlayback else { return false }
+            return owns(playback.clips,playback.instances)
+        }
+    }
+
     /// Explicitly resample an isolated mainline range and hold the values
     /// on the original project frame clock. The out-key is preserved
     /// byte-for-byte, including its own easing. Whole-track modifiers,
@@ -383,32 +414,47 @@ enum CurveStudio {
     static func holdFrames(_ rows: [TimelineChannel], from first: Int, to last: Int,
                            step: Int, phase: Int, in p: inout Project) throws -> Set<TimelineKey> {
         let clock = p.frameClock
-        guard (0..<86_400).contains(first), last <= 86_400, last > first,
-              last-first <= 3_600, (2...12).contains(step), (0..<step).contains(phase),
+        guard first >= 0, last <= holdFrameLimit, last > first,
+              (1...holdFrameLimit).contains(step), (0..<step).contains(phase),
               (1...CurveDeck.trackLimit).contains(rows.count), Set(rows).count == rows.count,
               clock.seconds(last) <= p.duration+TimelineEditing.epsilon else { throw Problem.range }
         let a = clock.seconds(first), b = clock.seconds(last)
-        let firstSample = first + (phase == 0 ? step : phase)
-        guard firstSample < last else { throw Problem.selection }
-        let stamps = [first] + Array(stride(from:firstSample,to:last,by:step))
-        guard stamps.count * rows.count <= CurveDeck.keyLimit else { throw Problem.selection }
-        // An action placement replaces the authored track separately during
-        // pose/export. Stop rather than presenting a misleading preview.
-        guard p.actionInstanceList.isEmpty else { throw Problem.locked }
+        let offset = phase == 0 ? step : phase
+        let span = last - first
+        // A cadence longer than the take is one continuous exposure.
+        // Compute the count *before* allocating, including a partial tail.
+        let count = offset < span ? 2 + (span-1-offset)/step : 1
+        guard count <= CurveDeck.keyLimit / rows.count else { throw Problem.selection }
+        let stamps = [first] + (1..<count).map { first + offset + ($0-1)*step }
         var draft = p, edit = Set<TimelineKey>()
         for row in rows {
-            guard editable(row,in:p), let original = row.track(in:p), !original.isMuted,
-                  original.modifier == nil, !original.keys.contains(where:{ $0.motion != nil }), original.keys.count >= 2 else { throw Problem.locked }
+            guard editable(row,in:p), TimelineEditing.canEdit(row,in:p),
+                  let original = row.track(in:p), !original.isMuted,
+                  original.modifier == nil, !original.keys.contains(where:{ $0.motion != nil }),
+                  original.keys.count >= 2 else { throw Problem.locked }
+            guard !actionOwns(row,from:a,to:b,in:p) else { throw Problem.drivenHold }
             switch row {
             case .layer(let id,_):
                 guard let l = p.layer(id), l.kind == .vector || l.kind == .image || l.kind == .text,
                       l.stageLane == nil, l.timelineBlock == nil, l.pathFollow == nil,
                       l.boundBoneIDs.isEmpty, l.smartChannels?.isEmpty != false,
                       !p.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains { $0.targetID == id } })
-                else { throw Problem.locked }
+                else { throw Problem.drivenHold }
+            case .bone(let id,_):
+                // Independent FK inputs can be stepped without converting
+                // IK, parent switches, dynamics, limits or dial outputs.
+                guard let bone = p.bone(id), !bone.isIKTarget,
+                      bone.parentCuts?.isEmpty != false, bone.constraints == nil,
+                      bone.dynamics == nil, bone.fkFollow == nil, bone.smartChannels?.isEmpty != false,
+                      !p.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains { $0.targetID == id } }),
+                      !p.bones.contains(where: { tip in
+                          guard tip.ikTargetID != nil else { return false }
+                          return tip.ikTargetID == id || tip.id == id ||
+                              p.ikJoints(for:tip,length:tip.ikChain?.count ?? 2).contains { $0.id == id }
+                      }) else { throw Problem.drivenHold }
             case .camera:
-                guard p.camera.subjectCues?.isEmpty != false, p.camera.smartChannels?.isEmpty != false else { throw Problem.locked }
-            default: throw Problem.locked
+                guard p.camera.subjectCues?.isEmpty != false, p.camera.smartChannels?.isEmpty != false else { throw Problem.drivenHold }
+            case .switchLayer: throw Problem.locked
             }
             guard let left = original.keys.firstIndex(where: { $0.time == a }),
                   let right = original.keys.firstIndex(where: { $0.time == b }), left < right,
@@ -426,6 +472,8 @@ enum CurveStudio {
                 return key
             }
             target.keys.replaceSubrange(left..<right,with:inserted)
+            guard zip(target.keys,target.keys.dropFirst()).allSatisfy({ $1.time-$0.time > TimelineEditing.epsilon })
+            else { throw Problem.order }
             row.edit(in:&draft) { $0 = target }
         }
         guard draft != p else { throw Problem.unchanged }

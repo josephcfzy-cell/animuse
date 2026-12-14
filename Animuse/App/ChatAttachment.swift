@@ -1,0 +1,300 @@
+import Foundation
+
+/// Local, per-composer input. No paths, security scopes, Photos identifiers
+/// or provider filenames survive the selection. Not Codable or a planner tool.
+struct ChatAttachment: Identifiable {
+    enum Issue: LocalizedError {
+        case unsupported, limit, sequence, audio, voice, reference, document, roles, ambiguous, changed, decode, preview, busy, combined
+        var errorDescription: String? {
+            switch self {
+            case .unsupported: return "支持照片、视频、音频、SVG、PSD、EXR、OBJ、Moho 和 Animuse 工程。"
+            case .limit: return "每条消息最多 6 个附件、合计 128 MiB。请缩小或拆分后重试。"
+            case .sequence: return "请选择最多 120 张同方向、同尺寸的静态图片作为序列，并使用不同的文件名。"
+            case .audio: return "声音超出混音限制或无法解码，请检查音频、工程长度及本地音源。"
+            case .voice: return "口型同步需要已有工程中唯一可编辑的嘴型切换层。也可以点音频改为「只混音」。"
+            case .reference: return "请只附一段参考视频或图片序列，或在「视频面捕」后明确指定序列名。"
+            case .document: return "工程请单独发送，打开后再输入制作要求。不会覆盖原工程。"
+            case .roles: return "短片最多支持 3 个素材角色。可点附件改为背景，或移除多余素材。"
+            case .ambiguous: return "请点图片选择角色或背景，也可以写「第 1 张图作角色，第 2 张图作背景」。"
+            case .changed: return "编辑内容或草稿已变化，未应用附件。请检查后重新发送。"
+            case .decode: return "素材未能完整解码，未写入。请检查格式、尺寸和可用空间。"
+            case .preview: return "附件和预演指令不会直接改动画布。请说明要预演的短片，或单独发送附件。"
+            case .busy: return "还有制作、录制或导出任务进行中。附件已保留。"
+            case .combined: return "暂不支持直接用这个附件制作短片，请先单独发送到画布。"
+            }
+        }
+    }
+
+    enum Kind: String {
+        case photo = "图片", movie = "视频", sequence = "序列", audio = "音频"
+        case psd = "PSD", svg = "SVG", exr = "EXR", obj = "OBJ", moho = "Moho", project = "工程", pack = "工程包"
+
+        init(suffix: String) throws {
+            switch suffix.lowercased() {
+            case "png","jpg","jpeg","jpe","heic","heif","avif","tiff","tif","webp","gif","bmp": self = .photo
+            case "mp4","mov","m4v": self = .movie
+            case "wav","aiff","aif","m4a","mp3","aac","caf","flac","alac": self = .audio
+            case "psd": self = .psd
+            case "svg": self = .svg
+            case "exr": self = .exr
+            case "obj": self = .obj
+            case "moho","mohoproj": self = .moho
+            case "animuse","json": self = .project
+            case "animuse-pack","zip": self = .pack
+            default: throw Issue.unsupported
+            }
+        }
+
+        var document: Bool { self == .moho || self == .project || self == .pack }
+        var budget: Int {
+            switch self {
+            case .photo, .moho: return 32 * 1_048_576
+            case .psd, .sequence: return 96 * 1_048_576
+            case .svg: return 1_048_576
+            case .obj: return 2 * 1_048_576
+            default: return MediaIdentity.byteLimit
+            }
+        }
+        var initial: Role {
+            switch self {
+            case .photo, .movie, .sequence, .exr: return .background
+            case .psd, .svg: return .actor
+            case .audio: return .sound
+            case .obj: return .mesh
+            case .project, .moho, .pack: return .open
+            }
+        }
+    }
+    enum Role: String { case actor = "角色", background = "背景", sound = "混音", voice = "同步口型", open = "打开副本", mesh = "网格" }
+
+    let id = UUID()
+    let kind: Kind
+    let inputs: [PortableMediaFiles.Snapshot]
+    var role: Role
+    var roleWasChosen = false
+    var byteCount: Int { inputs.reduce(0) { $0 + $1.bytes.count } }
+    var title: String { kind == .sequence ? "\(inputs.count) 张序列" : kind.rawValue }
+    var summary: String { title + " · " + role.rawValue }
+    static let maximum = 6
+
+    init(_ inputs: [PortableMediaFiles.Snapshot], sequence: Bool = false) throws {
+        guard let first = inputs.first, sequence ? inputs.count <= 120 : inputs.count == 1 else { throw Issue.sequence }
+        let kind = sequence ? .sequence : try Kind(suffix:first.suffix)
+        var remaining = kind.budget
+        for data in inputs {
+            let actual = try Kind(suffix:data.suffix)
+            guard !sequence || actual == .photo else { throw Issue.sequence }
+            guard data.bytes.count > 0, data.bytes.count <= min(remaining,actual.budget) else { throw Issue.limit }
+            remaining -= data.bytes.count
+        }
+        self.inputs = inputs; self.kind = kind; role = kind.initial
+    }
+
+    static func validate(_ items: [Self]) throws {
+        guard (1...maximum).contains(items.count), items.reduce(0,{ $0+$1.byteCount }) <= MediaIdentity.byteLimit else { throw Issue.limit }
+        guard !items.contains(where: { $0.kind.document }) || items.count == 1 else { throw Issue.document }
+        guard items.filter({ $0.role == .voice }).count <= 1 else { throw Issue.voice }
+        guard items.allSatisfy({ $0.role == $0.kind.initial || ($0.kind == .photo && $0.role == .actor) ||
+                                 ($0.kind == .audio && $0.role == .voice) }) else {
+            throw Issue.unsupported
+        }
+    }
+
+    /// Only explicit photo instructions are interpreted locally. Picker
+    /// choices win; names, metadata and photo contents never enter the prompt.
+    static func filmInputs(_ items: [Self], prompt: String) throws -> [Self] {
+        let indices = items.indices.filter { items[$0].kind == .photo }
+        guard !indices.isEmpty else { return items }
+        var result = items, assigned = [Int:Role]()
+        let text = prompt.lowercased().filter { !$0.isWhitespace }
+        let values = ["一","二","三","四","五","六"]
+        func choose(_ index: Int, _ role: Role) throws {
+            guard !result[index].roleWasChosen else { return }
+            guard assigned[index] == nil || assigned[index] == role else { throw Issue.ambiguous }
+            assigned[index] = role
+            result[index].role = role
+        }
+        let actor = #"(?:里|中|上)?(?:的)?(?:人物|人像|主体|人|猫|狗|小猫|小狗|角色)?(?:扮演|当作|作为|当成|变成|用作|做成|当|作|做)(?:影片的|短片的|我的)?(?:主角|角色|演员)"#
+        let scene = #"(?:扮演|当作|作为|当成|变成|用作|做成|当|作|做)(?:影片的|短片的|我的)?(?:场景|背景|底图)"#
+        for i in 0..<maximum {
+            let id = "(?:第(?:\(i+1)|\(values[i]))张(?:参考图|图片|照片|图)?)"
+            let a = text.range(of:id+actor,options:.regularExpression) != nil
+            let b = text.range(of:id+scene,options:.regularExpression) != nil
+            if a || b {
+                guard indices.indices.contains(i) else { throw Issue.ambiguous }
+                if a { try choose(indices[i],.actor) }
+                if b { try choose(indices[i],.background) }
+            }
+        }
+        let photo = #"(?:这张(?:参考图|照片|图片|图)?|参考图|照片|图片|上传的图)"#
+        if assigned.isEmpty,
+           text.range(of:photo+actor,options:.regularExpression) != nil ||
+           text.range(of:#"让(?:这张)?(?:图|照片|图片|参考图)(?:里|中|上)的?(?:人物|人像|主体|人|角色|猫|狗|小猫|小狗)(?:动起来|走|跑|跳)"#,options:.regularExpression) != nil ||
+           text.contains("photoastheactor") || text.contains("imageasthecharacter") {
+            if indices.count == 1 { try choose(indices[0],.actor) }
+            else if !indices.contains(where:{ result[$0].roleWasChosen && result[$0].role == .actor }) { throw Issue.ambiguous }
+        }
+        return result
+    }
+
+    static func read(_ urls: [URL], sequence: Bool, remaining: Int, available: Int) throws -> [Self] {
+        guard !urls.isEmpty, available > 0, urls.count <= (sequence ? 120 : available) else {
+            throw sequence ? Issue.sequence : Issue.limit
+        }
+        let files = sequence ? urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } : urls
+        var batch = [PortableMediaFiles.Snapshot]()
+        var budget = min(remaining,sequence ? Kind.sequence.budget : MediaIdentity.byteLimit)
+        for (i,url) in files.enumerated() {
+            try Task.checkCancellation()
+            if sequence && i > 0 && files[i-1].lastPathComponent.localizedStandardCompare(url.lastPathComponent) == .orderedSame {
+                throw Issue.sequence
+            }
+            let kind = try Kind(suffix:url.pathExtension)
+            guard !sequence || kind == .photo else { throw Issue.sequence }
+            let snapshot = try PortableMediaFiles.snapshot(url,remaining:min(kind.budget,budget))
+            guard try Kind(suffix:snapshot.suffix) == kind else { throw Issue.changed }
+            batch.append(snapshot)
+            budget -= snapshot.bytes.count
+        }
+        return sequence ? [try Self(batch,sequence:true)] : try batch.map { try Self([$0]) }
+    }
+}
+
+/// Prepared pixels are embedded in ordinary Animuse image/switch layers.
+/// A movie keeps its own frame clock and fingerprint. The film compositor
+/// clips it to its assigned span and never stretches the requested runtime.
+struct ChatPlate {
+    let frames: [ImageSequence.Frame]
+    let stamps: [MediaIdentity]
+    let movie: Bool
+    let hold: Int
+
+    func install(in p: inout Project, name: String, fill: Bool, order: Int? = nil,
+                 span: StageLane.Span? = nil) throws -> UUID {
+        guard let first = frames.first, (1...180).contains(frames.count), (1...240).contains(hold),
+              first.width > 0, first.height > 0, max(first.width,first.height) <= 16384,
+              frames.allSatisfy({ $0.width == first.width && $0.height == first.height && !$0.pngBase64.isEmpty }),
+              (movie ? stamps.count == 1 : stamps.isEmpty || stamps.count == frames.count),
+              p.maxOrder < Int.max - 100, p.layers.count + frames.count + 1 <= 32768,
+              (1...240).contains(p.fps), span?.valid != false else { throw ChatAttachment.Issue.sequence }
+        let center = Vec2(p.canvasWidth/2,p.canvasHeight/2)
+        let ratio = fill ? max(p.canvasWidth/first.width,p.canvasHeight/first.height)
+                         : min(1,min(p.canvasWidth*0.75/first.width,p.canvasHeight*0.8/first.height))
+        let bounds = Rect(center:center,size:Vec2(first.width*ratio,first.height*ratio))
+        let root: Int
+        if !movie && frames.count == 1 {
+            let asset = Asset(name:name,pngBase64:first.pngBase64)
+            p.assets.append(asset)
+            var layer = Layer(name:name,kind:.image,order:order ?? p.maxOrder+10,assetID:asset.id,pivot:center,bounds:bounds)
+            layer.externalMedia = stamps.first
+            root = p.layers.count
+            p.layers.append(layer)
+        } else {
+            let duration = p.duration
+            let begin = p.layers.count
+            guard let sequence = ImageSequence.build(project:&p,frames:frames,fps:p.fps,hold:hold,name:name),
+                  let index = p.layerIndex(sequence.id) else { throw ChatAttachment.Issue.decode }
+            root = index
+            if span != nil { p.duration = duration }
+            if let order { p.layers[root].order = order }
+            for i in begin..<p.layers.count {
+                p.layers[i].bounds = bounds
+                if !movie, i != root, !stamps.isEmpty { p.layers[i].externalMedia = stamps[i-begin] }
+            }
+            if movie {
+                try PortableMedia.identifyVideo(sequence.id,in:&p,fps:p.fps,hold:hold,stamp:stamps.first)
+                if let span { p.layers[root].stageLane = .video(span:span,playback:.init(loop:true)) }
+            } else if let span {
+                for i in p.layers[root].anim.switchIndex.keys.indices {
+                    p.layers[root].anim.switchIndex.keys[i].time += span.start
+                }
+            }
+        }
+        if let span, !movie {
+            var keys = [Keyframe]()
+            if span.start > 0 { keys.append(Keyframe(time:0,value:0,easing:.segmentStep)) }
+            keys.append(Keyframe(time:span.start,value:1,easing:.segmentStep))
+            if span.end < p.duration { keys.append(Keyframe(time:span.end,value:0,easing:.segmentStep)) }
+            p.layers[root].anim.opacity.keys = keys
+        }
+        return p.layers[root].id
+    }
+}
+
+/// A staged import owns ONLY fresh, private audio copies. Cancellation,
+/// replacement, preview-only playback and stale imports must not leak them.
+final class ChatAttachmentStage {
+    private(set) var project: Project
+    private(set) var actorIDs = [UUID]()
+    private(set) var backdrops = [ChatPlate]()
+    private(set) var focus: UUID?
+    private var references = [UUID]()
+    private(set) var notes = [String]()
+    private var written = [URL]()
+    private var committed = false
+
+    init(_ source: Project) { project = source }
+    deinit { discard() }
+    func own(_ file: URL) { written.append(file) }
+    func finish(_ keep: Bool, adopted: Project? = nil) {
+        guard keep else { discard(); return }
+        if let adopted {
+            // Narration can reprint a mix after these stems were prepared.
+            // Never leave the superseded, temporary master in Documents.
+            var used = Set((adopted.audioArrangement?.fileClips ?? []).map { $0.source.fileName })
+            if let track = adopted.audio { used.insert(track.fileName) }
+            for url in written where !used.contains(url.lastPathComponent) {
+                try? FileManager.default.removeItem(at:url)
+            }
+        }
+        committed = true
+        written = []
+    }
+    private func discard() {
+        if !committed { for file in written { try? FileManager.default.removeItem(at:file) } }
+        written = []
+    }
+    func replace(_ p: Project, focus: UUID? = nil) { project = p; self.focus = focus ?? self.focus }
+    func note(_ text: String) { notes.append(text) }
+    func useActor(_ id: UUID) throws {
+        guard actorIDs.count < 3, let l = project.layer(id), l.parentID == nil else { throw ChatAttachment.Issue.roles }
+        _ = try LayerTransfer(id,from:project)
+        actorIDs.append(id)
+    }
+    func stage(_ plate: ChatPlate, film: Bool, role: ChatAttachment.Role, name: String) throws {
+        if film, role == .background { backdrops.append(plate); return }
+        let id = try plate.install(in:&project,name:name,fill:false)
+        if film { try useActor(id) }
+        if !film && plate.frames.count > 1 { references.append(id) }
+        focus = id
+    }
+
+    /// For an unnamed face capture the chosen source must not depend on
+    /// which side of the movie chip the user put a target portrait on.
+    func focusForSubmission(_ command: String) throws -> UUID? {
+        guard command.range(of:#"^(?:视频面捕|视频转面捕|视频表情迁移)[\s：:]*(?:$|[｜|])"#,options:.regularExpression) != nil
+        else { return focus }
+        guard references.count == 1 else { throw ChatAttachment.Issue.reference }
+        return references[0]
+    }
+
+    /// Equal spans on integer frame boundaries. Native cut-out actors and
+    /// their contact shadows stay ahead of the artwork, even for video.
+    func decorate(_ film: inout Project) throws {
+        guard let ticks = film.frameClock.count(seconds:film.duration), ticks >= backdrops.count,
+              film.frameClock == project.frameClock, abs(film.duration - project.duration) <= 1e-6 else {
+            throw ChatAttachment.Issue.changed
+        }
+        var p = film
+        for (i,plate) in backdrops.enumerated() {
+            let span = StageLane.Span(start:p.frameClock.seconds((ticks*i)/backdrops.count),
+                                      end:p.frameClock.seconds((ticks*(i+1))/backdrops.count))
+            _ = try plate.install(in:&p,name:"对话背景 \(i+1)",fill:true,order:-354+i,span:span)
+        }
+        if let audio = project.audio {
+            p.audio = audio; p.audioArrangement = project.audioArrangement
+        }
+        try ProjectFile.validate(p)
+        film = p
+    }
+}

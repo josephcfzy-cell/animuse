@@ -126,6 +126,51 @@ final class Renderer {
         let contents = try fm.contentsOfDirectory(atPath:work.path)
         precondition(contents == ["Delivery.zip"])
         try await streamZip(work)
+        for (kind,withAudio) in [("svg",true),("tiff16",false)] {
+            var request = withAudio ? p : silent
+            request.chunk = 13
+            request.companion = kind
+            model.pendingStudioHandoff = StudioHandoff(kind:.renderPlan(request),epoch:model.documentEpoch,revision:model.revision)
+            var tampered = request
+            tampered.chunk = 14
+            precondition((try? model.startMixedDelivery(tampered)) == nil)
+            tampered = request; tampered.companion = ""
+            precondition((try? model.startMixedDelivery(tampered)) == nil)
+            _ = try model.startMixedDelivery(request)
+            guard let job = model.exportTask else { fatalError("No segmented job") }
+            await job.value
+            guard let url = model.exportResult else { fatalError(model.exportMessage ?? "missing segmented ZIP") }
+            let parts = try ZipReader.read(Data(contentsOf:url))
+            let manifest = try request.manifest()
+            precondition(parts.count == 42 && parts.last?.name == "Jobs.json" &&
+                         String(decoding:parts.last!.data,as:UTF8.self) == manifest)
+            precondition(model.project == baseline && model.exportTask == nil && model.exportProgress == nil)
+            try fm.moveItem(at:url,to:work.appendingPathComponent("Cuts-"+kind+".zip"))
+            model.exportResult = nil
+        }
+        var invalid = p
+        invalid.chunk = -1
+        precondition((try? MixedDelivery.master(baseline,plan:invalid)) == nil)
+        invalid.chunk = 3; invalid.companion = "../"
+        precondition((try? MixedDelivery.master(baseline,plan:invalid)) == nil)
+        // Inject a failure on cut 2, after cut 1 has already been streamed.
+        // No partial ZIP or temporary file should escape the transaction.
+        var replay = p; replay.chunk = 13
+        var attempts = 0
+        let refused = work.appendingPathComponent("Refused.zip")
+        do {
+            try await MixedDelivery.write(project:baseline,plan:replay,to:refused,movie:{ draft,_,folder,_ in
+                attempts += 1
+                if attempts == 2 { throw BatchRenderProblem.badMedia }
+                let url = folder.appendingPathComponent("Partial.mp4")
+                try Data("sentinel-for-rollback".utf8).write(to:url)
+                return url
+            },still:{ _,_,_,_ in preconditionFailure("no proofs before all cuts") },progress:{ _ in })
+            preconditionFailure("expected injected failure")
+        } catch BatchRenderProblem.badMedia {}
+        let after = try fm.contentsOfDirectory(atPath:work.path).sorted()
+        precondition(attempts == 2 && after == ["Cuts-svg.zip","Cuts-tiff16.zip","Delivery.zip"])
+        print("PASS 2 segmented mixed archives, 3 MP4 cuts and 36 companion frames each, tamper guard and cut-2 rollback.")
         print("PASS mixed AppModel export: stale/busy/tampered proposal refusals, three media + JSON, EDL unchanged, replay refused, cancellation cleanup. Apple codecs replaced by production desktop Cairo/FFmpeg.")
     }
 

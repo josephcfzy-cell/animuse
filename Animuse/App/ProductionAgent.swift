@@ -13,16 +13,44 @@ struct DirectorRequest: Identifiable {
             && (s.contains("虎") || s.contains("tiger"))
     }
 
+    private static let localPrefix = #"^(?:(?:请|请用|用)?(?:只用本机|仅在本机|仅本机|本机|离线模式|离线|不联网|不要联网|别联网|不要上传|不上传|别上传|不发云端|不要发到云端|不要发到云|不要云端|不用云端|不使用云|仅本地|本地|local only\b|fully offline\b|offline\b|no cloud\b)[\s：:，,。；;]*)+"#
+
+    static func requestsLocalOnly(_ text: String) -> Bool {
+        let s = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        if s.range(of:localPrefix,options:.regularExpression) != nil { return true }
+        return ["只用本机","仅在本机","保持离线","不联网","不要联网","别联网","不要上传","不要发到云","不要发送云端",
+                "不用云端","不使用云","do not upload","don't upload","do not use the cloud","no cloud","local only"].contains(where:s.contains)
+    }
+
+    static func withoutLocalPrefix(_ text: String) -> String {
+        text.trimmingCharacters(in:.whitespacesAndNewlines)
+            .replacingOccurrences(of:localPrefix,with:"",options:[.regularExpression,.caseInsensitive])
+    }
+
     static func routes(_ text: String) -> Bool {
+        let s = withoutLocalPrefix(text).lowercased()
+        if ["导演：", "导演:", "动画制作：", "动画制作:", "direct:"].contains(where:s.hasPrefix) { return true }
+        // Current-document commands take precedence. A request for a new film
+        // is the only choice here that automatically queues a new local render.
+        if ["工具调用","智能编排","制作流程","导出","导入","转换","删除","重命名","选择","移动","隐藏","显示","给图层","调整","设置","暂存分支","粘贴分支","检查","分析","打开","刷新","export ","render current ","edit ","import ","inspect ","open "].contains(where:s.hasPrefix) { return false }
+        if ["导入","转码","当前工程","当前动画","当前图层","当前角色","现有角色","撤销","重做","current project","current animation","current layer","existing rig"].contains(where:s.contains) { return false }
+        let asksForInstructions = ["怎么","如何","教我","教程","能不能教","what is ","how to ","how do i "].contains(where:s.hasPrefix)
+        guard !asksForInstructions, !s.contains("关键帧") else { return false }
+        let request = s.range(of:#"^(?:(?:请你?|麻烦你?|能否|能不能|可以|想请你|我想要你|帮我|给我|please\s+|(?:can|could|would)\s+you\s+|\s+))*(?:生成|创作|制作|做|拍|来一|出一|导演|create\b|make\b|animate\b|generate\b)"#,options:.regularExpression) != nil
+        let video = ["短片","电影","动画","影视级","视频","分镜","cinematic","short film","animated short","animation","video","storyboard"].contains(where:s.contains)
+        let fromAttachment = s.range(of:#"^(?:(?:请你?|帮我|麻烦你?))*?(?:用|参考|根据|按照|把)[^。；\n]{0,36}(?:图|照片|素材|附件|视频|文件)[^。；\n]{0,15}(?:做成|生成|创作|制作|做|拍|出一)"#,
+                                  options:.regularExpression) != nil
+        if (request || fromAttachment) && (video || legend(s)) { return true }
+        // Named explicit offline demo remains supported, without capturing
+        // unrelated questions about the same characters.
+        return s == "武松打虎" || s == "wu song and tiger"
+    }
+
+    static func requestsPreviewOnly(_ text: String) -> Bool {
         let s = text.lowercased()
-        if s.hasPrefix("导演：") || s.hasPrefix("动画制作：") { return true }
-        if ["工具调用","智能编排","制作流程","导出","删除","重命名","选择","移动","隐藏","显示","给图层","调整","设置","暂存分支","粘贴分支"].contains(where:s.hasPrefix) { return false }
-        if ["导出","转码","导入","当前工程","当前动画","当前图层","当前角色","现有角色","撤销","重做"].contains(where:s.contains) { return false }
-        if legend(s) { return true }
-        let film = ["短片","电影","影视级","动画视频","动画片","cinematic","short film","分镜","一段动画","视频"].contains(where:s.contains)
-        let make = ["做","生成","制作","创作","拍","导演","create","make","animate","generate"].contains(where:s.contains)
-        let original = ["生成","创作","制作","拍一","做一个","做一段"].contains(where:s.contains)
-        return (film && make) || (original && s.contains("动画") && !s.contains("关键帧"))
+        return ["只预演", "仅预演", "只预览", "仅预览", "先预览", "先预演", "先看分镜", "不要导出",
+                "不导出", "先不导出", "暂不导出", "别导出", "不要渲染", "不用渲染", "不用出片", "不要成片",
+                "preview only", "don't export", "do not export", "no export", "don't render", "do not render"].contains(where:s.contains)
     }
 
     static func length(_ text:String, fallback:Int = 12) -> Int {
@@ -199,6 +227,10 @@ struct DirectorService {
     let key:String
     let model:String
     let trace:ProductionTrace
+    /// Before each network attempt, including a schema correction, check that
+    /// this is still the selected document and provider. Never retry transport errors.
+    var authorize: (@MainActor () throws -> Void)? = nil
+    var protocolClass: AnyClass? = nil
 
     func ask<T:Decodable>(_ type:T.Type, system:String, input:String, validate:(T)throws -> Void) async throws -> T {
         let wire = CloudProvider.resolved(provider,baseURL:url)
@@ -207,11 +239,12 @@ struct DirectorService {
         var hint = ""
         for attempt in 1...2 {
             try Task.checkCancellation()
+            if let authorize { try await authorize() }
             trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
             request.maxTokens = 4096
             let raw:String
-            do { raw = try await FilmCloudPlanner.text(request) }
+            do { raw = try await FilmCloudPlanner.text(request, protocolClass: protocolClass) }
             catch {
                 try Task.checkCancellation()
                 if let safe = error as? LocalizedError, let message = safe.errorDescription, !(error is URLError) {

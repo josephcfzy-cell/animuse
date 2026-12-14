@@ -1,0 +1,194 @@
+import Foundation
+
+@main struct ChatAttachmentChecks {
+    @MainActor static func main() async throws {
+        let vm = AppModel(), draft = ChatAttachmentDraft(), root = ProjectStore.root
+        let initial = vm.project, fm = FileManager.default
+        var count = 0
+        func check(_ ok: Bool, _ reason: String, line: Int = #line) {
+            guard ok else {
+                FileHandle.standardError.write(Data("Failed at \(line): \(reason); \(vm.note)\n".utf8))
+                exit(1)
+            }
+            count += 1
+        }
+        func url(_ name: String) -> URL { root.appendingPathComponent(name) }
+        func files() throws -> Set<String> { Set(try fm.contentsOfDirectory(atPath:ProjectStore.audioDirectory.path)) }
+        func load(_ names: [String], sequence: Bool = false) async {
+            draft.files(names.map(url),sequence:sequence,epoch:vm.documentEpoch,vm:vm)
+            while draft.isBusy { await Task.yield() }
+        }
+        func send(_ prompt: String) async -> Bool {
+            vm.chatDraft = prompt
+            return await draft.submit(prompt,to:vm)
+        }
+        let picture = "secret-hero.png", video = "private-video.mp4", audio = "original.wav"
+        let first = "location-2.png", second = "location-10.png"
+        let film = "做一段六秒的动画短片，角色向右走过草地"
+        check(await send("hello") == false,"text alone falls through")
+        for names in [["bad.txt"],["link.png"],["large.png"],["bad.json",first],Array(repeating:first,count:7)] {
+            await load(names)
+            check(draft.isEmpty && vm.project == initial && vm.briefs.isEmpty,"bad file, bad mix or oversize")
+        }
+        for names in [[first,first],[first,video],Array(repeating:first,count:121)] {
+            await load(names,sequence:true); check(draft.isEmpty,"bad sequence input")
+        }
+        await load([first, picture],sequence:true)
+        check(await send("") && vm.project == initial && !draft.isEmpty,"heterogeneous sequence fails atomically")
+        draft.reset()
+        draft.files([url(first)],sequence:false,epoch:vm.documentEpoch,vm:vm)
+        draft.stop()
+        check(!draft.isBusy && draft.isEmpty && vm.project == initial,"cancel stopped pending fetch")
+        await load([picture,first])
+        check(draft.items.count == 2 && vm.project == initial,"picking doesn't edit")
+        draft.remove(draft.items[0].id)
+        check(draft.items.count == 1 && vm.project == initial,"removal doesn't edit")
+        vm.documentEpoch = UUID()
+        check(await send(film) && draft.isEmpty && vm.briefs.isEmpty && vm.project == initial,"stale epoch refused")
+        await load([audio,"bad.png"])
+        check(await send(film) && !draft.isEmpty && vm.briefs.isEmpty && vm.project == initial,"partial decode rolls back")
+        check(try files().isEmpty,"no abandoned audio after decode failure")
+        draft.reset()
+        await load([first])
+        vm.renderQueue.isRunning = true
+        check(await send(film) && vm.briefs.isEmpty && !draft.isEmpty,"blocked while rendering")
+        vm.renderQueue.isRunning = false
+        vm.pendingStudioHandoff = 1
+        check(await send(film) && vm.briefs.isEmpty && !draft.isEmpty,"blocked while waiting for handoff")
+        vm.pendingStudioHandoff = nil
+        check(await send("预演：移动角色") && vm.project == initial && vm.briefs.isEmpty,"unsupported preview cannot mutate")
+        check(await send("做一段6秒动画短片，不要导出") && vm.project == initial && !draft.isEmpty && vm.films.count == 1,"scenic preview only")
+        draft.reset()
+        await load([picture,first,video,audio])
+        check(draft.items.count == 4 && vm.project == initial,"mixed basket")
+        let roles = try ChatAttachment.filmInputs(draft.items,prompt:"第 1 张图当角色，第二张当背景")
+        check(roles.map(\.role) == [.actor,.background,.background,.sound],"explicit numbered character/background assignment")
+        let single = try ChatAttachment.filmInputs([draft.items[0]],prompt:"让图里的人物动起来")
+        check(single[0].role == .actor,"one implicit subject")
+        do {
+            _ = try ChatAttachment.filmInputs(draft.items,prompt:"让图里的人物动起来")
+            check(false,"multiple photos need explicit selection")
+        } catch ChatAttachment.Issue.ambiguous { check(true,"ambiguous photo rejected") }
+        draft.setRole(.actor,for:draft.items[0].id)
+        check(try ChatAttachment.filmInputs(draft.items,prompt:"第一张图作背景")[0].role == .actor,"picker role takes precedence")
+        check(await send(film+"，静音") && vm.briefs.count == 1 && !draft.isEmpty,"mute conflict rejected")
+        check(await send("预演：用这张图做一段六秒的动画短片") && vm.project == initial && vm.films.count == 2 && !draft.isEmpty,"preview leaves project untouched")
+        check(try files().isEmpty,"no abandoned previews")
+        vm.failSave = true
+        check(await send(film) && vm.project == initial && !draft.isEmpty,"failed creation keeps inputs")
+        check(try files().isEmpty,"no abandoned save")
+        vm.failSave = false
+        check(await send(film) && draft.isEmpty && vm.chatDraft.isEmpty && !vm.chatBusy,"successful creation clears draft")
+        let p = vm.project
+        check(vm.briefs.last == film && p.duration == 6 && p.fps == 24,"native offline story uses Chinese duration")
+        check(vm.chatMessages.allSatisfy { !$0.text.contains("secret") && !$0.text.contains("private-") && !$0.text.contains(root.path) },"no names/paths in chat")
+        check(p.layers.allSatisfy { !$0.name.contains("secret") && !$0.name.contains("private-") },"no external names")
+        let plates = p.layers.filter { $0.name.hasPrefix("对话背景") && $0.parentID == nil }.sorted { $0.order < $1.order }
+        check(plates.count == 2,"photo and movie backgrounds")
+        check(plates[1].childIDs.count == 24,"whole decoded movie")
+        let bytes = try Data(contentsOf:url(picture)).base64EncodedString()
+        check(p.assets.contains(where: { $0.pngBase64 == bytes }),"actor bytes reach editable film")
+        var seen = Set<UUID>()
+        for n in 0..<144 {
+            let pose = Pose(project:p,time:p.frameClock.seconds(n))
+            check((pose.effectiveOpacity(plates[0]) > 0.5) == (n < 72),"still plate boundary f\(n)")
+            if let child = pose.activeSwitchChild(plates[1]), pose.isVisible(child) {
+                seen.insert(child.id); check(n >= 72,"movie cannot leak before cut")
+            } else { check(n < 72,"no movie holes") }
+        }
+        check(seen.count == 24,"movie cycles all frames")
+        guard let master = p.audio else { fatalError("missing mix") }
+        let source = ProjectStore.audioDirectory
+        let mix = source.appendingPathComponent(master.fileName)
+        let pack = url("Chat.animuse-pack")
+        try ProjectPack.save(p,audioURL:mix,to:pack,sourceDirectory:source)
+        let saved = try ProjectPack.loadSources(Data(contentsOf:pack))
+        check(saved.project == p && saved.sources.count == 1 && saved.audio != nil,"native pack and mixer survive round-trip")
+        let page = HTMExport.encode(project:p,audio:nil,options:.init(fps:24))
+        try page.write(to:url("Chat.html"),atomically:true,encoding:.utf8)
+        try JSONEncoder().encode(p).write(to:url("Chat.json"))
+        try JSONEncoder().encode(initial).write(to:url("copy.animuse"))
+        let before = try files()
+        let stage = ChatAttachmentStage(p)
+        let temp = source.appendingPathComponent(UUID().uuidString+".wav")
+        try Data("superseded".utf8).write(to:temp,options:.withoutOverwriting)
+        stage.own(temp)
+        stage.finish(true,adopted:p)
+        check(try files() == before,"discard reprinted intermediate master only")
+        await load(["bad.json"])
+        check(await send("") && vm.project == p && !draft.isEmpty,"reject invalid JSON")
+        draft.reset()
+        await load(["copy.animuse"])
+        check(await send(film) && vm.project == p && !draft.isEmpty,"project import must be separate")
+        check(await send("打开") && vm.project == initial && draft.isEmpty,"bare local document")
+        await load(["Chat.json"])
+        check(await send("") && vm.project == initial && draft.pendingSoundConsent != nil,"bare local audio requires confirmation")
+        let consent = draft.pendingSoundConsent
+        check(await draft.submit("",to:vm,allowExternalAudio:UUID()) && vm.project == initial,"reject stale confirmation")
+        check(await draft.submit("",to:vm,allowExternalAudio:consent) && vm.project == p && draft.isEmpty,"confirmed bare JSON project")
+        await load(["Chat.animuse-pack"])
+        vm.failSave = true
+        check(await send("") && vm.project == p && !draft.isEmpty,"pack failed adoption")
+        check(try files() == before,"pack cancellation keeps only owned preexisting sounds")
+        vm.failSave = false
+        check(await send("") && vm.project.layers == p.layers && vm.project.audio != master && draft.isEmpty,"pack imports independent audio copies")
+        check(try files().count == before.count+2,"exactly master and source")
+        let old = vm.project
+        await load([second,first],sequence:true)
+        check(await send("") && vm.history.undoStack.count == 1 && vm.project.layers.count == old.layers.count+3,"sequence applies in one undo")
+        check(try vm.project.assets[old.assets.count].pngBase64 == Data(contentsOf:url(first)).base64EncodedString(),"numeric sort")
+        check(vm.history.undo(current:vm.project,time:0)?.0 == old,"undo restores exact project")
+        vm.project = initial
+        await load([video])
+        check(await send("视频面捕｜网格=制作目标") && vm.briefs.last == "视频面捕｜网格=制作目标","editor command sees selected movie")
+        if case .layer(let id) = vm.selection {
+            check(vm.project.layer(id)?.childIDs.count == Int((initial.frameRate/2).rounded()),"native direct video focus")
+        } else { check(false,"no movie selection") }
+        vm.project = initial
+        await load([video,picture])
+        let mixed = "视频面捕｜网格=对话图片 1"
+        check(await send(mixed) && vm.briefs.last == mixed && draft.isEmpty,"movie + portrait submission")
+        if case .layer(let id) = vm.selection {
+            check(vm.project.layer(id)?.name == "对话视频 1" && vm.project.layer(id)?.mediaSamples != nil,"movie stays selected even if portrait was added last")
+        } else { check(false,"mixed selection") }
+        vm.project = initial
+        await load([video,video])
+        check(await send("视频转面捕｜隐藏参考") && vm.briefs.last == mixed && !draft.isEmpty && vm.project == initial,"multiple unqualified face sources rejected")
+        draft.reset()
+        let beforeNoRef = try files()
+        await load([audio])
+        check(await send("视频表情迁移") && vm.briefs.last == mixed && vm.project == initial,"no old-face fallback without a new source")
+        check(try files() == beforeNoRef,"missing reference discards staged imported sounds")
+        draft.reset()
+        vm.project = initial
+        vm.history.clear()
+        await load([audio])
+        draft.setRole(.voice,for:draft.items[0].id)
+        check(await send("") && vm.project == initial && !draft.isEmpty,"voice needs a single existing mouth")
+        let still = try ChatAttachmentImporter.png(Data(contentsOf:url(picture)),"Viseme")
+        var talking = initial
+        talking.duration = 4
+        guard let sw = ImageSequence.build(project:&talking,frames:Array(repeating:still,count:4),fps:talking.fps,hold:2),
+              let idx = talking.layerIndex(sw.id) else { fatalError("mouth fixture") }
+        talking.layers[idx].tags.append("mouth")
+        talking.layers[idx].anim.switchIndex.keys = [Keyframe(time:0,value:0,easing:.linear), Keyframe(time:3,value:1,easing:.linear)]
+        vm.project = talking
+        check(await send("") && draft.isEmpty && vm.project.audio != nil,"local voice drives existing mouth")
+        let mouth = vm.project.layers[idx].anim.switchIndex
+        check(mouth.value(at:0.5) == 3 && mouth.value(at:3.25) == 1,"energy mouth uses source interval only")
+        check(vm.history.undo(current:vm.project,time:0)?.0 == talking,"mouth + mix are one undo")
+        vm.project = initial
+        await load([video])
+        let pending = Task { @MainActor in await draft.submit("",to:vm) }
+        for _ in 0..<200 where !draft.isBusy { await Task.yield() }
+        check(draft.isBusy,"asynchronous stage publishes progress")
+        vm.revision += 1
+        check(await pending.value && vm.project == initial && !draft.isEmpty,"late commit rejected after canvas edit")
+        draft.reset()
+        struct ProviderIssue: LocalizedError { var errorDescription: String? { "/private/assets/secret-file.mov" } }
+        draft.load(epoch:vm.documentEpoch,vm:vm) { throw ProviderIssue() }
+        while draft.isBusy { await Task.yield() }
+        check(!vm.note.contains("secret-file") && draft.isEmpty,"provider messages are sanitized")
+        print("Attachment entry: \(count) passed, 144 in-app Pose frames, 24 unique decoded frames, audio pack + mixed document + undo")
+    }
+}

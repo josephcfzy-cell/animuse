@@ -1,0 +1,105 @@
+import Foundation
+#if canImport(Combine)
+import Combine
+#else
+protocol ObservableObject: AnyObject {}
+@propertyWrapper struct Published<T> { var wrappedValue:T }
+#endif
+
+enum ProjectStore {
+    static var root: URL { URL(fileURLWithPath:CommandLine.arguments[1]) }
+    static var audioDirectory: URL { root.appendingPathComponent("audio") }
+}
+struct ProductionTrace { func begin(_ text: String,route: String) {} }
+enum PlannerKind { case builtin, cloud }
+@MainActor final class AppModel {
+    enum Selection { case none, layer(UUID) }
+    struct Queue { var isRunning = false }
+    var project = Project(), documentEpoch = UUID(), currentTime = 0.0, revision = 0
+    var isRecording = false, filmInstallationInProgress = false, isPlanning = false
+    var pendingStudioReview: Int?, speechTask: Int?, exportTask: Int?
+    var renderQueue = Queue(), inputActive = false, baking = false, drag: Int?, strokePoints = [Vec2]()
+    var pendingStudioHandoff: Int?, chatDirector: DirectorRequest?
+    var chatBusy = false, chatDraft = "", keyboardDismissRequest = 0, chatMessages = [ChatMessage]()
+    var showReplyCard = false, effectivePlannerKind: PlannerKind = .builtin
+    var waveform: Int?, audioRequestID = UUID(), speakerChanges = 0
+    var selection: Selection = .none, selectedKeys = Set<TimelineKey>(), selectedPoint: Int?
+    var history = History(), note = "", briefs = [String](), films = [Project]()
+    var failSave = false
+    func pause() {}
+    func fitView() {}
+    func attachAudioPlayer() { speakerChanges += 1 }
+    func changed() { revision += 1 }
+    func endMediaWatch() {}
+    func assistantNote(_ s: String) { chatMessages.append(.init(role:.assistant,text:s)); note = s }
+    func showToast(_ s:String,error:Bool = false) { note = s }
+    func createDocument(_ p: Project) -> Bool {
+        guard !failSave else { return false }
+        project = p; documentEpoch = UUID(); revision += 1
+        return true
+    }
+    func sendChat(_ text: String) async { briefs.append(text) }
+    // No fake export or cloud call. Run the actual offline script, native
+    // layer/camera builder and submitted attachment compositor in this host.
+    func runConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets) async {
+        var committed = false
+        defer { assets.finish?(committed) }
+        briefs.append(request.brief)
+        do {
+            let story = try FilmAgentStory.local(request.brief,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
+            let seconds = FilmAgentStory.length(request)
+            var movie = try story.scenic
+                ? FilmAgentStory.scenic(story.board,seconds:seconds,hasBackdrop:assets.hasBackdrop)
+                : DirectorStage.compile(story.board,brief:request.brief,seconds:seconds,sources:story.sources,
+                                        original:assets.source ?? project,includeScenery:!assets.hasBackdrop)
+            try assets.decorate?(&movie)
+            films.append(movie)
+            if !assets.previewOnly { committed = createDocument(movie) }
+        } catch { note = error.localizedDescription }
+    }
+}
+
+/// Replace Apple codecs only. Test movies are decoded by FFmpeg from the
+/// exact private temp copy passed by the production importer.
+extension ChatAttachmentImporter {
+    static func png(_ file:Data,_ name:String) throws -> Frame {
+        guard file.count > 40, file.prefix(8) == Data([137,80,78,71,13,10,26,10]) else { throw Issue.decode }
+        let w = file[16..<20].reduce(0) { $0*256+Int($1) }, h = file[20..<24].reduce(0) { $0*256+Int($1) }
+        return Frame(name:name,pngBase64:file.base64EncodedString(),width:Double(w),height:Double(h))
+    }
+    static let apple = Self(still:{ data,name,_ in try png(data,name) },movie:{ url,clock,step,limit in
+        let target = ProjectStore.root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:target,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:target) }
+        let run = Process()
+        run.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+        run.arguments = ["ffmpeg","-nostdin","-v","error","-threads","1","-i",url.path,
+                         "-vf","fps=\(clock.rate/Double(step))","-frames:v",String(limit),"-threads","1",target.appendingPathComponent("%03d.png").path]
+        try run.run(); run.waitUntilExit()
+        guard run.terminationStatus == 0 else { throw Issue.decode }
+        let frames = try FileManager.default.contentsOfDirectory(at:target,includingPropertiesForKeys:nil)
+            .sorted { $0.path < $1.path }.map { try png(Data(contentsOf:$0),"视频") }
+        return (frames,false)
+    },artwork:{ _,_,_,_,_ in throw Issue.unsupported }, audioLength:{ file in
+        guard let samples = VoiceSamples.readWAV(file,sampleRate:48000,channels:2) else { throw Issue.audio }
+        return Double(samples.count)/96000
+    },voiceLevels:{ file,clock,duration in
+        guard let samples = VoiceSamples.readWAV(file,sampleRate:48000,channels:2),
+              var envelope = AudioEnvelope(sampleCount:min(samples.count/2,Int(duration*48000)),sampleRate:48000,fps:clock.rate)
+        else { throw Issue.audio }
+        for frame in 0..<(samples.count/2) {
+            let l = Double(samples[2*frame]), r = Double(samples[2*frame+1])
+            envelope.add(power:(l*l+r*r)/2,at:frame)
+        }
+        return AudioEnvelope.levels(envelope.rms(smoothing:true))
+    },render:{ mix,length in
+        let output = try AudioMixEngine.render(mix,duration:length) { track,window,feed in
+            let file = ProjectStore.audioDirectory.appendingPathComponent(track.fileName)
+            guard let samples = VoiceSamples.readWAV(file,sampleRate:48000,channels:2) else { throw Issue.audio }
+            try feed(Array(samples[(2*window.lowerBound)..<(2*window.upperBound)]))
+        }
+        let dest = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        try output.write(to:dest)
+        return (dest,AudioTrack(fileName:dest.lastPathComponent,displayName:"成片",duration:length))
+    })
+}

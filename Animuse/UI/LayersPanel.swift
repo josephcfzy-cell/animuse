@@ -1,10 +1,8 @@
 import SwiftUI
-import PhotosUI
 import UniformTypeIdentifiers
 
 struct LayersPanel: View {
     @EnvironmentObject var vm: AppModel
-    @State private var photoItem: PhotosPickerItem?
     @State private var animatedOnly = false
     @State private var showComps = false
     @State private var renameTarget: Layer?
@@ -14,15 +12,10 @@ struct LayersPanel: View {
     @State private var geometryDraft: GeometryDraft?
     @State private var outlineDraft: VectorOutlineSheet.Draft?
     @State private var inputText = ""
-    @State private var showEXR = false
-    @State private var exrEpoch: UUID?
-    @State private var exrRevision: Int?
-    @State private var showSequence = false
     @State private var showMeshStage = false
     @State private var showStageLanes = false
     @State private var showTracking = false
     @State private var showReplace = false
-    @State private var showVideo = false
     private struct MovieDraft: Identifiable {
         let id = UUID()
         let epoch: UUID
@@ -122,7 +115,7 @@ struct LayersPanel: View {
             }.accessibilityIdentifier("stage.open")
             Button("三维网格 · OBJ / 矢量挤出…") { showMeshStage = true }
                 .accessibilityIdentifier("mesh.open")
-            Button("导入 PSD（分层）…") { startPSD(.init(.psd)) }
+            Button("添加分层 PSD 到对话…") { vm.chatImportKind = "psd" }
                 .accessibilityIdentifier("layers.importPSD")
             if !StudioMedia.psdBatches(in:vm.project).isEmpty {
                 Menu("刷新 PSD 图稿") {
@@ -141,19 +134,17 @@ struct LayersPanel: View {
                     }
                 }.accessibilityIdentifier("layers.archivePSD")
             }
-            Button("导入 EXR（转为 8 位 sRGB 图层）…") {
-                exrEpoch = vm.documentEpoch
-                exrRevision = vm.revision
-                showEXR = true
-            }
-            .accessibilityIdentifier("layers.importEXR")
-            Button("导入图片序列（逐帧）…") { showSequence = true }
+            Button("添加 EXR 到对话（转为 8 位 sRGB）…") { vm.chatImportKind = "exr" }
+                .accessibilityIdentifier("layers.importEXR")
+            Button("添加图片序列到对话…") { vm.chatImportKind = "sequence" }
+                .accessibilityIdentifier("layers.attachSequence")
             Button("电影片段 · 导入原声 / 重剪 / 倒放…") {
                 vm.pause()
                 movieRequest = nil
                 movieDraft = MovieDraft(epoch:vm.documentEpoch,revision:vm.revision)
             }.accessibilityIdentifier("layers.movie")
-            Button("导入视频抽帧作参考…") { showVideo = true }
+            Button("添加参考视频到对话…") { vm.chatImportKind = "video" }
+                .accessibilityIdentifier("layers.attachVideo")
             Button("运动跟踪与稳像…") { showTracking = true }
                 .accessibilityIdentifier("tracking.open")
             Button("为未绑定图层自动搭骨架") { vm.autoRigLooseParts() }
@@ -222,9 +213,11 @@ struct LayersPanel: View {
             .accessibilityLabel(animatedOnly ? "显示所有图层" : "仅显示动画图层")
             .accessibilityIdentifier("layers.filterAnimated")
             creationMenu
-            PhotosPicker(selection: $photoItem, matching: .images) {
+            Button { vm.chatImportKind = "image" } label: {
                 Image(systemName: "photo.badge.plus").frame(width: 34, height: 32)
             }
+            .accessibilityLabel("添加图片到对话")
+            .accessibilityIdentifier("layers.attachImage")
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
@@ -327,43 +320,8 @@ struct LayersPanel: View {
         }
     }
 
-    @ViewBuilder private var importControls: some View {
-        editingSheets
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            let epoch = vm.documentEpoch
-            Task { @MainActor in
-                let data = try? await item.loadTransferable(type: Data.self)
-                guard photoItem == item else { return }
-                photoItem = nil
-                guard vm.documentEpoch == epoch, !Task.isCancelled else { return }
-                if let data, let img = UIImage(data: data) {
-                    let stamp = await Task.detached(priority: .utility) { PortableMediaFiles.imported(data) }.value
-                    guard vm.documentEpoch == epoch, !Task.isCancelled else { return }
-                    vm.addImageLayer(image: img, name: "image", stamp: stamp)
-                } else {
-                    vm.showToast("无法读取选择的照片", error: true)
-                }
-            }
-        }
-        .fileImporter(isPresented: $showEXR, allowedContentTypes: [UTType(filenameExtension: "exr") ?? .data],
-                      allowsMultipleSelection: false) { result in
-            guard case .success(let urls) = result, let url = urls.first else { return }
-            Task { @MainActor in
-                guard vm.documentEpoch == exrEpoch, vm.revision == exrRevision else {
-                    vm.showToast("工程已改变，请重新选择 EXR。", error: true)
-                    return
-                }
-                await vm.importEXR(from: url)
-            }
-        }
-        .fileImporter(isPresented: $showSequence, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { vm.importSequence(urls: urls, hold: 2) }
-        }
-    }
-
     var body: some View {
-        importControls
+        editingSheets
         .alert("添加文字", isPresented: $showText) {
             TextField("内容", text: $inputText)
             Button("添加") { if !inputText.isEmpty { vm.addText(inputText) } }
@@ -656,7 +614,9 @@ struct LayersPanel: View {
             HStack {
                 Button("清理未使用") { vm.deleteUnusedAssets() }.font(.caption).buttonStyle(.bordered)
                 Spacer()
-                Button { showVideo = true } label: { Label("导入视频抽帧作参考…", systemImage: "video") }.font(.caption).buttonStyle(.bordered)
+                Button { vm.chatImportKind = "video" } label: {
+                    Label("添加参考视频到对话…", systemImage: "video")
+                }.font(.caption).buttonStyle(.bordered)
             }
         }
         .tint(Theme.accent)
@@ -666,9 +626,6 @@ struct LayersPanel: View {
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) { vm.replaceAsset(asset, withImage: data) }
             }
-        }
-        .fileImporter(isPresented: $showVideo, allowedContentTypes: [.movie, .video], allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first { vm.importVideoFrames(from: url, everyNth: 2, maxFrames: 90) }
         }
     }
 }

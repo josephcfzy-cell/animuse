@@ -161,6 +161,14 @@ enum MotionTracking {
         return result
     }
 
+    /// Share exactly the movie trim/rate/reverse and source checks with
+    /// offline facial retargeting; never infer timing from asset order.
+    static func faceExposures(_ id:UUID, in p:Project) throws -> [(time:Double,png:String)] {
+        guard let source = p.layer(id), !source.anim.switchIndex.isMuted else { throw Problem.source }
+        try validateDrivers(source:source, target:source, in:p)
+        return try exposures(id, in:p)
+    }
+
     private static func staticTransform(_ layer: Layer) -> Bool {
         let a = layer.anim
         return a.x == Track() && a.y == Track() && a.rotation == Track() &&

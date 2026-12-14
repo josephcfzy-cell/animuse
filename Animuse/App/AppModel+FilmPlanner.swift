@@ -198,7 +198,7 @@ private struct LocalFilmStoryboard {
 }
 
 @available(iOS 26.0, *)
-private enum LocalFilmPlanner {
+enum LocalFilmPlanner {
     static func request(_ story: String, seconds: Double, format: String?, continuity: String?) async throws -> ShortFilmDraft {
         try Task.checkCancellation()
         let instructions = ShortFilmPrompt.system(seconds: seconds, format: format, continuity: continuity)

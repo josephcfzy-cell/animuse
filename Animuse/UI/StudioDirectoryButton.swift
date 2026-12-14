@@ -4,7 +4,26 @@ struct StudioDirectoryButton:View {
     @EnvironmentObject private var vm:AppModel
     @Binding var draft:String
     @State private var open = false
-    var body:some View {
+    private var presentFromMenu: (() -> Void)?
+
+    init(draft: Binding<String>, presentFromMenu: (() -> Void)? = nil) {
+        _draft = draft
+        self.presentFromMenu = presentFromMenu
+    }
+
+    var body: some View {
+        if let presentFromMenu {
+            // A Menu removes its rows from the view tree on selection. Its
+            // persistent parent must own the sheet, not this transient row.
+            Button(action:presentFromMenu) {
+                Label("AI 工具目录",systemImage:"wrench.and.screwdriver")
+            }.accessibilityIdentifier("studio.directory")
+                .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording)
+        } else {
+            panelButton
+        }
+    }
+    private var panelButton: some View {
         Button { open = true } label: {
             Label("AI 工具",systemImage:"wrench.and.screwdriver")
                 .font(.footnote.weight(.semibold)).padding(.horizontal,12).frame(minHeight:44)
@@ -14,7 +33,7 @@ struct StudioDirectoryButton:View {
     }
 }
 
-private struct StudioDirectorySheet:View {
+struct StudioDirectorySheet:View {
     @EnvironmentObject private var vm:AppModel
     @Environment(\.dismiss) private var dismiss
     @Binding var draft:String

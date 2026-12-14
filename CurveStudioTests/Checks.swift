@@ -135,3 +135,115 @@ for discrete in [true,false] {
     }
 }
 print("PASS 616 additional binary-search regression samples including duplicate and subframe ties (\(n) checks total).")
+
+// Stage 24: holds coexist with live, independent action placements.
+func checkCadence24() throws {
+    let first = n
+    var source = Project(name:"节拍 · 独立动作")
+    source.canvasWidth = 300; source.canvasHeight = 140
+    try source.setFrameRate(numerator:24000,denominator:1001)
+    let clock = source.frameClock
+    source.duration = clock.seconds(96)
+    let stops = [0,6,36,78,96]
+    func track(_ origin:Double,_ gain:Double) -> Track {
+        var t = Track(defaultValue:origin)
+        for i in stops {
+            t.keys.append(Keyframe(time:clock.seconds(i),value:origin + gain*Double(i),easing:.linear))
+        }
+        return t
+    }
+    var actor = artLayer("星",[circle(30,48,8,"#FFB657")],0)
+    actor.anim.x = track(10,1.5)
+    var elbow = Bone(name:"肘",head:Vec2(120,60),length:28)
+    elbow.anim.rotation = track(-40,0.7)
+    source.bones = [elbow]; source.layers = [actor]
+    source.camera.x = track(150,0.2); source.camera.y = track(70,0)
+    var accent = LayerAnimation()
+    accent.y.keys = [.init(time:0,value:-10,easing:.linear),.init(time:clock.seconds(24),value:10,easing:.linear)]
+    let clip = ActionClip(name:"呼吸",duration:clock.seconds(24),bones:[:],layers:[actor.id:accent])
+    try source.storeAction(clip)
+    try source.linkAction(clipID:clip.id,name:"活引用",start:0,duration:clock.seconds(96),weight:0.7,repeats:4)
+    let rows:[TimelineChannel] = [.camera(.x),.bone(elbow.id,.rotation),.layer(actor.id,.x)]
+    let tokens = rows.map { CurveStudio.external($0,in:source) }
+    try CurveStudio.group("整组",channels:tokens,in:&source)
+    for (step,phase) in [(1,0),(2,0),(13,0),(23,15),(71,70),(72,0),(144,97),(Int(Int32.max),0)] {
+        let vm = AppModel(); vm.project = source
+        var draft = vm.startCurves(rows:rows,group:"整组")
+        try draft.stepFrames(from:6,to:78,step:step,phase:phase)
+        check(vm.project == source && vm.history.undoStack.isEmpty)
+        try vm.commitCurves(draft,visible:rows)
+        let p = vm.project
+        check(p.actionList == source.actionList && p.actionInstanceList == source.actionInstanceList)
+        check(p.layers[0].anim.y == actor.anim.y && p.camera.y == source.camera.y)
+        for row in rows {
+            let dst = row.track(in:p)!, src = row.track(in:source)!
+            check(dst.keys.first == src.keys.first && dst.keys.suffix(2) == src.keys.suffix(2))
+            check(dst.keys[1].id == src.keys[1].id)
+        }
+        var sampled = 6
+        for f in 0...96 {
+            if f >= 6 && f < 78 && (f-6)%step == phase { sampled = f }
+            let ref = f < 6 || f >= 78 ? f : sampled
+            let t = clock.seconds(f), previous = source.evaluatingActions(at:t), current = p.evaluatingActions(at:t)
+            check(previous.layers[0].anim.y == current.layers[0].anim.y)
+            for row in rows {
+                let expected = row.track(in:source)!.value(at:clock.seconds(ref))
+                let result = row.track(in:current)!.value(at:t)
+                check(abs(expected-result) < 1e-8)
+            }
+        }
+        let dest = out.appendingPathComponent("Cadence-\(step).animuse-pack")
+        try ProjectPack.save(p,audioURL:nil,to:dest)
+        let reopened = try ProjectPack.load(Data(contentsOf:dest)).0
+        check(reopened == p)
+        check(vm.history.undo(current:p,time:0)?.0 == source)
+        check(vm.history.redo(current:source,time:0)?.0 == p)
+        if step == 23 {
+            let output = HTMExport.encode(project:reopened,audio:nil,options:.init(fps:24,everySourceFrame:true))
+            try Data(output.utf8).write(to:out.appendingPathComponent("Cadence.html"))
+        }
+    }
+    var conflict = source
+    var mark = LayerAnimation(); mark.x = accent.y
+    var pose = BoneAnimation(); pose.rotation = accent.y
+    let blocking = ActionClip(name:"抢占",duration:clock.seconds(24),bones:[elbow.id:pose],layers:[actor.id:mark])
+    try conflict.storeAction(blocking)
+    try conflict.linkAction(clipID:blocking.id,name:"叠加",start:clock.seconds(21),duration:clock.seconds(21),weight:0.06)
+    func hold(_ p: inout Project,_ selected:[TimelineChannel]) throws {
+        _ = try CurveStudio.holdFrames(selected,from:6,to:78,step:13,phase:0,in:&p)
+    }
+    reject(conflict) { try hold(&$0,rows) }
+    reject(conflict) { try hold(&$0,[rows[0],rows[2]]) }
+    reject(conflict) { try hold(&$0,[rows[1]]) }
+    var cameraOnly = conflict
+    try hold(&cameraOnly,[rows[0]])
+    check(cameraOnly.bones == conflict.bones && cameraOnly.layers == conflict.layers)
+    var changed = conflict
+    changed.actionInstances?[1].muted = true
+    try hold(&changed,rows)
+    changed = conflict; changed.actionInstances?[1].weight = 0
+    try hold(&changed,rows)
+    changed = conflict; changed.actionInstances?[1].start = clock.seconds(78)
+    try hold(&changed,rows)
+    changed = conflict; changed.actions?[1].layers[actor.id]?.x.muted = true
+    try hold(&changed,[rows[2]])
+    changed = conflict; changed.actionInstances?[1].start = 0; changed.actionInstances?[1].duration = clock.seconds(6)
+    reject(changed) { try hold(&$0,rows) }
+    changed.actionInstances?[1].duration = clock.seconds(5)
+    try hold(&changed,rows)
+    changed = source; changed.bones[0].isIKTarget = true
+    reject(changed) { try hold(&$0,rows) }
+    changed = source; changed.layers[0].tags.append("animuse:linked:still")
+    reject(changed) { try hold(&$0,rows) }
+    for (step,phase) in [(0,0),(-1,0),(5,5),(3,-1),(Int.max,0)] {
+        reject(source) { _ = try CurveStudio.holdFrames(rows,from:6,to:78,step:step,phase:phase,in:&$0) }
+    }
+    var long = Project(name:"长片"); long.fps = 60; long.duration = 3600
+    long.camera.x.keys = [.init(time:0,value:1),.init(time:3600,value:100)]
+    reject(long) { _ = try CurveStudio.holdFrames([.camera(.x)],from:0,to:216000,step:1,phase:0,in:&$0) }
+    let keys = try CurveStudio.holdFrames([.camera(.x)],from:0,to:216000,step:50000,phase:135,in:&long)
+    check(keys.count == 6)
+    check(long.camera.x.keys.last?.time == 3600)
+    print("PASS T10 cadence native: \(n-first) checks, one-frame to long holds, phase, FK & camera, action ownership, 8 exact archives, 1h timeline.")
+}
+try checkCadence24()

@@ -311,8 +311,8 @@ struct CurveStudioSheet: View {
 
     private var holdEditing: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("逐帧节奏 · 拍二／拍三").font(.headline)
-            Text("所有当前轨道须在入点和出点已有关键帧。替换区间内的普通数值轨，出点和区间外不变。")
+            Text("逐帧节奏 · 自定留格").font(.headline)
+            Text("步长填正整数，相位从 0 到步长减 1。图层、独立 FK 和相机轨须在入帧和出帧已有键；出帧不变。同轨有动作覆盖时请先暂停对应引用。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 field("入帧", $holdFrom, "holdFrom")

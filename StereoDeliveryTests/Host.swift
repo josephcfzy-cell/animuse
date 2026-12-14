@@ -4,7 +4,13 @@ struct CLIProblem: LocalizedError {
     init(_ text: String) { self.text = text }
     var errorDescription: String? { text }
 }
-enum ProjectStore { static let exportsDirectory = URL(fileURLWithPath: CommandLine.arguments[1]) }
+enum ProjectStore {
+    static let exportsDirectory = URL(fileURLWithPath: CommandLine.arguments[1])
+    static func audioURL(fileName:String) -> URL? {
+        guard ["printed.wav","broken.wav"].contains(fileName) else { return nil }
+        return exportsDirectory.appendingPathComponent(fileName)
+    }
+}
 enum ExportError: Error { case noRenderer, renderFailed, setupFailed(String) }
 #if os(Linux)
 func autoreleasepool<T>(_ block: () throws -> T) rethrows -> T { try block() }

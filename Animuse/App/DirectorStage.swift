@@ -153,10 +153,16 @@ enum DirectorStage {
         }
     }
 
-    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project) {
+    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0) {
         let side = actor == 0 ? 1.0 : -1.0
         let pulse = sin(Double.pi*u)
-        let cycle = sin(u*4*Double.pi)
+        // Phase is derived from the eased distance travelled, not just wall
+        // time. A short shuffle and a long crossing should not take two identical
+        // strides. Keep the support foot planted while the other one lifts.
+        let loops = max(1, min(8, Int((abs(travel)/188).rounded())))
+        let phase = u*u*(3-2*u)*Double(loops)*2*Double.pi
+        let cycle = sin(phase)
+        let legStroke = asin(min(1,max(-1,cycle))) * 2 / Double.pi * travel / (4*Double(loops))
         let prep = max(0,1-abs(u-0.18)/0.18)
         let hit = max(0,1-abs(u-0.58)/0.32)
         let run = action == "前行" || action == "退场"
@@ -185,13 +191,21 @@ enum DirectorStage {
         var lowest = -Double.infinity
         for (label,i) in rig.joints {
             let rotation:Double
+            let leg = label == "近腿" || label == "远腿"
+            let sign = label == "近腿" ? 1.0 : -1.0
+            let reach = max(64,p.layers[i].bounds.maxY-p.layers[i].pivot.y)
+            let stride = asin(min(0.49,max(-0.49,legStroke/reach))) / Angle.deg2rad
+            let lift = run && leg && abs(travel) > 1 ? -min(23,0.13*reach)*max(0,-sign*cos(phase))*min(1,16*u,16*(1-u)) : 0
+            if leg {
+                p.layers[i].anim.y.setKey(time:t,value:lift,easing:.linear)
+            }
             switch label {
             case "头": rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6)
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
-            case "近臂": rotation = side*(run ? 21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse)
-            case "远臂": rotation = side*(run ? -20*cycle : leap ? -25*hit : strike ? -12*hit : 15*pulse)
-            case "近腿": rotation = run ? -16*cycle : leap ? -30*hit : 0
-            case "远腿": rotation = run ? 16*cycle : leap ? -17*hit : 0
+            case "近臂": rotation = side*(run ? -21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse)
+            case "远臂": rotation = side*(run ? 20*cycle : leap ? -25*hit : strike ? -12*hit : 15*pulse)
+            case "近腿": rotation = run ? stride : leap ? -30*hit : 0
+            case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
             default: continue
             }
             p.layers[i].anim.rotation.setKey(time:t,value:rotation,easing:.linear)
@@ -201,7 +215,7 @@ enum DirectorStage {
             guard bounds.maxY >= -36, label.hasSuffix("腿") || label.hasSuffix("臂") else { continue }
             let hinge = p.layers[i].pivot
             let foot = Vec2(bounds.center.x,bounds.maxY)
-            let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad)
+            let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad) + Vec2(0,lift)
             let scaled = Vec2(point.x*rig.scale*(1+0.05*crouch),point.y*sy)
             lowest = max(lowest,scaled.rotated(by:side*lean*Angle.deg2rad).y)
         }
@@ -211,7 +225,7 @@ enum DirectorStage {
         }
     }
 
-    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project) throws -> Project {
+    static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
         _ = try board.checked(brief:brief)
         guard (6...30).contains(seconds),sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
         var p = Project(name:board.title)
@@ -224,7 +238,7 @@ enum DirectorStage {
         p.loop = false
         p.camera.useTrackCenter = true
         p.markers = []
-        scenery(board.setting,&p)
+        if includeScenery { scenery(board.setting,&p) }
         var rigs:[Rig] = []
         for i in sources.indices {
             try Task.checkCancellation()
@@ -255,17 +269,18 @@ enum DirectorStage {
                 layer.anim.rotation.setKey(time:end,value:12)
                 p.layers.append(layer)
             }
-            let steps = min(cut.count-1,24)
+            let isTravel = shot.moves.contains(where:{ $0 == "前行" || $0 == "退场" })
+            let steps = min(cut.count-1,isTravel ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
-                let u = Double(j)/Double(steps)
+                let u = Double(frame-cut.lowerBound)/Double(cut.count-1)
                 let eased = u*u*(3-2*u)
                 var positions:[Double] = []
                 for i in rigs.indices {
                     let x = Double(from[i])+Double(shot.end[i]-from[i])*eased
                     positions.append(x)
-                    act(rigs[i],shot.moves[i],i,x,u,t,&p)
+                    act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(shot.end[i]-from[i])*19.2)
                 }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0

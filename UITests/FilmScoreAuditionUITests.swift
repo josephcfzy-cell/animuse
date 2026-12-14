@@ -17,6 +17,8 @@ final class FilmScoreAuditionUITests: XCTestCase {
             }
             XCTAssertTrue(control.isHittable)
         }
+        XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 15))
+        app.buttons["更多"].tap()
         let entry = app.buttons["chat.shortFilm"]
         XCTAssertTrue(entry.waitForExistence(timeout: 15))
         entry.tap()

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// First-launch tour: four cards with a tappable sample prompt each.
+/// First-launch tour: compact overview of the conversation workflow.
 struct OnboardingSheet: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -10,10 +10,9 @@ struct OnboardingSheet: View {
     private struct Card { var icon: String; var title: String; var text: String; var action: String? }
 
     private let cards: [Card] = [
-        Card(icon: "sparkles", title: "一句话做动画", text: "在下面的输入框里说一句话，直接生成可编辑的关键帧。", action: "挥挥手然后跳两下，再笑一下"),
-        Card(icon: "hand.draw", title: "想手动调？进高级模式", text: "右上角随时进出：拖骨骼、刷权重、K 帧、手绘，功能一个不少。", action: "用左手指向前方，然后握拳"),
-        Card(icon: "square.and.arrow.up", title: "导出成片", text: "说「导出 GIF」或「导出视频」就行：MP4、ProRes、动图、透明 PNG 序列、分层 PSD、网页动画。", action: "加个标题「你好」"),
-        Card(icon: "shippingbox", title: "工程跟着你走", text: "自动保存、多文档、工程包（含音频）、iCloud。", action: "用夜空舞台模板"),
+        Card(icon: "sparkles", title: "一句话做短片", text: "说出角色、场景和故事。对话里能看制作进度，画布会显示做好的内容。", action: "做一段 6 秒的武松打虎动画短片"),
+        Card(icon: "paperclip", title: "素材发到对话里", text: "用输入框旁的附件按钮加入参考图、视频或文件，再说想怎么用。", action: nil),
+        Card(icon: "slider.horizontal.3", title: "需要时再打开工具", text: "直接说要改什么；想手动调骨骼、画笔或关键帧时，再从工具里打开对应面板。", action: nil),
     ]
 
     var body: some View {
@@ -29,8 +28,8 @@ struct OnboardingSheet: View {
                             Button {
                                 onFinish()
                                 dismiss()
-                                Task { await vm.runPlanner(prompt: a) }
-                            } label: { Label("试一试：\(a)", systemImage: "play.fill") }
+                                vm.chatDraft = a
+                            } label: { Label("把示例放进输入框", systemImage: "text.cursor") }
                                 .buttonStyle(.borderedProminent).controlSize(.regular)
                         }
                         Spacer()

@@ -4,7 +4,6 @@ struct AIPanel: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var resumeFilmPlayback: UUID?
-    @State private var prompt = ""
     @State private var showShortFilm = false
     @State private var showPerformance = false
 
@@ -21,7 +20,7 @@ struct AIPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    vm.editorDirector = DirectorRequest(brief:prompt)
+                    vm.editorDirector = DirectorRequest(brief:vm.chatDraft)
                 } label: {
                     Label("动画导演 · 选角、分镜、预演",systemImage:"movieclapper.fill")
                         .frame(maxWidth:.infinity,minHeight:44)
@@ -77,23 +76,19 @@ struct AIPanel: View {
                     .background(Theme.card, in: RoundedRectangle(cornerRadius: 9))
                 }
 
-                StudioDirectoryButton(draft:$prompt)
-                HStack(alignment: .bottom, spacing: 8) {
-                    TextField("描述动画，例如：挥挥手然后跳两下", text: $prompt, axis: .vertical)
-                        .lineLimit(1...4)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { Task { await vm.runPlanner(prompt: prompt) } }
+                StudioDirectoryButton(draft:$vm.chatDraft)
+                // The persistent composer is now the only place to type.
+                // Keep the action planner available for explicit text-only edits.
+                if !vm.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
-                        Task { await vm.runPlanner(prompt: prompt) }
+                        let text = vm.chatDraft
+                        Task { await vm.runPlanner(prompt: text) }
                     } label: {
-                        HStack(spacing: 6) {
-                            if vm.isPlanning { ProgressView().tint(.black) } else { Image(systemName: "sparkles") }
-                            Text("生成")
-                        }
-                        .fontWeight(.semibold)
+                        Label("把输入框的文字作为动作指令", systemImage:"figure.walk.motion")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(vm.isPlanning || prompt.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("editor.planDraft")
+                    .disabled(vm.isPlanning || vm.chatBusy || vm.isRecording || vm.exportTask != nil)
                 }
 
                 Label2(text: "快速动作（从当前时间开始）")
@@ -108,7 +103,7 @@ struct AIPanel: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(examples, id: \.self) { e in
-                            Button { prompt = e } label: {
+                            Button { vm.chatDraft = e } label: {
                                 Text(e).font(.caption).foregroundStyle(Theme.blue)
                                     .padding(.horizontal, 10).padding(.vertical, 6)
                                     .background(Theme.card, in: Capsule())

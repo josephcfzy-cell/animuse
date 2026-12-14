@@ -34,7 +34,23 @@ awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/
 } > "$scratch/EditorMethods.swift"
 sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift StudioChatTests/Desk.swift)
 sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
-sources+=(StudioChatTests/Web.swift)
+sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift)
+sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"
+sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift StudioChatTests/StudioRun.swift
+          Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift)
+if [[ "${ANIMUSE_STUDIO_RUN_MP4:-0}" == 1 ]]; then
+  # Optional integration: same production queue and saved-project reader,
+  # replacing only Apple Metal/AVFoundation with the repository's host worker.
+  sed '/^@main struct ReelRender {/,$d' Tools/ReelRender/CLI.swift > "$scratch/CLIProblem.swift"
+  sources+=(-DANIMUSE_RUN_VIDEO "$scratch/CLIProblem.swift" Tools/ReelRender/Worker.swift Tools/FrameRender/SVGHost.swift
+            Animuse/Export/FilmMasterMedia.swift -I Tools/FrameRender/C)
+  if [[ "$(uname -s)" == Linux ]]; then
+    sources+=(-Xlinker -l:librsvg-2.so.2 -Xlinker -l:libcairo.so.2 -Xlinker -l:libgobject-2.0.so.0)
+  else
+    read -r -a libs <<< "$(pkg-config --libs-only-L --libs-only-l librsvg-2.0 cairo gobject-2.0)"
+    sources+=("${libs[@]}")
+  fi
+fi
 sources+=(LayerBatchTests/MarqueeFixture.swift StudioChatTests/Marquee.swift)
 sources+=(LayerTransferTests/Fixture.swift StudioChatTests/LayerTransfer19.swift)
 sources+=(PointGroupTests/ProjectiveFixture.swift StudioChatTests/Projective20.swift)

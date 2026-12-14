@@ -27,7 +27,13 @@ struct RenderManifestExport: View {
                 Text("第 \(plan.range.lowerBound)–\(plan.range.upperBound - 1) 帧 · \(plan.range.count) 帧 · \(plan.clock.label) fps").monospacedDigit()
                 Text("电脑输出 \(plan.paddedWidth) × \(plan.paddedHeight) · 另附首帧半尺寸 JPEG 与末帧透明 TIFF。")
                 if plan.chunk > 0 || !plan.companion.isEmpty {
-                    Text("电脑清单分 \(plan.segments) 段，附加序列 \(plan.companion.isEmpty ? "无" : plan.companion)。本机直接出片仍是单个视频。")
+                    Text("本机与电脑均按清单输出 \(plan.segments) 段 MP4。片段按原帧号切分，不改工程。")
+                    if !plan.companion.isEmpty {
+                        Text("另附 \(plan.range.count) 张透明 \(plan.companion.uppercased())，按片段分目录，使用工程原帧号。")
+                        if plan.companion == "tiff16" {
+                            Text("TIFF 为 16 位整数 PackBits，由 8 位渲染还原，不是 HDR。").font(.footnote)
+                        }
+                    }
                 }
                 if plan.audio {
                     Text("声音从第 \(plan.sampleStart) 个采样起，共 \(plan.sampleCount) 个采样（48 kHz）。")

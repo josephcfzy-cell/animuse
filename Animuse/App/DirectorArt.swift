@@ -6,6 +6,12 @@ struct DirectorPart {
     let joint:String
     let pivot:Vec2
     let art:VectorArt
+    private init(joint:String, pivot:Vec2, art:VectorArt) {
+        self.joint = joint; self.pivot = pivot; self.art = art
+    }
+    func lookingLeft() -> Self {
+        Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:art.transformed(by:.scale(-1,1)))
+    }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
         self.joint = joint
         pivot = Vec2(x,y)

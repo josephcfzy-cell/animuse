@@ -27,7 +27,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     var info:(title:String,example:String,fields:String) {
         switch self {
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
-        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按锚点间距写基准笔触，保留动画。")
+        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。")
         case .stamp: return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入图片层 alpha或dark 直径1–256 色值 1–32个画布坐标x,y。转为四级矢量印章。")
         case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible 补缝0–16 2–16个局部x,y,#RRGGBB。重着色时补缝为0。")
         case .seam: return ("融合包络","星 1 0,2 12,14 24,3","形状编号 2–32组帧号,融合半径1–128。仅已配置的液态运算，按帧递增。")

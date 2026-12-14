@@ -6,7 +6,9 @@ final class ShortFilmUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-test-open", "home"]
         app.launch()
-        XCTAssertTrue(app.buttons["chat.shortFilm"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 15))
+        app.buttons["更多"].tap()
+        XCTAssertTrue(app.buttons["chat.shortFilm"].waitForExistence(timeout: 8))
         return app
     }
 
@@ -49,7 +51,9 @@ final class ShortFilmUITests: XCTestCase {
         create.tap()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["film.cancel"])
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 15), .completed)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch.waitForExistence(timeout: 12))
+        let renamed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@",title),
+                                                object: app.buttons["chat.document"])
+        XCTAssertEqual(XCTWaiter.wait(for:[renamed],timeout:12),.completed)
     }
 
     func testCinemaCutAndScoreFromAdvancedAI() {
@@ -195,7 +199,9 @@ final class ShortFilmUITests: XCTestCase {
         cancel.tap()
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cancel)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
-        XCTAssertTrue(app.buttons["chat.shortFilm"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["chat.send"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["film.create"].exists)
+        app.buttons["更多"].tap()
+        XCTAssertTrue(app.buttons["chat.shortFilm"].waitForExistence(timeout: 8))
     }
 }

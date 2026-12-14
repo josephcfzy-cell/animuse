@@ -46,8 +46,39 @@ extension PointGroupEdit {
 }
 
 enum ContourTools {
-    /// Evaluate width and sRGB color at cumulative distances between anchors.
-    /// Consecutive subpaths have no measurable connecting edge.
+    /// A Bézier lies between its chord and its control polygon in arc length.
+    /// Refine both bounds together, including cusps and closed-return cubics.
+    /// Coordinates are in layer space; implicit close has no editable stop.
+    static func arcLength(from p: Vec2, command: PathCommand) -> Double {
+        func measure(_ a: Vec2, _ b: Vec2, _ c: Vec2, _ d: Vec2, depth: Int) -> Double {
+            let chord = a.distance(to: d)
+            let polygon = a.distance(to: b) + b.distance(to: c) + c.distance(to: d)
+            guard chord.isFinite, polygon.isFinite else { return .nan }
+            if polygon - chord <= max(1e-8, polygon * 1e-6) {
+                return (polygon + chord) / 2
+            }
+            // Do not silently use a chord when invalid/hostile geometry
+            // prevents the integration from meeting the tolerance.
+            guard depth < 16 else { return .nan }
+            let ab = a.lerp(b, 0.5), bc = b.lerp(c, 0.5), cd = c.lerp(d, 0.5)
+            let abc = ab.lerp(bc, 0.5), bcd = bc.lerp(cd, 0.5)
+            let mid = abc.lerp(bcd, 0.5)
+            return measure(a, ab, abc, mid, depth: depth + 1) +
+                   measure(mid, bcd, cd, d, depth: depth + 1)
+        }
+        switch command {
+        case let .line(q): return p.distance(to: q)
+        case let .quad(c, q):
+            return measure(p, p.lerp(c, 2.0/3), q.lerp(c, 2.0/3), q, depth: 0)
+        case let .cubic(c1, c2, q):
+            return measure(p, c1, c2, q, depth: 0)
+        case .move, .close: return 0
+        }
+    }
+
+    /// Evaluate width and sRGB color at cumulative Bézier arc lengths.
+    /// Subpaths do not bridge gaps. A closed seam still uses its first stop
+    /// on return because `close` has no endpoint slot in the ink schema.
     static func pressure(_ id:UUID,shape:Int,widths:[Double],colors:[String],in p:inout Project) throws -> Int {
         guard let i = p.layerIndex(id), let art = p.layers[i].art, art.shapes.indices.contains(shape),
               (2...32).contains(widths.count), widths.allSatisfy({ (0...512).contains($0) }),
@@ -55,12 +86,18 @@ enum ContourTools {
               let a = Int(colors[0].dropFirst(),radix:16), let b = Int(colors[1].dropFirst(),radix:16)
         else { throw VectorBrush.Problem.parameters }
         let path = art.shapes[shape].commands
+        guard path.count <= 512, path.lazy.compactMap(\.endPoint).prefix(257).count <= 256 else {
+            throw VectorBrush.Problem.complex
+        }
         var pairs = [(Int,Double)](), length = 0.0
         var last:Vec2?
         for (k,cmd) in path.enumerated() {
             guard let q = cmd.endPoint else { last = nil; continue }
             if case .move = cmd { last = nil }
-            if let last { length += q.distance(to:last) }
+            if let last {
+                length += arcLength(from: last, command: cmd)
+                guard length.isFinite else { throw VectorBrush.Problem.complex }
+            }
             last = q
             pairs.append((k,length))
         }

@@ -6,7 +6,7 @@ enum StudioTool: String, CaseIterable {
     case desk
     case meshPack = "mesh_package"
     case pointGroup, palette, order, bucket, editPoints, pointRig, outline, localRig, rigidBind, pathFollow, patch, fkFollow, pinRadius, gait, celTable, tracks, sequenceLayers, columns, ripple, lanes, geometry
-    case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, film
+    case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, fbx, fbxArt = "fbx_art", film
     case styles
     case master = "film_master"
     case batch, review = "review_desk"
@@ -51,6 +51,8 @@ enum StudioTool: String, CaseIterable {
         case .cels: return "曝光表"
         case .trace: return "移位描摹"
         case .glb: return "GLB 交付"
+        case .fbx: return "FBX 骨架"
+        case .fbxArt: return "FBX 贴图动画"
         case .film: return "AI 短片"
         case .styles: return "共享样式库"
         case .desk: return "工作区与快捷键"
@@ -84,6 +86,8 @@ enum StudioTool: String, CaseIterable {
         case .pointGroup, .palette, .order, .bucket, .editPoints, .pointRig, .outline, .localRig, .rigidBind, .pathFollow, .patch, .fkFollow, .pinRadius, .gait, .celTable, .tracks, .sequenceLayers, .columns, .ripple, .lanes, .geometry,
              .tracker, .mixer, .rigs, .chain, .actions, .comps, .cloth, .rigid, .spring, .subjects, .mouth, .dials, .poses, .cels, .trace, .glb, .film:
             return "进入「" + title + "」后可以选择目标并调整参数。打开面板不会改动工程、启动采集或输出文件。"
+        case .fbx: return "确认后在本机生成骨骼和指示网格的 FBX，保留骨骼名，不含原图。保存位置由你选择。"
+        case .fbxArt: return "确认后在本机生成 FBX，含图层名、骨骼名和完整贴图（包括遮挡区域）。有遮罩或逐点动画时会简化。保存位置由你选择。"
         case .styles: return "只打开样式库。手动选择样式文件并核对影响范围后才能更新，未自动读取、保存或分享。"
         case .desk: return "只打开设置。布局和按键保存在本机，需核对后应用。"
         case .master: return "打开可编辑镜头、场次和声音的母时间轴。请手动选择外部工程或开始合片；不会自动打开来源或渲染。"
@@ -122,10 +126,12 @@ enum StudioTool: String, CaseIterable {
         "打开立体输出":.stereo, "打开立体导出":.stereo, "打开双眼输出":.stereo, "openstereodelivery":.stereo,
         "打开媒体管理":.media, "重连外部媒体":.media, "重新关联媒体":.media, "openportablemedia":.media,
         "打开单帧与图像序列":.frames, "打开图像序列导出":.frames, "openframedelivery":.frames,
+        "打开fbx":.fbx, "导出fbx":.fbx, "打开fbx骨架":.fbx, "导出fbx骨架":.fbx, "导出fbx骨骼动画":.fbx, "exportfbx":.fbx,
+        "打开fbx贴图动画":.fbxArt, "导出fbx贴图动画":.fbxArt, "导出带贴图的fbx":.fbxArt, "exporttexturedfbx":.fbxArt,
         "打开obj动画包":.meshPack,"导出obj动画包":.meshPack,
         "打开三维模型":.mesh, "打开obj导入":.mesh, "导入obj":.mesh, "openobjimport":.mesh, "importobj":.mesh,
         "打开多人面捕":.cast, "打开多人表演":.cast, "openlivecast":.cast,
-        "打开实时面捕":.face, "打开面捕":.face, "打开面部捕捉":.face, "openfacecapture":.face,
+        "打开视频面捕":.face, "打开实时面捕":.face, "打开面捕":.face, "打开面部捕捉":.face, "openfacecapture":.face,
         "打开moho工程交换":.moho, "打开moho交换":.moho, "打开moho导入":.moho, "打开moho导出":.moho, "openmohoexchange":.moho,
         "打开lua脚本工作台":.luaBounce, "打开lua工作台":.luaBounce, "打开lua弹跳":.luaBounce,
         "打开lua摇摆":.luaShake, "打开lua环绕":.luaOrbit,
@@ -144,6 +150,10 @@ enum StudioTool: String, CaseIterable {
         var plan = PlanSpec()
         if let tool = names[s] {
             plan.actions = [tool.action]
+            return plan
+        }
+        if s.contains("fbx") {
+            plan.reply = "请单独发送「导出 FBX 骨架」或「导出 FBX 贴图动画」，再确认要包含的内容。未读取或写入文件。"
             return plan
         }
         if s.contains("样式库") && ["导入","导出","读取","写入","打开","保存","分享","上传","同步"].contains(where:s.contains) ||

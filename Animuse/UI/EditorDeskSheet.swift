@@ -118,7 +118,7 @@ struct EditorDeskSheet: View {
         } footer: {
             Text("更改仅在应用后生效。全局跳转查找全部轨道；时间轴菜单只查当前筛选。输入文字时请使用系统快捷键。")
         }
-        Section("高级编辑器 · \(EditorDesk.Command.allCases.count) 项") {
+        Section("工具快捷键 · \(EditorDesk.Command.allCases.count) 项") {
             ForEach(EditorDesk.Command.allCases.filter(matches)) { cmd in
                 Button {
                     selected = cmd

@@ -55,6 +55,44 @@ final class MixedDeliveryAcceptanceTests: XCTestCase {
         let range = try await sound.load(.timeRange)
         XCTAssertEqual(range.start.seconds,0,accuracy:1.0/48000)
         XCTAssertEqual(range.duration.seconds,spec.seconds(36),accuracy:1.0/48000)
+
+        // The same confirmed native path must honor the source-frame chunks
+        // and the requested transparent companions, not only emit Jobs.json.
+        let text = "生成批渲染清单 2到37帧 静音 每13帧 附加tiff16"
+        let segmented = try XCTUnwrap(StudioRenderPlan.localPlan(text)?.actions.first)
+        _ = vm.presentStudioHandoff(segmented,inChat:false)
+        guard let second = vm.pendingStudioHandoff, case .renderPlan(let approved) = second.kind else {
+            return XCTFail("Missing segmented review")
+        }
+        var altered = approved
+        altered.chunk = 14
+        XCTAssertThrowsError(try vm.startMixedDelivery(altered))
+        _ = try vm.startMixedDelivery(approved)
+        let render = try XCTUnwrap(vm.exportTask)
+        await render.value
+        let archive = try XCTUnwrap(vm.exportResult)
+        defer { try? FileManager.default.removeItem(at:archive) }
+        let pieces = try ZipReader.read(Data(contentsOf:archive))
+        XCTAssertEqual(pieces.count,42)
+        for (i,first) in [2,15,28].enumerated() {
+            let stem = String(format:"Cut-%03d",i+1)
+            let file = try XCTUnwrap(pieces.first { $0.name == stem + ".mp4" })
+            let path = root.appendingPathComponent(stem + ".mp4")
+            try file.data.write(to:path)
+            let count = min(13,38-first)
+            let spec = BatchMovieSpec(width:320,height:180,fps:30,frames:count,hasAudio:false,frameRateDenominator:1001)
+            try await NativeBatchReel.verify(BatchMovie(url:path,spec:spec))
+            for frame in first..<(first+count) {
+                let key = stem + String(format:"/frame_%05d.tiff",frame)
+                let data = try XCTUnwrap(pieces.first { $0.name == key }?.data)
+                let input = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData,nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(input,0,nil))
+                XCTAssertEqual(image.bitsPerComponent,16)
+                XCTAssertEqual(image.width,320)
+                XCTAssertEqual(image.height,180)
+            }
+        }
+        XCTAssertEqual(vm.project,p)
     }
 
     func testPortraitSwitchMetalResidency() throws {
@@ -86,5 +124,78 @@ final class MixedDeliveryAcceptanceTests: XCTestCase {
             XCTAssertGreaterThan(result[probe+2],180)
             XCTAssertLessThan(result[probe+1],100)
         }
+    }
+}
+
+extension MixedDeliveryAcceptanceTests {
+    /// Requires Metal/AVFoundation. Isolated app test shelf; never switch or
+    /// mutate the user's active document, or issue a provider request.
+    @MainActor
+    func testLocalChatBatchConsentNativeReelAndRetry() async throws {
+        let shelf = ProjectStore.library
+        let original = UserDefaults.standard.string(forKey:"doc.last")
+        let unique = String(UUID().uuidString.prefix(10))
+        let titles = [unique+"A",unique+"B"]
+        let handles = titles.map { DocumentLibrary.draft(name:$0) }
+        defer {
+            for handle in handles { try? shelf.delete(id:handle.id,matching:handle) }
+            UserDefaults.standard.set(original,forKey:"doc.last")
+        }
+        for (i,title) in titles.enumerated() {
+            var scene = Project(name:title)
+            scene.canvasWidth = 192; scene.canvasHeight = 128; scene.duration = 1; scene.fps = 24
+            let ink = VectorShape(fillHex:i == 0 ? "#D8753C" : "#2797A8",commands:Shapes.circle(center:Vec2(48,64),r:18))
+            let art = VectorArt(shapes:[ink])
+            var layer = Layer(name:"云",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+            layer.anim.x.setKey(time:0,value:0); layer.anim.x.setKey(time:1,value:80)
+            scene.layers = [layer]
+            try shelf.save(scene,to:handles[i])
+        }
+        let vm = AppModel(openDocID:handles[0].id)
+        XCTAssertEqual(vm.docID,handles[0].id)
+        vm.plannerKind = .builtin
+        let queue = vm.renderQueue, before = vm.project
+        var retained = Set<URL>()
+        defer {
+            queue.cancelAll()
+            for job in queue.jobs { if case .completed(let m) = job.state { retained.insert(m.url) } }
+            for url in retained { try? FileManager.default.removeItem(at:url) }
+            if !queue.isRunning { queue.clear() }
+        }
+        func confirm(_ text:String, cancelled:Bool = false) async throws {
+            await vm.sendChat(text)
+            let proposal = try XCTUnwrap(vm.pendingStudioHandoff)
+            guard case .studioRun(let run) = proposal.kind else { return XCTFail("Expected a reviewed batch") }
+            XCTAssertEqual(run.state,.ready)
+            XCTAssertFalse(queue.isRunning)
+            if cancelled {
+                vm.finishStudioHandoff(proposal,confirm:false)
+                await vm.approveStudioRun(proposal)
+                XCTAssertTrue(queue.jobs.isEmpty)
+                return
+            }
+            await vm.approveStudioRun(proposal)
+            for _ in 0..<1800 where queue.isRunning { try await Task.sleep(nanoseconds:50_000_000) }
+            XCTAssertFalse(queue.isRunning)
+            guard case .finished(_,false) = run.state else { return XCTFail("Incomplete render: \(run.state)") }
+            XCTAssertEqual(queue.jobs.count,3)
+            for (i,row) in queue.jobs.enumerated() {
+                guard case .completed(let movie) = row.state else { return XCTFail("no native movie") }
+                retained.insert(movie.url)
+                XCTAssertEqual(movie.spec.frames,i == 2 ? 48 : 24)
+                XCTAssertEqual(movie.spec.width,96)
+                XCTAssertFalse(movie.spec.hasAudio)
+                try await NativeBatchReel.verify(movie)
+            }
+            vm.finishStudioHandoff(proposal,confirm:false)
+        }
+        let command = "批量导出 \(titles[0])、\(titles[1]) 静音 半尺寸 合片"
+        try await confirm(command,cancelled:true)
+        try await confirm(command)
+        XCTAssertEqual(retained.count,3)
+        try await confirm("重新渲染第2段")
+        XCTAssertEqual(retained.count,5)
+        XCTAssertEqual(vm.project,before)
+        XCTAssertTrue(retained.allSatisfy { FileManager.default.fileExists(atPath:$0.path) })
     }
 }

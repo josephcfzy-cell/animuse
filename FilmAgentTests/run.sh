@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+scratch=$(mktemp -d "/tmp/animuse-film-agent.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export FILM_AGENT_SCRATCH="$scratch"
+if [[ -n "${ANIMUSE_FILM_EXPORT:-}" && -d "$ANIMUSE_FILM_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_EXPORT")" ]]; then
+  echo "Use a fresh, empty ANIMUSE_FILM_EXPORT directory for the editable project and video." >&2; exit 1
+fi
+sw="${SWIFTC:-swiftc}"
+sources=()
+if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
+while IFS= read -r -d '' f; do sources+=("$f"); done < <(
+  find Animuse/Core Animuse/Character -type f -name '*.swift' ! -name SampleProject.swift ! -name SceneTemplates.swift ! -name DiagLog.swift -print0
+)
+# Extract only shared declarations used by ProductionTrace and CharacterFactory.
+# The chat dispatcher itself is exercised in StudioChatTests.
+{
+  echo 'import Foundation'
+  sed -n '/^enum FrameDeliveryProblem:/,/^}/p' Animuse/Export/FrameDelivery.swift
+  sed -n '/^public struct ActionSpec:/,/^}/p; /^public struct PlanSpec:/,/^}/p; /^public enum PlannerError:/,/^}/p; /^public enum TargetResolver /,/^}/p' Animuse/AI/Planner.swift
+  sed -n '/^public enum ColorNames /,/^}/p; /^public enum TextFactory /,/^}/p' Animuse/AI/SceneActions.swift
+  echo 'enum ActionApplier {'
+  sed -n '/^    static func isBodyColour(/,/^    }/p' Animuse/AI/SceneActions.swift
+  echo '}'
+} > "$scratch/Errors.swift"
+sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
+"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,AppModel,DirectorArt,DirectorStage,ProductionAgent}.swift
+"$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
+    "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
+    Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,AppModel+FilmAgent}.swift \
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples}.swift FilmAgentTests/{Host,main}.swift -o "$scratch/tests"
+"$scratch/tests"
+
+# SVG container metadata includes a serial frame number. Verify actual decoded
+# pixels, not just unique source bytes, before reporting a moving preview.
+if [[ -n "${ANIMUSE_FILM_EXPORT:-}" ]]; then
+  python3 FilmAgentTests/check-footing.py "$ANIMUSE_FILM_EXPORT"
+  ffmpeg -v error -threads 2 -i "$ANIMUSE_FILM_EXPORT/Film.mp4" -an -vf scale=320:180 -f framemd5 - |
+    awk -F, '!/^#/ && NF>=6 {frames++; if (!seen[$NF]++) distinct++}
+       END {printf "Decoded video: %d frames, %d distinct 320x180 samples\n", frames, distinct;
+            if (frames != 192 || distinct < 173) exit 1}'
+fi

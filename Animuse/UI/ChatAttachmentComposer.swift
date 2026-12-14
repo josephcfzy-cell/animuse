@@ -1,0 +1,249 @@
+import SwiftUI
+import PhotosUI
+import CoreTransferable
+import UniformTypeIdentifiers
+import ImageIO
+
+/// The system may revoke a Photos URL as soon as the transfer closure
+/// returns. Snapshot inside that closure; never use loadTransferable(Data)
+/// for a potentially huge movie.
+private struct PickedChatAsset: Transferable {
+    let item: ChatAttachment
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType:.movie) { value in try read(value.file,movie:true) }
+        FileRepresentation(importedContentType:.image) { value in try read(value.file,movie:false) }
+    }
+    private static func read(_ url: URL, movie: Bool) throws -> Self {
+        let kind: ChatAttachment.Kind = movie ? .movie : .photo
+        let raw = try PortableMediaFiles.snapshot(url,remaining:kind.budget)
+        // Some photo library providers return temporary URLs without a suffix.
+        // Supply a decoding hint only; the native decoder still checks content.
+        let suffix = (try? ChatAttachment.Kind(suffix:raw.suffix)) == kind ? raw.suffix : (movie ? "mov" : "png")
+        let snap = PortableMediaFiles.Snapshot(bytes:raw.bytes,suffix:suffix,stamp:raw.stamp,version:raw.version)
+        return Self(item:try ChatAttachment([snap]))
+    }
+}
+
+struct ChatAttachmentButton: View {
+    @EnvironmentObject private var vm: AppModel
+    @ObservedObject var draft: ChatAttachmentDraft
+    let onOpen: () -> Void
+    @State private var photos = false
+    @State private var files = false
+    @State private var selection = [PhotosPickerItem]()
+    @State private var epoch: UUID?
+    @State private var kind = ""
+    @State private var types: [UTType] = [.data]
+
+    var body: some View {
+        Menu {
+            Button { choose("photos") } label: { Label("照片或视频",systemImage:"photo.on.rectangle") }
+                .accessibilityIdentifier("chat.attach.photos")
+            Button { choose("files") } label: { Label("文件、声音或工程",systemImage:"folder") }
+                .accessibilityIdentifier("chat.attach.files")
+            Button { choose("sequence") } label: { Label("图片序列",systemImage:"square.stack.3d.up") }
+                .accessibilityIdentifier("chat.attach.sequence")
+        } label: {
+            Image(systemName:"plus").font(.body.weight(.semibold))
+                .foregroundStyle(Theme.text).frame(width:44,height:44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.attach")
+        .accessibilityLabel("添加素材")
+        .accessibilityHint("照片、视频、声音、图稿或工程，点发送后才会应用")
+        .disabled(vm.chatBusy || draft.isBusy || draft.available == 0 || draft.items.first?.kind.document == true)
+        .photosPicker(isPresented:$photos,selection:$selection,maxSelectionCount:max(1,draft.available),
+                      selectionBehavior:.ordered,matching:kind == "image" ? .images : .any(of:[.images,.videos]),
+                      preferredItemEncoding:.current)
+        .onChange(of:photos || files) { _,shown in draft.isPresenting = shown }
+        .onChange(of:selection) { _,picked in
+            guard !picked.isEmpty, let epoch, epoch == vm.documentEpoch else { return }
+            selection = []
+            let budget = draft.remaining
+            draft.load(epoch:epoch,vm:vm) {
+                var result = [ChatAttachment](), remaining = budget
+                for item in picked {
+                    try Task.checkCancellation()
+                    guard let transfer = try await item.loadTransferable(type:PickedChatAsset.self) else {
+                        throw ChatAttachment.Issue.decode
+                    }
+                    guard transfer.item.byteCount <= remaining else { throw ChatAttachment.Issue.limit }
+                    remaining -= transfer.item.byteCount
+                    result.append(transfer.item)
+                }
+                return result
+            }
+        }
+        .fileImporter(isPresented:$files,allowedContentTypes:types,allowsMultipleSelection:kind == "files" || kind == "sequence") { result in
+            guard let epoch, epoch == vm.documentEpoch else { return }
+            switch result {
+            case .success(let urls):
+                guard !urls.isEmpty else { return }
+                draft.files(urls,sequence:kind == "sequence",epoch:epoch,vm:vm)
+            case .failure(let error):
+                let e = error as NSError
+                if e.domain != NSCocoaErrorDomain || e.code != NSUserCancelledError {
+                    vm.showToast("无法读取所选文件，请检查访问权限。",error:true)
+                }
+            }
+        }
+        .onChange(of:vm.documentEpoch) { _,_ in
+            epoch = nil; selection = []; photos = false; files = false
+        }
+        .onChange(of:vm.chatImportKind) { _,request in
+            guard !request.isEmpty else { return }
+            vm.chatImportKind = ""
+            guard ["image","video","audio","sequence","psd","svg","document","exr"].contains(request) else { return }
+            choose(request)
+        }
+    }
+
+    private func choose(_ request: String) {
+        guard !draft.isBusy, !photos, !files, draft.available > 0, draft.items.first?.kind.document != true else {
+            vm.showToast("请先处理已选附件。"); return
+        }
+        guard request != "document" || draft.isEmpty else {
+            vm.showToast(ChatAttachment.Issue.document.localizedDescription,error:true); return
+        }
+        onOpen()
+        kind = request; epoch = vm.documentEpoch
+        switch request {
+        case "image", "photos": selection = []; photos = true; return
+        case "video": types = [.movie,.video]
+        case "audio": types = [.audio]
+        case "sequence": types = [.image]
+        case "svg": types = [.svg]
+        case "psd","exr": types = [UTType(filenameExtension:request) ?? .data]
+        case "document": types = [.animuse,.json,ProjectStore.packType,.zip]
+        default: types = [.data]
+        }
+        files = true
+    }
+}
+
+struct ChatAttachmentStrip: View {
+    @EnvironmentObject private var vm: AppModel
+    @ObservedObject var draft: ChatAttachmentDraft
+
+    var body: some View {
+        if let activity = draft.activity {
+            HStack(spacing:8) {
+                ProgressView().controlSize(.small)
+                Text(activity).font(.footnote)
+                Button("取消") { draft.stop() }.frame(minHeight:44)
+                    .accessibilityIdentifier("chat.attach.cancel")
+            }
+            .padding(.horizontal,14).animuseGlass().accessibilityIdentifier("chat.attach.progress")
+        } else if !draft.isEmpty && !vm.chatBusy {
+            VStack(alignment:.leading,spacing:2) {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:6) {
+                        ForEach(Array(draft.items.enumerated()),id:\.element.id) { i,item in
+                            HStack(spacing:0) {
+                                if item.kind == .photo {
+                                    Menu {
+                                        Button("作为背景") { draft.setRole(.background,for:item.id) }
+                                        Button("作为角色") { draft.setRole(.actor,for:item.id) }
+                                    } label: {
+                                        label(item,number:i+1)
+                                    }
+                                    .accessibilityLabel("图片 \(i+1)，短片中作为\(item.role.rawValue)，轻点更改")
+                                    .accessibilityIdentifier("chat.attach.role.\(i)")
+                                } else if item.kind == .audio {
+                                    Menu {
+                                        Button("只混音") { draft.setRole(.sound,for:item.id) }
+                                        Button("混音并同步当前口型") { draft.setRole(.voice,for:item.id) }
+                                    } label: { label(item,number:i+1) }
+                                    .accessibilityLabel("音频 \(i+1)，\(item.role.rawValue)，轻点更改")
+                                    .accessibilityIdentifier("chat.attach.role.\(i)")
+                                } else { label(item,number:i+1) }
+                                Button { draft.remove(item.id) } label: {
+                                    Image(systemName:"xmark.circle.fill")
+                                        .foregroundStyle(Theme.secondary).frame(width:44,height:44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("移除第 \(i+1) 个附件")
+                                .accessibilityIdentifier("chat.attach.remove.\(i)")
+                            }
+                            .padding(.leading,10).animuseGlass(cornerRadius:17)
+                        }
+                    }
+                }
+                .fixedSize(horizontal:false,vertical:true)
+                Text(hint).font(.caption2).foregroundStyle(Theme.secondary)
+                    .padding(.horizontal,8).accessibilityIdentifier("chat.attach.hint")
+            }
+            .confirmationDialog("关联本机中的同名音轨？",isPresented:Binding(
+                get:{ draft.pendingSoundConsent != nil },
+                set:{ if !$0 { draft.pendingSoundConsent = nil } }
+            ),titleVisibility:.visible,presenting:draft.pendingSoundConsent) { id in
+                Button("打开并关联") {
+                    Task { _ = await draft.submit(vm.chatDraft,to:vm,allowExternalAudio:id) }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { _ in
+                Text("这个工程不含音源文件。打开后会按文件名关联本应用中的音轨。仅对可信工程继续。")
+            }
+        }
+    }
+
+    private var hint: String {
+        if draft.items.contains(where:{ $0.role == .voice }) {
+            return "仅当前工程：从第 1 帧同步所选人声口型，可撤销。" + (vm.autoSyncCloud ? "工程会同步至 iCloud。" : "")
+        }
+        let action = draft.items.first?.kind.document == true ? "单独发送将打开副本" :
+            (draft.items.contains(where:{ $0.kind == .photo && !$0.roleWasChosen }) ? "照片默认作背景，点图可设为角色" : "直接发送加到画布，描述短片则用于制作") + (draft.items.contains(where:{ $0.kind == .movie }) ? "，视频仅取画面" : "")
+        return action + (vm.autoSyncCloud ? " · 工程会同步至 iCloud" : " · 原文件不发给模型")
+    }
+
+    private func label(_ item: ChatAttachment,number: Int) -> some View {
+        HStack(spacing:6) {
+            if item.kind == .photo {
+                ChatAttachmentThumbnail(source:item.inputs[0].bytes).id(item.id)
+            } else {
+                Image(systemName:icon(item.kind)).foregroundStyle(Theme.accent)
+            }
+            Text("\(number) · " + (item.kind == .photo && !item.roleWasChosen ? "参考图" : item.summary))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.text).lineLimit(1)
+            if item.kind == .photo || item.kind == .audio { Image(systemName:"chevron.down").font(.caption2) }
+        }
+        .frame(minHeight:44)
+    }
+
+    private func icon(_ kind: ChatAttachment.Kind) -> String {
+        switch kind {
+        case .movie: return "film"
+        case .sequence: return "square.stack.3d.up"
+        case .audio: return "waveform"
+        case .obj: return "cube"
+        case .moho,.project,.pack: return "doc"
+        default: return "photo"
+        }
+    }
+}
+
+private struct ChatAttachmentThumbnail: View {
+    let source: Data
+    @State private var image: CGImage?
+    var body: some View {
+        Group {
+            if let image { Image(decorative:image,scale:1).resizable().scaledToFill() }
+            else { Image(systemName:"photo") }
+        }
+        .frame(width:30,height:30)
+        .clipShape(RoundedRectangle(cornerRadius:6))
+        .accessibilityHidden(true)
+        .task {
+            let bytes = source
+            let thumbnail = await Task.detached(priority:.utility) { () -> CGImage? in
+                guard let src = CGImageSourceCreateWithData(bytes as CFData,nil) else { return nil }
+                let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                             kCGImageSourceCreateThumbnailWithTransform:true,
+                                             kCGImageSourceThumbnailMaxPixelSize:96,kCGImageSourceShouldCache:false]
+                return CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary)
+            }.value
+            if !Task.isCancelled { image = thumbnail }
+        }
+    }
+}

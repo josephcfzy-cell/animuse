@@ -157,7 +157,63 @@ import Foundation
         do { _ = try await task.value; fatalError("Expected cancellation") } catch is CancellationError { checks += 1 }
         expect(!FileManager.default.fileExists(atPath:bad.path))
         expect(try !FileManager.default.contentsOfDirectory(atPath:folder.path).contains(where: { $0.hasPrefix(".stereo-") }))
+        try await soundtrack(p)
         try Daybreak.save(folder)
         print("PASS Stereo \(checks) checks · rolled off-axis optics, masks, calibration, controller ZIP & MOV, timing, cancellation, daybreak")
+    }
+}
+
+extension Checks {
+    @MainActor static func soundtrack(_ p: Project) async throws {
+        let vm = AppModel()
+        var job = StereoDelivery(settings: p.camera.multiplane!.stereo!, output:.mov,
+                                 first:1, last:3, includeAudio:true)
+        job.settings.layout = .sideBySide
+        vm.project = p
+        rejects { _ = try vm.startStereoDelivery(job) }
+        var samples = [Float]()
+        for i in 0..<14_013 {
+            samples.append(Float(i % 367 - 183)/200)
+            samples.append(Float(i % 199 - 99)/125)
+        }
+        let source = try VoiceSamples.encodeWAV(samples, sampleRate:48_000, channels:2)
+        let url = folder.appendingPathComponent("printed.wav")
+        try source.write(to:url)
+        var printProject = p
+        printProject.audio = AudioTrack(fileName:"printed.wav", displayName:"Applied", duration:14_013.0/48_000)
+        vm.project = printProject
+        job.output = .tiff
+        rejects { _ = try vm.startStereoDelivery(job) }
+        job.output = .mov
+        for (label, standard, first, last) in [
+            ("source", StereoStandard.project, 1, 3), ("pal", .pal, 2, 4),
+            ("ntsc-a", .ntsc, 1, 3), ("ntsc-b", .ntsc, 4, 6), ("padding", .project, 6, 8)
+        ] {
+            job.standard = standard; job.first = first; job.last = last
+            let epoch = try vm.startStereoDelivery(job)
+            await vm.exportTask?.value
+            expect(vm.exportEpoch == epoch && vm.exportResult != nil && vm.exportTask == nil)
+            expect(vm.project == printProject && vm.history.isEmpty)
+            let output = folder.appendingPathComponent(label + ".mov")
+            try FileManager.default.moveItem(at:vm.exportResult!,to:output)
+        }
+        expect(try Data(contentsOf:url) == source)
+        job.first = 10; job.last = 10
+        _ = try vm.startStereoDelivery(job)
+        await vm.exportTask?.value
+        expect(vm.exportResult == nil && vm.exportTask == nil && vm.exportMessage != nil)
+        job.first = 1; job.last = 1
+        vm.project.audio?.fileName = "broken.wav"
+        let invalid = folder.appendingPathComponent("broken.wav")
+        for bad in [Data(source.prefix(40)),Data(source.dropLast()),
+                    try VoiceSamples.encodeWAV(samples,sampleRate:44_100,channels:2),
+                    try VoiceSamples.encodeWAV(samples,sampleRate:48_000,channels:1)] {
+            try bad.write(to:invalid)
+            _ = try vm.startStereoDelivery(job)
+            await vm.exportTask?.value
+            expect(vm.exportResult == nil && vm.exportTask == nil && vm.exportMessage != nil)
+        }
+        expect(try !FileManager.default.contentsOfDirectory(atPath:folder.path).contains(where:{ $0.hasPrefix(".stereo-") }))
+        print("PASS Stereo MOV controller: applied mix, 24/PAL/NTSC, split, padding, mute, malformed and missing")
     }
 }

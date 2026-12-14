@@ -18,4 +18,4 @@ fi
     Tools/FrameRender/{SVGHost,BatchPlan,MovieHost}.swift Animuse/App/AppModel+MixedDelivery.swift MovieBatchTests/Controller.swift \
     -o "$tmp/controller"
 "$tmp/controller" "$1" "$2"
-python3 -B MovieBatchTests/readback.py "$2/Delivery.zip"
+python3 -B MovieBatchTests/readback.py "$2/Delivery.zip" "$1"

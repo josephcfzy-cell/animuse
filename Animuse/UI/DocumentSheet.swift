@@ -8,7 +8,11 @@ struct DocumentSheet: View {
     @Environment(\.supportsMultipleWindows) private var supportsWindows
     @State private var docs: [ProjectStore.DocSummary] = []
     @State private var cloud: [ProjectStore.DocSummary] = []
-    @State private var showPack = false
+    private let requestPack: () -> Void
+
+    init(requestPack: @escaping () -> Void) {
+        self.requestPack = requestPack
+    }
     @State private var showMoho = false
     @State private var showPortableMedia = false
     @State private var showReviewDesk = false
@@ -115,14 +119,16 @@ struct DocumentSheet: View {
                     NavigationLink {
                         GLBExportSheet().environmentObject(vm)
                     } label: {
-                        Label("导出 GLB 骨架与贴图动画", systemImage: "cube.transparent")
+                        Label("导出 GLB / FBX 骨架与贴图动画", systemImage: "cube.transparent")
                     }
                     .accessibilityIdentifier("glb.open")
                     Button { showMoho = true } label: {
                         Label("Moho 工程交换", systemImage: "arrow.left.arrow.right.square")
                     }
                     .accessibilityIdentifier("moho.exchange.open")
-                    Button { showPack = true } label: { Label("导入工程包 (.animuse-pack)…", systemImage: "shippingbox") }
+                    Button { requestPack(); dismiss() } label: {
+                        Label("在对话中添加工程包", systemImage: "shippingbox")
+                    }.accessibilityIdentifier("documents.attachPack")
                 }
             }
             .listStyle(.insetGrouped)
@@ -158,9 +164,6 @@ struct DocumentSheet: View {
             }
             .sheet(isPresented: $showMoho, onDismiss: reload) {
                 MohoExchangeSheet().environmentObject(vm)
-            }
-            .fileImporter(isPresented: $showPack, allowedContentTypes: [ProjectStore.packType, .zip], allowsMultipleSelection: false) { result in
-                if case .success(let urls) = result, let url = urls.first { vm.importPack(from: url); dismiss() }
             }
             .alert("重命名工程", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
                 TextField("名称", text: $renameText)

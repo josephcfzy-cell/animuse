@@ -21,6 +21,12 @@ extension AppModel {
         }
         let snapshot = project
         let plan = try job.plan(snapshot)
+        let audioURL: URL?
+        if job.includeAudio {
+            guard let track = snapshot.audio, let source = ProjectStore.audioURL(fileName:track.fileName)
+            else { throw StereoDelivery.Problem.soundtrack }
+            audioURL = source
+        } else { audioURL = nil }
         let epoch = UUID()
         let stem = "Animuse-\(job.settings.layout.rawValue)-\(plan.range.lowerBound)-\(epoch.uuidString.prefix(10))"
         let url = ProjectStore.exportsDirectory.appendingPathComponent(stem + "." + job.output.suffix)
@@ -43,7 +49,7 @@ extension AppModel {
             case .success(let n):
                 self.exportResult = url
                 let label = job.output == .mov ? "\(n) 帧 MOV" : "\(n) 张 TIFF"
-                self.exportMessage = "已导出\(job.settings.layout.title) · " + label
+                self.exportMessage = "已导出\(job.settings.layout.title) · " + label + (job.includeAudio ? " · 含双声道混音" : "")
             case .failure(let problem):
                 if problem is CancellationError { return }
                 self.exportMessage = problem.localizedDescription
@@ -55,7 +61,7 @@ extension AppModel {
                 try Task.checkCancellation()
                 guard let renderer = Renderer.make() else { throw ExportError.noRenderer }
                 var lastPercent = -1
-                let n = try job.write(snapshot, to: url, prepare: { pass in
+                let n = try job.write(snapshot, to: url, audioURL:audioURL, prepare: { pass in
                     renderer.prepare(project: pass, streamingShotAssets: true)
                 }, render: { pass, t, width, height in
                     try autoreleasepool {

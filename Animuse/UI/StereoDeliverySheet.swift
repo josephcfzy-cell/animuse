@@ -70,7 +70,7 @@ struct StereoDeliverySheet: View {
                 if new == .mov {
                     job.channels = false; job.transparent = false
                     if job.settings.layout == .pair { job.settings.layout = .sideBySide }
-                }
+                } else { job.includeAudio = false }
             }
             .task(id: previewKey) { await refresh() }
         }
@@ -176,6 +176,13 @@ struct StereoDeliverySheet: View {
             if job.output == .tiff {
                 Toggle("另存 R、G、B、Alpha 灰度通道", isOn: $job.channels)
                 Toggle("去除画布底色和渐变", isOn: $job.transparent)
+            } else {
+                Toggle("包含已应用的双声道混音", isOn: $job.includeAudio)
+                    .accessibilityIdentifier("stereo.audio")
+                if job.includeAudio {
+                    Text("读取本工程的 48 kHz 双声道 PCM16 WAV。按首末帧截取，尾部不足补静音；选区完全没有声音素材时停止。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Toggle("指定首末帧", isOn: $rangeOn)
             if rangeOn {
@@ -201,7 +208,9 @@ struct StereoDeliverySheet: View {
                         .font(.subheadline.monospacedDigit())
                     Text(job.output == .tiff ? "共 \(plan.images) 张 TIFF，直通 Alpha。ZIP 内含制式与帧率说明。"
                          : "逐行 JPEG · \(plan.images) 帧。透明区域衬黑，不是空间视频或双轨 MV-HEVC。")
-                    Text("只生成本机文件，不含声音；不会自动分享或修改工程。").font(.caption)
+                    Text(value.includeAudio
+                         ? "本机文件包含已应用的声音；不会自动分享或修改工程。"
+                         : "只生成本机文件，不含声音；不会自动分享或修改工程。").font(.caption)
                     Button("确认并导出") {
                         do { issue = nil; exportID = try vm.startStereoDelivery(value) }
                         catch { issue = error.localizedDescription }

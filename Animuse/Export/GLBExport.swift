@@ -20,11 +20,11 @@ enum GLBExport {
         var errorDescription: String? {
             switch self {
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
-            case .limits: return "工程超出 GLB 工作台预算。请减少图层、分段或仅导出骨架。"
+            case .limits: return "工程超出引擎交付预算。请减少图层、分段或仅导出骨架。"
             case .graph: return "存在循环父级、重复标识或丢失的绑定。请先检查工程。"
             case .transform: return "变换包含无效值、奇异父骨或无法按 TRS 表示的斜切。请先简化非均匀缩放。"
             case .texture(let name): return "无法生成「\(name)」的贴图，请检查素材及图层尺寸。"
-            case .timing: return "GLB 支持 1–120 帧/秒、最多 7200 帧。请检查时长和帧率。"
+            case .timing: return "引擎交付支持 1–120 帧/秒、最多 7200 帧。请检查时长和帧率。"
             case .weights: return "权重或蒙皮索引不合法，无法安全导出。"
             }
         }
@@ -34,6 +34,23 @@ enum GLBExport {
     /// makes a cutout stage, with the same weights and grid as the editor. Synchronous;
     /// callers should run on a worker. No project changes, file I/O or networking.
     static func encode(_ source: Project, raster: ((Layer) throws -> Texture)? = nil) throws -> Output {
+        try write(source, raster:raster, to:Builder())
+    }
+
+    /// Both interchange formats must evaluate exactly the same poses, frame
+    /// clock, material snapshots, skin weights and visibility decisions. Pass
+    /// one mesh at a time to a typed writer; never decode a generated GLB.
+    protocol StageWriter: AnyObject {
+        func start(seconds:[Double], fps:Double) throws
+        func rig(index:Int, root:[AffineTransform], bones:[Bone], motion:[UUID:[AffineTransform]],
+                 rest:[UUID:AffineTransform]) throws
+        func surface(_ mesh:SkinMesh, name:String, png:Data?, alpha:Double, palette:[Int],
+                     depth:Float, rig:Int?, transforms:[AffineTransform]) throws
+        func finish(fps:Double, seconds:Double) throws -> Data
+    }
+
+    static func write(_ source:Project, raster:((Layer) throws -> Texture)?,
+                      to writer:StageWriter) throws -> Output {
         try Task.checkCancellation()
         try ProjectFile.validate(source)
         guard (1...120).contains(source.fps), source.duration.isFinite, source.duration >= 0.0001,
@@ -116,36 +133,20 @@ enum GLBExport {
                 layerMotion[layer.id, default: []].append(centre * m)
             }
         }
-        let writer = Builder()
-        let clock = try writer.floats(times, type: "SCALAR", size: 1, bounds: true)
+        let seconds = times.indices.map { $0 == times.count-1 ? project.duration : project.frameClock.seconds($0) }
+        try writer.start(seconds:seconds,fps:project.frameRate)
         let lengths = Dictionary(uniqueKeysWithValues: bones.map { ($0.id, $0.length) })
         var groups = [[AffineTransform]: Int](), approximated = 0
         func skin(for matrices: [AffineTransform]) throws -> Int {
             if let old = groups[matrices] { return old }
             guard groups.count < 128, (groups.count + 1) * bones.count <= 4096,
                   (groups.count + 1) * bones.count * times.count <= 3_000_000 else { throw Problem.limits }
-            let root = try writer.movingNode("Stage \(groups.count + 1)", matrices, clock)
-            writer.roots.append(root)
-            var indices = [UUID: Int](), joints = [Int](), inverse = [Float]()
-            for b in bones {
-                guard let track = motion[b.id], let bind = rest[b.id] else { throw Problem.graph }
-                let joint = try writer.movingNode(b.name, track, clock)
-                let parent = b.parentID.flatMap { indices[$0] } ?? root
-                writer.child(joint, of: parent)
-                writer.nodes[joint]["extras"] = ["lengthMetres": b.length / 200, "isHandle": b.isIKTarget]
-                indices[b.id] = joint
-                joints.append(joint)
-                let m = bind.inverted
-                inverse += [Float(m.a), -Float(m.b), 0, 0, -Float(m.c), Float(m.d), 0, 0,
-                            0, 0, 1, 0, Float(m.tx / 200), -Float(m.ty / 200), 0, 1]
-            }
-            let bind = try writer.floats(inverse, type: "MAT4", size: 16)
-            let index = writer.skins.count
-            writer.skins.append(["name": "Armature \(index + 1)", "joints": joints,
-                                 "skeleton": root, "inverseBindMatrices": bind])
+            let index = groups.count
+            try writer.rig(index:index,root:matrices,bones:bones,motion:motion,rest:rest)
             groups[matrices] = index
             return index
         }
+        var meshCount = 0
         if let raster {
             let map = Dictionary(uniqueKeysWithValues: bones.enumerated().map { ($0.element.id, $0.offset) })
             for (order, layer) in art.enumerated() {
@@ -161,7 +162,6 @@ enum GLBExport {
                 let image = try raster(layer)
                 guard image.png.count >= 33, image.png.prefix(8) == Data([137,80,78,71,13,10,26,10]),
                       image.bounds.width > 0, image.bounds.height > 0 else { throw Problem.texture(layer.name) }
-                let material = try writer.material(png: image.png, alpha: peak)
                 let palette = Array(layer.boundBoneIDs.prefix(60))
                 let grid = layer.meshSpec()
                 let weighted = !palette.isEmpty
@@ -169,17 +169,11 @@ enum GLBExport {
                                              columns: weighted ? grid.columns : 1, rows: weighted ? grid.rows : 1,
                                              bones: palette, mode: layer.bindingMode, rest: rest,
                                              lengths: lengths, overrides: layer.weightOverrides)
-                let token = try writer.mesh(mesh, name: layer.name, material: material,
-                                            palette: palette.compactMap { map[$0] }, depth: Float(order) * 0.0001)
-                if weighted {
-                    let skinID = try skin(for: matrices)
-                    writer.roots.append(writer.nodes.count)
-                    writer.nodes.append(["name": layer.name, "mesh": token, "skin": skinID])
-                } else {
-                    let node = try writer.movingNode(layer.name, matrices, clock)
-                    writer.nodes[node]["mesh"] = token
-                    writer.roots.append(node)
-                }
+                let skinID = weighted ? try skin(for:matrices) : nil
+                try writer.surface(mesh,name:layer.name,png:image.png,alpha:peak,
+                                   palette:palette.compactMap { map[$0] },depth:Float(order) * 0.0001,
+                                   rig:skinID,transforms:matrices)
+                meshCount += 1
             }
         } else {
             let skinID = try skin(for: Array(repeating: centre, count: times.count))
@@ -193,15 +187,13 @@ enum GLBExport {
                 }
                 guide.indices += [n, n+1, n+2, n, n+2, n+3]
             }
-            let material = try writer.material(png: nil, alpha: 1)
-            let mesh = try writer.mesh(guide, name: "Joint guides", material: material,
-                                       palette: Array(bones.indices), depth: 0)
-            writer.roots.append(writer.nodes.count)
-            writer.nodes.append(["name": "Joint guides", "mesh": mesh, "skin": skinID])
+            try writer.surface(guide,name:"Joint guides",png:nil,alpha:1,palette:Array(bones.indices),
+                               depth:0,rig:skinID,transforms:[])
+            meshCount += 1
         }
-        guard !writer.meshes.isEmpty else { throw Problem.empty }
+        guard meshCount > 0 else { throw Problem.empty }
         let data = try writer.finish(fps: project.frameRate, seconds: project.duration)
-        return Output(data: data, samples: times.count, meshes: writer.meshes.count, skeletons: writer.skins.count,
+        return Output(data: data, samples: times.count, meshes: meshCount, skeletons: groups.count,
                       skippedParticles: raster == nil ? 0 : source.layers.filter { $0.kind == .particle }.count,
                       approximatedLayers: approximated)
     }
@@ -212,7 +204,48 @@ private extension Rect {
 }
 
 private extension GLBExport {
-    final class Builder {
+    final class Builder: StageWriter {
+        private var clock = 0
+        func start(seconds:[Double],fps:Double) throws {
+            clock = try floats(seconds.map(Float.init),type:"SCALAR",size:1,bounds:true)
+        }
+
+        func rig(index:Int,root matrices:[AffineTransform],bones:[Bone],
+                 motion:[UUID:[AffineTransform]],rest:[UUID:AffineTransform]) throws {
+            let root = try movingNode("Stage \(index + 1)", matrices, clock)
+            roots.append(root)
+            var indices = [UUID: Int](), joints = [Int](), inverse = [Float]()
+            for b in bones {
+                guard let track = motion[b.id], let bind = rest[b.id] else { throw Problem.graph }
+                let joint = try movingNode(b.name, track, clock)
+                let parent = b.parentID.flatMap { indices[$0] } ?? root
+                child(joint, of: parent)
+                nodes[joint]["extras"] = ["lengthMetres": b.length / 200, "isHandle": b.isIKTarget]
+                indices[b.id] = joint
+                joints.append(joint)
+                let m = bind.inverted
+                inverse += [Float(m.a), -Float(m.b), 0, 0, -Float(m.c), Float(m.d), 0, 0,
+                            0, 0, 1, 0, Float(m.tx / 200), -Float(m.ty / 200), 0, 1]
+            }
+            let bind = try floats(inverse, type: "MAT4", size: 16)
+            skins.append(["name": "Armature \(index + 1)", "joints": joints,
+                                 "skeleton": root, "inverseBindMatrices": bind])
+        }
+
+        func surface(_ mesh:SkinMesh,name:String,png:Data?,alpha:Double,palette:[Int],
+                     depth:Float,rig:Int?,transforms:[AffineTransform]) throws {
+            let material = try material(png:png,alpha:alpha)
+            let token = try self.mesh(mesh,name:name,material:material,palette:palette,depth:depth)
+            if let rig {
+                roots.append(nodes.count)
+                nodes.append(["name":name,"mesh":token,"skin":rig])
+            } else {
+                let node = try movingNode(name,transforms,clock)
+                nodes[node]["mesh"] = token
+                roots.append(node)
+            }
+        }
+
         typealias Object = [String: Any]
         var nodes = [Object](), roots = [Int](), skins = [Object](), meshes = [Object]()
         private var accessors = [Object](), views = [Object](), channels = [Object](), samplers = [Object]()

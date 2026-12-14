@@ -6,8 +6,8 @@ extension StudioActions {
     static let timedPresets: Set<String> = Set(StudioWork.timed + ["camera_move", "follow_through", "rack_focus", "follow_path"])
     static let instantPresets: Set<String> = Set(StudioWork.instant + ["freeze_keys", "rig_set", "rig_cut", "rig_duplicate", "plane_depth", "multiplane"])
 
-    // Keep selection of files, refreshed sources and queued exports in their UI.
-    // In particular “批量导出” must not fall through to the old single MP4 shortcut.
+    // The editor handles exact user-bound batch/reference commands before
+    // planner selection. Never grant a model reply library or queue authority.
     static func manualWorkflow(_ prompt: String) -> PlanSpec? {
         let s = prompt.lowercased().filter { !$0.isWhitespace }
         let output = ["导出", "输出", "渲染", "export", "render"].contains { s.contains($0) }
@@ -18,8 +18,8 @@ extension StudioActions {
                     "crossproject", "linkedlayer", "referencelayer", "refreshreference"].contains { s.contains($0) }
         guard refs || batch else { return nil }
         var plan = PlanSpec()
-        plan.reply = refs ? "请在图层界面选择引用的来源并确认更新。对话不会读取或刷新其他工程。"
-                          : "请在导出界面选择输出内容和工程，再确认执行。对话不会启动批量或分通道导出。"
+        plan.reply = refs ? "请单独发送「引用工程《布景》」「刷新第1个引用」或「刷新全部引用」，核对本机来源后确认。"
+                          : "请单独发送「批量导出 片头、片尾 合片 有声」或「开始渲染队列」。逐层分通道需在导出面板选择。本轮没有导出。"
         return plan
     }
 

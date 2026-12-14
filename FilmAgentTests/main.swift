@@ -1,0 +1,189 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// All provider traffic stays in this injected URLProtocol. Throw on any
+/// disclosure of the original document or reference media names.
+final class FilmFixture: URLProtocol {
+    private static let lock = NSLock()
+    private static var recorded:[String] = []
+    static var calls: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return recorded
+    }
+    static func reset() { lock.lock(); recorded.removeAll(); lock.unlock() }
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, let client, url.host == "example.invalid", request.httpMethod == "POST",
+              request.value(forHTTPHeaderField:"Authorization") == "Bearer token-test-only" else {
+            fatalError("unexpected network access")
+        }
+        let body = String(decoding:request.httpBody ?? Data(),as:UTF8.self)
+        precondition(!body.isEmpty && !body.contains("secret-project") && !body.contains("secret-actor"))
+        Self.lock.lock()
+        Self.recorded.append(body)
+        Self.lock.unlock()
+        let board = """
+        {"title":"小河灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[
+          {"beat":"遇见","lens":"全景","moves":["前行","静候"],"end":[30,70],"weight":3},
+          {"beat":"等候","lens":"主角","moves":["回望","蓄力"],"end":[33,70],"weight":2},
+          {"beat":"结伴","lens":"拉远","moves":["前行","前行"],"end":[39,64],"weight":3}]}
+        """
+        let parts: [[String:Any]] = ["远腿","躯干","头","近腿"].enumerated().map { i, label in
+            let y = [0,-100,-280,0][i]
+            let x = [0,-57,-70,-40][i]
+            let paths = (0..<4).map { t in
+                "FD1133 M \(x+t) \(y) L \(x+110-t) \(y-70) L \(x) \(y-131) Z"
+            }
+            return ["part":label,"x":x,"y":y-60,"paths":paths]
+        }
+        let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:["pieces":parts]),as:UTF8.self)
+        let content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : board)
+        let data = try! JSONSerialization.data(withJSONObject:["choices":[["message":["content":content]]]])
+        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Length":String(data.count)])!
+        client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client.urlProtocol(self,didLoad:data)
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@main @MainActor
+enum FilmAgentTests {
+    static var checks = 0
+    static func check(_ condition: @autoclosure () -> Bool,_ detail:String) {
+        guard condition() else { fatalError("FAILED FilmAgent: " + detail) }
+        checks += 1
+    }
+
+    static func main() async throws {
+        let text = "做一段 8 秒动画，小狐狸在森林里侧身走向一颗星星"
+        check(DirectorRequest.routes(text),"composer routing")
+        check(FilmAgentStory.length(.init(brief:"生成一段八秒小猫动画")) == 8,"Chinese number")
+        check(FilmAgentStory.length(.init(brief:"二十四秒")) == 24,"Chinese number >10")
+        check(FilmAgentStory.length(.init(brief:"a 30 s film")) == 30,"English number")
+        check(FilmAgentStory.cast("小猫和机器人一起散步") == ["小猫","机器人"],"actor order")
+        check(FilmAgentStory.cast("猫头鹰遇见熊猫，不要用小猫").isEmpty,"no actor substitution")
+        check(FilmAgentStory.cast("a fox and a rabbit") == ["小狐狸","小兔"],"English cast")
+        let vm = AppModel()
+        if let folder = ProcessInfo.processInfo.environment["ANIMUSE_FILM_EXPORT"], !folder.isEmpty {
+            vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true)
+        }
+        var commit:[Bool] = []
+        await vm.runConversationFilm(.init(brief:text),assets:.init(finish:{ commit.append($0) }))
+        check(vm.commits == 1 && commit == [true],"single independent commit \(vm.notes)")
+        let movie = vm.project
+        check(movie.duration == 8 && movie.fps == 24 && movie.canvasWidth == 1920 && movie.canvasHeight == 1080,"real film dimensions")
+        check(movie.markers?.count == 4 && movie.layers.contains { $0.name == "小狐狸 · 近腿" },"editable profile")
+        check(movie.audio != nil && movie.audioArrangement?.isPublished(in:movie) == true,"editable published score")
+        let pcm = VoiceSamples.readWAV(ProjectStore.audioDirectory.appendingPathComponent(movie.audio!.fileName),sampleRate:48000,channels:2)!
+        check(pcm.count == 2*48000*8 && pcm.contains { abs($0) > 0.005 },"stereo 48k timeline")
+        check(vm.previews.count >= 8 && vm.filmAgent.steps.count >= 8 && vm.filmAgent.preview == nil,"actual frame sampling + release")
+        check(vm.fractions == vm.fractions.sorted(),"nonregressing progress")
+        check(vm.optionsUsed?.includeAudio == true && vm.optionsUsed?.fps == 24 && vm.optionsUsed?.highQualityMP4 == true,"export recipe")
+        if vm.outputFolder != nil {
+            check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil && vm.filmAgent.progress == 1,"verified file before success \(vm.notes)")
+        } else {
+            check(vm.filmAgent.outputURL == nil && vm.filmAgent.failure != nil,"no result for absent exporter")
+        }
+
+        let silent = AppModel()
+        await silent.runConversationFilm(.init(brief:"制作六秒无声动画，机器人和小兔在海边跳起来"))
+        check(silent.commits == 1 && silent.project.audio == nil && silent.optionsUsed?.includeAudio == false,"silent flag \(silent.notes)")
+        check(silent.project.layers.contains { $0.name == "机器人 · 头" } && silent.project.layers.contains { $0.name == "小兔 · 头" },"two distinct actors")
+        check(silent.filmAgent.outputURL == nil && silent.filmAgent.failure?.contains("已保存") == true,"failed export never claims success")
+
+        let legend = AppModel()
+        await legend.runConversationFilm(.init(brief:"做6秒武松打虎动画，不要配乐"))
+        check(legend.commits == 1 && legend.project.markers?.count == 6 && legend.project.audio == nil,"legend remains available \(legend.notes)")
+
+        let invalid = AppModel(), prior = invalid.project
+        await invalid.runConversationFilm(.init(brief:"生成一个熊猫的动画视频"))
+        check(invalid.project == prior && invalid.commits == 0 && invalid.chatDraft.contains("熊猫"),"no substituted hero")
+        check(invalid.filmAgent.failure != nil && !invalid.filmAgent.isRunning,"recoverable error")
+
+        let blocked = AppModel()
+        blocked.isRecording = true
+        await blocked.runConversationFilm(.init(brief:text))
+        check(blocked.commits == 0 && blocked.filmAgent.failure != nil,"recording blocks install")
+
+        let preview = AppModel()
+        preview.isPlaying = true
+        var previews = [Bool]()
+        await preview.runConversationFilm(.init(brief:"武松打虎"),assets:.init(previewOnly:true,finish:{ previews.append($0) }))
+        check(preview.commits == 0 && preview.optionsUsed == nil && preview.isPlaying && previews == [false],"preview never writes or exports")
+        check(preview.previews.count >= 12 && preview.filmAgent.failure == nil,"preview plays real samples \(preview.notes)")
+
+        let stale = AppModel()
+        var receipt:[Bool] = []
+        await stale.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _ in stale.revision += 1 },finish:{ receipt.append($0) }))
+        check(stale.commits == 0 && receipt == [false] && stale.optionsUsed == nil,"stale document")
+
+        let cancel = AppModel()
+        var cancelled:[Bool] = []
+        await cancel.runConversationFilm(.init(brief:text),assets:.init(decorate:{ _ in cancel.cancelFilmAgent() },finish:{ cancelled.append($0) }))
+        check(cancel.commits == 0 && cancelled == [false] && cancel.filmAgent.failure?.contains("停止") == true,"cancel before save")
+        let after = AppModel()
+        after.waitForCancel = true
+        let job = Task { await after.runConversationFilm(.init(brief:text)) }
+        for _ in 0..<500 where after.exportTask == nil && after.filmAgent.failure == nil { try await Task.sleep(nanoseconds:10_000_000) }
+        after.cancelFilmAgent()
+        await job.value
+        check(after.commits == 1 && after.exportTask == nil && after.filmAgent.outputURL == nil && after.filmAgent.failure?.contains("已保存") == true,"cancel after save \(after.notes)")
+
+        let failure = AppModel()
+        failure.failureAtSave = true
+        let folder = ProjectStore.audioDirectory
+        let filesBefore = Set(try FileManager.default.contentsOfDirectory(atPath:folder.path))
+        await failure.runConversationFilm(.init(brief:"制作机器人动画，旁白：「一路有光」"))
+        let filesAfter = Set(try FileManager.default.contentsOfDirectory(atPath:folder.path))
+        check(filesAfter == filesBefore && failure.commits == 0 && failure.optionsUsed == nil && failure.filmAgent.steps.contains("旁白已合成 · 本机语音"),"cancel cleans WAV + voice \(failure.notes)")
+
+        let actor = AppModel()
+        let shape = VectorShape(fillHex:"#8ED59A",commands:Shapes.circle(center:Vec2(200,300),r:104))
+        let layer = DirectorStage.vector("secret-actor",[shape],4)
+        var plate = Project(name:"secret-project")
+        plate.layers = [layer]
+        let assets = FilmAgentAssets(source:plate,actorIDs:[layer.id])
+        await actor.runConversationFilm(.init(brief:"制作一段6秒无声动画，让我上传的角色走两步"),assets:assets)
+        check(actor.commits == 1 && actor.project.layers.contains { $0.name.contains("secret-actor") },"native single-layer actor \(actor.notes)")
+
+        let scenic = AppModel()
+        await scenic.runConversationFilm(.init(brief:"制作此照片的六秒无声动画"),assets:.init(hasBackdrop:true,decorate:{ p in p.layers.append(layer) }))
+        check(scenic.commits == 1 && scenic.project.layers.count == 1 && scenic.project.camera.zoom.keys.count == 5,"camera-only backdrop, no stock leaves \(scenic.notes)")
+
+        FilmFixture.reset()
+        let cloud = AppModel()
+        cloud.plannerKind = .cloud
+        await cloud.runConversationFilm(.init(brief:"生成6秒小狐和海獭的动画，静音"),assets:assets,protocolClass:FilmFixture.self)
+        check(cloud.commits == 1 && cloud.project.name == "小河灯" && cloud.project.markers?.count == 3,"real cloud adapter fixture \(cloud.notes)")
+        check(FilmFixture.calls.count == 2 && cloud.project.layers.contains { $0.name.contains("secret-actor") } && cloud.project.layers.contains { $0.name.contains("海獭 · 近腿") },"one staged clone plus one generated character")
+        check(cloud.previews.count >= 9,"live setting and cast before final preview")
+
+        FilmFixture.reset()
+        let bad = AppModel()
+        bad.plannerKind = .cloud
+        bad.cloudBaseURL = "https://example.invalid/bad-board"
+        await bad.runConversationFilm(.init(brief:"生成武松打虎短片"),protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.count == 2 && bad.commits == 0 && bad.filmAgent.failure != nil,"malformed model JSON: only one correction; no fallback")
+        let privateRun = AppModel()
+        privateRun.plannerKind = .cloud
+        await privateRun.runConversationFilm(.init(brief:"制作六秒小兔动画，静音",localOnly:true),protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.count == 2 && privateRun.commits == 1,"local-only never calls provider")
+        let offline = AppModel()
+        offline.plannerKind = .cloud
+        await offline.runConversationFilm(.init(brief:"生成六秒小兔动画，不要上传，静音"),protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.count == 2 && offline.commits == 1,"explicit privacy request overrides account settings")
+        let glide = AppModel()
+        glide.plannerKind = .cloud
+        await glide.runConversationFilm(.init(brief:"制作照片六秒无声动画，只做运镜，不要角色"),assets:.init(hasBackdrop:true,decorate:{ p in p.layers.append(layer) }),protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.count == 2 && glide.commits == 1 && glide.project.layers.count == 1,"camera-only backdrop bypasses cast generation")
+        let missing = AppModel()
+        missing.plannerKind = .cloud
+        await missing.runConversationFilm(.init(brief:"制作六秒小兔动画"),protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.count == 4 && missing.commits == 0 && missing.filmAgent.failure != nil,"missing requested cast: one correction then halt")
+        print("PASS FilmAgent: \(checks) checks · controller, staging, motion, real stereo, recovery, uploaded actor, camera-only reference and simulated provider")
+    }
+}

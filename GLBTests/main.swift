@@ -118,3 +118,56 @@ if CommandLine.arguments.count > 2 {
 }
 print("PASS GLB Swift writer, editor poses, invalid input and saved project")
 
+
+// Binary FBX uses the identical editable project and animation fixtures.
+// Check real imported armatures, clusters and textures in blender.py.
+func saveFBX(_ value: GLBExport.Output, _ file: String) throws {
+    precondition(value.data.starts(with: Data("Kaydara FBX Binary  \0\u{1A}\0".utf8)))
+    for text in ["Private title must not escape", "NEVER_VISIBLE", folder.path] {
+        precondition(value.data.range(of: Data(text.utf8)) == nil)
+    }
+    try value.data.write(to: folder.appendingPathComponent(file + ".fbx"), options: .atomic)
+    print("FBX \(file) \(value.meshes) meshes, \(value.skeletons) skins, \(value.samples) samples, \(value.data.count) bytes")
+}
+let fbxRig = try FBXExport.encode(p)
+let fbxAgain = try FBXExport.encode(p)
+let fbxArt = try FBXExport.encode(p, raster: texture)
+precondition(fbxRig.samples == 49 && fbxRig.skeletons == 1 && fbxRig.meshes == 1)
+precondition(fbxRig.data == fbxAgain.data && p == before)
+precondition(fbxArt.meshes == 3 && fbxArt.skeletons == 2 && fbxArt.approximatedLayers == 1 && fbxArt.skippedParticles == 1)
+try saveFBX(fbxRig, "rig"); try saveFBX(fbxArt, "art")
+try saveFBX(FBXExport.encode(alternate, raster: texture), "switch")
+try saveFBX(FBXExport.encode(flat, raster: texture), "static")
+try saveFBX(FBXExport.encode(robot), "robot-rig")
+if CommandLine.arguments.count > 2 {
+    let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    try saveFBX(FBXExport.encode(robot) { layer in
+        let png = try Data(contentsOf: root.appendingPathComponent(layer.id.uuidString + ".png"))
+        return .init(png: png, bounds: layer.bounds)
+    }, "robot-stage")
+}
+var fractional = Project()
+fractional.canvasWidth = 400; fractional.canvasHeight = 240
+try fractional.setFrameRate(numerator: 24000, denominator: 1001)
+fractional.duration = fractional.frameClock.seconds(48)
+var slider = Bone(name: "Clock", head: Vec2(200, 120), length: 50, restAngle: 0)
+slider.anim.x.keys = [.init(time: 0, value: 0), .init(time: fractional.duration, value: 48)]
+fractional.bones = [slider]
+let clockFBX = try FBXExport.encode(fractional)
+precondition(clockFBX.samples == 49)
+try saveFBX(clockFBX, "fractional")
+let headX = (0...48).map { frame -> Double in
+    let pose = Pose(project: fractional, time: fractional.frameClock.seconds(frame))
+    return (pose.boneHead(slider).x - 200) / 200
+}
+try JSONEncoder().encode(headX).write(to: folder.appendingPathComponent("fractional.json"))
+reject("FBX no bones") { try FBXExport.encode(flat) }
+reject("FBX invalid raster") { try FBXExport.encode(flat) { _ in .init(png: Data(), bounds: area) } }
+reject("FBX timing") { var copy = p; copy.duration = 400; return try FBXExport.encode(copy) }
+reject("FBX cycle") { var copy = p; copy.bones[3].parentID = finger.id; return try FBXExport.encode(copy) }
+reject("FBX shear") {
+    var copy = p; copy.layers[0].anim.scaleX.keys = [.init(time: 0, value: 3)]
+    copy.layers[2].anim.rotation.keys = [.init(time: 0, value: 30)]
+    return try FBXExport.encode(copy, raster: texture)
+}
+print("PASS FBX Swift writer, deterministic output, fractional clock, invalid input and saved project")

@@ -1,0 +1,270 @@
+import Foundation
+
+/// No URL is supplied by a language model. Decoders see either owned bytes
+/// or an app-generated file whose lifetime ends before the method returns.
+struct ChatAttachmentImporter {
+    typealias Frame = ImageSequence.Frame
+    typealias Snapshot = PortableMediaFiles.Snapshot
+    typealias Issue = ChatAttachment.Issue
+    let still: (Data, String, Bool) throws -> Frame
+    let movie: (URL, FrameClock, Int, Int) async throws -> ([Frame], Bool)
+    let artwork: (ChatAttachment.Kind, Snapshot, Project, Double, String) throws -> (Project, UUID?, String)
+    let audioLength: (URL) throws -> Double
+    let voiceLevels: (URL, FrameClock, Double) throws -> [Int]
+    let render: (AudioArrangement, Double) async throws -> (URL, AudioTrack)
+
+    /// No external name is used in an assistant message or generated layer.
+    private func name(_ stem: String, in p: Project) -> String {
+        let taken = Set(p.layers.map(\.name))
+        var i = 1
+        while taken.contains(stem + " \(i)") { i += 1 }
+        return stem + " \(i)"
+    }
+
+    func stage(_ items: [ChatAttachment], project: Project, time: Double,
+               filmSeconds: Int?, audioDirectory: URL) async throws -> ChatAttachmentStage {
+        try ChatAttachment.validate(items)
+        try Task.checkCancellation()
+        let film = filmSeconds != nil
+        let state = ChatAttachmentStage(film ? Project(name:"对话素材") : project)
+        if let seconds = filmSeconds {
+            guard (6...30).contains(seconds),
+                  items.filter({ $0.role == .actor }).count <= 3 else { throw Issue.roles }
+            var source = state.project
+            source.canvasWidth = 1920; source.canvasHeight = 1080
+            source.fps = 24; source.duration = Double(seconds)
+            state.replace(source)
+        }
+        let count = max(1,items.filter { $0.role == .background }.count)
+        var budget = 128 * 1_048_576
+        var audio = [AudioTrack]()
+        var speech: URL?
+        if items.contains(where:{ $0.role == .voice }) {
+            // Never overwrite a linked or ambiguous take. Energy levels
+            // come from the explicitly chosen stem, not the whole mix.
+            let mouths = project.layers.filter { $0.kind == .switchLayer && $0.tags.contains("mouth") }
+            guard !film, mouths.count == 1, let mouth = mouths.first, mouth.mediaSamples == nil,
+                  mouth.meshStage == nil, !project.linkedSceneList.contains(where:{ $0.layers.values.contains(mouth.id) })
+            else { throw Issue.voice }
+        }
+        func account(_ size: Int) throws {
+            guard size > 0, size <= budget else { throw Issue.limit }
+            budget -= size
+        }
+        for item in items {
+            try Task.checkCancellation()
+            let p = state.project
+            guard let input = item.inputs.first else { throw Issue.decode }
+            let label = name("对话" + item.title,in:p)
+            if item.kind.document && film { throw Issue.document }
+            switch item.kind {
+            case .project:
+                // Decode metadata only. ChatAttachmentDraft requires explicit
+                // consent before associating any local audio references.
+                let copy = try ProjectFile.decode(input.bytes)
+                if let master = copy.audio, !ProjectFile.isFileName(master.fileName) { throw Issue.audio }
+                state.replace(copy)
+            case .pack:
+                let pack = try ProjectPack.stageAudio(input.bytes,in:audioDirectory)
+                for url in pack.files { state.own(url) }
+                if let master = pack.project.audio,
+                   !pack.files.contains(where:{ $0.lastPathComponent == master.fileName }) { throw Issue.audio }
+                state.replace(pack.project)
+            case .audio:
+                let file = audioDirectory.appendingPathComponent("input-" + UUID().uuidString + "." + input.suffix)
+                try input.bytes.write(to:file,options:.withoutOverwriting)
+                state.own(file)
+                if item.role == .voice { speech = file }
+                let duration = try audioLength(file)
+                guard duration > 0, duration <= AudioArrangement.maximumSourceDuration else { throw Issue.audio }
+                var track = AudioTrack(fileName:file.lastPathComponent, displayName:"对话音频 \(audio.count+1)",duration:duration)
+                track.externalMedia = input.stamp
+                audio.append(track)
+            case .photo, .sequence:
+                var frames = [Frame]()
+                for (i,file) in item.inputs.enumerated() {
+                    try Task.checkCancellation()
+                    let image = try still(file.bytes,"图片 \(i+1)",item.role == .actor)
+                    try account(image.pngBase64.utf8.count)
+                    frames.append(image)
+                }
+                let stamps = item.role == .actor ? [] : item.inputs.map(\.stamp)
+                let plate = ChatPlate(frames:frames,stamps:stamps,movie:false,hold:2)
+                try state.stage(plate,film:film,role:item.role,name:label)
+                if film && item.role == .actor {
+                    state.note("图片按整体表演。无法单独分离主体时保留原图。")
+                }
+                #if canImport(UIKit) && !ANIMUSE_CONTROLLER_HOST
+                if !film, item.role == .actor, let id = state.focus, let image = frames.first {
+                    Self.bindSingleSubject(image,id:id,stage:state)
+                }
+                #endif
+            case .movie:
+                let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + input.suffix)
+                try input.bytes.write(to:cache,options:.withoutOverwriting)
+                defer { try? FileManager.default.removeItem(at:cache) }
+                let span = film ? p.duration / Double(count) : 0
+                let stride = film ? max(1,Int(ceil(span * p.frameRate / 90))) : 2
+                let limit = film ? min(90,Int(ceil(span * p.frameRate / Double(stride)))) : 90
+                let (frames,truncated) = try await movie(cache,p.frameClock,stride,limit)
+                guard !frames.isEmpty, frames.count <= limit else { throw Issue.decode }
+                for frame in frames { try account(frame.pngBase64.utf8.count) }
+                let plate = ChatPlate(frames:frames,stamps:[input.stamp],movie:true,hold:stride)
+                try state.stage(plate,film:film,role:.background,name:label)
+                state.note("视频抽取\(frames.count)张画面，不含原声" + (truncated ? "，已截短。" : film ? "，短片段循环播放。" : "。"))
+            case .psd, .svg, .obj, .moho, .exr:
+                guard !(film && item.kind == .obj) else { throw Issue.combined }
+                let (next,focus,note) = try artwork(item.kind,input,p,film ? 0 : time,label)
+                if !note.isEmpty { state.note(note) }
+                for asset in next.assets.dropFirst(p.assets.count) { try account(asset.pngBase64.utf8.count) }
+                if film && item.kind == .exr {
+                    guard let id = focus, let layer = next.layer(id),
+                          let asset = next.assets.first(where:{ $0.id == layer.assetID }) else { throw Issue.decode }
+                    let frame = Frame(name:label,pngBase64:asset.pngBase64,width:layer.bounds.width,height:layer.bounds.height)
+                    try state.stage(ChatPlate(frames:[frame],stamps:[],movie:false,hold:1),film:true,role:.background,name:label)
+                } else if film {
+                    var source = next
+                    let roots = source.layers.indices.filter { $0 >= p.layers.count && source.layers[$0].parentID == nil }
+                    guard let first = roots.first else { throw Issue.roles }
+                    let actor: UUID
+                    if roots.count == 1 { actor = source.layers[first].id }
+                    else {
+                        // A layered PSD often has independent top-level pieces.
+                        // A neutral group keeps EVERY piece, not just the focus.
+                        let b = Rect(minX:0,minY:0,maxX:p.canvasWidth,maxY:p.canvasHeight)
+                        var root = Layer(name:label,kind:.group,order:source.maxOrder,pivot:b.center,bounds:b,
+                                         tags:[LinkedScene.stackTag,"animuse:branch-transform"])
+                        for i in roots {
+                            root.childIDs.append(source.layers[i].id)
+                            source.layers[i].parentID = root.id
+                        }
+                        source.layers.append(root)
+                        actor = root.id
+                    }
+                    source.duration = p.duration
+                    state.replace(source,focus:actor)
+                    try state.useActor(actor)
+                } else { state.replace(next,focus:focus) }
+            }
+        }
+        if !audio.isEmpty {
+            try Task.checkCancellation()
+            var p = state.project
+            if !film, let longest = audio.map(\.duration).max() {
+                p.duration = max(p.duration,min(120,ceil(longest)))
+            }
+            guard p.duration > 0, p.duration <= 120 else { throw Issue.audio }
+            var mix = p.audioArrangement ?? AudioArrangement()
+            if let master = p.audio, !mix.containsCurrentMaster(master) {
+                guard mix.clips.isEmpty else { throw AudioArrangement.Problem.unpublished }
+                mix.clips.append(.init(source:master))
+            }
+            for a in audio { mix.clips.append(.init(source:a,length:min(a.duration,p.duration))) }
+            mix.needsRender = true
+            try mix.validate()
+            let (file,track) = try await render(mix,p.duration)
+            state.own(file)
+            p.audioArrangement = mix
+            try AudioMixEngine.publish(track,mix:mix,to:&p)
+            if let speech {
+                let levels = try voiceLevels(speech,p.frameClock,p.duration)
+                guard MouthTrack.apply(levels:levels,clock:p.frameClock,to:&p,overlay:true) else { throw Issue.voice }
+                state.note("已用所选人声在本机同步口型（\(levels.count) 帧）。")
+            }
+            state.replace(p)
+            state.note("已加入 \(audio.count) 段音频，按画面时长混音，保留原音轨。")
+        }
+        try Task.checkCancellation()
+        try ProjectFile.validate(state.project)
+        return state
+    }
+}
+
+#if canImport(UIKit) && !ANIMUSE_CONTROLLER_HOST
+import ImageIO
+import Vision
+import CoreImage
+
+extension ChatAttachmentImporter {
+    static let apple = Self(still:{ data,name,actor in
+        let png = try PortableMediaFiles.Decoder.apple.still(data)
+        guard let source = CGImageSourceCreateWithData(png as CFData,nil),
+              let image = CGImageSourceCreateImageAtIndex(source,0,nil) else { throw Issue.decode }
+        if actor, let cutout = isolatedActor(image), let pixels = Exporter.pngData(cutout) {
+            return Frame(name:name,pngBase64:pixels.base64EncodedString(),width:Double(cutout.width),height:Double(cutout.height))
+        }
+        return Frame(name:name,pngBase64:png.base64EncodedString(),width:Double(image.width),height:Double(image.height))
+    }, movie:{ url,clock,step,limit in
+        let result = try await StudioMedia.video(url,request:.init(.video,step,limit),clock:clock,fps:clock.nominal)
+        return (result.frames,result.truncated)
+    }, artwork:{ kind,input,project,time,name in
+        var p = project
+        switch kind {
+        case .moho:
+            let item = try MohoExchange.decode(input.bytes,name:"Moho 副本")
+            p = item.project; p.mohoOrigin = input.stamp
+            return (p,nil,"已按支持范围重建 Moho 副本，外链和脚本未加载。" + (item.notes.isEmpty ? "" : "有 \(item.notes.count) 项兼容性提示。"))
+        case .psd:
+            let (note,id) = try StudioMedia.importPSD(input.bytes,into:&p)
+            return (p,id,note)
+        case .svg:
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".svg")
+            try input.bytes.write(to:url,options:.withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at:url) }
+            let result: (project:Project,focus:UUID?,message:String)
+            do { result = try StudioMedia.selectedSVG(.init(.svgArt),file:url,project:p,at:time) }
+            catch StudioMedia.Issue.format { result = try StudioMedia.selectedSVG(.init(.svg),file:url,project:p,at:time) }
+            return (result.project,result.focus,result.message)
+        case .obj:
+            let mesh = try MeshStage.obj(input.bytes)
+            let id = try mesh.bake(name:name,in:&p)
+            return (p,id,"已添加可编辑的三维网格。")
+        case .exr:
+            let data = try EXRImage.decode(input.bytes)
+            let bytes = try SequencePNG.encodeStraight(data.rgba,width:data.width,height:data.height,color:.linearSRGB)
+            let plate = EXRPlate(name:name,width:data.width,height:data.height,color:data.color,clipped:data.clipped,
+                                 encoded:bytes.base64EncodedString())
+            let result = try plate.adding(to:project)
+            return (result.project,result.layer,data.clipped ? "已转为 8 位 sRGB，超范围颜色已裁切。" : "已转为 8 位 sRGB。")
+        default: throw Issue.unsupported
+        }
+    }, audioLength:PortableMediaFiles.Decoder.apple.audio, voiceLevels:{ url,clock,duration in
+        try LipSync.levels(url:url,fps:clock.rate,duration:duration)
+    }, render:{ mix,duration in
+        let result = try await AudioMixFiles.render(mix,duration:duration,preview:false)
+        return (result.url,result.track)
+    })
+
+    /// A photo explicitly added as a character can use the existing
+    /// single-image rig on a canvas. Keep the whole edit in one undo.
+    private static func bindSingleSubject(_ frame: Frame, id: UUID, stage: ChatAttachmentStage) {
+        var project = stage.project
+        guard let actor = project.layer(id),
+              let data = Data(base64Encoded:frame.pngBase64),
+              let source = CGImageSourceCreateWithData(data as CFData,nil),
+              let image = CGImageSourceCreateImageAtIndex(source,0,nil) else { return }
+        let masks = MaskProvider.instanceMasks(image)
+        guard masks.count == 1, let mask = masks.first,
+              let plan = MaskAnalyzer.analyze(mask.downsampled(maxSide:128)), !plan.limbs.isEmpty else {
+            stage.note("未识别出单一角色的四肢，已保留图片。"); return
+        }
+        let root = project.bones.isEmpty ? "hips" : "auto_\(project.bones.count)"
+        let count = MaskAnalyzer.rig(plan,layer:actor,into:&project,rootName:root)
+        stage.replace(project)
+        stage.note("已为图片角色绑定 \(count) 根骨骼。")
+    }
+
+    /// Isolate a single subject on device only when the user selects
+    /// “角色”. Never guess between multiple subjects or upload the pixels.
+    private static func isolatedActor(_ image: CGImage) -> CGImage? {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage:image,options:[:])
+        guard (try? handler.perform([request])) != nil,
+              let result = request.results?.first, result.allInstances.count == 1,
+              let buffer = try? result.generateMaskedImage(ofInstances:result.allInstances,from:handler,croppedToInstancesExtent:true)
+        else { return nil }
+        let cut = CIImage(cvPixelBuffer:buffer)
+        return CIContext().createCGImage(cut,from:cut.extent)
+    }
+}
+#endif

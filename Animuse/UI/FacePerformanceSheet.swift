@@ -10,6 +10,7 @@ struct FacePerformanceSheet: View {
     @Environment(\.scenePhase) private var scene
     @StateObject private var monitor = PerformanceMonitor()
     @State private var expanded = false
+    @State private var videoSource: UUID?
     @State private var showingCast = false
     @State private var castApplied = false
     private let timer = Timer.publish(every: 1.0/60.0, on: .main, in: .common).autoconnect()
@@ -27,8 +28,14 @@ struct FacePerformanceSheet: View {
                 case .idle: setup
                 case .opening:
                     Section {
-                        ProgressView("等待设备授权…")
-                        Button("取消启动") { monitor.discard() }
+                        if let progress = monitor.videoProgress {
+                            if progress.1 == 0 { ProgressView("正在检查本机视频…") }
+                            else { ProgressView("已分析 \(progress.0) / \(progress.1) 张",value:Double(progress.0),total:Double(progress.1)) }
+                            Button("停止分析") { monitor.discard() }
+                        } else {
+                            ProgressView("等待设备授权…")
+                            Button("取消启动") { monitor.discard() }
+                        }
                     }
                 case .live, .recording: performance
                 case .review: review
@@ -109,6 +116,9 @@ struct FacePerformanceSheet: View {
         } footer: {
             Text("仅在点按启动后使用所选输入。模拟不访问设备。表演只在本机生成可编辑动作，不保存或上传相机画面、声音或面部网格。")
         }
+        if monitor.route.source == .face || monitor.route.source == .touch {
+            videoSection
+        }
         Section {
             Button { showingCast = true } label: {
                 Label("多人合演 · 分轨录制与回放", systemImage: "person.2.fill")
@@ -121,6 +131,28 @@ struct FacePerformanceSheet: View {
             control("灵敏度", value: $monitor.route.gain, range: 0.25...3)
             control("平滑（秒）", value: $monitor.route.smoothing, range: 0...0.3)
             if monitor.route.source != .microphone { Toggle("左右镜像", isOn: $monitor.route.mirror) }
+        }
+    }
+
+    private var videoSection: some View {
+        let sources = monitor.base.layers.filter(MotionTracking.isSequence)
+        return Section {
+            if sources.isEmpty {
+                Text("请在对话中添加单人正面视频或图片序列。").font(.footnote)
+            } else {
+                Picker("已导入的参考层",selection:$videoSource) {
+                    Text("请选择").tag(UUID?.none)
+                    ForEach(sources) { layer in
+                        Text(layer.name).tag(Optional(layer.id))
+                    }
+                }.accessibilityIdentifier("performance.videoSource")
+                Button("本机分析并预演") {
+                    if let source = videoSource { monitor.analyzeVideo(source) }
+                }.disabled(videoSource == nil || !monitor.route.hasControl)
+                 .accessibilityIdentifier("performance.videoAnalyze")
+            }
+        } header: { Text("视频转表演") } footer: {
+            Text("使用下方头、眼、口与拨杆绑定。首帧自然睁眼闭嘴，单人连续 3–180 张，最长 30 秒。不会使用摄像头或麦克风，不向模型发送画面；若参考遮住角色，分析前请隐藏参考层。")
         }
     }
 
@@ -305,7 +337,7 @@ struct FacePerformanceSheet: View {
 
     @ViewBuilder private var review: some View {
         if let draft = monitor.draft {
-            Section(monitor.synthetic ? "模拟校准 · 未使用设备" : "表演预览 · 输入已停止") {
+            Section(monitor.reviewedVideo ? "视频表演 · 本机分析" : (monitor.synthetic ? "模拟校准 · 未使用设备" : "表演预览 · 输入已停止")) {
                 Text(monitor.name).font(.headline)
                 Slider(value: Binding(get: { monitor.reviewTime }, set: { monitor.seek(to: $0) }), in: 0...draft.duration)
                     .accessibilityLabel("表演时间")

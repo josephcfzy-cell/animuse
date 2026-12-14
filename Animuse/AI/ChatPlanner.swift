@@ -4,7 +4,7 @@ import Foundation
 /// export, projects, imports, undo / redo, clip settings, moving / resizing / recolouring, timed poses,
 /// "again" and "slower / faster". Motion and scene phrases are handled by BuiltInPlanner + ScenePlanner.
 public enum ChatPlanner {
-    public static let initialSuggestions = ["让角色挥挥手，然后跳两下", "跳个舞", "换成夜空背景", "导出 GIF"]
+    public static let initialSuggestions = ["做一段 6 秒的武松打虎动画短片", "让角色挥挥手，然后跳两下", "换成夜空背景", "工具清单"]
 
     /// Short Chinese labels used to describe a finished plan ("好了：挥手 ×3、跳跃 ×2").
     public static let labels: [String: String] = [
@@ -15,7 +15,7 @@ public enum ChatPlanner {
         "bone_parent": "动态父骨", "ik_lock": "IK 关节锁", "layer_transform_group": "多层变换", "layer_visible_group": "多层显隐",
         "mesh_create": "三维投影", "mesh_adjust": "调整三维投影", "cast_demo": "合成多人排练",
         "render_plan": "本机渲染预检", "file_desk": "工程与交付", "media_pick": "本机素材预演",
-        "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",
+        "video_face": "视频面捕", "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",
         "x_sheet": "编辑曝光表", "expose_drawing": "复用画稿", "copy_sheet": "复制曝光区间",
         "liquid_shape": "液态形状", "liquid_polygon": "添加液态形状", "track_motion": "运动跟踪",
         "inspect_stage": "检查工程", "liquid_move": "移动液态形状", "channel_mute": "调整通道静音", "key_label": "标记关键帧",

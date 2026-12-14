@@ -5,9 +5,9 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/animuse-glb.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 out=${GLB_OUTPUT:-"$work/out"}
 mkdir -p "$out"
-"${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 Animuse/Export/GLBExport.swift Animuse/UI/{DocumentSheet,GLBExportSheet}.swift
+"${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 Animuse/Export/{GLBExport,FBXExport}.swift Animuse/UI/{DocumentSheet,GLBExportSheet}.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,Scene,IK,PropFactory,VectorPointAnimation,PathTools}.swift Animuse/Export/GLBExport.swift GLBTests/main.swift -o "$work/tests"
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,Scene,IK,PropFactory,VectorPointAnimation,PathTools}.swift Animuse/Export/{GLBExport,FBXExport}.swift GLBTests/main.swift -o "$work/tests"
 args=()
 if [[ "${GLB_ROBOT:-0}" == 1 ]]; then
     python3 -B GLBTests/robot.py "$work/textures"
@@ -20,4 +20,5 @@ if [[ -n "${GLB_VALIDATOR:-}" ]]; then
 fi
 if [[ "${GLB_BLENDER:-0}" == 1 ]]; then
     blender -b --factory-startup --python-exit-code 1 -t 2 -P GLBTests/blender.py -- "$out"
+    blender -b --factory-startup --python-exit-code 1 -t 2 -P GLBTests/blender.py -- --fbx "$out"
 fi

@@ -328,11 +328,13 @@ enum StudioChatTests {
         #if ANIMUSE_CONTROLLER_HOST
         try await fileDeskController(session:session)
         try await renderPlanCases(session:session)
+        try await studioRunCases()
         try await mediaReviewCases(session:session)
         try await deskController(session:session)
         try await psdDelivery(session:session)
         try await pictureQCProof(session:session)
         try await editorController()
+        try await videoFaceController()
         try await webController(session:session)
         try await professionalController()
         try await suiteController()

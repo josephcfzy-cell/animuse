@@ -64,11 +64,13 @@ extension AppModel {
         await generateAnimation(raw, inChat: true)
     }
 
-    /// Chat and the advanced panel share the same transaction and cannot interleave.
+    /// The conversation and optional tool drawer share a transaction and cannot interleave.
     func generateAnimation(_ raw: String, inChat: Bool) async {
         let input = StudioReview.request(raw)
-        let qcFollowUp = StudioPictureQC.followUp(input.prompt)
-        let text = qcFollowUp ?? input.prompt
+        let localOnly = DirectorRequest.requestsLocalOnly(input.prompt)
+        let prompt = localOnly ? DirectorRequest.withoutLocalPrefix(input.prompt) : input.prompt
+        let qcFollowUp = StudioPictureQC.followUp(prompt)
+        let text = qcFollowUp ?? prompt
         guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
         let epoch = documentEpoch, version = revision, playhead = currentTime
         var answered = false
@@ -93,18 +95,60 @@ extension AppModel {
             resolvedCloudModel = ""
         }
 
+        // Claim local, user-authored requests before director / network routing.
+        // A malformed command must not fall through to a cloud planner.
+        if StudioVideoFace.claims(text) {
+            answered = true
+            func reply(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message) }
+            }
+            guard exportTask == nil, !renderQueue.isRunning, !isRecording else {
+                reply("请先完成录音或导出。"); return
+            }
+            do {
+                let source = project
+                let request = try StudioVideoFace(text,in:source,at:playhead,selected:selection.layerID)
+                let detector:VideoFace.Detector
+                #if ANIMUSE_CONTROLLER_HOST
+                detector = videoFaceDetector ?? { _,_ in throw VideoFace.Issue.unavailable }
+                #else
+                detector = { try VideoFace.detect($0,index:$1) }
+                #endif
+                if inChat { assistantNote("正在本机分析参考序列，完成后请核对表情。") }
+                let edit = try await request.prepare(source,at:playhead,detector:detector)
+                guard !Task.isCancelled, documentEpoch == epoch else { return }
+                guard revision == version, pendingStudioReview == nil, pendingStudioHandoff == nil,
+                      !isRecording, exportTask == nil, !renderQueue.isRunning,
+                      let review = StudioReview(edit,original:source,epoch:epoch,revision:version,
+                                                request:text,at:playhead,inChat:inChat,wasPlaying:isPlaying)
+                else { throw FacePerformance.Issue.stale }
+                pause()
+                pendingStudioReview = review
+            } catch {
+                guard !Task.isCancelled, documentEpoch == epoch else { return }
+                reply(error.localizedDescription)
+            }
+            return
+        }
+
         let trace = ProductionTrace()
-        trace.begin(text,route:inChat ? "聊天" : "高级 AI")
+        trace.begin(text,route:inChat ? "聊天" : "工具面板")
         defer { trace.step(answered ? "本轮已处理" : "已取消或状态已变化") }
         if DirectorRequest.routes(text) {
             answered = true
             guard exportTask == nil, !isRecording else { showToast("请先完成录音或导出。"); return }
-            let request = DirectorRequest(brief:text,trace:trace)
-            trace.step("路由 · 动画导演 · 等待审片")
-            if inChat {
-                assistantNote("已进入动画导演。请先核对角色、镜头和时长，再制作预演。")
-                chatDirector = request
-            } else { editorDirector = request }
+            let request = DirectorRequest(brief:text,localOnly:localOnly,trace:trace)
+            let previewOnly = input.preview || DirectorRequest.requestsPreviewOnly(text)
+            if inChat && !previewOnly {
+                trace.step("路由 · 对话制作")
+                await runConversationFilm(request)
+            } else {
+                trace.step("路由 · 动画导演 · 等待审片")
+                if inChat {
+                    assistantNote("已打开分镜预演，不会自动渲染。")
+                    chatDirector = request
+                } else { editorDirector = request }
+            }
             return
         }
 
@@ -173,6 +217,13 @@ extension AppModel {
             if inChat { assistantNote(reply) } else { showToast(reply) }
             return
         }
+        if literalBatch == nil, let request = StudioRun.request(job ?? text) {
+            answered = true
+            let message = await proposeStudioRun(request,inChat:inChat,preview:input.preview)
+            guard documentEpoch == epoch, !Task.isCancelled else { return }
+            if inChat { assistantNote(message) } else { showToast(message) }
+            return
+        }
         if !routed, let manual = StudioActions.manualWorkflow(text) {
             answered = true
             if inChat { assistantNote(manual.reply) } else { showToast(manual.reply) }
@@ -199,7 +250,7 @@ extension AppModel {
             return
         }
         let literalNote = literalBatch != nil || (scope == nil && StudioPhrases.containsLiteralNote(job ?? text))
-        var kind: PlannerKind = literalNote ? .builtin : effectivePlannerKind
+        var kind: PlannerKind = (literalNote || localOnly) ? .builtin : effectivePlannerKind
         var settingsMatch = settingsCheck()
         func current() -> Bool {
             guard !Task.isCancelled, documentEpoch == epoch else { return false }
@@ -210,13 +261,13 @@ extension AppModel {
             return true
         }
         var notice = ""
-        if scope != nil && !literalNote && kind != plannerKind {
+        if scope != nil && !literalNote && !localOnly && kind != plannerKind {
             answered = true
             let message = "指定工具的编辑不会自动切换模型。请检查当前模型的配置或改用可用的模型。"
             if inChat { assistantNote(message) } else { showToast(message,error:true) }
             return
         }
-        if !literalNote && kind != plannerKind {
+        if !literalNote && !localOnly && kind != plannerKind {
             let reason = plannerKind == .cloud ? "请先填写云端密钥。" : "端侧模型暂不可用。"
             guard inChat else { showToast(reason, error: true); return }
             notice = reason + "已改用内置指令。"
@@ -500,7 +551,7 @@ extension AppModel {
     }
 
     func misunderstood() -> String {
-        "这句我还没学会。可以这样说：让角色挥挥手 / 跳个舞 / 走路 / 笑一下 / 换成夜空背景 / 下雪 / 加个标题「你好」/ 时长改成 8 秒 / 导出 GIF / 保存。\n（连接 AI 模型后，可以理解更多表达；可执行范围以当前工具与确认页为准。）"
+        "没识别到要做的操作。想出新片，可以说「做一段 6 秒的武松打虎动画短片」。想改当前画布，可以说「让角色挥挥手」或「镜头右移 120 像素」。发「工具清单」可查看可用操作。"
     }
 
     /// Things the planner asks the app itself to do (files, export, undo, projects).
@@ -536,7 +587,7 @@ extension AppModel {
                 if exportTask != nil { notes.append("已有导出任务运行中。"); continue }
                 startExport(options: o)
                 DiagLog.note("导出", "开始 \(f.title)")
-                notes.append(f.isAnimated ? "正在生成\(f.title) 动图，好了点右上角的分享。" : "正在导出\(f.title)，好了点右上角的分享。")
+                notes.append(f.isAnimated ? "正在生成\(f.title) 动图，完成后对话下方会出现分享按钮。" : "正在导出\(f.title)，完成后对话下方会出现分享按钮。")
             case "project":
                 let op = e.text.lowercased()
                 if op == "save" {
@@ -560,7 +611,7 @@ extension AppModel {
                 notes.append(revision == before ? "未能去背景，请检查图层与主体。" : "已去掉背景。")
             case "import":
                 chatImportKind = e.shape.lowercased()
-                notes.append("选一个文件，我来处理。")
+                notes.append("选好素材后，可在对话里发送。")
             case "say":
                 if !e.text.isEmpty { notes.append(e.text) }
             case "speak":
@@ -655,13 +706,9 @@ extension AppModel {
     }
 
     func resumeAfterSettings() {
-        // A full-screen editor presented while the sheet is still closing is dismissed with it: wait for it.
         let next = pendingAfterSettings
         pendingAfterSettings = ""
         switch next {
-        case "advanced":
-            // The sheet is still being torn down inside this callback: an editor shown now is dismissed with it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showAdvanced = true }
         case "tour": showOnboarding = true
         case "log": showDiagLog = true
         case "history": showChatLog = true

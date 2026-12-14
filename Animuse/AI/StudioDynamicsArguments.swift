@@ -186,9 +186,10 @@ extension StudioDynamics {
                 }
                 c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y; c.moveX = a.moveX; c.moveY = a.moveY
             case .holdFrames:
-                guard StudioSuite.integer(a.from,0...86_399), StudioSuite.integer(a.to,1...86_400),
-                      a.from < a.to, a.to-a.from <= 3_600, StudioSuite.integer(a.value,2...12),
-                      StudioSuite.integer(a.x,0...11), a.x < a.value else { return nil }
+                let limit = CurveStudio.holdFrameLimit
+                guard StudioSuite.integer(a.from,0...limit), StudioSuite.integer(a.to,1...limit),
+                      a.from < a.to, StudioSuite.integer(a.value,1...limit),
+                      StudioSuite.integer(a.x,0...limit), a.x < a.value else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value; c.x = a.x
             case .easeGroup,.values,.view:
                 guard time.contains(a.from), time.contains(a.to), a.from <= a.to else { return nil }

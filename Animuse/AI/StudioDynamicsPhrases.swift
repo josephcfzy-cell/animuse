@@ -189,9 +189,12 @@ extension StudioPhrases {
         if let m = match("曲线组" + target + #"\s+([\p{Han}A-Za-z0-9_.·#、,，:：-]{1,1500})"#,t) {
             a.preset = "curve_group"; a.target = m[1]; a.switchTo = m[2].replacingOccurrences(of:"：",with:":"); return a
         }
-        if let m = match("曲线组留格" + target + #"\s+([0-9]{1,5})\s*到\s*([0-9]{1,5})\s*帧\s+每\s*([0-9]{1,2})\s*帧\s+相位\s*([0-9]{1,2})"#,t) {
+        let holds = #"\s*第?\s*([0-9]{1,10})\s*帧?\s*(?:到|至)\s*第?\s*([0-9]{1,10})\s*帧[，,]?\s*每\s*([0-9]{1,10})\s*帧"#
+        let phase = #"(?:[，,]?\s*相位\s*([0-9]{1,10}))?"#
+        if let m = match("曲线组留格" + target + holds + phase,t)
+            ?? match(#"(?:请)?(?:把|将)曲线组\s*"# + name + holds + #"\s*留一格"# + phase,t) {
             a.preset = "curve_hold_frames"; a.target = m[1]; a.from = number(m[2])
-            a.to = number(m[3]); a.value = number(m[4]); a.x = number(m[5]); return a
+            a.to = number(m[3]); a.value = number(m[4]); a.x = m[5].isEmpty ? 0 : number(m[5]); return a
         }
         let group = target + span
         func range(_ m: [String], _ op: StudioDynamics) {

@@ -23,11 +23,11 @@ final class ButtonSweepUITests: XCTestCase {
     // MARK: Screens
 
     func testHomeButtons() {
-        sweepScreen(screen: "home", hostBars: 0, extraSkip: ["#chat.slider.horizontal.3", "#chat.shortFilm"])
+        sweepScreen(screen: "home", hostBars: 0, extraSkip: ["#chat.shortFilm", "#chat.mic", "#chat.attach", "#chat.agent.share", "#chat.send"])
     }
 
     func testSettingsButtons() {
-        sweepScreen(screen: "settings", hostBars: 1, extraSkip: ["完成", "高级模式（手动 K 帧、笔刷、时间轴）", "新手引导", "#mimo.settings"])
+        sweepScreen(screen: "settings", hostBars: 1, extraSkip: ["完成", "新手引导", "#mimo.settings"])
     }
 
     func testProjectsButtons() {
@@ -48,7 +48,7 @@ final class ButtonSweepUITests: XCTestCase {
     private func sweepAdvanced(_ panel: String) {
         sweepScreen(screen: "advanced-" + panel, hostBars: 0, extraSkip: ["#bubble.left.and.bubble.right"], skip: { k in
             ["#play.fill", "#pause.fill", "#editor.shortFilm"].contains(k) || k.hasPrefix("#chat.") || k.hasPrefix("#panel.") || k.contains("模板")
-                || ["返回对话", "Blob 角色 (演示动画)", "Robot 角色", "Cat 角色", "空白画布"].contains(k)
+                || ["收起工具", "Blob 角色 (演示动画)", "Robot 角色", "Cat 角色", "空白画布"].contains(k)
         })
     }
 
@@ -56,7 +56,7 @@ final class ButtonSweepUITests: XCTestCase {
 
     func testAdvancedTopBarMenus() {
         let app = launch("-ui-test-open", "advanced-layers")
-        walkMenu(app, screen: "advanced-folder-menu", open: "移动")   // the folder button reads as 移动 to accessibility
+        walkMenu(app, screen: "advanced-folder-menu", open: "#chat.document")
         if let root = tree(app), let eye = candidates(root).first(where: { $0.key == "#eye" || $0.key == "#eye.slash" }) {
             tap(app, CGRect(x: eye.frame.minX - 150, y: eye.frame.midY - 12, width: 200, height: 24))   // select that layer
             usleep(900_000)
@@ -123,25 +123,32 @@ final class ButtonSweepUITests: XCTestCase {
     // MARK: Explicit flows the sweep cannot judge
 
     func testOnboardingPagesAndSamples() {
-        for page in 0..<4 {
-            let app = launch("-ui-test-open", "onboarding")
-            for _ in 0..<page { app.buttons["下一页"].tap() }
+        let app = launch("-ui-test-open", "onboarding")
+        XCTAssertTrue(app.buttons["下一页"].waitForExistence(timeout:10))
+        for page in 0..<3 {
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = "tour-page-\(page)"
             shot.lifetime = .keepAlways
             add(shot)
-            let sample = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '试一试'")).firstMatch
-            if sample.exists { sample.tap() } else { app.buttons[page < 3 ? "下一页" : "开始使用"].tap() }
-            sleep(4)
-            XCTAssertEqual(app.state, .runningForeground, "onboarding page \(page)")
-            if sample.exists {
-                XCTAssertTrue(becomesTrue { !app.buttons["下一页"].exists }, "the sample should close the tour (page \(page))")
-            }
+            app.buttons[page < 2 ? "下一页" : "开始使用"].tap()
         }
-        let app = launch("-ui-test-open", "onboarding")
-        for _ in 0..<3 { app.buttons["下一页"].tap() }
-        app.buttons["开始使用"].tap()
-        XCTAssertTrue(becomesTrue { !app.buttons["开始使用"].exists }, "开始使用 should close the tour")
+        XCTAssertTrue(becomesTrue { !app.buttons["开始使用"].exists })
+        let demo = launch("-ui-test-open", "onboarding")
+        let sample = demo.buttons["把示例放进输入框"]
+        XCTAssertTrue(sample.waitForExistence(timeout:10))
+        sample.tap()
+        let field = demo.descendants(matching: .any).matching(identifier:"chat.input").firstMatch
+        XCTAssertTrue(becomesTrue { (field.value as? String)?.contains("武松打虎") == true })
+        XCTAssertTrue(demo.buttons["chat.send"].isEnabled)
+        XCTAssertFalse(demo.buttons["chat.agent.cancel"].exists, "A tour example must never spend credits.")
+    }
+
+    private func openShortcutMenu(_ app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout:10))
+        app.buttons["更多"].tap()
+        let shortcuts = app.buttons["快捷指令"]
+        XCTAssertTrue(shortcuts.waitForExistence(timeout:5))
+        shortcuts.tap()
     }
 
     func testTypedMessageRunsAndCanBeUndone() {
@@ -158,6 +165,7 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(becomesTrue(timeout: 40) { undo.isEnabled }, "running the request makes Undo available")
         undo.tap()
         XCTAssertTrue(becomesTrue { !undo.isEnabled }, "Undo takes the change back")
+        openShortcutMenu(app)
         let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.chip.'")).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
         chip.tap()
@@ -173,38 +181,51 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(becomesTrue { !app.navigationBars["对话记录"].exists }, "关闭 leaves the log")
     }
 
-    func testSettingsOpenTheTourAndAdvancedMode() {
+    func testSettingsOpenTourAndToolsDoNotReplaceChat() {
         var app = launch("-ui-test-open", "settings")
+        XCTAssertTrue(app.buttons["新手引导"].waitForExistence(timeout:10))
         app.buttons["新手引导"].tap()
-        XCTAssertTrue(app.buttons["下一页"].waitForExistence(timeout: 5), "新手引导 opens the tour")
-        for _ in 0..<3 { app.buttons["下一页"].tap() }
+        XCTAssertTrue(app.buttons["下一页"].waitForExistence(timeout: 5))
+        for _ in 0..<2 { app.buttons["下一页"].tap() }
         app.buttons["开始使用"].tap()
         XCTAssertTrue(becomesTrue { !app.buttons["开始使用"].exists })
 
         app = launch()
+        let more = app.buttons["更多"]
+        XCTAssertTrue(more.waitForExistence(timeout:10))
+        more.tap()
         let gear = app.buttons["chat.gearshape"]
-        XCTAssertTrue(gear.waitForExistence(timeout: 10))
+        XCTAssertTrue(gear.waitForExistence(timeout:5))
         gear.tap()
-        let advanced = app.buttons.matching(NSPredicate(format: "label CONTAINS '高级模式'")).firstMatch
-        XCTAssertTrue(advanced.waitForExistence(timeout: 10), "the gear opens Settings")
-        advanced.tap()
-        XCTAssertTrue(app.buttons["panel.ai"].waitForExistence(timeout: 15), "高级模式 opens the editor")
-        sleep(4)   // long enough for a closing sheet to take the editor with it
-        XCTAssertTrue(app.buttons["panel.ai"].exists && app.buttons["完成"].exists == false, "the editor stays and Settings is gone")
-        app.buttons["panel.ai"].tap()
-        let back = app.buttons.matching(NSPredicate(format: "identifier == 'bubble.left.and.bubble.right'")).firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5), "the top-left button returns to the chat")
-        back.tap()
-        XCTAssertTrue(becomesTrue { !app.buttons["panel.ai"].exists }, "返回对话 comes back to the chat")
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout:10))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '高级模式'")).firstMatch.exists)
+        app.buttons["完成"].tap()
+        XCTAssertTrue(becomesTrue { !app.navigationBars["设置"].exists })
+        more.tap()
+        let drawer = app.buttons["chat.drawer.ai"]
+        XCTAssertTrue(drawer.waitForExistence(timeout:5))
+        drawer.tap()
+        XCTAssertTrue(app.buttons["panel.ai"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["chat.send"].exists)
+        let field = app.descendants(matching: .any).matching(identifier:"chat.input")
+        XCTAssertEqual(field.count,1,"The action panel must not replace or duplicate the composer.")
+        let close = app.buttons["bubble.left.and.bubble.right"]
+        XCTAssertTrue(close.waitForExistence(timeout:5))
+        close.tap()
+        XCTAssertTrue(becomesTrue { !app.buttons["panel.ai"].exists })
+        XCTAssertEqual(field.count,1)
     }
 
     /// Everything the app did is written down where it can be read, copied and cleared.
     func testDiagnosticsLog() {
         let app = launch()
+        openShortcutMenu(app)
         let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.chip.'")).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 10))
         chip.tap()
         XCTAssertTrue(becomesTrue(timeout: 40) { app.buttons["chat.arrow.uturn.backward"].isEnabled })
+        app.buttons["更多"].tap()
+        XCTAssertTrue(app.buttons["chat.gearshape"].waitForExistence(timeout:5))
         app.buttons["chat.gearshape"].tap()
         let row = app.buttons["诊断日志"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings offers the log")
@@ -259,7 +280,8 @@ final class ButtonSweepUITests: XCTestCase {
     }
 
     private func alwaysSkip(_ k: String) -> Bool {
-        ["删除", "Delete", "Trash"].contains { k.contains($0) }
+        ["删除", "Delete", "Trash", "清空", "分享", "发送", "覆盖", "重置", "导入 .animuse",
+         "#chat.mic", "#chat.attach", "#chat.agent.share", "#chat.send"].contains { k.contains($0) }
     }
 
     /// On a sheet the chat is still in the tree, behind it.

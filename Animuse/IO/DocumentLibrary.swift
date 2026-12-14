@@ -112,6 +112,18 @@ final class DocumentLibrary {
         }
     }
 
+    /// Pin shelf entries by metadata alone. No document content is read before
+    /// an explicit in-app approval. A replace, rename or removal invalidates it.
+    func reviewedSources(_ ids: Set<String>) throws -> [Handle] {
+        try queue.sync {
+            guard ids.count <= 128 else { throw LibraryError.invalidName }
+            return try ids.sorted().map { id in
+                guard let stamp = try self.stamp(at: url(for:id)) else { throw LibraryError.conflict }
+                return Handle(id:id,stamp:stamp)
+            }
+        }
+    }
+
     /// Confirm that all manually selected dependencies are still the exact
     /// saved revisions we inspected. Handles do not confer write permission.
     func checkReadSet(_ handles: [Handle]) throws {

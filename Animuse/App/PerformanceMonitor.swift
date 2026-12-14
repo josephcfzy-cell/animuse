@@ -11,6 +11,8 @@ final class PerformanceMonitor: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var previewFailed = false
     @Published private(set) var message = ""
+    @Published private(set) var videoProgress: (Int,Int)?
+    @Published private(set) var reviewedVideo = false
     @Published private(set) var calibrated = false
     @Published private(set) var receiving = false
     @Published private(set) var level = 0.0
@@ -99,6 +101,57 @@ final class PerformanceMonitor: ObservableObject {
         close()
         phase = .stale
         message = FacePerformance.Issue.stale.localizedDescription
+    }
+
+    /// No capture session: use only embedded PNGs already selected by the
+    /// owner. A stale document, cancellation or dismissal cannot publish.
+    func analyzeVideo(_ source: UUID) {
+        guard phase == .idle, route.source == .face || route.source == .touch else { return }
+        var selected = route
+        selected.source = .face
+        selected.button = nil
+        let snapshot = base, title = name, offset = start
+        do {
+            try FacePerformance.preflight(in:snapshot,route:selected,start:offset,name:title)
+            guard let layer = snapshot.layer(source), MotionTracking.isSequence(layer),
+                  [selected.eyes,selected.mouth].compactMap({snapshot.layer($0)}).allSatisfy({ !MotionTracking.isSequence($0) })
+            else { throw VideoFace.Issue.source }
+        } catch { message = error.localizedDescription; return }
+        message = ""
+        synthetic = false
+        reviewedVideo = false
+        videoProgress = (0,0)
+        phase = .opening
+        let token = UUID()
+        access = token
+        let assignment = selected
+        let notify: @Sendable (Int,Int) -> Void = { [weak self] index,count in
+            Task { @MainActor [weak self] in
+                guard let self, self.access == token, self.phase == .opening,
+                      (self.videoProgress?.0 ?? 0) < index else { return }
+                self.videoProgress = (index,count)
+            }
+        }
+        request = Task { [weak self] in
+            let analysis = Task.detached(priority:.userInitiated) {
+                let input = try VideoFace.recording(snapshot,source:source,route:assignment,
+                    detector:{ try VideoFace.detect($0,index:$1) },progress:notify)
+                let draft = try FacePerformance.prepare(in:snapshot,recording:input,start:offset,name:title)
+                try ProjectFile.validate(draft.project)
+                return draft
+            }
+            do {
+                let draft = try await withTaskCancellationHandler(operation:{ try await analysis.value },
+                                                                  onCancel:{ analysis.cancel() })
+                guard let self, self.access == token, !Task.isCancelled else { return }
+                self.request = nil; self.access = nil; self.videoProgress = nil
+                self.reviewedVideo = true
+                self.present(draft)
+            } catch {
+                guard let self, self.access == token else { return }
+                self.discard(error.localizedDescription)
+            }
+        }
     }
 
     func startInput() {
@@ -203,6 +256,11 @@ final class PerformanceMonitor: ObservableObject {
 
     private func stage(_ recording: FacePerformance.Recorder) throws {
         let take = try FacePerformance.prepare(in: base, recording: recording, start: start, name: name)
+        reviewedVideo = false
+        present(take)
+    }
+
+    private func present(_ take: FacePerformance.Draft) {
         draft = take
         message = ""
         phase = .review
@@ -235,6 +293,8 @@ final class PerformanceMonitor: ObservableObject {
     private func stopInput() {
         access = nil
         request?.cancel(); request = nil
+        videoProgress = nil
+        reviewedVideo = false
         inputs.close()
         run = nil
         touch = .init()

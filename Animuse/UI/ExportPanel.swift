@@ -24,7 +24,6 @@ struct ExportPanel: View {
     @State private var showMixer = false
     @State private var showMouthCorrection = false
     @State private var lipsyncOnImport = true
-    @State private var showPack = false
     @State private var showBatch = false
     @State private var showFrames = false
     @State private var showStereo = false
@@ -52,9 +51,6 @@ struct ExportPanel: View {
         }
         .sheet(isPresented: $showBatch) {
             BatchRenderSheet(queue: vm.renderQueue).environmentObject(vm)
-        }
-        .fileImporter(isPresented: $showPack, allowedContentTypes: [ProjectStore.packType, .zip], allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first { vm.importPack(from: url) }
         }
         .sheet(isPresented: $showMouthCorrection) {
             MouthCorrectionSheet().environmentObject(vm)
@@ -386,10 +382,17 @@ struct ExportPanel: View {
                 } else {
                     Label2(text: "没有音频。导入或录制一段语音，自动生成嘴型开合。")
                 }
+                Button { vm.chatImportKind = "audio" } label: {
+                    Label("从对话添加音轨", systemImage: "paperclip")
+                }
+                .buttonStyle(.bordered).font(.caption)
+                .accessibilityIdentifier("export.attachAudio")
+                // Replacing the master and binding automatic mouth keys is a
+                // separate operation from adding clips to a conversation mix.
                 HStack(spacing: 10) {
-                    Button { showAudioImporter = true } label: { Label("导入音频", systemImage: "square.and.arrow.down") }
+                    Button { showAudioImporter = true } label: { Label("替换主音轨", systemImage: "waveform") }
                         .buttonStyle(.bordered).font(.caption)
-                    Toggle("导入时生成口型", isOn: $lipsyncOnImport).font(.caption)
+                    Toggle("同步生成口型", isOn: $lipsyncOnImport).font(.caption)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -427,7 +430,8 @@ struct ExportPanel: View {
                 HStack {
                     Text("工程包").font(.subheadline.weight(.semibold))
                     Spacer()
-                    Button("导入…") { showPack = true }.font(.caption).buttonStyle(.bordered)
+                    Button("添加到对话…") { vm.chatImportKind = "document" }
+                        .font(.caption).buttonStyle(.bordered).accessibilityIdentifier("export.attachPack")
                 }
                 Text(".animuse-pack = 工程 + 主音轨 + 多轨源文件，可分享 / 备份 / 跨设备；.animuse 单文件仍可用「保存副本」导出。").font(.caption2).foregroundStyle(Theme.secondary)
                 Button { vm.exportPack() } label: { Label("打包当前工程（含音频）", systemImage: "shippingbox") }

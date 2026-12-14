@@ -82,9 +82,9 @@ enum StudioWorkspaceReadback {
             return (["文件夹 \(all.count) 个，显示前 64 个 · \(time)s"] + all.prefix(64).map { group($0,at:time) + " · " + GroupCompositeEdit.depthSummary(for:$0.id,in:p) }).joined(separator:"\n")
         case "references":
             var lines = ["本机引用快照 \(p.linkedSceneList.count) 个 · \(time)s，未读取源工程。"]
-            for item in p.linkedSceneList.prefix(32) {
+            for (index,item) in p.linkedSceneList.prefix(32).enumerated() {
                 guard let wrapper = p.layer(item.groupID) else { continue }
-                lines.append(placement(item,group:wrapper,at:time) + " · \(item.layers.count) 层，\(item.bones.count) 骨")
+                lines.append("第 \(index+1) 个引用 · " + placement(item,group:wrapper,at:time) + " · \(item.layers.count) 层，\(item.bones.count) 骨")
                 lines += continuity(item,project:p,limit:64)
                 for entry in item.dependencyList.prefix(12) {
                     lines.append("    第 \(entry.depth) 级 · " + StudioDiscovery.label(entry.sourceName))

@@ -15,7 +15,7 @@ else
 fi
 extra=(Tools/StereoRender/CLI.swift)
 if [[ "${STEREO_CHECKS:-0}" == 1 ]]; then
-    extra=(Animuse/App/AppModel+StereoDelivery.swift StereoDeliveryTests/{Host,Checks,Daybreak}.swift)
+    extra=(Animuse/Audio/VoiceSamples.swift Animuse/App/AppModel+StereoDelivery.swift StereoDeliveryTests/{Host,Checks,Daybreak}.swift)
 fi
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
     "${STEREO_OPTIMIZATION:--O}" "${flags[@]}" \

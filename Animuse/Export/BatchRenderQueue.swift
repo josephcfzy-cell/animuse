@@ -228,6 +228,7 @@ final class BatchRenderQueue {
     private let directory: URL
     private let worker: any BatchRenderWorker
     private var currentTask: Task<Void, Never>?
+    private var onFinished: (@MainActor () -> Void)?
     private var token: UUID?
     private(set) var settings = BatchRenderSettings()
 
@@ -365,8 +366,9 @@ final class BatchRenderQueue {
         saveCheckpoint()
     }
 
-    func start(settings: BatchRenderSettings) {
+    func start(settings: BatchRenderSettings, onFinished: (@MainActor () -> Void)? = nil) {
         guard canStart else { return }
+        self.onFinished = onFinished
         self.settings = settings
         isRunning = true
         recordEnabled = true
@@ -410,6 +412,9 @@ final class BatchRenderQueue {
             token = nil
             currentTask = nil
             isRunning = false
+            let completion = onFinished
+            onFinished = nil
+            completion?()
             return
         }
         let job = jobs[i]

@@ -5,6 +5,166 @@
 	};
 	objectVersion = 56;
 	objects = {
+		B520D0198F2568C4068FCFD4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilmAgentAcceptanceTests.swift";
+			sourceTree = "<group>";
+		};
+		AE391F58CA97418DF0FAA8EF = {
+			isa = PBXBuildFile;
+			fileRef = B520D0198F2568C4068FCFD4;
+		};
+		7942B7BC45FC352FBB4EC612 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FBXExport.swift";
+			sourceTree = "<group>";
+		};
+		EF44E7773411229F13EFCFE0 = {
+			isa = PBXBuildFile;
+			fileRef = 7942B7BC45FC352FBB4EC612;
+		};
+		B72E4BD7F9D0559CA2FB845D = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ConversationFilmUITests.swift";
+			sourceTree = "<group>";
+		};
+		E4CFFD373A7E44A9A12BEC99 = {
+			isa = PBXBuildFile;
+			fileRef = B72E4BD7F9D0559CA2FB845D;
+		};
+		0379E716B3CF7AE97D427274 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "VideoFaceAcceptanceTests.swift";
+			sourceTree = "<group>";
+		};
+		276B098267848638F94C281A = {
+			isa = PBXBuildFile;
+			fileRef = 0379E716B3CF7AE97D427274;
+		};
+		92E6FF6F0D2BB2BC0C950463 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ChatAttachmentAcceptanceTests.swift";
+			sourceTree = "<group>";
+		};
+		C89C0A4F44FFEF106D94CB84 = {
+			isa = PBXBuildFile;
+			fileRef = 92E6FF6F0D2BB2BC0C950463;
+		};
+		7452AF36DE56DC0A2BCD8149 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "StudioRunApproval.swift";
+			sourceTree = "<group>";
+		};
+		64B02CC9EE2A0C05CBDDACA1 = {
+			isa = PBXBuildFile;
+			fileRef = 7452AF36DE56DC0A2BCD8149;
+		};
+		CCD943B8C3D6ADBCF2F13758 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ChatAttachmentComposer.swift";
+			sourceTree = "<group>";
+		};
+		A83590F2A34CFB18B6E174DF = {
+			isa = PBXBuildFile;
+			fileRef = CCD943B8C3D6ADBCF2F13758;
+		};
+		453A31843052C96B7C6D21F5 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ChatAttachmentImporter.swift";
+			sourceTree = "<group>";
+		};
+		159495E320998CCFE647046B = {
+			isa = PBXBuildFile;
+			fileRef = 453A31843052C96B7C6D21F5;
+		};
+		83DC814798EF6F18ED5CEA79 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "VideoFaceRig.swift";
+			sourceTree = "<group>";
+		};
+		7678E4697D5C134A828EF9E2 = {
+			isa = PBXBuildFile;
+			fileRef = 83DC814798EF6F18ED5CEA79;
+		};
+		BDE58EE81031887BD782954C = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "VideoFace.swift";
+			sourceTree = "<group>";
+		};
+		8381095D15A89BBA80D41AC6 = {
+			isa = PBXBuildFile;
+			fileRef = BDE58EE81031887BD782954C;
+		};
+		26805C006391ECC061ABBD05 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilmAgentStory.swift";
+			sourceTree = "<group>";
+		};
+		FE85A0040570C1273EE01FFD = {
+			isa = PBXBuildFile;
+			fileRef = 26805C006391ECC061ABBD05;
+		};
+		B5F076BE40BD862BBC827A97 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ChatAttachmentDraft.swift";
+			sourceTree = "<group>";
+		};
+		EEB07C82519264DB8FD4D7A7 = {
+			isa = PBXBuildFile;
+			fileRef = B5F076BE40BD862BBC827A97;
+		};
+		00590E5D94E197833F93027B = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ChatAttachment.swift";
+			sourceTree = "<group>";
+		};
+		6A6FAE8298BE5028CF878AFB = {
+			isa = PBXBuildFile;
+			fileRef = 00590E5D94E197833F93027B;
+		};
+		893A20E155A4ED942257137E = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "AppModel+StudioRun.swift";
+			sourceTree = "<group>";
+		};
+		ADF006BE6CA9F3616FFBD44B = {
+			isa = PBXBuildFile;
+			fileRef = 893A20E155A4ED942257137E;
+		};
+		72F1C65D98E51C027970B954 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "AppModel+FilmAgent.swift";
+			sourceTree = "<group>";
+		};
+		446DD4422DE4D35C5D941B8C = {
+			isa = PBXBuildFile;
+			fileRef = 72F1C65D98E51C027970B954;
+		};
+		F5CB6077B034BDB19F8CD68E = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "StudioVideoFace.swift";
+			sourceTree = "<group>";
+		};
+		62587F6E84D4D1C148119F28 = {
+			isa = PBXBuildFile;
+			fileRef = F5CB6077B034BDB19F8CD68E;
+		};
 		A9263F6BA8DA996028BA40B4 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
@@ -853,6 +1013,7 @@
 			sourceTree = "<group>";
 			children = (
 				06655B52BA1217545F1C113E,
+				F5CB6077B034BDB19F8CD68E,
 				546F103F3C83966B962C4FC3,
 				C543CDB6CA53052A3BA933D0,
 				CEB704A3C29CC832D8C32121,
@@ -1717,6 +1878,11 @@
 			sourceTree = "<group>";
 			children = (
 				D622CC5F1FEFC1B1FF819487,
+				26805C006391ECC061ABBD05,
+				B5F076BE40BD862BBC827A97,
+				00590E5D94E197833F93027B,
+				893A20E155A4ED942257137E,
+				72F1C65D98E51C027970B954,
 				EC93DBF9A3367FC529452AFC,
 				FD0A08F65FAAB8C53636242A,
 				C433CD69A35FE9F1D46DA30F,
@@ -3086,6 +3252,8 @@
 			sourceTree = "<group>";
 			children = (
 				161E475A9A8B1C44ED934AFA,
+				83DC814798EF6F18ED5CEA79,
+				BDE58EE81031887BD782954C,
 				856A097C4F36134DD4F647AA,
 				411C8235116C96A0465CB57B,
 				C1437340E56EDD3FD44E7484,
@@ -3507,6 +3675,7 @@
 			sourceTree = "<group>";
 			children = (
 				CDA8D18CDFA4F44705183BCD,
+				7942B7BC45FC352FBB4EC612,
 				3EC248C523DB45F3FCEF6579,
 				7EE4DECC285CFEA2538AADEE,
 				97255CD1714C680718589515,
@@ -3735,6 +3904,7 @@
 			sourceTree = "<group>";
 			children = (
 				4523A12B36FD12DCEA2ABA4D,
+				453A31843052C96B7C6D21F5,
 				BF8A0BCE29C588BCF77D43C4,
 				6B09907A6ED4E7B3E9EA2569,
 				475D2BB70D5047066DF78115,
@@ -5369,6 +5539,8 @@
 			sourceTree = "<group>";
 			children = (
 				96F3746166B9F1720C62722A,
+				7452AF36DE56DC0A2BCD8149,
+				CCD943B8C3D6ADBCF2F13758,
 				FEE945912ED50B6292C1D1E9,
 				A9727E90FB5D9CAEE84703A5,
 				77AEF857A678DD1032A7677E,
@@ -5511,6 +5683,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				689D14941E9940FACC8B93C9,
+				62587F6E84D4D1C148119F28,
 				573C736ACA6B7F15C730D715,
 				87B94BE73D5037671E889F59,
 				553257305F70CF929B1AAE79,
@@ -5588,6 +5761,11 @@
 				87572593DB5F195FAB069BEB,
 				2A29E75C3522D3FB2C3BAF45,
 				D93F5B8B6939C2C686F4A236,
+				FE85A0040570C1273EE01FFD,
+				EEB07C82519264DB8FD4D7A7,
+				6A6FAE8298BE5028CF878AFB,
+				ADF006BE6CA9F3616FFBD44B,
+				446DD4422DE4D35C5D941B8C,
 				B50BE5A03DE804CAE3B50F70,
 				AEC6DF706E04EA39B562D97E,
 				C3E3CA18F8D24747D6D5115E,
@@ -5686,6 +5864,8 @@
 				55B0EF23B2A3967B66929F1C,
 				21228BC3AEAF04F5431B58F2,
 				E594F3ED8F5E853751DE47CA,
+				7678E4697D5C134A828EF9E2,
+				8381095D15A89BBA80D41AC6,
 				CE3F241E604DE41B73C61992,
 				C6E65008D2850874D6786BAD,
 				8DBB93FE279FA1F7FC2BB48C,
@@ -5790,6 +5970,7 @@
 				116DDB18A408899733A53FD9,
 				EABDB736D426B6FE1EA16471,
 				69D3D2EC40B803F688544FC2,
+				EF44E7773411229F13EFCFE0,
 				2C65E7101DC0E533FB042188,
 				2CEF4A39597C496692D9048F,
 				F732131EF6A21AD4CD097094,
@@ -5821,6 +6002,7 @@
 				7BA6602953E5B10F37D37BC2,
 				0EA52D4041BC1B1FB350D3E0,
 				20113D5491DD15403DC2D7D9,
+				159495E320998CCFE647046B,
 				C1692ABE299C5082160E4D45,
 				750C53C13412716D10E10036,
 				3E17C5F2C95A723F2CA3D0A5,
@@ -5872,6 +6054,8 @@
 				1948E998F51FBA0B531D05AA,
 				93A012CE156ED4F9FDD5B0B8,
 				031C6ADD6A773D46A4C71CAC,
+				64B02CC9EE2A0C05CBDDACA1,
+				A83590F2A34CFB18B6E174DF,
 				05C0C31E2585761303238857,
 				50556F34B1E583D337552BE0,
 				B3F1E9194998C05D80A876AA,
@@ -6354,6 +6538,7 @@
 			sourceTree = "<group>";
 			children = (
 				922894414331BCB098442BF0,
+				B72E4BD7F9D0559CA2FB845D,
 				9BF01121A3968BDF8DD5C005,
 				660EE51CF8608EC9976BEFFC,
 				22A33849B69F34A8D96ADBDC,
@@ -6390,6 +6575,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				011788E29EB1C756AF8ABE82,
+				E4CFFD373A7E44A9A12BEC99,
 				455E6B99CAD3C62025C03B1A,
 				599FC9C14B1D8DCAE439E735,
 				A9EC0FA3AA201190E9A54375,
@@ -7108,6 +7294,9 @@
 			sourceTree = "<group>";
 			children = (
 				49B284585C043D3A70A817B1,
+				B520D0198F2568C4068FCFD4,
+				0379E716B3CF7AE97D427274,
+				92E6FF6F0D2BB2BC0C950463,
 				14D1B7AE8D6177EA7B5B15FC,
 				F4D52DDE4E9C5CF915C8F94A,
 				D3503A3A780EC0864DE4BC9D,
@@ -7174,6 +7363,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				DC525B6A1A5A35D92BCD67F2,
+				AE391F58CA97418DF0FAA8EF,
+				276B098267848638F94C281A,
+				C89C0A4F44FFEF106D94CB84,
 				7340E1790EC385A6F5DE71E1,
 				3E501C5DAA4EF68B1FA23D85,
 				7EBD14B296B675B19DC0ACAD,

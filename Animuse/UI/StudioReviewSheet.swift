@@ -1,18 +1,18 @@
 import SwiftUI
 import UIKit
 
-/// Both editor surfaces share one proposal. Only the currently visible presenter
-/// can own its sheet (ChatView remains mounted underneath Advanced).
+/// One presenter per window, independent of the currently expanded tools.
+/// A late dismissal must not cancel a different, newly staged proposal.
 struct StudioReviewPresenter: ViewModifier {
     @EnvironmentObject var vm: AppModel
-    let advanced: Bool
     func body(content: Content) -> some View {
+        let presentedID = vm.pendingStudioReview?.id
         content
-            .modifier(StudioHandoffPresenter(advanced: advanced))
+            .modifier(StudioHandoffPresenter())
             .sheet(item: Binding<StudioReview?>(
-                get: { vm.showAdvanced == advanced ? vm.pendingStudioReview : nil },
+                get: { vm.pendingStudioReview },
                 set: { value in
-                    if value == nil, vm.showAdvanced == advanced, let current = vm.pendingStudioReview {
+                    if value == nil, let current = vm.pendingStudioReview, current.id == presentedID {
                         vm.finishStudioReview(current, apply: false)
                     }
                 }

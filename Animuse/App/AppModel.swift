@@ -176,6 +176,9 @@ final class AppModel: ObservableObject {
     // Chat-first UI
     @Published var chatMessages: [ChatMessage] = []
     @Published var chatBusy = false
+    @Published var filmAgent = FilmAgentState()
+    var filmAgentTask: Task<Void,Never>?
+    var filmAgentExportID: UUID?
     @Published var chatDirector: DirectorRequest?
     @Published var editorDirector: DirectorRequest?
     @Published var pendingStudioReview: StudioReview?
@@ -183,7 +186,13 @@ final class AppModel: ObservableObject {
     @Published var chatDraft = ""
     @Published var suggestions: [String] = ChatPlanner.initialSuggestions
     @Published var showReplyCard = false
-    @Published var showAdvanced = false
+    // A contextual drawer shares the Metal canvas and composer. No separate editor window.
+    @Published var showsToolDrawer = false
+    /// Compatibility for desk commands, review presenters and old test launch routes.
+    var showAdvanced: Bool {
+        get { showsToolDrawer }
+        set { showsToolDrawer = newValue }
+    }
     @Published var showChatSettings = false
     var wasPlayingBeforeSettings = false
     /// Set when something has to open right after the Settings sheet has gone.
@@ -259,7 +268,14 @@ final class AppModel: ObservableObject {
     }
     @Published var isPlanning = false
     let renderQueue = BatchRenderQueue.native()
-    @Published var exportProgress: Double?
+    @Published var exportProgress: Double? {
+        didSet {
+            guard let value = exportProgress, value.isFinite, filmAgent.isRunning,
+                  filmAgentExportID == exportEpoch else { return }
+            filmAgent.progress = max(filmAgent.progress ?? 0, 0.68 + 0.30 * max(0, min(1, value)))
+            if value >= 1 { filmAgent.status = "封装视频与音轨" }
+        }
+    }
     @Published var exportResult: URL?
     @Published var fileDeskSession = StudioFileDesk.Session()
     @Published var exportMessage: String?
@@ -267,7 +283,12 @@ final class AppModel: ObservableObject {
     @Published var docID: String?
     var documentHandle: DocumentLibrary.Handle?
     // Lifetimes of asynchronous work are tied to the document that started it.
-    var documentEpoch = UUID()
+    var documentEpoch = UUID() {
+        didSet {
+            // Do not present the previous film's output as this project's result.
+            if !filmAgent.isRunning { filmAgent = FilmAgentState() }
+        }
+    }
     @Published var watchedMedium: PortableMedia.Target?
     @Published var watchedMediaTargets: Set<PortableMedia.Target> = []
     var mediaWatchTask: Task<Void, Never>?

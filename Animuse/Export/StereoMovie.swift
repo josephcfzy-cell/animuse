@@ -1,20 +1,85 @@
 import Foundation
 
-/// Single-track progressive QuickTime Photo-JPEG. One JPEG access unit per
-/// presentation time, exact rational timebase, single contiguous media chunk.
+/// Progressive QuickTime Photo-JPEG with optional 48 kHz stereo PCM. One JPEG access unit per
+/// presentation time, exact rational timebase, one contiguous media chunk per track.
 /// No AVAssetWriter or codec support is assumed by the Linux proof renderer.
 final class StereoMovie {
+    /// The app's "apply mix" path writes a canonical stereo 16-bit PCM WAV.
+    /// Only that shape is accepted. Never seek a path chosen by a model, fall
+    /// back to another source or silently substitute a mute export.
+    final class Soundtrack {
+        let count: Int
+        private let file: FileHandle
+        private let first: Int
+        private let available: Int
+
+        init(url: URL, plan: StereoDelivery.Plan) throws {
+            guard url.isFileURL else { throw StereoDelivery.Problem.soundtrack }
+            let source = try FileHandle(forReadingFrom: url)
+            let length = try source.seekToEnd()
+            try source.seek(toOffset: 0)
+            guard length > 44, length <= UInt64(UInt32.max) + 8,
+                  let header = try source.read(upToCount: 44), header.count == 44 else {
+                throw StereoDelivery.Problem.soundtrack
+            }
+            func u32(_ offset: Int) -> Int {
+                (0..<4).reduce(0) { $0 | (Int(header[offset+$1]) << ($1 * 8)) }
+            }
+            guard header.starts(with: "RIFF".utf8), u32(4) == Int(length) - 8,
+                  header[8..<16].elementsEqual("WAVEfmt ".utf8), u32(16) == 16,
+                  u32(20) == 0x00020001, u32(24) == 48_000, u32(28) == 192_000,
+                  u32(32) == 0x00100004, header[36..<40].elementsEqual("data".utf8),
+                  u32(40) == Int(length) - 44, u32(40).isMultiple(of: 4) else {
+                throw StereoDelivery.Problem.soundtrack
+            }
+            // Round absolute boundaries once. Adjacent NTSC selections then
+            // join without duplicating or losing an audio sample.
+            func boundary(_ frame: Int) -> Int {
+                (frame * 48_000 * plan.denominator + plan.numerator / 2) / plan.numerator
+            }
+            first = boundary(plan.range.lowerBound)
+            count = boundary(plan.range.upperBound) - first
+            available = min(count, max(0, u32(40) / 4 - first))
+            guard count > 0, count <= Int(UInt32.max), available > 0 else {
+                throw StereoDelivery.Problem.soundtrack
+            }
+            file = source
+        }
+
+        deinit { try? file.close() }
+
+        func append(to destination: FileHandle) throws {
+            try file.seek(toOffset: UInt64(44 + first*4))
+            var pos = 0
+            while pos < count {
+                try Task.checkCancellation()
+                let take = min(16_384, pos < available ? available-pos : count-pos)
+                if pos < available {
+                    guard let block = try file.read(upToCount: take * 4), block.count == take * 4
+                    else { throw StereoDelivery.Problem.soundtrack }
+                    try destination.write(contentsOf:block)
+                } else {
+                    try destination.write(contentsOf:Data(count:take * 4))
+                }
+                pos += take
+            }
+        }
+    }
+
     private let file: FileHandle
     private let plan: StereoDelivery.Plan
     private let standard: StereoStandard
     private let layout: StereoLayout
     private let swapped: Bool
+    private let soundtrack: Soundtrack?
     private var sizes = [UInt32]()
     private var mediaBytes: UInt64 = 0
     private var mdatAt: UInt64 = 0
     private var closed = false
 
-    init(url: URL, plan: StereoDelivery.Plan, standard: StereoStandard, layout: StereoLayout, swapped: Bool) throws {
+    init(url: URL, plan: StereoDelivery.Plan, standard: StereoStandard, layout: StereoLayout, swapped: Bool,
+         soundtrack: Soundtrack? = nil) throws {
+        self.soundtrack = soundtrack
         self.plan = plan; self.standard = standard; self.layout = layout; self.swapped = swapped
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw StereoDelivery.Problem.destination
@@ -43,6 +108,12 @@ final class StereoMovie {
 
     func finish() throws {
         guard !closed, sizes.count == plan.range.count else { throw StereoDelivery.Problem.encoding }
+        let audioStart = try file.offset()
+        guard audioStart == mdatAt + 16 + mediaBytes else { throw StereoDelivery.Problem.encoding }
+        if let soundtrack {
+            try soundtrack.append(to:file)
+            mediaBytes += UInt64(soundtrack.count * 4)
+        }
         let end = try file.offset()
         guard end == mdatAt + 16 + mediaBytes else { throw StereoDelivery.Problem.encoding }
         var length = QT()
@@ -50,7 +121,7 @@ final class StereoMovie {
         try file.seek(toOffset: mdatAt + 8)
         try file.write(contentsOf: length.data)
         try file.seek(toOffset: end)
-        try file.write(contentsOf: movieAtom())
+        try file.write(contentsOf: movieAtom(audioStart:audioStart))
         try file.close()
         closed = true
     }
@@ -88,13 +159,13 @@ final class StereoMovie {
         return stbl.atom("stbl")
     }
 
-    private func movieAtom() -> Data {
+    private func movieAtom(audioStart:UInt64) -> Data {
         let duration = plan.range.count * plan.denominator
         var movie = QT()
         movie.child("mvhd") { h in
             h.zero(12); h.word(plan.numerator); h.word(duration)
             h.word(1<<16); h.half(1<<8); h.zero(10); h.matrix()
-            h.zero(24); h.word(2)
+            h.zero(24); h.word(soundtrack == nil ? 2 : 3)
         }
         movie.child("trak") { track in
             track.child("tkhd") { h in
@@ -118,6 +189,41 @@ final class StereoMovie {
                         }
                     }
                     minf.data.append(sampleTable())
+                }
+            }
+        }
+        if let soundtrack {
+            let samples = soundtrack.count
+            movie.child("trak") { track in
+                track.child("tkhd") { h in
+                    h.word(7); h.zero(8); h.word(2); h.word(0); h.word(duration)
+                    h.zero(12); h.half(1<<8); h.zero(2); h.matrix(); h.zero(8)
+                }
+                track.child("mdia") { mdia in
+                    mdia.child("mdhd") { h in h.zero(12); h.word(48_000); h.word(samples); h.zero(4) }
+                    mdia.handler("mhlr","soun")
+                    mdia.child("minf") { minf in
+                        minf.child("smhd") { $0.zero(8) }
+                        minf.handler("dhlr","alis")
+                        minf.child("dinf") { dinf in
+                            dinf.child("dref") { d in
+                                d.word(0); d.word(1); d.child("url ") { $0.word(1) }
+                            }
+                        }
+                        minf.child("stbl") { table in
+                            table.child("stsd") { d in
+                                d.word(0); d.word(1)
+                                d.child("sowt") { wave in
+                                    wave.zero(6); wave.half(1); wave.zero(8)
+                                    wave.half(2); wave.half(16); wave.zero(4); wave.word(48_000 << 16)
+                                }
+                            }
+                            table.child("stts") { s in s.word(0); s.word(1); s.word(samples); s.word(1) }
+                            table.child("stsc") { s in s.word(0); s.word(1); s.word(1); s.word(samples); s.word(1) }
+                            table.child("stsz") { s in s.word(0); s.word(4); s.word(samples) }
+                            table.child("co64") { s in s.word(0); s.word(1); s.long(audioStart) }
+                        }
+                    }
                 }
             }
         }

@@ -8,6 +8,7 @@ struct StudioHandoff: Identifiable {
         case picture(StudioPictureQC.Request)
         case pictureNotes(PictureQCNotes.Draft)
         case renderPlan(MovieBatchPlan)
+        case studioRun(StudioRun.Approval)
         case files(StudioFileDesk.Proposal)
         case media(StudioMedia.Request)
         case desk(EditorDesk.Proposal)
@@ -183,7 +184,8 @@ extension AppModel {
             case .viewport: return "请确认本窗口的播放头或观察设置。"
             case .trace: return "请核对描摹设置和参考秒数，不会修改工程。"
             case .desk(let proposal): return "请确认本机工作区改动：" + proposal.title
-            case .renderPlan: return "已预检当前工程，请核对清单后自行保存。没有启动渲染。"
+            case .renderPlan: return "已预检当前工程，可保存清单或确认本机交付。没有启动渲染。"
+            case .studioRun: return "请核对本机来源并确认。"
             case .picture: return "请确认要检查的帧和切点。画面留在本机，尚未渲染。"
             case .pictureNotes(let draft): return "请核对 \(draft.additions.count) 个复核位置。确认前不修改时间轴。"
             case .inspection: return "已打开本机只读检查。"
@@ -205,6 +207,8 @@ extension AppModel {
     func finishStudioHandoff(_ handoff: StudioHandoff, confirm: Bool, selectedFile: URL? = nil) {
         guard pendingStudioHandoff?.id == handoff.id else { return }
         pendingStudioHandoff = nil
+        // Generic handoff confirmation cannot stand in for a reviewed run.
+        if case .studioRun(let run) = handoff.kind { run.cancel() }
         guard handoff.epoch == documentEpoch else { return }
         func note(_ text: String, error: Bool = false) {
             if handoff.inChat { assistantNote(text) } else { showToast(text, error: error) }
@@ -247,7 +251,7 @@ extension AppModel {
             let keepPlayback = applyViewport(proposal)
             resume = resume && keepPlayback
             switch proposal.request {
-            case .tracks,.locate: note("已筛选轨道。进入高级模式 → 时间轴查看，按「关闭」退出。")
+            case .tracks,.locate: note("已筛选轨道。在画布右上角的「更多」中选择「时间轴」查看。")
             case .closeTracks: note("已关闭本窗口的轨道筛选。")
             default: note("已应用本窗口预览设置。可用「检查播放头」核对。")
             }
@@ -266,6 +270,9 @@ extension AppModel {
                 try commitDesk(proposal)
                 note("已应用：" + proposal.title + "。可用「检查工作区」核对。")
             } catch { note(error.localizedDescription,error:true) }
+        case .studioRun(let run):
+            if run.didStartQueue && run.queue.isRunning { resume = false }
+            if confirm { note("请在来源核对页执行；没有启动其他任务。",error:true) }
         case .renderPlan, .picture, .inspection, .tool, .frames: break
         case .pictureNotes(let draft):
             guard confirm else { note("已取消，没有写入标记。"); return }

@@ -25,6 +25,13 @@ final class AppModel {
     var traceSettings = TraceSettings(), traceLog = StudioTrace.Log(), onionFrames = 2, onionOpacity = 0.3
     var showBones = true, onionSkin = false, clipboard = Clipboard(), selectedMarker: UUID?
     var editorDirector: DirectorRequest?, chatDirector: DirectorRequest?
+    // Pipeline and media have their own host tests. This spy only proves that
+    // sendChat routes the request once and keeps editor state out of the route.
+    var conversationFilmRequests: [DirectorRequest] = []
+    func runConversationFilm(_ request: DirectorRequest) async {
+        precondition(chatBusy && !isPlanning)
+        conversationFilmRequests.append(request)
+    }
     var branchClipboard: LayerTransfer?
     func togglePlay() { isPlaying.toggle() }
     func mutate(label:String = "编辑",coalesce:Double = 0.6,_ edit:(inout Project)->Void) {
@@ -45,10 +52,13 @@ final class AppModel {
     var lastReport: ApplyReport?, lastPlan = PlanSpec(), history = History()
     var pendingStudioReview: StudioReview?, pendingStudioHandoff: StudioHandoff?
     var speechTicket = UUID()
+    var videoFaceDetector: VideoFace.Detector?
     var hostSpeech: ((String) -> Void)?
     var speechQueue: [(text: String, at: Double, style: String)] = [], speechTask: Task<Void,Never>?
     var renderQueue = Queue(), exportTask: UUID?, exportRequests: [ExportOptions] = []
     var fileDeskHost = FileDeskHost()
+    var studioRunTestQueue:BatchRenderQueue?, studioRunTestLibrary:DocumentLibrary?
+    var docID:String?, filmInstallationInProgress = false
     var imported: [URL] = []
     func ensureCloudModel() async -> String? { lookupCount += 1; return nil }
     func changed() { revision += 1 }
@@ -91,6 +101,18 @@ final class AppModel {
 
 extension StudioChatTests {
     @MainActor static func editorController() async throws {
+        for pitch in ["生成一段武松打虎的动画视频，影视级", "做个动画：小兔子在雨里回家，导出 MP4",
+                      "Create a 12-second animated short about a robot", "动画制作: 橘猫等车", "给我来一支动画短片", "武松打虎",
+                      "用这张图做一段 8 秒的动画短片", "根据附件的照片，制作一支动画片",
+                      "只用本机做一段武松打虎动画短片", "offline: make a short film"] {
+            check(DirectorRequest.routes(pitch), "routes a plain filmmaking request: " + pitch)
+        }
+        for command in ["检查武松打虎短片的第一个镜头", "导出当前动画为视频", "打开动画导演",
+                        "给图层小兔制作行走关键帧", "生成当前角色的待机动画", "武松打虎的故事讲了什么？",
+                        "制作流程：相机键", "怎么做一段动画短片？", "帮我分析这部电影的分镜",
+                        "把这段视频导出 MP4", "用这张照片给图层换背景", "export current animation as a video", "animate current layer"] {
+            check(!DirectorRequest.routes(command), "editing, questions and inspection are not new renders: " + command)
+        }
         for inChat in [true, false] {
             let vm = AppModel(); vm.project.fps = 24; vm.project.duration = 5
             let original = vm.project
@@ -98,7 +120,27 @@ extension StudioChatTests {
                 if inChat { await vm.sendChat(s) }
                 else { await vm.generateAnimation(s, inChat: false) }
             }
-            await send("生成一段武松打虎的动画视频，影视级")
+            let filmPrompt = "生成一段武松打虎的动画视频，影视级"
+            if inChat {
+                await send(filmPrompt)
+                check(vm.conversationFilmRequests.map(\.brief) == [filmPrompt] &&
+                      vm.chatDirector == nil && vm.editorDirector == nil && vm.project == original && !vm.chatBusy,
+                      "plain film sentence dispatches once without a modal; spy does not claim rendering")
+            }
+            if inChat {
+                vm.plannerKind = .cloud
+                vm.cloudAPIKey = "never-send"
+                await send("离线：" + filmPrompt)
+                check(vm.conversationFilmRequests.count == 2 && vm.conversationFilmRequests.last?.localOnly == true &&
+                      vm.lookupCount == 0, "explicit offline filmmaking cannot discover or call a cloud model")
+                vm.plannerKind = .builtin
+                await send(filmPrompt + "，但先不要导出")
+                check(vm.conversationFilmRequests.count == 2 && vm.chatDirector != nil,
+                      "the conversation never auto-renders an explicit no-export request")
+                vm.chatDirector = nil
+            }
+            await send(inChat ? "预演：" + filmPrompt : filmPrompt)
+            check(vm.conversationFilmRequests.count == (inChat ? 2 : 0), "manual review never starts one-shot film")
             let direction = inChat ? vm.chatDirector : vm.editorDirector
             check(direction != nil && vm.project == original && vm.lookupCount == 0 && vm.exportRequests.isEmpty,
                   "film brief opens review without auto-export, silent asset substitution or network discovery")

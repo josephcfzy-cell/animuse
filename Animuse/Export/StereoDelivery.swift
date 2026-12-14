@@ -42,11 +42,13 @@ struct StereoDelivery {
     var last: Int?
     var channels = false
     var transparent = false
+    var includeAudio = false
 
     enum Problem: LocalizedError {
-        case layout, pixels, budget, damaged, destination, range, fields, encoding
+        case layout, pixels, budget, damaged, destination, range, fields, encoding, soundtrack
         var errorDescription: String? {
             switch self {
+            case .soundtrack: return "有声立体 MOV 需要已应用的 48 kHz 双声道 PCM16 混音，且选区须与声音重叠。请到混音器应用混音后再导出。"
             case .layout: return "MOV 请选择并排、上下或红青。不支持独立眼文件、透明或拆分通道。"
             case .pixels: return "输出或渲染尺寸过大，请降低分辨率。"
             case .budget: return "图像序列将超过 ZIP32 容量，请缩小范围或改用视频。"
@@ -82,6 +84,12 @@ struct StereoDelivery {
 
     func plan(_ project: Project) throws -> Plan {
         try settings.validate()
+        if includeAudio {
+            guard output == .mov, project.audio != nil else { throw Problem.soundtrack }
+            if let mix = project.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:project) {
+                throw Problem.soundtrack
+            }
+        }
         let total = try frameCount(project)
         let low = first ?? 0, high = last ?? (total - 1)
         guard (first == nil) == (last == nil), low >= 0, low <= high, high < total else { throw Problem.range }
@@ -227,7 +235,7 @@ struct StereoDelivery {
     /// The full archive is atomically moved only after the last frame and
     /// the index are complete. The temporary file is a sibling on the same volume.
     @discardableResult
-    func write(_ project: Project, to url: URL, prepare: (Project) throws -> Void,
+    func write(_ project: Project, to url: URL, audioURL: URL? = nil, prepare: (Project) throws -> Void,
                render: Render, progress: (Double) -> Void) throws -> Int {
         try Task.checkCancellation()
         let plan = try plan(project)
@@ -238,11 +246,17 @@ struct StereoDelivery {
         let p = try snapshot(project)
         try ProjectFile.validate(p)
         let l = try p.stereoView(.left), r = try p.stereoView(.right)
+        let sound: StereoMovie.Soundtrack?
+        if includeAudio {
+            guard let audioURL, let track = project.audio,
+                  audioURL.lastPathComponent == track.fileName else { throw Problem.soundtrack }
+            sound = try StereoMovie.Soundtrack(url:audioURL, plan:plan)
+        } else { sound = nil }
         try prepare(p)
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".stereo-\(UUID().uuidString).tmp")
         defer { try? fm.removeItem(at: tmp) }
         let zip = output == .tiff ? try ZipWriter(url: tmp) : nil
-        let movie = output == .mov ? try StereoMovie(url: tmp, plan: plan, standard: standard, layout: settings.layout, swapped: settings.swapEyes) : nil
+        let movie = output == .mov ? try StereoMovie(url: tmp, plan: plan, standard: standard, layout: settings.layout, swapped: settings.swapEyes, soundtrack:sound) : nil
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let fixed = calendar.date(from: DateComponents(year: 1980, month: 1, day: 1)) ?? Date()

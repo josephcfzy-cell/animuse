@@ -169,17 +169,20 @@ private struct FileDeskBackupPicker:View {
 /// Never invoke sharing automatically, even after approving a file copy.
 struct FileDeskDeliveryPresenter:ViewModifier {
     @EnvironmentObject private var vm:AppModel
-    let advanced:Bool
     func body(content:Content) -> some View {
+        let presentedID = vm.fileDeskSession.delivery?.id
         content.sheet(item:Binding<StudioFileDesk.Delivery?>(
             get: {
-                guard advanced == vm.showAdvanced, vm.pendingStudioHandoff == nil,
+                guard vm.pendingStudioHandoff == nil,
                       vm.pendingStudioReview == nil, let d = vm.fileDeskSession.delivery,
                       d.epoch == vm.documentEpoch else { return nil }
                 return d
             },
             set:{ value in
-                if value == nil, vm.showAdvanced == advanced { vm.fileDeskSession.delivery = nil }
+                if value == nil, let presentedID, presentedID == vm.fileDeskSession.delivery?.id,
+                   vm.pendingStudioHandoff == nil, vm.pendingStudioReview == nil {
+                    vm.fileDeskSession.delivery = nil
+                }
             }
         )) { result in
             NavigationStack {

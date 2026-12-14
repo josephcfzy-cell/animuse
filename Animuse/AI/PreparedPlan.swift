@@ -95,7 +95,7 @@ struct PreparedPlan {
         case "bad layer_metadata","bad layer_metadata_clear":
             guidance = "请输入「检查制作标注」。一次可选 1–64 个明确、不重复的本机图层；不能改引用内部。"
         case "bad link_place","bad link_local":
-            guidance = "请「检查引用组」，指定已存在的本机引用组完整名称。对话不会打开或刷新来源。"
+            guidance = "请「检查引用组」，指定已存在的本机引用组完整名称。本次编辑不读来源；如需更新，单独发送「刷新第1个引用」并核对来源。"
         case "bad render_checkpoint","bad render_checkpoint_clear":
             guidance = "请「检查分段渲染」。设置 1–600 秒的整数恢复间隔，不会自动入队。"
         case "bad live_follow","bad follow_edit","bad follow_key","bad follow_key_remove","bad follow_clear":
@@ -105,7 +105,7 @@ struct PreparedPlan {
         case "bad cage_key","bad cage_key_remove","bad cage_clear","bad cage_split","bad cage_flip","bad cage_rebind":
             guidance = "输入「检查变形网格」。使用已有行列数和从 0 开始的编号；不可翻面或塌陷。删除最后一帧请用「解除变形网格 图层名」。"
         case "bad curve_hold_frames":
-            guidance = "请在所有选定轨道的入点、出点先打键。以工程帧号指定 2–12 帧步长，留格不能烘焙被约束或非主线的轨道。"
+            guidance = "请在所有选定轨道的入点、出点先打键。步长为正整数，相位小于步长，最多 20000 个键。请避开同轨动作覆盖和实时约束。"
         case "bad curve_group","bad curve_remove","bad curve_transform","bad curve_handles","bad curve_ease","bad curve_value","bad curve_view":
             guidance = "输入「检查曲线组」。请使用已打键的唯一通道和片内时段；不能覆盖或越过其它关键帧。换画轨与外部引用仅供对照。"
         case "bad action_cycle","bad action_cycle_clear":

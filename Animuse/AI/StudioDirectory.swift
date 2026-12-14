@@ -90,7 +90,12 @@ enum StudioDirectory {
             let s = delivery[key] ?? ""
             list.append(Item(.delivery,"output."+key,s,s))
         }
-        for (id,prompt) in [("branch","暂存分支 星"),("pasteBranch","粘贴分支 改为 晚星 偏移 120,0"),
+        for (id,prompt) in [("batchRun","批量导出 片头、片尾 合片 有声"),("batchStart","开始渲染队列"),
+                            ("batchRetry","重试未完成渲染"),("batchRedo","重新渲染第2段"),("batchReplay","整批重新渲染 半尺寸 静音"),
+                            ("linkScene","引用工程《布景》"),("refreshScene","刷新第1个引用"),("refreshScenes","刷新全部引用"),
+                            ("linkRoot","引用工程《布景》的图层《远山》"),("relinkScene","重新关联第1个引用到《新布景》"),
+                            ("unlinkScene","解除第1个引用"),("branch","暂存分支 星"),("pasteBranch","粘贴分支 改为 晚星 偏移 120,0"),
+                            ("videoFace","视频面捕 参考序列"),("portraitFace","视频面捕 参考序列｜网格=头像｜隐藏参考"),
                             ("mirrorBranch","镜像粘贴分支 改为 倒影"),("emptyBranch","清空分支剪贴板"),
                             ("project","保存工程"),("import","导入图片"),("audio","导入音频"),("exr","导入 EXR"),
                             ("undo","撤销"),("redo","重做"),("help","帮助"),("again","再来一次"),

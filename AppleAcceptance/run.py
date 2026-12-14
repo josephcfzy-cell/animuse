@@ -29,6 +29,13 @@ TESTS = (
     UI + "testEXRRequestMustWaitForConsentAndCanCancel",
 )
 EXTRA = (
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",
+    "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDraftOwnsPickedMediaBeforeRemovalAndUndo",
+    "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testStagedAudioFailureAndCancellationNeverTouchOriginal",
+    "AnimuseNativeTests/VideoFaceAcceptanceTests/testVisionRefusesFeaturelessSource",
+    "AnimuseUITests/ConversationFilmUITests/testOneSentenceProducesPlayableMP4WithoutLeavingChat",
+    "AnimuseUITests/ConversationFilmUITests/testManualToolCanOpenWithoutChangingMode",
     "AnimuseNativeTests/PortableActionAcceptanceTests/testMappedSwitchRetargetCopyAndSourceEditMetal",
     "AnimuseNativeTests/ClothStageAcceptanceTests/testClothPromptPackAndMetal",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedPointBindingPreservesOriginalAndMetalPixels",
@@ -39,6 +46,7 @@ EXTRA = (
     "AnimuseNativeTests/TimelineRangeAcceptanceTests/testFractionalPreviewRangeSurvivesSaveUndoAndReopen",
     "AnimuseNativeTests/TimelineRangeAcceptanceTests/testReviewedColumnMoveChangesPoseAndRejectsStaleCommit",
     "AnimuseNativeTests/MixedDeliveryAcceptanceTests/testApprovedBatchRangeAndPortablePackage",
+    "AnimuseNativeTests/MixedDeliveryAcceptanceTests/testLocalChatBatchConsentNativeReelAndRetry",
     "AnimuseNativeTests/MixedDeliveryAcceptanceTests/testPortraitSwitchMetalResidency",
     "AnimuseUITests/MouthCorrectionUITests/testMouthSheetReachableFromAdvancedExport",
     "AnimuseNativeTests/MouthCorrectionAcceptanceTests/testStereoGateRetakeUndoAndMetal",

@@ -1,0 +1,166 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+// Public model/host interfaces only. Linux substitutes independent SVG rendering,
+// WAV decoding and FFmpeg for Metal/AVFoundation, never the actual runner.
+enum PlannerKind { case builtin, onDevice, cloud }
+enum DiagLog {
+    static func note(_ category:String,_ message:String) {}
+    static func error(_ category:String,_ message:String) {}
+    static func redacted(_ text:String) -> String { "" }
+}
+enum ProjectStore {
+    static var audioDirectory:URL { URL(fileURLWithPath:ProcessInfo.processInfo.environment["FILM_AGENT_SCRATCH"]!,isDirectory:true) }
+}
+struct ExportOptions {
+    enum Format { case mp4 }
+    var format = Format.mp4
+    var fps = 30
+    var scale = 0.5
+    var includeAudio = false
+    var highQualityMP4 = false
+}
+
+enum AudioMixFiles {
+    static func render(_ mix:AudioArrangement,duration:Double,preview:Bool) async throws -> (url:URL,track:AudioTrack) {
+        let folder = ProjectStore.audioDirectory
+        let output = try AudioMixEngine.render(mix,duration:duration) { source,window,append in
+            let url = folder.appendingPathComponent(source.fileName)
+            guard let pcm = VoiceSamples.readWAV(url,sampleRate:48_000), pcm.count >= window.upperBound else { throw DirectionFailure("audio test read") }
+            try append(pcm[window].flatMap { [$0,$0] })
+        }
+        let url = folder.appendingPathComponent("score-\(UUID()).wav")
+        try output.write(to:url)
+        return (url,AudioTrack(fileName:url.lastPathComponent,displayName:"Mix",duration:duration))
+    }
+}
+
+final class FilmAgentMedia {
+    var project: Project?
+    func prepare(_ project:Project) throws {
+        try StandaloneSVG.check(project)
+        self.project = project
+    }
+    func sample(_ frame:Int) throws -> Data {
+        guard let p = project else { throw DirectionFailure("Missing film") }
+        let time = p.frameClock.seconds(frame)
+        let pose = Pose(project:p,time:time)
+        guard p.layers.contains(where:{pose.isVisible($0)}) else { throw DirectionFailure("Missing actors") }
+        return try StandaloneSVG.encode(p,time:time)
+    }
+    func release() { project = nil }
+
+    static func command(_ arguments: [String]) throws -> Data {
+        let task = Process(), pipe = Pipe()
+        task.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+        task.arguments = arguments
+        task.standardOutput = pipe
+        try task.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw DirectionFailure("host encode/read failed") }
+        return data
+    }
+
+    static func verify(_ url:URL,duration:Double,audio:Bool) async throws {
+        let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-of","json",url.path])
+        let json = try JSONSerialization.jsonObject(with:data) as? [String:Any]
+        let streams = json?["streams"] as? [[String:Any]] ?? []
+        let videos = streams.filter { $0["codec_type"] as? String == "video" }
+        let sounds = streams.filter { $0["codec_type"] as? String == "audio" }
+        guard videos.count == 1, sounds.count == (audio ? 1 : 0),
+              videos.first?["width"] as? Int == 1920, videos.first?["height"] as? Int == 1080,
+              videos.first?["nb_read_frames"] as? String == String(Int(duration*24)),
+              videos.first?["r_frame_rate"] as? String == "24/1",
+              !audio || (sounds.first?["sample_rate"] as? String == "48000" && sounds.first?["channels"] as? Int == 2)
+        else { throw DirectionFailure("Host ffprobe failed") }
+    }
+
+    static func export(_ film:Project, to folder:URL) async throws -> URL {
+        let media = FilmAgentMedia()
+        let fm = FileManager.default
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        let source = film.audio.map { ProjectStore.audioDirectory.appendingPathComponent($0.fileName) }
+        let pack = folder.appendingPathComponent("Film.animuse-pack")
+        try ProjectPack.save(film,audioURL:source,to:pack,sourceDirectory:ProjectStore.audioDirectory)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:pack))
+        guard film == reopened.project else { throw DirectionFailure("reopened film changed") }
+        try media.prepare(reopened.project)
+        let frames = Int(film.duration * 24)
+        var samples = Set<Data>()
+        for frame in 0..<frames {
+            try Task.checkCancellation()
+            let svg = try media.sample(frame)
+            samples.insert(svg)
+            try svg.write(to:folder.appendingPathComponent(String(format:"%04d.svg",frame)))
+        }
+        guard samples.count > frames*9/10 else { throw DirectionFailure("still frames") }
+        let url = folder.appendingPathComponent("Film.mp4")
+        var args = ["ffmpeg","-v","error","-threads","2","-framerate","24","-i",folder.appendingPathComponent("%04d.svg").path]
+        if let pcm = reopened.audio {
+            let audio = folder.appendingPathComponent("Score.wav")
+            try pcm.write(to:audio)
+            args += ["-i",audio.path,"-c:a","aac","-b:a","192k"]
+        }
+        args += ["-threads","2","-c:v","libx264","-preset","veryfast","-crf","17","-pix_fmt","yuv420p","-movflags","+faststart","-t",String(film.duration),url.path]
+        _ = try command(args)
+        print("Host proof · \(frames) native SVG frames, \(samples.count) unique, \(film.layers.count) layers · pack reopened before FFmpeg")
+        return url
+    }
+}
+
+@MainActor
+final class AppModel {
+    struct Queue { var isRunning = false }
+    var project = Project(name:"先前工程 secret-project"), revision = 0, documentEpoch = UUID()
+    var isPlaying = false, chatBusy = true, isPlanning = false, inputActive = false
+    var isRecording = false, baking = false, filmInstallationInProgress = false
+    var pendingStudioReview: UUID?, pendingStudioHandoff: UUID?, speechTask:Task<Void,Never>?
+    var plannerKind = PlannerKind.builtin, cloudProvider = CloudProvider.openAI
+    var cloudAPIKey = "token-test-only", cloudModel = "test", cloudBaseURL = "https://example.invalid/v1"
+    var detectedModels: [String] = []
+    var effectivePlannerKind: PlannerKind { plannerKind }
+    var filmAgentTask: Task<Void,Never>?, filmAgentExportID: UUID?
+    var filmAgent = FilmAgentState() {
+        didSet {
+            if let data = filmAgent.preview, oldValue.preview != data { previews.insert(data) }
+            if let value = filmAgent.progress, oldValue.progress != value { fractions.append(value) }
+        }
+    }
+    var previews = Set<Data>(), fractions = [Double]()
+    var renderQueue = Queue(), exportTask: Task<Void,Never>?, exportEpoch = UUID(), exportResult: URL?
+    var exportMessage: String?; var chatDraft = "", notes:[String] = []
+    var failureAtSave = false, outputFolder: URL?, waitForCancel = false
+    var commits = 0, optionsUsed:ExportOptions?
+    func fitView() {}
+    func play() { isPlaying = true }
+    func pause() { isPlaying = false }
+    func assistantNote(_ text:String) { notes.append(text) }
+    func createDocument(_ p:Project) -> Bool {
+        guard !failureAtSave else { return false }
+        precondition((try? ProjectFile.validate(p)) != nil)
+        documentEpoch = UUID(); project = p; revision += 1; commits += 1; exportResult = nil
+        return true
+    }
+    func startExport(options:ExportOptions) {
+        optionsUsed = options
+        exportEpoch = UUID()
+        let ticket = exportEpoch
+        exportTask = Task {
+            defer { if exportEpoch == ticket { exportTask = nil } }
+            if waitForCancel { try? await Task.sleep(nanoseconds:2_000_000_000) }
+            guard !Task.isCancelled, let folder = outputFolder else { return }
+            do {
+                let url = try await FilmAgentMedia.export(project,to:folder)
+                if exportEpoch == ticket { exportResult = url }
+            } catch { print("Host export failed: \(error)") }
+        }
+    }
+    func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
+    nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double) async throws -> [Float] {
+        guard line == "一路有光" else { throw DirectionFailure("Unexpected speech") }
+        return (0..<24000).map { Float(sin(Double($0) * 0.05) * 0.3) }
+    }
+}

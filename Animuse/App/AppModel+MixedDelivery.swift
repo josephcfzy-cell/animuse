@@ -9,7 +9,8 @@ extension AppModel {
               pending.matches(epoch:documentEpoch,revision:revision),
               case .renderPlan(let plan) = pending.kind,
               plan.range == proposed.range, plan.clock == proposed.clock, plan.audio == proposed.audio,
-              plan.width == proposed.width, plan.height == proposed.height else {
+              plan.width == proposed.width, plan.height == proposed.height,
+              plan.chunk == proposed.chunk, plan.companion == proposed.companion else {
             throw ExportError.setupFailed("预检已经过期，请重新生成清单。")
         }
         guard !renderQueue.isRunning, exportTask == nil, !isRecording, !inputActive,
@@ -43,7 +44,8 @@ extension AppModel {
             switch result {
             case .success:
                 self.exportResult = url
-                self.exportMessage = "已生成 \(plan.range.count) 帧 MP4、首尾样帧和清单。"
+                let sequence = plan.companion.isEmpty ? "" : "、\(plan.range.count) 张 \(plan.companion.uppercased())"
+                self.exportMessage = "已生成 \(plan.segments) 段 MP4\(sequence)、首尾样帧和清单。"
                 self.showToast("混合交付已完成，可在导出面板中保存 ZIP。")
             case .failure(let error):
                 if error is CancellationError { return }
@@ -69,12 +71,13 @@ enum NativeMixedDelivery {
         try await MixedDelivery.write(project:project,plan:plan,to:url,movie:{ draft,audio,folder,relay in
             let clip = try await NativeFilmMaster.render(project:draft,settings:.init(includeAudio:audio),
                                                          directory:folder,progress:relay)
-            guard clip.spec.frames == plan.range.count, clip.spec.hasAudio == audio,
+            guard let cuts = draft.filmMaster?.cuts, cuts.count == 1,
+                  clip.spec.frames == cuts[0].count, clip.spec.hasAudio == audio,
                   clip.spec.fps == plan.clock.nominal, clip.spec.denominator == plan.clock.denominator else {
                 throw BatchRenderProblem.badMedia
             }
             return clip.url
-        },still:{ p,recipe,destination in
+        },still:{ p,recipe,destination,relay in
             guard let renderer = Renderer.make() else { throw ExportError.noRenderer }
             try recipe.write(project:p,playhead:0,to:destination,prepare:{ scene in
                 renderer.prepare(project:scene,streamingShotAssets:true)
@@ -85,7 +88,7 @@ enum NativeMixedDelivery {
                     }
                     return bytes
                 }
-            },progress:{ _ in })
+            },progress:relay)
         },progress:progress)
     }
 }

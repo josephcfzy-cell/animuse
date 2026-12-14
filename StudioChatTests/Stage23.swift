@@ -16,6 +16,40 @@ extension StudioChatTests {
         base.layers = [layer("星",0,[shape(rect)])]
         let output = try ContourTools.texture(.init(width:1,height:1,rgba:Data([0,0,0,255])),dark:true)
         check(output == String(repeating:"3",count:64),"23 stamp luminance")
+        // Independent analytic reference: the derivative on this symmetric
+        // quadratic is (120,100(1-2t)), whose norm has a closed-form integral.
+        let arch: PathCommand = .quad(control:Vec2(60,50),to:Vec2(120,0))
+        let length = (hypot(120,100) + 144 * asinh(100.0/120)) / 2
+        check(abs(ContourTools.arcLength(from:.zero,command:arch)-length) < 0.0001,"quadratic length agrees with analytic integral")
+        let cusp: PathCommand = .cubic(c1:Vec2(0,80),c2:Vec2(0,80),to:.zero)
+        check(abs(ContourTools.arcLength(from:.zero,command:cusp)-120) < 0.0001,"returning cubic still has positive length")
+        do {
+            let curved: [PathCommand] = [.move(.zero),arch,.move(Vec2(220,0)),.line(Vec2(340,0))]
+            let drawing = VectorShape(fillHex:"#000000",strokeHex:"#303030",strokeWidth:2,commands:curved)
+            let vm = AppModel()
+            vm.project = base
+            vm.project.layers = [layer("星",0,[drawing])]
+            let original = vm.project
+            await vm.sendChat("沿线笔压 星 0 0,20 #000000 #FFFFFF")
+            if let preview = vm.pendingStudioReview {
+                check(vm.project == original,"pressure preview doesn't edit the document")
+                vm.finishStudioReview(preview,apply:true)
+                let inked = vm.project.layers[0].art?.shapes[0]
+                let stops = inked?.ink?.stops ?? []
+                check(inked?.commands == curved && stops.map(\.command) == [0,1,2,3],"arc lengths preserve the original geometry and stop slots")
+                let ratio = length/(length+120)
+                let c = Int((ratio * 255).rounded())
+                let expected = String(format:"#%02X%02X%02X",c,c,c)
+                if stops.count == 4 {
+                    check(abs(stops[1].width - 20*ratio) < 0.00002 && stops[2].width == stops[1].width &&
+                          stops[1].hex == expected && stops[2].hex == expected,"curve uses arc rather than chord; subpath bridge has zero length")
+                }
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+                check(reopened == vm.project,"arc-derived stops survive project reopen")
+                vm.undo()
+                check(vm.project == original,"arc-derived stroke edits undo as one unit")
+            } else { check(false,"expected reviewed pressure command from composer") }
+        }
         for kind in StudioBatchEdit.allCases {
             let prompt = kind.example
             var p = base
@@ -172,9 +206,19 @@ extension StudioChatTests {
         let rolling = StudioWorkflow.all.first { $0.id == "R17" }!
         let rigid = StudioPhrases.plan(rolling.prompt)!.actions[0]
         var disc = base
-        disc.layers[0].anim.y.setKey(time:0,value:115)
-        _ = StudioDynamics.rigid.apply(rigid,at:0,in:&disc)
-        check(disc.layers[0].anim.rotation.value(at:1) > 0,"23 circle gains spin from friction")
+        // Use the actual expanded artwork bounds: VectorArt includes a
+        // 1 px margin even without a stroke. The hand-written 115 offset
+        // put this proxy outside the canvas; the solver correctly rejected it.
+        let b = disc.layers[0].bounds
+        let radius = max(b.width,b.height)/2
+        disc.layers[0].anim.y.setKey(time:0,value:disc.canvasHeight-b.center.y-radius-0.5)
+        var frictionless = disc
+        let baked = StudioDynamics.rigid.apply(rigid,at:0,in:&disc)
+        var zero = rigid; zero.moveX = 0
+        let unspun = StudioDynamics.rigid.apply(zero,at:0,in:&frictionless)
+        check(!baked.status.hasPrefix("bad") && !unspun.status.hasPrefix("bad"), "23 both contact solves succeed")
+        check(disc.layers[0].anim.rotation.value(at:1) > 1 && frictionless.layers[0].anim.rotation.value(at:1) == 0,
+              "23 only the circle with friction gains positive spin")
         let cloth = StudioWorkflow.all.first { $0.id == "R18" }!
         let tear = StudioPhrases.plan(cloth.prompt)!.actions[0]
         check(StudioDynamics.Arguments(.cloth,tear)?.clothSettings?.releaseInterval == 2,"23 progressive cloth settings")

@@ -3,13 +3,13 @@ import UniformTypeIdentifiers
 
 struct StudioHandoffPresenter: ViewModifier {
     @EnvironmentObject var vm: AppModel
-    let advanced: Bool
 
     func body(content: Content) -> some View {
+        let presentedID = vm.pendingStudioHandoff?.id
         content.sheet(item: Binding<StudioHandoff?>(
-            get: { vm.showAdvanced == advanced ? vm.pendingStudioHandoff : nil },
+            get: { vm.pendingStudioHandoff },
             set: { next in
-                if next == nil, vm.showAdvanced == advanced, let current = vm.pendingStudioHandoff {
+                if next == nil, let current = vm.pendingStudioHandoff, current.id == presentedID {
                     vm.finishStudioHandoff(current, confirm: false)
                 }
             }
@@ -17,7 +17,7 @@ struct StudioHandoffPresenter: ViewModifier {
             StudioHandoffSheet(handoff: handoff).environmentObject(vm).interactiveDismissDisabled()
         }.onChange(of: vm.documentEpoch) { _, epoch in
             if let handoff = vm.pendingStudioHandoff, handoff.epoch != epoch { vm.pendingStudioHandoff = nil }
-        }.modifier(FileDeskDeliveryPresenter(advanced:advanced))
+        }.modifier(FileDeskDeliveryPresenter())
     }
 }
 
@@ -93,6 +93,7 @@ private struct StudioHandoffSheet: View {
                                 .disabled(!valid || vm.deskBook != proposal.base || vm.currentDeskLayout != proposal.live)
                         }.frame(maxWidth:.infinity,alignment:.leading).padding()
                     }.navigationTitle("本机工作区预演")
+                case .studioRun(let approval): StudioRunApproval(approval:approval,handoff:handoff)
                 case .renderPlan(let plan): RenderManifestExport(plan:plan, valid:valid)
                 case .picture(let request): PictureQCSheet(handoff:handoff,request:request)
                 case .pictureNotes(let draft):
@@ -148,7 +149,7 @@ private struct StudioHandoffSheet: View {
                         else if tool.focus == .bone, let name = vm.selectedBone?.name { Text("骨骼 · " + name) }
                         else if tool.focus != .none, let name = vm.selectedLayer?.name { Text("图层 · " + name) }
                         if !valid { Text("工程已更改，请取消后重新发送。").foregroundStyle(.red) }
-                        Button("打开" + tool.title) { if valid { opened = true } }
+                        Button((tool == .fbx || tool == .fbxArt ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("studioTool.open." + tool.rawValue)
                             .disabled(!valid || unmet(tool) != nil)
@@ -174,7 +175,10 @@ private struct StudioHandoffSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if readOnly {
+                    if case .studioRun = handoff.kind {
+                        // Its own observed toolbar distinguishes cancel, stop and done.
+                        EmptyView()
+                    } else if readOnly {
                         Button("完成") { vm.finishStudioHandoff(handoff, confirm: false) }
                             .accessibilityIdentifier("studioInspect.done")
                     } else {
@@ -202,6 +206,8 @@ private struct StudioHandoffSheet: View {
         return min(end,max(0,Int(exactly:floor(vm.currentTime*vm.project.frameRate+1e-7)) ?? 0))
     }
     private func unmet(_ tool:StudioTool) -> String? {
+        if tool == .fbx && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
+        if (tool == .fbx || tool == .fbxArt) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
         switch tool.focus {
         case .vector:
             guard let l = vm.selectedLayer, l.kind == .vector, l.art?.isEmpty == false else { return "请先选择有画稿的矢量层。" }
@@ -257,6 +263,8 @@ private struct StudioHandoffSheet: View {
         case .cels: CelExposureSheet()
         case .trace: TraceGuideSheet()
         case .glb: NavigationStack { GLBExportSheet() }
+        case .fbx,.fbxArt:
+            NavigationStack { GLBExportSheet(fbx:true, artwork:tool == .fbxArt, prepareOnOpen:true) }
         case .film: ShortFilmSheet()
         case .mesh: MeshStageSheet()
         case .meshPack: MeshPackageSheet()
