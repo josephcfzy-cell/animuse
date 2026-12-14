@@ -382,7 +382,7 @@ extension Layer {
     /// Bound liquid shapes must be composed *after* skinning their source
     /// handles, not by deforming a single pre-composited bitmap.
     var samplesVectorGeometry: Bool {
-        jointPatch?.liveFill == true || hasPointKeys || hasPaintKeys || hasSmartShapes || hasSmartPaint || art?.hasArtTracks == true || hasPointRig || (kind == .vector && (hasPoseOffsets || (!boundBoneIDs.isEmpty && tags.contains("local-rig:weighted")) || hasCurvers || art?.hasInk == true || (!boundBoneIDs.isEmpty && art?.hasLiquidShapes == true)))
+        jointPatch?.liveFill == true || hasPointKeys || hasPaintKeys || hasSmartShapes || hasSmartPaint || art?.hasArtTracks == true || hasPointRig || (kind == .vector && (hasPoseOffsets || (!boundBoneIDs.isEmpty && tags.contains("local-rig:weighted")) || hasCurvers || art?.hasInk == true || (!boundBoneIDs.isEmpty && (art?.hasLiquidShapes == true || art?.hasBucketRegions == true))))
     }
 
     public mutating func setLiquidShape(at index: Int, operation: LiquidOperation, rounding: Double = 0,
@@ -467,6 +467,7 @@ extension VectorArt {
 
     /// Validate source metadata without doing any quadratic geometry on import.
     func validateLiquidShapes() throws {
+        if hasBucketRegions && hasLiquidShapes { throw LiquidShapeError.topology }
         var count = 0
         for i in shapes.indices {
             let shape = shapes[i], mode = shape.liquidMode
@@ -529,6 +530,7 @@ extension VectorArt {
     fileprivate func liquidComposite(at time: Double, outlines: inout [Int:[VectorShape]],
                                      rest: VectorArt? = nil, projectRate: Double = 24,
                                      motion: ((Vec2) -> Vec2)? = nil, includeClipInk: Bool = true) throws -> VectorArt {
+        if hasBucketRegions { return try resolvingBucketRegions() }
         guard hasLiquidShapes else { return self }
         guard time.isFinite else { throw InkError.parameter }
         try validateLiquidShapes()

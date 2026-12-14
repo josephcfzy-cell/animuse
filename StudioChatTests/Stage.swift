@@ -121,6 +121,7 @@ extension StudioChatTests {
         try await stageGuardrails(base)
         try await delayProof(session:session)
         #if ANIMUSE_CONTROLLER_HOST
+        try await autoRig28()
         try await bitmapRig20(session:session)
         #endif
         var intersection: Set<String>?

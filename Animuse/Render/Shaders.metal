@@ -30,6 +30,7 @@ struct StencilUniforms {
     float4x4 matrix;     // target world → matte local
     float4 rect;         // untransformed texture bounds
     float4 settings;     // operation, inverted, weight, posed opacity
+    float4 pixelAxes;    // project-pixel X and Y steps in render-target pixels (zero = unexpanded)
 };
 
 static inline float4x4 skinMatrix(constant float4x4* bones, float4 idx, float4 w) {
@@ -117,17 +118,33 @@ static inline float3 matteBlend(float3 b, float3 s, int mode) {
     }
 }
 
-static inline float applyStencil(float accumulated, thread float& prior, float2 world, constant StencilUniforms& m,
-                                 texture2d<float> image, sampler smp) {
+static inline float stencilAlpha(float2 point, constant StencilUniforms& m, texture2d<float> image, sampler smp) {
     // Group composites feed clip-space points through their inverse
     // homography. For ordinary sprites the affine transform preserves w=1.
-    float4 q = m.matrix * float4(world,0.0f,1.0f);
+    float4 q = m.matrix * float4(point,0.0f,1.0f);
     // For inverse projection q.w is reciprocal eye depth. Reject
     // back-facing rays and depths closer than PlaneHomography.near=0.01.
     float2 local = (q.w>1e-12f && q.w<=100.0f) ? q.xy/q.w : float2(-1e20f);
     float2 uv = (local - m.rect.xy) / m.rect.zw;
+    if (all(uv >= 0.0f) && all(uv <= 1.0f)) return image.sample(smp,uv).a * m.settings.w;
+    return 0.0f;
+}
+
+static inline float applyStencil(float accumulated, thread float& prior, float2 world, float2 pixel,
+                                 constant StencilUniforms& m, texture2d<float> image, sampler smp) {
     float a = 0.0f;
-    if (all(uv >= 0.0f) && all(uv <= 1.0f)) a = image.sample(smp,uv).a * m.settings.w;
+    if (any(m.pixelAxes != float4(0.0f))) {
+        // Dilation of each source alpha precedes inversion, weight and stack
+        // compositing. Never stamp a semi-transparent source nine times.
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                float2 p = pixel + float(x)*m.pixelAxes.xy + float(y)*m.pixelAxes.zw;
+                a = max(a, stencilAlpha(p,m,image,smp));
+            }
+        }
+    } else {
+        a = stencilAlpha(world,m,image,smp);
+    }
     a = (m.settings.y > 0.5f ? 1.0f - a : a) * m.settings.z;
     float op = m.settings.x;
     if (op >= 3.0f) {
@@ -164,14 +181,14 @@ fragment float4 fragment_blend(VertexOut in [[stage_in]],
         // Statically bound texture slots avoid an argument buffer requirement.
         float prior = 1.0f;
         float coverage = masks[0].settings.x < 0.5f ? 0.0f : 1.0f;
-        if (blend.count > 0) coverage = applyStencil(coverage,prior,in.world,masks[0],mask1,smp);
-        if (blend.count > 1) coverage = applyStencil(coverage,prior,in.world,masks[1],mask2,smp);
-        if (blend.count > 2) coverage = applyStencil(coverage,prior,in.world,masks[2],mask3,smp);
-        if (blend.count > 3) coverage = applyStencil(coverage,prior,in.world,masks[3],mask4,smp);
-        if (blend.count > 4) coverage = applyStencil(coverage,prior,in.world,masks[4],mask5,smp);
-        if (blend.count > 5) coverage = applyStencil(coverage,prior,in.world,masks[5],mask6,smp);
-        if (blend.count > 6) coverage = applyStencil(coverage,prior,in.world,masks[6],mask7,smp);
-        if (blend.count > 7) coverage = applyStencil(coverage,prior,in.world,masks[7],mask8,smp);
+        if (blend.count > 0) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[0],mask1,smp);
+        if (blend.count > 1) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[1],mask2,smp);
+        if (blend.count > 2) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[2],mask3,smp);
+        if (blend.count > 3) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[3],mask4,smp);
+        if (blend.count > 4) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[4],mask5,smp);
+        if (blend.count > 5) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[5],mask6,smp);
+        if (blend.count > 6) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[6],mask7,smp);
+        if (blend.count > 7) coverage = applyStencil(coverage,prior,in.world,in.position.xy,masks[7],mask8,smp);
         src *= coverage * prior;
     }
     float4 d = dstColor;

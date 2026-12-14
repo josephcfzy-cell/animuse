@@ -316,6 +316,9 @@ enum StudioChatTests {
         try await meshDepth20(session:session)
         try await marquee17(session:session)
         try bucketStudioTests()
+        #if ANIMUSE_CONTROLLER_HOST
+        try await linkedBucket28()
+        #endif
         try await director(session: session)
         try await generatedCurveBridge()
         #if ANIMUSE_CONTROLLER_HOST

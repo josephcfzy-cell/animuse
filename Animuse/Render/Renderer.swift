@@ -363,13 +363,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard let attachment = destination.colorAttachments[0], let target = attachment.texture,
                   let texture = surface(like:target,level:level,padded:target.storageMode == .private),
                   let asset = groupAsset(texture), let sampler,
-                  var masks = prepareMasks(for:folder,pose:pose) else {
+                  var masks = prepareMasks(for:folder,pose:pose,view:transform) else {
                 failedComposite = true; return nil
             }
             // The resolved surface is in NDC. Each matte samples its own
             // projected plane, not the virtual depth used to sort the group.
             // This also handles an eye crossing the group's anchor in orbit.
             for (j,entry) in folder.maskStencils.enumerated() {
+                // Expanded entries already unproject individual fragment positions.
+                if entry.expandPixel == true { continue }
                 let pin = pose.depthPlanes?[entry.source]?.pinhole
                 if pin?.edgeOn == true { masks.uniforms[j].settings.w = 0; continue }
                 let view = transform.matrix
@@ -489,18 +491,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         return true
     }
 
-    // Each item is 96 bytes, matching StencilUniforms in Shaders.metal.
+    // Each item is 112 bytes, matching StencilUniforms in Shaders.metal.
     private struct StencilUniforms {
         var matrix: simd_float4x4
         var rect: SIMD4<Float>
         var settings: SIMD4<Float>
+        var pixelAxes: SIMD4<Float> = .zero
     }
     private struct PreparedMasks {
         var uniforms = [StencilUniforms]()
         var textures = [MTLTexture]()
     }
 
-    private func prepareMasks(for layer: Layer, pose: Pose) -> PreparedMasks? {
+    private func prepareMasks(for layer: Layer, pose: Pose, view: ViewTransform) -> PreparedMasks? {
         var result = PreparedMasks()
         guard layer.maskLayerID != nil else { return result }
         let entries = layer.maskStencils
@@ -524,17 +527,33 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard let mask = asset, !mask.meshBounds.isEmpty else { return nil }
             var alpha = pose.stencilOpacity[id] ?? 1
             if abs(m.a*m.d - m.b*m.c) < 1e-12 { alpha = 0 }
-            var inverse = m.inverted
-            if layer.isolatedGroup != true, let optical = pose.depthPlanes?[layer.id]?.pinhole,
+            var inverse = m.inverted.simd4
+            var axes = SIMD4<Float>.zero
+            if entry.expandPixel == true {
+                // The neighbouring samples belong to the final canvas, not
+                // the source image. Undo the editor viewport, then the source
+                // plane's projective lens, for *each* offset. A local UV step
+                // would expand a scaled sprite by the wrong number of pixels.
+                let pin = pose.depthPlanes?[id]?.pinhole
+                if pin?.edgeOn == true { alpha = 0 }
+                else {
+                    let projection = pin.map { view.matrix * simd_float4x4(columns:$0.columns) } ?? view.matrix
+                    let ndc = AffineTransform(a:2/view.width,b:0,c:0,d:-2/view.height,tx:-1,ty:1)
+                    inverse = inverse * simd_inverse(projection) * ndc.simd4
+                    let step = view.scale / max(0.01,pose.camera.zoom)
+                    let x = Float(step*cos(view.rotation)), y = Float(step*sin(view.rotation))
+                    axes = SIMD4(x,y,-y,x)
+                }
+            } else if layer.isolatedGroup != true, let optical = pose.depthPlanes?[layer.id]?.pinhole,
                let plane = pose.depthPlanes?[id]?.pinhole {
-                if let ray = optical.onto(plane) { inverse = inverse * ray }
+                if let ray = optical.onto(plane) { inverse = (m.inverted * ray).simd4 }
                 else { alpha = 0 }
             }
             let b = mask.meshBounds
             let op = entry.shaderOperation
-            let item = StencilUniforms(matrix:inverse.simd4,
+            let item = StencilUniforms(matrix:inverse,
                 rect:SIMD4(Float(b.minX),Float(b.minY),Float(b.width),Float(b.height)),
-                settings:SIMD4(op,entry.inverted ? 1 : 0,Float(entry.opacity),Float(alpha)))
+                settings:SIMD4(op,entry.inverted ? 1 : 0,Float(entry.opacity),Float(alpha)),pixelAxes:axes)
             result.uniforms.append(item)
             result.textures.append(mask.texture)
         }
@@ -572,7 +591,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             while palette.count < 4 { palette.append(matrix_identity_float4x4) }
             // Do not flash unmasked art when a texture is still being built.
-            guard let masks = prepareMasks(for:layer,pose:pose) else { failedComposite = true; continue }
+            guard let masks = prepareMasks(for:layer,pose:pose,view:transform) else { failedComposite = true; continue }
             let mode: BlendMode = soloPlate == nil ? (layer.blendMode ?? .normal) : .normal
             if layer.kind == .particle, let instances = pose.particleTransforms[layer.id] {
                 for inst in instances where inst.opacity > 0 {

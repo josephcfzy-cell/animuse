@@ -4,12 +4,15 @@ import Foundation
 /// color fields are written to the project, never the temporary raster.
 enum VectorBucket {
     enum Mode: String, CaseIterable, Identifiable {
-        case vector, trace = "", visible, canvas, recolor, swatch
+        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch
         var id: String { rawValue }
         var isRecolor: Bool { self == .recolor || self == .swatch }
+        var takesGap: Bool { !isRecolor && self != .linked && self != .bake }
         var title: String {
             switch self {
             case .vector: return "原线填色"
+            case .linked: return "联动填色"
+            case .bake: return "固定填色"
             case .trace: return "本层描摹"
             case .visible: return "跨层描摹"
             case .canvas: return "画面描摹"
@@ -19,9 +22,10 @@ enum VectorBucket {
         }
     }
     enum Problem: LocalizedError {
-        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim
+        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked
         var errorDescription: String? {
             switch self {
+            case .linked: return "联动填色需要同层一条无填充的凸轮廓和一条穿过它的直线，两者均为普通描边。带节点动画时不能固定填色。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
             case .seed: return "请点选远离边线的区域内部。"
@@ -100,7 +104,7 @@ enum VectorBucket {
     static func sample(layerID:UUID,seed:Vec2,time:Double,in p:Project) throws -> (index:Int,color:String,matches:Int) {
         let (i,_) = try destination(layerID,time:time,in:p,changeTopology:false)
         guard VectorPointAnimation.valid(seed), let art = p.layers[i].vectorArt(at:time),
-              let index = try hit(art,seed,rejectStroke:true) else { throw Problem.seed }
+              let index = try hit(art.resolvingBucketRegions(),seed,rejectStroke:true) else { throw Problem.seed }
         guard let value = solid(art.shapes[index]) else { throw Problem.protected }
         return (index,art.shapes[index].fillHex,art.shapes.filter{solid($0) == value}.count)
     }
@@ -147,9 +151,25 @@ enum VectorBucket {
     @discardableResult static func apply(layerID: UUID, seed: Vec2, gap: Double, color: String,
                                          mode: Mode = .trace, time: Double = 0,
                                          in p: inout Project) throws -> Int {
-        guard VectorPointAnimation.valid(seed), (0...16).contains(gap), srgb(color),
-              !mode.isRecolor || gap == 0 else { throw Problem.input }
-        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor)
+        guard VectorPointAnimation.valid(seed), (0...16).contains(gap),
+              mode == .bake ? color.isEmpty : srgb(color),
+              mode.takesGap || gap == 0 else { throw Problem.input }
+        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked)
+        if mode == .bake {
+            guard !p.layers[i].hasPointKeys, p.layers[i].boundBoneIDs.isEmpty,
+                  !p.layers[i].hasCurvers, art.hasBucketRegions else { throw Problem.linked }
+            let resolved = try art.resolvingBucketRegions()
+            guard let slot = try hit(resolved,seed,rejectStroke:true),
+                  art.shapes[slot].bucketRole?.isPaint == true else { throw Problem.seed }
+            var next = art
+            next.shapes[slot] = resolved.shapes[slot]
+            if !next.shapes.contains(where:{ $0.bucketRole?.isPaint == true }) {
+                for n in next.shapes.indices { next.shapes[n].bucketRole = nil }
+            }
+            if next.hasPointLabels { try next.validatePointLabels() }
+            p.layers[i].art = next
+            return next.shapes[slot].commands.count
+        }
         if mode.isRecolor {
             let selection = try sample(layerID:layerID,seed:seed,time:time,in:p)
             let sampleColor = solid(art.shapes[selection.index])
@@ -165,8 +185,11 @@ enum VectorBucket {
             p.layers[i].art = edited
             return count
         }
-        if mode != .canvas, try hit(art,seed,rejectStroke:false) != nil { throw Problem.occupied }
         let filled: VectorArt, count: Int
+        if mode == .linked {
+            return try linkRegion(index:i,seed:seed,color:color,time:time,in:&p)
+        }
+        if mode != .canvas, try hit(art.resolvingBucketRegions(),seed,rejectStroke:false) != nil { throw Problem.occupied }
         if mode == .vector {
             (filled,count) = try BucketTopology(art:art,gap:gap).paint(seed,color)
         } else {
@@ -199,6 +222,64 @@ enum VectorBucket {
         p.layers[i].art = filled
         p.layers[i].bounds = filled.bounds
         return count
+    }
+
+    /// Create a source-bound paint slot without inserting a single point
+    /// into the authored geometry or its animation. Explicit mode only: the
+    /// existing "vector" command continues to produce editable snapshots.
+    private static func linkRegion(index i:Int, seed:Vec2, color:String, time:Double,
+                                   in p:inout Project) throws -> Int {
+        var l = p.layers[i]
+        guard var art = l.art, let sample = l.vectorArt(at:time),
+              !l.hasCurvers, l.boundBoneIDs.isEmpty, !l.hasPointRig,
+              l.weightOverrides?.isEmpty != false, l.pointAnimation?.clothLayout == nil,
+              !art.hasArtTracks, !art.hasInk, !l.hasSmartPaint, !l.hasPoseOffsets
+        else { throw Problem.linked }
+        if art.hasBucketRegions {
+            try art.validateBucketRegions()
+        } else {
+            guard art.shapes.count == 2, !art.hasPointLabels,
+                  art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) }),
+                  let rim = art.shapes.firstIndex(where: { $0.commands.last == .close })
+            else { throw Problem.linked }
+            art.shapes[rim].bucketRole = .rim
+            art.shapes[1-rim].bucketRole = .divider
+        }
+        guard let index = art.shapes.firstIndex(where:{ $0.bucketRole == .divider }),
+              sample.shapes[index].commands.count == 2,
+              case .move(let start) = sample.shapes[index].commands[0],
+              case .line(let end) = sample.shapes[index].commands[1]
+        else { throw Problem.linked }
+        let d = end-start
+        let sign = (seed-start).dot(Vec2(-d.y,d.x))
+        let role:BucketRole = sign > 0 ? .positive : .negative
+        guard sign.isFinite, d.length > 1e-7, abs(sign) > 1e-7*d.length else { throw Problem.seed }
+        guard !art.shapes.contains(where:{ $0.bucketRole == role }) else { throw Problem.occupied }
+        if try hit(sample.resolvingBucketRegions(),seed,rejectStroke:true) != nil { throw Problem.occupied }
+        let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == l.id }
+        let locked = p.paintReadOnlyLayers
+        guard followers.allSatisfy({ j in
+            !locked.contains(p.layers[j].id) && art.shapes.indices.contains(p.layers[j].pathFollow?.shape ?? -1)
+        }) else { throw Problem.overlay }
+        var paint = VectorShape(fillHex:color,commands:[])
+        paint.bucketRole = role
+        art.shapes.insert(paint,at:0)
+        try art.validatePointLabels()
+        if let track = l.pointAnimation {
+            try track.validate(for:sample)
+            var aligned = VectorPointAnimation(art:art)
+            aligned.keys = track.keys
+            try aligned.validate(for:art)
+            l.pointAnimation = aligned
+        }
+        try l.remapPaintScopes { $0+1 }
+        l.art = art
+        guard let view = try l.vectorArt(at:time)?.resolvingBucketRegions(),
+              !view.shapes[0].commands.isEmpty else { throw Problem.linked }
+        guard try hit(view,seed,rejectStroke:true) == 0 else { throw Problem.seed }
+        p.layers[i] = l
+        for j in followers { p.layers[j].pathFollow?.shape += 1 }
+        return view.shapes[0].commands.count
     }
 
     static func compute(_ art: VectorArt, seed: Vec2, gap: Double, color: String) throws -> VectorShape {

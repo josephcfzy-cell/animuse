@@ -109,6 +109,10 @@ private struct MaskStackEditor: View {
                 ForEach(MaskStencil.Operation.allCases,id:\.self) { op in Text(op.label).tag(op) }
             }.pickerStyle(.segmented)
             Toggle("反相",isOn:binding(row,\.inverted))
+            let expand = binding(row,\.expandPixel)
+            Toggle("向外扩一像素",isOn:Binding(get:{ expand.wrappedValue == true },
+                                                 set:{ expand.wrappedValue = $0 ? true : nil }))
+                .accessibilityIdentifier("mask.stack.expandPixel." + row.source.uuidString)
             if vm.project.layer(row.source)?.kind == .vector {
                 let fill = binding(row,\.excludeStrokes)
                 Toggle("排除描边",isOn:Binding(get:{ fill.wrappedValue == true },

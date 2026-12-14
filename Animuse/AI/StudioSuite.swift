@@ -12,7 +12,7 @@ enum StudioSuite {
     - ink_stop: target vector layer, from=shape index and to=anchor command index, both 0-based, value width 0..512, color #RRGGBB or #RRGGBBAA. shape base (static) or key (timed). ink_key: timed reveal, from=shape, x,y visible fractions (0<=x<=y<=1), scaleX width 0..8. Two keys animate. Optional shape serial (连续正写, default)|reverse (连续反写)|parallel (分笔正写)|parallelReverse (分笔反写)|alternate (分笔交替); last 3 require value=stagger 0..0.95 (0 sync). Mode & stagger hold per key. Exact commands only, e.g. 第1秒描边进度 星 0 0到1 线宽 1 分笔交替 错峰 0.4.
     - ink_brush: from=shape, size jitter 0..64 px, x width noise, y color noise both 0..1, to=integer seed 0..1000000, value fps 0..60 (0 freezes); give all six numbers. For timed intensity only set shape key, from,size,x,y,start only; e.g. 第1秒笔刷噪声键 星 0 抖动 3 粗细 0.4 色差 0.2. Do not modify base seed/fps. For clock only: shape clock, from, to integer 0 movement, 1..240 project frames, -1 base rate, e.g. 笔刷噪声节拍 星 0 随动 or 每4帧 or 按秒. ink_edge: from=shape, to=segment command, hint hide|show. Only on explicit deletion: ink_delete: from=shape, shape base or key (timed) and to=anchor, or shape reveal|brush (timed) without to, e.g. 第1秒删除笔刷噪声键 星 0. ink_clear: from=shape, remove entire ink profile.
     - shape_stack: target vector layer, switchTo comma-separated distinct zero-based shape indices OR a comma list of distinct shapeIndex:anchorCommandIndex pairs covering every logical anchor of each chosen shape (closing seam repeats first; no handles). Never mix forms or infer partial paths. shape forward|backward (one step)|front|back|neighbors (stable grouping at rear selected slot). Include entire liquid clusters, never partial. Static changes source indices. hint key with start seconds creates a held painter-order key without changing source indices. shape removeKey with start and no selection only deletes that exact depth key.
-    - vector_bucket: target vector layer, x,y explicitly given target-local seed, color #RRGGBB, value gap 0..16 px. shape omitted = local trace, vector = fill exact curves, visible = trace all visible vector outlines, canvas = trace the current rendered frame on device, recolor = top solid fill only, swatch = all matching solids IN THIS LAYER; recolor/swatch require value 0. Always match requested scope, seed and color; only use canvas when explicitly asked.
+    - vector_bucket: target vector layer, x,y explicitly given target-local seed, color #RRGGBB, value gap 0..16 px. shape omitted = local trace, vector = snapshot exact curves, linked = live fill on one side of a single straight line crossing a convex stroked unfilled contour (联动填色 线稿 40,70 #FBAA32), bake = explicitly freeze the selected linked fill on unanimated art (固定填色 线稿 40,70, omit color). linked and bake require value=0. Never substitute static trace for linked. visible = trace all visible vector outlines, canvas = trace the current rendered frame on device, recolor = top solid fill only, swatch = all matching solids IN THIS LAYER; recolor/swatch require value 0. Always match requested scope, seed and color; only use canvas when explicitly asked.
     - vector_trim: target vector line layer, shape tail (remove a dangling end), cut (remove span between two junctions), weld (join an open end or split a crossing). Only at explicit local x,y and value tolerance 0.5..16 px. Static, changes topology. Never guess or retry a different position.
     - bone_parent: timed, target bone, shape switch with switchTo=new parent bone, world to detach or remove to delete an exact switch. ik_lock: target bone, shape lock|unlock rotation in IK (not FK).
     - layer_transform_group: timed, target primary pivot layer, switchTo comma-separated 1..63 OTHER distinct layers. moveX,moveY world px, rotate ±360 degrees, scaleX uniform 0.05..20. Do not repeat primary. For an explicitly requested marquee instead: shape crossing (相交框选图层) or inside (全含框选图层), required x,y and from,to as opposite design-stage corners in px, target must be hit, omit switchTo. Use only the user’s rectangle and transformation; no guessed coordinates. layer_visible_group: same selection, static hint show|hide.
@@ -149,7 +149,8 @@ enum StudioSuite {
             c.shape = a.shape; c.switchTo = a.switchTo; c.hint = a.hint
         case "vector_bucket":
             guard let mode = VectorBucket.Mode(rawValue:a.shape), abs(a.x) <= 1e6, abs(a.y) <= 1e6,
-                  (0...16).contains(a.value), !mode.isRecolor || a.value == 0, color(a.color) else { return false }
+                  (0...16).contains(a.value), mode.takesGap || a.value == 0,
+                  mode == .bake ? a.color.isEmpty : color(a.color) else { return false }
             c.x = a.x; c.y = a.y; c.value = a.value; c.color = a.color; c.shape = a.shape
         case "vector_trim":
             guard VectorTrim.Mode(rawValue:a.shape) != nil, abs(a.x) <= 1e6, abs(a.y) <= 1e6,
@@ -275,7 +276,7 @@ enum StudioSuite {
                     detail = result.map(String.init).joined(separator:",")
                 }
             case "vector_bucket":
-                failure = "bad bucket"
+                failure = ["linked","bake"].contains(a.shape) ? "bad linked bucket" : "bad bucket"
                 guard let l = StudioActions.exactLayer(a.target,in:p) else { return (t,"no unique layer") }
                 guard let mode = VectorBucket.Mode(rawValue:a.shape) else { return (t,failure) }
                 detail = String(try VectorBucket.apply(layerID:l.id,seed:Vec2(a.x,a.y),gap:a.value,color:a.color,mode:mode,time:t,in:&draft))
@@ -393,6 +394,8 @@ enum StudioSuite {
             return "形状 \(a.switchTo) · \(move) · 新编号 \(fallback)"
         case "vector_bucket":
             guard let mode = VectorBucket.Mode(rawValue:a.shape) else { return fallback }
+            if mode == .linked { return "联动填色 · 局部 (\(a.x), \(a.y)) · \(a.color) · 引用原线，不增加节点；分界线不再贯穿时填色暂隐。" }
+            if mode == .bake { return "固定填色 · 局部 (\(a.x), \(a.y)) · 生成独立路径，停止跟随源线。" }
             let details = mode.isRecolor ? "改动 \(fallback) 个实色填充，不增删节点" : "补缝 \(a.value) px · \(fallback) 条路径命令"
             return "\(mode.title) · 局部 (\(a.x), \(a.y)) · \(a.color) · \(details)"
         case "vector_trim":

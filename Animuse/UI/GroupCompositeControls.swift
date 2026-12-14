@@ -70,6 +70,7 @@ private struct MemberMaskSheet: View {
     @State private var seed: MemberMask.Seed?
     @State private var roles: [UUID:MemberMask.Role]
     @State private var fillSources: Set<UUID>
+    @State private var expandedSources: Set<UUID>
     @State private var addition: UUID?
     @State private var problem = ""
 
@@ -79,6 +80,7 @@ private struct MemberMaskSheet: View {
         let original = draft.target.memberMask?.rules ?? []
         _roles = State(initialValue:Dictionary(original.map { ($0.child,$0.role) },uniquingKeysWith:{ first,_ in first }))
         _fillSources = State(initialValue:Set(original.filter { $0.excludeStrokes == true }.map(\.child)))
+        _expandedSources = State(initialValue:Set(original.filter { $0.expandPixel == true }.map(\.child)))
     }
 
     private var stale: Bool { draft.epoch != vm.documentEpoch || draft.revision != vm.revision }
@@ -86,7 +88,8 @@ private struct MemberMaskSheet: View {
         guard let seed else { return nil }
         let rules = draft.members.compactMap { child in
             roles[child.id].map { MemberMask.Rule(child:child.id,role:$0,
-                                                 excludeStrokes:fillSources.contains(child.id) ? true : nil) }
+                                                 excludeStrokes:fillSources.contains(child.id) ? true : nil,
+                                                 expandPixel:expandedSources.contains(child.id) ? true : nil) }
         }
         return MemberMask(seed:seed,rules:rules)
     }
@@ -96,7 +99,8 @@ private struct MemberMaskSheet: View {
         guard seed == old?.seed else { return true }
         guard let old else { return false }
         return old.rules.count != roles.count || old.rules.contains {
-            roles[$0.child] != $0.role || fillSources.contains($0.child) != ($0.excludeStrokes == true)
+            roles[$0.child] != $0.role || fillSources.contains($0.child) != ($0.excludeStrokes == true) ||
+                expandedSources.contains($0.child) != ($0.expandPixel == true)
         }
     }
 
@@ -141,7 +145,10 @@ private struct MemberMaskSheet: View {
                                 get:{ roles[child.id] },
                                 set:{ role in
                                     roles[child.id] = role
-                                    if role == nil || role == .skip { fillSources.remove(child.id) }
+                                    if role == nil || role == .skip || role?.silhouettes == true {
+                                        fillSources.remove(child.id)
+                                        expandedSources.remove(child.id)
+                                    }
                                     problem = ""
                                 }
                             )) {
@@ -152,6 +159,15 @@ private struct MemberMaskSheet: View {
                                     }
                                 }
                             }.accessibilityIdentifier("composite.memberRole." + child.id.uuidString)
+                            if let role = roles[child.id], role != .skip, !role.silhouettes {
+                                Toggle("向外扩一像素 · " + child.name,isOn:Binding(
+                                    get:{ expandedSources.contains(child.id) },
+                                    set:{ value in
+                                        if value { expandedSources.insert(child.id) } else { expandedSources.remove(child.id) }
+                                        problem = ""
+                                    }
+                                )).accessibilityIdentifier("composite.expandPixel." + child.id.uuidString)
+                            }
                             if child.kind == .vector, let role = roles[child.id], role != .skip {
                                 Toggle("排除描边 · " + child.name,isOn:Binding(
                                     get:{ fillSources.contains(child.id) },

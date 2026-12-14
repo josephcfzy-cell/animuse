@@ -904,8 +904,8 @@ extension Pose {
                     if !item.visible { return true }
                     guard item.maskLayerID != nil else { return false }
                     // This is still bounds-based picking, not a GPU alpha readback.
-                    let hit = MaskStencil.coverage(item.maskStencils) { id in
-                        guard let mask = layerAt(id), let q = depth[id]?.pinhole?.unproject(point) else { return 0 }
+                    let hit = MaskStencil.coverage(item.maskStencils,at:point,pixelStep:1/max(0.01,camera.zoom)) { id,sample in
+                        guard let mask = layerAt(id), let q = depth[id]?.pinhole?.unproject(sample) else { return 0 }
                         var m = layerTransform[id] ?? .identity
                         if mask.kind == .image, let bone = mask.boundBoneIDs.first { m = m * skinMatrix(forBone: bone) }
                         return mask.posedDrawingBounds(self).contains(m.inverted.apply(q)) ? (stencilOpacity[id] ?? 1) : 0
@@ -1007,12 +1007,15 @@ extension Project {
 
     /// Inspection-only fourth view: discard the *copy's* pan/tilt rig,
     /// orbit independently around Z=10, and never key the authored scene.
-    func stereoOrbit(yaw: Double, pitch: Double) throws -> Project {
-        guard (-70...70).contains(yaw), (-55...55).contains(pitch) else { throw Camera3DEdit.Problem.invalid }
+    func stereoOrbit(yaw: Double, pitch: Double, dolly: Double = 0) throws -> Project {
+        guard Camera3DEdit.Channel.orbitYaw.range.contains(yaw),
+              Camera3DEdit.Channel.orbitPitch.range.contains(pitch),
+              Camera3DEdit.Channel.dolly.range.contains(dolly) else { throw Camera3DEdit.Problem.invalid }
         var copy = try stereoView(.center)
         var rig = Camera3D()
         rig.orbitYaw.defaultValue = yaw
         rig.orbitPitch.defaultValue = pitch
+        rig.dolly.defaultValue = dolly
         copy.camera.multiplane?.camera3D = rig
         // An inspection orbit replaces the authored camera. Preserve focus
         // controls, but do not add animation from the discarded 3D rig.
@@ -1024,5 +1027,103 @@ extension Project {
             copy.camera.smartChannels = kept.isEmpty ? nil : kept
         }
         return copy
+    }
+}
+
+// MARK: - Read-only stereo calibration
+
+/// Physical positions in the X/Z plane (metres). A wedge is the horizontal
+/// midline of the camera gate, including roll, not an estimate from image pixels.
+struct StereoGate {
+    let origin, left, right: Vec2
+}
+
+extension Camera3DFrame {
+    fileprivate func axisSample(_ distance: Double) -> (xy: Vec2, z: Double) {
+        (eyeXY + Vec2(forward.x, forward.y) * (distance / metresPerPixel),
+         eyeZ + forward.z * distance)
+    }
+
+    func stereoGate(width: Double, zoom: Double) -> StereoGate {
+        // Draw both cameras to the same optical depth. Coordinates are
+        // relative to the centre of the stage, not each camera's pan.
+        let d = MultiplaneCamera.reference
+        let origin = Vec2((eyeXY.x - width / 2) * metresPerPixel, eyeZ)
+        let mid = origin + Vec2(forward.x, forward.z) * d
+        let radius = Vec2(right.x, right.z) * (d * width / (2 * focalPixels * zoom))
+        return StereoGate(origin: origin, left: mid - radius, right: mid + radius)
+    }
+}
+
+/// No exports, raster readbacks or external files. Test the active rig using
+/// known optical-axis targets, not layer centroids (which break on mesh sheets,
+/// masks and set rotations). This does not certify arbitrary scene visibility.
+struct StereoProbe {
+    struct Sample {
+        let metres: Double
+        let left, right: Vec2?
+        var delta: Vec2? {
+            guard let left, let right else { return nil }
+            return left - right
+        }
+    }
+    let seconds: Double
+    let settings: StereoSettings
+    let samples: [Sample]
+    let gate: StereoGate?
+
+    init(_ project: Project, at time: Double) throws {
+        let width = project.canvasWidth
+        guard time.isFinite, time >= 0, time <= project.duration,
+              width.isFinite, width >= 1 else { throw Camera3DEdit.Problem.invalid }
+        let central = try project.stereoView(.center)
+        let pose = Pose(project: central, time: time)
+        guard let planes = pose.depthPlanes, let config = planes.resolvedLens.stereo,
+              pose.camera.zoom.isFinite, pose.camera.zoom > 0 else { throw StereoSettings.Problem.unavailable }
+        let zoom = pose.camera.zoom, center = pose.camera.center
+        let c = config.convergenceM
+        let distances = Set([MultiplaneCamera.distance(c / 2), c, MultiplaneCamera.distance(c * 2)]).sorted()
+        seconds = time
+        settings = config
+        gate = planes.frame?.stereoGate(width: width, zoom: zoom)
+
+        func offsets(_ eye: StereoEye) -> [Vec2?] {
+            var side = config
+            side.eye = eye
+            if let rig = planes.resolvedLens.camera3D, let frame = planes.frame {
+                let camera = Camera3DFrame(rig: rig, center: center, width: width, time: time, stereo: side)
+                return distances.map { depth in
+                    let point = frame.axisSample(depth)
+                    guard let screen = camera.plane(at: point.z).screen(point.xy) else { return nil }
+                    let value = (screen - center) * zoom
+                    return value.x.isFinite && value.y.isFinite ? value : nil
+                }
+            }
+            return distances.map { Vec2(side.shift(width: width, depth: $0) * zoom, 0) }
+        }
+        let l = offsets(.left), r = offsets(.right)
+        samples = distances.indices.map { Sample(metres: distances[$0], left: l[$0], right: r[$0]) }
+    }
+
+    var summary: String {
+        func f(_ value: Double) -> String {
+            String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), abs(value) < 0.005 ? 0 : value)
+        }
+        var lines = [
+            "双眼视差 · \(f(seconds)) s · \(settings.layout.title) · \(settings.swapEyes ? "交换眼序" : "正常眼序")",
+            "眼距 \(f(settings.baselineMM)) mm · 会聚 \(f(settings.convergenceM)) m",
+            "光轴标靶 · 单眼原画幅 px · 水平偏移 左 / 右 · 左减右"
+        ]
+        for sample in samples {
+            let label = "\(f(sample.metres)) m"
+            if let l = sample.left, let r = sample.right, let d = sample.delta {
+                lines.append("\(label)  \(f(l.x)) / \(f(r.x))  ·  Δx \(f(d.x))  Δy \(f(d.y))")
+            } else {
+                lines.append("\(label)  标靶平面与某眼近乎平行或越过近裁面，无法投影。")
+            }
+        }
+        if settings.baselineMM == 0 { lines.append("眼距为零，两眼机位重合。") }
+        lines.append("只校准当前镜头，不检查素材遮挡、成片像素或导出成功与否。")
+        return lines.joined(separator: "\n")
     }
 }

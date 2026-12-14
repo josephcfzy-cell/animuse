@@ -77,7 +77,7 @@ enum StudioSequence {
 
     private static func refused() -> PlanSpec {
         var result = PlanSpec()
-        result.reply = "请单独指定一种图像序列及色彩配置，如「导出 EXR ACEScg PIZ」「导出所有图层组合 PNG P3 16位」。导入可说「导入 EXR」并手动选文件。"
+        result.reply = "请单独指定一种图像序列及色彩配置，如「导出 EXR ACEScg PIZ」「导出所有图层组合 PNG P3 16位」。EXR 的 sRGB 默认指线性 Rec.709；如需伽马编码请写「非线性 sRGB」。导入可说「导入 EXR」并手动选文件。"
         return result
     }
 
@@ -123,6 +123,59 @@ enum StudioSequence {
         return plan
     }
 
+    // Look only at the next complete token. A global search for P3 used to
+    // match "ziP 32位" after whitespace removal. Deleting arbitrary substrings
+    // could also turn "P ZIP 3" into P3. Longer aliases precede their prefixes.
+    private static let exrCodecs = [
+        ("不压缩","none"), ("无压缩","none"), ("none","none"),
+        ("zips","zips"), ("zip","zip"), ("piz","piz"), ("pxr24","pxr24"), ("b44","b44")
+    ]
+    private static let exrColors = [
+        ("非线性srgb","gamma"), ("srgb（非线性）","gamma"), ("srgb(非线性)","gamma"),
+        ("srgb(gamma-encoded)","gamma"), ("srgb（gamma-encoded）","gamma"),
+        ("gamma-encodedsrgb","gamma"), ("gammasrgb","gamma"), ("gamma","gamma"),
+        ("线性rec.709","srgb"), ("linearrec.709","srgb"), ("rec.709","srgb"), ("rec709","srgb"),
+        ("线性rec.2020","rec2020"), ("linearrec.2020","rec2020"), ("rec.2020","rec2020"), ("rec2020","rec2020"),
+        ("线性p3-d65","p3"), ("linearp3-d65","p3"), ("p3-d65","p3"), ("displayp3","p3"), ("p3","p3"),
+        ("acescg","acescg"), ("线性srgb","srgb"), ("srgb","srgb")
+    ]
+    private static let exrDepths = [
+        ("float32",true), ("32位",true), ("32bit",true), ("32-bit",true), ("全浮点",true),
+        ("half",false), ("16位",false), ("16bit",false), ("16-bit",false), ("半浮点",false)
+    ]
+    private static let plates = ["叠加浮点底片", "合成浮点底片", "浮点底片", "线性底片", "backplate"]
+
+    private static func readEXR(_ options:String, into a:inout ActionSpec) -> Bool {
+        var rest = options[...]
+        var full:Bool?
+        while !rest.isEmpty {
+            // "ZIP sRGB" compacts to "zipsrgb", not the ZIPS codec + "rgb".
+            if let (name,codec) = exrCodecs.first(where: {
+                rest.hasPrefix($0.0) && !($0.0 == "zips" && rest.hasPrefix("zipsrgb"))
+            }) {
+                guard a.switchTo.isEmpty else { return false }
+                a.switchTo = codec
+                rest = rest.dropFirst(name.count)
+                if rest.hasPrefix("压缩") { rest = rest.dropFirst(2) }
+            } else if let (name,profile) = exrColors.first(where: { rest.hasPrefix($0.0) }) {
+                // Preserve the established wire contract: bare "srgb" means
+                // linear Rec.709 primaries; explicit nonlinear sRGB is "gamma".
+                guard a.target.isEmpty else { return false }
+                a.target = profile
+                rest = rest.dropFirst(name.count)
+            } else if let (name,isFloat) = exrDepths.first(where: { rest.hasPrefix($0.0) }) {
+                guard full == nil || full == isFloat else { return false }
+                full = isFloat
+                rest = rest.dropFirst(name.count)
+            } else if let name = plates.first(where: { rest.hasPrefix($0) }) {
+                a.side = "backplate"
+                rest = rest.dropFirst(name.count)
+            } else { return false }
+        }
+        if full == true { a.hint = "float32" }
+        return true
+    }
+
     /// Deliberately narrow offline grammar. Never interpret questions, a
     /// negative sentence or a mixed edit as an instruction to start export.
     static func plan(_ prompt: String) -> PlanSpec? {
@@ -146,7 +199,10 @@ enum StudioSequence {
             result.actions = [a]
             return result
         }
-        if s.contains("psd"), ["导出","输出","存成","保存为","生成","export","render"].contains(where:s.contains) {
+        // Compact "ZIPS Display P3" contains "psd" across two options.
+        // Let the EXR grammar reject an actual second format as a stray token.
+        if s.contains("psd"), !s.contains("exr"),
+           ["导出","输出","存成","保存为","生成","export","render"].contains(where:s.contains) {
             return psdPlan(s)
         }
         let exr = s.contains("exr"), png = s.replacingOccurrences(of:"apng",with:"").contains("png")
@@ -168,7 +224,8 @@ enum StudioSequence {
             a.hint = "still"
             var plan = PlanSpec(); plan.actions = [a]; return plan
         }
-        for token in ["请帮我", "帮我", "请", "导出成", "导出为", "导出", "输出", "存成", "保存成", "保存为", "生成",
+        // Longer phrases first: removing 存成 from 保存成 would leave 保.
+        for token in ["请帮我", "帮我", "请", "导出成", "导出为", "导出", "输出", "保存成", "保存为", "存成", "生成",
                       "导入", "import", "export", "render", "openexr", "exr", "png", "序列帧", "帧序列", "序列", "sequence",
                       "文件", "。", "！", "!", "，", ","] {
             s = s.replacingOccurrences(of: token, with: "")
@@ -177,31 +234,17 @@ enum StudioSequence {
             for word in ["所有图层组合","全部图层组合","各图层组合","按图层组合","alllayercomps","allcomps"] where s.contains(word) {
                 a.text = "allComps"; s = s.replacingOccurrences(of: word, with: "")
             }
-            for (word, profile) in [("acescg", "acescg"), ("displayp3", "p3"), ("p3","p3"),
-                                    ("rec.2020", "rec2020"), ("rec2020","rec2020"), ("rec.709","srgb"),
-                                    ("rec709", "srgb"), ("非线性srgb", "gamma"), ("gamma","gamma"),
-                                    ("线性srgb","srgb"), ("srgb","srgb"), ("不嵌入配置", "untagged"),
-                                    ("不嵌入色彩配置", "untagged"), ("untagged", "untagged")] where s.contains(word) {
-                guard a.target.isEmpty else { return refused() }
-                a.target = profile; s = s.replacingOccurrences(of: word, with: "")
-            }
             if exr {
-                for word in ["叠加浮点底片", "合成浮点底片", "浮点底片", "线性底片", "backplate"] where s.contains(word) {
-                    a.side = "backplate"; s = s.replacingOccurrences(of: word, with: "")
-                }
-                for (word, codec) in [("不压缩","none"), ("无压缩","none"), ("none","none"),
-                                      ("zips","zips"), ("zip","zip"), ("piz","piz"), ("pxr24","pxr24"), ("b44","b44")] where s.contains(word) {
-                    guard a.switchTo.isEmpty else { return refused() }
-                    a.switchTo = codec
-                    s = s.replacingOccurrences(of: word + "压缩", with: "").replacingOccurrences(of: word, with: "")
-                }
-                for word in ["float32", "32位", "32bit", "全浮点"] where s.contains(word) {
-                    a.hint = "float32"; s = s.replacingOccurrences(of: word, with: "")
-                }
-                if a.hint.isEmpty {
-                    for word in ["half", "16位", "16bit", "半浮点"] { s = s.replacingOccurrences(of: word, with: "") }
-                }
+                guard readEXR(s, into:&a) else { return refused() }
+                s = ""
             } else {
+                for (word, profile) in [("displayp3","p3"), ("p3","p3"), ("rec.709","srgb"),
+                                        ("rec709","srgb"), ("线性srgb","srgb"), ("srgb","srgb"),
+                                        ("不嵌入配置","untagged"), ("不嵌入色彩配置","untagged"),
+                                        ("untagged","untagged")] where s.contains(word) {
+                    guard a.target.isEmpty else { return refused() }
+                    a.target = profile; s = s.replacingOccurrences(of: word, with: "")
+                }
                 for word in ["16位", "16bit", "16-bit"] where s.contains(word) {
                     a.hint = "png16"; s = s.replacingOccurrences(of: word, with: "")
                 }

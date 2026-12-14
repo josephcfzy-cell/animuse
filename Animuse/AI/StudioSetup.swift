@@ -36,7 +36,7 @@ extension StudioActions {
             "lanerange","rigturn","rigcontrols","stagenote","reviewnote"].contains(where: { normalized.contains($0) }) { return true }
         if ["针骨","笔迹骨链","矢量画笔","矢量橡皮","曲线变形","曲线拨杆","曲线原轴","共享曲线","曲线共享","整组曲线","关节补片","关节缝补","摄影快门","图层快门","胶片颗粒","立体相机","媒体关联",
             "vectorbrush","curver","jointpatch","filmexposure","stereocamera","motionblur"].contains(where: { normalized.contains($0) }) { return true }
-        if ["形状排序","笔触","动态描边","描边进度","笔刷噪声","线段显隐","隐藏线段","显示线段","矢量填色","油漆桶","父骨",
+        if ["形状排序","笔触","动态描边","描边进度","笔刷噪声","线段显隐","隐藏线段","显示线段","矢量填色","联动填色","固定填色","油漆桶","父骨",
             "ik关节","框选图层","框选多层","多层变换","多层显隐","多层显示","多层隐藏","三维投影","3d投影","多人排练","多人合成",
             "inkstop","meshstage","castdemo","vectorbucket"].contains(where: { normalized.contains($0) }) { return true }
         if ["三维镜头","3d镜头","三维相机","3d相机","camera3d","长链ik","多节ik","ik链","ikchain","点群","点组",

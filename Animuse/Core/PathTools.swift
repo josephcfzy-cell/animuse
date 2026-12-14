@@ -585,6 +585,7 @@ extension VectorArt {
     /// Only explicit links count. Coincidence at a particular frame is never
     /// an instruction to attach another stroke. One knot per shape per link.
     func validatePointLabels() throws {
+        if hasBucketRegions { try validateBucketRegions() }
         guard shapes.count <= 2048 else { throw VectorPointError.limit }
         var shared = [Int:(point:Vec2,count:Int)]()
         var total = 0
@@ -646,5 +647,188 @@ extension VectorArt {
         }
         bounds = VectorArt.computeBounds(shapes)
         try validatePointLabels()
+    }
+}
+
+// MARK: - D15 / linked paint between a contour and a finite divider
+
+/// Source labels, not command offsets. The generated side has no authored
+/// points: moving its original paths is the only way to change its geometry.
+enum BucketRole: String, Codable, Hashable {
+    case rim, divider, positive, negative
+    var isPaint: Bool { self == .positive || self == .negative }
+}
+
+extension VectorArt {
+    var hasBucketRegions: Bool { shapes.contains { $0.bucketRole != nil } }
+
+    /// Positions are deliberately not part of the graph invariant. A moving
+    /// line can leave the contour and come back. Never retarget another line.
+    func validateBucketRegions() throws {
+        guard !hasLiquidShapes, shapes.count <= 2048 else { throw VectorPointError.topology }
+        var seen = Set<BucketRole>()
+        for s in shapes {
+            guard let role = s.bucketRole else { continue }
+            guard seen.insert(role).inserted else { throw VectorPointError.topology }
+            let path = s.commands
+            if role.isPaint {
+                guard path.isEmpty, s.pointRig == nil, s.ink == nil, s.pointJunctions == nil,
+                      s.hiddenAnchors == nil, s.strokeHex == nil, s.strokeWidth == 0
+                else { throw VectorPointError.topology }
+                continue
+            }
+            guard case .move? = path.first else { throw VectorPointError.topology }
+            if role == .divider {
+                guard path.count == 2, case .line = path[1] else { throw VectorPointError.topology }
+            } else {
+                guard (4...130).contains(path.count), path.last == .close else { throw VectorPointError.topology }
+                for c in path.dropFirst().dropLast() {
+                    switch c {
+                    case .line, .quad, .cubic: break
+                    default: throw VectorPointError.topology
+                    }
+                }
+            }
+        }
+        guard seen.contains(.rim), seen.contains(.divider), seen.contains(where: { $0.isPaint })
+        else { throw VectorPointError.topology }
+    }
+
+    /// Called *after* sampling point animation/rigging. An open, tangent or
+    /// ambiguous region is empty for this pose, never frozen or flood-filled.
+    /// Strip the tags in the display copy to avoid applying the operator twice.
+    func resolvingBucketRegions() throws -> VectorArt {
+        guard hasBucketRegions else { return self }
+        try validateBucketRegions()
+        guard let rim = shapes.first(where: { $0.bucketRole == .rim }),
+              let divider = shapes.first(where: { $0.bucketRole == .divider }),
+              case .move(let a) = divider.commands[0], case .line(let b) = divider.commands[1]
+        else { throw VectorPointError.topology }
+        let paths = BucketSlice.solve(rim.commands, from:a, to:b)
+        var result = self
+        for i in shapes.indices {
+            guard let role = shapes[i].bucketRole else { continue }
+            result.shapes[i].bucketRole = nil
+            if role.isPaint { result.shapes[i].commands = paths[role] ?? [] }
+        }
+        return result
+    }
+}
+
+/// Conservative domain: one simple convex Bézier control polygon and a
+/// single directed straight line crossing its perimeter twice. Split only
+/// for display, in parameter space, so cubic handles survive every frame.
+private enum BucketSlice {
+    private struct Piece {
+        var start: Vec2
+        var command: PathCommand
+        var end: Vec2 { command.endPoint ?? start }
+        var controls: [Vec2] {
+            switch command {
+            case let .quad(c,_): return [c]
+            case let .cubic(c,d,_): return [c,d]
+            default: return []
+            }
+        }
+        func split(_ t: Double) -> (Self,Self) {
+            switch command {
+            case let .quad(c,b):
+                let (l,r) = PointEditing.splitQuad(start,c,b,t)
+                return (Self(start:start,command:.quad(control:l.0,to:l.1)),
+                        Self(start:l.1,command:.quad(control:r.0,to:r.1)))
+            case let .cubic(c,d,b):
+                let (l,r) = PointEditing.splitCubic(start,c,d,b,t)
+                return (Self(start:start,command:.cubic(c1:l.0,c2:l.1,to:l.2)),
+                        Self(start:l.2,command:.cubic(c1:r.0,c2:r.1,to:r.2)))
+            default:
+                let q = start.lerp(end,t)
+                return (Self(start:start,command:.line(q)),Self(start:q,command:command))
+            }
+        }
+    }
+
+    /// Reject self-crossings, concave control hulls and doubled-back edges.
+    /// Monotone winding of exactly one turn permits straight collinear spans.
+    private static func convex(_ points: [Vec2]) -> Bool {
+        guard points.count >= 3 else { return false }
+        var turn = 0.0, direction = 0.0
+        for i in points.indices {
+            let a = points[(i+1) % points.count] - points[i]
+            let b = points[(i+2) % points.count] - points[(i+1) % points.count]
+            let angle = atan2(a.x*b.y - a.y*b.x, a.dot(b))
+            guard abs(angle) < Double.pi - 1e-8 else { return false }
+            if abs(angle) <= 1e-9 { continue }
+            if direction == 0 { direction = angle }
+            guard direction * angle > 0 else { return false }
+            turn += angle
+        }
+        return abs(abs(turn) - 2 * Double.pi) < 1e-6
+    }
+
+    static func solve(_ path:[PathCommand], from a:Vec2, to b:Vec2) -> [BucketRole:[PathCommand]] {
+        let delta = b-a, length = delta.length, epsilon = 1e-7
+        guard VectorPointAnimation.valid(a), VectorPointAnimation.valid(b), length > epsilon,
+              case .move(let origin)? = path.first else { return [:] }
+        let axis = delta / length, normal = Vec2(-axis.y,axis.x)
+        func side(_ p:Vec2) -> Double { (p-a).dot(normal) }
+        var segments = [Piece](), hull = [origin], previous = origin
+        for c in path.dropFirst() {
+            let segment = Piece(start:previous,command:c == .close ? .line(origin) : c)
+            let points = segment.controls + [segment.end]
+            guard points.allSatisfy(VectorPointAnimation.valid) else { return [:] }
+            for v in points where hull.last?.distance(to:v) ?? 0 > epsilon { hull.append(v) }
+            if points.contains(where:{ $0.distance(to:previous) > epsilon }) { segments.append(segment) }
+            previous = segment.end
+        }
+        if let last = hull.last, last.distance(to:origin) <= epsilon { hull.removeLast() }
+        guard convex(hull) else { return [:] }
+
+        var runs = [(piece:Piece, positive:Bool)]()
+        // Subdivide only where the control distances straddle zero. A curve
+        // can cross twice even if its two endpoints lie on the same side.
+        var budget = 1024
+        func classify(_ s:Piece, _ depth:Int) -> Bool {
+            budget -= 1
+            guard budget >= 0 else { return false }
+            let offsets = ([s.start]+s.controls+[s.end]).map(side)
+            let signs = offsets.filter { abs($0) > epsilon }.map { $0 > 0 }
+            guard let first = signs.first else { return false }
+            let flips = zip(signs,signs.dropFirst()).filter { $0 != $1 }.count
+            if flips == 0 {
+                runs.append((s,first)); return true
+            }
+            if flips > 1 || abs(side(s.start)) <= epsilon || abs(side(s.end)) <= epsilon {
+                guard depth < 24 else { return false }
+                let (l,r) = s.split(0.5)
+                return classify(l,depth+1) && classify(r,depth+1)
+            }
+            // One sign change in the Bernstein coefficients gives one root.
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<48 {
+                let mid = (lo+hi)/2
+                if (side(s.split(mid).0.end) > 0) == first { lo = mid } else { hi = mid }
+            }
+            let (l,r) = s.split((lo+hi)/2)
+            runs.append((l,first)); runs.append((r,!first))
+            return true
+        }
+        guard segments.allSatisfy({ classify($0,0) }), runs.count > 1 else { return [:] }
+        let starts = runs.indices.filter { runs[$0].positive != runs[($0+runs.count-1)%runs.count].positive }
+        guard starts.count == 2 else { return [:] }
+        var result = [BucketRole:[PathCommand]]()
+        for start in starts {
+            let at = runs[start].piece.start
+            let u = (at-a).dot(axis)
+            guard u >= -epsilon, u <= length+epsilon, abs(side(at)) <= epsilon else { return [:] }
+            var commands = [PathCommand.move(at)]
+            var i = start
+            repeat {
+                commands.append(runs[i].piece.command)
+                i = (i+1) % runs.count
+            } while runs[i].positive == runs[start].positive
+            commands.append(.close)
+            result[runs[start].positive ? .positive : .negative] = commands
+        }
+        return result
     }
 }

@@ -21,7 +21,9 @@ enum StudioDynamicsReadback {
         guard !entries.isEmpty || l.memberMask != nil else { return nil }
         let names = entries.prefix(MaskStencil.limit).map { e -> String in
             let name = p.layer(e.source).map { StudioDiscovery.label($0.name) } ?? "?"
-            return "\(name):\(e.operation.rawValue):\(e.inverted ? "invert" : "normal"):\(e.opacity)" + (e.excludeStrokes == true ? ":fill（排除描边）" : "")
+            return "\(name):\(e.operation.rawValue):\(e.inverted ? "invert" : "normal"):\(e.opacity)"
+                + (e.excludeStrokes == true ? ":fill（排除描边）" : "")
+                + (e.expandPixel == true ? ":expand（外扩一像素）" : "")
         }
         var summary = names.joined(separator:" → ")
         if let policy = l.memberMask {

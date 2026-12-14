@@ -71,3 +71,67 @@ extension StudioChatTests {
         }
     }
 }
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func linkedBucket28() async throws {
+        let before = total, bad = failures.count
+        let ring = VectorShape(fillHex:"#00000000",strokeHex:"#41628A",strokeWidth:4,
+                               commands:Shapes.circle(center:Vec2(60,70),r:42))
+        var edge = ring
+        edge.commands = [.move(Vec2(70,5)),.line(Vec2(70,150))]
+        let art = VectorArt(shapes:[ring,edge])
+        let layer = Layer(name:"线稿",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        var source = Project(name:"联动填色")
+        source.canvasWidth = 240; source.canvasHeight = 160; source.fps = 24; source.duration = 2
+        source.layers = [layer]
+        let prompt = "联动填色 线稿 40,70 #FBAA32"
+        let wire = ##"{"request":"联动填色 线稿 40,70 #FBAA32","actions":[{"preset":"vector_bucket","target":"线稿","x":40,"y":70,"shape":"linked","value":0,"color":"#FBAA32"}]}"##
+        let plan = try PlanParser.parse(wire)
+        let parsed = try await builtin(prompt,source)
+        check(plan.actions == parsed.actions && parsed.actions.count == 1,"D15 linked planner parity")
+        check(StudioActions.checkedModelPlan(plan,prompt:prompt).actions.count == 1,"D15 explicit approved scope")
+        for mismatch in ["原线填色 线稿 40,70 补缝 0 #FBAA32","联动填色 线稿 41,70 #FBAA32",
+                         "联动填色 线稿 40,70 #FBAA33","固定填色 线稿 40,70"] {
+            check(StudioActions.checkedModelPlan(plan,prompt:mismatch).actions.isEmpty,"D15 reject changed scope")
+        }
+        var direct = source
+        try VectorBucket.apply(layerID:layer.id,seed:Vec2(40,70),gap:0,color:"#FBAA32",mode:.linked,in:&direct)
+        check(MohoPreflight.inspect(direct).findings.contains { $0.code == "liveBucket" && $0.level == .limit },
+              "D15 Moho preflight must warn about a live fill")
+        check(MohoPreflight.overlaySummary(direct).contains("联动填色"),"D15 warn before requesting a source")
+        #if ANIMUSE_POINT_RIG_BRIDGE
+        do { _ = try MohoExchange.encode(direct); check(false,"D15 live references must not disappear in Moho") }
+        catch MohoPreflight.LiveBucketError.unsupported { check(true,"D15 safely rejected unsupported link") }
+        do { _ = try MohoOverlay.preview(direct,original:URL(fileURLWithPath:"/unused")); check(false,"D15 unsupported writeback") }
+        catch MohoPreflight.LiveBucketError.unsupported { check(true,"D15 safely rejected unsupported link") }
+        #endif
+        for input in [prompt,"工具调用 "+wire] {
+            let app = AppModel(); app.project = source
+            await app.sendChat(input)
+            guard let pending = app.pendingStudioReview else { check(false,"D15 link preview: \(app.notices)"); continue }
+            check(pending.proposed == direct && app.project == source,"D15 review only")
+            app.finishStudioReview(pending,apply:false)
+            check(!app.history.canUndo && app.project == source,"D15 cancel")
+            await app.sendChat(input)
+            guard let final = app.pendingStudioReview else { check(false,"D15 cannot repeat link"); continue }
+            app.finishStudioReview(final,apply:true)
+            check(app.project == direct && app.lastStudioReceipt?.tools == ["vector_bucket"],"D15 controller commits native link")
+            await app.sendChat("基准点群 线稿 2 偏移 9,0")
+            guard let moved = app.pendingStudioReview else { check(false,"D15 source move: \(app.notices)"); continue }
+            app.finishStudioReview(moved,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(app.project))
+            let sampled = try? VectorBucket.sample(layerID:layer.id,seed:Vec2(74,70),time:0,in:reopened)
+            check(reopened == app.project && sampled?.color == "#FBAA32","D15 source line drives visible region")
+            await app.sendChat("固定填色 线稿 40,70")
+            guard let baked = app.pendingStudioReview else { check(false,"D15 freeze preview: \(app.notices)"); continue }
+            app.finishStudioReview(baked,apply:true)
+            check(app.project.layers[0].art?.hasBucketRegions == false,"D15 explicit freeze")
+            app.undo(); check(app.project == reopened,"D15 undo freeze")
+            app.undo(); check(app.project == direct,"D15 undo movement")
+            app.undo(); check(app.project == source,"D15 undo link")
+        }
+        if bad == failures.count { print("PASS D15 AI: \(total-before) checks via sendChat, exact tool JSON, confirmation, movement, reopened color, freeze and undo") }
+    }
+}
+#endif

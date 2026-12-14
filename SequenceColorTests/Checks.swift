@@ -26,6 +26,7 @@ import Foundation
     }
 
     @MainActor static func main() async throws {
+        verifySequenceGrammar()
         let out = ProjectStore.exportsDirectory
         func file(_ name: String) -> URL { out.appendingPathComponent(name) }
         let width = 31, height = 35

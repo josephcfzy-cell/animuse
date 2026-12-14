@@ -111,9 +111,13 @@ extension StudioPhrases {
             a.shape = ["原线填色":"vector","跨层描摹":"visible","可见层填色":"visible","画面描摹":"canvas"][m[1]] ?? ""
             a.value = Double(m[5]) ?? .nan; a.color = m[6]; return a
         }
-        if let m = match(#"(形状换色|同色替换)\s*"# + name + #"\s+"# + pair + #"\s+(#[A-Fa-f0-9]{6})"#,t) {
+        if let m = match(#"固定填色\s*"# + name + #"\s+"# + pair,t) {
+            a.preset = "vector_bucket"; a.shape = "bake"; a.target = m[1]
+            a.x = Double(m[2]) ?? .nan; a.y = Double(m[3]) ?? .nan; a.value = 0; return a
+        }
+        if let m = match(#"(形状换色|同色替换|联动填色)\s*"# + name + #"\s+"# + pair + #"\s+(#[A-Fa-f0-9]{6})"#,t) {
             a.preset = "vector_bucket"; a.target = m[2]; a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan
-            a.shape = m[1] == "同色替换" ? "swatch" : "recolor"; a.color = m[5]; return a
+            a.shape = m[1] == "同色替换" ? "swatch" : (m[1] == "联动填色" ? "linked" : "recolor"); a.color = m[5]; return a
         }
         if let m = match(#"(裁尾|焊接|切段)\s*"# + name + #"\s+"# + pair + #"\s+容差\s*"# + n,t) {
             a.preset = "vector_trim"; a.target = m[2]; a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan
@@ -218,7 +222,17 @@ extension StudioSuite {
         let trim = a.preset == "vector_trim"
         let mode: String
         switch (a.preset,a.shape) {
-        case ("vector_bucket",""): mode = #"(?:矢量填色|油漆桶|本层描摹|(?<!原线)(?<!可见层)填色|填充|bucket|flood\s*fill)"#
+        case ("vector_bucket",""): mode = #"(?:矢量填色|油漆桶|本层描摹|(?<!原线)(?<!可见层)(?<!联动)(?<!固定)填色|填充|bucket|flood\s*fill)"#
+        case ("vector_bucket","linked"): mode = "联动填色"
+        case ("vector_bucket","bake"):
+            // A freeze removes a live dependency. Require the complete local
+            // command, never just an incidental mention of the word "填色".
+            return valid(a) && prompt.components(separatedBy:CharacterSet(charactersIn:"；;\n")).contains {
+                let exact = $0.trimmingCharacters(in:.whitespacesAndNewlines)
+                let pattern = #"固定填色\s*"# + layer + #"\s+"# + n + #"\s*[,，]\s*"# + n
+                guard let parsed = StudioPhrases.match(pattern,exact) else { return false }
+                return Double(parsed[1]) == a.x && Double(parsed[2]) == a.y
+            }
         case ("vector_bucket","vector"): mode = #"(?:原线填色|vector\s*fill)"#
         case ("vector_bucket","visible"): mode = #"(?:跨层描摹|可见层填色|visible\s*trace)"#
         case ("vector_bucket","canvas"): mode = #"(?:画面描摹|canvas\s*trace)"#
@@ -231,7 +245,7 @@ extension StudioSuite {
         }
         let scope = "(?:" + mode + #"\s*"# + layer + "|" + layer + #"\s*"# + mode + ")"
         let prefix = scope + #"\s+(?:局部|坐标|内点|seed)?\s*[(（]?\s*"# + n + #"\s*[,，]\s*"# + n + #"\s*[)）]?\s+"#
-        let recolor = !trim && (a.shape == "recolor" || a.shape == "swatch")
+        let recolor = !trim && ["recolor","swatch","linked"].contains(a.shape)
         let paint = #"(#[a-f0-9]{6})(?![a-f0-9])"#
         let suffix = trim ? #"(?:容差|tolerance)\s*"# + n + #"(?![0-9.eE])"# :
             (recolor ? paint : #"(?:补缝|gap)\s*"# + n + #"\s+"# + paint)

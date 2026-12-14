@@ -19,6 +19,7 @@ enum MohoExchange {
         var version: Int
         var notes: [String]
         var receipt: MohoPreflight.Receipt?
+        var structure: MohoSourceCounts?
         var shapeCount: Int { project.layers.reduce(0) { $0 + ($1.art?.shapes.count ?? 0) } }
         var pointKeys: Int { project.layers.reduce(0) { $0 + ($1.pointAnimation?.keys.count ?? 0) } }
 
@@ -59,9 +60,50 @@ enum MohoExchange {
     /// become filesystem paths. No referenced assets, scripts or URLs are opened.
     static func load(_ url: URL) throws -> Draft {
         let bytes = try readSource(url)
-        var draft = try decode(bytes, name: url.deletingPathExtension().lastPathComponent)
+        return try sourceDraft(bytes, name: url.deletingPathExtension().lastPathComponent)
+    }
+
+    /// Both explicit import surfaces capture the same metadata. Plain decode
+    /// remains unattached for clean-export previews and generated documents.
+    static func sourceDraft(_ bytes: Data, name: String) throws -> Draft {
+        var draft = try decode(bytes, name: name)
         draft.project.mohoOrigin = PortableMedia.fingerprint(bytes)
+        draft.project.mohoSourceCounts = draft.structure
         return draft
+    }
+
+    /// Count the raw document, not the reconstructed project. In particular a
+    /// ParticleLayer can contain real MeshLayer children; the editor skips that
+    /// subtree. Never follow external references or keep source names or IDs.
+    static func structure(_ doc: Object) -> MohoSourceCounts {
+        let styles = (doc["styles"] as? [Object])?.count
+        var particles = 0, meshes = 0, skipped = 0, other = 0
+        var remaining = 16_384, incomplete = false
+        func visit(_ value: Any?, readable: Bool, depth: Int) {
+            guard let value else { return }
+            guard depth < 48, let children = value as? [Any] else { incomplete = true; return }
+            for child in children {
+                guard remaining > 0 else { incomplete = true; return }
+                remaining -= 1
+                guard let layer = child as? Object else { incomplete = true; continue }
+                let type = layer["type"] as? String
+                let descends: Bool
+                switch type {
+                case "BoneLayer", "GroupLayer", "SwitchLayer": descends = true
+                case "MeshLayer":
+                    meshes += 1
+                    if !readable { skipped += 1 }
+                    descends = false
+                case "ParticleLayer": particles += 1; descends = false
+                case nil: incomplete = true; descends = false
+                default: other += 1; descends = false
+                }
+                visit(layer["layers"], readable: readable && descends, depth: depth + 1)
+            }
+        }
+        visit(doc["layers"], readable: true, depth: 0)
+        return MohoSourceCounts(styles: styles, particles: particles, meshes: meshes,
+                                skippedMeshes: skipped, other: other, incomplete: incomplete)
     }
 
     static func readSource(_ url: URL) throws -> Data {
@@ -86,7 +128,9 @@ enum MohoExchange {
 
     static func decode(_ bytes: Data, name: String) throws -> Draft {
         let (_, doc, version) = try prepared(bytes)
-        return try MohoReader().read(doc, version: version, name: name)
+        var draft = try MohoReader().read(doc, version: version, name: name)
+        draft.structure = structure(doc)
+        return draft
     }
 
     static func prepared(_ bytes: Data, overlay: Bool = false) throws -> (Data, Object, Int) {
@@ -117,6 +161,7 @@ enum MohoExchange {
     }
 
     static func encode(_ project: Project, includeProduction: Bool = false) throws -> Output {
+        try MohoPreflight.checkLiveBuckets(project)
         try ProjectFile.validate(project)
         let writer = MohoWriter(project)
         writer.includeProduction = includeProduction
@@ -130,7 +175,7 @@ enum MohoExchange {
         let bytes = try archive(json)
         var preview = try decode(bytes, name: project.name)
         preview.notes = Array(Set(preview.notes).union(writer.notes)).sorted()
-        preview.receipt = MohoPreflight.inspect(project, includeProduction: includeProduction)
+        preview.receipt = MohoPreflight.inspect(project, includeProduction: includeProduction, output: preview.structure)
         return Output(bytes: bytes, preview: preview)
     }
 

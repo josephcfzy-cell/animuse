@@ -47,6 +47,7 @@ enum StudioDiscovery {
         "检查切换轨":"switches","检查moho切换轨":"switches","inspect switches":"switches",
         "检查ai工具":"capabilities", "检查 ai 工具":"capabilities", "inspect capabilities":"capabilities",
         "检查ai回执":"receipt", "检查 ai 回执":"receipt", "inspect receipt":"receipt",
+        "检查双眼视差":"stereo_probe", "inspect stereo disparity":"stereo_probe",
         "检查摄影设置":"photography", "检查立体相机":"photography", "检查摄影快门":"photography", "inspect photography":"photography",
         "检查曲线变形":"curvers", "inspect curvers":"curvers", "检查关节补片":"patches", "检查关节缝补":"patches", "inspect patches":"patches",
         "检查媒体关联":"media", "外部媒体状态":"media", "inspect media":"media",
@@ -418,6 +419,9 @@ enum StudioDiscovery {
         case "tool_lookup": return StudioToolFinder.report(a.target,project:p)
         case "receipt": return StudioReceipt.none // Controller substitutes a fresh commit receipt, never a model response.
         case "media": return PortableMedia.summary(in:p)
+        case "stereo_probe":
+            do { return try StereoProbe(p,at:playhead).summary }
+            catch { return error.localizedDescription }
         case "photography": return StudioInventory.camera(p).joined(separator:"\n") + "\n这里只检查已保存的参数，不代表已经输出。"
         case "pins": return list(StudioInventory.pins(p),empty:"暂无针骨或笔迹骨链。")
         case "patches":
@@ -502,7 +506,7 @@ enum StudioDiscovery {
             删除关节补片 肘缝
             摄影快门 180度 采样8 颗粒0.15 种子23 相位0 正弦 向下扫描0.5帧
             图层快门 线稿 固定本帧；图层快门 倒影 跟随采样
-            立体相机 基线64 会聚10 左右；关闭立体相机
+            立体相机 基线64 会聚10 左右；检查双眼视差；关闭立体相机
             解除媒体关联 1（单独发送，仅解除关联，不会删除素材）
             基准笔触 星 0:1 宽6 #825AD9；第1秒笔触键 星 0:1 宽12 #FF6633
             描边进度 星 0 0到0；第1秒描边进度 星 0 0到1 线宽 1.2
@@ -513,6 +517,8 @@ enum StudioDiscovery {
             笔刷噪声节拍 星 0 随动（可换成「每4帧」或「按秒」，不重置种子）
             笔刷噪声 星 0 抖动 1 粗细 0.2 色差 0.1 种子 37 帧率 12
             隐藏线段 星 0:1；显示线段 星 0:2
+            联动填色 线稿 40,70 #FBAA32（一个凸轮廓和一条贯穿直线，取点所在侧）
+            固定填色 线稿 40,70（无节点动画时转为独立路径）
             矢量填色 线稿 40,30 补缝 2 #825AD9
             形状排序 星 0,2 置顶
             第1秒切换父骨 花 到 手；第2秒脱离父骨 花

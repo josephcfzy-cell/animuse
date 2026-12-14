@@ -60,6 +60,15 @@ func officialCourseChecks(_ root: URL) throws {
         check(clean.preview.shapeCount == shapes && clean.preview.project.bones.count == bones)
         let overlay = try MohoOverlay.preview(reopened,original:url)
         check(overlay.receipt.changes.isEmpty)
+        if name == "combi.moho" {
+            let recorded = reopened.mohoSourceCounts
+            let rebuilt = clean.preview.receipt?.sourceReview?.output
+            check(recorded?.styles == 12 && recorded?.particles == 1 && recorded?.meshes == 2 && recorded?.skippedMeshes == 1)
+            check(rebuilt?.styles == 0 && rebuilt?.particles == 0 && rebuilt?.meshes == 1)
+            check(clean.preview.receipt?.findings.contains { $0.code == "source.styles" && $0.count == 12 } == true)
+            check(overlay.output.preview.structure == recorded)
+            print("PASS combi: measured raw styles/particles/meshes 12/1/2 -> 0/0/1 clean, 12/1/2 preserving")
+        }
         let originalJSON = try MohoExchange.prepared(MohoExchange.readSource(url)).0
         let overlayJSON = try MohoExchange.prepared(overlay.output.bytes).0
         check(originalJSON == overlayJSON)
@@ -100,7 +109,74 @@ private func patched(_ name: String, _ dest: String, _ edit: (inout Project) thr
     print("PASS overlay \(dest): source hash → edit → pack → reopen → original matched → patched copy → reload → second untouched handoff: \(receipt.changes.count) edits / \(receipt.sampledFrames) channel-frames / \(receipt.preservedJSONBytes) original bytes")
 }
 
+private func sourceStructureChecks() throws {
+    typealias O = MohoExchange.Object
+    let original = try MohoExchange.encode(paperFlight())
+    var doc = try MohoExchange.prepared(original.bytes).1
+    let published = doc["layers"] as! [O]
+    let child: O = ["uuid":UUID().uuidString, "type":"MeshLayer", "name":"PRIVATE_CHILD"]
+    let particles: O = ["uuid":UUID().uuidString, "type":"ParticleLayer", "name":"PRIVATE_PARTICLE","layers":[child]]
+    let other: O = ["uuid":UUID().uuidString, "type":"PRIVATE_UNSUPPORTED", "name":"PRIVATE_OTHER"]
+    doc["layers"] = published + [particles,other]
+    let styles = doc["styles"] as? [O] ?? []
+    doc["styles"] = styles + [["name":"PRIVATE_STYLE_A"], ["name":"PRIVATE_STYLE_B"]]
+    let bytes = try MohoExchange.archive(JSONSerialization.data(withJSONObject:doc))
+    let source = work.appendingPathComponent("Sources.moho")
+    try bytes.write(to:source)
+    let loaded = try MohoExchange.load(source)
+    let attached = try MohoExchange.sourceDraft(bytes,name:"副本")
+    let p = try ProjectFile.decode(JSONEncoder().encode(loaded.project))
+    let counts = p.mohoSourceCounts!
+    check(loaded.project == p && attached.project.mohoSourceCounts == counts && attached.project.mohoOrigin == p.mohoOrigin)
+    check(counts.styles == styles.count + 2 && counts.particles == 1 && counts.meshes > 1)
+    check(counts.other == 1 && counts.skippedMeshes == 1 && !counts.incomplete)
+    let preflight = MohoPreflight.inspect(p)
+    check(preflight.findings.contains { $0.code == "source.styleIdentity" && $0.level == .approximation })
+    check(!preflight.findings.contains { $0.code == "source.styles" })
+    for text in [preflight.summary, MohoPreflight.overlaySummary(p,layerID:p.layers.first?.id)] {
+        check(text.contains("全工程") && text.contains("未读取子树中的网格层 ×1") && !text.contains("重建副本回读"))
+        check(!text.contains(p.mohoOrigin!.sha256) && !text.contains("PRIVATE") && !text.contains("Sources"))
+    }
+    let clean = try MohoExchange.encode(p)
+    let receipt = clean.preview.receipt!
+    check(receipt.sourceReview?.recorded == counts && receipt.sourceReview?.output == clean.preview.structure)
+    check(receipt.sourceReview?.output?.particles == 0 && receipt.sourceReview?.output?.meshes == counts.meshes - 1)
+    check(receipt.findings.contains { $0.code == "source.styles" && $0.count == 2 && $0.level == .omitted })
+    check(receipt.summary.contains("重建副本回读") && !receipt.summary.contains("PRIVATE") && !receipt.verifiedInDesktopMoho)
+    let ticket = UUID()
+    check(!receipt.allowsSave(preview:ticket,reviewed:nil) && !receipt.allowsSave(preview:ticket,reviewed:UUID()))
+    check(receipt.allowsSave(preview:ticket,reviewed:ticket) && original.preview.receipt!.allowsSave(preview:ticket,reviewed:nil))
+    let preserved = try MohoOverlay.preview(p,original:source)
+    check(preserved.output.preview.structure == counts && preserved.output.preview.receipt == nil)
+    let after = try Data(contentsOf:source)
+    check(after == bytes && p == loaded.project)
+    try clean.bytes.write(to:work.appendingPathComponent("Rebuilt.moho"))
+    try preserved.output.bytes.write(to:work.appendingPathComponent("Sources-Copy.moho"))
+    try JSONEncoder().encode(receipt).write(to:work.appendingPathComponent("Sources-Receipt.json"))
+    var legacy = p
+    legacy.mohoSourceCounts = nil
+    let old = try ProjectFile.decode(JSONEncoder().encode(legacy))
+    let unknown = MohoPreflight.inspect(old)
+    check(unknown.summary.contains("未记录原始结构") && !unknown.allowsSave(preview:ticket,reviewed:nil))
+    legacy.mohoSourceCounts = counts
+    legacy.mohoOrigin = nil
+    check(legacy.mohoSourceCounts == nil)
+    legacy.mohoSourceCounts = counts
+    rejected { try ProjectFile.validate(legacy) }
+    legacy = p
+    legacy.mohoSourceCounts = MohoSourceCounts(styles:-1,particles:0,meshes:0,skippedMeshes:0,other:0,incomplete:false)
+    rejected { try ProjectFile.validate(legacy) }
+    legacy.mohoSourceCounts = MohoSourceCounts(styles:0,particles:0,meshes:1,skippedMeshes:2,other:0,incomplete:false)
+    rejected { try ProjectFile.validate(legacy) }
+    let capped = MohoExchange.structure(["layers":[O](repeating:child,count:16_385)])
+    check(capped.incomplete && capped.meshes == 16_384 && capped.styles == nil)
+    let same = MohoPreflight.SourceReview(recorded:counts,output:counts)
+    check(!same.findings.contains { $0.code == "source.styles" })
+    print("PASS Moho source disclosure: saved inventory, clean preview, consent reset, legacy unknown, overlay, private names excluded")
+}
+
 func overlayChecks() throws {
+    try sourceStructureChecks()
     try overlayOrderEndChecks()
     try fractionalOverlayChecks()
     try pointDeformationChecks()

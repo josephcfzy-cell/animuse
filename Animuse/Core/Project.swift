@@ -70,7 +70,10 @@ public struct VectorShape: Codable, Hashable {
     var pointJunctions: [Int:Int]?
     /// Editor visibility only. Never used to omit ink, fills or animation slots.
     var hiddenAnchors: [Int]?
-    var hasPointLabels: Bool { pointJunctions != nil || hiddenAnchors != nil }
+    /// A D15 live region has two ordinary source shapes and at most two
+    /// zero-point paint slots. Roles travel with shapes, not array indices.
+    var bucketRole: BucketRole?
+    var hasPointLabels: Bool { pointJunctions != nil || hiddenAnchors != nil || bucketRole != nil }
     public var opacity: Double
     /// Optional gradient fill (overrides fillHex when present).
     public var gradient: Gradient? {
@@ -109,6 +112,33 @@ public struct VectorArt: Codable, Hashable {
         self.shapes = shapes
         self.bounds = bounds ?? VectorArt.computeBounds(shapes)
     }
+    // A pre-link reader must NOT silently discard empty runtime-only paint
+    // slots or save over their source roles. Keep ordinary art byte-compatible;
+    // require a distinct key only when reconstructing geometry is mandatory.
+    private enum CodingKeys: String, CodingKey { case shapes, linkedShapesV1, bounds }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let live = c.contains(.linkedShapesV1)
+        guard live != c.contains(.shapes) else {
+            throw DecodingError.dataCorruptedError(forKey:.shapes, in:c, debugDescription:"矢量形状记录缺失或重复。")
+        }
+        shapes = try c.decode([VectorShape].self, forKey:live ? .linkedShapesV1 : .shapes)
+        bounds = try c.decode(Rect.self, forKey:.bounds)
+        guard live == hasBucketRegions else {
+            throw DecodingError.dataCorruptedError(forKey:.linkedShapesV1, in:c, debugDescription:"联动填色的源轮廓或分区记录不完整。")
+        }
+        if live { try validateBucketRegions() }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        let live = hasBucketRegions
+        if live { try validateBucketRegions() }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(shapes, forKey:live ? .linkedShapesV1 : .shapes)
+        try c.encode(bounds, forKey:.bounds)
+    }
+
     public var isEmpty: Bool { shapes.isEmpty }
 
     /// Applies an affine transform to every point of every shape.
@@ -797,11 +827,15 @@ struct MaskStencil: Codable, Hashable {
     /// nil on old projects and ordinary stencils. This affects sampling,
     /// never the independently visible artwork or another user's stencil.
     var excludeStrokes: Bool?
+    /// Maximum alpha over the centre and eight adjacent canvas samples.
+    /// Use the silhouette before inversion, opacity and stack operations.
+    /// Optional so pre-expansion archives retain their old byte representation.
+    var expandPixel: Bool?
     /// A resolved layer can receive a complete second expression, not just
     /// intersecting factors. Derived on the render copy; never a file opcode.
     var beginsProduct: Bool = false
     private enum CodingKeys: String, CodingKey {
-        case source, operation, inverted, opacity, excludeStrokes
+        case source, operation, inverted, opacity, excludeStrokes, expandPixel
     }
     var shaderOperation: Float {
         let base: Float
@@ -809,7 +843,15 @@ struct MaskStencil: Codable, Hashable {
         return base + (beginsProduct ? 3 : 0)
     }
 
+    /// Scalar callers already have sampled alpha for each source.
     static func coverage(_ entries: [MaskStencil], sample: (UUID) -> Double) -> Double {
+        coverage(entries,at:.zero,pixelStep:0) { id,_ in sample(id) }
+    }
+
+    /// Hit-testing uses the same ordering as the renderer. The point is in
+    /// projected world coordinates, so sample offsets precede unprojection.
+    static func coverage(_ entries:[MaskStencil], at point:Vec2, pixelStep:Double,
+                         sample:(UUID,Vec2) -> Double) -> Double {
         var product = 1.0
         var value: Double = entries.first?.operation == .add ? 0 : 1
         for e in entries {
@@ -817,7 +859,16 @@ struct MaskStencil: Codable, Hashable {
                 product *= value
                 value = e.operation == .add ? 0 : 1
             }
-            let a = max(0, min(1, sample(e.source)))
+            var alpha = sample(e.source,point)
+            if e.expandPixel == true && pixelStep > 0 && alpha < 1 {
+                for y in -1...1 {
+                    for x in -1...1 where x != 0 || y != 0 {
+                        let offset = Vec2(Double(x)*pixelStep,Double(y)*pixelStep)
+                        alpha = max(alpha,sample(e.source,point + offset))
+                    }
+                }
+            }
+            let a = max(0,min(1,alpha))
             let w = (e.inverted ? 1 - a : a) * e.opacity
             switch e.operation {
             case .add: value += (1 - value) * w
@@ -871,7 +922,10 @@ struct MemberMask: Codable, Hashable {
         var child: UUID
         var role: Role
         var excludeStrokes: Bool?
-        var title: String { role.title + (excludeStrokes == true ? ":排除描边" : "") }
+        var expandPixel: Bool?
+        var title: String {
+            role.title + (excludeStrokes == true ? ":排除描边" : "") + (expandPixel == true ? ":外扩一像素" : "")
+        }
     }
     var seed: Seed
     var rules: [Rule]
@@ -938,6 +992,9 @@ struct MemberMask: Codable, Hashable {
             for rule in policy.rules {
                 guard let slot = index[rule.child], sorted[slot].parentID == folder.id,
                       roles.updateValue(rule,forKey:rule.child) == nil else { throw Problem.rules }
+                if rule.expandPixel == true && (rule.role == .skip || rule.role.silhouettes) {
+                    throw Problem.rules
+                }
                 if rule.excludeStrokes == true && (rule.role == .skip || sorted[slot].kind != .vector) {
                     throw MaskStackEdit.Problem.fillOnly
                 }
@@ -982,9 +1039,9 @@ struct MemberMask: Codable, Hashable {
                     // A - (B union C) = A * (1-B) * (1-C), including
                     // partially transparent overlap. Reset only once per folder.
                     if role == .subtract || role == .groupSubtract {
-                        if !state.black { state.stack.append(MaskStencil(source:source.id,operation:.subtract,excludeStrokes:rule.excludeStrokes)) }
+                        if !state.black { state.stack.append(MaskStencil(source:source.id,operation:.subtract,excludeStrokes:rule.excludeStrokes,expandPixel:rule.expandPixel)) }
                     } else if state.black || !state.stack.isEmpty {
-                        state.stack.append(MaskStencil(source:source.id,excludeStrokes:rule.excludeStrokes))
+                        state.stack.append(MaskStencil(source:source.id,excludeStrokes:rule.excludeStrokes,expandPixel:rule.expandPixel))
                         state.black = false
                     }
                 }
@@ -1024,7 +1081,7 @@ extension Layer {
     mutating func remapStencils(_ transform: (UUID) -> UUID?) {
         if var policy = memberMask {
             policy.rules = policy.rules.compactMap { item in
-                transform(item.child).map { MemberMask.Rule(child:$0,role:item.role,excludeStrokes:item.excludeStrokes) }
+                transform(item.child).map { MemberMask.Rule(child:$0,role:item.role,excludeStrokes:item.excludeStrokes,expandPixel:item.expandPixel) }
             }
             memberMask = policy
         }
@@ -2474,6 +2531,24 @@ public struct FrameClock: Hashable, Sendable {
         + [24,30,60].map { Self(nominal:$0,denominator:1001) }
 }
 
+/// Counts observed in a selected Moho document BEFORE filtering unsupported
+/// hierarchies. This is a local disclosure aid, never file authority or proof
+/// of equivalence. No source object, name, path, script, or asset is retained.
+struct MohoSourceCounts: Codable, Hashable {
+    let styles: Int?         // nil: the source did not expose a usable style list
+    let particles: Int
+    let meshes: Int
+    let skippedMeshes: Int   // MeshLayer descendants of non-traversed containers
+    let other: Int           // layer types outside this reader, excluding particles
+    let incomplete: Bool
+
+    var valid: Bool {
+        let range = 0...1_200_000 // bounded JSON node count in MohoExchange.prepared
+        return [styles ?? 0, particles, meshes, other].allSatisfy(range.contains)
+            && skippedMeshes >= 0 && skippedMeshes <= meshes
+    }
+}
+
 public struct Project: Codable, Hashable {
     /// An editor work area, inclusive at both ends. It is not an export trim,
     /// a master cut or an instruction to start playback on document open.
@@ -2513,7 +2588,11 @@ public struct Project: Codable, Hashable {
     }
     /// Identity only: never the selected Moho file, its URL, or a permission.
     /// The user must explicitly select that same original for patch export.
-    var mohoOrigin: MediaIdentity?
+    var mohoOrigin: MediaIdentity? {
+        didSet { if oldValue != mohoOrigin { mohoSourceCounts = nil } }
+    }
+    /// Optional for documents created before source counts were recorded.
+    var mohoSourceCounts: MohoSourceCounts?
     public var version: Int = 1
     public var name: String
     /// Unused styles remain available after the last drawing is removed.
@@ -3402,6 +3481,9 @@ enum ProjectFile {
             try layer.effects?.validateKeys()
         }
         try project.mohoOrigin?.validate()
+        if let counts = project.mohoSourceCounts, project.mohoOrigin == nil || !counts.valid {
+            throw AudioArrangement.Problem.invalidSource
+        }
         if let range = project.previewRange, !range.valid(clock:project.frameClock,duration:project.duration) {
             throw ReadError.invalidCanvas
         }

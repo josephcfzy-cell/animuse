@@ -74,7 +74,7 @@ sources+=(MeshSceneTests/ProjectCameraFixture.swift StereoDeliveryTests/MeshFixt
 sources+=(MeshSceneTests/MeshDepthFixture.swift StudioChatTests/MeshDepth20.swift)
 sources+=(StudioChatTests/RenderPlan.swift Animuse/Export/{StudioRenderPlan+Resolve,MovieBatchPlan}.swift Animuse/Render/RenderInputs.swift)
 sources+=(Animuse/IO/PortableMediaFiles.swift Animuse/Export/{SequenceColor,SequencePNG}.swift)
-sources+=(StudioChatTests/BitmapRig20.swift LocalRigTests/BitmapFixture.swift Animuse/App/AppModel+LocalRig.swift Animuse/App/AppModel+RigidBind.swift)
+sources+=(StudioChatTests/AutoRig28.swift StudioChatTests/BitmapRig20.swift LocalRigTests/BitmapFixture.swift Animuse/App/AppModel+LocalRig.swift Animuse/App/AppModel+RigidBind.swift)
 sources+=(StudioChatTests/DelayedFK.swift LocalRigTests/DelayedFixture.swift Animuse/App/AppModel+FKFollow.swift)
 sources+=(StudioChatTests/PictureQCProof.swift StudioChatTests/PictureNotesProof.swift Animuse/App/AppModel+PictureQC.swift)
 if [[ -n "${ANIMUSE_TRACK_INPUT:-}" ]]; then

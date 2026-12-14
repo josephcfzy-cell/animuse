@@ -10,6 +10,10 @@ struct StereoDeliverySheet: View {
     @State private var ready = false
     @State private var yaw = 24.0
     @State private var pitch = -12.0
+    @State private var dolly = 0.0
+    @State private var showCalibration = false
+    @State private var probe: StereoProbe?
+    @State private var orbitGate: StereoGate?
     @State private var time = 0.0
     @State private var mode = 0
     @State private var rangeOn = false
@@ -105,9 +109,22 @@ struct StereoDeliverySheet: View {
             if mode == 0 {
                 slider("环绕", $yaw, -70...70, 1, "°")
                 slider("俯仰", $pitch, -55...55, 1, "°")
+                slider("推轨", $dolly, Camera3DEdit.Channel.dolly.range, 0.25, "m")
+                Button("复位环绕镜头") { yaw = 24; pitch = -12; dolly = 0 }
+                    .accessibilityIdentifier("stereo.orbit.reset")
+                if let shot = probe?.gate, let orbitGate {
+                    StereoGateMap(shot: shot, orbit: orbitGate)
+                        .opacity(loading ? 0 : 1).accessibilityHidden(loading)
+                }
+            }
+            if let probe {
+                DisclosureGroup("校准双眼视差", isExpanded: $showCalibration) {
+                    Text(probe.summary).font(.footnote.monospacedDigit()).textSelection(.enabled)
+                        .opacity(loading ? 0 : 1).accessibilityHidden(loading)
+                }.accessibilityIdentifier("stereo.disparity")
             }
         } footer: {
-            Text("四个窗口同步取样。环绕只影响右下窗口，不写入关键帧。工程镜头网格按各眼重新计算顶点和遮挡。预览为缩小的原画幅，不含制式转换或隔行合场。")
+            Text("四个窗口同步取样。环绕和推轨只影响右下窗口，不写入关键帧。工程镜头网格按各眼重新计算顶点和遮挡。预览为缩小的原画幅，不含制式转换或隔行合场。")
         }
     }
 
@@ -131,7 +148,7 @@ struct StereoDeliverySheet: View {
         HStack {
             Text(name).font(.subheadline)
             Slider(value: value, in: range, step: step).accessibilityLabel(name)
-            Text(String(format: step < 1 ? "%.1f" : "%.0f", value.wrappedValue) + unit)
+            Text(String(format: step == 0.25 ? "%.2f" : step < 1 ? "%.1f" : "%.0f", value.wrappedValue) + unit)
                 .font(.caption.monospacedDigit()).frame(minWidth: 55, alignment: .trailing)
         }
     }
@@ -241,7 +258,7 @@ struct StereoDeliverySheet: View {
 
     private struct Monitor: Hashable {
         var settings: StereoSettings
-        var yaw, pitch, seconds: Double
+        var yaw, pitch, dolly, seconds: Double
         var transparent: Bool
         var mode: Int
         var revision: Int
@@ -249,13 +266,13 @@ struct StereoDeliverySheet: View {
     }
 
     private var previewKey: Monitor {
-        Monitor(settings: job.settings, yaw: yaw, pitch: pitch, seconds: Double(frame) / rate,
+        Monitor(settings: job.settings, yaw: yaw, pitch: pitch, dolly: dolly, seconds: Double(frame) / rate,
                 transparent:job.transparent,mode:mode,revision:vm.revision,active: ready && !busy)
     }
 
     @MainActor private func refresh() async {
         let key = previewKey
-        guard key.active else { loading = false; return }
+        guard key.active else { probe = nil; orbitGate = nil; loading = false; return }
         loading = true; previewError = nil
         do {
             try await Task.sleep(nanoseconds: 220_000_000)
@@ -266,18 +283,20 @@ struct StereoDeliverySheet: View {
             }, onCancel: { task.cancel() })
             try Task.checkCancellation()
             guard key == previewKey else { return }
-            views = images.0; orbitError = images.1; loading = false
+            views = images.images; orbitError = images.orbitIssue
+            probe = images.probe; orbitGate = images.orbitGate; loading = false
         } catch is CancellationError { return }
         catch {
             guard !Task.isCancelled, key == previewKey else { return }
-            loading = false; views = []; previewError = error.localizedDescription
+            loading = false; views = []; probe = nil; orbitGate = nil; previewError = error.localizedDescription
         }
     }
 
     private nonisolated static func monitorLayout(_ layout:StereoLayout) -> StereoLayout {
         [.rows,.columns,.checker].contains(layout) ? layout : .anaglyph
     }
-    private nonisolated static func readbacks(_ project: Project, _ key: Monitor) throws -> ([CGImage?],String?) {
+    private nonisolated static func readbacks(_ project: Project, _ key: Monitor) throws
+        -> (images: [CGImage?], orbitIssue: String?, probe: StereoProbe?, orbitGate: StereoGate?) {
         try Task.checkCancellation()
         _ = try FrameDeliveryRecipe.frameCount(project)
         guard let renderer = Renderer.make() else { throw ExportError.noRenderer }
@@ -294,12 +313,16 @@ struct StereoDeliverySheet: View {
         let left = try read(project.stereoView(.left)), right = try read(project.stereoView(.right))
         var samples: [[UInt8]?] = [left,right,nil,nil,nil]
         var orbitIssue: String?
+        var orbitGate: StereoGate?
         if key.mode == 0 {
             samples[2] = try read(project)
             // A diagnostic orbit can cross the film gate independently of
             // production eyes. Preserve the three usable views in that case.
-            do { samples[3] = try read(project.stereoOrbit(yaw:key.yaw,pitch:key.pitch)) }
-            catch is CancellationError { throw CancellationError() }
+            do {
+                let orbit = try project.stereoOrbit(yaw:key.yaw,pitch:key.pitch,dolly:key.dolly)
+                samples[3] = try read(orbit)
+                orbitGate = try? StereoProbe(orbit,at:key.seconds).gate
+            } catch is CancellationError { throw CancellationError() }
             catch { orbitIssue = error.localizedDescription }
         } else if key.mode == 2 {
             samples[4] = try StereoDelivery.combine(left,right,width:w,height:h,layout:monitorLayout(key.settings.layout))
@@ -313,6 +336,49 @@ struct StereoDeliverySheet: View {
                     shouldInterpolate:true,intent:.defaultIntent) else { throw ExportError.renderFailed }
             return image
         }
-        return (images,orbitIssue)
+        try Task.checkCancellation()
+        return (images,orbitIssue,try? StereoProbe(project,at:key.seconds),orbitGate)
+    }
+}
+
+/// +Z points up. Both wedges use a common metre scale and a 10 m optical
+/// distance. A collapsed horizontal gate is possible when the shot rolls 90°.
+private struct StereoGateMap: View {
+    let shot: StereoGate
+    let orbit: StereoGate
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Label("主镜头", systemImage: "circle.fill").foregroundStyle(.blue)
+                Label("环绕", systemImage: "square.fill").foregroundStyle(.orange)
+                Spacer()
+                Text("俯视 · 上方 +Z").foregroundStyle(.secondary)
+            }.font(.caption)
+            Canvas { context, size in
+                let points = [shot.origin, shot.left, shot.right, orbit.origin, orbit.left, orbit.right]
+                let xs = points.map(\.x), zs = points.map(\.y)
+                guard let x0 = xs.min(), let x1 = xs.max(), let z0 = zs.min(), let z1 = zs.max(),
+                      x0.isFinite, x1.isFinite, z0.isFinite, z1.isFinite else { return }
+                let scale = min(max(0, Double(size.width) - 18) / max(1, x1 - x0),
+                                max(0, Double(size.height) - 18) / max(1, z1 - z0))
+                func map(_ p: Vec2) -> CGPoint {
+                    CGPoint(x:size.width / 2 + CGFloat((p.x - (x0+x1)/2) * scale),
+                            y:size.height / 2 - CGFloat((p.y - (z0+z1)/2) * scale))
+                }
+                for (gate, color, round) in [(shot, Color.blue, true), (orbit, Color.orange, false)] {
+                    let eye = map(gate.origin)
+                    var wedge = Path()
+                    wedge.move(to:eye); wedge.addLine(to:map(gate.left))
+                    wedge.addLine(to:map(gate.right)); wedge.closeSubpath()
+                    context.fill(wedge,with:.color(color.opacity(0.11)))
+                    context.stroke(wedge,with:.color(color),lineWidth:1.25)
+                    let marker = CGRect(x:eye.x-3.5,y:eye.y-3.5,width:7,height:7)
+                    context.fill(round ? Path(ellipseIn:marker) : Path(marker),with:.color(color))
+                }
+            }.frame(height:112)
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(Text("镜头俯视图。主镜头深度 \(shot.origin.y, specifier: "%.2f") 米，环绕镜头深度 \(orbit.origin.y, specifier: "%.2f") 米。"))
     }
 }

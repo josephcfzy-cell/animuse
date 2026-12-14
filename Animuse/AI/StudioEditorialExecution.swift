@@ -198,6 +198,15 @@ extension StudioEditorial {
                 policy.rules[index].excludeStrokes = a.shape == "fill" ? true : nil
                 try GroupCompositeEdit.routeMask(target:group.id,policy:policy,in:&draft)
                 detail = "只修改联动来源「\(child.name)」：\(a.shape == "fill" ? "排除描边" : "计入描边")；保留原画和其他规则"
+            case .maskMembers where a.shape == "expand" || a.shape == "unexpand":
+                guard let group = StudioActions.exactLayer(a.target,in:draft),
+                      let child = StudioActions.exactLayer(a.switchTo,in:draft),
+                      child.parentID == group.id, var policy = group.memberMask,
+                      let index = policy.rules.firstIndex(where:{ $0.child == child.id && $0.role != .skip && !$0.role.silhouettes }),
+                      (policy.rules[index].expandPixel == true) != (a.shape == "expand") else { return (t,bad) }
+                policy.rules[index].expandPixel = a.shape == "expand" ? true : nil
+                try GroupCompositeEdit.routeMask(target:group.id,policy:policy,in:&draft)
+                detail = "只修改联动来源「\(child.name)」：\(a.shape == "expand" ? "外扩一像素" : "取消外扩")；保留原画和其他规则"
             case .maskMembers where a.shape == "join":
                 guard let group = StudioActions.exactLayer(a.target,in:draft),
                       let child = StudioActions.exactLayer(a.switchTo,in:draft) else { return (t,bad) }
@@ -207,15 +216,15 @@ extension StudioEditorial {
                 guard let group = StudioActions.exactLayer(a.target,in:draft),
                       let pairs = Self.memberRules(a.switchTo) else { return (t,bad) }
                 var rules = [MemberMask.Rule]()
-                for (name,role,fill) in pairs {
+                for (name,role,fill,expand) in pairs {
                     guard let child = StudioActions.exactLayer(name,in:draft),
                           child.parentID == group.id else { return (t,bad) }
-                    rules.append(MemberMask.Rule(child:child.id,role:role,excludeStrokes:fill ? true : nil))
+                    rules.append(MemberMask.Rule(child:child.id,role:role,excludeStrokes:fill ? true : nil,expandPixel:expand ? true : nil))
                 }
                 let policy = MemberMask.Seed(rawValue:a.shape).map { MemberMask(seed:$0,rules:rules) }
                 try GroupCompositeEdit.routeMask(target:group.id,policy:policy,in:&draft)
                 if let policy {
-                    let edits = pairs.map { "\($0.0):\($0.1.title)" + ($0.2 ? ":排除描边" : "") }.joined(separator:"、")
+                    let edits = zip(pairs,rules).map { "\($0.name):\($1.title)" }.joined(separator:"、")
                     let raw = rules.contains { $0.role.silhouettes } ? "；组轮廓仅取直接子层原始并集，忽略眼睛和组透明度" : ""
                     let post = policy.seed != .stack && !group.maskStencils.isEmpty ? "；整组还会叠加原组蒙版" : ""
                     detail = "替换「\(group.name)」全部联动规则 · \(policy.seed.title) · \(edits)；其余和新增子层按层序接收，保留本层蒙版\(post)\(raw)"

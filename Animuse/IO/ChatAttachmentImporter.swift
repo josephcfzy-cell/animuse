@@ -201,9 +201,10 @@ extension ChatAttachmentImporter {
         var p = project
         switch kind {
         case .moho:
-            let item = try MohoExchange.decode(input.bytes,name:"Moho 副本")
-            p = item.project; p.mohoOrigin = input.stamp
-            return (p,nil,"已按支持范围重建 Moho 副本，外链和脚本未加载。" + (item.notes.isEmpty ? "" : "有 \(item.notes.count) 项兼容性提示。"))
+            let item = try MohoExchange.sourceDraft(input.bytes,name:"Moho 副本")
+            let summary = MohoPreflight.sourceReview(item.project)?.summary ?? ""
+            return (item.project,nil,"已按支持范围重建 Moho 副本，外链和脚本未加载。" + summary
+                    + (item.notes.isEmpty ? "" : "有 \(item.notes.count) 项兼容性提示。"))
         case .psd:
             let (note,id) = try StudioMedia.importPSD(input.bytes,into:&p)
             return (p,id,note)

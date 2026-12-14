@@ -41,6 +41,22 @@ final class StereoDeliveryAcceptanceTests: XCTestCase {
             let right = try centroid(render(camera.stereoView(.right),0,320,180))
             let expected = 160.0 * sqrt(3.0) * 0.24 * 0.15
             XCTAssertEqual(left-right,expected,accuracy:1.2)
+            // A convergence distance of 8 m places the near calibration
+            // target on this same 4 m sheet. Compare the inspector with
+            // actual device pixel centroids in both eye orders.
+            for reverse in [false, true] {
+                var calibrated = camera
+                calibrated.camera.multiplane?.stereo?.convergenceM = 8
+                calibrated.camera.multiplane?.stereo?.swapEyes = reverse
+                let probe = try StereoProbe(calibrated,at:0)
+                let near = try XCTUnwrap(probe.samples.first(where:{ $0.metres == 4 }))
+                let expectedDelta = try XCTUnwrap(near.delta)
+                prepare(calibrated)
+                let l = try centroid(render(calibrated.stereoView(.left),0,320,180))
+                let r = try centroid(render(calibrated.stereoView(.right),0,320,180))
+                XCTAssertEqual(l - r, expectedDelta.x,accuracy:1.2)
+                XCTAssertEqual(expectedDelta.y,0,accuracy:1e-7)
+            }
         }
         var job = StereoDelivery(settings:try XCTUnwrap(p.camera.multiplane?.stereo),first:0,last:2)
         let zip = folder.appendingPathComponent("eyes.zip")

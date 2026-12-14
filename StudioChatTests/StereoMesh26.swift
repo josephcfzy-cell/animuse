@@ -47,6 +47,19 @@ extension StudioChatTests {
         }
         vm.finishStudioHandoff(gate,confirm:false)
         check(vm.project == authored && vm.exportRequests.isEmpty && vm.lookupCount == 0,"no unsolicited media/export/network")
+        for prompt in ["检查双眼视差","inspect stereo disparity"] {
+            await vm.sendChat(prompt)
+            guard let card = vm.pendingStudioHandoff, case .inspection(let report) = card.kind else {
+                check(false,"\(prompt) did not open stereo calibration")
+                return
+            }
+            let expected = try StereoProbe(authored,at:vm.currentTime)
+            check(report == expected.summary && report.contains("眼距 400.00") && report.contains("Δx"),
+                  "read-only chat calibration uses both saved camera projections")
+            vm.finishStudioHandoff(card,confirm:false)
+        }
+        check(vm.project == authored && vm.history.undoStack.count == 1 &&
+              vm.exportRequests.isEmpty && vm.lookupCount == 0, "probing writes nothing and performs no lookup")
         await vm.sendChat(StereoMeshFixture.meshPrompt)
         guard let mesh = vm.pendingStudioReview else {
             check(false,"cannot author mesh with stereo enabled: \(vm.notices)")

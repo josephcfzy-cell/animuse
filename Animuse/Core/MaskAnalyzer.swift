@@ -209,3 +209,66 @@ public enum MaskAnalyzer {
         return bones.count
     }
 }
+
+extension MaskAnalyzer {
+    /// Device adapters own the source bitmap. The controller and the inspector
+    /// share an all-or-nothing edit: never hide the source with one actor missing.
+    struct Instances {
+        let masks: [ImageMask]
+        let crop: (ImageMask) -> (png: Data, bounds: Rect)?
+
+        enum Problem: LocalizedError {
+            case source, instance
+            var errorDescription: String? {
+                switch self {
+                case .source: return "请用独立、未绑定且没有动画的原始 PNG 拆分角色。"
+                case .instance: return "有主体无法完整裁切或建骨。未修改原图，请检查轮廓或分张导入。"
+                }
+            }
+        }
+
+        func split(_ source: Layer, in project: inout Project) throws -> [UUID] {
+            guard masks.count > 1, let index = project.layerIndex(source.id),
+                  project.layers[index] == source, source.isStaticRigBitmap(in:project),
+                  source.parentID == nil, source.boundBoneIDs.isEmpty, source.anim.isEmpty,
+                  source.stageLane == nil, source.maskStencils.isEmpty,
+                  !project.layers.contains(where: { $0.maskStencils.contains(where:{ $0.source == source.id }) }),
+                  !project.linkedSceneList.contains(where: { $0.layers.values.contains(source.id) }),
+                  source.visible else { throw Problem.source }
+            var draft = project
+            var ids: [UUID] = []
+            var names = Set(project.layers.map(\.name)), boneNames = Set(project.bones.map(\.name))
+            var serial = 0
+            for mask in masks {
+                guard mask.width > 0, mask.height > 0, mask.width <= Int.max / mask.height,
+                      mask.alpha.count == mask.width * mask.height,
+                      let plan = MaskAnalyzer.analyze(mask.downsampled()),
+                      let image = crop(mask), !image.png.isEmpty, !image.bounds.isEmpty else { throw Problem.instance }
+                repeat { serial += 1 } while names.contains("\(source.name) \(serial)") || boneNames.contains("hips_\(serial)")
+                let name = "\(source.name) \(serial)"
+                names.insert(name)
+                let asset = Asset(name:name,pngBase64:image.png.base64EncodedString())
+                let layer = Layer(name:name,kind:.image,order:source.order,assetID:asset.id,
+                                  pivot:image.bounds.center,bounds:image.bounds,tags:["character","instance"])
+                draft.assets.append(asset)
+                draft.layers.append(layer)
+                guard layer.isStaticRigBitmap(in:draft) else { throw Problem.instance }
+                let start = draft.bones.count
+                let count = MaskAnalyzer.rig(plan,layer:layer,into:&draft,rootName:"hips_\(serial)")
+                guard count > 0, draft.bones.count == start + count else { throw Problem.instance }
+                for i in start..<draft.bones.count {
+                    var bone = draft.bones[i].name
+                    if i != start { bone += "_\(serial)" }
+                    while boneNames.contains(bone) { bone += "_" }
+                    boneNames.insert(bone)
+                    draft.bones[i].name = bone
+                }
+                ids.append(layer.id)
+            }
+            draft.layers[index].visible = false
+            try ProjectFile.validate(draft)
+            project = draft
+            return ids
+        }
+    }
+}

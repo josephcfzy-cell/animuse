@@ -79,8 +79,17 @@ extension ActionApplier {
     /// Platform hook: the iOS app decodes the layer's PNG into an alpha mask (or a Vision person mask);
     /// tests install a synthetic provider. nil → the layer cannot be analysed.
     public static var maskProvider: ((Layer, Project) -> ImageMask?)?
-    /// Platform hook for multi-character images: split the layer into one layer per instance and rig each.
-    public static var multiRigHandler: ((Layer, inout Project) -> Int)?
+    /// Returns *actors*, never the number of bones. Zero means a single
+    /// subject; a failed multi-subject split must not fall back to one rig.
+    public static var multiRigHandler: ((Layer, inout Project) throws -> Int)?
+    static func installInstanceRig(_ read: @escaping (Layer, Project) -> MaskAnalyzer.Instances?) {
+        multiRigHandler = { layer, project in
+            guard let instances = read(layer,project) else { return 0 }
+            guard !instances.masks.isEmpty else { throw MaskAnalyzer.Instances.Problem.instance }
+            guard instances.masks.count > 1 else { return 0 }
+            return try instances.split(layer,in:&project).count
+        }
+    }
     static func isScene(_ name: String) -> Bool { scenePresets.contains(name) }
 
     static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
@@ -370,8 +379,15 @@ extension ActionApplier {
             let layer = a.target.isEmpty ? project.sortedLayers.last { $0.kind == .image } : StudioActions.layer(a.target, in: project)
             guard let l = layer, l.kind == .image || l.kind == .vector else { return (t0, "no image layer") }
             if let multi = multiRigHandler {
-                let n = multi(l, &project)
-                if n > 0 { return (t0, "auto-rig \(n) characters") }
+                var next = project
+                do {
+                    let roles = try multi(l, &next)
+                    if roles > 0 {
+                        let bones = next.bones.count - project.bones.count
+                        project = next
+                        return (t0, "拆分并绑定 \(roles) 个角色 · \(bones) 根骨骼，保留原图并隐藏")
+                    }
+                } catch { return (t0, "cannot split image rig") }
             }
             guard let provider = maskProvider, let mask = provider(l, project) else {
                 return (t0, a.target.isEmpty ? "no image layer" : "cannot read mask")

@@ -39,6 +39,7 @@ enum VectorTrim {
     @discardableResult static func apply(layerID:UUID, seed:Vec2, tolerance:Double, mode:Mode, in p:inout Project) throws -> Int {
         guard VectorPointAnimation.valid(seed), (0.5...16).contains(tolerance) else { throw Problem.input }
         let (index,art) = try VectorBucket.destination(layerID,time:0,in:p,changeTopology:true)
+        guard !art.hasBucketRegions else { throw Problem.linked }
         guard p.layers[index].boundBoneIDs.isEmpty, !p.layers.contains(where: { $0.pathFollow?.guide == layerID })
         else { throw Problem.overlay }
         let graph = try BucketTopology(art:art,gap:0)

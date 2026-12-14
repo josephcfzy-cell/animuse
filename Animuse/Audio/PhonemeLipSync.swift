@@ -81,7 +81,7 @@ enum PhonemeLipSync {
 enum MaskProvider {
     /// One mask per subject: Vision foreground instances (iOS 17+), else connected components of the alpha.
     static func instanceMasks(_ image: CGImage) -> [ImageMask] {
-        if let list = foregroundInstanceMasks(image), list.count > 1 { return list }
+        if let list = foregroundInstanceMasks(image) { return list }
         let (rgba, width, height) = rgbaBytes(image, maxSide: 128)
         guard !rgba.isEmpty else { return [] }
         let alpha = ImageMask.fromRGBA(rgba, width: width, height: height)
@@ -98,7 +98,11 @@ enum MaskProvider {
             guard let observation = request.results?.first, observation.allInstances.count > 1 else { return nil }
             var out: [ImageMask] = []
             for inst in observation.allInstances {
-                if let buffer = try? observation.generateScaledMaskForImage(forInstances: [inst], from: handler), let m = maskFrom(buffer) { out.append(m) }
+                // Vision found several actors. A partial result is not a
+                // single-actor photo; fail closed rather than silently drop one.
+                guard let buffer = try? observation.generateScaledMaskForImage(forInstances:[inst],from:handler),
+                      let m = maskFrom(buffer) else { return [] }
+                out.append(m)
             }
             return out
         } catch {
@@ -137,7 +141,29 @@ enum MaskProvider {
         return (cg, rect)
     }
 
+    static func instances(_ image: CGImage, masks: [ImageMask], for layer: Layer) -> MaskAnalyzer.Instances {
+        let width = Double(image.width), height = Double(image.height)
+        let scale = min(layer.bounds.width / width, layer.bounds.height / height)
+        let ox = layer.bounds.center.x - width * scale / 2
+        let oy = layer.bounds.center.y - height * scale / 2
+        return MaskAnalyzer.Instances(masks:masks) { mask in
+            guard let (cg, crop) = croppedInstance(image,mask:mask),
+                  let png = Exporter.pngData(cg) else { return nil }
+            let bounds = Rect(minX:ox + crop.minX * scale, minY:oy + (height-crop.maxY) * scale,
+                              maxX:ox + crop.maxX * scale, maxY:oy + (height-crop.minY) * scale)
+            return (png,bounds)
+        }
+    }
+
     static func install() {
+        // Install both adapters at launch. A chat-only session need not visit
+        // the layer inspector before its first two-character request.
+        ActionApplier.installInstanceRig { layer, project in
+            guard layer.kind == .image, let aid = layer.assetID,
+                  let asset = project.assets.first(where: { $0.id == aid }),
+                  let image = VectorRasterizer.image(fromBase64: asset.pngBase64) else { return nil }
+            return instances(image,masks:instanceMasks(image),for:layer)
+        }
         ActionApplier.maskProvider = { layer, project in
             guard layer.kind == .image, let aid = layer.assetID, let asset = project.assets.first(where: { $0.id == aid }),
                   let image = VectorRasterizer.image(fromBase64: asset.pngBase64) else { return nil }

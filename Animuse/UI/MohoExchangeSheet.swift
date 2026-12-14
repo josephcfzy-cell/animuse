@@ -36,6 +36,7 @@ struct MohoExchangeSheet: View {
     @State private var includeProduction = false
     @State private var pickOverlay = false
     @State private var consentOverlay = false
+    @State private var reviewedRebuild: UUID?
     @State private var overlay: MohoOverlay.Receipt?
 
     var body: some View {
@@ -170,6 +171,12 @@ struct MohoExchangeSheet: View {
                     .font(.footnote).foregroundStyle(.orange)
             }
         }
+        if file == nil, let history = MohoPreflight.sourceReview(item.project) {
+            Section("原件与本地可编辑范围") {
+                Text(history.summary).font(.footnote).foregroundStyle(.orange)
+                    .accessibilityIdentifier("moho.exchange.sourceCounts")
+            }
+        }
         if let receipt = item.receipt {
             Section("交换前检查 · 当前工程") {
                 Text(receipt.summary).font(.footnote)
@@ -185,10 +192,23 @@ struct MohoExchangeSheet: View {
                 Text("实验性 .moho 导出。这里只验证了 Animuse 的回读，不代表已通过桌面 Moho 互开验证。")
                     .font(.footnote).foregroundStyle(.orange)
                 Text("包含隐藏矢量层、动作内容、名称与时间标记。分享前请检查。").font(.footnote)
-                Button(overlay == nil ? "另存为 .moho…" : "确认差异，另存为回写副本…") { if current() { saving = true } }
-                    .accessibilityIdentifier("moho.exchange.save")
+                let ticket = request
+                if item.receipt?.sourceReview != nil {
+                    Toggle("已核对上述限制，仍要另存普通重建副本", isOn: Binding(
+                        get: { reviewedRebuild == ticket },
+                        set: { if request == ticket { reviewedRebuild = $0 ? ticket : nil } }
+                    ))
+                    .accessibilityIdentifier("moho.exchange.reviewRebuild")
+                }
+                Button(overlay == nil ? "另存为 .moho…" : "确认差异，另存为回写副本…") {
+                    guard request == ticket, current(),
+                          item.receipt?.allowsSave(preview: ticket, reviewed: reviewedRebuild) != false else { return }
+                    saving = true
+                }
+                .disabled(item.receipt?.allowsSave(preview: ticket, reviewed: reviewedRebuild) == false)
+                .accessibilityIdentifier("moho.exchange.save")
             } else {
-                Text("仅记录用于核对的文件指纹，不存原件、路径或访问权限。日后回写需重新选择同一原件。").font(.caption)
+                Text("仅记录文件指纹和结构计数，不存原件、路径或访问权限。日后回写需重新选择同一原件。").font(.caption)
                 Text(vm.autoSyncCloud ? "将另建工程；当前已启用 iCloud 自动同步。" : "将另建工程，不覆盖当前工程。")
                     .font(.footnote)
                 Button("新建并打开工程") {
@@ -211,6 +231,7 @@ struct MohoExchangeSheet: View {
     }
 
     private func cancel() {
+        reviewedRebuild = nil
         request = UUID()
         task?.cancel()
         task = nil

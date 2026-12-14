@@ -29,7 +29,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
         case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA")
         case .stamp: return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加8/16/32后缀保比例、256级。color8/16/32原色模式须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
-        case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible 补缝0–16 2–16个局部x,y,#RRGGBB。重着色时补缝为0。")
+        case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible或linked 补缝0–16 2–16个局部x,y,#RRGGBB。重着色和联动时补缝为0。linked须为同一凸轮廓与贯穿直线的两侧各取一个点。")
         case .seam: return ("融合包络","星 1 0,2 12,14 24,3","形状编号 2–32组帧号,融合半径1–128。仅已配置的液态运算，按帧递增。")
         case .alphaRig: return ("轮廓建骨","纹理 布偶 96","角色名前缀 透明度门限1–254。从未绑定的独立PNG估算双足骨架，保留透明留白的位置与比例。")
         case .pins: return ("叠加针场","星 布 120 60,65 140,65 60,105 140,105","针名前缀 半径8–2048 1–8个静止坐标x,y。按序命名，保留原蒙皮。")
@@ -37,7 +37,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .parent: return ("换父序列","道具 4,左手 16,右手 30,-","2–16组帧号,父骨名。减号表示切回根，每次保持世界姿势。")
         case .cage: return ("网格多钉","星 2 2 12 3,2,1 4,5,-1 5,2,1","列数 行数 帧号 2–32组顶点编号,横偏移,纵偏移。同帧写多点。")
         case .effect: return ("骨骼效果驱动","星 手腕 blur 0 24 0 90 0 12","骨名 blur或glow或outline或shadow 首帧 末帧 角度下界 角度上界 最小半径 最大半径。世界角度以度计，钳位后烘焙，最多121帧。")
-        case .matte: return ("分发蒙版","月 星,云 0.8 normal","目标图层名列表 不透明度0–1 normal或invert或fill。以目标参数target指定的源图层追加蒙版，保留旧栈。")
+        case .matte: return ("分发蒙版","月 星,云 0.8 normal","目标图层名列表 不透明度0–1 normal或invert或fill，可在末尾加外扩一像素或expand。以目标参数target指定的源图层追加蒙版，保留旧栈。")
         case .ramp: return ("分段变速","星 0,0 12,18 36,36","3–16组源帧,目标帧。首末不动，分段映射六条变换与透明度轨的键时间。")
         case .orbit: return ("立体运镜","camera 0,0,0,0,60,10 24,25,5,3,50,6","2–16组帧号,水平环绕,垂直环绕,滚转,视角,焦距米。启用三维镜头并按屈光度逐帧移焦，跨度≤600帧。")
         case .stagger: return ("专用层错帧","提示 提示二,提示三 0 12 8","其余层名列表 首帧 每层帧数 错开帧数。支持注记、骨架、无配对声轨的视频和三维层，范围末端不含。")
@@ -124,7 +124,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case parent([(Int,String)])
         case cage(Int,Int,Int,[(Int,Vec2)])
         case effect(String,LayerEffects.Slot,Int,Int,Double,Double,Double,Double)
-        case matte([String],Double,String)
+        case matte([String],Double,String,Bool)
         case ramp([(Int,Int)])
         case orbit([(Int,[Double])])
         case notes(Int,Int,Int,String)
@@ -218,10 +218,10 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             }
             return .stamp(StampInput(source:w[0],channel:channel,edge:edge,recipe:recipe,points:points,forces:forces))
         case .paint:
-            try need((4...18).contains(w.count) && ["vector","visible","recolor"].contains(w[0]))
+            try need((4...18).contains(w.count) && ["vector","visible","recolor","linked"].contains(w[0]))
             guard let mode = VectorBucket.Mode(rawValue:w[0]) else { throw Problem.format }
             let gap = try num(w[1],0...16)
-            try need(mode != .recolor || gap == 0)
+            try need((mode.takesGap || gap == 0) && (mode != .linked || w.count == 4))
             let seeds:[(Vec2,String)] = try w.dropFirst(2).map {
                 let v = try csv($0,3)
                 return try (Vec2(num(v[0]),num(v[1])),color(v[2]))
@@ -273,11 +273,12 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             let r = (slot == .glow || slot == .outline ? 0.1 : 0)...slot.limit
             return try .effect(w[0],slot,f,l,lo,hi,num(w[6],r),num(w[7],r))
         case .matte:
-            try need(w.count == 3 && ["normal","invert","fill"].contains(w[2]))
+            try need((w.count == 3 || (w.count == 4 && ["expand","外扩一像素"].contains(w[3]))) &&
+                     ["normal","invert","fill"].contains(w[2]))
             let names = w[0].components(separatedBy:",")
             try need((2...16).contains(names.count) && names.allSatisfy(StudioSuite.validName) &&
                      !names.contains(a.target) && Set(names).count == names.count)
-            return try .matte(names,num(w[1],0...1),w[2])
+            return try .matte(names,num(w[1],0...1),w[2],w.count == 4)
         case .ramp:
             try need((3...16).contains(w.count))
             let knots:[(Int,Int)] = try w.map {
@@ -523,16 +524,16 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
                 }
                 try draft.changeLayerEffect(art.id,at:clock.seconds(f)) { $0 = fx }
                 report = "\(driver) → \(slot.label) · \(frames.count) 个可编辑键"
-            case let .matte(names,opacity,mode):
+            case let .matte(names,opacity,mode,expanded):
                 let source = try layer(a.target)
                 let entry = MaskStencil(source:source.id,operation:.add,inverted:mode == "invert",
-                                        opacity:opacity,excludeStrokes:mode == "fill" ? true : nil)
+                                        opacity:opacity,excludeStrokes:mode == "fill" ? true : nil,expandPixel:expanded ? true : nil)
                 for name in names {
                     let dest = try layer(name)
                     guard !dest.maskStencils.contains(where:{ $0.source == source.id }) else { throw Problem.conflict }
                     try MaskStackEdit.apply(.set(target:dest.id,entries:dest.maskStencils+[entry]),in:&draft)
                 }
-                report = "追加到 \(names.count) 个目标，保留旧蒙版"
+                report = "追加到 \(names.count) 个目标，保留旧蒙版" + (expanded ? "；外扩一像素" : "")
             case .ramp(let knots):
                 let art = try layer(a.target)
                 guard let i = src.layerIndex(art.id), art.stageLane == nil, art.pathFollow == nil, art.smartChannels == nil,

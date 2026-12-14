@@ -51,6 +51,7 @@ extension StudioChatTests {
             } else { check(false,"expected reviewed pressure command from composer") }
         }
         try await maskOpacity28()
+        try await maskExpand28()
         try await imageStamp25(base)
         try await inkKnots25(base)
         for kind in StudioBatchEdit.allCases {
@@ -387,5 +388,72 @@ extension StudioChatTests {
             vm.undo()
             check(vm.project == project,"L09 both masks undo in one step")
         }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func maskExpand28() async throws {
+        var p = Project(name:"外扩")
+        p.canvasWidth = 160; p.canvasHeight = 96; p.duration = 1; p.fps = 24
+        let bounds = Rect(minX:40,minY:20,maxX:110,maxY:76)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#334466",strokeHex:"#EEFFFF",strokeWidth:6,commands:Shapes.rect(bounds))])
+        p.layers = ["月","云","日光","窗","星","夜景"].enumerated().map {
+            Layer(name:$0.element,kind:.vector,order:$0.offset,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        }
+        let source = p.layers[0], target = p.layers[2]
+        let folder = try GroupCompositeEdit.create(name:"天光",members:Array(p.layers.prefix(3).map(\.id)),in:&p)
+        let prompt = "蒙版堆栈 日光 窗 添加:正常:1:外扩一像素；联动组蒙版 天光 隐藏全部 月:隐加:排除描边:外扩一像素,云:豁免"
+        let expected = try PlanParser.parse(#"""
+        {"actions":[
+            {"preset":"mask_stack","target":"日光","switchTo":"窗","text":"add:normal:1:expand"},
+            {"preset":"group_mask_members","target":"天光","shape":"hide","switchTo":"月:addHidden:fill:expand,云:skip"}
+        ]}
+        """#)
+        let local = try await builtin(prompt,p)
+        check(local.actions == expected.actions && expected.actions.count == 2,"L09 mask expansion wire matches local")
+        check(StudioActions.checkedModelPlan(expected,prompt:prompt).actions.count == 2,"L09 accept explicit expansion")
+        let plain = prompt.replacingOccurrences(of:":外扩一像素",with:"")
+        check(StudioActions.checkedModelPlan(expected,prompt:plain).actions.isEmpty,"L09 no expansion by invention")
+        for bad in ["联动组蒙版 天光 隐藏全部 月:豁免:外扩一像素","联动组蒙版 天光 隐藏全部 月:组轮廓隐加:外扩一像素",
+                    "蒙版堆栈 日光 窗 添加:正常:1:外扩一像素:外扩一像素","蒙版堆栈 日光 窗 添加:正常:1:外扩一像素:排除描边"] {
+            let plan = try await builtin(bad,p)
+            check(plan.actions.isEmpty,"L09 refuse unsupported or duplicate option " + bad)
+        }
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat(prompt)
+        guard let trial = vm.pendingStudioReview else { check(false,"L09 expansion preview missing"); return }
+        check(vm.project == p && trial.proposed != p,"L09 mask expansion not committed before confirmation")
+        vm.finishStudioReview(trial,apply:false)
+        check(vm.project == p && !vm.history.canUndo,"L09 mask expansion cancelled cleanly")
+        await vm.sendChat(prompt)
+        guard let review = vm.pendingStudioReview else { check(false,"L09 mask confirmation missing"); return }
+        vm.finishStudioReview(review,apply:true)
+        let opened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let entries = opened.renderOrder.first { $0.id == target.id }?.maskStencils ?? []
+        check(opened == vm.project && opened.layer(source.id)?.art == source.art &&
+              entries.map { $0.expandPixel == true } == [true,true] &&
+              entries.map { $0.excludeStrokes == true } == [true,false],"L09 both masks reopened, original art intact")
+        let report = try editorialInspection("检查蒙版堆栈",in:opened,at:0)
+        check(report.contains("月:隐加:排除描边:外扩一像素") && report.contains(":expand（外扩一像素）"),"L09 expansion readback")
+        for intent in ["取消外扩","外扩一像素"] {
+            await vm.sendChat("联动组蒙版 天光 " + intent + " 月")
+            guard let toggle = vm.pendingStudioReview else { check(false,"L09 missing " + intent); return }
+            vm.finishStudioReview(toggle,apply:true)
+            let changed = vm.project.layer(folder)?.memberMask?.rules
+            check((changed?.first?.expandPixel == true) == (intent == "外扩一像素") && changed?.first?.excludeStrokes == true &&
+                  changed?.last?.role == .skip && vm.project.layer(target.id) == opened.layer(target.id),"L09 single rule toggle " + intent)
+        }
+        check(vm.project == opened,"L09 expansion toggle restores exact project")
+        vm.undo(); vm.undo(); vm.undo()
+        check(vm.project == p && !vm.history.canUndo,"L09 full compound undo")
+        await vm.sendChat("分发蒙版 窗 星,夜景 0.5 invert 外扩一像素")
+        guard let batch = vm.pendingStudioReview else { check(false,"L09 distribute expansion missing"); return }
+        vm.finishStudioReview(batch,apply:true)
+        for name in ["星","夜景"] {
+            let entry = vm.project.layers.first { $0.name == name }?.maskStencils.first
+            check(entry?.expandPixel == true && entry?.inverted == true && entry?.opacity == 0.5,"L09 distribute " + name)
+        }
+        vm.undo()
+        check(vm.project == p,"L09 distribution rollback")
     }
 }

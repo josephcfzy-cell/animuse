@@ -77,7 +77,7 @@ enum StudioSourceAudit {
         for item in findings.prefix(12) {
             lines.append("· " + item.scope + " × " + String(item.count))
         }
-        if !p.isIntegerFrameRate { lines.append("当前为分数帧率，原件覆盖写回要求与原件一致的整数帧率。") }
+        if !p.isIntegerFrameRate { lines.append("当前为分数帧率。保留式回写要求与原件帧率一致；支持 23.976、29.97、59.94，重选原件时再核对。") }
         lines.append("可用「检查Moho原件」查看候选通道。桌面互开需在原厂软件中复核。")
         return lines.joined(separator:"\n")
     }

@@ -3,7 +3,7 @@ import Foundation
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
         ["布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
-         "洋葱皮","曲线组","检查取色","画面描摹","跨层描摹","可见层填色","原线填色",
+         "洋葱皮","曲线组","检查取色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
     }
@@ -15,6 +15,7 @@ extension StudioDynamics {
     沿径进度键 星 1秒 0.7 缓出；删除沿径进度键 星 1秒；解除实时沿径 星
     蒙版堆栈 夜景 月,云 添加:正常:1 减去:反相:0.4
     蒙版堆栈 日光 格一,格二 添加:正常:0.5:排除描边 添加:正常:1
+    蒙版堆栈 日光 格一 添加:正常:1:排除描边:外扩一像素
     清除蒙版堆栈 夜景
     变形网格键 飘带 1秒 2x2 点4 偏移2,1 缓入 绑定 手
     变形网格键 飘带 2秒 2x2 点4 偏移0,2 保持 解绑
@@ -43,6 +44,7 @@ extension StudioDynamics {
     骨骼弹性 跟随 源 主动 全部 0到47帧 错帧2 增益1 质量1 刚度144 阻尼0.6 风0 重力120
     骨骼弹性 跟随 源 主动 旋转 0到47帧 错帧-2 增益1 质量1 刚度0 阻尼1 风0 重力0
     洋葱皮着色 过去 #FF703D 0.35；重置洋葱皮着色 过去
+    联动填色 线稿 40,70 #FBAA32；固定填色 线稿 40,70
     原线填色 线稿 40,30 补缝 2 #825AD9；跨层描摹 线稿 40,30 补缝 2 #825AD9
     画面描摹 线稿 40,30 补缝 2 #825AD9；形状换色 线稿 40,30 #825AD9；同色替换 线稿 40,30 #825AD9
     裁尾 线稿 10,40 容差 3；焊接 线稿 15,40 容差 3；切段 线稿 25,40 容差 3
@@ -139,7 +141,7 @@ extension StudioPhrases {
         }
         if let m = match("蒙版堆栈" + target + list + #"\s+([\p{Han}A-Za-z0-9.:： ]{5,512})"#,t) {
             a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
-            let words = ["添加":"add","减去":"subtract","相交":"intersect","正常":"normal","反相":"invert","排除描边":"fill"]
+            let words = ["添加":"add","减去":"subtract","相交":"intersect","正常":"normal","反相":"invert","排除描边":"fill","外扩一像素":"expand"]
             a.text = m[3].split(separator:" ").map { token in
                 token.split(omittingEmptySubsequences:false) { $0 == ":" || $0 == "：" }.map {
                     words[String($0)] ?? String($0)

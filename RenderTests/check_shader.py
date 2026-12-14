@@ -13,7 +13,13 @@ def run(e,inputs):
 alpha=parse(re.search(r'float outA = (.*?);',shader).group(1))
 outside=parse(re.search(r'float3 outside = (.*?);',shader).group(1))
 terms={int(mode or 0):parse(expr) for mode,expr in re.findall(r'(?:case (\d+)|default): outRGB = (.*?);',shader)}
-assert set(terms)==set(range(6))
+# plus-lighter returns a premultiplied float4 directly: the saturation
+# applies to the alpha channel too, unlike straight-colour source-over.
+# Parse the actual return expression instead of replacing it with a proxy
+# outRGB expression or silently skipping this mode.
+plus_expr = re.search(r"case 3:\s*return (.*?);",shader).group(1)
+plus = parse(re.sub(r"float4\(([0-9]+(?:\.[0-9]+)?)f?\)",r"\1",plus_expr))
+assert set(terms)=={0,1,2,4,5}
 count=0
 for s,d,sa,da in itertools.product([0,.25,.5,.75,1],repeat=4):
     inputs=dict(sc=s*sa,dc=d*da,sa=sa,da=da)
@@ -21,8 +27,15 @@ for s,d,sa,da in itertools.product([0,.25,.5,.75,1],repeat=4):
     a=run(alpha,inputs)
     assert math.isclose(a,1-(1-sa)*(1-da),abs_tol=1e-6)
     for i,blend in enumerate([s,s*d,1-(1-s)*(1-d),min(1,s+d),min(s,d),max(s,d)]):
-        ref=(1-da)*sa*s+(1-sa)*da*d+sa*da*blend
-        result=run(terms[i],inputs)
-        assert math.isclose(result,ref,abs_tol=1e-6) and 0<=result<=a
+        if i == 3:
+            opacity=run(plus,dict(src=sa,d=da))
+            assert math.isclose(opacity,min(1,sa+da),abs_tol=1e-6)
+            ref=min(1,s*sa+d*da)
+            result=run(plus,dict(src=s*sa,d=d*da))
+        else:
+            opacity=a
+            ref=(1-da)*sa*s+(1-sa)*da*d+sa*da*blend
+            result=run(terms[i],inputs)
+        assert math.isclose(result,ref,abs_tol=1e-6) and 0<=result<=opacity
         count+=1
 print('PASS',count,'scalar blend cases (formula check; not Metal execution)')

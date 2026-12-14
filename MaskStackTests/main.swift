@@ -8,6 +8,7 @@ func save(_ p: Project, _ name: String, frames: [Int] = [0]) throws {
     try data.write(to:dir.appendingPathComponent(name + ".animuse"))
     let page = HTMExport.encode(project:restored,audio:nil,options:.init(fps:p.fps))
     precondition(!page.isEmpty)
+    precondition(page.contains("if (step.expandPixel && !optics)") == name.hasPrefix("expanded"))
     try Data(page.utf8).write(to:dir.appendingPathComponent(name + ".html"))
     for frame in frames {
         let svg = try StandaloneSVG.encode(restored,time:Double(frame)/Double(p.fps))
@@ -101,6 +102,61 @@ let stripes = many.layers.prefix(8).map { MaskStencil(source:$0.id) }
 try MaskStackEdit.apply(.set(target:plate.id,entries:stripes),in:&many)
 try save(many,"eight")
 print("PASS MaskStack: edit/clear, legacy, JSON, remap, deletion, undo/redo, self/nested/missing/NaN/invalid PNG rejected, eight sources")
+
+// A one-pixel expansion is per source, in the canvas, before inversion or
+// weighting. Keep the original geometry and group source fully editable.
+do {
+    var m = original
+    var seed = rect("扩边",60,100,0,top:30,bottom:66)
+    seed.anim.x.setKey(time:0,value:0,easing:.linear)
+    seed.anim.x.setKey(time:0.5,value:8)
+    m.layers = [seed,plate]
+    let oldBytes = try JSONEncoder().encode(stable)
+    precondition(!String(decoding:oldBytes,as:UTF8.self).contains("expandPixel"))
+    let edge = MaskStencil(source:seed.id,expandPixel:true)
+    try MaskStackEdit.apply(.set(target:plate.id,entries:[edge]),in:&m)
+    precondition(m.layer(plate.id)?.maskStencils == [edge] && m.layer(seed.id) == seed)
+    // VectorArt bounds include editor padding outside the filled path.
+    let edgePoint = Vec2(seed.bounds.minX - 0.25,seed.bounds.minY - 0.25)
+    let sample: (UUID,Vec2) -> Double = { id,pt in id == seed.id && seed.bounds.contains(pt) ? 0.6 : 0 }
+    precondition(MaskStencil.coverage([edge],at:edgePoint,pixelStep:0.5,sample:sample) == 0.6)
+    precondition(MaskStencil.coverage([edge],at:edgePoint,pixelStep:0.2,sample:sample) == 0)
+    let inverted = MaskStencil(source:seed.id,inverted:true,opacity:0.5,expandPixel:true)
+    precondition(abs(MaskStencil.coverage([inverted],at:edgePoint,pixelStep:0.5,sample:sample) - 0.2) < 1e-8)
+    try save(m,"expanded",frames:[0,6,12])
+    var zoom = m
+    zoom.camera.zoom.setKey(time:0,value:2)
+    try save(zoom,"expandedZoom",frames:[0,6,12])
+    zoom.camera.zoom.setKey(time:0,value:1.5)
+    try save(zoom,"expandedFraction",frames:[0,6,12])
+    zoom.camera.zoom.setKey(time:0,value:3)
+    try save(zoom,"expandedTriple",frames:[0,6,12])
+    try MaskStackEdit.apply(.set(target:plate.id,entries:[.init(source:seed.id,inverted:true,opacity:0.5,expandPixel:true)]),in:&m)
+    try save(m,"expandedInvert",frames:[0,6,12])
+    m = original
+    try MaskStackEdit.apply(.set(target:plate.id,entries:[.init(source:png.id,expandPixel:true)]),in:&m)
+    try save(m,"expandedPNG",frames:[0,6,12])
+    var folder = Layer(name:"联动",kind:.group,order:0)
+    folder.isolatedGroup = true
+    folder.childIDs = [seed.id,plate.id]
+    seed.parentID = folder.id; seed.order = 1; seed.visible = true
+    var red = plate; red.parentID = folder.id
+    m.layers = [folder,seed,red]
+    let bad = MemberMask(seed:.hide,rules:[.init(child:seed.id,role:.skip,expandPixel:true)])
+    expectFailure { try GroupCompositeEdit.routeMask(target:folder.id,policy:bad,in:&m) }
+    let policy = MemberMask(seed:.hide,rules:[.init(child:seed.id,role:.addHidden,excludeStrokes:true,expandPixel:true)])
+    try GroupCompositeEdit.routeMask(target:folder.id,policy:policy,in:&m)
+    let screen = m.renderOrder.first(where:{ $0.id == red.id })
+    precondition(screen?.maskStencils == [.init(source:seed.id,excludeStrokes:true,expandPixel:true)])
+    try save(m,"expandedGroup",frames:[0,6,12])
+    var copy = Project()
+    var board = Clipboard(); board.layers = m.layers
+    let ids = Clipboard.paste(board,into:&copy,layerOffset:.zero,boneOffset:.zero)
+    precondition(ids.count == 3 && copy.layers[0].memberMask?.rules.first?.child == copy.layers[1].id)
+    precondition(copy.layers[0].memberMask?.rules.first?.expandPixel == true)
+    try ProjectFile.validate(copy)
+}
+print("PASS per-source expansion: vector/PNG/animated/zoom/inversion, linked group + stroke exclusion, clipboard and round-trip")
 
 var blend = Project(name:"混合色板")
 blend.canvasWidth = 340; blend.canvasHeight = 60; blend.duration = 1; blend.fps = 24; blend.transparentBackground = true

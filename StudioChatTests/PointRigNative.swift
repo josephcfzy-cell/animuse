@@ -19,6 +19,26 @@ extension StudioChatTests {
             let source = course.appendingPathComponent(name+".moho")
             let original = try MohoExchange.load(source).project
             let originalBytes = try MohoExchange.readSource(source)
+            if name == "combi" {
+                let viewer = AppModel()
+                viewer.project = original
+                viewer.plannerKind = .builtin
+                for query in ["检查Moho兼容性", "检查Moho原件"] {
+                    await viewer.sendChat(query)
+                    guard let ticket = viewer.pendingStudioHandoff,
+                          case .inspection(let text) = ticket.kind else {
+                        check(false, "missing local Moho preflight"); continue
+                    }
+                    check(text.contains("顶层样式 12、粒子层 1、网格层 2")
+                          && text.contains("未读取子树中的网格层 ×1")
+                          && !text.contains("重建副本回读")
+                          && !text.contains(original.mohoOrigin!.sha256)
+                          && !text.contains(name), "W06 recorded scope, no path or predicted style loss")
+                    viewer.finishStudioHandoff(ticket,confirm:false)
+                }
+                check(viewer.project == original && !viewer.history.canUndo && viewer.lookupCount == 0
+                      && viewer.exportRequests.isEmpty && viewer.imported.isEmpty, "W06 preflight has no external side effects")
+            }
             let label = "W06 controller \(name)"
             guard let layer = StudioActions.exactLayer(target,in:original), layer.kind == .vector else {
                 check(false,label+" eligible unique layer"); continue

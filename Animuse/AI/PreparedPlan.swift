@@ -62,6 +62,8 @@ struct PreparedPlan {
         let names = failed.prefix(4).map { ChatPlanner.labels[$0.action.preset] ?? $0.action.preset }
         let guidance: String
         switch failed.first?.status {
+        case "cannot split image rig":
+            guidance = "请使用未绑定、无动画的独立 PNG，并检查每个角色的轮廓。无法完整拆分，原图未改动。"
         case "unknown character":
             guidance = "此角色没有对应的经典造型。请使用动画导演绘制或指定已有图层。"
         case "bad master_insert", "bad master_move", "bad master_move_scene", "bad master_trim", "bad master_audio", "bad master_scene", "bad master_remove", "bad master_split", "bad master_duplicate":
@@ -194,6 +196,8 @@ struct PreparedPlan {
             guidance = "请指定 2–4 位不同演员的头骨并使用未占用的排练名称。可先发送「检查多人排练」。"
         case "bad stack":
             guidance = "请使用未做布尔运算的矢量图层，核对形状编号及排序方向。"
+        case "bad linked bucket":
+            guidance = "请选只有一个无填充凸轮廓和一条贯穿直线的普通线稿层，指定一侧的局部内点。只能固定已有的静态联动填色。"
         case "bad bucket":
             guidance = "请选未绑权重且没有形状键的本地闭合线稿，指定图层局部坐标内点和 0–16 像素的补缝值。"
         case "bad camera3d":

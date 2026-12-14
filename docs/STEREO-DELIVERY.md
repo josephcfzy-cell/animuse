@@ -3,10 +3,16 @@
 ## 一次实际操作
 
 1. 在「属性 → 多平面与景深」分别把前景、主角和背景放在 4、10、25 米。距离继承父组，层序在每个景深平面内保持；开启多平面会改变不同深度之间的遮挡顺序。
-2. 「导出 → 立体摄影机 · 四视图与输出」。同步查看左右眼、主镜头、独立工作区环绕，或切换到双眼 / 红青监看。帧滑块一起更新四个视窗，环绕和俯仰只改变第四窗，不在工程写关键帧。预览是缩小的原画幅，不是隔行或补边之后的最终像素。
+2. 「导出 → 立体摄影机 · 四视图与输出」。同步查看左右眼、主镜头、独立工作区环绕，或切换到双眼 / 红青监看。帧滑块一起更新四个视窗，环绕、俯仰和推轨只改变第四窗，不在工程写关键帧。预览是缩小的原画幅，不是隔行或补边之后的最终像素。
 3. 设置 0–400 毫米眼距、2–100 米零视差距离、眼序和布局。选择「保存立体设置到工程」启用多平面并持久化，单步撤销；「清除」仅删立体设置，不删既有景深、关键帧。未保存的更改也能用来一次性输出。常规编辑和普通导出继续用中央镜头。
 4. AI 编辑命令为 `stereo_set`：target=camera，from=眼距毫米，to=零视差米，shape=pair / sideBySide / topBottom / anaglyph，hint=normal / swap。另有 `stereo_clear`。对 AI 说「打开立体输出」仅打开同一面板；帧号、格式、写文件和分享仍由人确认。
 5. 选择全部或从 0 起、包含末帧的**输出制式时间线**。改变制式会重置范围。点击「确认并导出」。只在本机生成，不自动分享。默认静音，选择 MOV 后可勾选「包含已应用的双声道混音」。支持取消；归档未完成不会变成可分享的文件。
+
+### 校准双眼与机位
+
+- **四视图**：第四窗可独立水平环绕 ±70°、俯仰 ±55°、推轨 −80 到 +1.75 m。正值前推，负值后退。「复位环绕镜头」恢复 24°、−12°、0 m，不修改镜头关键帧或输出参数。主镜头为三维相机时，在四视图下同时显示主镜头和环绕镜头的俯视图。圆点是主机位，方点是环绕机位，取每台镜头光轴前 10 m 处的水平画框截线投影到 X/Z 平面，保留变焦和滚转；它不是场景遮挡图，也不能拖动场景对象。
+- **面板试拍**：「校准双眼视差」使用当前预览帧和暂未保存的设置。**只读对话**：「检查双眼视差」或 `inspect stereo disparity`（`{"preset":"inspect_stage","shape":"stereo_probe"}`）使用工程已保存的设置和播放头时刻。检查结果在本机卡片中，点「完成」后才能继续发送「打开立体输出」。无已保存相机时会提示先设置，不自动打开输出或改变工程。
+- 按会聚距离的一半、原值和两倍在光轴上取标靶，限制在 2–100 m，重复距离仅列一次。读数为原画幅单眼像素，含变焦，未做制式变换。正负号按当前眼序左减右；眼距为零会提示两眼机位重合。标靶平面穿越眼位等退化情况会提示无法投影。标靶只测试镜头，不会推断实际素材的遮挡、观看舒适度或最终输出是否成功。监看面板仍需逐帧检查右眼、左眼与合成结果。
 
 ### 可编辑三维网格
 
@@ -38,4 +44,4 @@ bash Tools/StereoRender/build.sh ./animuse-stereo
 
 Swift 控制器在主机以 librsvg/Cairo 替换 Metal 读回；主机命令行继承[独立 SVG 的限制](FRAME-DELIVERY.md)，透视镜头支持纯色及可投影的渐变矢量路径和矢量蒙版；立体参考工具另外对已验证的工程镜头网格作逐像素逆投影，不支持任意位图或透视下的图层特效。独立图像复验解码 55 张 TIFF 和 53 个 MOV 帧，逐通道比对透明度及颜色，校准近、零、远和蒙版视差，检查两种隔行场序、左右交换、零眼距、打断清理和不覆盖。三维偏轴矩阵另有数值检验。另用 FFmpeg 逐样本核对控制器生成的有声 MOV，覆盖原始帧率、PAL、NTSC 跨段拼接、双声道次序、尾部静音和默认无声导出。实际 iOS Metal / ImageIO / AVFoundation 验收见 [StereoDeliveryAcceptanceTests](../NativeTests/StereoDeliveryAcceptanceTests.swift)。仍需设备测试不同颜色环境下的眼序、性能、交互、长序列内存与取消。不是任意多机位独立可编辑时间线，也不是多实体共享深度缓冲。
 
-参考：[Moho Pro 官方功能](https://moho.lostmarble.com/pages/features)、[Moho 13.5 官方立体渲染说明](https://lostmarble.com/manual/13.5/Moho%20Users%20Manual.pdf#page=402)、[Moho 官方工作区工具](https://www.lostmarble.com/moho/manual/workspace_tools.html)、[Apple QuickTime 视频样本](https://developer.apple.com/documentation/quicktime-file-format/video_sample_description)、[Google 立体布局标记](https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md)。
+参考：[Moho 14 工作区环绕](https://docs.google.com/document/d/1WINyn1cT3LscS1Z5a5E0II7JO34LzfFzPxhReDrzqLE/mobilebasic)、[Moho Pro 官方功能](https://moho.lostmarble.com/pages/features)、[Moho 13.5 官方立体渲染说明](https://lostmarble.com/manual/13.5/Moho%20Users%20Manual.pdf#page=402)、[Moho 官方工作区工具](https://www.lostmarble.com/moho/manual/workspace_tools.html)、[Apple QuickTime 视频样本](https://developer.apple.com/documentation/quicktime-file-format/video_sample_description)、[Google 立体布局标记](https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md)。

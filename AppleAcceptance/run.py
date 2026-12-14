@@ -32,6 +32,7 @@ EXTRA = (
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testTimedDialogueThroughSendChat",
+    "AnimuseNativeTests/AutoRig28AcceptanceTests/testChatCanSplitTwoActorsBeforeAnyInspectorAction",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDraftOwnsPickedMediaBeforeRemovalAndUndo",

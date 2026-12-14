@@ -51,6 +51,15 @@ import Foundation
             let a = Pose(project:l,time:t).depthPlanes!.frame!
             let b = Pose(project:r,time:t).depthPlanes!.frame!
             let m = Pose(project:test,time:t).depthPlanes!.frame!
+            let sample = try StereoProbe(test,at:t)
+            expect(sample.samples.count == 3 && sample.gate != nil)
+            close(sample.gate!.origin.y,m.eyeZ)
+            close(sample.gate!.origin.x,(m.eyeXY.x-160)*m.metresPerPixel)
+            for target in sample.samples {
+                let dx = m.focalPixels * 0.24 * (1/target.metres - 0.1)
+                close(target.left!.x,dx/2); close(target.right!.x,-dx/2)
+                close(target.delta!.x,dx); close(target.delta!.y,0)
+            }
             for z in [4.0,10,25] {
                 let pa = a.plane(at:z), pb = b.plane(at:z), pm = m.plane(at:z)
                 for v in [Vec2(74,51),Vec2(160,90),Vec2(249,143)] {
@@ -73,6 +82,57 @@ import Foundation
         try StereoEdit.clear.apply(to:&test)
         expect(test.camera.multiplane?.camera3D == original)
         rejects { _ = try test.stereoView(.right) }
+    }
+
+    static func calibration(_ p: Project) throws {
+        let original = p
+        let plain = try StereoProbe(p,at:0)
+        expect(plain.samples.map(\.metres) == [5,10,20] && plain.gate == nil)
+        for target in plain.samples {
+            close(target.delta!.x,160 * sqrt(3) * 0.24 * (1 / target.metres - 0.1))
+            close(target.delta!.y,0)
+        }
+        var swapped = p
+        swapped.camera.zoom.setKey(time:0, value:1.5)
+        swapped.camera.multiplane?.stereo?.swapEyes = true
+        let reversed = try StereoProbe(swapped,at:0)
+        for (a,b) in zip(plain.samples,reversed.samples) {
+            close(b.left!.x, a.right!.x * 1.5)
+            close(b.right!.x, a.left!.x * 1.5)
+        }
+        expect(reversed.summary.contains("交换眼序"))
+        var zero = swapped
+        zero.camera.multiplane?.stereo?.baselineMM = 0
+        for c in [2.0,10,100] {
+            zero.camera.multiplane?.stereo?.convergenceM = c
+            let result = try StereoProbe(zero,at:0)
+            expect(result.samples.count == (c == 10 ? 3 : 2))
+            expect(result.samples.allSatisfy { $0.delta == .zero })
+            expect(result.summary.contains("眼距为零"))
+        }
+        for d in [-80.0,-12,0,1,1.75] {
+            let orbit = try p.stereoOrbit(yaw:0,pitch:0,dolly:d)
+            let view = try StereoProbe(orbit,at:0)
+            let gate = view.gate!
+            close(gate.origin.x,0); close(gate.origin.y,d)
+            close(gate.left.x,-10/sqrt(3)); close(gate.right.x,10/sqrt(3))
+            close(gate.left.y,d+10); close(gate.right.y,d+10)
+            close(view.samples[0].delta!.x,plain.samples[0].delta!.x)
+            expect(orbit.layers == original.layers && orbit.assets == original.assets)
+        }
+        for d in [-80.1,1.751,Double.infinity,Double.nan] {
+            rejects { _ = try p.stereoOrbit(yaw:0,pitch:0,dolly:d) }
+        }
+        for t in [-0.1,p.duration+0.01,Double.infinity,Double.nan] {
+            rejects { _ = try StereoProbe(p,at:t) }
+        }
+        rejects { _ = try StereoProbe(scene(),at:0) }
+        var side = try p.stereoOrbit(yaw:45,pitch:0)
+        side.camera.multiplane?.camera3D?.yaw.defaultValue = 45
+        side.camera.multiplane?.stereo?.baselineMM = 0
+        let edge = try StereoProbe(side,at:0)
+        expect(edge.samples.allSatisfy { $0.delta == nil } && edge.summary.contains("无法投影"))
+        expect(original == p && p.camera.multiplane?.camera3D == nil)
     }
 
     static func tryUnwrap(_ v: Vec2?) -> Vec2 { v! }
@@ -110,6 +170,7 @@ import Foundation
         }
         expect(vm.project == p && vm.history.count == 1)
         try optics(p)
+        try calibration(p)
         try await stereoMeshes()
         var job = StereoDelivery(settings:config, first:1, last:3, channels:true)
         vm.renderQueue.isRunning = true

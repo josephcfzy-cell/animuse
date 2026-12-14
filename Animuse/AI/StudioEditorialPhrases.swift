@@ -23,6 +23,7 @@ extension StudioEditorial {
     联动组蒙版 天光 沿用组栈 云:豁免；联动组蒙版 天光 加入 新芽；联动组蒙版 天光 关闭
     联动组蒙版 天光 隐藏全部 月:隐加:排除描边,云:豁免
     联动组蒙版 天光 排除描边 月；联动组蒙版 天光 计入描边 月
+    联动组蒙版 天光 隐藏全部 月:隐加:排除描边:外扩一像素；联动组蒙版 天光 取消外扩 月；联动组蒙版 天光 外扩一像素 月
     联动组蒙版 双窗 隐藏全部 叶丛:组轮廓隐加。组轮廓可添加、隐加、隐减、重置添加或重置隐加。
     逐层角色可选：豁免、添加、隐加、隐减、重置添加、重置隐加；未列出的层自动接收。
     画布尺寸 1920×1080；画布渐变 #101B32 到 #2F7EA1 角度60；画布底色 透明
@@ -50,9 +51,15 @@ extension StudioPhrases {
         let rgb = #"(#[a-fA-F0-9]{6})"#
         func num(_ text:String) -> Double { Double(text) ?? .nan }
         var a = ActionSpec()
-        if let m = match(#"联动组蒙版\s+"# + name + #"\s+(排除描边|计入描边)\s+"# + name,s) {
+        if let m = match(#"联动组蒙版\s+"# + name + #"\s+(排除描边|计入描边|外扩一像素|取消外扩)\s+"# + name,s) {
             a.preset = StudioEditorial.maskMembers.rawValue; a.target = m[1]
-            a.shape = m[2] == "排除描边" ? "fill" : "full"; a.switchTo = m[3]
+            switch m[2] {
+            case "排除描边": a.shape = "fill"
+            case "计入描边": a.shape = "full"
+            case "外扩一像素": a.shape = "expand"
+            default: a.shape = "unexpand"
+            }
+            a.switchTo = m[3]
             return a
         }
         if let m = match(#"联动组蒙版\s+"# + name + #"\s+加入\s+"# + name,s) {
@@ -68,7 +75,9 @@ extension StudioPhrases {
             } else {
                 guard let seed = MemberMask.Seed.allCases.first(where:{ $0.title == m[2] }) else { return nil }
                 a.shape = seed.rawValue
-                a.switchTo = rules.map { $0.0 + ":" + $0.1.rawValue + ($0.2 ? ":fill" : "") }.joined(separator:",")
+                a.switchTo = rules.map {
+                    $0.name + ":" + $0.role.rawValue + ($0.fill ? ":fill" : "") + ($0.expand ? ":expand" : "")
+                }.joined(separator:",")
             }
             return a
         }

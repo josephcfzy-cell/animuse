@@ -78,6 +78,7 @@ final class MohoOverlay {
     }
 
     static func preview(_ project: Project, original url: URL) throws -> Preview {
+        try MohoPreflight.checkLiveBuckets(project)
         let bytes = try MohoExchange.readSource(url)
         guard let stamp = project.mohoOrigin, stamp.bytes == bytes.count,
               PortableMedia.fingerprint(bytes) == stamp else { throw Failure.mismatch }
@@ -94,7 +95,10 @@ final class MohoOverlay {
         let result = try plan.splice.finish()
         let archive = try MohoExchange.archive(result)
         var decoded = try MohoExchange.decode(archive, name: project.name)
-        guard decoded.version == version, decoded.project.layers.map(\.id) == plan.expectedLayerIDs,
+        // Recount the freshly reselected original and the actual patched
+        // bytes. Never trust a saved project inventory to authorize a splice.
+        let sourceCounts = MohoExchange.structure(doc)
+        guard decoded.structure == sourceCounts, decoded.version == version, decoded.project.layers.map(\.id) == plan.expectedLayerIDs,
               decoded.project.duration == project.duration, decoded.project.frameClock == project.frameClock,
               decoded.project.bones.count == project.bones.count else { throw Failure.verification }
         // Channel checks use the editor's original storage indices, not the
@@ -117,6 +121,8 @@ final class MohoOverlay {
         // Clean-writer omissions do not describe this path. Unknown source
         // content remains in the original representation, NOT the preview.
         decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。修改的连续轨按整帧取样，不保留原插值；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
+        decoded.notes.append("原件与回写副本已核对结构计数：" + MohoPreflight.SourceReview.counts(sourceCounts)
+            + "。计数一致不等于全部通道均可编辑。")
         return Preview(output: .init(bytes: archive, preview: decoded), receipt: r)
     }
 
@@ -167,7 +173,7 @@ final class MohoOverlay {
     }
     private func canonical(_ project: Project) throws -> Project {
         var a = project
-        a.mohoOrigin = nil; a.name = ""
+        a.mohoOrigin = nil; a.mohoSourceCounts = nil; a.name = ""
         let ids = Dictionary(uniqueKeysWithValues: zip(a.bones.map(\.id),p.bones.map(\.id)))
         func remap(_ id: UUID) throws -> UUID {
             guard let result = ids[id] else { throw Failure.structure }

@@ -307,62 +307,26 @@ extension AppModel {
         guard let aid = l.assetID, let asset = project.assets.first(where: { $0.id == aid }), let image = VectorRasterizer.image(fromBase64: asset.pngBase64) else { return }
         let masks = MaskProvider.instanceMasks(image)
         guard !masks.isEmpty else { showToast("读不到这张图的透明通道或主体", error: true); return }
-        let oldID = l.id
-        var rigs = 0
-        var newIDs: [UUID] = []
-        mutate { p in
-            if masks.count > 1 {
-                for (i, mask) in masks.enumerated() {
-                    guard let (cg, rect) = MaskProvider.croppedInstance(image, mask: mask) else { continue }
-                    guard let png = UIImage(cgImage: cg).pngData() else { continue }
-                    let a = Asset(name: "\(l.name) \(i + 1)", pngBase64: png.base64EncodedString())
-                    p.assets.append(a)
-                    // Map the crop rect (image pixels, origin bottom-left) into the layer's world bounds.
-                    let fw = Double(image.width), fh = Double(image.height)
-                    let world = l.bounds
-                    let scale = min(world.width / fw, world.height / fh)
-                    let ox = world.center.x - fw * scale / 2, oy = world.center.y - fh * scale / 2
-                    let x0 = ox + rect.minX * scale, x1 = ox + rect.maxX * scale
-                    let y0 = oy + (fh - rect.maxY) * scale, y1 = oy + (fh - rect.minY) * scale
-                    let b = Rect(minX: x0, minY: y0, maxX: x1, maxY: y1)
-                    let nl = Layer(name: "\(l.name) \(i + 1)", kind: .image, order: l.order + i, assetID: a.id, pivot: b.center, bounds: b, tags: ["character", "instance"])
-                    p.layers.append(nl)
-                    newIDs.append(nl.id)
-                    if let plan = MaskAnalyzer.analyze(mask.downsampled(maxSide: 128)) {
-                        rigs += MaskAnalyzer.rig(plan, layer: nl, into: &p, rootName: "hips_\(i + 1)")
-                    }
-                }
-                if let oi = p.layerIndex(oldID) { p.layers[oi].visible = false }
-            } else {
-                if let plan = MaskAnalyzer.analyze(masks[0].downsampled(maxSide: 128)) {
-                    rigs = MaskAnalyzer.rig(plan, layer: l, into: &p, rootName: p.bones.isEmpty ? "hips" : "auto_\(p.bones.count)")
-                }
+        var next = project
+        let ids: [UUID]
+        if masks.count > 1 {
+            do { ids = try MaskProvider.instances(image,masks:masks,for:l).split(l,in:&next) }
+            catch { showToast(error.localizedDescription,error:true); return }
+        } else {
+            guard let plan = MaskAnalyzer.analyze(masks[0].downsampled()) else {
+                showToast("没有识别到可绑定的主体，原图未改动。",error:true); return
             }
+            _ = MaskAnalyzer.rig(plan,layer:l,into:&next,rootName:project.bones.isEmpty ? "hips" : "auto_\(project.bones.count)")
+            ids = []
         }
-        DiagLog.note("绑骨", masks.count > 1 ? "同图 \(masks.count) 个主体 · 搭了 \(rigs) 套骨架" : (rigs > 0 ? "单图绑骨 · 搭了骨架" : "没认出四肢"))
-        ActionApplier.multiRigHandler = { layer, p in
-            guard let aid = layer.assetID, let asset = p.assets.first(where: { $0.id == aid }), let img = VectorRasterizer.image(fromBase64: asset.pngBase64) else { return 0 }
-            let ms = MaskProvider.instanceMasks(img)
-            guard ms.count > 1 else { return 0 }
-            var n = 0
-            for (i, mask) in ms.enumerated() {
-                guard let (cg, rect) = MaskProvider.croppedInstance(img, mask: mask), let png = UIImage(cgImage: cg).pngData() else { continue }
-                let a = Asset(name: "\(layer.name) \(i + 1)", pngBase64: png.base64EncodedString())
-                p.assets.append(a)
-                let fw = Double(img.width), fh = Double(img.height)
-                let world = layer.bounds
-                let scale = min(world.width / fw, world.height / fh)
-                let ox = world.center.x - fw * scale / 2, oy = world.center.y - fh * scale / 2
-                let b = Rect(minX: ox + rect.minX * scale, minY: oy + (fh - rect.maxY) * scale, maxX: ox + rect.maxX * scale, maxY: oy + (fh - rect.minY) * scale)
-                let nl = Layer(name: "\(layer.name) \(i + 1)", kind: .image, order: layer.order + i, assetID: a.id, pivot: b.center, bounds: b, tags: ["character", "instance"])
-                p.layers.append(nl)
-                if let plan = MaskAnalyzer.analyze(mask.downsampled(maxSide: 128)) { n += MaskAnalyzer.rig(plan, layer: nl, into: &p, rootName: "hips_\(i + 1)") }
-            }
-            if let oi = p.layerIndex(layer.id) { p.layers[oi].visible = false }
-            return n
-        }
-        if let first = newIDs.first { selection = .layer(first) } else if let last = project.bones.last { selection = .bone(last.id) }
-        showToast(masks.count > 1 ? "识别到 \(masks.count) 个角色，已拆分并各搭骨架（\(rigs) 骨）" : "已识别肢体并搭好 \(rigs) 根骨骼")
+        let boneCount = next.bones.count - project.bones.count
+        let roles = max(1,ids.count)
+        mutate(label:"单图自动绑骨") { $0 = next }
+        if let first = ids.first { selection = .layer(first) }
+        else if let last = project.bones.last { selection = .bone(last.id) }
+        let result = "已绑定 \(roles) 个角色 · \(boneCount) 根骨骼，请核对肢体和权重。"
+        DiagLog.note("绑骨",result)
+        showToast(result)
     }
 
     func setTear(_ bone: Bone, _ distance: Double) {

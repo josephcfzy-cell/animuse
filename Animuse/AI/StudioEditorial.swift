@@ -50,7 +50,7 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
     }
     var spec: String {
         switch self {
-        case .maskMembers: return "Only on exact 联动组蒙版. target isolated folder; shape hide/reveal/stack/off; switchTo comma-separated child:role, role=skip/add/addHidden/subtract/replace/replaceHidden. For a direct isolated collection use groupAdd/groupAddHidden/groupSubtract/groupReplace/groupReplaceHidden: raw member union ignoring eyes and group opacity. Append :fill to any vector source role except skip for 排除描边. Replace all rules. shape=fill|full toggles this option on switchTo=one existing source only, preserving other roles. Other/future members clip in layer order. off omits switchTo. shape=join moves switchTo=root artwork into an active live root group, preserving rules."
+        case .maskMembers: return "Only on exact 联动组蒙版. target isolated folder; shape hide/reveal/stack/off; switchTo comma-separated child:role, role=skip/add/addHidden/subtract/replace/replaceHidden. For a direct isolated collection use groupAdd/groupAddHidden/groupSubtract/groupReplace/groupReplaceHidden: raw member union ignoring eyes and group opacity. Append :fill to any vector source role except skip for 排除描边. For 外扩一像素 append :expand (after :fill if present) to a direct vector or PNG source only; shape=expand|unexpand toggles that one option on switchTo=one existing source. Replace all rules. shape=fill|full toggles this option on switchTo=one existing source only, preserving other roles. Other/future members clip in layer order. off omits switchTo. shape=join moves switchTo=root artwork into an active live root group, preserving rules."
         case .maskSplit: return "Only on exact 分发组蒙版. target=masked isolated group; switchTo=comma-separated direct children to exempt. Move group mask stack to each remaining child; after compositing can differ from before. Do not replace child masks."
         case .moveScene: return "target master; from=zero-based cut index inside a contiguous same-title scene. shape previous|next. Move the whole scene across one neighboring scene; review the revised order."
         case .insert: return "target master. Editor 镜1 = from 0. from=zero-based insertion slot 0...N; to=source 0 (current) or 1..32 ALREADY staged. x=zero-based first source frame; value=frame COUNT not endpoint. text=scene 1..50 chars. Integer frames throughout. Never open a file."
@@ -128,21 +128,25 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
 
     /// Keep wire roles independent from the localized menu. More than one
     /// occurrence of a child is ambiguous even when the roles match.
-    static func memberRules(_ text:String, localized:Bool = false) -> [(String,MemberMask.Role,Bool)]? {
+    typealias MemberRule = (name:String, role:MemberMask.Role, fill:Bool, expand:Bool)
+    static func memberRules(_ text:String, localized:Bool = false) -> [MemberRule]? {
         if text.isEmpty { return [] }
         guard text.utf8.count <= 4096 else { return nil }
         let fields = StudioSuite.names(text)
         guard fields.count <= 64 else { return nil }
-        var seen = Set<String>(), result = [(String,MemberMask.Role,Bool)]()
+        var seen = Set<String>(), result = [MemberRule]()
+        let fill = localized ? "排除描边" : "fill"
+        let expand = localized ? "外扩一像素" : "expand"
         for field in fields {
             let pair = field.components(separatedBy:CharacterSet(charactersIn:":："))
-            guard pair.count == 2 || (pair.count == 3 && pair[2] == (localized ? "排除描边" : "fill")),
+            let options = Array(pair.dropFirst(2))
+            guard pair.count >= 2, options.isEmpty || options == [fill] || options == [expand] || options == [fill,expand],
                   StudioSuite.validName(pair[0]),
                   seen.insert(TargetResolver.normalize(pair[0])).inserted,
                   let role = MemberMask.Role.allCases.first(where:{ (localized ? $0.title : $0.rawValue) == pair[1] })
             else { return nil }
             guard (!role.silhouettes && role != .skip) || pair.count == 2 else { return nil }
-            result.append((pair[0],role,pair.count == 3))
+            result.append((pair[0],role,options.contains(fill),options.contains(expand)))
         }
         return result
     }
@@ -156,7 +160,7 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
         }
         switch self {
         case .maskMembers:
-            guard (["join","fill","full"].contains(a.shape) && StudioSuite.validName(a.switchTo)) ||
+            guard (["join","fill","full","expand","unexpand"].contains(a.shape) && StudioSuite.validName(a.switchTo)) ||
                   (a.shape == "off" && a.switchTo.isEmpty) ||
                   (MemberMask.Seed(rawValue:a.shape) != nil && Self.memberRules(a.switchTo) != nil)
             else { return false }

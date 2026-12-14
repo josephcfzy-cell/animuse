@@ -22,7 +22,32 @@ def raw(path, output=False):
         return z.read(MEMBER)
 
 
+def source_counts(work):
+    source = raw(work / "Sources.moho")
+    clean = raw(work / "Rebuilt.moho", True)
+    assert raw(work / "Sources-Copy.moho", True) == source
+    receipt = json.loads((work / "Sources-Receipt.json").read_bytes())
+    assert b"PRIVATE_" in source and b"PRIVATE_" not in clean
+    assert "PRIVATE_" not in str(receipt) and not receipt["verifiedInDesktopMoho"]
+    for key, data in (("recorded", source), ("output", clean)):
+        doc = json.loads(data)
+        kinds = [layer["type"] for layer in layers(doc)]
+        counts = receipt["sourceReview"][key]
+        assert counts["styles"] == len(doc["styles"])
+        assert counts["particles"] == kinds.count("ParticleLayer")
+        assert counts["meshes"] == kinds.count("MeshLayer")
+        assert counts["other"] == kinds.count("PRIVATE_UNSUPPORTED")
+        assert counts["skippedMeshes"] == (1 if key == "recorded" else 0)
+        assert not counts["incomplete"]
+    loss = {f["code"]: f["count"] for f in receipt["findings"]
+            if f["code"].startswith("source.") and f["level"] == "omitted"}
+    assert loss == {"source.styles": 2, "source.particles": 1,
+                    "source.nestedMeshes": 1, "source.unsupported": 1}
+    print("PASS raw source/clean ZIP vs. local loss receipt; overlay JSON unchanged")
+
+
 def verify(work):
+    source_counts(work)
     order_end(work)
     fractional_clocks(work)
     deformation(work)

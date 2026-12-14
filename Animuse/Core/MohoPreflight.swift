@@ -11,18 +11,103 @@ enum MohoPreflight {
         let level: Level
         let count: Int
     }
+
+    /// Counts in a saved project are historical observations, not a trusted
+    /// description of a file on disk. Only the clean writer provides 'output',
+    /// measured after reopening the new bytes, not estimated from local layers.
+    struct SourceReview: Codable, Hashable {
+        let recorded: MohoSourceCounts?
+        let output: MohoSourceCounts?
+
+        var findings: [Finding] {
+            guard let s = recorded else {
+                return [.init(code: "source.unknown", scope: "没有导入时的原件清单", level: .limit, count: 1)]
+            }
+            var list: [Finding] = []
+            func lost(_ code: String, _ detail: String, _ count: Int) {
+                if count > 0 { list.append(.init(code: "source." + code, scope: detail, level: .omitted, count: count)) }
+            }
+            // A clean export may recreate a palette from live painted shapes.
+            // A count deficit is measurable, not the identities of lost styles.
+            if let original = s.styles, original > 0 {
+                if let rebuilt = output?.styles, rebuilt < original {
+                    lost("styles", "顶层样式条目净减少", original - rebuilt)
+                } else {
+                    list.append(.init(code: "source.styleIdentity", scope: "原件样式关联未核实",
+                                      level: .approximation, count: original))
+                }
+            }
+            lost("particles", "原件粒子层", s.particles)
+            lost("nestedMeshes", "未读取子树中的网格层", s.skippedMeshes)
+            lost("unsupported", "原件其他不支持的图层类型", s.other)
+            if s.incomplete || s.styles == nil || output?.incomplete == true {
+                list.append(.init(code: "source.partial", scope: "原始结构计数不完整", level: .limit, count: 1))
+            }
+            return list
+        }
+
+        static func counts(_ item: MohoSourceCounts) -> String {
+            let styles = item.styles.map { String($0) } ?? "未知"
+            let prefix = item.incomplete ? "仅已识别部分：" : ""
+            return "\(prefix)顶层样式 \(styles)、粒子层 \(item.particles)、网格层 \(item.meshes)"
+        }
+
+        var summary: String {
+            var lines: [String] = []
+            if let s = recorded {
+                lines.append("导入记录（全工程）：\(Self.counts(s))。")
+            } else {
+                lines.append("仅有原件指纹，未记录原始结构；无法判断导入时已损失的内容。")
+            }
+            if let output { lines.append("重建副本回读：\(Self.counts(output))。") }
+            if let s = recorded {
+                let omitted = findings.filter { $0.level == .omitted }
+                if !omitted.isEmpty {
+                    lines.append("普通重建损失：" + omitted.map { "\($0.scope) ×\($0.count)" }.joined(separator: "；") + "。")
+                }
+                if (s.styles ?? 0) > 0 { lines.append("普通重建按画稿重建样式，颜色可见不代表原样式关联仍可编辑。") }
+            }
+            lines.append("计数不证明内容一致或完整兼容。需要保留原件结构时，请另选同一原件预览保留式回写。")
+            return lines.joined()
+        }
+    }
+
+    static func sourceReview(_ p: Project, output: MohoSourceCounts? = nil) -> SourceReview? {
+        guard p.mohoOrigin != nil else { return nil }
+        return SourceReview(recorded: p.mohoSourceCounts, output: output)
+    }
+
     struct Receipt: Codable, Hashable {
         let findings: [Finding]
         let counts: [String:Int]
         let verifiedInDesktopMoho: Bool
+        var sourceReview: SourceReview?
+
+        /// The UI binds consent to this preview, never to a previous file,
+        /// a model response or an earlier set of privacy options.
+        func allowsSave(preview: UUID, reviewed: UUID?) -> Bool {
+            sourceReview == nil || reviewed == preview
+        }
 
         var summary: String {
-            let message = findings.map { f in
+            let message = findings.filter { !$0.code.hasPrefix("source.") }.map { f in
                 let prefix = f.level == .limit ? "限制" : (f.level == .omitted ? "不保留" : "近似")
                 return "\(prefix)：\(f.scope) ×\(f.count)"
             }
-            let list = message.isEmpty ? "未检出已知高风险项" : message.joined(separator: "；")
-            return "Moho 交换预检 · \(counts["layers"] ?? 0) 层，\(counts["shapes"] ?? 0) 形状，\(counts["bones"] ?? 0) 骨骼。\(list)。仅核对当前工程，不读外部文件，不代表桌面 Moho 已通过。"
+            let list = message.isEmpty ? "当前工程内未检出其他已知高风险项" : message.joined(separator: "；")
+            return "Moho 交换预检 · " + (sourceReview?.summary ?? "") + "\(counts["layers"] ?? 0) 层，\(counts["shapes"] ?? 0) 形状，\(counts["bones"] ?? 0) 骨骼。\(list)。仅核对当前工程，不读外部文件，不代表桌面 Moho 已通过。"
+        }
+    }
+
+    enum LiveBucketError: LocalizedError {
+        case unsupported
+        var errorDescription: String? {
+            "联动填色不能写入 .moho 或回写原件。请保留 Animuse 工程，或将当前画面导出为 SVG；无逐点键时可先固定填色，再新建交换副本。"
+        }
+    }
+    static func checkLiveBuckets(_ p: Project) throws {
+        if p.layers.contains(where: { $0.art?.hasBucketRegions == true }) {
+            throw LiveBucketError.unsupported
         }
     }
 
@@ -31,6 +116,7 @@ enum MohoPreflight {
     /// Never disclose a digest, filename, tag, URL or file permission to a model.
     static func overlaySummary(_ p: Project, layerID: UUID? = nil) -> String {
         let head = "Moho 原件回写预检 · 未读取原件，未保存文件。"
+        do { try checkLiveBuckets(p) } catch { return head + error.localizedDescription }
         guard p.mohoOrigin != nil else {
             return head + "缺少原件指纹。请从原件新建工程，编辑后重新选择同一原件。"
         }
@@ -39,14 +125,15 @@ enum MohoPreflight {
         let keyed = scope.filter { !$0.anim.isEmpty }.count
         let switches = scope.filter { $0.kind == .switchLayer }.count
         let paths = scope.filter { $0.pathFollow != nil }.count
-        return head + "已记录原件指纹。范围：\(scope.count) 层（含键 \(keyed)，切换 \(switches)，跟随路径 \(paths)）。"
+        let history = sourceReview(p)?.summary ?? ""
+        return head + history + "已记录原件指纹。范围：\(scope.count) 层（含键 \(keyed)，切换 \(switches)，跟随路径 \(paths)）。"
             + "可核对纯色或透明底色、图层变换、显隐、切换曝光、跟随进度、本地静态描边、骨骼主轨、原骨架内逐点绑定和柔性骨组。共享锚点须一致。这里只统计候选，不判断是否已修改。"
             + "可先说「调整层序 层名 上移」或「延长片长 264帧」（新总帧数）。仅限同级普通矢量调序、原帧率（整数或 23.976 / 29.97 / 59.94）延长至 120 秒内；回写时另查源文件依赖。"
             + "要编辑矢量节点，可说「第24帧 矢量点 导线 0:1 入柄 偏移 0,26」（帧、形状、命令均从 0 开始）。保留首帧和原拓扑，回写只支持可表达的原生锚点与切线。"
             + "请打开 Moho 工程交换，重选同一原件并核对整份差异。保留原文件中的隐藏数据，不支持的改动会中止；只能另存副本。"
     }
 
-    static func inspect(_ p: Project, includeProduction: Bool = false) -> Receipt {
+    static func inspect(_ p: Project, includeProduction: Bool = false, output: MohoSourceCounts? = nil) -> Receipt {
         var findings: [Finding] = [], counts: [String:Int] = [:]
         func issue(_ level: Level, _ code: String, _ scope: String, _ number: Int) {
             if number > 0 { findings.append(.init(code: code, scope: scope, level: level, count: number)) }
@@ -61,6 +148,7 @@ enum MohoPreflight {
         func bones(_ test: (Bone) -> Bool) -> Int {
             p.bones.reduce(0) { $0 + (test($1) ? 1 : 0) }
         }
+        issue(.limit,"liveBucket","联动填色需固定后再新建交换副本，不支持原件回写",layers { $0.art?.hasBucketRegions == true })
         if p.canvasWidth > 8192 || p.canvasHeight > 8192 || p.fps > 120 ||
             p.duration > 120 || p.layers.count > 1024 || p.bones.count > 512 ||
             p.actionList.count > 256 || p.markersList.count > 4095 {
@@ -139,7 +227,9 @@ enum MohoPreflight {
         issue(.approximation,"skinning","平滑权重",layers { !$0.boundBoneIDs.isEmpty && $0.bindingMode == .smooth })
         issue(.approximation,"curves","贝塞尔控制柄",curves)
         issue(.approximation,"ink","逐点宽度",pressure)
-        return Receipt(findings: findings, counts: counts, verifiedInDesktopMoho: false)
+        let source = sourceReview(p, output: output)
+        findings += source?.findings ?? []
+        return Receipt(findings: findings, counts: counts, verifiedInDesktopMoho: false, sourceReview: source)
     }
 
     /// Two or more identical stops are an editable RGBA color track.

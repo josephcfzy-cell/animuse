@@ -11,10 +11,21 @@ function runtime(s) {
   assert(result, 'Missing Animuse runtime');
   return result[1].trim().split('\n').map(line => line.trim()).join('\n');
 }
-const source = runtime(exporter);
-assert.equal(runtime(html), source, 'Regenerate HTML with this checkout before rendering');
 const encoded = html.match(/<script type="application\/json" id="animuse-data">([\s\S]*?)<\/script>/);
 assert(encoded, 'No project data');
+// Only select between the two trusted, repository-owned player variants.
+// The supplied page never contributes JavaScript to the VM. A non-expanded
+// movie still needs to match the original player exactly.
+let source = runtime(exporter);
+const expanded = JSON.parse(encoded[1]).layers.some(layer =>
+  (layer.stencils || [layer]).some(step => step.expandPixel === true));
+if (expanded) {
+  const patch = exporter.match(/let afterAlpha = "([^"]+)"\s+let adjustment = #"""([\s\S]*?)"""#/);
+  assert(patch && source.includes(patch[1]), 'Missing reviewed mask expansion template');
+  const update = patch[2].trim().split('\n').map(line => line.trim()).join('\n');
+  source = source.replace(patch[1], () => patch[1] + '\n' + update);
+}
+assert.equal(runtime(html), source, 'Regenerate HTML with this checkout before rendering');
 const attributes = Object.create(null), nodes = new Map();
 function byId(id) {
   if (id === 'voice') return null; // Video stepping is off-line; WAV is muxed exactly once.

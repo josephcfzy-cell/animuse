@@ -106,7 +106,83 @@ final class AppModel {
 }
 
 extension StudioChatTests {
+    /// Drive the actual chat controller, not only the local parser. This host
+    /// records calls at the exporter boundary. SequenceColorTests covers bytes.
+    @MainActor static func sequenceController28() async {
+        let vm = AppModel()
+        vm.project.duration = 1; vm.project.fps = 24
+        let source = vm.project
+        let before = total, failuresBefore = failures.count
+        let profiles: [(String, SequenceColor)] = [
+            ("Rec.709",.linearSRGB), ("P3",.linearP3), ("Rec.2020",.linearRec2020),
+            ("ACEScg",.linearACEScg), ("非线性 sRGB",.gammaSRGB)
+        ]
+        let orders = [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]
+        func review(_ text: String, _ color: SequenceColor, _ codec: EXRCompression, _ full: Bool) async {
+            let count = vm.exportRequests.count
+            await vm.sendChat(text)
+            guard let gate = vm.pendingStudioHandoff,
+                  case .sequence(let o, let passes) = gate.kind else {
+                check(false,"O09 no reviewed sequence: " + text)
+                return
+            }
+            check(gate.inChat && passes == 1 && o.format == .exrSequence &&
+                  o.sequenceColor == color && o.exrCompression == codec && o.exrFloat32 == full &&
+                  o.sequenceFrames == (0..<13) && o.fps == 24 && !o.includeAudio &&
+                  !o.splitLayerComps && !o.requiresEXRBackplate, "O09 resolved options: " + text)
+            check(vm.exportRequests.count == count && vm.exportTask == nil &&
+                  vm.project == source && !vm.history.canUndo, "O09 no early write: " + text)
+            vm.finishStudioHandoff(gate,confirm:true)
+            vm.finishStudioHandoff(gate,confirm:true)
+            check(vm.pendingStudioHandoff == nil && vm.exportRequests.count == count+1 &&
+                  vm.exportRequests.last == o && vm.project == source, "O09 exactly once: " + text)
+            vm.exportTask = nil
+            vm.chatMessages.removeAll()
+        }
+        for (name,profile) in profiles {
+            for codec in EXRCompression.allCases {
+                for full in [false,true] {
+                    let tokens = [name,codec.rawValue.uppercased(),full ? "32位" : "16位"]
+                    for order in orders {
+                        let command = "导出 EXR " + order.map { tokens[$0] }.joined(separator:" ") + " 范围0到12帧"
+                        await review(command,profile,codec,full)
+                    }
+                }
+            }
+        }
+        await review("导出 EXR ZIP sRGB 32位 范围0到12帧",.linearSRGB,.zip,true)
+        await review("导出 EXR ZIPS sRGB 32位 范围0到12帧",.linearSRGB,.zips,true)
+        await review("导出 EXR ZIP 32位 sRGB（非线性） 范围0到12帧",.gammaSRGB,.zip,true)
+        await review("导出 EXR sRGB (gamma-encoded) ZIP 32-bit 范围0到12帧",.gammaSRGB,.zip,true)
+        await review("保存成 OpenEXR ZIP 32位 ACEScg 范围0到12帧",.linearACEScg,.zip,true)
+        await review("导出 EXR ZIPS Display P3 32位 范围0到12帧",.linearP3,.zips,true)
+        check(vm.exportRequests.count == 366,"O09 every requested combination reached startExport")
+        let completed = vm.exportRequests.count
+        let valid = "导出 EXR ACEScg ZIP 32位 范围0到12帧"
+        for stale in [false,true] {
+            await vm.sendChat(valid)
+            guard let gate = vm.pendingStudioHandoff else { check(false,"O09 missing cancel gate"); continue }
+            if stale { vm.revision += 1 }
+            vm.finishStudioHandoff(gate,confirm:stale)
+            check(vm.pendingStudioHandoff == nil && vm.exportRequests.count == completed,
+                  "O09 cancel/stale must not start")
+        }
+        for invalid in ["导出 EXR ZIP 32位 P3 ACEScg","导出 EXR ZIP 32位 ZIPS","导出 EXR ZIP 32位 16位",
+                        "导出 EXR ZIP 32位 范围0到24帧","导出 EXR 非线性 sRGB ZIP 32位 浮点底片",
+                        "导出 EXR ZIP 32位 /tmp/example.exr","不要导出 EXR ZIP 32位"] {
+            await vm.sendChat(invalid)
+            check(vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil &&
+                  vm.exportRequests.count == completed && vm.project == source, "O09 refusal: " + invalid)
+        }
+        check(vm.lookupCount == 0 && vm.conversationFilmRequests.isEmpty && vm.imported.isEmpty,
+              "O09 no other service or film route")
+        if failures.count == failuresBefore {
+            print("PASS O09 sendChat: \(total-before) checks; 366 exact approvals, double-tap, stale, cancel, refusal. Export request spy only.")
+        }
+    }
+
     @MainActor static func editorController() async throws {
+        await sequenceController28()
         for pitch in ["生成一段武松打虎的动画视频，影视级", "做个动画：小兔子在雨里回家，导出 MP4",
                       "Create a 12-second animated short about a robot", "动画制作: 橘猫等车", "给我来一支动画短片", "武松打虎",
                       "用这张图做一段 8 秒的动画短片", "根据附件的照片，制作一支动画片",

@@ -36,7 +36,9 @@ struct VectorBucketSheet: View {
             }
         }
         switch mode {
-        case .vector: return "沿原始直线和贝塞尔曲线填色。简单闭合路径直接着色；相交路径提取选中的面，保留源线。"
+        case .vector: return "闭合路径直接着色；相交路径生成独立边界，不跟随源线。需要跟随直线请选「联动填色」。"
+        case .linked: return "在同层一个无填充凸轮廓与一条贯穿直线间点击。色块跟随节点动画，不增加锚点。直线移出或轮廓不再凸时暂隐。"
+        case .bake: return "点选一个联动色块，转成不再跟随源线的独立闭合路径。已有节点动画时不支持。"
         case .trace: return "点按本层的空白区域，沿可见描边和色块边界新增可编辑的闭合路径。"
         case .visible: return "以播放头处可见的矢量轮廓为边界，写入选中层底部。图像、遮罩、遮挡和透视请用画面描摹。"
         case .canvas: return "从当前合成帧取样，含图片、文字和遮罩。选取未通向画面边缘的近似同色区域。结果加在本层上方；请把目标层置于素材之前。"
@@ -76,9 +78,11 @@ struct VectorBucketSheet: View {
                         Text(String(format:"选取容差 %.1f px",tolerance))
                         Slider(value:$tolerance,in:0.5...16,step:0.5).accessibilityLabel("选取容差")
                     } else {
-                        ColorPicker("填色",selection:Binding(get:{ Color(hexString:color) },set:{ color = $0.hexString }),
-                                    supportsOpacity:false)
-                        if !mode.isRecolor {
+                        if mode != .bake {
+                            ColorPicker("填色",selection:Binding(get:{ Color(hexString:color) },set:{ color = $0.hexString }),
+                                        supportsOpacity:false)
+                        }
+                        if mode.takesGap {
                             Text("补缝 \(Int(gap)) px")
                             Slider(value:$gap,in:0...16,step:1).accessibilityLabel("补缝距离")
                         }
@@ -200,9 +204,9 @@ struct VectorBucketSheet: View {
                 let n = try VectorTrim.apply(layerID:layerID,seed:seed,tolerance:tolerance,mode:trim,in:&copy)
                 message = "\(trim.title)：将修改 \(n) 个源形状。"
             } else {
-                let n = try VectorBucket.apply(layerID:layerID,seed:seed,gap:mode.isRecolor ? 0 : gap,
-                                               color:color,mode:mode,time:vm.currentTime,in:&copy)
-                message = mode.isRecolor ? "将替换 \(n) 个实色填充。" : "预演完成：\(n) 个矢量路径命令。"
+                let n = try VectorBucket.apply(layerID:layerID,seed:seed,gap:mode.takesGap ? gap : 0,
+                                               color:mode == .bake ? "" : color,mode:mode,time:vm.currentTime,in:&copy)
+                message = mode == .linked ? "预演完成：色块跟随原线，不增加可编辑节点。" : mode.isRecolor ? "将替换 \(n) 个实色填充。" : "预演完成：\(n) 个矢量路径命令。"
             }
             preview = try viewport(copy)
             proposed = copy; revision = vm.revision; epoch = vm.documentEpoch; time = vm.currentTime

@@ -24,7 +24,7 @@ struct StudioReview: Identifiable {
     }
 
     static func required(_ plan: PlanSpec, explicit: Bool, project: Project? = nil) -> Bool {
-        if explicit || plan.actions.contains(where: { StudioWork.presets.contains($0.preset) }) { return true }
+        if explicit || plan.actions.contains(where: { $0.preset == "autorig" || StudioWork.presets.contains($0.preset) }) { return true }
         // The original save_action command can also change shared action sources.
         // Never let a legacy planner silently change every use of a clip.
         guard let project, !project.actionInstanceList.isEmpty,

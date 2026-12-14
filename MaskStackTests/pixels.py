@@ -13,7 +13,10 @@ import render
 
 root = Path(sys.argv[1]).resolve()
 samples = dict(stack=[0,6,12], legacy=[0,12], inverted=[0,12], subtract=[0,12],
-               nested=[0,12], eight=[0], blend=[0], Eclipse=[0,18,36])
+               nested=[0,12], eight=[0], expanded=[0,6,12], expandedZoom=[0,6,12],
+               expandedFraction=[0,6,12], expandedTriple=[0,6,12],
+               expandedInvert=[0,6,12], expandedPNG=[0,6,12], expandedGroup=[0,6,12],
+               blend=[0], Eclipse=[0,18,36])
 reference = {}
 opaque = [(196,82,132),(42,45,100),(208,178,226),(250,223,255),(54,82,132),
           (196,141,194),(83,100,196),(162,91,196),(88,118,195),(234,208,255),
@@ -25,6 +28,13 @@ def coverage(kind, frame, x, y):
     t = frame / 24.0
     u = x - int(32*t)
     a = ((1 if u < 40 else 128/255) * (1 - t)) if 0 <= u < 80 and y < 64 else 0
+    if kind == 'expandedPNG':
+        return ((1 if u < 41 else 128/255) * (1-t)) if -1 <= u < 81 and y < 65 else 0
+    if kind.startswith('expanded'):
+        scale = {'expandedZoom':2,'expandedFraction':1.5,'expandedTriple':3}.get(kind,1)
+        mid = 80 + int(16*t) * scale
+        covered = int(mid-20*scale-1 <= x < mid+20*scale+1 and 48-18*scale-1 <= y < 48+18*scale+1)
+        return 0.5*(1-covered) if kind == 'expandedInvert' else covered
     if kind == 'legacy': return a
     if kind == 'eight': return int(x % 20 < 16)
     if kind == 'subtract': return 1 - 0.5*a
@@ -74,7 +84,7 @@ for kind, frames in samples.items():
         if kind == "Eclipse": image.save(root/f"Eclipse-{f}.png")
         reference[kind,f] = image
 assert len({reference["Eclipse",i].tobytes() for i in samples["Eclipse"]}) == 3
-print("PASS Node/librsvg + standalone SVG: 12 matte frames pixel-identical; 184320 alpha samples per path, 16 blend modes + animated Eclipse. CSS plus-lighter needs Chromium.")
+print("PASS Node/librsvg + standalone SVG: 33 matte frames pixel-identical; 506880 alpha samples per path, 16 blend modes + animated Eclipse. CSS plus-lighter needs Chromium.")
 
 if os.environ.get("MASK_BROWSER"):
     from playwright.sync_api import sync_playwright
@@ -98,5 +108,5 @@ if os.environ.get("MASK_BROWSER"):
                     assert diff.getextrema()[1] <= 2, (kind,f)
                 if kind == "Eclipse": image.save(root/f"Eclipse-{f}-browser.png")
         assert not errors, errors
-        print("PASS",browser.version,"offline HTML: 184320 alpha samples, 17 blend modes × 3 coverage cases + Eclipse")
+        print("PASS",browser.version,"offline HTML: 506880 alpha samples, 17 blend modes × 3 coverage cases + Eclipse")
         browser.close()

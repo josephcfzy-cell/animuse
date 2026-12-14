@@ -5,6 +5,48 @@ import XCTest
 /// vertically asymmetric and half the authored width/height to catch RGB,
 /// orientation and texture-size-as-bounds mistakes.
 final class MaskStackAcceptanceTests: XCTestCase {
+    // Compare against the unexpanded GPU output rather than CPU geometry:
+    // at either camera zoom only the adjacent project-pixel ring may change.
+    // Half-alpha guards against overdraw masquerading as dilation.
+    func testPerSourceExpansionBeforeInversionAndWeight() throws {
+        var p = Project(name:"Mask expansion")
+        p.fps = 24; p.duration = 1; p.canvasWidth = 160; p.canvasHeight = 96; p.transparentBackground = true
+        var rgba = [UInt8](repeating:0,count:160*96*4)
+        for y in 30..<66 { for x in 60..<100 { rgba[(y*160+x)*4+3] = 128 } }
+        let bytes = try SequencePNG.encodeStraight(rgba,width:160,height:96,color:.linearSRGB)
+        let asset = Asset(name:"Matte",pngBase64:bytes.base64EncodedString())
+        p.assets = [asset]
+        let bounds = Rect(minX:0,minY:0,maxX:160,maxY:96)
+        let png = Layer(name:"Alpha",kind:.image,order:0,visible:false,assetID:asset.id,bounds:bounds)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.rect(bounds))])
+        let plate = Layer(name:"Red",kind:.vector,order:1,art:art,bounds:art.bounds)
+        p.layers = [png,plate]
+        let renderer = try XCTUnwrap(Renderer.make())
+        for zoom in [1.0,2.0] {
+            p.camera.zoom.setKey(time:0,value:zoom)
+            try MaskStackEdit.apply(.set(target:plate.id,entries:[.init(source:png.id)]),in:&p)
+            renderer.prepare(project:p)
+            let base = try XCTUnwrap(renderer.renderBGRA(project:p,time:0,width:160,height:96))
+            for inverted in [false,true] {
+                let entry = MaskStencil(source:png.id,inverted:inverted,opacity:0.5,expandPixel:true)
+                try MaskStackEdit.apply(.set(target:plate.id,entries:[entry]),in:&p)
+                renderer.prepare(project:p)
+                let grown = try XCTUnwrap(renderer.renderBGRA(project:p,time:0,width:160,height:96))
+                var worst = 0.0
+                for y in 2..<94 { for x in 2..<158 {
+                    var alpha = 0.0
+                    for j in (y-1)...(y+1) { for i in (x-1)...(x+1) {
+                        alpha = max(alpha,Double(base[(160*j+i)*4+3]))
+                    } }
+                    let expected = 0.5 * (inverted ? 255-alpha : alpha)
+                    worst = max(worst,abs(Double(grown[(160*y+x)*4+3])-expected))
+                } }
+                XCTAssertLessThanOrEqual(worst,2,"zoom=\(zoom), inverted=\(inverted)")
+                XCTAssertEqual(Double(base[(160*48+80)*4+3]),128,accuracy:2)
+            }
+        }
+    }
+
     func testMixedMatteAnimationAndBlendModes() throws {
         var p = Project(name:"Mask stack")
         p.fps = 24; p.duration = 1; p.canvasWidth = 160; p.canvasHeight = 96; p.transparentBackground = true

@@ -71,3 +71,55 @@ for idx in [24,36]:
     assert lamp(idx,240,120)[3]==0 and lamp(idx,120,120)[3]==0
 assert lamp(12,144,136)==(255,177,62,255)
 print("PASS L06 OUTPUT: decoded actual HTML/SVG from reopened pack, F0/F12/F24/F36: pivot and companion colors at transformed centers, vacated areas clear, moon + hills unchanged.")
+
+# Regression D15: use the real JS timeline AND the separately exported
+# stand-alone SVGs. Neither evaluator knows anything about source roles.
+import json
+from xml.etree import ElementTree as ET
+before=get('Linked-Before',240,160,[0])
+after=get('Linked-After',240,160,[0])
+assert before(0,74,70)[3]==0 and after(0,74,70)==yellow
+assert before(0,70,70)==after(0,79,70)==ink
+blue=(23,105,205,255)
+movie=get('Linked-Fill',240,160,list(range(25)))
+centers=[]
+probed=0
+for f in range(25):
+    tree=ET.parse(root/f'Linked-{f}.svg').getroot()
+    if not any(el.get('id')=='cam' for el in tree.iter()):
+        ET.SubElement(tree,'{http://www.w3.org/2000/svg}g',{'id':'cam'})
+    render.setup(ET.tostring(tree),240,160)
+    _,bgra=render.frame(json.dumps([f,{}]))
+    def still(x,y):
+        i=4*(240*y+x)
+        b,g,r,a=bgra[i:i+4]
+        return (r,g,b,a)
+    for x,y,color in [(40,70,yellow),(89,70,blue),(2,70,(0,0,0,0)),(60,70,yellow)]:
+        assert still(x,y)==movie(f,x,y)==color,(f,x,y,still(x,y),movie(f,x,y))
+    def center(p):
+        row=[x+0.5 for x in range(64,86) if p(x,70)==ink]
+        assert len(row) in (3,4),(f,row)
+        return sum(row)/len(row)
+    live=center(lambda x,y:movie(f,x,y))
+    baked=center(still)
+    assert abs(live-baked)<=0.5,(f,live,baked)
+    centers.append(baked)
+    # The source is a circle of radius 42 with a 4-pixel outline. Skip
+    # antialiasing bands, compare *both* exports to the analytic interior,
+    # and verify the outside is clear, not just that two renderers agree.
+    for y in range(160):
+        for x in range(240):
+            if abs(x+0.5-baked)<4:
+                continue
+            r2=(x+0.5-60)**2+(y+0.5-70)**2
+            if r2<38**2:
+                expected=yellow if x+0.5<baked else blue
+            elif r2>46**2:
+                expected=(0,0,0,0)
+            else:
+                continue
+            assert still(x,y)==movie(f,x,y)==expected,(f,x,y,expected,still(x,y),movie(f,x,y))
+            probed+=1
+assert all(a<=b for a,b in zip(centers,centers[1:])) and centers[0]==70 and centers[-1]==79,centers
+assert movie(0,74,70)==blue and movie(24,74,70)==yellow
+print(f"PASS D15: {probed:,} pixel pairs from 25 timeline frames and 25 baked SVGs; divider moved 70→79, witness pixel changed blue→amber.")

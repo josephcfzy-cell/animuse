@@ -278,6 +278,10 @@ extension AppModel {
         if l.hasPointRig || l.hasPointKeys || l.hasSmartShapes || l.hasCurvers || art.hasLiquidShapes || art.hasInk || art.hasPointLabels {
             if isPlaying { pause() }
             guard pointMode == .move else {
+                if art.hasBucketRegions {
+                    showToast("请先在填色桶中固定联动填色，再增删节点。",error:true)
+                    return
+                }
                 if art.hasPointLabels {
                     showToast("请先在精调路径中解除节点联动、恢复隐藏锚点，再增删节点。",error:true)
                     return

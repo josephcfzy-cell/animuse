@@ -132,9 +132,9 @@ public enum HTMExport {
         let fillIDs = Set(nodes.flatMap { $0.maskStencils.filter { $0.excludeStrokes == true }.map(\.source) })
         var fillArt: [UUID: VectorArt] = [:]
         for layer in renderables where layer.kind == .vector {
-            if let source = layer.art, source.hasLiquidShapes || source.hasInk || fillIDs.contains(layer.id) {
+            if let source = layer.art, source.hasLiquidShapes || source.hasBucketRegions || source.hasInk || fillIDs.contains(layer.id) {
                 guard let result = try? source.drawingSlots(at: 0) else { return "" }
-                if source.hasLiquidShapes || source.hasInk { liquidArt[layer.id] = result.art }
+                if source.hasLiquidShapes || source.hasBucketRegions || source.hasInk { liquidArt[layer.id] = result.art }
                 if fillIDs.contains(layer.id) { fillArt[layer.id] = result.fillOnly().art }
             }
         }
@@ -233,7 +233,7 @@ public enum HTMExport {
                     } else {
                         if ink, composed.shapes.count != liquidArt[l.id]?.shapes.count { return "" }
                         let bytes = pointPaths[i].append(composed, withInk: ink, withPaint: l.hasPaintKeys, order: drawing.order, withDial:l.hasSmartPaint)
-                        if ink || l.hasPointRig || l.hasCurvers || l.hasPaintKeys || l.hasSmartPaint || l.hasSmartShapes || l.art?.hasArtTracks == true {
+                        if ink || l.art?.hasBucketRegions == true || l.hasPointRig || l.hasCurvers || l.hasPaintKeys || l.hasSmartPaint || l.hasSmartShapes || l.art?.hasArtTracks == true {
                             guard bytes <= inkBytesRemaining else { return "" }
                             inkBytesRemaining -= bytes
                         }
@@ -323,6 +323,7 @@ public enum HTMExport {
                                   attributes:"", defs:&defs)
                     var item = "\"stencil\":\"\(prefix)\",\"source\":\(slot)"
                     if entry.excludeStrokes == true { item += ",\"noPen\":true" }
+                    if entry.expandPixel == true { item += ",\"expandPixel\":true" }
                     if let samples = stencilMatrices[i * MaskStencil.limit + j] {
                         item += ",\"sm\":[" + samples.map(matrixNumber).joined(separator:",") + "]"
                     }
@@ -518,6 +519,7 @@ public enum HTMExport {
         if !opticsJSON.isEmpty { data += ",\"pinhole\":[" + opticsJSON.joined(separator: ",") + "]" }
         data += ",\"layers\":[" + layersJSON.joined(separator: ",") + "]}"
 
+        let needsMaskExpansion = nodes.contains { $0.maskStencils.contains { $0.expandPixel == true } }
         var audioTag = ""
         if let audio, !audio.isEmpty {
             audioTag = "<audio id=\"voice\" preload=\"auto\" src=\"data:\(esc(audioMime));base64,\(audio.base64EncodedString())\"></audio>"
@@ -554,7 +556,7 @@ public enum HTMExport {
         \(audioTag)
         <script type="application/json" id="animuse-data">\(jsonSafe(data))</script>
         <script>
-        \(runtime)
+        \(needsMaskExpansion ? expandingMaskRuntime : runtime)
         </script>
         </body>
         </html>
@@ -1002,6 +1004,24 @@ public enum HTMExport {
     }
 
     // MARK: Runtime
+
+    // Keep the original player byte-for-byte for all pre-expansion projects.
+    // The player is also extracted as raw JavaScript by the runtime tests.
+    // Inject only into the *trusted static template*, never into user markup.
+    private static let expandingMaskRuntime: String = {
+        let afterAlpha = "if (step.mo) shape.setAttribute('opacity', step.mo[f]);"
+        let adjustment = #"""
+
+              if (step.expandPixel && !optics) {
+                // Keep the float32 product with zoom just below 1. A value
+                // one ULP above 1 makes some SVG backends ceil to two pixels.
+                var radius = data.cam ? 0.999999 / Math.max(0.01, data.cam[f * 3]) : 1;
+                depthBounds(byId(step.stencil + 'Grow'), f, radius * 2);
+                byId(step.stencil + 'Radius').setAttribute('radius', radius);
+              }
+    """#
+        return runtime.replacingOccurrences(of:afterAlpha,with:afterAlpha + adjustment)
+    }()
 
     /// Single quotes only, so the raw-string delimiter `"#` never appears in it.
     static let runtime = #"""
@@ -1484,10 +1504,13 @@ struct MaskSVG {
     private(set) var regions: [String] = []
     private var result = ""
     private var products = [String]()
+    private let expansionBounds: String
 
     init(id: String, width: Double, height: Double, optical: Bool = false) {
         self.id = id
         let size = "x=\"0\" y=\"0\" width=\"\(HTMExport.n(width))\" height=\"\(HTMExport.n(height))\""
+        expansionBounds = optical ? "x=\"-100%\" y=\"-100%\" width=\"300%\" height=\"300%\""
+            : "filterUnits=\"userSpaceOnUse\" x=\"-2\" y=\"-2\" width=\"\(HTMExport.n(width+4))\" height=\"\(HTMExport.n(height+4))\""
         bounds = optical ? "maskUnits=\"objectBoundingBox\" x=\"-10%\" y=\"-10%\" width=\"120%\" height=\"120%\""
                          : "maskUnits=\"userSpaceOnUse\" " + size
         // Perspective planes may extend far beyond the screen-space viewport.
@@ -1518,6 +1541,13 @@ struct MaskSVG {
             content = "<g filter=\"url(#\(name)Tint)\">\(markup)</g>"
         }
         content = "<g id=\"\(name)Shape\"\(attributes)>\(content)</g>"
+        if e.expandPixel == true {
+            // Apply after the source transform and tint, but before the
+            // inverted backdrop or any other stencil. Preserve the live
+            // *Shape id for moving geometry, paint and skeletal animation.
+            defs.append("<filter id=\"\(name)Grow\" \(expansionBounds) color-interpolation-filters=\"sRGB\"><feMorphology id=\"\(name)Radius\" operator=\"dilate\" radius=\"1\"/></filter>")
+            content = "<g filter=\"url(#\(name)Grow)\">\(content)</g>"
+        }
         if result.isEmpty && e.operation != .add {
             regions.append(name + "Initial")
             result = "<rect id=\"\(name)Initial\" \(rect) fill=\"white\"/>"

@@ -87,10 +87,13 @@ cat >> "$scratch/Receiver.swift" <<'SWIFT'
     func endMediaWatch() {}
     func attachAudioPlayer() {}
     func startAudioPlayback() {}
-    func exportHTML(includeAudio: Bool, fps: Int) { fatalError() }
+    func exportHTML(includeAudio: Bool = true, fps: Int? = nil, everySourceFrame: Bool = false) { fatalError() }
 SWIFT
 awk '/^    func mutate\(label:/ {on=1} on {print} /^    private func restoreHistoryProject/ {end=1} end && /^    }/ {exit}' Animuse/App/AppModel.swift >> "$scratch/Receiver.swift"
 awk '/^    func startExport\(/ {on=1} on {print} on && /^    }/ {exit}' Animuse/App/AppModel+IO.swift >> "$scratch/Receiver.swift"
+echo '}' >> "$scratch/Receiver.swift"
+# StudioSequence uses the same anchored full-string match as the chat parser.
+sed -n '/^enum StudioPhrases {/,/^    }/p' Animuse/AI/StudioPhrases.swift >> "$scratch/Receiver.swift"
 echo '}' >> "$scratch/Receiver.swift"
 sw="${SWIFTC:-swiftc}"
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/UI/{ExportPanel,SequenceColorSettings,StudioHandoffSheet,LayerCompsSheet,LayersPanel}.swift \
@@ -102,7 +105,7 @@ if [[ "$(uname -s)" = Linux ]]; then flags+=(-I SequenceColorTests/zshim); fi
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,LayerComps}.swift \
     Animuse/Export/{EXRImage,EXRScanline,EXRPiz,EXRReader,EXRPlate,SequenceColor,SequencePNG,SequenceArchive,LayerCompArchive}.swift \
     Animuse/Core/PSDWriter.swift Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift \
-    Animuse/App/AppModel+EXR.swift "$scratch/Receiver.swift" Animuse/AI/StudioSequence.swift SequenceColorTests/{Checks,CodecGrid,FloatPlate}.swift -o "$scratch/check"
+    Animuse/App/AppModel+EXR.swift "$scratch/Receiver.swift" Animuse/AI/StudioSequence.swift SequenceColorTests/{Checks,CodecGrid,FloatPlate,SequenceGrammar}.swift -o "$scratch/check"
 "$scratch/check" "$proof"
 if [[ "${SEQUENCE_REFERENCE:-0}" = "1" ]]; then
   python3 SequenceColorTests/reference.py validate "$proof"
