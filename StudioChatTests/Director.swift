@@ -214,6 +214,9 @@ extension StudioChatTests {
         proven.formUnion(try await pointRig13(session:session))
         proven.formUnion(try await stage22())
         proven.formUnion(try await stage23())
+        #if ANIMUSE_CONTROLLER_HOST
+        try await clipInk26()
+        #endif
         let expected = Set(StudioRegistry.operations.map(\.rawValue))
         check(expected.isSubset(of:proven),"every registered director action committed: missing \(expected.subtracting(proven))")
         try await directorPhrases(base)

@@ -458,6 +458,12 @@ final class AssetCache {
         schedule(layers, in: project, boneRest: boneRest, device: device, loader: loader, synchronous: synchronous)
     }
 
+    func refreshStereoTextures(for ids: Set<UUID>, in project: Project, boneRest: [UUID: AffineTransform],
+                               device: MTLDevice, loader: MTKTextureLoader) {
+        let layers = project.layers.filter { ids.contains($0.id) && $0.kind == .image }
+        schedule(layers,in:project,boneRest:boneRest,device:device,loader:loader,synchronous:true)
+    }
+
     func prewarm(project: Project, device: MTLDevice, loader: MTKTextureLoader) {
         let layers = project.layers.filter { $0.kind == .image || $0.kind == .text }
         schedule(layers, in: project, boneRest: nil, device: device, loader: loader, synchronous: false)

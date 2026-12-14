@@ -109,7 +109,7 @@ final class ChatAttachmentDraft: ObservableObject {
     /// A film command can follow a local role instruction. Do not treat an
     /// arbitrary edit, a question, or a negative instruction as a render.
     private static func filmRequest(_ text: String, preview: Bool) -> Bool {
-        let s = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let s = FilmAgentStory.routingBrief(text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         guard !s.hasPrefix("视频面捕") else { return false }
         if DirectorRequest.routes(s) { return true }
         guard !["当前","取消","怎么","如何","撤销","删除","导入","不想","别做","别生成","不要做","不要生成","不要制作"].contains(where:s.contains)
@@ -139,7 +139,7 @@ final class ChatAttachmentDraft: ObservableObject {
         let kind = items[0].kind
         let preview = info.preview || DirectorRequest.requestsPreviewOnly(info.prompt)
         let film = Self.filmRequest(info.prompt,preview:preview)
-        if film && FilmAgentStory.muted(info.prompt) && items.contains(where:{ $0.kind == .audio }) {
+        if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(info.prompt)) && items.contains(where:{ $0.kind == .audio }) {
             vm.showToast("已选音频和静音要求冲突。请移除音频或取消静音。",error:true); return true
         }
         let openOnly = ["打开","打开工程","导入","导入工程","打开副本","open","import"].contains(text.lowercased())

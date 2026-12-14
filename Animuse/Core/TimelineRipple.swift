@@ -30,6 +30,7 @@ enum TimelineRipple {
 
     enum Problem: LocalizedError {
         case range, linked, procedural(String), curve, media(String), covered(String), audio, stale
+        case ikFade(String)
         var errorDescription: String? {
             switch self {
             case .range: return "请检查起始帧、帧数和片长。至少保留一帧，单次最多增减 144000 帧。"
@@ -40,6 +41,7 @@ enum TimelineRipple {
             case .covered(let name): return "删除范围会吞掉整条「\(name)」或只剩单点。请先单独处理该轨。"
             case .audio: return "声音裁切不可无损表达，或会删除整个片段。请在混音台拆分或调整后再试。"
             case .stale: return "预览后工程已改变，请重新预览。"
+            case .ikFade(let name): return "波纹切点穿过「\(name)」的实时 IK 过渡。请移到过渡外，或预先烘焙成 FK。"
             }
         }
     }
@@ -129,10 +131,50 @@ enum TimelineRipple {
             }
         }
 
+        /// This operation preserves the complete editable transition, not
+        /// a frozen sample of the synthetic target. A splice through a live
+        /// interpolation would require sliced curves and mixed source reuse.
+        private func spliceIK(_ chain:inout IKChain,name:String,report:inout Report) throws {
+            try track(&chain.influence,name:name,report:&report)
+            var merged = [IKChain.Cut]()
+            for var key in chain.cuts {
+                let start = canonical(key.time), end = canonical(key.end)
+                if key.fade != nil {
+                    let interrupted = delta > 0 ? start < cut && cut < end : start < right && cut < end
+                    if interrupted { throw Problem.ikFade(name) }
+                }
+                if start >= cut {
+                    if delta > 0 && start == cut && key.fade == nil {
+                        merged.append(key)
+                    } else if start < right {
+                        key.time = cut
+                        report.removed += 1
+                        if merged.last?.time == cut { merged.removeLast() }
+                        merged.append(key)
+                        continue
+                    }
+                    key.time = shifted(key.time)
+                }
+                // A deleted held cut may land exactly on the next cut.
+                // The next fade needs both bases, so repurpose only the
+                // ordinary hard-cut collision and refuse the ambiguous case.
+                if let prior = merged.last, prior.time == key.time {
+                    guard key.fade == nil else { throw Problem.ikFade(name) }
+                    merged.removeLast()
+                }
+                merged.append(key)
+            }
+            if merged != chain.cuts { report.curves += 1; chain.cuts = merged }
+        }
+
         func project(_ p: inout Project, report: inout Report) throws {
             for i in p.bones.indices {
                 var bone = p.bones[i]
                 if bone.fkFollow != nil { throw Problem.procedural(bone.name) }
+                if var chain = bone.ikChain {
+                    try spliceIK(&chain,name:bone.name,report:&report)
+                    bone.ikChain = chain
+                }
                 for property in BoneProperty.allCases {
                     try track(&bone.anim[property], name: bone.name, report: &report)
                 }

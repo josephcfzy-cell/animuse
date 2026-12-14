@@ -82,9 +82,10 @@ extension AppModel {
                 return
             }
             if bone.isIKTarget, let tip = project.bones.first(where: {
-                $0.ikChain != nil && $0.ikHandle(at: currentTime) == bone.id && !pose.inactiveBoneIDs.contains($0.id)
+                $0.ikChain != nil && !pose.inactiveBoneIDs.contains($0.id) &&
+                $0.ikTargets(at:currentTime).contains(where:{ $0.id == bone.id })
             }) {
-                dragChain(tip: tip.id, position: bone.head + Vec2(ds.baseX, ds.baseY) + delta)
+                dragChain(tip:tip.id,position:bone.head + Vec2(ds.baseX,ds.baseY) + delta,handle:bone.id)
                 return
             }
             if project.autoFreezePoses == true {

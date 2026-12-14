@@ -14,6 +14,7 @@ if [[ -n "$(ls -A "$proof")" ]]; then echo "Use an empty STEREO_PROOF." >&2; exi
 STEREO_CHECKS=1 STEREO_OPTIMIZATION=-Onone bash Tools/StereoRender/build.sh "$scratch/check"
 "$scratch/check" "$proof"
 if [[ "${STEREO_PIXELS:-0}" == 1 ]]; then
+    python3 -B StereoDeliveryTests/mesh_pixels.py "$proof"
     python3 -B StereoDeliveryTests/audio.py "$proof"
     STEREO_CHECKS=0 bash Tools/StereoRender/build.sh "$scratch/render"
     python3 -B StereoDeliveryTests/pixels.py "$proof" "$scratch/render"

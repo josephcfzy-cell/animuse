@@ -14,8 +14,13 @@ enum SVGHost {
     }
 
     static func pixels(_ project: Project, _ t: Double, _ width: Int, _ height: Int) throws -> [UInt8] {
+        try pixels(project,t,width,height,projectedRasters:[:])
+    }
+
+    static func pixels(_ project: Project, _ t: Double, _ width: Int, _ height: Int,
+                       projectedRasters: [UUID:StandaloneSVG.ProjectedRaster]) throws -> [UInt8] {
         #if canImport(AnimuseSVGHost) && _endian(little)
-        let svg = try StandaloneSVG.encode(project, time: t)
+        let svg = try StandaloneSVG.encode(project,time:t,projectedRasters:projectedRasters)
         let handle = svg.withUnsafeBytes { bytes in
             rsvg_handle_new_from_data(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, nil)
         }

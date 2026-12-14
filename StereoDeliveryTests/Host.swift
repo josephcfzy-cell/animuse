@@ -41,9 +41,8 @@ final class Renderer {
         precondition(streamingShotAssets)
         prepared = project
     }
-    func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
+    func renderStereoBGRA(project: Project, time: Double, width: Int, height: Int) throws -> [UInt8] {
         precondition((try? project.stereoView(.center)) == prepared)
-        return try? FilmExposureRenderer.render(project: project, time: time, width: width, height: height,
-                                                sample: SVGHost.pixels)
+        return try StereoHost.pixels(project,time,width,height)
     }
 }

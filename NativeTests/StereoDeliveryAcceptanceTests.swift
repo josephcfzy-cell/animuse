@@ -22,7 +22,7 @@ final class StereoDeliveryAcceptanceTests: XCTestCase {
         XCTAssertNil(renderer.setupError)
         func prepare(_ project: Project) { renderer.prepare(project:project,streamingShotAssets:true) }
         func render(_ project: Project, _ t: Double, _ w: Int, _ h: Int) throws -> [UInt8] {
-            try XCTUnwrap(renderer.renderBGRA(project:project,time:t,width:w,height:h))
+            try renderer.renderStereoBGRA(project:project,time:t,width:w,height:h)
         }
         func centroid(_ pixels: [UInt8]) throws -> Double {
             var mass = 0.0, moment = 0.0
@@ -65,5 +65,47 @@ final class StereoDeliveryAcceptanceTests: XCTestCase {
         let generator = AVAssetImageGenerator(asset:movie)
         let first = try await generator.image(at:.zero)
         XCTAssertEqual(first.image.width,640)
+    }
+
+    func testProjectLinkedMeshReprojectsRealDepthForEachEye() throws {
+        var p = Project(name:"Stereo mesh")
+        p.canvasWidth = 480; p.canvasHeight = 270; p.duration = 1
+        try Camera3DEdit.enable(true).apply(to:&p,at:0)
+        var mesh = try MeshStage.make(shape:"quad",in:p)
+        mesh.side = 192
+        mesh.projectRadius = 0.42
+        try mesh.appendObject(MeshStage.make(shape:"quad",in:p))
+        var layout = try XCTUnwrap(mesh.scene)
+        layout.primary = MeshStage.Spatial(position:.init(0,0.35,0.7),scale:.init(repeating:0.19))
+        layout.objects[0].pose = MeshStage.Spatial(position:.init(0,-0.35,-0.8),scale:.init(repeating:0.19))
+        mesh.scene = layout
+        try mesh.setObjectColor(0,color:"#FF0000")
+        try mesh.setObjectColor(1,color:"#0000FF")
+        try mesh.bake(name:"Depth",in:&p)
+        try StereoEdit.set(baselineMM:400,convergenceM:10,layout:.pair,swapEyes:false).apply(to:&p)
+        let copy = try ProjectFile.decode(JSONEncoder().encode(p))
+        let renderer = try XCTUnwrap(Renderer.make())
+        XCTAssertNil(renderer.setupError)
+        renderer.prepare(project:copy,streamingShotAssets:true)
+        func eye(_ side: StereoEye) throws -> [UInt8] {
+            try renderer.renderStereoBGRA(project:copy.stereoView(side),time:0,width:480,height:270)
+        }
+        func centroid(_ bytes: [UInt8], channel: Int) -> Vec2 {
+            var mass = 0.0, center = Vec2.zero
+            for i in 0..<(480*270) {
+                let j = i*4, other = channel == 2 ? 0 : 2
+                if Int(bytes[j+channel]) - Int(bytes[j+other]) < 32 { continue }
+                let a = Double(bytes[j+3])
+                mass += a; center += Vec2(Double(i%480)+0.5,Double(i/480)+0.5)*a
+            }
+            XCTAssertGreaterThan(mass,1000)
+            return center/max(1,mass)
+        }
+        let a = try eye(.left), b = try eye(.right)
+        XCTAssertGreaterThan(centroid(a,channel:2).x-centroid(b,channel:2).x,1)
+        XCTAssertLessThan(centroid(a,channel:0).x-centroid(b,channel:0).x,-1)
+        XCTAssertEqual(centroid(a,channel:2).y,centroid(b,channel:2).y,accuracy:0.4)
+        XCTAssertEqual(try eye(.left),a,"right-eye texture must not leak into the next call")
+        XCTAssertEqual(copy,p)
     }
 }

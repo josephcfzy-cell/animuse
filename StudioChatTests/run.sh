@@ -13,7 +13,7 @@ while IFS= read -r -d '' source; do sources+=("$source"); done < <(
 # Exercise the actual director routing, data validation and timeline on the CPU.
 # Exclude only the Apple network adapter, which FilmPlannerTests supplies separately.
 sed '/^struct DirectorService {/,$d' Animuse/App/ProductionAgent.swift > "$scratch/DirectorHost.swift"
-sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift)
+sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift)
 # Platform-independent host: preserve the exact production controllers and
 # recipe declarations while recording requests instead of touching Apple APIs.
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"
@@ -36,7 +36,7 @@ sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift S
 sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
 sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift)
 sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"
-sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift
+sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift Animuse/App/StudioToolSession.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift StudioChatTests/ToolSession26.swift
           Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift)
 if [[ "${ANIMUSE_STUDIO_RUN_MP4:-0}" == 1 ]]; then
   # Optional integration: same production queue and saved-project reader,
@@ -59,7 +59,8 @@ sources+=(LayerEffectTests/LayerEffectFixture.swift StudioChatTests/LayerEffect2
 sources+=(StudioChatTests/OrderedTools20.swift)
 sources+=(StudioChatTests/ToolFinder21.swift)
 sources+=(StudioChatTests/Stage22.swift)
-sources+=(StudioChatTests/Stage23.swift)
+sources+=(StudioChatTests/Stage23.swift StudioChatTests/LiveIK26.swift ChainIKTests/LiveTargetFixture.swift Animuse/App/AppModel+ChainIK.swift)
+sources+=(LiquidShapeTests/ClipInkFixture26.swift StudioChatTests/ClipInk26.swift Animuse/App/AppModel+ShapeStack.swift)
 sources+=(StudioChatTests/Segment17.swift Animuse/App/AppModel+CurveStudio.swift)
 sources+=(CurveStudioTests/MotionFixture.swift)
 sources+=(StudioChatTests/HoldFrames18.swift StudioChatTests/Freehand19.swift)
@@ -69,7 +70,7 @@ sources+=(SubjectCameraTests/Projected.swift)
 sources+=(SmartShapeTests/ScopedFixture25.swift StudioChatTests/ScopedAI25.swift)
 sources+=(SmartShapeTests/LensFixture.swift StudioChatTests/SmartLens21.swift Animuse/App/AppModel+SmartDial.swift)
 sources+=(MeshSceneTests/UVFixture.swift)
-sources+=(MeshSceneTests/ProjectCameraFixture.swift StudioChatTests/ProjectCamera19.swift)
+sources+=(MeshSceneTests/ProjectCameraFixture.swift StereoDeliveryTests/MeshFixture.swift StudioChatTests/{ProjectCamera19,StereoMesh26}.swift)
 sources+=(MeshSceneTests/MeshDepthFixture.swift StudioChatTests/MeshDepth20.swift)
 sources+=(StudioChatTests/RenderPlan.swift Animuse/Export/{StudioRenderPlan+Resolve,MovieBatchPlan}.swift Animuse/Render/RenderInputs.swift)
 sources+=(Animuse/IO/PortableMediaFiles.swift Animuse/Export/{SequenceColor,SequencePNG}.swift)

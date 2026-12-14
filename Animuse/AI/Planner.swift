@@ -89,6 +89,17 @@ extension ActionSpec: Codable {
             _ = try c.decode(Double.self, forKey: .from)
             if ["x_sheet", "copy_sheet", "expose_drawing", "track_motion"].contains(kind) { _ = try c.decode(Double.self, forKey: .to) }
         }
+        if kind == "point_key", try c.decodeIfPresent(String.self,forKey:.hint) == "frame" {
+            _ = try c.decode(Double.self,forKey:.value)
+            let shape = try c.decode(String.self,forKey:.shape)
+            if shape != "capture" {
+                for field in [CodingKeys.from,.to,.moveX,.moveY] { _ = try c.decode(Double.self,forKey:field) }
+            }
+            let fields = try decoder.container(keyedBy:StudioField.self).allKeys
+            guard fields.allSatisfy({ CodingKeys(rawValue:$0.stringValue) != nil }) else {
+                throw DecodingError.dataCorruptedError(forKey:.preset,in:c,debugDescription:"Unknown frame-point field")
+            }
+        }
         if kind == "curve_ease" {
             let shape = try c.decode(String.self,forKey:.shape)
             if shape == "rangeCycle" || shape == "customNoise" {
@@ -146,6 +157,7 @@ extension ActionSpec: Codable {
             case "guide_line": required = [.from,.to,.moveX,.moveY,.value]
             case "point_group","point_perspective": required = [.from]
             case "point_restore": required = [.from,.x,.y,.size,.value]
+            case "ik_retarget" where mode == "mix": required = [.value]
             case "ik_key":
                 if mode != "influence" { required += [.x,.y] }
                 if mode != "position" { required.append(.value) }

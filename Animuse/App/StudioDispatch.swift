@@ -209,7 +209,7 @@ extension StudioDispatch {
         return ["type":"object","additionalProperties":false,"properties":properties,"required":properties.keys.sorted()]
     }
 
-    func makeRequest(provider:CloudProvider, baseURL:String, key:String, model:String) throws -> (URLRequest,Wire) {
+    static func endpoint(provider:CloudProvider,baseURL:String,key:String,model:String) throws -> (CloudProvider,URL,String) {
         let wire = CloudProvider.resolved(provider,baseURL:baseURL)
         let base = CloudWire.trimmedBase(baseURL)
         guard !key.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
@@ -218,6 +218,17 @@ extension StudioDispatch {
               let address = URL(string:base), address.scheme?.lowercased() == "https", address.host?.isEmpty == false,
               address.user == nil, address.password == nil, address.query == nil, address.fragment == nil
         else { throw PlannerError.notConfigured }
+        return (wire,address,base)
+    }
+
+    static func responsesURL(_ address:URL) -> URL? {
+        guard address.host?.lowercased() == "api.openai.com" || address.path.hasSuffix("/responses") else { return nil }
+        let root = address.path.isEmpty || address.path == "/" ? address.appendingPathComponent("v1") : address
+        return root.path.hasSuffix("/responses") ? root : root.appendingPathComponent("responses")
+    }
+
+    func makeRequest(provider:CloudProvider, baseURL:String, key:String, model:String) throws -> (URLRequest,Wire) {
+        let (wire,address,base) = try Self.endpoint(provider:provider,baseURL:baseURL,key:key,model:model)
         let instructions = "Select one review proposal matching the entire request. Never claim execution. Do not invent inputs. If ambiguous or incompatible, do not call a tool."
         let description = tool == Self.batch
             ? "Propose a local MP4 batch. named: two or more projects in given order. pending: start waiting jobs. retry: only unfinished jobs. redo: one numbered clip. replay: rerun all. For audio and size use keep unless explicitly specified."
@@ -232,10 +243,9 @@ extension StudioDispatch {
             object["tools"] = [["name":tool,"description":description,"input_schema":schema] as [String:Any]]
             object["tool_choice"] = ["type":"auto","disable_parallel_tool_use":true] as [String:Any]
             object["max_tokens"] = 768
-        } else if address.host?.lowercased() == "api.openai.com" || address.path.hasSuffix("/responses") {
+        } else if let responses = Self.responsesURL(address) {
             protocolKind = .responses
-            let root = address.path.isEmpty || address.path == "/" ? address.appendingPathComponent("v1") : address
-            req.url = root.path.hasSuffix("/responses") ? root : root.appendingPathComponent("responses")
+            req.url = responses
             object = ["model":model,"instructions":instructions,"input":sanitized,"store":false,
                       "max_output_tokens":2048,"parallel_tool_calls":false,"tool_choice":"auto",
                       "tools":[["type":"function","name":tool,"description":description,"parameters":schema,"strict":true] as [String:Any]]]
@@ -254,7 +264,7 @@ extension StudioDispatch {
 
     /// JSONSerialization accepts duplicate keys (last value wins). Count raw
     /// members outside strings before decoding; a collapsed key is ambiguous.
-    private static func object(_ data:Data) throws -> [String:Any] {
+    static func object(_ data:Data) throws -> [String:Any] {
         var members = 0, nested = 0, quoted = false, escaped = false
         guard data.count <= 65536, String(data:data,encoding:.utf8) != nil else { throw Problem.invalid }
         for c in data {
@@ -317,12 +327,18 @@ extension StudioDispatch {
                  protocolClass:AnyClass? = nil) async throws -> StudioRun.Request {
         try Task.checkCancellation()
         let (req,wire) = try makeRequest(provider:provider,baseURL:baseURL,key:key,model:model)
+        return try decode(await Self.send(req,protocolClass:protocolClass),wire:wire)
+    }
+
+    static func send(_ req:URLRequest,protocolClass:AnyClass? = nil,resourceTimeout:TimeInterval = 60) async throws -> Data {
+        try Task.checkCancellation()
+
         let config = URLSessionConfiguration.ephemeral
         if let protocolClass { config.protocolClasses = [protocolClass] }
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = resourceTimeout
         let session = URLSession(configuration:config)
         #if canImport(FoundationNetworking)
         // data(for:) already cancels its URLSessionTask on Task.cancel().
@@ -351,7 +367,7 @@ extension StudioDispatch {
         }
         #endif
         try Task.checkCancellation()
-        return try decode(data,wire:wire)
+        return data
     }
 }
 

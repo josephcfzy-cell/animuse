@@ -90,3 +90,34 @@ extension VectorBrushAcceptanceTests {
         XCTAssertEqual(app.project,p)
     }
 }
+
+final class LiquidClipInkAcceptanceTests: XCTestCase {
+    @MainActor func testNativeClipInkReopensAndRendersMetal() throws {
+        let app = AppModel()
+        var project = Project(name:"Metal retained ink")
+        project.canvasWidth = 128; project.canvasHeight = 96
+        project.transparentBackground = true
+        let base = VectorShape(fillHex:"#384252",commands:Shapes.rect(Rect(minX:18,minY:14,maxX:109,maxY:82)))
+        let ink = VectorShape(fillHex:"#00000000",strokeHex:"#00CCEE",strokeWidth:12,
+                              commands:[.move(Vec2(-8,50)),.line(Vec2(50,50)),.line(Vec2(138,50))])
+        let art = VectorArt(shapes:[base,ink])
+        var layer = Layer(name:"雨幕",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        try layer.setInkStop(shape:1,command:0,width:10,hex:"#04B2E1")
+        try layer.setInkStop(shape:1,command:1,width:27,hex:"#00E1C2")
+        try layer.setInkStop(shape:1,command:2,width:13,hex:"#E3EE00")
+        project.layers = [layer]; app.project = project
+        try app.arrangeLiquidShape(layerID:layer.id,index:1,operation:.clipInk,rounding:0,hollow:false)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(app.project))
+        XCTAssertEqual(reopened.layers[0].art?.shapes[1].commands,ink.commands)
+        XCTAssertEqual(reopened.layers[0].art?.shapes[1].ink,layer.art?.shapes[1].ink)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:reopened)
+        let frame = Array(try XCTUnwrap(renderer.renderBGRA(project:reopened,time:0,width:128,height:96)))
+        let inside = (50*128+50)*4, outside = (50*128+10)*4
+        XCTAssertGreaterThan(frame[inside+1],160)
+        XCTAssertEqual(frame[inside+3],255)
+        XCTAssertLessThan(frame[outside+3],4)
+        app.undo()
+        XCTAssertEqual(app.project,project)
+    }
+}

@@ -10,7 +10,7 @@ final class MohoOverlay {
     typealias Path = [String]
     enum Failure: LocalizedError {
         case mismatch, members, script, syntax, collision, unsupported, structure
-        case dependency, budget, time, verification, invalidTrack, sharedPoint, order, tail
+        case dependency, budget, time, verification, invalidTrack, sharedPoint, order, tail, geometry
         var errorDescription: String? {
             switch self {
             case .mismatch: return "与导入时的原件指纹不符。请重新选择当时使用的同一文件。"
@@ -19,13 +19,14 @@ final class MohoOverlay {
             case .syntax: return "工程结构不完整或缺少原生通道，无法准确定位修改。"
             case .collision: return "存在重复字段或重叠改动，已停止写回。"
             case .unsupported: return "还有不能回写的修改，例如画稿结构、约束、动作、音频或特效。请保留 Animuse 工程，未自动降级导出。"
-            case .sharedPoint: return "原件中多个形状或闭合边共用同一锚点；请将对应节点设为同一种绑定后再回写。"
+            case .sharedPoint: return "原件中多个形状或闭合边共用同一锚点或控制柄；对应位置、切线或绑定须一致，未写回。"
             case .structure: return "源图层、骨架、画布或时间范围已改变，无法逐项对应。"
             case .dependency: return "所改轨道有偏时、翻转、引用、静音、活动深度、物理模拟或其他依赖，不能安全回写。"
             case .budget: return "改动超过写回上限。请减少同时修改的轨道或帧数。"
             case .time: return "请保留原帧率并使用整帧键。支持整数帧率和 23.976、29.97、59.94。片尾可延长至 120 秒，不能缩短、变速或改第 0 帧。"
             case .order: return "只可重排同一父级内连续的普通矢量层。请检查切换层、遮罩、排序动画、外部引用或物理依赖。"
             case .tail: return "原件含片尾以外的键、固定回放范围、外部素材、物理或其他时间依赖，不能安全延长。请在桌面端核对。"
+            case .geometry: return "当前节点动画不能按原路径回写。请保留首个可见帧、原拓扑和共享锚点，并核对共用控制柄或退化曲线。"
             case .verification: return "重新解码后与本地改动不符，未提供副本。"
             case .invalidTrack: return "修改含无效值、标签、修饰器或不支持的轨道。"
             }
@@ -57,6 +58,7 @@ final class MohoOverlay {
     private var sourceBones = [(Obj,Path,Bool)]()
     private var skeletons = [UUID:Range<Int>]()
     private var pointSources = [UUID:[[Int]]]()
+    private var pointGeometry = [UUID:[MohoReader.GeometrySlot]]()
     private var checks = [(Project) throws -> Void]()
     private let interp: Obj = ["im": 1, "v1": 0.1, "v2": 0.5, "in": 1, "h": 0, "s": false, "t": 0]
     private var unit: Double { p.canvasHeight / 2 }
@@ -83,9 +85,11 @@ final class MohoOverlay {
         let (json, doc, version) = try MohoExchange.prepared(bytes, overlay: true)
         let reader = MohoReader()
         reader.pointSources = [:]
+        reader.pointGeometry = [:]
         let base = try reader.read(doc, version: version, name: project.name).project
         let plan = try MohoOverlay(project, json, doc)
         plan.pointSources = reader.pointSources ?? [:]
+        plan.pointGeometry = reader.pointGeometry ?? [:]
         try plan.prepare(base, doc)
         let result = try plan.splice.finish()
         let archive = try MohoExchange.archive(result)
@@ -538,7 +542,179 @@ final class MohoOverlay {
             old.art?.shapes.map(\.pointRig) != new.art?.shapes.map(\.pointRig) {
             try binding(i,old:&old,new:new,raw:raw,path:path)
         }
+        if old.pointAnimation != new.pointAnimation {
+            try deform(i,old:old,new:new,raw:raw,path:path)
+            old.pointAnimation = new.pointAnimation
+        }
         if old.art != new.art { try colors(i, old:&old, new:new, raw:raw, path:path) }
+    }
+
+    /// Geometry writes only existing, unmuted mainline position/weight/angle
+    /// channels. Refuse unknown values inside an edited array; outer fields
+    /// (including action branches) continue through the original byte splice.
+    private func geometryChannel(_ value: Any?, kind: String) throws -> Obj {
+        guard let c = value as? Obj, c["type"] as? String == kind,
+              Self.off(c["ref"]), Self.off(c["mute"]),
+              let frames = c["when"] as? [Any], frames.allSatisfy({ Self.integer($0) != nil }),
+              let data = c["val"] as? [Any], let metadata = c["interp"] as? [Obj],
+              metadata.allSatisfy({ Set($0.keys).isSubset(of:["h","im","in","s","t","v1","v2"]) }) else {
+            throw Failure.dependency
+        }
+        func finite(_ value: Any) -> Bool {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
+            return number.doubleValue.isFinite
+        }
+        guard data.allSatisfy({ value in
+            if kind == "Val" { return finite(value) }
+            guard let xy = value as? Obj, Set(xy.keys) == ["x","y"] else { return false }
+            return xy.values.allSatisfy(finite)
+        }) else { throw Failure.dependency }
+        return c
+    }
+
+    /// Invert MohoReader's native cubic construction without rebuilding the
+    /// mesh. Store only a position or handle channel whose existing native
+    /// evaluation cannot attain the edited sample. Sample keys at the actual
+    /// source clock; keep frame-zero setup, neighboring paths and actions.
+    private func deform(_ index: Int, old: Layer, new: Layer, raw: Obj, path: Path) throws {
+        typealias Slot = MohoReader.GeometrySlot
+        guard raw["type"] as? String == "MeshLayer", Self.independent(raw),
+              let art = old.art, let next = new.art,
+              art.shapes.map(\.commands) == next.shapes.map(\.commands),
+              new.pointAnimation?.clothLayout == nil,
+              let mesh = raw["mesh"] as? Obj, let points = mesh["points"] as? [Obj],
+              let curves = mesh["curves"] as? [Obj], let map = pointGeometry[old.id],
+              !map.isEmpty, points.count <= 240_000/frameCount, map.count <= 240_000/frameCount
+        else { throw Failure.geometry }
+
+        let clock = p.frameClock, count = frameCount, size = unit
+        for key in new.pointAnimation?.keys ?? [] {
+            let f = key.time * clock.rate
+            guard f.isFinite, f >= 0, f.rounded() < Double(count), abs(f.rounded()-f) < 1e-6 else {
+                throw Failure.time
+            }
+        }
+        let rest = PointEditing.points(in:art).map(\.position)
+        let oldFrames = (0..<count).map { old.pointAnimation?.positions(at:clock.seconds($0)) ?? rest }
+        let wanted = (0..<count).map { new.pointAnimation?.positions(at:clock.seconds($0)) ?? rest }
+        guard rest.count == map.count,
+              zip(rest,wanted[0]).allSatisfy({ $0.distance(to:$1) <= 1e-8 }) else { throw Failure.geometry }
+
+        let keys = Dictionary(grouping:map.indices,by:{ map[$0] })
+        // Never silently separate two visible uses of a shared original
+        // anchor or handle. AI can move all uses in a single reviewed plan.
+        for indices in keys.values where indices.count > 1 {
+            guard wanted.allSatisfy({ frame in
+                indices.dropFirst().allSatisfy { frame[$0].distance(to:frame[indices[0]]) <= 1e-7 }
+            }) else { throw Failure.sharedPoint }
+        }
+
+        let root = path + ["mesh"]
+        let start = self.start, frames = Array(start...end), prefix = "图层 \(index+1) · 节点"
+        var moved = Set<Int>()
+        let anchorSeries = try points.map { item in
+            (try MohoReader.Series(item["position"],"x"),try MohoReader.Series(item["position"],"y"))
+        }
+        let center = Vec2(p.canvasWidth/2,p.canvasHeight/2)
+        func toCanvas(_ n: Int, _ frame: Int) -> Vec2 {
+            let s = anchorSeries[n]
+            return center + Vec2(s.0.at(start+frame),-s.1.at(start+frame))*size
+        }
+        func goal(_ n: Int, _ frame: Int) -> Vec2 {
+            if let slot = keys[.anchor(n)]?.first { return wanted[frame][slot] }
+            return toCanvas(n,frame)
+        }
+        for n in points.indices {
+            guard keys[.anchor(n)] != nil,
+                  (0..<count).contains(where:{ toCanvas(n,$0).distance(to:goal(n,$0)) > 1e-7 }) else { continue }
+            let values: [Obj] = try (0..<count).map { f in
+                let v = (goal(n,f)-center)/size
+                guard abs(v.x) <= 120, abs(v.y) <= 120 else { throw Failure.geometry }
+                return ["x":v.x,"y":-v.y]
+            }
+            try reserve(count)
+            try replace(geometryChannel(points[n]["position"],kind:"Vec2"),kind:"Vec2",
+                        path:root+["points",String(n),"position"],frames:frames,values:values)
+            moved.insert(n)
+        }
+
+        var handles = 0, changedCurves = Set<Int>()
+        let definitions = curves.map { $0["points"] as? [Obj] ?? [] }
+        for (i,item) in map.enumerated() {
+            if case .control(let h) = item,
+               moved.contains(h.anchor) || moved.contains(h.previous) || moved.contains(h.next) ||
+               (0..<count).contains(where:{ wanted[$0][i].distance(to:oldFrames[$0][i]) > 1e-7 }) {
+                changedCurves.insert(h.curve)
+            }
+        }
+        for (i,item) in map.enumerated() {
+            guard case .control(let h) = item, keys[item]?.first == i,
+                  changedCurves.contains(h.curve) else { continue }
+            let node = definitions[h.curve][h.node]
+            let angleKey = h.outgoing ? "offset_out" : "offset_in"
+            let weightKey = h.outgoing ? "weight_out" : "weight_in"
+            let angle = try MohoReader.Series(node[angleKey])
+            let weight = try MohoReader.Series(node[weightKey],fallback:1)
+            let smooth = try MohoReader.Series(node["smoothness"],limit:4)
+            var weights = [Double](), angles = [Double]()
+            var changeWeight = false, changeAngle = false
+            for f in 0..<count {
+                let here = start+f, owner = goal(h.anchor,f)
+                let tangent = ((owner-goal(h.previous,f)).normalized + (goal(h.next,f)-owner).normalized).normalized
+                let scale = owner.distance(to:goal(h.neighbor,f))*smooth.at(here)
+                let v = h.outgoing ? wanted[f][i]-owner : owner-wanted[f][i]
+                var a = angle.at(here), w = weight.at(here)
+                let original = tangent.rotated(by:-a)*(scale*w)
+                if original.distance(to:v) > 1e-7 {
+                    guard tangent.length > 1e-10, abs(scale) > 1e-10 else { throw Failure.geometry }
+                    // Keep the existing sign when it expresses the same
+                    // handle. Zero-length controls need no angle change.
+                    let sign = w < 0 ? -1.0 : 1.0
+                    w = v.length/abs(scale)*sign
+                    if v.length > 1e-10 {
+                        let reference = angles.last ?? a
+                        let desired = tangent.angle-(v*((scale*w)<0 ? -1 : 1)).angle
+                        a = desired + ((reference-desired)/(2 * Double.pi)).rounded() * (2 * Double.pi)
+                    }
+                    guard abs(w) <= 120, abs(a) <= 120,
+                          (tangent.rotated(by:-a)*(scale*w)).distance(to:v) <= 1e-6 else { throw Failure.geometry }
+                }
+                changeWeight = changeWeight || abs(w-weight.at(here)) > 1e-10
+                changeAngle = changeAngle || abs(a-angle.at(here)) > 1e-10
+                weights.append(w); angles.append(a)
+            }
+            if changeWeight || changeAngle {
+                _ = try geometryChannel(node["smoothness"],kind:"Val")
+                let target = root+["curves",String(h.curve),"points",String(h.node)]
+                if changeWeight {
+                    try reserve(count)
+                    try replace(geometryChannel(node[weightKey],kind:"Val"),kind:"Val",
+                                path:target+[weightKey],frames:frames,values:weights)
+                }
+                if changeAngle {
+                    try reserve(count)
+                    try replace(geometryChannel(node[angleKey],kind:"Val"),kind:"Val",
+                                path:target+[angleKey],frames:frames,values:angles)
+                }
+                handles += 1
+            }
+        }
+        // A request that changes only key IDs or timings between otherwise
+        // identical stationary samples is not an exact writeable native diff.
+        guard !moved.isEmpty || handles != 0 else { throw Failure.geometry }
+        changes.append("\(prefix) · \(moved.count) 个锚点、\(handles) 个控制柄，\(count) 帧")
+        checks.append { copy in
+            let layer = copy.layers[index]
+            guard let decoded = layer.art, decoded.pointTopology == art.pointTopology,
+                  layer.smartShapes?.count == old.smartShapes?.count else { throw Failure.verification }
+            let restCopy = PointEditing.points(in:decoded).map(\.position)
+            guard restCopy.count == rest.count else { throw Failure.verification }
+            for f in 0..<count {
+                let sample = layer.pointAnimation?.positions(at:clock.seconds(f)) ?? restCopy
+                guard sample.count == rest.count,
+                      zip(sample,wanted[f]).allSatisfy({ $0.distance(to:$1) <= 1e-6 }) else { throw Failure.verification }
+            }
+        }
     }
 
     /// Never serialise a replacement mesh for a binding change. Restrict

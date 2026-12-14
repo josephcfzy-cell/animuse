@@ -27,7 +27,7 @@ echo '}' >> "$scratch/main.swift"
 cat TimelineRippleTests/Checks.swift >> "$scratch/main.swift"
 cp Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,TimelineRipple,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,StageLanes,AnimatedLayerIndex,AutoRigger,PortableMedia,MeshStage*,AnimEncoders}.swift "$scratch/"
 "$swift" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" \
-    "$scratch"/*.swift Animuse/Audio/{AudioMixEngine,VoiceSamples}.swift Animuse/App/AppModel+TimelineRipple.swift -o "$scratch/test"
+    "$scratch"/*.swift Animuse/Audio/{AudioMixEngine,VoiceSamples}.swift Animuse/App/AppModel+TimelineRipple.swift ChainIKTests/LiveTargetFixture.swift -o "$scratch/test"
 output="${RIPPLE_OUTPUT:-$scratch/output}"
 mkdir -p "$output"
 "$scratch/test" "$output"

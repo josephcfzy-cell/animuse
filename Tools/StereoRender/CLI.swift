@@ -15,7 +15,7 @@ struct CLIProblem: LocalizedError {
 @main struct StereoRender {
     static let help = """
     animuse-stereo input.animuse output.zip|output.mov [options]
-        --layout pair|sideBySide|topBottom|anaglyph   (MOV cannot use pair)
+        --layout pair|sideBySide|topBottom|anaglyph|rows|columns|checker
         --baseline 0...400     --convergence 2...100    mm and metres
         --swap | --normal      --standard project|pal|ntsc|palI|ntscI
         --scale 0.5|0.75|1     project raster only
@@ -74,7 +74,7 @@ struct CLIProblem: LocalizedError {
         }
         let plan = try job.plan(project)
         let count = try job.write(project, to: out, prepare: StandaloneSVG.check, render: { p, t, w, h in
-            try FilmExposureRenderer.render(project: p, time: t, width: w, height: h, sample: SVGHost.pixels)
+            try StereoHost.pixels(p,t,w,h)
         }, progress: { _ in })
         let result: [String: Any] = [
             "layout":job.settings.layout.rawValue,"images":count,"width":plan.width,"height":plan.height,

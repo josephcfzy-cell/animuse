@@ -10,7 +10,7 @@ enum FilmAgentStory {
     }
 
     static func length(_ request: DirectorRequest) -> Int {
-        let text = ((try? VoicePlan.parse(request.brief).story) ?? request.brief).lowercased()
+        let text = routingBrief(request.brief).lowercased()
         if let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
             let value = String(text[range]).replacingOccurrences(of:"两",with:"二")
             let digits = Array("零一二三四五六七八九")
@@ -26,6 +26,21 @@ enum FilmAgentStory {
             if let n = digit(value,empty:0) { return max(6,n) }
         }
         return min(30,max(6,DirectorRequest.length(text,fallback:request.seconds)))
+    }
+
+    /// Inspect only the visual/control brief when dispatching a film. A line an
+    /// actor speaks must not be mistaken for an editor command or an export flag.
+    static func routingBrief(_ text: String) -> String {
+        guard text.utf8.count <= 4800 else { return text }
+        if let plan = try? VoicePlan.parse(text) { return plan.story }
+        // A malformed schedule still belongs to the film route for a useful,
+        // local error; do not forward the bad quoted clauses to another planner.
+        if let index = VoicePlan.voiceStart(text) { return String(text[..<index]) }
+        return text
+    }
+
+    static func hasVoiceRequest(_ text: String) -> Bool {
+        text.utf8.count <= 4800 && VoicePlan.voiceStart(text) != nil
     }
 
     /// A scenic request does not need a model inventing an actor. The storyboard
@@ -55,13 +70,136 @@ enum FilmAgentStory {
         var miMo = false
         var lead = false
 
+        struct Cue {
+            let startFrame: Int
+            let actor: String?
+            let text: String
+        }
+        struct Slot {
+            let frames: Range<Int>
+            let actor: String?
+            let text: String
+        }
+        var cues: [Cue] = []
+
+        /// Sequential, local voice cues. Keep the exact words and their role
+        /// mapping on-device; the visual planner sees only the story prefix.
+        private static let separators = CharacterSet(charactersIn:"，,。；;").union(.whitespacesAndNewlines)
+        private static let entry = #"第?\s*([+－-]?[0-9０-９]+(?:[.．][0-9０-９]+)?)\s*(?:秒|seconds?\b|s\b)\s*(?:(旁白)|([\p{L}\p{N}_ ·-]{1,24}?)\s*台词)\s*[:：]\s*"#
+        private static let quoted = #"「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*""#
+        private static let firstEntry = try? NSRegularExpression(
+            pattern:quoted + #"|(?:^|[，,。；;\n])\s*"# + entry,
+            options:[.caseInsensitive])
+        private static let nextEntry = try? NSRegularExpression(pattern:"^" + entry,options:[.caseInsensitive])
+        private static let close: [Character:Character] = ["「":"」", "『":"』", "“":"”", "\"":"\""]
+        private static let cueExample = DirectionFailure("请在故事末尾按时间写 1–6 句带引号的本机台词，例如：0.5秒 小狐狸台词：“走吧”；3秒 小兔台词：“等等我”。")
+
+        static func voiceStart(_ text: String) -> String.Index? {
+            timedStart(text)?.lowerBound ?? fields(text).first
+                .flatMap { Range($0.range,in:text)?.lowerBound }
+        }
+
+        private static func timedStart(_ text: String) -> Range<String.Index>? {
+            firstEntry?.matches(in:text,range:NSRange(text.startIndex...,in:text))
+                .first(where:{ $0.range(at:1).location != NSNotFound })
+                .flatMap { Range($0.range,in:text) }
+        }
+
+        private static func timed(_ text: String, first: Range<String.Index>) throws -> Self {
+            let story = String(text[..<first.lowerBound]).trimmingCharacters(in:separators)
+            let unsupported = #"(?:使用|启用|改用|采用|用|\bwith\s+|\buse\s+)"# + provider +
+                #"|"# + provider + #"\s*(?:的\s*)?(?:配音|旁白|TTS|语音合成|narration|voiceover)|云端配音|云端旁白"#
+            guard !story.isEmpty else { throw cueExample }
+            guard story.range(of:unsupported,options:[.regularExpression,.caseInsensitive]) == nil else {
+                throw DirectionFailure("分时多句台词只用本机语音。小米配音请另用一句带引号的台词，不会自动切换或请求。")
+            }
+            guard !FilmAgentStory.muted(story) else {
+                throw DirectionFailure("静音和配音不能同时使用，请移除其中一个。")
+            }
+            // Find only real headers outside quotation pairs. No un-timed
+            // speech field may be mixed into the visual prefix.
+            guard fields(story).isEmpty else { throw cueExample }
+            var cues: [Cue] = []
+            var remaining = String(text[first.lowerBound...]).trimmingCharacters(in:separators)
+            while !remaining.isEmpty {
+                guard cues.count < 6,
+                      let match = nextEntry?.firstMatch(in:remaining,range:NSRange(remaining.startIndex...,in:remaining)),
+                      let time = Range(match.range(at:1),in:remaining),
+                      let header = Range(match.range,in:remaining),
+                      let start = Double(remaining[time]), (0..<30).contains(start) else { throw cueExample }
+                let who = Range(match.range(at:3),in:remaining)
+                    .map { String(remaining[$0]).trimmingCharacters(in:.whitespaces) }
+                guard who != "", who?.range(of:"^" + provider + "$",options:[.regularExpression,.caseInsensitive]) == nil else {
+                    throw cueExample
+                }
+                let tail = remaining[header.upperBound...]
+                guard let quote = tail.first, let endChar = close[quote],
+                      let end = tail.dropFirst().firstIndex(of:endChar) else { throw cueExample }
+                let line = tail[tail.index(after:tail.startIndex)..<end].trimmingCharacters(in:.whitespacesAndNewlines)
+                try checkLine(line)
+                cues.append(.init(startFrame:Int((start*24).rounded()),actor:who,text:line))
+                let rest = tail[tail.index(after:end)...].drop(while:{ $0 == " " || $0 == "\t" })
+                if let token = rest.first,
+                   token != "\r\n" && !"，,。；;\r\n".contains(token) { throw cueExample }
+                remaining = rest.trimmingCharacters(in:separators)
+            }
+            return .init(story:story,cues:cues)
+        }
+
+        func slots(seconds: Int) throws -> [Slot] {
+            let last = seconds * 24
+            return try cues.enumerated().map { i,cue in
+                let end = i + 1 == cues.count ? last : cues[i+1].startFrame
+                guard cue.startFrame < last, end <= last, end-cue.startFrame >= 12 else {
+                    throw DirectionFailure("第 \(i+1) 句超出片长或与下一句重叠。请按时间顺序为每句留至少 0.5 秒。")
+                }
+                return .init(frames:cue.startFrame..<end,actor:cue.actor,text:cue.text)
+            }
+        }
+
+        /// Match exact cast names (spacing-insensitive) first. Use only the
+        /// four known aliases, never guessed substring identity on user art.
+        static func actorIndex(_ who: String, in cast: [DirectorBoard.Role]) throws -> Int {
+            func normalized(_ name: String) -> String {
+                name.filter { !$0.isWhitespace }.precomposedStringWithCanonicalMapping.lowercased()
+            }
+            let wanted = normalized(who)
+            guard !cast.isEmpty else { throw DirectionFailure("没有可说台词的角色。无人镜头请使用「0秒 旁白：…」。") }
+            if wanted == "主角" { return 0 }
+            var matches = cast.indices.filter { normalized(cast[$0].name) == wanted }
+            if matches.isEmpty {
+                let aliases: [Set<String>] = [["小狐狸","狐狸","小狐","fox"],["小兔","兔子","兔","rabbit","bunny"],
+                    ["小猫","猫咪","猫","cat","kitten"],["机器人","小机器人","robot"]]
+                if let names = aliases.first(where:{ $0.contains(wanted) }) {
+                    matches = cast.indices.filter { names.contains(normalized(cast[$0].name)) }
+                }
+            }
+            guard matches.count == 1, let index = matches.first else {
+                throw DirectionFailure("台词角色未在分镜中找到或重名。请在故事中列出每位演员，并使用同样的角色名。")
+            }
+            return index
+        }
+
+        private static func checkLine(_ line: String) throws {
+            guard !line.isEmpty, line.count <= 110, line.utf8.count <= 660,
+                  line.rangeOfCharacter(from:.controlCharacters) == nil,
+                  line.range(of:#"[\u202A-\u202E\u2066-\u2069]"#,options:.regularExpression) == nil else {
+                throw DirectionFailure("请写 1–110 字的单行台词，不含控制字符。")
+            }
+        }
+
         private static let provider = #"(?:小米\s*(?:mimo)?|(?<![a-z])(?:xiaomi\s+)?mimo(?![a-z]))"#
         private static let cue = #"(主角台词|主角说|台词|旁白|配音|narration|voiceover|dialogue|tts)\s*[:：]\s*"#
+        private static let speech = try? NSRegularExpression(pattern:quoted + "|" + cue,options:[.caseInsensitive])
+        private static func fields(_ text: String) -> [NSTextCheckingResult] {
+            speech?.matches(in:text,range:NSRange(text.startIndex...,in:text))
+                .filter { $0.range(at:1).location != NSNotFound } ?? []
+        }
 
         static func parse(_ text: String) throws -> Self {
+            if let start = timedStart(text) { return try timed(text,first:start) }
             let example = DirectionFailure("请只写一句带引号的台词，例如「小米旁白：“一路有光。”」或「主角台词：“出发！”」。")
-            let name = try NSRegularExpression(pattern:cue,options:[.caseInsensitive])
-            let hits = name.matches(in:text,range:NSRange(text.startIndex...,in:text))
+            let hits = fields(text)
             let explicit = provider + #"\s*(?:的\s*)?(?:配音|旁白|主角|台词|tts|narration|dialogue|voiceover)"#
             guard let field = hits.first, let label = Range(field.range(at:1),in:text),
                   let tag = Range(field.range,in:text) else {
@@ -74,7 +212,6 @@ enum FilmAgentStory {
             guard hits.count == 1 else { throw example }
             let tail = text[tag.upperBound...]
             guard let first = tail.first else { throw example }
-            let close: [Character:Character] = ["「":"」", "『":"』", "“":"”", "\"":"\""]
             let line: String, next: String.Index
             if let closing = close[first] {
                 let rest = tail.dropFirst()
@@ -99,6 +236,16 @@ enum FilmAgentStory {
             guard before.range(of:#"(?:不要|不用|别|不加|取消|不要加|without|no)\s*(?:系统|本机|本地)?\s*$"#,
                                options:options) == nil else { throw example }
             let role = text[label].lowercased()
+            if role == "台词" {
+                let qualifier = String(before.split(omittingEmptySubsequences:false,whereSeparator:{"，,。；;\r\n".contains($0)}).last ?? "")
+                    .trimmingCharacters(in:.whitespaces)
+                if !qualifier.isEmpty, qualifier.range(of:"^" + selector + "$",options:options) == nil,
+                   qualifier.range(of:#"^[\p{L}\p{N}_ ·.\-]{1,24}$"#,options:.regularExpression) != nil {
+                    // A typed name is explicit. Never silently assign that
+                    // line to actor 1 simply because it ends in "台词".
+                    throw cueExample
+                }
+            }
             let lead = ["主角说","主角台词","台词","dialogue"].contains(role)
             if marked {
                 guard close[first] != nil else { throw example }
@@ -112,11 +259,7 @@ enum FilmAgentStory {
             }
             let story = (marked ? withoutLine.replacingOccurrences(of:selector,with:" ",options:options) : withoutLine)
                 .trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。；;")))
-            guard !line.isEmpty, line.count <= 110, line.utf8.count <= 660,
-                  line.rangeOfCharacter(from:.controlCharacters) == nil,
-                  line.range(of:#"[\u202A-\u202E\u2066-\u2069]"#,options:.regularExpression) == nil else {
-                throw DirectionFailure("请写 1–110 字的单行台词，不含控制字符。")
-            }
+            try checkLine(line)
             guard !FilmAgentStory.muted(story) else {
                 throw DirectionFailure("静音和配音不能同时使用，请移除其中一个。")
             }
@@ -133,17 +276,18 @@ enum FilmAgentStory {
     /// Narration is off-camera. Only explicit lead dialogue asks for a mouth;
     /// reject an ambiguous or unsupported rig before asking for paid synthesis.
     static func prepareSpeaker(_ name:String?, localLead:Bool, device:Bool,
-                               drawnMouths:[[VectorShape]]?, in p:inout Project) throws -> UUID {
-        let unavailable = DirectionFailure("主角没有可用的口型切换层。请换用带 mouth 标记的角色，或改写为「旁白：…」。")
+                               drawnMouths:[[VectorShape]]?, actorIndex:Int = 0, atFrame:Int = 0,
+                               in p:inout Project) throws -> UUID {
+        let unavailable = DirectionFailure("\(name ?? "主角")没有可用的口型切换层。请换用带 mouth 标记的角色，或把台词写为旁白。")
         guard let name else { throw unavailable }
-        let actor = p.layers.firstIndex { $0.kind == .group && $0.name == name && $0.parentID == nil && $0.order == 30 }
+        let actor = p.layers.firstIndex { $0.kind == .group && $0.name == name && $0.parentID == nil && $0.order == 30+actorIndex*50 }
         let builtIn = localLead && ["机器人","小狐狸","小兔","小猫"].contains(name)
         if builtIn || drawnMouths != nil {
             guard let actor, let i = p.layers.firstIndex(where:{ $0.parentID == p.layers[actor].id &&
                 $0.kind == .vector && $0.name == name + " · 头" }),
                 let slot = p.layers[actor].childIDs.firstIndex(of:p.layers[i].id) else { throw unavailable }
             var head = p.layers[i]
-            let mouths: [[VectorShape]]
+            var mouths: [[VectorShape]]
             if let drawnMouths {
                 mouths = drawnMouths
             } else if name == "机器人" {
@@ -159,7 +303,7 @@ enum FilmAgentStory {
                       smile.fillHex.uppercased().hasSuffix("7E3A32") else { throw unavailable }
                 art.shapes.removeLast()
                 head.art = art
-                mouths = [[smile]] + [
+                var openings = [
                     "643032 M83 -332 Q107 -321 131 -346 Q111 -311 83 -332 Z",
                     """
                     462333 M82 -333 Q106 -322 132 -347 Q110 -301 82 -333 Z
@@ -170,7 +314,12 @@ enum FilmAgentStory {
                     FBD7BB M89 -332 Q113 -328 127 -343 Q113 -326 91 -330 Z
                     ED806D M92 -322 Q108 -328 117 -325 Q106 -313 92 -322 Z
                     """
-                ].map { DirectorPart("口型",0,0,$0).art.shapes }
+                ].map { DirectorPart("口型",0,0,$0).art }
+                if actorIndex != 0 { openings = openings.map { $0.transformed(by:.scale(-1,1)) } }
+                mouths = [[smile]] + openings.map(\.shapes)
+            }
+            if builtIn && name == "机器人" && actorIndex != 0 {
+                mouths = mouths.map { VectorArt(shapes:$0).transformed(by:.scale(-1,1)).shapes }
             }
             guard mouths.count == 4, mouths.allSatisfy({ !$0.isEmpty }) else { throw unavailable }
             // Keep one editable transform above the face and switch: user edits
@@ -203,10 +352,11 @@ enum FilmAgentStory {
         // every required shape. A smart driver or hidden parent may override it.
         guard let i = p.layers.firstIndex(where:{ $0.id == mouth.id }) else { throw unavailable }
         var probe = p
+        let time = p.frameClock.seconds(atFrame)
         for (n,id) in mouth.childIDs.prefix(4).enumerated() {
             try Task.checkCancellation()
-            probe.layers[i].anim.switchIndex.keys = [Keyframe(time:0,value:Double(n),easing:.linear)]
-            let pose = Pose(project:probe,time:0)
+            probe.layers[i].anim.switchIndex.keys = [Keyframe(time:time,value:Double(n),easing:.linear)]
+            let pose = Pose(project:probe,time:time)
             guard let active = pose.activeSwitchChild(mouth), active.id == id, pose.isVisible(active) else {
                 throw unavailable
             }
@@ -214,7 +364,7 @@ enum FilmAgentStory {
         return mouth.id
     }
 
-    static func applySpeech(_ levels:[Int], target:UUID, to p:inout Project) throws {
+    static func applySpeech(_ levels:[Int], target:UUID, startFrame:Int = 0, to p:inout Project) throws {
         let clock = p.frameClock
         guard let first = levels.firstIndex(where:{ $0 > 0 }), let last = levels.lastIndex(where:{ $0 > 0 }) else {
             throw DirectionFailure("人声过轻，无法生成口型。")
@@ -222,14 +372,72 @@ enum FilmAgentStory {
         // Preserve every imported key outside the actual take. End with a
         // closed frame if space allows, then restore the pre-existing pose.
         let start = max(0,first-1), end = min(levels.count,last+2)
-        guard MouthTrack.apply(levels:Array(levels[start..<end]),clock:clock,to:&p,offset:clock.seconds(start),
+        guard MouthTrack.apply(levels:Array(levels[start..<end]),clock:clock,to:&p,offset:clock.seconds(startFrame+start),
                                overlay:true,targetID:target),
               let mouth = p.layer(target) else { throw DirectionFailure("主角口型轨道不可写。") }
         // An existing smart-bone or hidden branch may override a switch.
         let frame = levels.firstIndex(of:3) ?? first
-        let pose = Pose(project:p,time:clock.seconds(frame))
+        let pose = Pose(project:p,time:clock.seconds(startFrame+frame))
         guard let selected = pose.activeSwitchChild(mouth), selected.id == mouth.childIDs[min(levels[frame],mouth.childIDs.count-1)],
               pose.isVisible(selected) else { throw DirectionFailure("主角口型不可见或被其他动作覆盖。") }
+    }
+
+    struct Phonation {
+        let target: UUID
+        let frame: Int
+        let levels: [Int]
+    }
+
+    /// Ensure every speaking frame really selects the intended mouth cel in
+    /// that actor's branch. A tight lens may intentionally exclude the other
+    /// actor; retain cuts and staging but widen only those shots for dialogue.
+    static func frameSpeech(_ takes: [Phonation], cuts: [Int], in p: inout Project) throws -> [Int] {
+        guard !takes.isEmpty else { return [] }
+        let invalid = DirectionFailure("说话角色的口型不可见或被其他动作覆盖，请检查素材。")
+        let outside = DirectionFailure("说话角色超出画框，请调整素材后重试。")
+        let clock = p.frameClock, w = Double(p.canvasWidth)/2, h = Double(p.canvasHeight)/2
+        let shots = zip(cuts,cuts.dropFirst()).map { $0..<$1 }
+        func scan(_ takes: [Phonation], project: Project) throws -> Set<Int> {
+            var bad = Set<Int>()
+            for take in takes {
+                guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
+                for (i,value) in take.levels.enumerated() where value > 0 {
+                    try Task.checkCancellation()
+                    let frame = take.frame+i
+                    guard let shot = shots.firstIndex(where:{ $0.contains(frame) }) else { throw invalid }
+                    let pose = Pose(project:project,time:clock.seconds(frame))
+                    guard let active = pose.activeSwitchChild(mouth),
+                          active.id == mouth.childIDs[min(value,mouth.childIDs.count-1)],
+                          pose.isVisible(active), let m = pose.layerTransform[active.id] else { throw invalid }
+                    let b = active.bounds
+                    let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                        .map { m.apply($0) }
+                    let z = pose.camera.zoom, center = pose.camera.center
+                    let limit = Rect(minX:center.x-w/z,minY:center.y-h/z,maxX:center.x+w/z,maxY:center.y+h/z)
+                    if points.contains(where:{ !limit.contains($0) }) { bad.insert(shot) }
+                }
+            }
+            return bad
+        }
+        let cropped = try scan(takes,project:p)
+        guard !cropped.isEmpty else { return [] }
+        // Film Agent owns this simple 2D generated camera, not a user's 3D
+        // camera, subject-follow rig or multi-plane lens. Never reset those.
+        guard p.camera.useTrackCenter, p.camera.multiplane == nil,
+              p.camera.smartChannels == nil, p.camera.subjectCues == nil else { throw outside }
+        func widen(_ track: inout Track, to value: Double, shot: Range<Int>) {
+            let t0 = clock.seconds(shot.lowerBound), t1 = clock.seconds(shot.upperBound-1)
+            track.keys.removeAll { t0 <= $0.time && $0.time <= t1 }
+            track.setKey(time:t0,value:value,easing:.segmentStep)
+            track.setKey(time:t1,value:value,easing:.segmentStep)
+        }
+        for shot in cropped.sorted() {
+            widen(&p.camera.x,to:w,shot:shots[shot])
+            widen(&p.camera.y,to:h,shot:shots[shot])
+            widen(&p.camera.zoom,to:1,shot:shots[shot])
+        }
+        guard try scan(takes,project:p).isEmpty else { throw outside }
+        return cropped.sorted()
     }
 
     static func setting(_ text:String) -> String {

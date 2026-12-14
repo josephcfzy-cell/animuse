@@ -116,9 +116,10 @@ enum ShapeStackEdit {
             let after = order[(index+1)...].first { art.shapes[$0].liquidMode == .normal } ?? order.count
             let before = order.prefix(index).last { art.shapes[$0].liquidMode == .normal } ?? 0
             let operands = order[(before+1)..<after].filter { $0 != index }
-            let constructive = operands.filter { ![.clip,.intersect].contains(art.shapes[$0].liquidMode) }
-            let overlays = operands.filter { [.clip,.intersect].contains(art.shapes[$0].liquidMode) }
-            let toTop = operation == .normal || operation == .clip || operation == .intersect
+            func overlay(_ mode: LiquidOperation) -> Bool { mode.isClip || mode == .intersect }
+            let constructive = operands.filter { !overlay(art.shapes[$0].liquidMode) }
+            let overlays = operands.filter { overlay(art.shapes[$0].liquidMode) }
+            let toTop = operation == .normal || overlay(operation)
             let arranged = toTop ? (constructive + overlays + [index]) : (constructive + [index] + overlays)
             order.replaceSubrange((before+1)..<after, with: arranged)
             if order != Array(art.shapes.indices) { try install(order, layerIndex: i, art: art, in: &draft) }

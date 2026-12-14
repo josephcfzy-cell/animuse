@@ -13,6 +13,8 @@ enum DiagLog {
     static func note(_ channel: String, _ text: String) {}
     static func error(_ channel: String, _ text: String) {}
 }
+struct FilmAgentAssets { var previewOnly = false }
+
 @MainActor
 final class AppModel {
     struct Queue { var isRunning = false }
@@ -28,9 +30,11 @@ final class AppModel {
     // Pipeline and media have their own host tests. This spy only proves that
     // sendChat routes the request once and keeps editor state out of the route.
     var conversationFilmRequests: [DirectorRequest] = []
-    func runConversationFilm(_ request: DirectorRequest) async {
+    var conversationFilmPreviews: [Bool] = []
+    func runConversationFilm(_ request: DirectorRequest,assets: FilmAgentAssets = .init()) async {
         precondition(chatBusy && !isPlanning)
         conversationFilmRequests.append(request)
+        conversationFilmPreviews.append(assets.previewOnly)
     }
     var branchClipboard: LayerTransfer?
     func togglePlay() { isPlaying.toggle() }
@@ -58,7 +62,7 @@ final class AppModel {
     var renderQueue = Queue(), exportTask: UUID?, exportRequests: [ExportOptions] = []
     var fileDeskHost = FileDeskHost()
     var studioRunTestQueue:BatchRenderQueue?, studioRunTestLibrary:DocumentLibrary?
-    var studioDispatchTestTransport:AnyClass?, detectedModels:[String] = []
+    var studioDispatchTestTransport:AnyClass?, studioToolSessionTestTransport:AnyClass?, detectedModels:[String] = []
     var docID:String?, filmInstallationInProgress = false
     var imported: [URL] = []
     func ensureCloudModel() async -> String? { lookupCount += 1; return nil }
@@ -72,6 +76,7 @@ final class AppModel {
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
     func scrub(to time: Double) { currentTime = time }
+    func selectBone(_ id:UUID?) { selection = id.map(Selection.bone) ?? .none }
     func undo() {
         if let value = history.undo(current: project, time: currentTime) {
             endMediaWatch()
@@ -139,9 +144,19 @@ extension StudioChatTests {
                 check(vm.conversationFilmRequests.count == 2 && vm.chatDirector != nil,
                       "the conversation never auto-renders an explicit no-export request")
                 vm.chatDirector = nil
+                let timed = "生成 6 秒小狐狸和小兔的短片，1秒 小狐狸台词：“当前工程不要导出”；3秒 小兔台词：“不要上传，只是台词”"
+                await send(timed)
+                check(vm.conversationFilmRequests.last?.brief == timed &&
+                      vm.conversationFilmRequests.last?.localOnly == false && vm.conversationFilmPreviews.last == false &&
+                      vm.chatDirector == nil && vm.project == original,
+                      "quoted commands do not hijack the real sendChat film route")
+                await send("预演：" + timed)
+                check(vm.conversationFilmRequests.last?.brief == timed && vm.conversationFilmPreviews.last == true &&
+                      vm.chatDirector == nil && vm.lookupCount == 0,
+                      "speech preview stays in dedicated no-TTS controller, not the old shot-only sheet")
             }
             await send(inChat ? "预演：" + filmPrompt : filmPrompt)
-            check(vm.conversationFilmRequests.count == (inChat ? 2 : 0), "manual review never starts one-shot film")
+            check(vm.conversationFilmRequests.count == (inChat ? 4 : 0), "manual review never starts one-shot film")
             let direction = inChat ? vm.chatDirector : vm.editorDirector
             check(direction != nil && vm.project == original && vm.lookupCount == 0 && vm.exportRequests.isEmpty,
                   "film brief opens review without auto-export, silent asset substitution or network discovery")

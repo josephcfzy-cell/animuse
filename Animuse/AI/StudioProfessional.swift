@@ -9,7 +9,7 @@ enum StudioProfessional {
     Additional preview edits (1–8 per request, clearFirst=false, repeatCount=1, start=seconds relative to the edit origin, inside clip; static start=0). Only precise existing names, never guess indexes.
     - guide_line: static new vector line, text unique new layer name, shape straight|angle15|angle45|grid16|grid32|gridAngle45. Required from/to=start x/y, moveX/moveY=end x/y (absolute canvas pixels), color #RRGGBB, value width 1..120.
     - camera3d: shape key, switchTo yaw (±65°)|pitch (±60°)|roll (±720°)|orbitYaw (±70°)|orbitPitch (±55°)|dolly (-80..1.75 metres)|fov (15..125°), value required; ease applies to outgoing segment. shape easing with switchTo and ease changes an exact existing key. First key extends backwards, so supply a start key for animation. shape remove with switchTo removes just that key; static shape on|off keeps keys; reset deletes 3D channels only on explicit request.
-    - ik_chain: static, target tip bone, value 3..16 integer links toward root; optional switchTo independent IK handle, else reuse/create. shape clear disconnects; standalone shape bake samples and REPLACES joint rotations across the clip, then disconnects. Both only on explicit request. ik_key: target configured tip, shape position (x,y required world pixels), influence (value 0..1 FK→IK) or both (x,y,value). ik_retarget: target tip, switchTo an existing independent IK handle at start or shape new to create a fresh handle. ik_remove: target tip, shape position|influence|target, remove only an exact existing key on explicit request.
+    - ik_chain: static, target tip bone, value 3..16 integer links toward root; optional switchTo independent IK handle, else reuse/create. shape clear disconnects; standalone shape bake samples and REPLACES joint rotations across the clip, then disconnects. Both only on explicit request. ik_key: target configured tip, shape position (x,y required world pixels), influence (value 0..1 FK→IK) or both (x,y,value). For position and both, switchTo names an exact contributing handle and is required if mixed. ik_retarget: target tip, switchTo an existing independent IK handle at start or shape new to create a fresh handle. For realtime weighted targets set shape=mix, text="HandA:1,HandB:3" (1–8 existing independent handles, positive relative weights .001..1000), value=0 hard cut or .001..60 fade seconds beginning at start, ease linear|easeInOut (smooth), switchTo empty. FK/IK influence and original motion are unchanged. ik_remove: target tip, shape position|influence|target, remove only an exact existing key on explicit request; for position switchTo names a contributing handle if mixed.
     - point_group: target vector layer, from=shape index (0-based required), switchTo comma-separated unique anchor command indices (empty=all) OR "rect:12,24 40,80" (inclusive anchor marquee in local coordinates; empty hit fails), shape key or base (static unkeyed source only); optional scaleX/Y, rotate degrees, x/y shear, moveX/Y local pixel offset; text="pivot:12,34" for an explicit pivot. point_perspective: same selection, text="0,0 32,0 40,24 0,24" four absolute local corners TL TR BR BL, clockwise and convex. May subdivide fully selected curves across all shape keys (0.02 local px); do not reuse stale indices. point_restore: same selection, shape key only, x,y local brush center, size radius, value strength (0..1), requires existing point keys.
     - face_demo: ONLY for explicit synthetic facial calibration, target new clip name, no capture. For actual camera, Lua templates, Moho file exchange ask user to send respectively 打开实时面捕, 打开 Lua 脚本工作台, 打开 Moho 工程交换. Never submit code, paths, recordings or a studio_tool action. Use inspect_stage shape camera3d or ik for local read-only status.
     """
@@ -114,6 +114,32 @@ enum StudioProfessional {
         }
     }
 
+    /// User-supplied names and positive relative weights are data only.
+    static func liveTargets(_ text:String) -> [(String,Double)]? {
+        guard (3...1536).contains(text.utf8.count) else { return nil }
+        let values = text.split(separator:",",omittingEmptySubsequences:false)
+        guard (1...8).contains(values.count) else { return nil }
+        var inputs = [(String,Double)](), used = Set<String>()
+        for value in values {
+            let parts = value.split(separator:":",omittingEmptySubsequences:false)
+            guard parts.count == 2 else { return nil }
+            let name = String(parts[0]).trimmingCharacters(in:.whitespaces)
+            guard (1...160).contains(name.utf8.count), name.rangeOfCharacter(
+                from:.controlCharacters.union(CharacterSet(charactersIn:"/\\;；，："))
+            ) == nil, used.insert(TargetResolver.normalize(name)).inserted,
+                parts[1].count <= 12, parts[1].utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+                let weight = Double(parts[1]), IKChain.Target.range.contains(weight)
+            else { return nil }
+            inputs.append((name,weight))
+        }
+        return inputs
+    }
+
+    static func liveChainRequest(_ a:ActionSpec) -> Bool {
+        (a.preset == "ik_retarget" && a.shape == "mix") ||
+        (["ik_key","ik_remove"].contains(a.preset) && !a.switchTo.isEmpty)
+    }
+
     static func valid(_ a: ActionSpec) -> Bool {
         if StudioSuite.edits.contains(a.preset) { return StudioSuite.valid(a) }
         if a.preset == "guide_line" {
@@ -132,7 +158,9 @@ enum StudioProfessional {
         let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\;；"))
         guard a.target.rangeOfCharacter(from: forbidden) == nil, a.switchTo.rangeOfCharacter(from: forbidden) == nil else { return false }
         if ["point_group","point_perspective","point_restore"].contains(a.preset) { return operation(a) != nil }
-        guard a.text.isEmpty, a.switchTo.utf8.count <= 512, a.from == 0, a.to == 0, a.size == 0,
+        let realtime = a.preset == "ik_retarget" && a.shape == "mix"
+        guard a.text.isEmpty || realtime else { return false }
+        guard a.switchTo.utf8.count <= 512, a.from == 0, a.to == 0, a.size == 0,
               a.scaleX == 1, a.scaleY == 1, a.moveX == 0, a.moveY == 0, a.rotate == 0,
               a.preset == "ik_key" || (a.x == 0 && a.y == 0) else { return false }
         switch a.preset {
@@ -141,11 +169,19 @@ enum StudioProfessional {
             if a.shape == "clear" || a.shape == "bake" { return a.value == 0 && a.switchTo.isEmpty }
             return a.shape.isEmpty && Int(exactly: a.value) != nil && (3...16).contains(a.value)
         case "ik_key":
-            return a.switchTo.isEmpty && ["position","influence","both"].contains(a.shape)
+            return (a.switchTo.isEmpty || a.shape != "influence") && ["position","influence","both"].contains(a.shape)
                 && abs(a.x) <= 1e6 && abs(a.y) <= 1e6 && (0...1).contains(a.value)
                 && (a.shape != "influence" || (a.x == 0 && a.y == 0)) && (a.shape != "position" || a.value == 0)
-        case "ik_remove": return a.value == 0 && a.switchTo.isEmpty && IKChainKey(rawValue: a.shape) != nil
-        case "ik_retarget": return a.value == 0 && (a.shape == "new" ? a.switchTo.isEmpty : (a.shape.isEmpty && !a.switchTo.isEmpty))
+        case "ik_remove": return a.value == 0 && (a.switchTo.isEmpty || a.shape == "position") && IKChainKey(rawValue: a.shape) != nil
+        case "ik_retarget":
+            if realtime {
+                var only = ActionSpec()
+                only.preset = a.preset; only.target = a.target; only.start = a.start
+                only.shape = a.shape; only.text = a.text; only.value = a.value; only.ease = a.ease
+                return a == only && (a.value == 0 || (0.001...60).contains(a.value))
+                    && ["linear","easeInOut"].contains(a.ease) && liveTargets(a.text) != nil
+            }
+            return a.value == 0 && (a.shape == "new" ? a.switchTo.isEmpty : (a.shape.isEmpty && !a.switchTo.isEmpty))
         case "face_demo": return a.shape.isEmpty && a.switchTo.isEmpty && a.value == 0 && a.target.count <= 48
         default: return false
         }
@@ -169,11 +205,13 @@ enum StudioProfessional {
                     try Camera3DEdit.easing(channel, ease).apply(to: &staged, at: t)
                 }
             case "ik_chain", "ik_key", "ik_remove", "ik_retarget":
-                guard let tip = StudioActions.bone(a.target, in: p) else { return (t,"no unique bone") }
-                let handle = StudioActions.bone(a.switchTo, in: p)
+                let named = liveChainRequest(a)
+                let resolver = named ? StudioActions.exactBone : StudioActions.bone
+                guard let tip = resolver(a.target,p) else { return (t,"no unique bone") }
+                let handle = resolver(a.switchTo,p)
                 guard a.switchTo.isEmpty || handle != nil else { return (t,"no unique bone") }
                 if a.preset == "ik_remove", let kind = IKChainKey(rawValue: a.shape) {
-                    try IK.removeChainKey(tipID: tip.id, at: t, kind: kind, in: &staged)
+                    try IK.removeChainKey(tipID: tip.id, at: t, kind: kind, handleID:handle?.id, in: &staged)
                 } else if a.preset == "ik_chain" && a.shape == "bake" {
                     status = String(try IK.bakeChain(tipID: tip.id, in: &staged))
                 } else if a.preset == "ik_chain" && a.shape == "clear" {
@@ -184,12 +222,19 @@ enum StudioProfessional {
                 } else if a.preset == "ik_chain", let count = Int(exactly: a.value) {
                     let id = try IK.configureChain(tipID: tip.id, count: count, targetID: handle?.id, at: t, in: &staged)
                     status = "手柄 " + StudioDiscovery.label(staged.bone(id)?.name ?? "IK")
+                } else if a.preset == "ik_retarget", a.shape == "mix", let weights = liveTargets(a.text) {
+                    let targets = try weights.map { entry -> IKChain.Target in
+                        guard let b = StudioActions.exactBone(entry.0,in:p) else { throw IKChainError.target }
+                        return .init(id:b.id,weight:entry.1)
+                    }
+                    let fade:IKChain.Fade? = a.value > 0 ? .init(duration:a.value,curve:a.ease == "linear" ? .linear : .smooth) : nil
+                    try IK.retargetChain(tipID:tip.id,at:t,targets:targets,fade:fade,in:&staged)
                 } else if a.preset == "ik_retarget", let id = handle?.id {
                     try IK.retargetChain(tipID: tip.id, at: t, targetID: id, in: &staged)
                 } else {
-                    try PoseKeys.prepareChain(tip.id,position:a.shape != "influence",at:t,in:&staged)
+                    try PoseKeys.prepareChain(tip.id,position:a.shape != "influence",at:t,handleID:handle?.id,in:&staged)
                     try IK.keyChain(tipID: tip.id, at: t, position: a.shape == "influence" ? nil : Vec2(a.x,a.y),
-                                    influence: a.shape == "position" ? nil : a.value, in: &staged)
+                                    influence: a.shape == "position" ? nil : a.value, handleID:handle?.id, in: &staged)
                 }
                 try staged.validateIKChains()
             case "point_group", "point_perspective", "point_restore":
@@ -246,10 +291,21 @@ enum StudioProfessional {
             if a.shape == "bake" { return "全片烘焙：每节 \(fallback) 个采样，替换旋转键并解绑定，保留手柄" }
             return a.shape == "clear" ? "解除长链与全部切换，保留独立手柄" : "从末骨向上 \(Int(exactly: a.value) ?? 0) 节 · \(fallback)"
         case "ik_key":
-            let pos = "世界坐标 (\(a.x), \(a.y)) px", mix = "IK 权重 \(a.value)"
+            let who = a.switchTo.isEmpty ? "" : "手柄 \(a.switchTo) · "
+            let pos = who + "世界坐标 (\(a.x), \(a.y)) px", mix = "IK 权重 \(a.value)"
             return a.shape == "both" ? pos + " · " + mix : a.shape == "position" ? pos : mix
-        case "ik_remove": return "删除" + (["position":"手柄位置", "influence":"权重", "target":"手柄切换"][a.shape] ?? "IK") + "关键帧"
-        case "ik_retarget": return a.shape == "new" ? "创建并切到新\(fallback)" : "切到手柄 \(a.switchTo)"
+        case "ik_remove":
+            let kind = ["position":"手柄位置", "influence":"权重", "target":"手柄切换"][a.shape] ?? "IK"
+            return "删除" + kind + "关键帧" + (a.switchTo.isEmpty ? "" : " · " + a.switchTo)
+        case "ik_retarget":
+            if a.shape == "mix" {
+                let fade = a.value == 0 ? "硬切" : "\(a.value)s " + (a.ease == "linear" ? "线性过渡" : "平滑过渡")
+                let rows = liveTargets(a.text) ?? []
+                let sum = rows.reduce(0.0) { $0+$1.1 }
+                let mix = rows.map { $0.0 + String(format:" %.2f%%",100*$0.1/sum) }.joined(separator:"、")
+                return fade + " · 实时牵引 " + mix + " · 保留原手柄运动和 FK/IK 强度"
+            }
+            return a.shape == "new" ? "创建并切到新\(fallback)" : "切到手柄 \(a.switchTo)"
         case "face_demo": return "合成校准片段 · 2 秒 · 新建动作源与引用，不采集人脸"
         default:
             let whereTo = a.shape == "key" ? "形状关键帧" : "基准稿"

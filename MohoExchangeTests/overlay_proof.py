@@ -25,6 +25,7 @@ def raw(path, output=False):
 def verify(work):
     order_end(work)
     fractional_clocks(work)
+    deformation(work)
     data = []
     for key, names in (("MOHO_FIXTURES",BASE),("MOHO_SWITCH_FIXTURES",MORE)):
         if not os.getenv(key): continue
@@ -116,6 +117,7 @@ def verify(work):
 
 def pixels(work,render,Image):
     order_pixels(work,render)
+    deformation_pixels(work,render)
     def get(name,n):
         path = work/(name+".html")
         _,svg,_ = render.extract(path)
@@ -283,3 +285,65 @@ def fractional_clocks(work):
                     del a[field],b[field]
             assert left==right
     print("PASS W06 Python clock proof: six 1002-frame documents, exact native FPS tokens, XY, switch, paint, markers, pack timing, non-target JSON unchanged")
+
+
+def changed_geometry(input_file, output_file, source_layer, shape_count, first, last, *, tail=None):
+    """Assert every unedited source field, including curved-branch metadata."""
+    a = json.loads(raw(input_file))
+    b = json.loads(raw(output_file,True))
+    if tail is not None:
+        assert b["project_data"]["end_frame"] == tail
+        a["project_data"]["end_frame"] = tail
+    ma,mb = [next(l["mesh"] for l in layers(doc) if l["name"]==source_layer) for doc in (a,b)]
+    assert len(ma["shapes"]) == len(mb["shapes"]) == shape_count
+    assert ma["shapes"] == mb["shapes"]
+    changed = []
+    def check_channel(x,y,slot):
+        if x==y: return
+        assert y["when"] == [t for t in x["when"] if t<first]+list(range(first,last+1))+[t for t in x["when"] if t>last]
+        assert len(y["val"]) == len(y["interp"]) == len(y["when"])
+        for t in [v for v in x["when"] if not first<=v<=last]:
+            for k in ["val","interp"]:
+                assert y[k][y["when"].index(t)] == x[k][x["when"].index(t)]
+        changed.append(slot)
+        for key in ["when","val","interp"]: x[key]=y[key]
+    for i,(a_point,b_point) in enumerate(zip(ma["points"],mb["points"])):
+        check_channel(a_point["position"],b_point["position"],(i,"position"))
+    for i,(a_curve,b_curve) in enumerate(zip(ma["curves"],mb["curves"])):
+        for j,(a_knot,b_knot) in enumerate(zip(a_curve["points"],b_curve["points"])):
+            for field in ["weight_in","weight_out","offset_in","offset_out"]:
+                if field in a_knot: check_channel(a_knot[field],b_knot[field],(i,j,field))
+    assert a==b, (output_file.name,"unexpected native differences")
+    return mb,changed
+
+
+def deformation(work):
+    mesh,patched=changed_geometry(work/"PaperFlight.moho",work/"AnchorDeform.moho","纸翼 · 折痕",2,1,96)
+    assert patched == [(1,"position")]
+    m=mesh["points"][1]["position"]["val"][37]
+    assert isclose(m["x"],(305+11-480)/270,abs_tol=1e-8)
+    assert isclose(m["y"],(270-(144-24))/270,abs_tol=1e-8)
+    mesh,patched=changed_geometry(work/"Helio.moho",work/"CurveDeform.moho","导线",1,1,48)
+    assert (0,1,"weight_in") in patched and (0,1,"offset_in") in patched
+    assert all(x[0]==0 and len(x)==3 for x in patched)
+    mesh,patched=changed_geometry(work/"SharedCurve.mohoproj",work/"SharedHandles.moho","光绘",2,1,48)
+    assert set(patched)=={(0,1,"weight_in"),(0,1,"offset_in")}
+    print("PASS W06 independent deformation: topology, styles, setup values, aliases and every unrelated native field preserved")
+    return True
+
+
+def deformation_pixels(work,render):
+    def hashes(name,n):
+        html=work/(name+".html")
+        return [sha256(image).digest() for _,image in render.frames(html,render.extract(html)[1],320,180,1,range(n))]
+    for before,label,n in [("PaperFlight","AnchorDeform",96),("Helio","CurveDeform",48),("SharedOriginal","SharedHandles",48)]:
+        expected=hashes(label+"Target",n)
+        observed=hashes(label,n)
+        assert len(observed)==n and observed==expected, label
+        changed={i for i,(a,b) in enumerate(zip(observed,hashes(before,n))) if a!=b}
+        if label=="AnchorDeform":
+            # Existing linear keys at 24 and 48 bound the inserted key at 36.
+            assert changed==set(range(25,48)), (label,changed)
+        else:
+            assert 24 in changed and 0 not in changed, (label,changed)
+        print("PASS W06 deformation",label,n,"local BGRA frames byte-identical to target,",len(changed),"differ from source")

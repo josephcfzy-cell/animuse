@@ -23,6 +23,12 @@ struct PreparedPlan {
         report = ApplyReport(items:[AppliedAction(action:a,status:detail,endTime:start)],end:start)
     }
 
+    /// The private tool session has already applied each step once, in
+    /// order, and frozen the native report. Never replay those operations.
+    init(scene:PlanSpec,report:ApplyReport,verifiedProject:Project) {
+        self.scene = scene; self.report = report; self.editedProject = verifiedProject; self.effects = []
+    }
+
     init(_ plan: PlanSpec, project: Project, at start: Double) {
         var scene = plan
         scene.actions.removeAll { ActionApplier.appPresets.contains($0.preset) }
@@ -224,6 +230,8 @@ struct PreparedPlan {
             guidance = "请核对动作库名称、实例名称和时间。动作源需有可用关键帧，实例名称不能重复。"
         case "bad mixer edit":
             guidance = "请先在混音台加入音源，按从 1 开始的片段编号调整；音量 0–2，声像 -1–1。"
+        case "bad point frame":
+            guidance = "请指定当前工程范围内从 0 开始的整帧和唯一矢量层名。例如「第24帧 矢量点 导线 0:1 入柄 偏移 0,26」。"
         case "bad point offset", "bad point target":
             guidance = "请核对矢量层、从 0 开始的形状与命令序号，以及实际存在的锚点或控制柄。"
         case "bad comp selection":

@@ -157,7 +157,8 @@ enum StudioPhrases {
         }
         let boolean = #"(正常|合并|相加|相减|减去|相交|融合|裁剪|剪裁|镂空)"#
         let radius = #"(?:\s*[，,]?\s*圆角\s*"# + n + #"\s*(?:像素|px)?)?"#
-        if let m = match(liquid + #"\s+([0-9]{1,5})\s*"# + boolean + radius, t) {
+        let shapeMode = #"(裁剪保留笔触|保留笔触裁剪|"# + String(boolean.dropFirst())
+        if let m = match(liquid + #"\s+([0-9]{1,5})\s*"# + shapeMode + radius, t) {
             a.preset = "liquid_shape"; a.target = m[1]; a.from = Double(m[2]) ?? -1
             a.shape = StudioProduction.operations[m[3]] ?? ""; a.hint = m[3] == "镂空" ? "hollow" : ""
             a.value = Double(m[4]) ?? 0; return a
@@ -166,14 +167,23 @@ enum StudioPhrases {
             a.preset = "liquid_polygon"; a.target = m[1]; a.shape = StudioProduction.operations[m[2]] ?? ""
             a.color = m[3]; a.text = m[4]; a.value = Double(m[5]) ?? 0; return a
         }
-        if let m = match(time + #"矢量点\s*"# + name + #"\s+([0-9]{1,5})\s*[:：]\s*([0-9]{1,5})\s*(锚点|入柄|出柄)\s*(?:偏移|移动)\s*([+-]?[0-9]{1,5}(?:\.[0-9]{1,4})?)\s*[,，]\s*([+-]?[0-9]{1,5}(?:\.[0-9]{1,4})?)"#, t) {
-            a.preset = "point_key"; a.start = Double(m[1]) ?? 0; a.target = m[2]
-            a.from = Double(m[3]) ?? -1; a.to = Double(m[4]) ?? -1
-            a.shape = ["锚点":"anchor", "入柄":"controlIn", "出柄":"controlOut"][m[5]] ?? ""
-            a.moveX = Double(m[6]) ?? 0; a.moveY = Double(m[7]) ?? 0; return a
+        let pointTime = #"(?:在?第?\s*"# + n + #"\s*(秒|帧)(?:时|处|的时候)?[，,]?\s*)?"#
+        let pointLayer = #"([\p{Han}A-Za-z0-9_.·# -]{1,120}?)"#
+        func pointAction(_ m:[String]) -> ActionSpec {
+            var point = ActionSpec()
+            point.preset = "point_key"; point.target = m[3]
+            if m[2] == "帧" {
+                point.hint = "frame"; point.value = Double(m[1]) ?? -1
+            } else { point.start = Double(m[1]) ?? 0 }
+            return point
         }
-        if let m = match(time + #"记录形状\s*"# + name, t) {
-            a.preset = "point_key"; a.start = Double(m[1]) ?? 0; a.target = m[2]; a.shape = "capture"; return a
+        if let m = match(pointTime + #"矢量点\s*"# + pointLayer + #"\s+([0-9]{1,5})\s*[:：]\s*([0-9]{1,5})\s*(锚点|入柄|出柄)\s*(?:偏移|移动)\s*([+-]?[0-9]{1,5}(?:\.[0-9]{1,4})?)\s*[,，]\s*([+-]?[0-9]{1,5}(?:\.[0-9]{1,4})?)"#, t) {
+            a = pointAction(m); a.from = Double(m[4]) ?? -1; a.to = Double(m[5]) ?? -1
+            a.shape = ["锚点":"anchor", "入柄":"controlIn", "出柄":"controlOut"][m[6]] ?? ""
+            a.moveX = Double(m[7]) ?? 0; a.moveY = Double(m[8]) ?? 0; return a
+        }
+        if let m = match(pointTime + #"记录形状\s*"# + pointLayer, t) {
+            a = pointAction(m); a.shape = "capture"; return a
         }
         if let m = match(#"(?:创建|保存|新建)图层组合\s*"# + name + #"(?:\s*[:：]\s*([\p{Han}A-Za-z0-9_.·#、,， -]{1,500}))?"#, t) {
             a.preset = "comp_save"; a.target = m[1]; a.switchTo = m[2]; return a

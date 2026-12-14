@@ -41,6 +41,17 @@ def main(stage):
             assert z.testzip() is None and z.namelist() == ["Project.mohoproj"]
             assert json.loads(z.read("Project.mohoproj")) == expected
         print("PASS W06 AI→native Kusi: independent complete JSON comparison, only head sibling swap + end_frame changed")
+        from overlay_proof import changed_geometry, raw
+        input = staging / "SailOriginal.mohoproj"
+        copy = staging / "SailPatched.moho"
+        tokens = b"0.12345678901234567890123456789"
+        assert raw(input).count(tokens) == raw(copy,True).count(tokens) == 1
+        _, fields = changed_geometry(input,copy,"蓝帆 · 前片",1,7,84,tail=84)
+        assert set(fields) == {(0,1,"weight_in"),(0,1,"offset_in")}
+        receipt = json.loads((staging / "SailReceipt.json").read_text())
+        assert receipt["changedValues"] == 7 and receipt["sampledFrames"] == 156
+        assert receipt["verifiedInDesktopMoho"] is False
+        print("PASS W06 Chinese/JSON reviewed geometry: right incoming tangent and frame 7...84 only; source decimal retained")
         if "ANIMUSE_PERFORMANCE_EVIDENCE" in os.environ:
             path = Path(os.environ["ANIMUSE_PERFORMANCE_EVIDENCE"]) / "PointRig-native.json"
             path.write_text(json.dumps(receipts, indent=2) + "\n")

@@ -106,7 +106,7 @@ struct ChatAttachment: Identifiable {
         let indices = items.indices.filter { items[$0].kind == .photo }
         guard !indices.isEmpty else { return items }
         var result = items, assigned = [Int:Role]()
-        let text = prompt.lowercased().filter { !$0.isWhitespace }
+        let text = FilmAgentStory.routingBrief(prompt).lowercased().filter { !$0.isWhitespace }
         let values = ["一","二","三","四","五","六"]
         func choose(_ index: Int, _ role: Role) throws {
             guard !result[index].roleWasChosen else { return }

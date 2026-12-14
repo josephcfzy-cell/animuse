@@ -12,7 +12,8 @@ with sync_playwright() as p:
     page.on("pageerror",lambda message: sys.exit(f"Browser error: {message}"))
     page.route("http://**/*",lambda route:route.abort())
     page.route("https://**/*",lambda route:route.abort())
-    for name in ["HeldOrder","LiquidPulse","StrokeClip","StrokeCut","StrokeBase","Silhouette","StrokeCurve"]:
+    for name in ["HeldOrder","LiquidPulse","StrokeClip","StrokeCut","StrokeBase","Silhouette","StrokeCurve",
+                 "ClipInk","ClipInk-NoPen","ClipInk-WithPen"]:
         page.goto((root / (name + ".html")).as_uri())
         page.add_style_tag(content="html,body{background:transparent!important}#play{display:none!important}")
         data={}
@@ -42,5 +43,17 @@ with sync_playwright() as p:
         elif name=="StrokeCurve":
             assert any(pixel(0,35,y)==blue for y in range(12,64))
             assert all(pixel(0,90,y)==red for y in range(12,84))
+        elif name=="ClipInk":
+            pen, cloth, hole = (226,251,255,255),(56,66,82,255),(0,0,0,0)
+            for f in data:
+                assert pixel(f,40,20)==pen and pixel(f,9,25)==hole
+                assert pixel(f,70,53)==hole
+            assert pixel(0,32,56)==cloth and pixel(12,32,56)!=(56,66,82,255)
+            assert pixel(12,55,53)!=pixel(24,55,53), "authored pen colours must change with time"
+        elif name.startswith("ClipInk-"):
+            for f in data:
+                assert pixel(f,40,20)[3] == (102 if name.endswith("NoPen") else 255)
+                assert pixel(f,70,53)[3] == pixel(f,9,25)[3] == 0
+            assert pixel(12,32,56)[3] == (102 if name.endswith("NoPen") else 255)
         print("PASS",browser.version,name,"24→0→12→11→29→12")
     browser.close()

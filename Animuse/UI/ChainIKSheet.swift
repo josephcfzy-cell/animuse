@@ -10,6 +10,10 @@ struct ChainIKSheet: View {
     @State private var x = 0.0
     @State private var y = 0.0
     @State private var influence = 1.0
+    @State private var editingHandle:UUID?
+    @State private var mixTargets:[IKChain.Target] = []
+    @State private var fadeSeconds = 0.0
+    @State private var fadeCurve:IKChain.Fade.Curve = .smooth
     @State private var problem: String?
     @State private var confirmDetach = false
     @State private var confirmBake = false
@@ -46,15 +50,29 @@ struct ChainIKSheet: View {
     }
 
     @ViewBuilder private var chainPlayback: some View {
-        if let tip, let cfg = tip.ikChain, let handle = vm.project.bone(tip.ikHandle(at: vm.currentTime)) {
+        if let tip, let cfg = tip.ikChain {
             let pose = vm.pose
-            preview(tip, handle, cfg, pose)
-            if pose.inactiveBoneIDs.contains(tip.id) || pose.inactiveBoneIDs.contains(handle.id) {
+            let active = tip.ikTargets(at:vm.currentTime)
+            preview(tip,cfg,pose)
+            if pose.inactiveBoneIDs.contains(tip.id) {
                 Text("此角度未激活。请先移动到该角度有效的帧。").foregroundStyle(.secondary)
             } else {
-                positionEditor(tip, handle)
-                mixEditor(tip, cfg)
-                switchEditor(tip, cfg, handle)
+                if active.count > 1 {
+                    Section("当前参与牵引的手柄") {
+                        Picker("编辑哪一个手柄",selection:$editingHandle) {
+                            ForEach(active) { item in
+                                let name = vm.project.bone(item.id)?.name ?? "缺失"
+                                Text(name + String(format:" %.1f%%",item.weight*100)).tag(Optional(item.id))
+                            }
+                        }.accessibilityIdentifier("chainIK.editHandle")
+                    }
+                }
+                if let handle = vm.project.bone(editingHandle), !pose.inactiveBoneIDs.contains(handle.id) {
+                    positionEditor(tip,handle)
+                }
+                mixEditor(tip,cfg)
+                switchEditor(tip,cfg)
+                liveEditor(tip)
             }
             Button("烘焙为逐帧 FK 旋转") { confirmBake = true }
                 .accessibilityIdentifier("chainIK.bake")
@@ -107,13 +125,14 @@ struct ChainIKSheet: View {
             } message: { Text(problem ?? "") }
             .onAppear {
                 let id = vm.selectedBone?.id
-                let related = tips.first { $0.ikChain != nil && $0.ikHandle(at: vm.currentTime) == id }
+                let related = tips.first { $0.ikChain != nil && $0.ikTargets(at:vm.currentTime).contains(where:{ $0.id == id }) }
                 let existing = tips.first { $0.id == id }
                 let active = tips.first { $0.ikChain != nil }
                 selected = existing?.id ?? related?.id ?? active?.id ?? tips.first?.id
                 load()
             }
             .onChange(of: selected) { _, _ in load() }
+            .onChange(of: editingHandle) { _, _ in loadPosition() }
             .onChange(of: vm.currentTime) { _, _ in load() }
         }
     }
@@ -126,11 +145,24 @@ struct ChainIKSheet: View {
         guard let tip else { return }
         count = tip.ikChain?.count ?? 3
         influence = tip.ikChain?.influence.value(at: vm.currentTime) ?? 1
-        if let handle = vm.project.bone(tip.ikHandle(at: vm.currentTime)) {
-            let goal = vm.pose.boneHead(handle)
-            x = goal.x
-            y = goal.y
+        let active = tip.ikTargets(at:vm.currentTime)
+        if !active.contains(where:{ $0.id == editingHandle }) { editingHandle = active.first?.id }
+        let event = tip.ikChain?.cuts.first { abs($0.time-vm.currentTime) <= 1e-8 }
+        mixTargets = event?.targets ?? (active.count <= 8 ? active : Array(active.prefix(1)))
+        // The editor accepts relative numbers. For an interpolated list the
+        // tiny fading tails may be below the allowed authored minimum.
+        if event == nil, let maxWeight = mixTargets.map(\.weight).max(), maxWeight > 0 {
+            for i in mixTargets.indices { mixTargets[i].weight = max(0.001,mixTargets[i].weight/maxWeight) }
         }
+        fadeSeconds = event?.fade?.duration ?? 0
+        fadeCurve = event?.fade?.curve ?? .smooth
+        loadPosition()
+    }
+
+    private func loadPosition() {
+        guard let h = vm.project.bone(editingHandle) else { return }
+        let world = vm.pose.boneHead(h)
+        x = world.x; y = world.y
     }
 
     private func bake(_ id: UUID) {
@@ -166,17 +198,18 @@ struct ChainIKSheet: View {
         catch { problem = error.localizedDescription }
     }
 
-    private func preview(_ tip: Bone, _ handle: Bone, _ cfg: IKChain, _ pose: Pose) -> some View {
+    private func preview(_ tip: Bone, _ cfg: IKChain, _ pose: Pose) -> some View {
         Section {
-            if !pose.inactiveBoneIDs.contains(tip.id) && !pose.inactiveBoneIDs.contains(handle.id) {
+            if let goal = pose.ikGoal(tip) {
                 let chain = vm.project.ikJoints(for: tip, length: cfg.count).reversed()
-                let goal = pose.boneHead(handle)
                 let end = pose.boneTail(tip)
                 ChainDrawing(points: chain.map { pose.boneHead($0) } + [end], goal: goal)
                     .frame(height: 144)
                     .accessibilityHidden(true)
                 LabeledContent("末端到目标", value: String(format: "%.2f px", end.distance(to: goal)))
                     .font(.footnote.monospacedDigit())
+            } else {
+                Text("末端或当前牵引手柄不可见，暂不求解。").foregroundStyle(.secondary)
             }
             HStack {
                 Button { vm.stepFrames(-1) } label: { Image(systemName: "backward.frame") }
@@ -194,7 +227,7 @@ struct ChainIKSheet: View {
             }), in: 0...max(0.001, vm.project.duration))
             .accessibilityLabel("动画时间")
         } header: { Text("实时姿势") } footer: {
-            Text("蓝线为关节，红圈为目标。超过可达距离、有角度限制或混合不足 100% 时，两者可能不重合。")
+            Text("蓝线为关节，红圈为合成目标。目标随各手柄实时移动。超出可达距离、有角度限制或 IK 权重不足 100% 时，两者可能不重合。")
         }
     }
 
@@ -210,13 +243,13 @@ struct ChainIKSheet: View {
             }
             .textFieldStyle(.roundedBorder)
             .keyboardType(.numbersAndPunctuation)
-            Button("写入当前帧位置") { run(.key(tip: tip.id, position: Vec2(x, y), influence: nil)) }
+            Button("写入当前帧位置") { run(.key(tip:tip.id,position:Vec2(x,y),influence:nil,handle:handle.id)) }
                 .accessibilityIdentifier("chainIK.position")
             if [handle.anim.x, handle.anim.y].contains(where: { track in
                 track.keys.contains { abs($0.time - vm.currentTime) <= 1e-8 }
             }) {
                 Button("移除当前帧位置", role: .destructive) {
-                    run(.remove(tip: tip.id, time: vm.currentTime, kind: .position))
+                    run(.remove(tip:tip.id,time:vm.currentTime,kind:.position,handle:handle.id))
                 }
             }
             Button("选中手柄并返回画布") { vm.selectBone(handle.id); dismiss() }
@@ -247,12 +280,12 @@ struct ChainIKSheet: View {
         }
     }
 
-    private func switchEditor(_ tip: Bone, _ cfg: IKChain, _ handle: Bone) -> some View {
+    private func switchEditor(_ tip: Bone, _ cfg: IKChain) -> some View {
         Section {
             LabeledContent("默认手柄", value: vm.project.bone(tip.ikTargetID)?.name ?? "无")
             Button("从当前帧起切换到新手柄") { run(.addHandle(tip: tip.id)) }
                 .accessibilityIdentifier("chainIK.addHandle")
-            let others = vm.project.bones.filter { $0.isIKTarget && $0.id != handle.id && $0.parentID == nil }
+            let others = vm.project.bones.filter { $0.isIKTarget && $0.parentID == nil }
             if !others.isEmpty {
                 Menu("从当前帧起切换到已有手柄") {
                     ForEach(others) { h in
@@ -263,13 +296,76 @@ struct ChainIKSheet: View {
             if !cfg.cuts.isEmpty {
                 DisclosureGroup("目标切换帧 · \(cfg.cuts.count)") {
                     ForEach(cfg.cuts, id: \.time) { cut in
-                        keyRow(cut.time, value: vm.project.bone(cut.targetID)?.name ?? "无", tip: tip.id, kind: .target)
+                        keyRow(cut.time,value:switchLabel(cut),tip:tip.id,kind:.target)
                     }
                 }
             }
         } header: { Text("目标切换") } footer: {
             Text("切换帧立即生效。新手柄放在当前末端；旧手柄仍保留全部位移动画。")
         }
+    }
+
+    private func switchLabel(_ cut:IKChain.Cut) -> String {
+        let names = cut.normalized.map { item in
+            let name = vm.project.bone(item.id)?.name ?? "缺失"
+            return cut.live ? name + String(format:" %.0f%%",item.weight*100) : name
+        }.joined(separator:"、")
+        let fade = cut.fade.map { " · \($0.duration)s \($0.curve.title)" } ?? ""
+        return names + fade
+    }
+
+    private func liveEditor(_ tip:Bone) -> some View {
+        let inactive = vm.pose.inactiveBoneIDs
+        let choices = vm.project.bones.filter { b in
+            b.isIKTarget && b.parentID == nil && !inactive.contains(b.id) &&
+            !mixTargets.contains(where:{ $0.id == b.id })
+        }
+        return Section {
+            DisclosureGroup("设置实时牵引与目标过渡") {
+                ForEach(mixTargets) { row in
+                    HStack {
+                        Text(vm.project.bone(row.id)?.name ?? "缺失")
+                        Spacer()
+                        TextField("相对权重",value:weight(row.id),format:.number.precision(.fractionLength(0...3)))
+                            .textFieldStyle(.roundedBorder).keyboardType(.decimalPad).frame(maxWidth:88)
+                            .accessibilityLabel((vm.project.bone(row.id)?.name ?? "手柄") + "的相对权重")
+                        Button(role:.destructive) {
+                            mixTargets.removeAll { $0.id == row.id }
+                        } label: { Image(systemName:"minus.circle") }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                if mixTargets.count < 8 && !choices.isEmpty {
+                    Menu("加入已有独立手柄") {
+                        ForEach(choices) { h in Button(h.name) { mixTargets.append(.init(id:h.id)) } }
+                    }.accessibilityIdentifier("chainIK.addLiveTarget")
+                }
+                LabeledContent("过渡秒数") {
+                    TextField("0 为硬切",value:$fadeSeconds,format:.number.precision(.fractionLength(0...3)))
+                        .textFieldStyle(.roundedBorder).keyboardType(.decimalPad).frame(maxWidth:104)
+                }
+                if fadeSeconds > 0 {
+                    Picker("过渡曲线",selection:$fadeCurve) {
+                        Text("线性").tag(IKChain.Fade.Curve.linear)
+                        Text("平滑").tag(IKChain.Fade.Curve.smooth)
+                    }.pickerStyle(.segmented)
+                }
+                Button("写入当前帧实时牵引") {
+                    let fade:IKChain.Fade? = fadeSeconds > 0 ? .init(duration:fadeSeconds,curve:fadeCurve) : nil
+                    run(.liveTargets(tip:tip.id,targets:mixTargets,fade:fade))
+                }
+                .disabled(!IKChain.Cut.valid(mixTargets) || (fadeSeconds != 0 && !(0.001...60).contains(fadeSeconds)))
+                .accessibilityIdentifier("chainIK.liveTargets")
+            }
+        } header: { Text("实时多目标") } footer: {
+            Text("相对权重如 1 和 3 等于 25% 和 75%。过渡从当前帧开始；0 秒为硬切。它不修改独立的 FK/IK 强度。")
+        }
+    }
+
+    private func weight(_ id:UUID) -> Binding<Double> {
+        Binding(get:{ mixTargets.first(where:{ $0.id == id })?.weight ?? 1 },set:{ value in
+            if let index = mixTargets.firstIndex(where:{ $0.id == id }) { mixTargets[index].weight = value }
+        })
     }
 
     private func keyRow(_ time: Double, value: String, tip: UUID, kind: IKChainKey) -> some View {

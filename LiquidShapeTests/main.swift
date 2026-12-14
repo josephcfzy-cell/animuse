@@ -497,3 +497,68 @@ let byPoint = try pointPicker.exactShapes(Array(pointPicker.expanding([anchor(2,
 try ShapeStackEdit.apply(layerID:pickDoc.layers[0].id,selection:byPoint,move:.neighbors,time:0.5,in:&pickDoc)
 precondition(pickDoc.layers[0].art?.drawOrder(at:0.5) == [0,2,1])
 print("PASS whole-shape anchor selection, seam aliases, connected subpaths, coincident shapes, incomplete/duplicate/handle rejection and keyed neighbors")
+
+// A live moving hole and animated authored pressure, in the same real
+// editable layer as the preserved closed-band outline.
+let beforeClipInk = try ClipInkFixture26.base()
+var clipped = beforeClipInk
+try ClipInkFixture26.edit(&clipped)
+precondition(clipped.layers[0].pointAnimation == beforeClipInk.layers[0].pointAnimation)
+precondition(clipped.layers[0].art!.shapes.map(\.commands) == beforeClipInk.layers[0].art!.shapes.map(\.commands))
+precondition(clipped.layers[0].art!.shapes.map(\.ink) == beforeClipInk.layers[0].art!.shapes.map(\.ink))
+let clipLoaded = try packAndRender(clipped,"ClipInk")
+let layer26 = clipLoaded.layers[0]
+let clipShapeCount = try layer26.art!.drawingSlots(at:0).art.shapes.count
+precondition(clipShapeCount > 28)
+var clips = 0
+for n in (0...24).reversed() {
+    let t = Double(n)/24, pose = Pose(project:clipLoaded,time:t)
+    let source = layer26.vectorArt(at:t)!
+    let sample = VectorPointPose(layer:layer26,pose:pose)!
+    let rendered = try sample.renderedSlots(layer:layer26,pose:pose)
+    let native = RenderInputs.pointFrame(layer:layer26,pose:pose)
+    precondition(native?.art == rendered.painted && rendered.art.shapes.count == clipShapeCount)
+    let output = rendered.art.shapes
+    let pressureIDs = output.indices.filter { rendered.paintSources?[$0] == 2 && rendered.inkSlots.contains($0) }
+    let bandIDs = output.indices.filter { rendered.paintSources?[$0] == 3 && rendered.inkSlots.contains($0) }
+    precondition(pressureIDs.count > 28 && bandIDs.count == 1)
+    if n == 0 { precondition(pressureIDs.allSatisfy { output[$0].commands.isEmpty }) }
+    if n >= 8 { precondition(pressureIDs.contains { !output[$0].commands.isEmpty }) }
+    let overpaint = output[bandIDs[0]]
+    precondition(overpaint.fillHex == "#E2FBFF" && !overpaint.commands.isEmpty && overpaint.strokeHex == nil)
+    let penPoints = (pressureIDs+bandIDs).flatMap { output[$0].commands.compactMap(\.endPoint) }
+    precondition(penPoints.allSatisfy { $0.x >= 12-1e-7 && $0.x <= 116+1e-7 && $0.y >= 14 && $0.y <= 83 })
+    let fill = rendered.fillOnly().art
+    precondition((pressureIDs+bandIDs).allSatisfy { fill.shapes[$0].opacity == 0 })
+    precondition(source.shapes[2].commands.count == 5 && source.shapes[3].commands.count == 5)
+    clips += 10
+}
+try emit(ClipInkFixture26.uncut(clipLoaded),"ClipInk-Uncut")
+try emit(ClipInkFixture26.stencil(clipLoaded,excludingStrokes:true),"ClipInk-NoPen")
+try emit(ClipInkFixture26.stencil(clipLoaded,excludingStrokes:false),"ClipInk-WithPen")
+
+var invalidClip = beforeClipInk
+reject { try ShapeStackEdit.configure(layerID:layer26.id,at:2,operation:.clip,in:&invalidClip) }
+reject { try ShapeStackEdit.configure(layerID:layer26.id,at:2,operation:.clipInk,rounding:1,in:&invalidClip) }
+reject { try ShapeStackEdit.configure(layerID:layer26.id,at:0,operation:.clipInk,in:&invalidClip) }
+precondition(invalidClip == beforeClipInk)
+var cleared = clipLoaded
+try ShapeStackEdit.configure(layerID:layer26.id,at:3,operation:.normal,in:&cleared)
+try ShapeStackEdit.configure(layerID:layer26.id,at:2,operation:.normal,in:&cleared)
+// Normalizing the first clip leaves the already restored later drawing
+// unchanged, and the untouched original drawing channels come back.
+precondition(cleared.layers[0].art == beforeClipInk.layers[0].art)
+precondition(cleared.layers[0].pointAnimation == beforeClipInk.layers[0].pointAnimation)
+print("PASS \(clips) retained Clip paint geometry checks, authored animation/ink, pack and slot stability, native and fill-only render paths")
+
+// A hidden ordinary pen must not fall back to the pressure brush's 2 px
+// default just because the source carries a colour with a width of zero.
+let mutedPen = VectorShape(fillHex:"#7646AD",strokeHex:"#FFEE30",strokeWidth:0,
+                           commands:Shapes.rect(Rect(minX:5,minY:8,maxX:40,maxY:46)))
+var zeroPen = layer([a,mutedPen])
+try zeroPen.setLiquidShape(at:1,operation:.clipInk)
+let zeroDrawing = try zeroPen.art!.drawingSlots(at:0)
+precondition(zeroDrawing.art.shapes.count == 2 && zeroDrawing.inkSlots.isEmpty &&
+             zeroDrawing.art.shapes[1].fillHex == "#7646AD" &&
+             zeroDrawing.art.shapes[1].strokeHex == nil && !zeroDrawing.art.shapes[1].commands.isEmpty)
+print("PASS D19 zero-width stroke stays hidden; clipped fill is kept")

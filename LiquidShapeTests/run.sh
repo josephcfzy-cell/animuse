@@ -10,6 +10,6 @@ swiftc=${SWIFTC:-swiftc}
     Animuse/Render/{AssetCache,Renderer,RenderInputs}.swift Animuse/Core/{Project,VectorPointAnimation,HTMExport}.swift
 "$swiftc" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
     -o "$work/tests" Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,ZipReader,ZipWriter,Editing,CelExposure,TimelineEditing,ShapeStackEdit,TimelineRipple}.swift \
-    Animuse/Render/RenderInputs.swift LiquidShapeTests/main.swift
+    Animuse/Render/RenderInputs.swift LiquidShapeTests/{ClipInkFixture26,main}.swift
 "$work/tests" "$out"
 if [[ ${LIQUID_PIXELS:-0} == 1 ]]; then python3 -B LiquidShapeTests/pixels.py "$out"; fi

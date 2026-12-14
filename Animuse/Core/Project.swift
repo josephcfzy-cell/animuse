@@ -430,8 +430,8 @@ struct MeshStage: Hashable, Codable {
         case geometry, input, ownership, limit, path, obj(Int), empty, profile, surface, stageCamera, stageFraming, stagePupil
         var errorDescription: String? {
             switch self {
-            case .stagePupil: return "网格景深需要工程镜头取样、单眼摄影景深和位于机位前的有效焦平面。请检查焦距、焦点与相机位置。"
-            case .stageCamera: return "请启用工程三维摄影机，使用单眼、未重定时的三维轨，保持投影片与轨道的变换一致。关闭工程镜头取样可恢复独立相机。"
+            case .stagePupil: return "网格景深需要工程镜头取样、摄影景深和位于机位前的有效焦平面。请检查焦距、焦点与相机位置。"
+            case .stageCamera: return "请启用工程三维摄影机，使用未重定时的三维轨，保持投影片与轨道的变换一致。关闭工程镜头取样可恢复独立相机。"
             case .stageFraming: return "模型超出投影片或穿过机位。请缩小工程镜头取样半径、后移机位或调整轨道深度。"
             case .geometry: return "三维网格必须包含有效的独立三角面，最多 8192 个顶点、12288 个三角面。"
             case .input: return "请检查三维轨名称、相机、角度、色值与帧数；动画不得超出片长。"
@@ -2776,7 +2776,7 @@ public struct Project: Codable, Hashable {
                 bones[i].ikTargetID = nil
                 bones[i].ikChain = nil
             } else {
-                bones[i].ikChain?.cuts.removeAll { removed.contains($0.targetID) }
+                bones[i].ikChain?.cuts.removeAll { cut in cut.targets.contains { removed.contains($0.id) } }
             }
         }
         for i in layers.indices {

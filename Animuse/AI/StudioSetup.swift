@@ -80,6 +80,16 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        let specifiedLiveChain = prompt.contains("实时牵引") || (prompt.uppercased().contains("IK") && prompt.contains("手柄") && prompt.contains("位置"))
+        if specifiedLiveChain || plan.actions.contains(where:StudioProfessional.liveChainRequest) {
+            if let exact = StudioPhrases.plan(prompt), exact.actions.contains(where:StudioProfessional.liveChainRequest) {
+                guard !plan.clearFirst, exact.actions == plan.actions else {
+                    return StudioToolScope.reply("目标手柄、权重、过渡或顺序与指定内容不同，未改动工程。")
+                }
+            } else if specifiedLiveChain {
+                return StudioToolScope.reply("请指定独立手柄和权重，例如「第1秒IK链 指尖 实时牵引 白标:1,红标:3 过渡0.5秒 平滑」。")
+            }
+        }
         if StudioBatchEdit.allCases.contains(where:{ prompt.contains($0.title) }) || prompt.contains("摄影快门") || prompt.contains("图层快门") || prompt.contains("逐针") ||
             (prompt.contains("滚动") && prompt.contains("刚体碰撞")) {
             if let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty,

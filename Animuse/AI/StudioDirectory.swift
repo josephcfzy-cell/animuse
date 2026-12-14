@@ -90,6 +90,9 @@ enum StudioDirectory {
             let s = delivery[key] ?? ""
             list.append(Item(.delivery,"output."+key,s,s))
         }
+        let toolDialogue = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
+        list.append(Item(.chat,"chat.toolDialogue","先检查再编辑",toolDialogue,
+                         "所选云端模型接收匿名操作与获准的数值（如画布尺寸、当前帧、居中偏移）。名称、素材、路径和聊天历史留在本机。"))
         for (id,prompt) in [("dispatchBatch","智能调度：把《片头》和《片尾》按顺序拼成有声短片"),
                             ("dispatchRetry","智能调度：重试渲染队列中未完成的任务"),
                             ("dispatchLink","智能调度：把《布景》中的图层《远山》作为引用"),

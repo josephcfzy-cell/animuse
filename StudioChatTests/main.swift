@@ -23,7 +23,8 @@ private final class StudioTransport: URLProtocol {
           {"preset":"freeze_keys","shape":"camera","start":0.75}
         ]}
         """
-        if url.path.contains("/continuity11/") { actions = StudioChatTests.continuityWire }
+        if url.path.contains("/craft-r04-live26/") { actions = LiveTargetFixture.wire }
+        else if url.path.contains("/continuity11/") { actions = StudioChatTests.continuityWire }
         else if url.path.contains("/t09/") { actions = StudioChatTests.segmentWire }
         else if url.path.contains("/t09motion/") { actions = StudioChatTests.motionWire20 }
         else if url.path.contains("/effect21/") { actions = LayerEffectFixture.wire }
@@ -318,6 +319,7 @@ enum StudioChatTests {
         try await director(session: session)
         try await generatedCurveBridge()
         #if ANIMUSE_CONTROLLER_HOST
+        try await liveIK26(session:session)
         try await segment17(session:session)
         try await holdFrames18(session:session)
         try await freehand19(session:session)
@@ -330,6 +332,7 @@ enum StudioChatTests {
         try await renderPlanCases(session:session)
         try await studioRunCases()
         try await studioRunCases(viaTools:true)
+        try await toolSession26()
         try await mediaReviewCases(session:session)
         try await deskController(session:session)
         try await psdDelivery(session:session)

@@ -258,7 +258,9 @@ public struct Pose {
                 // falls back to FK, never to a different two-joint topology.
                 if let chain = bone.ikChain {
                     let w = chain.influence.value(at: t)
-                    guard let id = bone.ikHandle(at: t), let goal = boneWorld[id] else { continue }
+                    guard let goal = bone.ikGoal(at:t,resolve:{ id in
+                        rigs.inactive.contains(id) ? nil : boneWorld[id]?.apply(.zero)
+                    }) else { continue }
                     let joints = Array(project.ikJoints(for: bone, length: chain.count).reversed())
                     guard let first = joints.first, joints.count == chain.count,
                           joints.allSatisfy({ boneWorld[$0.id] != nil }) else { continue }
@@ -268,7 +270,7 @@ public struct Pose {
                     }
                     let parentMatrix = parentBasis(of: first)
                     guard let solution = IK.solveChain(joints, time: t, parent: parentMatrix,
-                                                       target: goal.apply(.zero), fk: joints.map(rotationDelta), blend: w)
+                                                       target: goal, fk: joints.map(rotationDelta), blend: w)
                     else { continue }
                     for (joint, value) in zip(joints, solution) {
                         forcedRotation[joint.id] = value
@@ -613,14 +615,19 @@ public struct Pose {
 
     public func parentWorldAngle(of b: Bone) -> Double { parentBasis(of: b).rotation }
 
+    func ikGoal(_ tip:Bone) -> Vec2? {
+        guard !inactiveBoneIDs.contains(tip.id) else { return nil }
+        return tip.ikGoal(at:time) { id in inactiveBoneIDs.contains(id) ? nil : boneWorld[id]?.apply(.zero) }
+    }
+
     /// Hit test: nearest bone segment within tolerance (world units).
     public func hitBone(at p: Vec2, tolerance: Double) -> Bone? {
         // At a solved tip the handle and endpoint coincide. Give the
         // handle the centre of its visible grip, not the entire segment.
-        let handles = Set(project.bones.compactMap { b -> UUID? in
-            guard b.ikChain != nil, !inactiveBoneIDs.contains(b.id) else { return nil }
-            return b.ikHandle(at: time)
-        })
+        var handles = Set<UUID>()
+        for b in project.bones where b.ikChain != nil && !inactiveBoneIDs.contains(b.id) {
+            handles.formUnion(b.ikTargets(at:time).map(\.id))
+        }
         if !handles.isEmpty {
             let active = project.bones.filter { handles.contains($0.id) && !inactiveBoneIDs.contains($0.id) && !$0.tags.contains("rig:editor-hidden") }
             if let h = active.min(by: { p.distance(to: boneHead($0)) < p.distance(to: boneHead($1)) }),

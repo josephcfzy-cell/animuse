@@ -64,12 +64,7 @@ extension AppModel {
                 let n = try job.write(snapshot, to: url, audioURL:audioURL, prepare: { pass in
                     renderer.prepare(project: pass, streamingShotAssets: true)
                 }, render: { pass, t, width, height in
-                    try autoreleasepool {
-                        guard let pixels = renderer.renderBGRA(project: pass, time: t, width: width, height: height) else {
-                            throw ExportError.renderFailed
-                        }
-                        return pixels
-                    }
+                    try renderer.renderStereoBGRA(project:pass,time:t,width:width,height:height)
                 }, progress: { fraction in
                     let percent = Int(fraction * 100)
                     if percent > lastPercent { lastPercent = percent; progress(fraction) }

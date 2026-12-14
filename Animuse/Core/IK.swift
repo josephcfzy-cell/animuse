@@ -24,29 +24,119 @@ public enum IK {
 
 // MARK: - Editable multi-joint controllers
 
-/// Optional on the driven tip. Ordinary two-bone rigs keep using the original
-/// analytic solver. A cut changes *which real target* is evaluated; animated
-/// handle X/Y and the blend curve are independent.
+/// Optional on the driven tip. Ordinary two-bone rigs keep the analytic
+/// solver. A cut chooses live world-space handles; IK/FK is a separate track.
 struct IKChain: Codable, Hashable {
+    struct Target: Codable, Hashable, Identifiable {
+        var id: UUID
+        var weight: Double = 1
+        static let range = 0.001...1000.0
+    }
+
+    struct Fade: Codable, Hashable {
+        enum Curve: String, Codable, Hashable {
+            case linear, smooth
+            var title: String { self == .linear ? "线性" : "平滑" }
+            func sample(_ x:Double) -> Double { self == .linear ? x : x*x*(3 - 2*x) }
+        }
+        var duration: Double
+        var curve: Curve
+    }
+
     struct Cut: Codable, Hashable {
         var time: Double
-        var targetID: UUID
+        var targets: [Target]
+        var fade: Fade? = nil
+        // Display only. Never retarget an ambiguous mixed edit to this ID.
+        var targetID: UUID { targets[0].id }
+        var end: Double { time + (fade?.duration ?? 0) }
+        var live: Bool { targets.count != 1 || targets.first?.weight != 1 || fade != nil }
+
+        init(time: Double,targetID: UUID) {
+            self.time = time
+            targets = [Target(id:targetID)]
+        }
+
+        init(time: Double,targets: [Target],fade: Fade?) {
+            self.time = time; self.targets = targets; self.fade = fade
+        }
+
+        private enum Fields: String,CodingKey { case time,targetID,targets,fade }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy:Fields.self)
+            time = try c.decode(Double.self,forKey:.time)
+            if c.contains(.targets) || c.contains(.fade) {
+                guard !c.contains(.targetID) else { throw IKChainError.target }
+                targets = try c.decode([Target].self,forKey:.targets)
+                fade = c.contains(.fade) ? try c.decode(Fade.self,forKey:.fade) : nil
+                guard Self.valid(targets), live else { throw IKChainError.target }
+            } else { targets = [Target(id:try c.decode(UUID.self,forKey:.targetID))] }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy:Fields.self)
+            try c.encode(time,forKey:.time)
+            guard Self.valid(targets) else { throw IKChainError.target }
+            if live {
+                // Older readers must reject instead of making an immediate
+                // cut to only the first of these weighted targets.
+                try c.encode(targets,forKey:.targets)
+                try c.encodeIfPresent(fade,forKey:.fade)
+            } else { try c.encode(targetID,forKey:.targetID) }
+        }
+
+        static func valid(_ targets:[Target]) -> Bool {
+            (1...8).contains(targets.count) && Set(targets.map(\.id)).count == targets.count
+                && targets.allSatisfy { Target.range.contains($0.weight) }
+        }
+
+        var normalized: [Target] {
+            let total = targets.reduce(0.0) { $0+$1.weight }
+            guard total.isFinite, total > 0 else { return [] }
+            return targets.map { Target(id:$0.id,weight:$0.weight/total) }
+        }
     }
+
     var count: Int
     var influence = Track(defaultValue: 1)
     var cuts: [Cut] = []
 
-    func target(at time: Double, fallback: UUID?) -> UUID? {
+    private func activeCut(at time:Double) -> Int? {
         var low = 0, high = cuts.count
         while low < high {
             let m = (low + high) / 2
             if cuts[m].time <= time.nextUp { low = m + 1 } else { high = m }
         }
-        return low > 0 ? cuts[low - 1].targetID : fallback
+        return low > 0 ? low-1 : nil
+    }
+
+    func targets(at time:Double, fallback:UUID?) -> [Target] {
+        let base = fallback.map { [Target(id:$0)] } ?? []
+        guard let i = activeCut(at:time) else { return base }
+        let c = cuts[i], next = c.normalized
+        guard let fade = c.fade, time.nextUp < c.end else { return next }
+        let previous = i > 0 ? cuts[i-1].normalized : base
+        guard !previous.isEmpty else { return next }
+        let u = fade.curve.sample(max(0,min(1,(time-c.time)/fade.duration)))
+        if u <= 0 { return previous }
+        if u >= 1 { return next }
+        // Two whole live mixes, sampled at the SAME playhead time; first
+        // appearances retain authored order, common handles merge.
+        var mix = previous.map { Target(id:$0.id,weight:$0.weight*(1-u)) }
+        for item in next {
+            if let j = mix.firstIndex(where:{ $0.id == item.id }) { mix[j].weight += item.weight*u }
+            else { mix.append(Target(id:item.id,weight:item.weight*u)) }
+        }
+        return mix.filter { $0.weight > 0 }
     }
 
     mutating func remap(_ ids: [UUID: UUID], renewKeys: Bool) {
-        for i in cuts.indices { cuts[i].targetID = ids[cuts[i].targetID] ?? cuts[i].targetID }
+        for i in cuts.indices {
+            for j in cuts[i].targets.indices {
+                let old = cuts[i].targets[j].id
+                cuts[i].targets[j].id = ids[old] ?? old
+            }
+        }
         if renewKeys {
             for i in influence.keys.indices { influence.keys[i].id = UUID() }
         }
@@ -55,12 +145,43 @@ struct IKChain: Codable, Hashable {
 
 extension Bone {
     var ikHandles: Set<UUID> {
-        var ids = Set(ikChain?.cuts.map(\.targetID) ?? [])
+        var ids = Set(ikChain?.cuts.flatMap { $0.targets.map(\.id) } ?? [])
         if let id = ikTargetID { ids.insert(id) }
         return ids
     }
+
+    func ikTargets(at time: Double) -> [IKChain.Target] {
+        ikChain?.targets(at:time,fallback:ikTargetID) ?? ikTargetID.map { [IKChain.Target(id:$0)] } ?? []
+    }
+
+    /// Preserve source selection for legacy one-handle controls.
     func ikHandle(at time: Double) -> UUID? {
-        ikChain?.target(at: time, fallback: ikTargetID) ?? ikTargetID
+        let handles = ikTargets(at:time)
+        return handles.count == 1 ? handles.first?.id : nil
+    }
+
+    func ikGoal(at time:Double,resolve:(UUID)->Vec2?) -> Vec2? {
+        let handles = ikTargets(at:time)
+        guard !handles.isEmpty else { return nil }
+        var result = Vec2.zero
+        for item in handles {
+            // Do not redistribute missing/hidden sources to the rest. This
+            // would silently produce a different pose on an inactive rig.
+            guard let point = resolve(item.id) else { return nil }
+            result = result + point*item.weight
+        }
+        return result.x.isFinite && result.y.isFinite ? result : nil
+    }
+
+    func ikEditingHandle(at time:Double,named:UUID?) throws -> UUID {
+        let ids = ikTargets(at:time).map(\.id)
+        if let named {
+            guard ids.contains(named) else { throw IKChainError.target }
+            return named
+        }
+        guard ids.count <= 1 else { throw IKChainError.chooseHandle }
+        guard let id = ids.first else { throw IKChainError.target }
+        return id
     }
 }
 
@@ -68,10 +189,13 @@ enum IKChainKey: String { case position, influence, target }
 
 enum IKChainError: LocalizedError {
     case invalidChain, length, target, conflict, keys, limits, protected, procedural, inactive, bakeBusy, bakeRange, bakePose
+    case chooseHandle, fadeOverlap
     var errorDescription: String? {
         switch self {
         case .invalidChain: return "请选择连续、无循环的 3–16 根骨骼，末端先选。"
         case .length: return "骨段必须有有限的长度与静止姿势，链内每个关节必须与上级有间距。"
+        case .chooseHandle: return "多目标牵引时请选择一个有权重的手柄。合成目标不是可移动的骨骼。"
+        case .fadeOverlap: return "目标过渡需在下一次切换之前结束，且不能超过片长。请缩短过渡。"
         case .target: return "IK 目标必须是独立的根手柄，不能是被求解的骨段。"
         case .conflict: return "此链与其他 IK 关节重叠。请先移除重叠控制。"
         case .keys: return "请检查动画时间、目标坐标、权重与切换关键帧。"
@@ -142,7 +266,7 @@ extension Project {
                 if let parent = b.parentID, index[parent] == nil { throw IKChainError.invalidChain }
                 current = b.parentID.flatMap { index[$0] }
             }
-            keyCount += chain.cuts.count + chain.influence.keys.count
+            keyCount += chain.cuts.reduce(0) { $0+$1.targets.count } + chain.influence.keys.count
             guard chain.cuts.count <= 4096, chain.influence.keys.count <= 4096, keyCount <= 65_536 else {
                 throw IKChainError.limits
             }
@@ -157,12 +281,19 @@ extension Project {
                 previous = key.time
             }
             previous = -1
+            var until = -1.0
             for cut in chain.cuts {
-                guard cut.time >= 0, cut.time < 1_000_000, cut.time - previous > 1e-8 else { throw IKChainError.keys }
+                guard cut.time >= 0, cut.time < 1_000_000, cut.time - previous > 1e-8,
+                      IKChain.Cut.valid(cut.targets) else { throw IKChainError.keys }
+                guard cut.time.nextUp >= until else { throw IKChainError.fadeOverlap }
                 previous = cut.time
+                until = cut.end
+                if let fade = cut.fade {
+                    guard (0.001...60.0).contains(fade.duration), until < 1_000_000 else { throw IKChainError.keys }
+                }
             }
             for id in tip.ikHandles {
-                guard let h = index[id], h.isIKTarget, h.parentID == nil, h.ikTargetID == nil,
+                guard let h = index[id], h.isIKTarget, h.parentID == nil, h.parentCuts == nil, h.ikTargetID == nil,
                       abs(h.head.x) <= 1_000_000, abs(h.head.y) <= 1_000_000 else { throw IKChainError.target }
             }
         }
@@ -238,6 +369,8 @@ extension IK {
     private static func checkPosition(_ handle: Bone, at time: Double, in p: Project) throws {
         let a = handle.anim
         guard !a.x.isMuted, !a.y.isMuted, a.x.modifier == nil, a.y.modifier == nil, !a.x.isDiscrete, !a.y.isDiscrete,
+              handle.fkFollow?[.position] == nil,
+              handle.smartChannels?.contains(where:{ $0.property == .boneX || $0.property == .boneY }) != true,
               !p.actionInstanceList.contains(where: { item in
                   guard !item.muted, item.weight > 0, time >= item.start, time <= item.end,
                         let src = p.actionList.first(where: { $0.id == item.clipID })?.bones[handle.id] else { return false }
@@ -245,19 +378,21 @@ extension IK {
               }) else { throw IKChainError.procedural }
     }
 
-    static func keyChain(tipID: UUID, at time: Double, position: Vec2?, influence: Double?, in p: inout Project) throws {
+    static func keyChain(tipID: UUID, at time: Double, position: Vec2?, influence: Double?,
+                         handleID: UUID? = nil, in p: inout Project) throws {
         try requireTime(time, in: p)
         try editable(tipID, in: p)
-        guard position != nil || influence != nil, let i = p.boneIndex(tipID), var cfg = p.bones[i].ikChain,
-              let j = p.boneIndex(p.bones[i].ikHandle(at: time) ?? tipID), p.bones[j].isIKTarget else {
-            throw IKChainError.target
-        }
-        let handle = p.bones[j]
-        try editable(handle.id, in: p)
-        let activation = RigActivation(p, at: time)
-        guard !activation.inactive.contains(tipID), !activation.inactive.contains(handle.id) else { throw IKChainError.inactive }
+        guard position != nil || influence != nil, handleID == nil || position != nil,
+              let i = p.boneIndex(tipID), var cfg = p.bones[i].ikChain else { throw IKChainError.target }
+        let tip = p.bones[i], activation = RigActivation(p, at: time)
+        guard !activation.inactive.contains(tipID),
+              tip.ikTargets(at:time).allSatisfy({ !activation.inactive.contains($0.id) }) else { throw IKChainError.inactive }
         var draft = p
         if let position {
+            let id = try tip.ikEditingHandle(at:time,named:handleID)
+            guard let j = p.boneIndex(id), p.bones[j].isIKTarget else { throw IKChainError.target }
+            let handle = p.bones[j]
+            try editable(id, in:p)
             guard abs(position.x) <= 1_000_000, abs(position.y) <= 1_000_000 else { throw IKChainError.keys }
             try checkPosition(handle, at: time, in: p)
             let a = handle.anim
@@ -280,18 +415,34 @@ extension IK {
     /// A switch references a real independent controller, not the sampled
     /// coordinates of that controller. Its subsequent motion stays live.
     static func retargetChain(tipID: UUID, at time: Double, targetID: UUID, in p: inout Project) throws {
-        try requireTime(time, in: p)
-        try editable(tipID, in: p)
-        try editable(targetID, in: p)
+        try retargetChain(tipID:tipID,at:time,targets:[.init(id:targetID)],fade:nil,in:&p)
+    }
+
+    static func retargetChain(tipID:UUID,at time:Double,targets:[IKChain.Target],fade:IKChain.Fade?,
+                              in p:inout Project) throws {
+        try requireTime(time, in:p)
+        try editable(tipID,in:p)
         guard let i = p.boneIndex(tipID), var cfg = p.bones[i].ikChain else { throw IKChainError.invalidChain }
-        guard !RigActivation(p, at: time).inactive.contains(tipID) else { throw IKChainError.inactive }
-        var draft = p
-        if let index = cfg.cuts.firstIndex(where: { abs($0.time - time) <= 1e-8 }) {
-            cfg.cuts[index].targetID = targetID
-        } else {
-            let index = cfg.cuts.firstIndex(where: { $0.time > time }) ?? cfg.cuts.count
-            cfg.cuts.insert(.init(time: time, targetID: targetID), at: index)
+        guard IKChain.Cut.valid(targets) else { throw IKChainError.target }
+        let active = RigActivation(p,at:time)
+        guard !active.inactive.contains(tipID) else { throw IKChainError.inactive }
+        for t in targets {
+            try editable(t.id,in:p)
+            guard !active.inactive.contains(t.id) else { throw IKChainError.inactive }
         }
+        let existing = cfg.cuts.firstIndex(where:{ abs($0.time-time) <= 1e-8 })
+        let at = existing.map { cfg.cuts[$0].time } ?? time
+        // A lone non-unit weight has no effect. Keep the old cut encoding
+        // unless there is a real transition or another hand.
+        let assigned = targets.count == 1 ? [IKChain.Target(id:targets[0].id)] : targets
+        let cut = IKChain.Cut(time:at,targets:assigned,fade:fade)
+        if fade != nil, cut.end > p.duration.nextUp { throw IKChainError.fadeOverlap }
+        if let existing { cfg.cuts[existing] = cut }
+        else {
+            let index = cfg.cuts.firstIndex(where:{ $0.time > time }) ?? cfg.cuts.count
+            cfg.cuts.insert(cut,at:index)
+        }
+        var draft = p
         draft.bones[i].ikChain = cfg
         try draft.validateIKChains()
         p = draft
@@ -309,15 +460,18 @@ extension IK {
         return handle
     }
 
-    static func removeChainKey(tipID: UUID, at time: Double, kind: IKChainKey, in p: inout Project) throws {
+    static func removeChainKey(tipID: UUID, at time: Double, kind: IKChainKey,
+                               handleID: UUID? = nil, in p: inout Project) throws {
         try requireTime(time, in: p)
         try editable(tipID, in: p)
-        guard let i = p.boneIndex(tipID), var cfg = p.bones[i].ikChain else { throw IKChainError.invalidChain }
+        guard let i = p.boneIndex(tipID), var cfg = p.bones[i].ikChain,
+              kind == .position || handleID == nil else { throw IKChainError.invalidChain }
         var draft = p
         func matches(_ t: Double) -> Bool { abs(t - time) <= 1e-8 }
         switch kind {
         case .position:
-            guard let id = p.bones[i].ikHandle(at: time), let j = p.boneIndex(id) else { throw IKChainError.target }
+            let id = try p.bones[i].ikEditingHandle(at:time,named:handleID)
+            guard let j = p.boneIndex(id) else { throw IKChainError.target }
             try editable(id, in: p)
             try checkPosition(p.bones[j], at: time, in: p)
             draft.bones[j].anim.x.keys.removeAll { matches($0.time) }

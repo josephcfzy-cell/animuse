@@ -60,4 +60,42 @@ final class ChainIKAcceptanceTests: XCTestCase {
             }
         }
     }
+
+    func testReviewedLiveWeightedTargetsRenderInMetal() async throws {
+        var p = Project(name:"Weighted grips")
+        p.canvasWidth = 320; p.canvasHeight = 200; p.backgroundHex = "#101020"; p.fps = 24; p.duration = 1
+        let a = Bone(name:"Root",head:Vec2(76,100),length:40)
+        let b = Bone(name:"Mid",parentID:a.id,head:Vec2(40,0),length:40)
+        let c = Bone(name:"Tip",parentID:b.id,head:Vec2(40,0),length:40)
+        let left = Bone(name:"Left",head:Vec2(176,84),isIKTarget:true)
+        let right = Bone(name:"Right",head:Vec2(147,137),isIKTarget:true)
+        p.bones = [a,b,c,left,right]
+        let def = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.circle(center:Vec2(196,100),r:10))])
+        p.layers = [Layer(name:"Red",kind:.vector,art:def,bounds:def.bounds,boundBoneIDs:[c.id],bindingMode:.rigid)]
+        try IK.configureChain(tipID:c.id,count:3,targetID:left.id,in:&p)
+        let prompt = "第0.25秒IK链 Tip 实时牵引 Left:1,Right:3 过渡0.5秒 平滑；第1秒IK链 Tip 切到手柄 Right"
+        let plan = try await BuiltInPlannerService().plan(prompt:prompt,context:PlannerContext(project:p))
+        let prepared = await PreparedPlan.prepareForEditor(plan,project:p,at:0)
+        let epoch = UUID()
+        let review = try XCTUnwrap(StudioReview(prepared,original:p,epoch:epoch,revision:0,
+                                                request:prompt,at:0,inChat:true,wasPlaying:false))
+        var history = History()
+        let accepted = try XCTUnwrap(review.accept(current:p,time:0,epoch:epoch,revision:0,history:&history))
+        let opened = try ProjectFile.decode(JSONEncoder().encode(accepted))
+        let renderer = try XCTUnwrap(Renderer.make())
+        XCTAssertNil(renderer.setupError)
+        renderer.prepare(project:opened)
+        let mix = left.head*0.25 + right.head*0.75
+        for (frame,expect) in [(24,right.head),(18,mix),(12,left.head.lerp(mix,0.5)),(6,left.head),(0,left.head)] {
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:opened,time:Double(frame)/24,width:320,height:200))
+            var sum = Vec2.zero, count = 0
+            for i in 0..<(pixels.count/4) where pixels[4*i+2] > 200 && pixels[4*i+1] < 45 && pixels[4*i] < 45 {
+                sum += Vec2(Double(i%320)+0.5,Double(i/320)+0.5)
+                count += 1
+            }
+            XCTAssertTrue((190...390).contains(count))
+            XCTAssertLessThan((sum/Double(max(1,count))).distance(to:expect),2)
+        }
+    }
+
 }

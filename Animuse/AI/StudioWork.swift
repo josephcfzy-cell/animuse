@@ -10,7 +10,7 @@ enum StudioWork {
     static let instructions = """
     \(StudioProduction.instructions)
     Preview-only in-document tools (never combine with app effects, files, import, export, or project creation):
-    - point_key: target vector layer, start, from=zero-based shape index, to=zero-based path command, shape anchor|controlIn|controlOut, moveX/moveY delta in local pixels, or shape capture for a pose key. Never guess point indices: inspect selection or ask.
+    - point_key: target vector layer, start, from=zero-based shape index, to=zero-based path command, shape anchor|controlIn|controlOut, moveX/moveY delta in local pixels, or shape capture for a pose key. For a specific frame use hint=frame, value=absolute zero-based frame index on the current project clock, omit start. Exact layer. Never guess point indices: inspect selection or ask.
     - comp_save: target new visibility preset name, optional switchTo comma-separated layer names to isolate. comp_apply: target preset. comp_restore: restore previous eyes. Static, no rendering.
     - save_action: text source name; start seconds and duration inside authored timeline, duration=0 through end. Explicit replacements only. Shared uses change.
     - apply_action: text exact saved source name, start seconds. Independent copy, not a reference. Conflicting whole-track modifiers refuse; use link_action instead.
@@ -25,6 +25,10 @@ enum StudioWork {
               a.svg.isEmpty, (1...20).contains(a.repeatCount) else { return false }
         if ["comp_save", "comp_apply", "comp_restore", "cel_layer", "cel_move", "audio_clip"].contains(a.preset),
            a.start != 0 { return false }
+        if a.preset == "point_key", !a.hint.isEmpty {
+            return a.hint == "frame" && a.start == 0 && a.repeatCount == 1 &&
+                Int(exactly:a.value).map { (0..<864_000).contains($0) } == true
+        }
         if a.preset == "audio_clip" { return a.text.isEmpty && a.switchTo.isEmpty && a.hint.isEmpty }
         return true
     }
@@ -53,14 +57,26 @@ enum StudioWork {
                 try ActionLibrary.copyKeys(clip,to:&p,at:t)
                 return (t + clip.duration,"copied action")
             case "point_key":
-                guard let l = StudioActions.layer(target, in: p), let i = p.layerIndex(l.id), l.kind == .vector,
-                      let art = l.vectorArt(at: t), art.shapes.count <= 4096,
+                let instant: Double
+                let chosen: Layer?
+                if a.hint == "frame" {
+                    guard a.start == 0, a.repeatCount == 1, let frame = Int(exactly:a.value),
+                          let count = p.frameClock.count(seconds:p.duration), (0..<min(864_000,count)).contains(frame)
+                    else { return (t,"bad point frame") }
+                    instant = p.frameClock.seconds(frame)
+                    chosen = StudioActions.exactLayer(target,in:p)
+                } else {
+                    guard a.hint.isEmpty else { return (t,"bad point frame") }
+                    instant = t; chosen = StudioActions.layer(target,in:p)
+                }
+                guard let l = chosen, let i = p.layerIndex(l.id), l.kind == .vector,
+                      let art = l.vectorArt(at:instant), art.shapes.count <= 4096,
                       art.shapes.reduce(0, { $0 + $1.commands.count }) <= 8192,
                       let ease = Easing(rawValue: a.ease), [.linear, .easeIn, .easeOut, .easeInOut].contains(ease)
                 else { return (t, "bad point target") }
                 if a.shape == "capture" {
                     guard a.moveX == 0, a.moveY == 0 else { return (t, "bad point target") }
-                    try p.layers[i].capturePointKey(at: t, easing: ease)
+                    try p.layers[i].capturePointKey(at:instant,easing:ease)
                 } else {
                     guard let si = Int(exactly: a.from), let ci = Int(exactly: a.to),
                           let role = PointRef.Role(rawValue: a.shape),
@@ -70,9 +86,9 @@ enum StudioWork {
                     guard let point = PointEditing.points(in: art).first(where: { $0.ref == ref }) else {
                         return (t, "bad point target")
                     }
-                    try p.layers[i].keyPoint(ref, to: point.position + Vec2(a.moveX, a.moveY), at: t, easing: ease)
+                    try p.layers[i].keyPoint(ref, to: point.position + Vec2(a.moveX, a.moveY), at:instant,easing:ease)
                 }
-                return (t, "point key")
+                return (instant,"point key")
             case "comp_save":
                 var ids = [UUID]()
                 if !a.switchTo.isEmpty {
@@ -166,8 +182,9 @@ enum StudioWork {
         if StudioProduction.edits.contains(a.preset) { return StudioProduction.detail(a, fallback: fallback) }
         switch a.preset {
         case "point_key":
-            if a.shape == "capture" { return "记录当前路径形状" }
-            return "形状 \(a.from) · 命令 \(a.to) · \(a.shape) · Δ(\(a.moveX), \(a.moveY))"
+            let frame = a.hint == "frame" ? "第 \(Int(exactly:a.value) ?? 0) 帧（从 0 开始） · " : ""
+            if a.shape == "capture" { return frame + "记录当前路径形状" }
+            return frame + "形状 \(a.from) · 命令 \(a.to) · \(a.shape) · Δ(\(a.moveX), \(a.moveY))"
         case "comp_save": return a.switchTo.isEmpty ? "记录当前图层显隐" : "独显：\(a.switchTo.prefix(160))"
         case "comp_apply": return "应用图层显隐组合，动画不变"
         case "comp_restore": return "恢复应用组合之前的显隐"
@@ -211,8 +228,10 @@ extension PlannerContext {
         }
         for tip in p.bones.lazy.filter({ $0.ikChain != nil }).prefix(6) {
             if let chain = tip.ikChain {
-                let name = p.bone(tip.ikHandle(at: t)).map { StudioDiscovery.label($0.name) } ?? "?"
-                data.append("ik_chain \(StudioDiscovery.label(tip.name)): \(chain.count) links, handle=\(name), influence=\(chain.influence.value(at:t)), cuts=\(chain.cuts.count)")
+                let names = tip.ikTargets(at:t).map { entry in
+                    (p.bone(entry.id).map { StudioDiscovery.label($0.name) } ?? "?") + String(format:":%.3f",entry.weight)
+                }.joined(separator:",")
+                data.append("ik_chain \(StudioDiscovery.label(tip.name)): \(chain.count) links, active handles=\(names), influence=\(chain.influence.value(at:t)), cuts=\(chain.cuts.count)")
             }
         }
         data.append(contentsOf: StudioDiscovery.suiteHints(p, at:t))

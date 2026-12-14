@@ -162,6 +162,13 @@ struct CanvasOverlay: View {
                          at: CGPoint(x: head.x + 12, y: head.y - 12))
             }
         }
+        if let tip = vm.selectedBone, tip.ikChain != nil, tip.ikTargets(at:vm.currentTime).count > 1,
+           let goal = pose.ikGoal(tip) {
+            let g = st.screen(fromWorld:goal)
+            let r = 9.0
+            ctx.stroke(Path(ellipseIn:CGRect(x:g.x-r,y:g.y-r,width:r*2,height:r*2)),
+                       with:.color(Theme.accent),style:StrokeStyle(lineWidth:2,dash:[2,3]))
+        }
         // Bone being dragged in IK mode: show target
         if vm.tool == .ik, vm.inputActive, case .bone(let id) = vm.selection, let b = project.bone(id),
            !pose.inactiveBoneIDs.contains(id) {

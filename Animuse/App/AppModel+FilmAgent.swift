@@ -145,10 +145,19 @@ extension AppModel {
             let brief = voicePlan.story
             guard !brief.isEmpty else { throw DirectionFailure("请写一句故事，再附台词。") }
             let spoken = voicePlan.line
-            let offline = request.localOnly || FilmAgentStory.requiresOffline(raw)
+            let offline = request.localOnly || FilmAgentStory.requiresOffline(brief)
             let localOnly = offline || (assets.actorIDs.isEmpty && FilmAgentStory.requestsEmptyStage(brief))
             usesCloud = !localOnly && effectivePlannerKind == .cloud
             let seconds = FilmAgentStory.length(request)
+            let slots = try voicePlan.slots(seconds:seconds)
+            let hasSpeech = spoken != nil || !slots.isEmpty
+            func timedRoles(_ cast: [DirectorBoard.Role]) throws -> [Int:Int] {
+                var roles: [Int:Int] = [:]
+                for (i,item) in slots.enumerated() {
+                    if let who = item.actor { roles[i] = try FilmAgentStory.VoicePlan.actorIndex(who,in:cast) }
+                }
+                return roles
+            }
             if voicePlan.miMo && !assets.previewOnly {
                 guard !offline else {
                     throw DirectionFailure("离线模式不会请求小米。请改用「旁白：“…”」在本机朗读，或移除离线要求。")
@@ -169,7 +178,7 @@ extension AppModel {
             let script: FilmAgentStory.Script
             let origin: String
             var deviceDraft: ShortFilmDraft?
-            var drawnMouths: [[VectorShape]]?
+            var drawnMouths: [Int:[[VectorShape]]] = [:]
             if usesCloud {
                 // No discovery/redirect/automatic provider fallback during a film job.
                 let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -198,6 +207,7 @@ extension AppModel {
                     }
                 }
                 try check()
+                let spokenRoles = Set(try timedRoles(board.cast).values)
                 update("搭建场景",0.18,"分镜完成 · \(board.cast.count) 位演员，\(board.shots.count) 镜")
                 var sources:[DirectorStage.Source] = []
                 if !assets.hasBackdrop {
@@ -215,13 +225,13 @@ extension AppModel {
                         let direction = i == 0 ? "right" : "left"
                         let specification = DirectorDrawing.instructions + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction
-                        if i == 0 && voicePlan.lead && !assets.previewOnly {
+                        if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions,
                                 input:description) { _ = try $0.checked() }
                             try check()
                             let art = try drawing.checked()
-                            drawnMouths = art.poses
+                            drawnMouths[i] = art.poses
                             sources.append(.drawing(art.parts))
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
@@ -244,7 +254,7 @@ extension AppModel {
                 let cast = FilmAgentStory.cast(brief)
                 #if os(iOS) && canImport(FoundationModels)
                 if #available(iOS 26.0,*), !localOnly, effectivePlannerKind == .onDevice,
-                   seconds >= 10, !assets.hasBackdrop, assets.actorIDs.isEmpty,
+                   seconds >= 10, slots.isEmpty, !assets.hasBackdrop, assets.actorIDs.isEmpty,
                    cast.count == 1, ["机器人","小猫"].contains(cast[0]) {
                     update("端侧模型编排镜头",0.08,"已读取创意 · \(seconds) 秒")
                     let story = try ShortFilmPrompt.validateBrief(brief,seconds:Double(seconds))
@@ -274,6 +284,7 @@ extension AppModel {
 
             try check()
             let board = script.board
+            let roles = try timedRoles(board.cast)
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
@@ -281,10 +292,21 @@ extension AppModel {
             try check()
             try assets.decorate?(&film)
             var speaker: UUID?
+            var timedSpeakers: [Int:UUID] = [:]
             if voicePlan.lead && !assets.previewOnly {
                 let localLead = !usesCloud && deviceDraft == nil && assets.actorIDs.isEmpty
                 speaker = try FilmAgentStory.prepareSpeaker(board.cast.first?.name,localLead:localLead,
-                                                            device:deviceDraft != nil,drawnMouths:drawnMouths,in:&film)
+                                                            device:deviceDraft != nil,drawnMouths:drawnMouths[0],in:&film)
+            }
+            if !assets.previewOnly {
+                for (i,index) in roles.sorted(by:{ $0.key < $1.key }) where timedSpeakers[index] == nil {
+                    let local = !usesCloud && !assets.actorIDs.indices.contains(index)
+                    timedSpeakers[index] = try FilmAgentStory.prepareSpeaker(board.cast[index].name,localLead:local,
+                        device:false,drawnMouths:drawnMouths[index],actorIndex:index,atFrame:slots[i].frames.lowerBound,in:&film)
+                }
+                guard Set(timedSpeakers.values).count == timedSpeakers.count else {
+                    throw DirectionFailure("多位角色指向同一个口型轨道，请为演员分别绑定各自的口型。")
+                }
             }
             guard film.duration == Double(seconds), film.fps == 24, film.canvasWidth == 1920,
                   film.canvasHeight == 1080, film.layers.contains(where:\.isRenderable),
@@ -324,7 +346,7 @@ extension AppModel {
                 guard film.audio == nil, film.audioArrangement == nil else {
                     throw DirectionFailure("已附音轨与静音要求冲突，请移除音轨或取消静音。")
                 }
-            } else if film.audio == nil || spoken != nil {
+            } else if film.audio == nil || hasSpeech {
                 let wantMusic = film.audio == nil && FilmAgentStory.music(brief)
                 var mix = try wantMusic ? board.music(seconds) : AudioArrangement()
                 if let master = film.audio {
@@ -339,11 +361,18 @@ extension AppModel {
                         mix.clips.append(.init(source:master))
                     }
                 }
-                if let spoken {
+                if hasSpeech {
                     try mix.validate()
-                    guard mix.clips.count < AudioArrangement.maximumClips else {
-                        throw DirectionFailure("混音已达 24 段上限，请先移除一个片段。")
+                    guard mix.clips.count + (spoken == nil ? slots.count : 1) <= AudioArrangement.maximumClips else {
+                        throw DirectionFailure("混音最多 24 段，放不下全部台词，请先移除其他片段。")
                     }
+                    // A soloed imported bus would silently exclude any new
+                    // direct voice stem. Preserve its routing and fail closed.
+                    guard !mix.soloing else {
+                        throw DirectionFailure("请先关闭混音总线的独奏，再加入台词。")
+                    }
+                }
+                if let spoken {
                     let role = voicePlan.lead ? "主角台词" : "旁白"
                     let remote: FilmAgentAudio.Synthesis?
                     if let setup = voiceSetup {
@@ -369,7 +398,7 @@ extension AppModel {
                         update("本机合成" + role,0.59)
                         remote = nil
                     }
-                    let voice = try await FilmAgentAudio.speech(spoken,seconds:seconds,role:role,remote:remote)
+                    let voice = try await FilmAgentAudio.speech(spoken,seconds:Double(seconds),role:role,remote:remote)
                     scratch.append(voice.url)
                     try check()
                     mix.clips.append(.init(source:voice.track))
@@ -386,6 +415,48 @@ extension AppModel {
                         await worker.release()
                     }
                 }
+                if !slots.isEmpty {
+                    var performance: [FilmAgentStory.Phonation] = []
+                    for (i,slot) in slots.enumerated() {
+                        try check()
+                        let index = roles[i]
+                        let startFrame = slot.frames.lowerBound
+                        let role = index.map { board.cast[$0].name + "台词" } ?? "旁白"
+                        update("本机合成 \(i+1)/\(slots.count) · \(role)",0.59)
+                        let voice: FilmAgentAudio.Stem
+                        do {
+                            voice = try await FilmAgentAudio.speech(slot.text,seconds:Double(slot.frames.count)/24,
+                                                                    role:role,remote:nil,compact:true)
+                        } catch {
+                            try check()
+                            throw DirectionFailure("第 \(i+1) 句（\(role)）："+((error as? DirectionFailure)?.message ?? "本机语音失败。"))
+                        }
+                        scratch.append(voice.url)
+                        try check()
+                        let pan = index.map { board.cast.count == 1 ? 0 : $0 == 0 ? -0.12 : $0 == board.cast.count-1 ? 0.12 : 0 } ?? 0
+                        mix.clips.append(.init(source:voice.track,start:film.frameClock.seconds(startFrame),pan:pan))
+                        if let index, let target = timedSpeakers[index] {
+                            try FilmAgentStory.applySpeech(voice.levels,target:target,startFrame:startFrame,to:&film)
+                            performance.append(.init(target:target,frame:startFrame,levels:voice.levels))
+                        }
+                        filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · 本机语音")
+                    }
+                    let revised = try await worker.frameSpeech(performance,cuts:starts,film:film)
+                    try check()
+                    film = revised.project
+                    if !revised.wide.isEmpty {
+                        filmAgent.steps.append("镜 \(revised.wide.map { String($0+1) }.joined(separator:"、")) 调整为全景，保留说话角色")
+                    }
+                    filmAgent.steps.append("独立音轨与逐帧口型已校对")
+                    if let first = performance.first,
+                       let active = first.levels.firstIndex(where:{ $0 > 0 }) {
+                        try await worker.prepare(film)
+                        let image = try await worker.sample(first.frame+active)
+                        try check()
+                        filmAgent.preview = image
+                        await worker.release()
+                    }
+                }
                 if !mix.clips.isEmpty {
                     update("合成 48 kHz 立体声",0.61)
                     let audio = try await AudioMixFiles.render(mix,duration:film.duration,preview:false)
@@ -397,7 +468,8 @@ extension AppModel {
             }
             try check()
             try ProjectFile.validate(film)
-            let sound = film.audio == nil ? "无声" : spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
+            let sound = film.audio == nil ? "无声" : !slots.isEmpty ? "含 \(slots.count) 句分时台词" :
+                spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             update("保存独立工程",0.66,"预演通过 · \(count*3) 个样本 · \(sound)")
             guard createDocument(film) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
@@ -502,6 +574,13 @@ private actor FilmAgentWorker {
         return try media.sample(0)
     }
 
+    func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], film: Project) throws
+        -> (project: Project, wide: [Int]) {
+        var p = film
+        let wide = try FilmAgentStory.frameSpeech(takes,cuts:cuts,in:&p)
+        return (p,wide)
+    }
+
     func prepare(_ project: Project) throws { try media.prepare(project) }
     func sample(_ frame:Int) throws -> Data { try media.sample(frame) }
     func release() { media.release() }
@@ -513,13 +592,18 @@ private enum FilmAgentAudio {
         let voice: String
     }
 
+    struct Stem {
+        let url: URL
+        let track: AudioTrack
+        let levels: [Int]
+    }
+
     /// Isolate CPU and WAV I/O from the UI actor. Use the dry track, never
     /// music or an imported soundtrack, to drive editable mouth switches.
-    static func speech(_ line:String, seconds:Int, role:String, remote:Synthesis?) async throws
-        -> (url:URL, track:AudioTrack, levels:[Int]) {
-        let duration = Double(seconds)
+    static func speech(_ line:String, seconds:Double, role:String, remote:Synthesis?, compact:Bool = false) async throws -> Stem {
+        let duration = seconds
         let rate = ShortFilmAudio.sampleRate
-        let samples: [Float]
+        var samples: [Float]
         do {
             samples = try await ShortFilmAudio.track(duration:duration,lines:[.init(duration:duration,text:line)],
                                                       policy:remote == nil ? .system : .remote) { text, style in
@@ -535,6 +619,9 @@ private enum FilmAgentAudio {
                 }
                 throw DirectionFailure("小米配音为空或不可用。")
             }
+            if compact, case ShortFilmAudio.Failure.tooLong = error {
+                throw DirectionFailure("这句放不进给定时段，未截断。请缩短文字，或将下一句往后移。")
+            }
             throw DirectionFailure("本机语音无法完整放入短片。请缩短台词或检查语音设置。")
         }
         try Task.checkCancellation()
@@ -547,6 +634,14 @@ private enum FilmAgentAudio {
         }
         let levels = AudioEnvelope.levels(envelope.rms(smoothing:true))
         guard levels.contains(where:{ $0 > 0 }) else { throw DirectionFailure("配音音量过低，未写入空白音轨。") }
+        if compact, let tail = samples.lastIndex(where:{ abs($0) >= 0.5/32767 }) {
+            // Remove only PCM16 silence, leaving first-frame alignment and
+            // every audible sample intact. Real timeline clips can be moved
+            // or trimmed without dragging silence until the next role.
+            let frameSize = Int(rate/24)
+            let n = min(samples.count,((tail+frameSize)/frameSize)*frameSize)
+            samples.removeLast(samples.count-n)
+        }
         let url = ProjectStore.audioDirectory.appendingPathComponent("agent-voice-\(UUID().uuidString).wav")
         do {
             try VoiceSamples.writeWAV(url,samples:samples,sampleRate:rate)
@@ -559,7 +654,8 @@ private enum FilmAgentAudio {
             throw DirectionFailure("配音写入或校验失败，请检查存储空间。")
         }
         let name = remote.map { "小米 MiMo · " + $0.voice + " · " + role } ?? "本机" + role
-        return (url,AudioTrack(fileName:url.lastPathComponent,displayName:name,duration:duration),levels)
+        let span = Double(samples.count)/rate
+        return .init(url:url,track:AudioTrack(fileName:url.lastPathComponent,displayName:name,duration:span),levels:levels)
     }
 }
 

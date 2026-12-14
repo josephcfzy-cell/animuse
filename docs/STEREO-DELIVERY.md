@@ -8,6 +8,14 @@
 4. AI 编辑命令为 `stereo_set`：target=camera，from=眼距毫米，to=零视差米，shape=pair / sideBySide / topBottom / anaglyph，hint=normal / swap。另有 `stereo_clear`。对 AI 说「打开立体输出」仅打开同一面板；帧号、格式、写文件和分享仍由人确认。
 5. 选择全部或从 0 起、包含末帧的**输出制式时间线**。改变制式会重置范围。点击「确认并导出」。只在本机生成，不自动分享。默认静音，选择 MOV 后可勾选「包含已应用的双声道混音」。支持取消；归档未完成不会变成可分享的文件。
 
+### 可编辑三维网格
+
+先启用三维镜头，然后在「三维网格」启用「按工程三维镜头逐帧取样」。例如对话发送「三维镜头 偏航 0；三维投影 立体搭景 工程镜头 0.42」，再发送「立体相机 眼距400毫米 会聚10米 独立」。可用「检查立体相机」核对已保存参数，单独发送「打开立体输出」进入监看。眼距 400 mm 用于近、远视差校准，并非舒适观看的默认设置。
+
+- 立体监看和 TIFF／MOV 输出从每只眼重投影原网格，按眼处理网格内部遮挡、透明材质和透视正确 UV。主镜头和自由环绕监看各自投影。启用网格景深时，每眼分别求有限光圈下的遮挡。隔行两场与摄影快门的采样时刻分别解析相机和对焦；本轨画稿姿势仍按原有曝光切换，最后一张可保持。
+- 保留原始工程图层、关键帧、PNG 及材质。普通单目画布与普通输出使用已有快照，改机位后仍要重新生成；不会把立体试拍写进工程。独立模型相机不自动改成工程镜头。
+- 仅支持未重定时、原投影片身份完整的关联工程镜头轨。若某眼超出投影片、载体被独立变形、源图被替换或取样超预算，会明确停止，不给出假立体输出。各网格内部按几何深度处理；跨网格轨或网格与普通图层仍按载体层合成，不是共享 Z 缓冲的全 3D 场景。
+
 ## 光学与输出
 
 - 各眼都是独立计算的姿势和镜头，不是整张图片平移。普通多平面采用 60° 基准焦距，透视强度只改变纸片缩放。三维摄影机会沿滚转后的镜头右轴平移双眼，通过偏轴主点修正形成平行视锥，偏航、环绕、仰角、推轨和变焦都沿用工程关键帧。零视差距离 D 沿光轴量取，并非世界 Z 或对焦轨。未交换眼序时，缩放前视差 x左−x右 = 焦距像素 × 眼距米 × (1/光轴深度 − 1/D)。跨层蒙版使用各自眼位做射线交点。
@@ -18,7 +26,7 @@
 
 ## 独立复测
 
-需 Swift、librsvg 和 Cairo。完整像素复验另需 Python 3、Pillow、ffmpeg、ffprobe。使用独立空目录保留校准工程、拂晓工程、影片及验收数据。
+需 Swift、librsvg 和 Cairo。完整像素复验另需 Python 3、NumPy、Pillow、ffmpeg、ffprobe。使用独立空目录保留校准工程、拂晓工程、影片及验收数据。
 
 ```bash
 STEREO_PIXELS=1 STEREO_PROOF="$PWD/stereo-proof" bash StereoDeliveryTests/run.sh
@@ -28,6 +36,6 @@ bash Tools/StereoRender/build.sh ./animuse-stereo
 ./animuse-stereo stereo-proof/calibration.animuse fields.zip --standard ntscI --range 3:3
 ```
 
-Swift 控制器在主机以 librsvg/Cairo 替换 Metal 读回；主机命令行继承[独立 SVG 的限制](FRAME-DELIVERY.md)，透视镜头支持纯色及可投影的渐变矢量路径和矢量蒙版，不含任意位图或特效。独立图像复验解码 55 张 TIFF 和 53 个 MOV 帧，逐通道比对透明度及颜色，校准近、零、远和蒙版视差，检查两种隔行场序、左右交换、零眼距、打断清理和不覆盖。三维偏轴矩阵另有数值检验。另用 FFmpeg 逐样本核对控制器生成的有声 MOV，覆盖原始帧率、PAL、NTSC 跨段拼接、双声道次序、尾部静音和默认无声导出。实际 iOS Metal / ImageIO / AVFoundation 验收见 [StereoDeliveryAcceptanceTests](../NativeTests/StereoDeliveryAcceptanceTests.swift)。仍需设备测试不同颜色环境下的眼序、性能、交互、长序列内存与取消。不是任意多机位独立可编辑时间线，也不是多实体共享深度缓冲。
+Swift 控制器在主机以 librsvg/Cairo 替换 Metal 读回；主机命令行继承[独立 SVG 的限制](FRAME-DELIVERY.md)，透视镜头支持纯色及可投影的渐变矢量路径和矢量蒙版；立体参考工具另外对已验证的工程镜头网格作逐像素逆投影，不支持任意位图或透视下的图层特效。独立图像复验解码 55 张 TIFF 和 53 个 MOV 帧，逐通道比对透明度及颜色，校准近、零、远和蒙版视差，检查两种隔行场序、左右交换、零眼距、打断清理和不覆盖。三维偏轴矩阵另有数值检验。另用 FFmpeg 逐样本核对控制器生成的有声 MOV，覆盖原始帧率、PAL、NTSC 跨段拼接、双声道次序、尾部静音和默认无声导出。实际 iOS Metal / ImageIO / AVFoundation 验收见 [StereoDeliveryAcceptanceTests](../NativeTests/StereoDeliveryAcceptanceTests.swift)。仍需设备测试不同颜色环境下的眼序、性能、交互、长序列内存与取消。不是任意多机位独立可编辑时间线，也不是多实体共享深度缓冲。
 
-参考：[Moho 官方工作区工具](https://www.lostmarble.com/moho/manual/workspace_tools.html)、[Apple QuickTime 视频样本](https://developer.apple.com/documentation/quicktime-file-format/video_sample_description)、[Google 立体布局标记](https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md)。
+参考：[Moho Pro 官方功能](https://moho.lostmarble.com/pages/features)、[Moho 13.5 官方立体渲染说明](https://lostmarble.com/manual/13.5/Moho%20Users%20Manual.pdf#page=402)、[Moho 官方工作区工具](https://www.lostmarble.com/moho/manual/workspace_tools.html)、[Apple QuickTime 视频样本](https://developer.apple.com/documentation/quicktime-file-format/video_sample_description)、[Google 立体布局标记](https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md)。

@@ -954,7 +954,8 @@ enum PoseKeys {
         guard alive.contains(seed), TimelineEditing.canEdit(.bone(seed,.rotation),in:p) else { throw Problem.unavailable }
         var adjacency = [UUID:[UUID]]()
         for bone in p.bones where alive.contains(bone.id) {
-            for other in [bone.parentID,bone.ikHandle(at:t)].compactMap({ $0 }) where alive.contains(other) {
+            let links = [bone.parentID].compactMap { $0 } + bone.ikTargets(at:t).map(\.id)
+            for other in links where alive.contains(other) {
                 adjacency[bone.id,default:[]].append(other)
                 adjacency[other,default:[]].append(bone.id)
             }
@@ -1071,11 +1072,12 @@ enum PoseKeys {
     /// Auto-key the actor when the live chain editor moves its controller.
     /// Assignment/retargeting, Smart Bone action authoring, and playback do not
     /// call this: none is a direct change to a pose on the main timeline.
-    static func prepareChain(_ tip: UUID, position: Bool, at t: Double, in p: inout Project) throws {
+    static func prepareChain(_ tip: UUID, position: Bool, at t: Double, handleID:UUID? = nil, in p: inout Project) throws {
         guard p.autoFreezePoses == true else { return }
         var required = Set<TimelineChannel>()
         if position {
-            guard let handle = p.bone(tip)?.ikHandle(at:t) else { throw Problem.unavailable }
+            guard let bone = p.bone(tip) else { throw Problem.unavailable }
+            let handle = try bone.ikEditingHandle(at:t,named:handleID)
             required = [.bone(handle,.x), .bone(handle,.y)]
         }
         try capture(tip,at:t,requiring:required,in:&p)

@@ -63,7 +63,9 @@ import Foundation
     try Camera3DEdit.enable(false).apply(to:&off,at:0); mustReject(off)
     var stereo = original
     try StereoEdit.set(baselineMM:62,convergenceM:10,layout:.pair,swapEyes:false).apply(to:&stereo)
-    mustReject(stereo)
+    try MeshStage.change(id:id,channel:"projectcamera",value:0.24,in:&stereo)
+    precondition(stereo.layer(id)?.meshStage?.checksums == oldFrames)
+    precondition(stereo.layer(id)?.childIDs == original.layer(id)?.childIDs)
     var culled = original
     culled.layers[culled.layerIndex(id)!].planeDistance = 2
     mustReject(culled)

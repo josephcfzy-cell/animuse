@@ -24,13 +24,14 @@ final class AppModel {
 SWIFT
 awk '/^    func mutate\(label:/ {on=1} on {print} on && /^    }/ {exit}' Animuse/App/AppModel.swift >> "$scratch/main.swift"
 echo '}' >> "$scratch/main.swift"
-cat ChainIKTests/Checks.swift >> "$scratch/main.swift"
+cat ChainIKTests/Checks.swift ChainIKTests/LiveTargets.swift >> "$scratch/main.swift"
 "${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 \
     Animuse/App/{AppModel+ChainIK,AppModel+Editing,AppModel+Tier5}.swift Animuse/UI/{ChainIKSheet,BonesPanel,CanvasOverlay}.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,TraceGuides,AnimatedLayerIndex,LinkedScenes,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport}.swift \
-    Animuse/Export/PSDLayerVisibility.swift Animuse/App/AppModel+ChainIK.swift "$scratch/main.swift" -o "$scratch/test"
+    Animuse/Export/PSDLayerVisibility.swift Animuse/App/AppModel+ChainIK.swift ChainIKTests/LiveTargetFixture.swift "$scratch/main.swift" -o "$scratch/test"
 "$scratch/test" "${PACK_FIXTURES:-$scratch}"
 if [[ "${IK_PIXELS:-0}" == 1 ]]; then
     PYTHONDONTWRITEBYTECODE=1 python3 ChainIKTests/pixels.py "${PACK_FIXTURES:-$scratch}"
+    PYTHONDONTWRITEBYTECODE=1 python3 ChainIKTests/live_pixels.py "${PACK_FIXTURES:-$scratch}"
 fi

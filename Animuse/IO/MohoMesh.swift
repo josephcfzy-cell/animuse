@@ -73,13 +73,30 @@ extension MohoReader {
         }
     }
 
+    struct HandleSlot: Hashable {
+        let curve, node, anchor, previous, next: Int
+        let outgoing: Bool
+        var neighbor: Int { outgoing ? next : previous }
+    }
+    enum GeometrySlot: Hashable {
+        case anchor(Int), control(HandleSlot)
+    }
+
     private struct Segment {
         var a, b: Knot
         var before, after: Int
+        var curve, source, destination: Int
         var reversed = false
         var start: Int { reversed ? b.index : a.index }
         var end: Int { reversed ? a.index : b.index }
         var curved: Bool { a.curved || b.curved }
+
+        var out: HandleSlot {
+            .init(curve:curve,node:source,anchor:a.index,previous:before,next:b.index,outgoing:true)
+        }
+        var incoming: HandleSlot {
+            .init(curve:curve,node:destination,anchor:b.index,previous:a.index,next:after,outgoing:false)
+        }
 
         func draw(_ p: [Vec2], frame: Int, action: String? = nil) -> PathCommand {
             if !curved { return .line(p[end]) }
@@ -101,28 +118,58 @@ extension MohoReader {
         let edges: [Segment]
         var curve: Int?
 
-        func draw(_ p: [Vec2], frame: Int, action: String? = nil, slots: [Int]? = nil) -> VectorShape {
-            var result = shape, binding = [Int]()
+        private enum DrawStep { case move(Int), lineOrCubic(Segment), close(Int) }
+
+        // One emission order for artwork, point binding and the transient
+        // mapping. Reversed edges and closing cubics must never go out of sync.
+        private func steps(_ emit: (DrawStep) -> Void) {
             var previous: Int?, first: Int?
             for edge in edges {
                 if previous != edge.start {
-                    result.commands.append(.move(p[edge.start]))
-                    if let slots { binding.append(slots[edge.start]) }
-                    first = edge.start
+                    emit(.move(edge.start)); first = edge.start
                 }
                 let closed = edge.end == first
-                if !closed || edge.curved {
-                    result.commands.append(edge.draw(p, frame: frame, action: action))
+                if !closed || edge.curved { emit(.lineOrCubic(edge)) }
+                if closed { emit(.close(edge.end)); previous = nil; first = nil }
+                else { previous = edge.end }
+            }
+        }
+
+        func draw(_ p: [Vec2], frame: Int, action: String? = nil, slots: [Int]? = nil) -> VectorShape {
+            var result = shape, binding = [Int]()
+            steps { step in
+                switch step {
+                case .move(let n):
+                    result.commands.append(.move(p[n]))
+                    if let slots { binding.append(slots[n]) }
+                case .lineOrCubic(let edge):
+                    result.commands.append(edge.draw(p,frame:frame,action:action))
                     if let slots { binding.append(slots[edge.end]) }
-                }
-                if closed {
+                case .close(let n):
                     result.commands.append(.close)
-                    if let slots { binding.append(slots[edge.end]) }
-                    previous = nil; first = nil
-                } else { previous = edge.end }
+                    if let slots { binding.append(slots[n]) }
+                }
             }
             if slots != nil { result.pointRig = binding }
             return result
+        }
+
+        var geometrySlots: [GeometrySlot] {
+            var slots = [GeometrySlot]()
+            steps { step in
+                switch step {
+                case .move(let n): slots.append(.anchor(n))
+                case .lineOrCubic(let edge):
+                    slots.append(.anchor(edge.end))
+                    if edge.curved {
+                        // PointEditing emits anchor, controlIn, controlOut.
+                        slots.append(.control(edge.reversed ? edge.out : edge.incoming))
+                        slots.append(.control(edge.reversed ? edge.incoming : edge.out))
+                    }
+                case .close: break
+                }
+            }
+            return slots
         }
     }
 
@@ -242,7 +289,7 @@ extension MohoReader {
             return anchor
         }
         var curves = [[Segment]]()
-        for spec in specs {
+        for (curveIndex,spec) in specs.enumerated() {
             guard let raw = spec["points"] as? [Obj], raw.count == spec["num_points"] as? Int else { throw Problem.malformed }
             edgesLeft -= raw.count
             guard edgesLeft >= 0 else { throw Problem.limit }
@@ -265,7 +312,8 @@ extension MohoReader {
                 for i in 0..<(closed ? n : n-1) {
                     let prev = closed ? (i+n-1) % n : max(0, i-1)
                     let next = closed ? (i+2) % n : min(i+2, n-1)
-                    parts.append(Segment(a: nodes[i], b: nodes[(i+1)%n], before: nodes[prev].index, after: nodes[next].index))
+                    parts.append(Segment(a:nodes[i],b:nodes[(i+1)%n],before:nodes[prev].index,after:nodes[next].index,
+                                         curve:curveIndex,source:i,destination:(i+1)%n))
                 }
             }
             curves.append(parts)
@@ -307,6 +355,9 @@ extension MohoReader {
             pointSources?[layer.id] = paths.map { $0.draw(positions,frame:first,slots:raw).pointRig ?? [] }
         }
         let handles = PointEditing.points(in: art)
+        if pointGeometry != nil && handles.count <= 4096 {
+            pointGeometry?[layer.id] = paths.flatMap(\.geometrySlots)
+        }
         guard handles.allSatisfy({ VectorPointAnimation.valid($0.position) }) else { throw Problem.limit }
         layer.art = art; layer.bounds = art.bounds
         if !shapeFrames.isEmpty {

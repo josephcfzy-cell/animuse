@@ -163,4 +163,59 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertGreaterThan(try frame(copy,35)[pixel+2],245)
         for i in 0..<36 { XCTAssertEqual(try frame(copy,i),try frame(edited,i)) }
     }
+
+    @MainActor
+    func testChatAttachmentFrameHandleMainlineMatchesMetalReadback() async throws {
+        var p = Project(name:"帆绘测试")
+        p.canvasWidth = 160; p.canvasHeight = 100
+        try p.setFrameRate(numerator:30_000,denominator:1001)
+        p.duration = p.frameClock.seconds(48)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#41B6A0",strokeHex:"#132F4C",strokeWidth:2,commands:[
+            .move(Vec2(20,60)),.cubic(c1:Vec2(50,16),c2:Vec2(102,20),to:Vec2(137,60)),
+            // Three independent anchors: with only two, native chord bisectors
+            // collapse and the clean writer legitimately falls back to lines.
+            .cubic(c1:Vec2(126,84),c2:Vec2(95,92),to:Vec2(78,86)),
+            .cubic(c1:Vec2(63,89),c2:Vec2(36,89),to:Vec2(20,60)),.close
+        ])])
+        let layer = Layer(name:"蓝帆 · 前片",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        p.layers = [layer]
+        let bytes = try MohoExchange.encode(p).bytes
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".moho")
+        defer { try? FileManager.default.removeItem(at:original) }
+        try bytes.write(to:original)
+        let input = try ChatAttachment([PortableMediaFiles.snapshot(original)])
+        let stage = try await ChatAttachmentImporter.apple.stage([input],project:Project(),time:0,
+            filmSeconds:nil,audioDirectory:FileManager.default.temporaryDirectory)
+        let initial = stage.project
+        XCTAssertEqual(initial.layers.first?.art?.pointTopology,["MCCCZ"])
+        let prompt = "第24帧 矢量点 蓝帆 · 前片 0:1 入柄 偏移 -7,18"
+        let vm = AppModel()
+        vm.project = initial
+        vm.currentTime = p.frameClock.seconds(40)
+        await vm.sendChat(prompt)
+        let review = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(review.plan.actions.map(\.preset),["point_key"])
+        XCTAssertEqual(review.initialTime,p.frameClock.seconds(24))
+        XCTAssertEqual(vm.project,initial)
+        vm.finishStudioReview(review,apply:true)
+        let target = vm.project
+        XCTAssertNotEqual(target,initial)
+        XCTAssertNotNil(target.layers[0].pointAnimation?.key(at:p.frameClock.seconds(24)))
+        vm.undo()
+        XCTAssertEqual(vm.project,initial)
+        let result = try MohoOverlay.preview(target,original:original)
+        let copy = try MohoExchange.decode(result.output.bytes,name:target.name).project
+        XCTAssertEqual(copy.frameClock,p.frameClock)
+        XCTAssertEqual(try Data(contentsOf:original),bytes)
+        let render = try XCTUnwrap(Renderer.make())
+        func pixels(_ project:Project,_ frame:Int)throws ->[UInt8] {
+            render.prepare(project:project)
+            return try XCTUnwrap(render.renderBGRA(project:project,time:project.frameClock.seconds(frame),width:160,height:100))
+        }
+        XCTAssertNotEqual(try pixels(initial,24),try pixels(target,24))
+        for f in [0,1,12,24,47] {
+            XCTAssertEqual(try pixels(copy,f),try pixels(target,f))
+        }
+    }
+
 }

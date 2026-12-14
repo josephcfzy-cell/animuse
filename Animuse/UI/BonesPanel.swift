@@ -274,7 +274,11 @@ struct BonesPanel: View {
                             Button { vm.makeIKTarget(for: b) } label: { Label("加 IK 手柄", systemImage: "scope") }.font(.caption).buttonStyle(.bordered).tint(Theme.purple)
                         } else {
                             Button { vm.clearIKTarget(for: b) } label: { Label(b.ikChain == nil ? "移除 IK 手柄" : "解除多段 IK", systemImage: "scope") }.font(.caption).buttonStyle(.bordered)
-                            Button { if let t = vm.project.bone(b.ikHandle(at: vm.currentTime)) { vm.selection = .bone(t.id) } } label: { Label("选中手柄", systemImage: "hand.point.up.left") }.font(.caption).buttonStyle(.bordered)
+                            if let id = b.ikHandle(at:vm.currentTime) {
+                                Button { vm.selection = .bone(id) } label: {
+                                    Label("选中手柄",systemImage:"hand.point.up.left")
+                                }.font(.caption).buttonStyle(.bordered)
+                            }
                         }
                     }
                     Button { vm.addBone(childOf: b.id) } label: { Label("加子骨骼", systemImage: "plus") }.font(.caption).buttonStyle(.bordered)

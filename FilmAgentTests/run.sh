@@ -7,6 +7,9 @@ export FILM_AGENT_SCRATCH="$scratch"
 if [[ -n "${ANIMUSE_FILM_EXPORT:-}" && -d "$ANIMUSE_FILM_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_EXPORT directory for the editable project and video." >&2; exit 1
 fi
+if [[ -n "${ANIMUSE_FILM_TIMED_EXPORT:-}" && -d "$ANIMUSE_FILM_TIMED_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_TIMED_EXPORT")" ]]; then
+  echo "Use a fresh, empty ANIMUSE_FILM_TIMED_EXPORT directory for the editable project and video." >&2; exit 1
+fi
 if [[ -n "${ANIMUSE_FILM_VOICE_EXPORT:-}" && -d "$ANIMUSE_FILM_VOICE_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_VOICE_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_VOICE_EXPORT directory for the editable project and video." >&2; exit 1
 fi
@@ -28,11 +31,11 @@ while IFS= read -r -d '' f; do sources+=("$f"); done < <(
   echo '}'
 } > "$scratch/Errors.swift"
 sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
-"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,AppModel,DirectorArt,DirectorStage,ProductionAgent}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift
+"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
     "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
     Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift FilmAgentTests/{Host,VoiceChecks,main}.swift -o "$scratch/tests"
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,main}.swift -o "$scratch/tests"
 "$scratch/tests"
 
 # SVG container metadata includes a serial frame number. Verify actual decoded
@@ -43,4 +46,8 @@ if [[ -n "${ANIMUSE_FILM_EXPORT:-}" ]]; then
     awk -F, '!/^#/ && NF>=6 {frames++; if (!seen[$NF]++) distinct++}
        END {printf "Decoded video: %d frames, %d distinct 320x180 samples\n", frames, distinct;
             if (frames != 192 || distinct < 173) exit 1}'
+fi
+
+if [[ -n "${ANIMUSE_FILM_TIMED_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-timed-voice.py "$ANIMUSE_FILM_TIMED_EXPORT"
 fi

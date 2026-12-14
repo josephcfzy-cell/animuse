@@ -109,3 +109,68 @@ def liquid_ink():
 
 if __name__ == "__main__":
     liquid_ink()
+
+
+def clip_ink26():
+    """Use a separate uncut drawing and analytic rectangular stencil."""
+    # The reel renderer has 24 playable frames. The terminal sample at
+    # exactly 1 s is additionally covered by the native and browser checks.
+    indices = list(range(24)) + [14, 0, 23, 7]
+    result = frames("ClipInk", indices)
+    uncropped = frames("ClipInk-Uncut", indices)
+    no_pen = frames("ClipInk-NoPen", indices)
+    with_pen = frames("ClipInk-WithPen", indices)
+    checked = 0
+    peak = 0
+    aa_pixels = 0
+    for i, raw in result.items():
+        t = i / 24
+        # Default easeInOut for the published geometry keys.
+        eased = 4*t**3 if t < 0.5 else 1-(-2*t+2)**3/2
+        dx = 16 * eased
+        src = uncropped[i]
+        for y in range(H):
+            for x in range(W):
+                u,v = x+0.5,y+0.5
+                if min(abs(u-a) for a in [12, 116, 54+dx, 74+dx]) < 1.5:
+                    continue
+                if min(abs(v-b) for b in [14, 83, 32, 63]) < 1.5:
+                    continue
+                inside = 12 < u < 116 and 14 < v < 83 and not (54+dx < u < 74+dx and 32 < v < 63)
+                shown = pixel(raw,x,y)
+                # Cairo encodes premultiplied pixels; the compositing reference
+                # is intentionally not another run of the CSG implementation.
+                q = pixel(src,x,y)
+                expected = (0,0,0,0) if not inside else tuple(
+                    q[c] + round(b*(255-q[3])/255) for c,b in enumerate([56,66,82,255]))
+                delta = max(abs(a-b) for a,b in zip(shown,expected))
+                peak = max(peak,delta)
+                if delta > 2:
+                    # The authored cap can be curved, while a crossing cap
+                    # in the CSG result is tessellated. Only its anti-aliased
+                    # edge may differ beyond normal colour quantization.
+                    assert inside and 0 < q[3] < 255 and delta <= 8, (i,x,y,q,shown,expected)
+                    aa_pixels += 1
+                # The no-pen stencil has only the underlay and filled band,
+                # not the thick edges or the growing multi-colour pen.
+                alpha0 = alpha(no_pen[i],x,y)
+                alpha1 = alpha(with_pen[i],x,y)
+                assert alpha1 >= alpha0, (i,x,y,alpha0,alpha1)
+                if not inside:
+                    assert alpha0 == alpha1 == 0, (i,x,y,alpha0,alpha1)
+                checked += 1
+        assert pixel(raw,40,20) == (226,251,255,255) # authored pen above band
+        assert pixel(raw,12,25) == pixel(src,12,25) # cut edge retains real paint only
+        assert pixel(raw,9,25) == (0,0,0,0)
+        assert alpha(no_pen[i],40,20) == 102 and alpha(with_pen[i],40,20) == 255
+    assert len(set(result.values())) >= 20
+    assert aa_pixels <= 32, (checked,aa_pixels,peak)
+    for i in [0,8,12,23]:
+        assert alpha(no_pen[i],32,56) == 102
+        if i > 8:
+            assert alpha(with_pen[i],32,56) > 170
+    print(f"PASS D19 {len(result)} animated frames, {checked} interior/outside pixels, max error {peak}/255 at {aa_pixels} anti-aliased edge pixels; clips retain true pen, fill-only matte excludes both strokes")
+
+
+if __name__ == "__main__":
+    clip_ink26()

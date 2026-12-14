@@ -8,6 +8,7 @@ private extension LiquidOperation {
         case .subtract: return "相减"
         case .intersect: return "相交"
         case .clip: return "裁剪"
+        case .clipInk: return "裁剪保留笔触"
         case .blend: return "融合"
         }
     }
@@ -38,8 +39,10 @@ struct LiquidShapeControls: View {
                         Toggle("空心描边", isOn: Binding(get: { shape.liquidHollow == true }, set: { flag in
                             configure(.normal, hollow: flag)
                         })).accessibilityIdentifier("liquid.hollow")
-                    } else if shape.liquidMode == .clip {
-                        Text("仅在底形内部显示这一笔的填色。底形保留，不增加裁剪边描线。")
+                    } else if shape.liquidMode.isClip {
+                        Text(shape.liquidMode == .clipInk
+                             ? "只显示底形内的原笔触和填色，剪切边不会新增描线。"
+                             : "在底形内部显示填色，不在剪切边生成描线。")
                             .foregroundStyle(Theme.secondary)
                     } else {
                         radiusControls(shape)
@@ -79,12 +82,12 @@ struct LiquidShapeControls: View {
     private func modePicker(_ shape: VectorShape) -> some View {
         HStack {
             Picker("合成", selection: Binding(get: { shape.liquidMode }, set: { mode in
-                configure(mode, radius: mode == .normal || mode == .clip ? 0 : shape.liquidRounding ?? 0)
+                configure(mode, radius: mode == .normal || mode.isClip ? 0 : shape.liquidRounding ?? 0)
             })) {
                 ForEach(LiquidOperation.allCases, id: \.self) { mode in
                     Text(mode.liquidTitle).tag(mode)
                 }
-            }.pickerStyle(.segmented).disabled(index == 0)
+            }.pickerStyle(.menu).disabled(index == 0)
                 .accessibilityIdentifier("liquid.mode")
             ColorPicker("填色", selection: Binding(get: { Color(hexString: shape.fillHex) }, set: { color in
                 let i = index
@@ -96,7 +99,7 @@ struct LiquidShapeControls: View {
                 }
             }), supportsOpacity: false)
             .labelsHidden()
-            .disabled(shape.liquidMode != .normal && shape.liquidMode != .clip)
+            .disabled(shape.liquidMode != .normal && !shape.liquidMode.isClip)
         }
     }
 

@@ -110,6 +110,7 @@ import Foundation
         }
         expect(vm.project == p && vm.history.count == 1)
         try optics(p)
+        try await stereoMeshes()
         var job = StereoDelivery(settings:config, first:1, last:3, channels:true)
         vm.renderQueue.isRunning = true
         rejects { _ = try vm.startStereoDelivery(job) }

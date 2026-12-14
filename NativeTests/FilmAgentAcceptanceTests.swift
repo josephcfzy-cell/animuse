@@ -113,4 +113,58 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         XCTAssertTrue(vm.filmAgent.failure?.contains("离线") == true)
         XCTAssertTrue(DirectorRequest.requestsLocalOnly(vm.chatDraft))
     }
+
+    @MainActor
+    func testTimedDialogueThroughSendChat() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"zh-CN") == nil, "Install an offline Chinese system voice")
+        let priorID = try XCTUnwrap(vm.docID), prior = vm.project
+        let brief = "做一段 8 秒动画，小狐狸和小兔在月下相遇，不要配乐"
+        let prompt = "离线：" + brief + "，0.5秒 小狐狸台词：“走吧。”；3秒 小兔台词：“等一下。”；5.5秒 旁白：“风来了。”"
+        let safe = vm.plannerKind
+        defer { vm.pause(); vm.plannerKind = safe }
+        vm.plannerKind = .builtin
+        await vm.sendChat("预演：" + prompt)
+        XCTAssertEqual(vm.docID,priorID)
+        XCTAssertEqual(vm.project,prior)
+        XCTAssertNil(vm.chatDirector)
+        XCTAssertNil(vm.filmAgent.failure)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        XCTAssertNil(vm.filmAgent.voiceReview)
+
+        await vm.sendChat(prompt)
+        vm.pause()
+        let id = try XCTUnwrap(vm.docID)
+        defer {
+            if id != priorID {
+                vm.openDocument(id:priorID)
+                if vm.docID == priorID { vm.deleteDocument(id:id) }
+            }
+        }
+        XCTAssertNotEqual(id,priorID)
+        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
+        XCTAssertEqual(vm.project.duration,8)
+        XCTAssertNil(vm.filmAgent.voiceReview)
+        let original = try ProjectStore.library.open(id:id).0
+        let stems = original.audioArrangement?.fileClips ?? []
+        XCTAssertEqual(stems.map(\.start),[0.5,3,5.5])
+        XCTAssertEqual(stems.map(\.source.displayName),["本机小狐狸台词","本机小兔台词","本机旁白"])
+        let actors = original.layers.filter { $0.tags.contains("mouth") && $0.kind == .switchLayer }
+        XCTAssertEqual(actors.count,2)
+        let fox = try XCTUnwrap(actors.first { $0.name == "小狐狸 · 口型" })
+        let rabbit = try XCTUnwrap(actors.first { $0.name == "小兔 · 口型" })
+        XCTAssertTrue(fox.anim.switchIndex.keys.allSatisfy { $0.time >= 0.5 && $0.time <= 3 })
+        XCTAssertTrue(rabbit.anim.switchIndex.keys.allSatisfy { $0.time >= 3 && $0.time <= 5.5 })
+        XCTAssertTrue(fox.anim.switchIndex.keys.contains { $0.value > 0 })
+        XCTAssertTrue(rabbit.anim.switchIndex.keys.contains { $0.value > 0 })
+        let url = try XCTUnwrap(vm.filmAgent.outputURL)
+        let output = AVURLAsset(url:url)
+        let audio = try await output.loadTracks(withMediaType:.audio)
+        let video = try await output.loadTracks(withMediaType:.video)
+        let span = try await output.load(.duration)
+        XCTAssertEqual(audio.count,1)
+        XCTAssertEqual(video.count,1)
+        XCTAssertEqual(span.seconds,8,accuracy:0.08)
+    }
 }

@@ -243,11 +243,18 @@ extension MeshStage {
     /// geometric mean of XY scales. Retimed tracks and independently offset
     /// image children cannot preserve the one-sample/one-pose correspondence.
     func stageEye(frame: Int, root: Layer?, in project: Project) throws -> StageEye? {
-        guard let radius = projectRadius else { return nil }
-        guard (0..<frames).contains(frame), (0.01...0.48).contains(radius),
-              project.camera.multiplane?.stereo == nil else { throw Failure.stageCamera }
+        guard projectRadius != nil else { return nil }
         let time = project.frameClock.seconds(frame)
-        let pose = Pose(project: project,time: time)
+        return try stageEye(frame:frame,root:root,pose:Pose(project:project,time:time))
+    }
+
+    /// Geometry is selected by the track's authored drawing, but the eye is
+    /// evaluated at the actual shutter/field timestamp. An off-axis eye must
+    /// never reuse the centre eye's intersection with the carrier sheet.
+    func stageEye(frame: Int, root: Layer?, pose: Pose) throws -> StageEye? {
+        guard let radius = projectRadius else { return nil }
+        guard (0..<frames).contains(frame), (0.01...0.48).contains(radius) else { throw Failure.stageCamera }
+        let project = pose.project, time = pose.time
         guard let planes = pose.depthPlanes, let view = planes.frame else { throw Failure.stageCamera }
         var width = min(project.canvasWidth,project.canvasHeight)*0.8
         var center = Vec2(project.canvasWidth/2,project.canvasHeight/2)
@@ -265,7 +272,8 @@ extension MeshStage {
             if root.childIDs.indices.contains(frame) {
                 let id = root.childIDs[frame]
                 guard let child = project.layer(id), child.bounds == root.bounds,
-                      child.boundBoneIDs.isEmpty, child.curvers == nil, child.warpCage == nil,
+                      child.boundBoneIDs.isEmpty, !child.samplesTextureMesh, child.pathFollow == nil,
+                      child.curvers == nil, child.warpCage == nil,
                       child.stageLane == nil, child.timelineBlock == nil,
                       planes[id]?.distance == distance, pose.layerTransform[id] == xy
                 else { throw Failure.stageCamera }

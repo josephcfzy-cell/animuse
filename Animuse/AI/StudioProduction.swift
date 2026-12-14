@@ -14,7 +14,7 @@ enum StudioProduction {
     - x_sheet: target up to 32 comma-separated drawing track names. shape hold|blank|duplicate|insert|delete|reverse|twos|threes. from=absolute FIRST FRAME (0-based), to=COUNT (not end or seconds), both required. Does not stretch audio.
     - copy_sheet: target tracks, from and to as in x_sheet, switchTo=destination start frame as a string. Copies exposure timing; drawings remain linked.
     - expose_drawing: target ONE drawing track, switchTo=its existing zero-based drawing index as a string; from and to as in x_sheet. Never guess drawing/shape indices.
-    - liquid_shape: target vector layer, from=zero-based shape index (required), shape normal|add|subtract|intersect|blend|clip; value optional seam radius 0..128px for add/subtract/intersect/blend only. hint hollow only on normal base.
+    - liquid_shape: target vector layer, from=zero-based shape index (required), shape normal|add|subtract|intersect|blend|clip|clip_ink; clip_ink keeps authored pressure, stroke, and fill inside the base without drawing the cut edge. Use only for explicit 裁剪保留笔触 or 保留笔触裁剪. value optional seam radius 0..128px for add/subtract/intersect/blend only. hint hollow only on normal base.
     - liquid_polygon: append a closed operand on a target vector without point keys. shape add|subtract|intersect|blend|clip, color #RRGGBB, text="10,10 20,10 15,20" (3..128 local x,y pairs), value radius as above. Clip paints the operand inside the base.
     - liquid_move: target vector layer, from=shape index, moveX/moveY in local pixels, scaleX=uniform scale. shape key and start=relative seconds to key the whole operand; shape source edits unkeyed source geometry at start 0. For existing blend/add/subtract/intersect only: shape radius with value (blend 1..128, others 0..128) at start, ease linear|easeIn|easeOut|easeInOut. Explicit deletion only: removeRadius at start deletes one key; clearRadius at 0 removes all radius keys. Reinspect indices after a mode change: clip and intersect move above constructive operands.
     - channel_mute: shape bone|layer|camera, target exact name (camera for camera), switchTo scalar channel rotation|x|y|scaleX|scaleY|opacity|zoom|focus, layer switchIndex (drawing switch or cel; mute holds setup child including referenced animation), or active 3D camera channels yaw|pitch|roll|orbitYaw|orbitPitch|dolly|fov, hint mute|unmute. Requires authored keys or placed switch animation.
@@ -28,7 +28,8 @@ enum StudioProduction {
     static let modes = ["保持":"hold", "空白":"blank", "复制":"duplicate", "插入":"insert", "删除":"delete",
                         "倒序":"reverse", "反转":"reverse", "拍二":"twos", "拍三":"threes"]
     static let operations = ["正常":"normal", "合并":"add", "相加":"add", "融合":"blend", "相减":"subtract",
-                             "减去":"subtract", "相交":"intersect", "裁剪":"clip", "剪裁":"clip", "镂空":"normal"]
+                             "减去":"subtract", "相交":"intersect", "裁剪":"clip", "剪裁":"clip", "镂空":"normal",
+                             "裁剪保留笔触":"clip_ink", "保留笔触裁剪":"clip_ink"]
 
     static func valid(_ a: ActionSpec) -> Bool {
         if StudioProfessional.edits.contains(a.preset) { return StudioProfessional.valid(a) }
@@ -57,7 +58,7 @@ enum StudioProduction {
                 return Int(exactly: a.from) != nil && (0...16383).contains(a.from) &&
                     (a.hint.isEmpty || (a.shape == "normal" && a.hint == "hollow"))
             }
-            return a.shape != "normal" && a.from == 0 && a.hint.isEmpty &&
+            return !["normal","clip_ink"].contains(a.shape) && a.from == 0 && a.hint.isEmpty &&
                 a.color.utf8.count == 7 && a.color.first == "#" && a.color.dropFirst().allSatisfy(\.isHexDigit)
         case "liquid_move":
             if ["radius","removeRadius","clearRadius"].contains(a.shape) {
@@ -336,7 +337,7 @@ enum StudioProduction {
                       "reverse":"倒序", "twos":"拍二", "threes":"拍三"][a.shape] ?? "复用稿号 \(a.switchTo)"
             return "第 \(Int(exactly: a.from) ?? 0) 帧起，共 \(Int(exactly: a.to) ?? 0) 帧 · \(op)"
         case "liquid_shape", "liquid_polygon":
-            let mode = ["normal":"正常", "add":"合并", "subtract":"相减", "intersect":"相交", "blend":"融合", "clip":"裁剪"][a.shape] ?? ""
+            let mode = ["normal":"正常", "add":"合并", "subtract":"相减", "intersect":"相交", "blend":"融合", "clip":"裁剪", "clip_ink":"裁剪保留笔触"][a.shape] ?? ""
             let target = a.preset == "liquid_shape" ? "形状 \(Int(exactly: a.from) ?? 0)" : "\(a.color) · \(points(a.text)?.count ?? 0) 个顶点"
             let updated = fallback.hasPrefix("新编号 ") ? " · " + fallback : ""
             return target + " · " + mode + (a.hint == "hollow" ? " · 镂空" : "") + (a.value > 0 ? " · 圆角 \(a.value) px" : "") + updated

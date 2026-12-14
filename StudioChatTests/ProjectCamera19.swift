@@ -86,6 +86,7 @@ extension StudioChatTests {
         if failures.count == failed {
             print("PASS C02 \(total-initial) controller checks; mesh project-camera snapshot via chat + advanced, matching native pixels, cancel/stale/archive/history, two fixture transports.")
         }
+        try await stereoMesh26()
     }
 }
 #endif

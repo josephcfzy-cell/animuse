@@ -216,7 +216,7 @@ struct MeshStageSheet: View {
                     Text("先启用摄影景深。每条光线分别判定前后遮挡；改动焦点、光圈或机位后需重新更新。取样超限时请缩短帧数或降低分辨率。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("预览为投影片。启用工程三维摄影机后，按下方帧数从第 0 帧取样。画布再叠加偏航、俯仰、滚转和视角。改动机位或轨道后请重新更新；最后一帧保持。")
+                Text("预览为投影片。启用工程三维摄影机后，按下方帧数从第 0 帧取样。画布再叠加偏航、俯仰、滚转和视角。普通画布改动机位或轨道后请重新更新。立体输出按各眼重投影；最后一张网格姿势保持。")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 slider("镜距",$mesh.distance,1.5...10,0.05)

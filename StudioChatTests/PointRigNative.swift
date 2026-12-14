@@ -10,6 +10,7 @@ extension StudioChatTests {
         let course = URL(fileURLWithPath:env["MOHO_COURSE_FIXTURES"]!,isDirectory:true)
         let scratch = URL(fileURLWithPath:env["TMPDIR"]!,isDirectory:true)
         try await mohoOrderAndEnd(course:course,scratch:scratch)
+        try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
             ("combi", "combi#2", "B5", "B3,B1", 4, [2,0])
@@ -115,5 +116,100 @@ extension StudioChatTests {
             print("PASS W06 Kusi: sendChat → decline → sendChat → approve one swap + 240→264 frames → undo/redo → pack → verified .moho copy")
         }
     }
+
+    @MainActor private static func deformInChat(scratch: URL) async throws {
+        let count = failures.count
+        var source = Project(name:"帆绘")
+        source.canvasWidth = 160; source.canvasHeight = 100
+        try source.setFrameRate(numerator:30_000,denominator:1001)
+        source.duration = source.frameClock.seconds(72)
+        let shape = VectorShape(fillHex:"#33B8AB",strokeHex:"#144F66",strokeWidth:2,commands:[
+            .move(Vec2(20,60)),.cubic(c1:Vec2(50,16),c2:Vec2(102,20),to:Vec2(137,60)),
+            // Three independent anchors: with only two, native chord bisectors
+            // collapse and the clean writer legitimately falls back to lines.
+            .cubic(c1:Vec2(126,84),c2:Vec2(95,92),to:Vec2(78,86)),
+            .cubic(c1:Vec2(63,89),c2:Vec2(36,89),to:Vec2(20,60)),.close
+        ])
+        let art = VectorArt(shapes:[shape])
+        let layer = Layer(name:"蓝帆 · 前片",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        source.layers = [layer]
+        let seed = try MohoExchange.encode(source)
+        var raw = try MohoExchange.prepared(seed.bytes).1
+        var settings = raw["project_data"] as! MohoExchange.Object
+        settings["start_frame"] = 7; raw["project_data"] = settings
+        raw["producer_value"] = "PRESERVE_THIS_DECIMAL"
+        let data = String(decoding:try JSONSerialization.data(withJSONObject:raw),as:UTF8.self)
+            .replacingOccurrences(of:"\"PRESERVE_THIS_DECIMAL\"",with:"0.12345678901234567890123456789")
+        let originalURL = scratch.appendingPathComponent("SailOriginal.mohoproj")
+        try Data(data.utf8).write(to:originalURL)
+        let original = try MohoExchange.load(originalURL).project
+        check(original.layers.first?.art?.pointTopology == ["MCCCZ"],"W06 fixture retains genuine native cubic segments")
+        let vm = AppModel()
+        vm.project = original
+        vm.currentTime = source.frameClock.seconds(41)
+        let request = "第24帧 矢量点 蓝帆 · 前片 0:1 入柄 偏移 -7,18；延长片长 78帧"
+        let wire = #"工具调用 {"request":"第24帧 矢量点 蓝帆 · 前片 0:1 入柄 偏移 -7,18；延长片长 78帧","actions":[{"preset":"point_key","target":"蓝帆 · 前片","from":0,"to":1,"shape":"controlIn","moveX":-7,"moveY":18,"hint":"frame","value":24},{"preset":"extend_reel","target":"project","value":78}]}"#
+        for bad in ["第66帧 矢量点 蓝帆 · 前片 0:1 入柄 偏移 -7,18",
+                    "第24.2帧 矢量点 蓝帆 · 前片 0:1 入柄 偏移 -7,18",
+                    #"工具调用 {"request":"指定帧和入柄","actions":[{"preset":"point_key","target":"蓝帆 · 前片","shape":"controlIn","moveX":-7,"moveY":18,"hint":"frame","value":24}]}"#] {
+            await vm.sendChat(bad)
+            check(vm.pendingStudioReview == nil && vm.project == original,"W06 invalid frame or missing raw indices stays unchanged")
+        }
+        await vm.sendChat(wire)
+        guard let planned = vm.pendingStudioReview else { check(false,"W06 typed frame review"); return }
+        vm.finishStudioReview(planned,apply:false)
+        check(vm.project == original && !vm.history.canUndo,"W06 typed review declined")
+        await vm.sendChat(request)
+        guard let accepted = vm.pendingStudioReview else { check(false,"W06 Chinese frame review"); return }
+        check(accepted.plan.actions == planned.plan.actions && vm.project == original,
+              "W06 same explicit two actions, no precommit")
+        check(accepted.initialTime == source.frameClock.seconds(24),"W06 preview opens at the edited frame")
+        vm.finishStudioReview(accepted,apply:true)
+        let project = vm.project
+        let t = source.frameClock.seconds(24)
+        check(project.layers[0].pointAnimation?.key(at:t) != nil && project.duration == source.frameClock.seconds(78),
+              "W06 1001 exact authored frame and total length")
+        if case .cubic(let c1,let c2,let anchor) = project.layers[0].vectorArt(at:t)?.shapes[0].commands[1],
+           case .cubic(let a,let b,let c) = original.layers[0].art?.shapes[0].commands[1] {
+            check(a.distance(to:c1)<1e-7 && b.distance(to:c2-Vec2(-7,18))<1e-7 && c.distance(to:anchor)<1e-7,
+                  "W06 only the requested incoming control is moved")
+        } else { check(false,"W06 original and edited cubic topology") }
+        check(vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty && vm.imported.isEmpty && vm.lookupCount == 0,
+              "W06 local approval writes no files; one editor undo")
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,"W06 exact undo")
+        guard let restored = vm.history.redo(current:vm.project,time:0)?.0 else { check(false,"W06 redo"); return }
+        check(restored == project,"W06 exact redo")
+        let pack = scratch.appendingPathComponent("SailEdited.animuse-pack")
+        try ProjectPack.save(restored,audioURL:nil,to:pack)
+        let saved = try ProjectPack.load(Data(contentsOf:pack)).0
+        check(saved == project,"W06 saved editable keys")
+        let patch = try MohoOverlay.preview(saved,original:originalURL)
+        let output = scratch.appendingPathComponent("SailPatched.moho")
+        try patch.output.bytes.write(to:output)
+        let reopened = try MohoExchange.load(output).project
+        check(reopened.layers[0].id == layer.id && reopened.duration == project.duration
+              && reopened.frameClock == source.frameClock && patch.receipt.changedValues == 7,
+              "W06 source identity, native clock and changed leaves")
+        for frame in 0..<78 {
+            let t = source.frameClock.seconds(frame)
+            let target = PointEditing.points(in:project.layers[0].vectorArt(at:t)!).map(\.position)
+            let back = PointEditing.points(in:reopened.layers[0].vectorArt(at:t)!).map(\.position)
+            check(target.count == back.count && zip(back,target).allSatisfy({ $0.distance(to:$1)<1e-6 }),
+                  "W06 native pose matches on source frame \(frame+7)")
+        }
+        let originalBytes = try Data(contentsOf:originalURL)
+        check(originalBytes == Data(data.utf8),"W06 original document is unchanged")
+        for (name,p) in [("SailBefore",original),("SailTarget",saved),("SailCopy",reopened)] {
+            let html = HTMExport.encode(project:p,audio:nil,options:.init(fps:p.fps))
+            try Data(html.utf8).write(to:scratch.appendingPathComponent(name+".html"))
+        }
+        let receipt = try JSONEncoder().encode(patch.receipt)
+        try receipt.write(to:scratch.appendingPathComponent("SailReceipt.json"))
+        if failures.count == count {
+            print("PASS W06 Chinese and JSON frame controls: real sendChat → decline/accept → undo/redo → pack → native source handles + end_frame → 78 matching poses")
+        }
+    }
+
 }
 #endif

@@ -14,6 +14,21 @@ struct StandaloneSVG {
     private var projectedCommandsRemaining = 240_000
     private var projectedFieldsRemaining = 8_192
 
+    /// Explicit backend-only bridge, not a new exportable layer kind. A
+    /// stereo reference render can supply an already projected RGBA window
+    /// for one verified mesh frame; arbitrary bitmap SVG export is unchanged.
+    struct ProjectedRaster {
+        let box: Rect
+        let png: Data
+        static let empty = Self(box:.zero,png:Data())
+
+        var svg: String {
+            guard !png.isEmpty else { return "" }
+            return "<image x=\"\(box.minX)\" y=\"\(box.minY)\" width=\"\(box.width)\" height=\"\(box.height)\" preserveAspectRatio=\"none\" xlink:href=\"data:image/png;base64,\(png.base64EncodedString())\"/>"
+        }
+    }
+    private let projectedRasters: [UUID:ProjectedRaster]
+
     static func check(_ p: Project) throws {
         if p.isPerspectiveCamera { try p.camera.multiplane?.camera3D?.validate() }
         // Projection eligibility is evaluated on each *visible sampled* drawing.
@@ -31,7 +46,7 @@ struct StandaloneSVG {
         }
     }
 
-    static func encode(_ p: Project, time: Double) throws -> Data {
+    static func encode(_ p: Project, time: Double, projectedRasters: [UUID:ProjectedRaster] = [:]) throws -> Data {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
         let pose = Pose(project: p, time: time)
@@ -39,7 +54,7 @@ struct StandaloneSVG {
         let camera = AffineTransform.translation(Vec2(p.canvasWidth/2, p.canvasHeight/2))
             * AffineTransform.scale(z, z) * AffineTransform.translation(-pose.camera.center)
         let size = "\(HTMExport.n(p.canvasWidth)) \(HTMExport.n(p.canvasHeight))"
-        var writer = Self(pose: pose, camera: camera, viewport: size)
+        var writer = Self(pose:pose,camera:camera,viewport:size,projectedRasters:projectedRasters)
         return try writer.document()
     }
 
@@ -204,7 +219,7 @@ struct StandaloneSVG {
                 let name = id + "Stencil" + String(j)
                 var m = camera * (pose.layerTransform[mid] ?? .identity)
                 if pose.depthPlanes?.frame != nil {
-                    guard source.kind == .vector else {
+                    guard source.kind == .vector || projectedRasters[mid] != nil else {
                         throw FrameDeliveryProblem.unsupported("透视下的非矢量蒙版「\(source.name)」")
                     }
                     m = .identity // projected paths are already in output pixels
@@ -213,6 +228,14 @@ struct StandaloneSVG {
                 switch source.kind {
                 case .vector: art = try vector(source, id:name, white:true, excludingStrokes:entry.excludeStrokes == true)
                 case .image:
+                    if let raster = projectedRasters[mid] {
+                        guard raster.png.count <= stencilBytesRemaining else {
+                            throw FrameDeliveryProblem.unsupported("过大的三维蒙版素材")
+                        }
+                        stencilBytesRemaining -= raster.png.count
+                        art = raster.svg
+                        break
+                    }
                     guard let png = MaskSVG.image(source, in:project, xlink:true) else { throw MaskStackEdit.Problem.png }
                     guard png.utf8.count <= stencilBytesRemaining else {
                         throw FrameDeliveryProblem.unsupported("过大的蒙版素材")
@@ -243,7 +266,7 @@ struct StandaloneSVG {
         if layer.isolatedGroup == true { return "<g \(attrs)><title>\(name)</title>" }
         var transform = camera * (pose.layerTransform[layer.id] ?? .identity)
         if pose.depthPlanes?.frame != nil {
-            guard layer.kind == .vector else {
+            guard layer.kind == .vector || projectedRasters[layer.id] != nil else {
                 throw FrameDeliveryProblem.unsupported("透视下的非矢量图层「\(layer.name)」")
             }
             transform = .identity
@@ -261,6 +284,10 @@ struct StandaloneSVG {
         switch layer.kind {
         case .vector: inner = try vector(layer, id: id)
         case .image:
+            if let raster = projectedRasters[layer.id] {
+                inner = raster.svg
+                break
+            }
             guard let asset = pose.project.assets.first(where: { $0.id == layer.assetID }),
                   asset.pngBase64.utf8.count <= 64 * 1024 * 1024,
                   let png = Data(base64Encoded: asset.pngBase64),

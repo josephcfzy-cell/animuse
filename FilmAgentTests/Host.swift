@@ -163,7 +163,18 @@ final class AppModel {
     }
     func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
     nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double) async throws -> [Float] {
-        guard line == "一路有光" else { throw DirectionFailure("Unexpected speech") }
-        return (0..<24000).map { Float(sin(Double($0) * 0.05) * 0.3) }
+        if line == "一路有光" {
+            return (0..<24000).map { Float(sin(Double($0) * 0.05) * 0.3) }
+        }
+        if line == "长句放不进去" { return Array(repeating:0.2,count:96_000) }
+        if line == "等待取消" { try await Task.sleep(nanoseconds:8_000_000_000) }
+        let frequencies = ["当前工程的灯，别熄灭。":340.0, "不要导出？这句只是台词。":620, "海风在路上。":910]
+        guard let hz = frequencies[line] else { throw DirectionFailure("Unexpected speech") }
+        return (0..<24_000).map { i in
+            // PCM fixture, not speech. Distinct pitches + silences prove
+            // routing, role timing and no bleed through neighboring switches.
+            let amplitude = [0.20,0,0.48,0.74,0,0.31][i/4000]
+            return Float(amplitude * sin(Double(i) * hz * 2 * .pi / sampleRate))
+        }
     }
 }

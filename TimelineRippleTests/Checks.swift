@@ -281,4 +281,39 @@ do {
     check(shot == original,"stretch ripple exact inverse")
     print("PASS T06: stretched span, earlier insertion and reversal, overlap split/trim refusal")
 }
+
+do {
+    var source = try LiveTargetFixture.make()
+    let tip = source.bones[3], assignments = LiveTargetFixture.moves(source)
+    try IK.retargetChain(tipID:tip.id,at:0.25,targets:assignments[0],fade:.init(duration:0.5,curve:.smooth),in:&source)
+    try IK.retargetChain(tipID:tip.id,at:1,targets:assignments[1],fade:.init(duration:0.5,curve:.linear),in:&source)
+    try IK.retargetChain(tipID:tip.id,at:1.75,targetID:assignments[2][0].id,in:&source)
+    try IK.keyChain(tipID:tip.id,at:1.25,position:LiveTargetFixture.edited,influence:nil,handleID:assignments[0][1].id,in:&source)
+    try IK.keyChain(tipID:tip.id,at:0.75,position:nil,influence:0.4,in:&source)
+    try IK.keyChain(tipID:tip.id,at:1.5,position:nil,influence:1,in:&source)
+    reject(source,12,4,"insert inside the IK handoff")
+    reject(source,3,-6,"remove the IK handoff start")
+    reject(source,22,-4,"delete across the next IK fade")
+    var draft = source
+    let shift = 8
+    try TimelineRipple.apply(atFrame:2,frames:shift,in:&draft)
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(draft))
+    check(reopened == draft,"shifted IK transitions and source keys restore")
+    let newTip = draft.bones[3]
+    check(newTip.ikChain?.cuts.map(\.time) == [14.0/24,32.0/24,50.0/24],"three IK keys follow the same project clock")
+    for frame in 0...48 {
+        let oldTime = source.frameClock.seconds(frame)
+        let newTime = draft.frameClock.seconds(frame < 2 ? frame : frame+shift)
+        let a = Pose(project:source,time:oldTime), b = Pose(project:draft,time:newTime)
+        check(a.boneTail(tip).distance(to:b.boneTail(newTip)) < 1e-7,"whole live pose follows ripple at f\(frame)")
+        check(a.ikGoal(source.bones[3])!.distance(to:b.ikGoal(newTip)!) < 1e-7,"mixed target follows ripple at f\(frame)")
+    }
+    try TimelineRipple.apply(atFrame:2,frames:-shift,in:&draft)
+    for frame in 0...48 {
+        let time = source.frameClock.seconds(frame)
+        let a = Pose(project:source,time:time), b = Pose(project:draft,time:time)
+        check(a.boneTail(tip).distance(to:b.boneTail(draft.bones[3])) < 1e-7,"inverse ripple keeps tip f\(frame)")
+    }
+    print("PASS R04 live ripple: preserve 49 weighted poses, 49 inverse poses, 3 atomic refusals, reopen.")
+}
 print("PASS TimelineRipple: \(checks) assertions.")

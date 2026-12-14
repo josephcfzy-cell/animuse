@@ -45,6 +45,23 @@ extension StudioPhrases {
         if let m = match(#"解除"# + chain, t) {
             a.preset = "ik_chain"; a.target = m[1]; a.shape = "clear"; return a
         }
+        if let m = match(time + chain + #"\s+实时牵引\s+([^;；\r\n]{3,1536}?)(?:\s+过渡\s*"# + n + #"\s*秒\s*(线性|平滑)?)?"#,t) {
+            a.start = Double(m[1]) ?? 0; a.preset = "ik_retarget"; a.target = m[2]; a.shape = "mix"
+            a.text = m[3].replacingOccurrences(of:"，",with:",").replacingOccurrences(of:"：",with:":")
+            a.value = Double(m[4]) ?? 0; a.ease = m[5] == "线性" ? "linear" : "easeInOut"
+            if !m[4].isEmpty && a.value <= 0 { return nil }
+            return StudioProfessional.valid(a) ? a : nil
+        }
+        if let m = match(time + chain + #"\s+手柄\s*"# + name + #"\s+位置\s*"# + pair + #"(?:\s*权重\s*"# + n + ")?",t) {
+            a.start = Double(m[1]) ?? 0; a.preset = "ik_key"; a.target = m[2]; a.switchTo = m[3]
+            a.shape = m[6].isEmpty ? "position" : "both"
+            a.x = Double(m[4]) ?? .nan; a.y = Double(m[5]) ?? .nan; a.value = Double(m[6]) ?? 0
+            return a
+        }
+        if let m = match(time + #"删除"# + chain + #"\s+手柄\s*"# + name + #"\s+位置关键帧"#,t) {
+            a.start = Double(m[1]) ?? 0; a.preset = "ik_remove"; a.target = m[2]; a.switchTo = m[3]; a.shape = "position"
+            return a
+        }
         if let m = match(time + chain + #"\s*(?:位置|移动到|目标位置)\s*"# + pair + #"(?:\s*权重\s*"# + n + ")?", t) {
             a.start = Double(m[1]) ?? 0; a.preset = "ik_key"; a.target = m[2]
             a.shape = m[5].isEmpty ? "position" : "both"

@@ -95,6 +95,33 @@ extension AppModel {
             resolvedCloudModel = ""
         }
 
+        // Explicit bounded tool dialogue must be claimed before legacy
+        // rendering, file, director or generic context-bearing routes.
+        if StudioToolSession.claims(text) {
+            defer {
+                if !answered, inChat, documentEpoch == epoch, pendingStudioReview == nil {
+                    assistantNote(StudioToolSession.stopped)
+                }
+            }
+            func reply(_ message:String) {
+                answered = true
+                if inChat { assistantNote(message) } else { showToast(message) }
+            }
+            guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioToolSession.unavailable); return }
+            do {
+                let message = try await runStudioToolSession(text,inChat:inChat,settingsMatch:settingsCheck())
+                guard documentEpoch == epoch, !Task.isCancelled else { return }
+                reply(message)
+            } catch {
+                guard documentEpoch == epoch, !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                if let problem = error as? StudioToolSession.Problem { reply(problem.localizedDescription) }
+                else if error is StudioDispatch.Problem { reply(StudioToolSession.Problem.invalid.localizedDescription) }
+                else { reply(planningError(error)) }
+            }
+            return
+        }
+
         // Claim even a malformed dispatch before any director, trace, generic
         // planner or fallback sees a project title in the original prompt.
         if let dispatchInput = StudioRun.dispatchInput(text) {
@@ -167,13 +194,17 @@ extension AppModel {
         if DirectorRequest.routes(text) {
             answered = true
             guard exportTask == nil, !isRecording else { showToast("请先完成录音或导出。"); return }
-            let request = DirectorRequest(brief:text,localOnly:localOnly,trace:trace)
             let previewOnly = input.preview || DirectorRequest.requestsPreviewOnly(text)
-            if inChat && !previewOnly {
-                trace.step("路由 · 对话制作")
-                await runConversationFilm(request)
+            let voice = FilmAgentStory.hasVoiceRequest(text)
+            if inChat && (!previewOnly || voice) {
+                trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
+                let request = DirectorRequest(brief:text,localOnly:localOnly,trace:trace)
+                await runConversationFilm(request,assets:.init(previewOnly:previewOnly))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
+                // The older shot-only editor cannot handle spoken clauses.
+                let brief = voice ? FilmAgentStory.routingBrief(text) : text
+                let request = DirectorRequest(brief:brief,localOnly:localOnly,trace:trace)
                 if inChat {
                     assistantNote("已打开分镜预演，不会自动渲染。")
                     chatDirector = request

@@ -74,6 +74,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private var shotTextureWindow: ShotTextureWindow?
+    /// Layers that need their original still back when the next readback no
+    /// longer selects them (including direct stencil references).
+    private var stereoMeshTextures = Set<UUID>()
     private var shotTextureIDs: Set<UUID>?
     private(set) var setupError: String?
 
@@ -652,6 +655,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
+    func renderStereoBGRA(project: Project, time: Double, width: Int, height: Int) throws -> [UInt8] {
+        try StereoMeshFrame.render(project:project,time:time,width:width,height:height) { p,t,w,h,meshes in
+            try autoreleasepool {
+                let (pass,ids) = try meshes?.installing { plate in
+                    try SequencePNG.encodeStraight(plate.rgba,width:plate.side,height:plate.side,color:.linearSRGB)
+                } ?? (p,[])
+                guard let pixels = self.sampleBGRA(project:pass,time:t,width:w,height:h,meshTextures:ids) else {
+                    throw ExportError.renderFailed
+                }
+                return pixels
+            }
+        }
+    }
+
     /// One synchronous readback. A nil ID yields the actual merged view, not
     /// a recomposite of the individual cropped leaves.
     func readPSDPlate(project: Project, time: Double, width: Int, height: Int, layer: UUID?) -> [UInt8]? {
@@ -660,10 +677,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         return sampleBGRA(project: project, time: time, width: width, height: height)
     }
 
-    private func sampleBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
+    private func sampleBGRA(project: Project, time: Double, width: Int, height: Int,
+                            meshTextures: Set<UUID> = []) -> [UInt8]? {
         if readbackTexture?.width != width || readbackTexture?.height != height { readbackTexture = nil }
         guard let texture = renderOffscreen(project: project, time: time, width: width, height: height,
-                                            reusing: readbackTexture) else { return nil }
+                                            reusing: readbackTexture,meshTextures:meshTextures) else { return nil }
         readbackTexture = texture
         return Self.readBytes(from: texture)
     }
@@ -722,6 +740,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// shot at the cut, rather than keeping every scene's large plates resident.
     func prepare(project: Project, streamingShotAssets: Bool = false) {
         cache.invalidate()
+        stereoMeshTextures.removeAll()
         drawOrder = project.renderOrder
         shotTextureWindow = streamingShotAssets ? ShotTextureWindow(project: project) : nil
         shotTextureIDs = shotTextureWindow?.pinned
@@ -733,7 +752,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         renderOffscreen(project: project, time: time, width: width, height: height, reusing: nil)
     }
 
-    private func renderOffscreen(project: Project, time: Double, width: Int, height: Int, reusing target: MTLTexture?) -> MTLTexture? {
+    private func renderOffscreen(project: Project, time: Double, width: Int, height: Int, reusing target: MTLTexture?,
+                                 meshTextures: Set<UUID> = []) -> MTLTexture? {
         guard width > 0, height > 0, project.canvasWidth > 0, project.canvasHeight > 0,
               pipeline != nil, sampler != nil else { return nil }
         if cache.lastRevision < 0 { prepare(project: project) }
@@ -748,6 +768,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             // A missing shot background should fail this export, not silently render a bare frame.
             guard active.allSatisfy({ !$0.tags.contains("backdrop") || cache.asset(for: $0.id) != nil }) else { return nil }
+        }
+        let updates = stereoMeshTextures.union(meshTextures)
+        if !updates.isEmpty {
+            // Preserve the regular shot window and its retained assets. A
+            // different eye may need a new texture even at the same layer ID.
+            let resident = shotTextureIDs.map { updates.intersection($0) } ?? updates
+            cache.refreshStereoTextures(for:resident,in:project,boneRest:pose.boneRest,device:device,loader:textureLoader)
+            stereoMeshTextures = meshTextures
+            guard meshTextures.allSatisfy({ cache.asset(for:$0) != nil }) else { return nil }
         }
         let tex: MTLTexture
         if let target {

@@ -356,6 +356,11 @@ struct VectorPointPose {
 /// Boolean operations inherit its paint, clips carry their own fill.
 public enum LiquidOperation: String, Codable, CaseIterable, Hashable {
     case normal, add, subtract, intersect, clip, blend
+    /// The original clip remains fill-only for closed paths in older films.
+    /// Retained ink is explicitly authored, never a change on reopening.
+    case clipInk = "clip_ink"
+
+    var isClip: Bool { self == .clip || self == .clipInk }
 }
 
 public enum LiquidShapeError: LocalizedError {
@@ -508,26 +513,30 @@ extension VectorArt {
     /// Keep slots (even for an empty result) for animated SVG and keep original
     /// bounds for native raster registration. Only the silhouette is flattened.
     public func resolvingLiquidShapes(at time: Double = 0) throws -> VectorArt {
-        var outlines = [Int:VectorShape]()
+        var outlines = [Int:[VectorShape]]()
         let result = try liquidComposite(at: time, outlines: &outlines)
         guard !outlines.isEmpty else { return result }
         var painted: [VectorShape] = []
         for (i, shape) in result.shapes.enumerated() {
             painted.append(shape)
-            if let edge = outlines[i] { painted.append(edge) }
+            if let edges = outlines[i] { painted.append(contentsOf: edges) }
         }
         return VectorArt(shapes: painted, bounds: result.bounds)
     }
 
     /// Keep the editable source (including open centre lines) separate
     /// from the actual closed vector ribbons consumed by the CSG engine.
-    fileprivate func liquidComposite(at time: Double, outlines: inout [Int:VectorShape]) throws -> VectorArt {
+    fileprivate func liquidComposite(at time: Double, outlines: inout [Int:[VectorShape]],
+                                     rest: VectorArt? = nil, projectRate: Double = 24,
+                                     motion: ((Vec2) -> Vec2)? = nil, includeClipInk: Bool = true) throws -> VectorArt {
         guard hasLiquidShapes else { return self }
         guard time.isFinite else { throw InkError.parameter }
         try validateLiquidShapes()
         if hasInk { try validateInk() }
         var output = shapes
         var expandedStroke = false
+        // Shared across all retained-pen clips in this layer and this frame.
+        var clipInkBudget = 524_288
         var base = 0
         while base < shapes.count {
             var end = base + 1
@@ -539,7 +548,10 @@ extension VectorArt {
                 var strokeSources: [VectorShape] = []
                 for slot in base..<end {
                     let source = shapes[slot]
-                    if source.plainLiquidStroke {
+                    if source.liquidMode == .clipInk {
+                        // Ink uses the original path, not new cut boundaries.
+                        // It never changes the shape of the material below it.
+                    } else if source.plainLiquidStroke {
                         expandedStroke = true
                         var ribbons = [VectorShape]()
                         try InkRibbon(profile: source.ink ?? InkProfile(), time: time)
@@ -560,15 +572,30 @@ extension VectorArt {
                 for pass in 0...2 {
                     for i in operators {
                         let op = shapes[i].liquidMode
-                        let rank = op == .clip ? 2 : (op == .intersect ? 1 : 0)
+                        let rank = op.isClip ? 2 : (op == .intersect ? 1 : 0)
                         guard rank == pass else { continue }
-                        let joined = try LiquidBoundary.compose(contour, output[i].commands, op, shapes[i].liquidRounding ?? 0)
-                        if op == .clip {
-                            output[i].commands = joined
-                            // Fill clipping must not paint a new stroke across the cut.
+                        if op.isClip {
+                            let source = shapes[i]
+                            if op == .clipInk {
+                                let hasPen = source.ink != nil || (source.strokeHex != nil && source.strokeWidth > 0)
+                                if includeClipInk && hasPen {
+                                    let unposed = rest?.shapes.indices.contains(i) == true ? rest?.shapes[i] : nil
+                                    let original = unposed?.commands.count == source.commands.count ? unposed ?? source : source
+                                    outlines[i] = try LiquidBoundary.clippedInk(source, rest:original, contour:contour,
+                                                                                time:time, rate:projectRate, motion:motion,
+                                                                                budget:&clipInkBudget)
+                                }
+                                // The empty slot maintains a stable source id
+                                // without closing an open centre line into fill.
+                                if source.plainLiquidStroke { output[i].commands = [] }
+                                else { output[i].commands = try LiquidBoundary.compose(contour, source.commands, .intersect, 0) }
+                            } else {
+                                output[i].commands = try LiquidBoundary.compose(contour, output[i].commands, .intersect, 0)
+                            }
+                            // Neither mode draws an outline on a cut boundary.
                             output[i].strokeHex = nil; output[i].strokeWidth = 0
                         } else {
-                            contour = joined
+                            contour = try LiquidBoundary.compose(contour, output[i].commands, op, shapes[i].liquidRounding ?? 0)
                             output[i].commands = []
                         }
                         output[i].liquidOperation = nil
@@ -583,8 +610,8 @@ extension VectorArt {
                           output[base].strokeWidth > 0 || hollow else { throw InkError.liquid }
                     let width = output[base].strokeWidth > 0 ? output[base].strokeWidth : 2
                     let visible = try LiquidBoundary.visibleSegments(contour, sources: strokeSources, time: time)
-                    outlines[base] = VectorShape(fillHex: "#00000000", strokeHex: pen, strokeWidth: width,
-                                                  commands: visible, opacity: output[base].opacity)
+                    outlines[base] = [VectorShape(fillHex: "#00000000", strokeHex: pen, strokeWidth: width,
+                                                   commands: visible, opacity: output[base].opacity)]
                     output[base].strokeHex = nil
                     output[base].strokeWidth = 0
                 }
@@ -800,19 +827,23 @@ enum LiquidBoundary {
             case .normal: return a != 0
             case .add, .blend: return a != 0 || b != 0
             case .subtract: return a != 0 && b == 0
-            case .intersect, .clip: return a != 0 && b != 0
+            case .intersect, .clip, .clipInk: return a != 0 && b != 0
             }
         }
     }
 
     static func compose(_ lhs: [PathCommand], _ rhs: [PathCommand], _ op: LiquidOperation,
                         _ rounding: Double) throws -> [PathCommand] {
-        let edges = try input(lhs, rhs)
+        let edges = try input(lhs,rhs)
         if op == .blend {
             if lhs.isEmpty { return rhs }
             if rhs.isEmpty { return lhs }
-            return try blend(edges, radius: rounding)
+            return try blend(edges,radius:rounding)
         }
+        return try compose(edges,op,rounding)
+    }
+
+    private static func compose(_ edges:[Edge], _ op:LiquidOperation, _ rounding:Double) throws -> [PathCommand] {
         let ordered = edges.indices.sorted { edges[$0].minX < edges[$1].minX }
         var cuts = edges.map { [$0.a, $0.b] }
         var splitCount = 0
@@ -873,6 +904,54 @@ enum LiquidBoundary {
             commands += path(ring, rounding: rounding)
         }
         return commands
+    }
+
+    /// Intersect the already coloured strips, not their skeleton. This
+    /// masks pressure edges, round caps, authored alpha and hidden arcs
+    /// without generating a stroke at the artificial clip boundary.
+    static func clippedInk(_ source:VectorShape, rest:VectorShape, contour:[PathCommand], time:Double,
+                           rate:Double, motion:((Vec2)->Vec2)?, budget:inout Int) throws -> [VectorShape] {
+        let p = source.ink ?? InkProfile()
+        let motionTick = p.redrawEvery == 0 ? InkRibbon.movement(source.commands, transform:motion) : nil
+        let lines = source.commands.reduce(0) { count, cmd in
+            if case .move = cmd { return count }
+            return count + 1
+        }
+        guard lines > 0, lines <= 512 else { throw LiquidShapeError.complexity }
+        let cap = min(96, 512 / lines)
+        var strips = [VectorShape]()
+        try InkRibbon(profile:p,time:time,projectRate:rate,motionTick:motionTick)
+            .append(source,rest:rest,cap:cap,to:&strips)
+        let stencil = try segments(contour,tool:false,tolerance:0.125)
+        let winding = Winding(stencil)
+        for i in strips.indices {
+            if Task.isCancelled { throw CancellationError() }
+            let path = strips[i].commands
+            guard !path.isEmpty, !stencil.isEmpty else { strips[i].commands = []; continue }
+            let box = Rect.bounding(points:path.flatMap { command -> [Vec2] in
+                switch command {
+                case .move(let a), .line(let a): return [a]
+                case .quad(let a, let b): return [a,b]
+                case .cubic(let a, let b, let c): return [a,b,c]
+                case .close: return []
+                }
+            })
+            budget -= stencil.count
+            guard budget >= 0 else { throw LiquidShapeError.complexity }
+            // No clip edge in this box means its entire connected area is
+            // in or out (the full window and any hole also have edges).
+            if !stencil.contains(where: { $0.maxX >= box.minX && $0.minX <= box.maxX &&
+                                          $0.maxY >= box.minY && $0.minY <= box.maxY }) {
+                if !winding.filled(box.center,.normal) { strips[i].commands = [] }
+                continue
+            }
+            let ribbon = try segments(path,tool:true,tolerance:0.125)
+            let edgeCount = stencil.count+ribbon.count
+            budget -= edgeCount
+            guard edgeCount <= 2048, budget >= 0 else { throw LiquidShapeError.complexity }
+            strips[i].commands = try compose(stencil+ribbon,.intersect,0)
+        }
+        return strips
     }
 
     /// Round only boundaries where the operand supplying the contour changes.
@@ -1061,7 +1140,7 @@ public enum InkError: LocalizedError {
         case .path: return "线条需要有效路径。起点不能隐藏入边，闭合指令不能设置锚点。"
         case .parameter: return "线条的颜色、压力、时间或显露区间无效。"
         case .complexity: return "线条过于复杂，请简化路径、拆分图层或减少线型关键帧。"
-        case .liquid: return "液态组支持纯矢量线条、显露和隐藏边。请使用纯色描边、取消抖线和逐点笔锋；填色轮廓还需底形描边且不能单独改变线宽。"
+        case .liquid: return "要在液态组保留彩色笔锋或抖线，请使用「裁剪保留笔触」。其他运算仅支持纯矢量线条、显露和隐藏边；填色轮廓还需底形描边且不能单独改变线宽。"
         case .missing: return "此处没有对应的线型记录。"
         }
     }
@@ -1385,7 +1464,8 @@ extension VectorArt {
         var commands = 0, records = 0
         for i in shapes.indices {
             guard let p = shapes[i].ink else { continue }
-            if shapes[i].liquidMode != .normal || (i+1 < shapes.count && shapes[i+1].liquidMode != .normal) {
+            if shapes[i].liquidMode != .clipInk &&
+                (shapes[i].liquidMode != .normal || (i+1 < shapes.count && shapes[i+1].liquidMode != .normal)) {
                 guard p.stops.isEmpty, !p.hasBrushKeys, !p.hasNoise, p.redrawEvery == nil else { throw InkError.liquid }
                 if !shapes[i].plainLiquidStroke {
                     var base = i
@@ -1447,12 +1527,12 @@ extension VectorArt {
         guard time.isFinite else { throw InkError.parameter }
         let order = hasStackKeys ? drawOrder(at: time) : nil
         let input = hasRadiusKeys ? samplingRadii(at: time) : self
-        var outlines = [Int:VectorShape]()
-        let source = try input.liquidComposite(at: time, outlines: &outlines)
+        var outlines = [Int:[VectorShape]]()
+        let source = try input.liquidComposite(at:time,outlines:&outlines,rest:rest,projectRate:projectRate,motion:motion)
         let penSources = hasLiquidShapes ? Set(input.shapes.indices.filter {
-            input.shapes[$0].plainLiquidStroke && source.shapes[$0].strokeHex == nil
+            input.shapes[$0].liquidMode != .clipInk && input.shapes[$0].plainLiquidStroke && source.shapes[$0].strokeHex == nil
         }) : Set<Int>()
-        guard hasInk else { return DrawingSlots(art: source, order: order, liquidPenSlots:penSources) }
+        guard hasInk || !outlines.isEmpty else { return DrawingSlots(art: source, order: order, liquidPenSlots:penSources) }
         try validateInk()
         let count = source.shapes.reduce(0) { $0 + ($1.ink == nil ? 0 : $1.commands.count) }
         let cap = min(160, 8192 / max(count, 1))
@@ -1464,7 +1544,10 @@ extension VectorArt {
             guard let p = shape.ink else {
                 if penSources.contains(i) { penSlots.insert(result.count) }
                 result.append(shape)
-                if let outline = outlines[i] { result.append(outline) }
+                if let edges = outlines[i] {
+                    inkSlots.formUnion(result.count..<result.count+edges.count)
+                    result.append(contentsOf:edges)
+                }
                 continue
             }
             if Task.isCancelled { throw CancellationError() }
@@ -1488,8 +1571,12 @@ extension VectorArt {
         for i in source.shapes.indices {
             sources.append(contentsOf:repeatElement(i,count:offsets[i+1]-offsets[i]))
         }
-        return DrawingSlots(art: VectorArt(shapes: result), order: expanded, inkSlots: inkSlots,
-                            liquidPenSlots:penSlots, paintSources:sources)
+        // Retained Clip ink can never grow outside the stencil; preserve
+        // layer/texture registration even when the entire pen is clipped.
+        let onlyClipInk = input.shapes.allSatisfy { $0.ink == nil || $0.liquidMode == .clipInk }
+            && input.shapes.contains { $0.liquidMode == .clipInk }
+        return DrawingSlots(art: VectorArt(shapes: result, bounds:onlyClipInk ? source.bounds : nil),
+                            order:expanded,inkSlots:inkSlots,liquidPenSlots:penSlots,paintSources:sources)
     }
 }
 
@@ -2458,8 +2545,8 @@ struct JointFill: Equatable {
             sourceArt = rest
             matrix = matrix * pose.skinMatrix(forBone: bone)
         }
-        var outlines = [Int: VectorShape]()
-        guard var fills = try? sourceArt.liquidComposite(at: pose.time, outlines: &outlines) else { return nil }
+        var outlines = [Int:[VectorShape]]()
+        guard var fills = try? sourceArt.liquidComposite(at:pose.time,outlines:&outlines,includeClipInk:false) else { return nil }
         for i in fills.shapes.indices {
             // Retain strokeWidth for the legacy two-colour gradient bounds.
             fills.shapes[i].strokeHex = nil

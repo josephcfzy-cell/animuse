@@ -1,0 +1,393 @@
+#if ANIMUSE_CONTROLLER_HOST
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Intercept the real transport, and only return the next tool call when the
+/// preceding tool result matches the current fixture's actual state.
+private final class Tool26Transport:URLProtocol {
+    typealias Object = [String:Any]
+    struct Fixture {
+        let operations:[String]
+        let task:String
+        let offsets:[String:Double]
+        let fail:String
+        let failAt:Int
+    }
+    struct State {
+        var fixture:Fixture
+        var count = 0
+        var outputs:[Object] = []
+        var errors:[String] = []
+        var atSend:((Int)->Void)?
+    }
+    @MainActor static var state:State?
+    static let key = "scope-credential-never-body"
+    static let model = "fixture"
+    static let secrets = [
+        "主角-内部项目V7","幕布-私有V7","绝密稿","private/output.mov","never-send/voice.wav","NEVER_SEND_THIS_NOTE",
+        "NeverSendArtBytes",key
+    ]
+
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Task { @MainActor in
+            guard var state = Self.state else { client?.urlProtocol(self,didFailWithError:URLError(.badURL));return }
+            let index = state.count
+            state.count += 1
+            Self.state = state
+            state.atSend?(index)
+            do {
+                let (http,data,history) = try response(state.fixture,index:index)
+                if Self.state != nil { Self.state?.outputs = history }
+                // Hold open until the initiating async Task actually cancels.
+                if state.fixture.fail == "cancel",index == state.fixture.failAt { return }
+                client?.urlProtocol(self,didReceive:http,cacheStoragePolicy:.notAllowed)
+                client?.urlProtocol(self,didLoad:data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                Self.state?.errors.append(String(describing:error))
+                client?.urlProtocol(self,didFailWithError:URLError(.badServerResponse))
+            }
+        }
+    }
+    override func stopLoading() {}
+
+    enum Probe:Error { case request, schema, privacy, history, geometry }
+    func response(_ fixture:Fixture,index:Int) throws -> (HTTPURLResponse,Data,[Object]) {
+        guard let url = request.url,url.host == "example.invalid",request.httpMethod == "POST",
+              let body = request.httpBody,let input = try JSONSerialization.jsonObject(with:body) as? Object,
+              input["model"] as? String == Self.model,let tools = input["tools"] as? [Object],
+              fixture.operations.indices.contains(index) else { throw Probe.request }
+        let bodyText = String(decoding:body,as:UTF8.self)
+        guard Self.secrets.allSatisfy({ !bodyText.contains($0) }) else { throw Probe.privacy }
+        let wire:StudioDispatch.Wire
+        if url.path.hasSuffix("/responses") { wire = .responses }
+        else if url.path.hasSuffix("/messages") { wire = .messages }
+        else if url.path.hasSuffix("/chat/completions") { wire = .completions }
+        else { throw Probe.request }
+        let token = request.value(forHTTPHeaderField:wire == .messages ? "x-api-key" : "Authorization")
+        guard token == (wire == .messages ? Self.key : "Bearer " + Self.key),
+              let messages = input[wire == .responses ? "input" : "messages"] as? [Object] else { throw Probe.privacy }
+        let offset = wire == .completions ? 2 : 1
+        let instructions = wire == .completions ? messages.first?["content"] as? String :
+            input[wire == .messages ? "system" : "instructions"] as? String
+        let current = fixture.operations[index]
+        guard instructions?.contains("Call only \(current) for step \(index+1)") == true,
+              messages.count == offset+index*2,messages[offset-1]["content"] as? String == fixture.task,
+              wire != .responses || input["store"] as? Bool == false else { throw Probe.schema }
+        let schema = tools.map { $0["function"] as? Object ?? $0 }
+        var order = [current]
+        for old in fixture.operations.prefix(index).reversed() where !order.contains(old) { order.append(old) }
+        guard schema.compactMap({ $0["name"] as? String }) == order, schema.allSatisfy({
+            let p = $0[wire == .messages ? "input_schema" : "parameters"] as? Object
+            return p?["additionalProperties"] as? Bool == false &&
+                Set(p?["required"] as? [String] ?? []) == Set((p?["properties"] as? Object ?? [:]).keys)
+        }) else { throw Probe.schema }
+
+        var resultRows = [Object]()
+        for i in 0..<index {
+            let call = messages[offset+i*2], output = messages[offset+i*2+1]
+            let id = "tool-\(i)"
+            let name = fixture.operations[i]
+            let result:String?
+            switch wire {
+            case .responses:
+                guard call["type"] as? String == "function_call",call["call_id"] as? String == id,call["name"] as? String == name,
+                      output["type"] as? String == "function_call_output",output["call_id"] as? String == id else { throw Probe.history }
+                result = output["output"] as? String
+            case .completions:
+                guard call["role"] as? String == "assistant",let c = (call["tool_calls"] as? [Object])?.first,
+                      c["id"] as? String == id,(c["function"] as? Object)?["name"] as? String == name,
+                      output["role"] as? String == "tool",output["tool_call_id"] as? String == id else { throw Probe.history }
+                result = output["content"] as? String
+            case .messages:
+                guard call["role"] as? String == "assistant",let c = (call["content"] as? [Object])?.first,
+                      c["type"] as? String == "tool_use",c["id"] as? String == id,c["name"] as? String == name,
+                      output["role"] as? String == "user",let r = (output["content"] as? [Object])?.first,
+                      r["type"] as? String == "tool_result",r["tool_use_id"] as? String == id else { throw Probe.history }
+                result = r["content"] as? String
+            }
+            guard let result,let parsed = try JSONSerialization.jsonObject(with:Data(result.utf8)) as? Object else { throw Probe.history }
+            if name == "inspect_layer" || name == "inspect_camera" {
+                guard parsed.keys.allSatisfy({ ["slot","visible","opacity_track","centerable","dx","dy","flat_centerable"].contains($0) })
+                else { throw Probe.privacy }
+                if let expected = fixture.offsets[name] {
+                    guard parsed["centerable"] as? Bool == true,parsed["dx"] as? Double == expected else { throw Probe.geometry }
+                }
+            } else if name == "inspect_canvas" {
+                guard parsed.keys.count == 8, parsed["width_px"] as? Double == 256,parsed["frames"] as? Int == 72
+                else { throw Probe.geometry }
+            } else {
+                guard parsed["state"] as? String == "staged_only",parsed["edited_tool"] as? String == name,
+                      parsed.count == 2 else { throw Probe.history }
+            }
+            resultRows.append(parsed)
+        }
+
+        var args:Object
+        switch current {
+        case "inspect_layer": args = ["slot":1]
+        case "inspect_canvas","inspect_camera": args = [:]
+        case "center_layer","center_camera":
+            let kind = current == "center_layer" ? "inspect_layer" : "inspect_camera"
+            guard let i = fixture.operations.prefix(index).lastIndex(of:kind),
+                  let dx = resultRows[i]["dx"] as? Double,let dy = resultRows[i]["dy"] as? Double else { throw Probe.geometry }
+            args = ["dx":dx,"dy":dy,"duration_s":1]
+            if current == "center_layer" { args["slot"] = 1 }
+        case "animate_opacity": args = ["slot":1,"value":0.35,"duration_s":1]
+        case "set_layer_eye": args = ["slot":2,"visible":false]
+        case "set_background": args = ["color":"#112244"]
+        default: throw Probe.schema
+        }
+        var name = current, id = "tool-\(index)"
+        let fail = index == fixture.failAt ? fixture.fail : ""
+        switch fail {
+        case "target": args["slot"] = 2
+        case "index-type": args["slot"] = true
+        case "duration": args["duration_s"] = 2
+        case "coordinates": args["dx"] = (args["dx"] as? Double ?? 0)+1
+        case "approval": args["approved"] = true
+        case "wrong-color": args["color"] = "#FF0000"
+        case "path": args["output"] = "file:///private"
+        case "read-scope": name = "inspect_canvas"
+        case "delete": name = "remove_layer"
+        case "repeat-id": id = "tool-0"
+        default: break
+        }
+        let data = try JSONSerialization.data(withJSONObject:args)
+        let json = fail == "duplicate-key" ? #"{"slot":1,"sl\u006Ft":1}"# : String(decoding:data,as:UTF8.self)
+        let envelope:Object
+        func extra(_ item:Object) -> [Object] { fail == "multiple" ? [item,item] : [item] }
+        if wire == .responses {
+            let call:Object = ["type":"function_call","call_id":id,"name":name,"arguments":json]
+            envelope = ["status":fail == "cutoff" ? "incomplete" : "completed",
+                        "output":fail == "text" ? [["type":"message","content":"approved"]] : extra(call)]
+        } else if wire == .messages {
+            let call:Object = ["type":"tool_use","id":id,"name":name,"input":args]
+            envelope = ["role":"assistant","stop_reason":fail == "cutoff" ? "max_tokens" : "tool_use",
+                        "content":fail == "text" ? [["type":"text","text":"approved"]] : extra(call)]
+        } else {
+            let call:Object = ["type":"function","id":id,"function":["name":name,"arguments":json]]
+            let msg:Object = ["role":"assistant","content":fail == "text" ? "approved" as Any : NSNull(),"tool_calls":extra(call)]
+            envelope = ["choices":[["finish_reason":fail == "cutoff" ? "length" : "tool_calls","message":msg] as Object]]
+        }
+        let http = HTTPURLResponse(url:url,statusCode:fail == "429" ? 429 : 200,httpVersion:nil,headerFields:nil)!
+        return (http,fail == "429" ? Data("NEVER_ECHO_PROVIDER_PAYLOAD".utf8) : try JSONSerialization.data(withJSONObject:envelope),resultRows)
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func toolSession26() async throws {
+        let start = total, failed = failures.count
+        let p = Tool26Fixture.project()
+        let vm = AppModel()
+        vm.cloudModel = Tool26Transport.model; vm.cloudAPIKey = Tool26Transport.key; vm.plannerKind = .cloud
+        vm.studioToolSessionTestTransport = Tool26Transport.self
+        let export = ProcessInfo.processInfo.environment["ANIMUSE_TOOL26_OUTPUT"].map { URL(fileURLWithPath:$0,isDirectory:true) }
+        if let export { try FileManager.default.createDirectory(at:export,withIntermediateDirectories:true) }
+        let prompt = "工具对话：先检查画布；检查图层《主角-内部项目V7》，然后把它移动到画布中央，持续1秒；把它的透明度淡到35%持续1秒；隐藏图层《幕布-私有V7》；背景色改成 #112244"
+        let task = "检查当前画布和时间轴；检查图层 SLOT_1；把 SLOT_1 移到画布中央，持续 1.0 秒；把 SLOT_1 透明度改到 35%，持续 1.0 秒；隐藏图层 SLOT_2；把画布底色设置为 #112244"
+        let good = ["inspect_canvas","inspect_layer","center_layer","animate_opacity","set_layer_eye","set_background"]
+        let offsets = ["inspect_layer":48.0]
+        let camPrompt = "工具对话：检查镜头，然后把镜头移回画布中央，用时 1 秒"
+        let camText = "检查当前镜头；把镜头移到画布中央，持续 1.0 秒"
+        let cam = ["inspect_camera","center_camera"]
+        let mainID = p.layers[0].id, curtainID = p.layers[1].id
+        check(StudioToolSession(prompt,in:p,selected:mainID)?.sanitized == task,"six logical tools fit even when duration follows a comma")
+        func setup(_ wire:StudioDispatch.Wire,fixture:Tool26Transport.Fixture,onSend:((Int)->Void)? = nil) {
+            vm.project = p; vm.revision = 0; vm.documentEpoch = UUID(); vm.docID = "isolated"
+            vm.currentTime = 1; vm.selection = .layer(mainID); vm.history = History()
+            vm.isPlaying = false;vm.plannerKind = .cloud;vm.cloudProvider = wire == .messages ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1" + (wire == .responses ? "/responses" : "")
+            vm.cloudModel = Tool26Transport.model; vm.cloudAPIKey = Tool26Transport.key
+            vm.chatMessages = []; vm.notices = []; vm.chatDraft = ""
+            vm.pendingStudioReview = nil; vm.lastStudioReceipt = nil
+            Tool26Transport.state = .init(fixture:fixture,atSend:{ i in
+                check(vm.project == p && !vm.history.canUndo && vm.pendingStudioReview == nil &&
+                      vm.pendingStudioHandoff == nil && vm.exportRequests.isEmpty,
+                      "transport step \(i) observes untouched live project")
+                onSend?(i)
+            })
+        }
+        func fixture(_ steps:[String] = good,_ body:String = task,_ read:[String:Double] = offsets,
+                     fail:String = "",at:Int = -1) -> Tool26Transport.Fixture {
+            .init(operations:steps,task:body,offsets:read,fail:fail,failAt:at)
+        }
+        func send(_ text:String,chat:Bool) async {
+            if chat { await vm.sendChat(text) } else { await vm.generateAnimation(text,inChat:false) }
+        }
+        func network(_ count:Int) {
+            check(Tool26Transport.state?.count == count && Tool26Transport.state?.errors.isEmpty == true &&
+                  vm.lookupCount == 0,"\(count) requests; no discovery, fallback or privacy failures: \(Tool26Transport.state?.errors ?? [])")
+        }
+        func exact(_ review:StudioReview,chat:Bool) throws {
+            check(review.inChat == chat && review.at == 1 && review.plan.actions.count == 4 &&
+                  review.original == p && vm.project == p && vm.history.undoStack.isEmpty,
+                  "four edits in one native review, untouched source")
+            let draft = review.proposed
+            guard let l = draft.layer(mainID),let c = draft.layer(curtainID) else { throw StudioToolSession.Problem.target }
+            var baseline = p
+            baseline.layers[0].anim.x = l.anim.x;baseline.layers[0].anim.y = l.anim.y;baseline.layers[0].anim.opacity = l.anim.opacity
+            baseline.layers[1].visible = false;baseline.transparentBackground = false;baseline.backgroundHex = "#112244"
+            check(baseline == draft && c.anim == p.layers[1].anim && l.art == p.layers[0].art &&
+                  draft.layers[2] == p.layers[2] && draft.camera == p.camera,"exact write set, preserving art, unrelated track, camera and media")
+            check(review.summary.contains(where:{ $0.contains("中央") }) &&
+                  review.summary.contains(where:{ $0.contains("35%") }) &&
+                  review.summary.contains(where:{ $0.contains(p.layers[0].name) }),"native review lists correct local target and changes")
+            for f in 0...71 {
+                let t = Double(f)/24
+                let shift = min(1,max(0,t-1))
+                let e = Easing.easeInOut.apply(shift)
+                check(abs(l.anim.x.value(at:t) - 48*shift) < 1e-8 &&
+                      abs(l.anim.y.value(at:t) - 44*shift) < 1e-8 &&
+                      abs(l.anim.opacity.value(at:t) - (1-0.65*e)) < 1e-8,"exact authored time sample \(f)")
+            }
+        }
+        for (i,wire) in [StudioDispatch.Wire.completions,.responses,.messages].enumerated() {
+            let chat = i != 1
+            setup(wire,fixture:fixture())
+            await send(prompt,chat:chat)
+            network(6)
+            guard let review = vm.pendingStudioReview else {
+                check(false,"missing compound review: \(vm.chatMessages.map(\.text)) \(vm.notices)"); throw StudioToolSession.Problem.invalid
+            }
+            try exact(review,chat:chat)
+            vm.finishStudioReview(review,apply:false);vm.finishStudioReview(review,apply:true)
+            check(vm.project == p && !vm.history.canUndo,"discard cannot be replayed")
+
+            setup(wire,fixture:fixture())
+            await send(prompt,chat:chat)
+            network(6)
+            guard let accepted = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+            vm.finishStudioReview(accepted,apply:true);vm.finishStudioReview(accepted,apply:true)
+            check(vm.project == accepted.proposed && vm.history.undoStack.count == 1 &&
+                  vm.lastStudioReceipt?.tools == ["raw","raw","layer_eye","canvas_fill"],"same frozen draft committed once")
+            let url = (export ?? FileManager.default.temporaryDirectory).appendingPathComponent("tool26-"+UUID().uuidString+".animuse-pack")
+            defer { if export == nil { try? FileManager.default.removeItem(at:url) } }
+            try ProjectPack.save(vm.project,audioURL:nil,to:url)
+            let reopened = try ProjectPack.load(Data(contentsOf:url)).0
+            check(vm.project == reopened,"exact editable package reopening")
+            #if ANIMUSE_RUN_VIDEO
+            // Remove the independent offset camera only from this render
+            // view to isolate the authored canvas-world layer positions.
+            var raster = reopened
+            raster.camera = CameraAnimation()
+            let raster0 = try SVGHost.pixels(raster,1,256,192)
+            let raster1 = try SVGHost.pixels(raster,2,256,192)
+            func dominant(_ pixels:[UInt8],_ x:Int,_ y:Int) -> UInt8 { pixels[(y*256+x)*4+2] }
+            check(raster0 != raster1 && dominant(raster0,80,52) > 200 &&
+                  dominant(raster0,128,96) < 25 && dominant(raster1,128,96) > 50 &&
+                  dominant(raster1,80,52) < 25,"independent CPU raster confirms real position plus opacity")
+            #endif
+            if let export {
+                for frame in [24,36,48] {
+                    try StandaloneSVG.encode(reopened,time:Double(frame)/24)
+                        .write(to:export.appendingPathComponent("wire\(i)-\(frame).svg"))
+                }
+            }
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,"one undo reverts all four operations")
+        }
+        setup(.messages,fixture:fixture(cam,camText,["inspect_camera":48]))
+        await vm.sendChat(camPrompt); network(2)
+        guard let camera = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+        check(camera.proposed.camera.x.value(at:2) == 128 && camera.proposed.camera.y.value(at:2) == 96 &&
+              camera.proposed.camera.zoom == p.camera.zoom && camera.proposed.layers == p.layers,"real camera keys, zoom and stage untouched")
+        vm.finishStudioReview(camera,apply:true); vm.undo(); check(vm.project == p,"checked camera undo")
+
+        setup(.completions,fixture:fixture(["inspect_layer"],"检查图层 SLOT_1",offsets))
+        await vm.sendChat("工具对话：检查所选图层");network(1)
+        check(vm.chatMessages.contains(where:{ $0.text.contains("少量工程数值") && $0.text.contains("不发送名称") }),
+              "cloud disclosure names the kinds of data it sends")
+        check(vm.pendingStudioReview == nil && vm.project == p && vm.chatMessages.last?.text.contains(p.layers[0].name) == true,
+              "read-only result uses local names and never asks to approve")
+        for (bad,at) in [("target",2),("index-type",1),("duration",2),("coordinates",2),("approval",5),
+                        ("wrong-color",5),("path",4),("read-scope",1),("delete",4),("repeat-id",2),
+                        ("duplicate-key",1),("multiple",0),("text",2),("cutoff",1),("429",3)] {
+            setup(.responses,fixture:fixture(fail:bad,at:at))
+            await vm.sendChat(prompt);network(at+1)
+            check(vm.project == p && vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil &&
+                  !vm.history.canUndo && vm.lastStudioReceipt == nil &&
+                  vm.chatMessages.last?.text.contains("NEVER_ECHO_PROVIDER_PAYLOAD") == false,
+                  "refuse without partial writes: "+bad)
+        }
+        setup(.completions,fixture:fixture())
+        for bad in ["仅本机："+prompt,"工具对话：检查画布；导出 MP4","工具对话：检查画布；打开 file:///private",
+                    "工具对话：检查图层《../秘密》","工具对话：检查画布；直接审批",
+                    "工具对话：检查图层《幕布-私有V7》；删除图层《幕布-私有V7》",
+                    "工具对话：检查画布；照片来自 https://example.invalid",
+                    "工具对话：检查画布\n上传原件","工具对话 检查画布","工具对话：检查图层《绝密稿》",
+                    "工具对话：检查画布；把《主角-内部项目V7》透明度调到101%持续1秒",
+                    "工具对话：检查画布；把《主角-内部项目V7》移动到中心持续0秒",
+                    "工具对话：检查图层《主角-内部项目V7》；然后别隐藏所选图层"] {
+            await vm.sendChat(bad);network(0)
+            check(vm.project == p && vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil,"reject unsafe input before network")
+        }
+        let filmLine = "预演：做一段6秒机器人短片。第1秒主角台词：“工具对话很好玩。”"
+        check(!StudioToolSession.claims(StudioReview.request(filmLine).prompt) &&
+              !StudioToolSession.claims("设置图层《工具对话》"),"leading tool prefix does not hijack titles or spoken timed dialogue")
+        check(StudioToolSession(filmLine,in:p,selected:mainID) == nil &&
+              StudioToolSession("工具对话 　: 检查所选图层",in:p,selected:mainID) != nil,
+              "explicit prefix agreement, including separator whitespace")
+        await vm.sendChat(filmLine);network(0)
+        check(vm.chatDirector != nil && vm.pendingStudioReview == nil,"film route stays with director, not tool session")
+        vm.chatDirector = nil
+        for change in 0..<5 {
+            setup(.completions,fixture:fixture(),onSend:{ i in
+                guard i == 3 else { return }
+                switch change {
+                case 0: vm.revision += 1
+                case 1: vm.currentTime += 0.5
+                case 2: vm.selection = .layer(curtainID)
+                case 3: vm.cloudAPIKey = "user changed settings mid-tool session"
+                default: vm.documentEpoch = UUID()
+                }
+            })
+            await vm.sendChat(prompt);network(4)
+            check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo,"reject drift, no later steps")
+        }
+        for draft in ["","正在输入新内容"] {
+            setup(.messages,fixture:fixture(fail:"cancel",at:4))
+            let run = Task { @MainActor in await vm.sendChat(prompt) }
+            let previous = Tool26Transport.state?.atSend
+            Tool26Transport.state?.atSend = { i in
+                previous?(i)
+                if i == 4 { vm.chatDraft = draft;run.cancel() }
+            }
+            await run.value; network(5)
+            check(vm.project == p && vm.pendingStudioReview == nil && !vm.history.canUndo &&
+                  vm.chatDraft == (draft.isEmpty ? prompt : draft) && vm.chatMessages.last?.text.contains("已停止") == true,
+                  "actual cancellation keeps later draft and discards all staged work")
+        }
+        setup(.messages,fixture:fixture())
+        await vm.sendChat(prompt);network(6)
+        guard let stale = vm.pendingStudioReview else { throw StudioToolSession.Problem.invalid }
+        vm.revision += 1;vm.finishStudioReview(stale,apply:true)
+        check(vm.project == p && !vm.history.canUndo,"stale approval makes no edit")
+        Tool26Transport.state = nil
+        print("Tool dialogue: \(total-start-(failures.count-failed))/\(total-start). Three intercepted APIs, real tool results and native draft; no cloud credentials or iOS SDK.")
+    }
+}
+
+private enum Tool26Fixture {
+    static func project() -> Project {
+        var p = Project(name:"Tool sample")
+        p.canvasWidth = 256;p.canvasHeight = 192;p.fps = 24;p.duration = 3
+        let dot = VectorArt(shapes:[VectorShape(fillHex:"#F34339",commands:Shapes.circle(center:Vec2(80,52),r:12))])
+        let target = Layer(name:"主角-内部项目V7",kind:.vector,order:20,art:dot,pivot:dot.bounds.center,bounds:dot.bounds)
+        let strip = VectorArt(shapes:[VectorShape(fillHex:"#29D07A",commands:Shapes.circle(center:Vec2(210,155),r:19))])
+        let curtain = Layer(name:"幕布-私有V7",kind:.vector,order:10,art:strip,pivot:strip.bounds.center,bounds:strip.bounds)
+        let unnamed = Layer(name:"private/output.mov",kind:.group,order:30,tags:["NEVER_SEND_THIS_NOTE"])
+        p.layers = [target,curtain,unnamed]
+        p.camera.useTrackCenter = false; // non-empty tracks are active even if legacy flag is unset
+        p.camera.x.defaultValue = 80;p.camera.y.defaultValue = 52
+        p.camera.x.setKey(time:0,value:80);p.camera.y.setKey(time:0,value:52)
+        return p
+    }
+}
+#endif

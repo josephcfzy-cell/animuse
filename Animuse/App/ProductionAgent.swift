@@ -16,7 +16,7 @@ struct DirectorRequest: Identifiable {
     private static let localPrefix = #"^(?:(?:请|请用|用)?(?:只用本机|仅在本机|仅本机|本机|离线模式|离线|不联网|不要联网|别联网|不要上传|不上传|别上传|不发云端|不要发到云端|不要发到云|不要云端|不用云端|不使用云|仅本地|本地|local only\b|fully offline\b|offline\b|no cloud\b)[\s：:，,。；;]*)+"#
 
     static func requestsLocalOnly(_ text: String) -> Bool {
-        let s = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let s = FilmAgentStory.routingBrief(text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         if s.range(of:localPrefix,options:.regularExpression) != nil { return true }
         return ["只用本机","仅在本机","保持离线","不联网","不要联网","别联网","不要上传","不要发到云","不要发送云端",
                 "不用云端","不使用云","do not upload","don't upload","do not use the cloud","no cloud","local only"].contains(where:s.contains)
@@ -28,7 +28,7 @@ struct DirectorRequest: Identifiable {
     }
 
     static func routes(_ text: String) -> Bool {
-        let s = withoutLocalPrefix(text).lowercased()
+        let s = withoutLocalPrefix(FilmAgentStory.routingBrief(text)).lowercased()
         if ["导演：", "导演:", "动画制作：", "动画制作:", "direct:"].contains(where:s.hasPrefix) { return true }
         // Current-document commands take precedence. A request for a new film
         // is the only choice here that automatically queues a new local render.
@@ -47,7 +47,7 @@ struct DirectorRequest: Identifiable {
     }
 
     static func requestsPreviewOnly(_ text: String) -> Bool {
-        let s = text.lowercased()
+        let s = FilmAgentStory.routingBrief(text).lowercased()
         return ["只预演", "仅预演", "只预览", "仅预览", "先预览", "先预演", "先看分镜", "不要导出",
                 "不导出", "先不导出", "暂不导出", "别导出", "不要渲染", "不用渲染", "不用出片", "不要成片",
                 "preview only", "don't export", "do not export", "no export", "don't render", "do not render"].contains(where:s.contains)

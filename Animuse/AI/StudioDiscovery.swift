@@ -530,6 +530,7 @@ enum StudioDiscovery {
             三维镜头 水平环绕 0；第2秒三维镜头 水平环绕 25度
             IK链 指尖 3节；第1秒IK链 指尖 位置 320,480 权重 0.8
             第2秒IK链 指尖 新建手柄
+            第1秒IK链 指尖 实时牵引 白标:1,红标:3 过渡0.5秒 平滑；第1.25秒IK链 指尖 手柄 白标 位置 320,480
             辅助线 引导 网格16 12,25 到 72,130 #8A70FE 宽4
             第1秒点群 星 0:0,1 偏移 8,-3
             基准点群 星 0 框选 10,10 到 40,50 绕 18,20 旋转 30度
@@ -606,10 +607,18 @@ enum StudioDiscovery {
             let lines = p.bones.lazy.filter { $0.ikChain != nil }.prefix(64).compactMap { tip -> String? in
                 guard let chain = tip.ikChain else { return nil }
                 let target = p.bone(tip.ikTargetID).map { label($0.name) } ?? "缺失"
+                func weights(_ list:[IKChain.Target]) -> String {
+                    list.map { item in
+                        let name = p.bone(item.id).map { label($0.name) } ?? "缺失"
+                        return name + String(format:" %.2f%%",item.weight*100)
+                    }.joined(separator:"、")
+                }
                 let cuts = chain.cuts.prefix(16).map { cut in
-                    "\(cut.time)s→" + (p.bone(cut.targetID).map { label($0.name) } ?? "缺失")
-                }.joined(separator: "，")
-                return "\(label(tip.name)) · \(chain.count) 节 · 默认手柄 \(target) · \(chain.influence.keys.count) 权重键\n切换 \(chain.cuts.count) 次 \(cuts)"
+                    let fade = cut.fade.map { " · \($0.duration)s \($0.curve.title)过渡" } ?? ""
+                    return "\(cut.time)s→" + weights(cut.normalized) + fade
+                }.joined(separator:"，")
+                return "\(label(tip.name)) · \(chain.count) 节 · 默认手柄 \(target) · \(chain.influence.keys.count) 权重键\n切换 \(chain.cuts.count) 次 \(cuts)\n播放头实时牵引：" + weights(tip.ikTargets(at:playhead))
+
             }
             let names = p.bones.lazy.filter(\.isIKTarget).prefix(64).map { label($0.name) }.joined(separator: "、")
             return list(Array(lines), empty: "没有多节 IK 链。例：IK链 指尖 3节") + "\n手柄：" + (names.isEmpty ? "无" : names)

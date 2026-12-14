@@ -57,3 +57,5 @@
 - `mesh_scene` 对象通道：uvx、uvy ±64；uscale、vscale 0.01…32；uvturn ±360°；tile 0/1。无图集或选择相机时拒绝。blend 1 开启深度混合、0 恢复覆盖模式；opacity 0…1 设置不透明度并自动开启混合（原来未开启时，要按完整透明度混合请用 blend 1）。
 - `MeshSceneTests/uvpixels.py` 在上述像素复验中从保存后的工程独立构造射线求交、分岛 UV、近裁面与混合。运行 `blender -b --factory-startup --python-exit-code 9 --python MeshSceneTests/objcheck.py -- /tmp/mesh-scene` 可独立核对模型和组合 OBJ 的全部面角坐标。运行 `ANIMUSE_CRAFT_EVIDENCE=/tmp/craft bash StudioChatTests/run.sh` 后再用 `python3 MeshSceneTests/uvpixels.py /tmp/craft/C07 --ai` 检验 AI 预览确认后的工程。主机使用本地语法和两种模拟模型回包，非联网模型或 iOS 测试。
 - 苹果平台待验：`MeshSceneAcceptanceTests/testOBJSeamedUVOpacityReopensInMetal`，验证分岛颜色、重开后透明度与旋转重烘。
+
+工程镜头取样可在保存了立体参数的工程里继续编辑。普通画布依旧显示本轨快照；[立体摄影机](STEREO-DELIVERY.md)的各眼和自由环绕重新读取可编辑网格、材质和绘制帧，按实际相机位置求投影，不将普通画布的旧图片直接左右挪动。

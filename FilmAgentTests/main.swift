@@ -192,6 +192,7 @@ enum FilmAgentTests {
         await missing.runConversationFilm(.init(brief:"制作六秒小兔动画"),protocolClass:FilmFixture.self)
         check(FilmFixture.calls.count == 4 && missing.commits == 0 && missing.filmAgent.failure != nil,"missing requested cast: one correction then halt")
         try await voiceChecks()
+        try await timedVoiceChecks()
         print("PASS FilmAgent: \(checks) checks · controller, staging, motion, real stereo, recovery, uploaded actor, camera-only reference and simulated provider")
     }
 }

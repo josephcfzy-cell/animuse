@@ -103,6 +103,7 @@ private func patched(_ name: String, _ dest: String, _ edit: (inout Project) thr
 func overlayChecks() throws {
     try overlayOrderEndChecks()
     try fractionalOverlayChecks()
+    try pointDeformationChecks()
     try patched("Koi","Reef") { p in
         let fish = p.layers.firstIndex { $0.name == "锦鲤" }!
         let eye = p.layers.firstIndex { $0.name == "眨眼" }!
@@ -466,4 +467,106 @@ private func fractionalOverlayChecks() throws {
     let approximate = try MohoExchange.load(unusual).project
     check(approximate.isIntegerFrameRate && approximate.fps == 30)
     rejected { _ = try MohoOverlay.preview(approximate,original:unusual) }
+}
+
+
+func pointDeformationChecks() throws {
+    let guide = work.appendingPathComponent("Helio.moho")
+    func source(_ name: String, from:URL, draw:[(PointRef,Vec2,Double)], label:String) throws {
+        let bytes = try Data(contentsOf:from)
+        let original = try MohoExchange.load(from).project
+        let i = original.layers.firstIndex { $0.name == name }!
+        var p = original
+        for (ref, delta, t) in draw {
+            let frame = p.layers[i].vectorArt(at:t)!
+            let origin = PointEditing.points(in:frame).first { $0.ref == ref }!.position
+            try p.layers[i].keyPoint(ref,to:origin+delta,at:t,easing:.linear)
+        }
+        let pack = work.appendingPathComponent(label+".animuse-pack")
+        try ProjectPack.save(p,audioURL:nil,to:pack)
+        let saved = try ProjectPack.load(Data(contentsOf:pack)).0
+        check(saved == p)
+        let patch = try MohoOverlay.preview(saved,original:from)
+        let path = work.appendingPathComponent(label+".moho")
+        try patch.output.bytes.write(to:path)
+        let copy = try MohoExchange.load(path).project
+        check(patch.receipt.changes.count == 1 && patch.receipt.sampledFrames > 0)
+        check(copy.layers[i].id == p.layers[i].id)
+        check(copy.layers[i].art?.pointTopology == p.layers[i].art?.pointTopology)
+        let n = p.frameClock.count(seconds:p.duration)!
+        for f in 0..<n {
+            let t = p.frameClock.seconds(f)
+            let a = PointEditing.points(in:p.layers[i].vectorArt(at:t)!)
+            let b = PointEditing.points(in:copy.layers[i].vectorArt(at:t)!)
+            check(a.map(\.ref) == b.map(\.ref))
+            near(zip(a,b).map { $0.position.distance(to:$1.position) }.max() ?? 1,0)
+        }
+        try saveHTML(p,label+"Target")
+        try saveHTML(copy,label)
+        let unchanged = try Data(contentsOf:from)
+        check(unchanged == bytes)
+        print("PASS W06 \(label): save, reopen, exact source geometry/audio-independent, \(n) editable poses verified")
+    }
+    try source("导线",from:guide,draw:[(.init(shape:0,command:1,role:.controlIn),Vec2(0,26),1)],
+               label:"CurveDeform")
+    let paper = work.appendingPathComponent("PaperFlight.moho")
+    try source("纸翼 · 折痕",from:paper,draw:[(.init(shape:0,command:1,role:.anchor),Vec2(11,-24),1.5)],
+               label:"AnchorDeform")
+
+    // One curve traversed by two shapes in opposite directions. Both
+    // anchors and reversed handles are shared in the original geometry.
+    var doc = try MohoExchange.prepared(Data(contentsOf:guide)).1
+    var layers = doc["layers"] as! [MohoExchange.Object]
+    var m = layers[2]["mesh"] as! MohoExchange.Object
+    var shapes = m["shapes"] as! [MohoExchange.Object]
+    var copy = shapes[0]
+    copy["id"] = 1
+    var edges = copy["edges"] as! MohoExchange.Object
+    for key in ["curve","segment","flag"] { edges[key] = (edges[key] as! [Int]).reversed().map { $0 } }
+    copy["edges"] = edges
+    shapes.append(copy); m["shapes"] = shapes; layers[2]["mesh"] = m; doc["layers"] = layers
+    let shared = work.appendingPathComponent("SharedCurve.mohoproj")
+    try JSONSerialization.data(withJSONObject:doc).write(to:shared)
+    let old = try MohoExchange.load(shared).project
+    try saveHTML(old,"SharedOriginal")
+    var d = old
+    let handle = PointRef(shape:0,command:1,role:.controlIn)
+    let art = old.layers[2].art!
+    let value = PointEditing.points(in:art).first { $0.ref == handle }!.position+Vec2(14,9)
+    let inverse = PointEditing.points(in:art).first {
+        $0.ref.shape == 1 && $0.ref.role == .controlOut && $0.position.distance(to:value-Vec2(14,9)) < 1e-7
+    }
+    check(inverse != nil,"corresponding reversed handle")
+    try d.layers[2].keyPoint(handle,to:value,at:1)
+    do { _ = try MohoOverlay.preview(d,original:shared); check(false,"diverging raw handle aliased") }
+    catch MohoOverlay.Failure.sharedPoint {}
+    try source("光绘",from:shared,draw:[(handle,Vec2(14,9),1),(inverse!.ref,Vec2(14,9),1)],label:"SharedHandles")
+
+    for t in [0.0,0.043] {
+        var d = old
+        try d.layers[2].keyPoint(handle,to:value,at:t)
+        try d.layers[2].keyPoint(inverse!.ref,to:value,at:t)
+        rejected { _ = try MohoOverlay.preview(d,original:shared) }
+    }
+    var modified = doc
+    var rows = layers
+    var mesh = m
+    var pts = mesh["points"] as! [MohoExchange.Object]
+    var pos = pts[0]["position"] as! MohoExchange.Object
+    var vals = pos["val"] as! [MohoExchange.Object]
+    vals[0]["foreignComponent"] = 0.33
+    pos["val"] = vals; pts[0]["position"] = pos
+    mesh["points"] = pts; rows[2]["mesh"] = mesh; modified["layers"] = rows
+    let foreign = work.appendingPathComponent("ForeignPoint.mohoproj")
+    try JSONSerialization.data(withJSONObject:modified).write(to:foreign)
+    var f = try MohoExchange.load(foreign).project
+    let a = PointRef(shape:0,command:0,role:.anchor)
+    let origin = PointEditing.points(in:f.layers[2].art!).first { $0.ref == a }!.position
+    let alias = PointEditing.points(in:f.layers[2].art!).first {
+        $0.ref.shape == 1 && $0.ref.role == .anchor && $0.position == origin
+    }!
+    try f.layers[2].keyPoint(a,to:origin+Vec2(5,7),at:1)
+    try f.layers[2].keyPoint(alias.ref,to:origin+Vec2(5,7),at:1)
+    do { _ = try MohoOverlay.preview(f,original:foreign); check(false,"erased foreign position component") }
+    catch MohoOverlay.Failure.dependency {}
 }

@@ -66,7 +66,7 @@
 | D16 | 线性、径向、多色标渐变 | 已有 | 手引聊核 | 矢量填充统一编辑线性／径向焦点和 2–32 个带透明度的色标，可为几何与色标打键。使用独立 SVG 与 Chromium 比像素。独立描线材质及 Moho 格式不是本组的已验范围。 | [PaintStyleEdit](../Animuse/Core/PaintStyleEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D17 | 按形状选择、调序、路径联选† | 已有 | 手聊 | 矢量层内可从锚点按连通路径扩选、整形选择和邻接分组；保持式调序键、布尔组边界和原点键保持可编辑。验证选点、保存重开及随机取帧。这里不声称支持原厂共享路径拓扑或无损互换。 | [ShapeStackEdit](../Animuse/Core/ShapeStackEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D18 | 线条沿路径显露、画笔轮廓随时间变化 | 已有 | 手聊 | 线条起止和变宽轮廓可打键，连续或逐子路径正反、交替和错峰；矢量、蒙版与液态轮廓重开和输出验证，原生和 AI 同事务。原厂线型和笔刷库不承诺无损交换。 | [VectorPointAnimation](../Animuse/Core/VectorPointAnimation.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
-| D19 | 形状实时布尔、软融合与空心描边† | 局部 | 手聊 | 闭合矢量实时合并、相减、相交、Clip、空心；增加融合半径关键帧、普通开口笔线、路径显露及隐藏段，独立解码比对实际像素。复杂笔压轮廓及所有原厂组合与 Apple 端仍未完全核对。 Stage 23 · 按帧写入 2–32 个液态融合半径键。须先建立布尔关系，任意拓扑、复合遮罩仍需原厂对照。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
+| D19 | 形状实时布尔、软融合与空心描边† | 局部 | 手聊 | 闭合矢量实时合并、相减、相交、Clip、空心；增加融合半径关键帧、普通开口笔线、路径显露及隐藏段，独立解码比对实际像素。复杂笔压轮廓及所有原厂组合与 Apple 端仍未完全核对。 Stage 23 · 按帧写入 2–32 个液态融合半径键。须先建立布尔关系，任意拓扑、复合遮罩仍需原厂对照。 Round 26 · 新增「裁剪保留笔触」，可裁剪原始闭合描边、开口多色压感、显露及隐藏边；不画新剪切边，支持可重开的动态蒙版。原裁剪模式旧稿不变。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D20 | 共享样式库与批量换色 | 已有 | 手聊核 | 另有随工程保存的色板与当前选择，可从矢量层或工程内图片提取颜色。色板应用为一次性上色。 同一工程跨层关联命名填色、描边色、线宽和墨线动画样式；按通道覆盖或保样解绑。可导出带版本的样式书，在另一工程核对后应用及撤销。未承诺云端实时同步、Moho 原版笔刷库和任意渐变描边。 | [SwatchEdit](../Animuse/Core/SwatchEdit.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 | D21 | 散布画笔 | 已有 | 手聊 | 可调精灵、范围、尺寸、颜色并另建一层，结果是粒子。 | [ToolStrip](../Animuse/UI/ToolStrip.swift) | [F01](MOHO-ACCEPTANCE.md#f01) |
 
@@ -79,7 +79,7 @@
 | R01 | 新建根骨与子骨、改名、删除 | 已有 | 手聊 | 能新建根骨和子骨、改名、删除；AI 以精确目标定位，删骨只允许不牵连绑定、动画或子骨的一根本地末骨。 | [BonesPanel](../Animuse/UI/BonesPanel.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
 | R02 | FK 变换及局部角度限制 | 已有 | 手聊 | 旋转、偏移、双轴缩放；相对静止角限位。 | [Pose](../Animuse/Core/Pose.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
 | R03 | 双骨 IK 和目标手柄 | 已有 | 手聊 | 保持原双骨求解与手柄；另提供 3–16 骨数值求解、FK/IK 混合和目标动画，仍受层级与约束组合限制。 | [IK](../Animuse/Core/IK.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
-| R04 | 目标骨动画及重定目标 | 局部 | 手聊 | 多段链支持按帧换独立目标、世界位置键和 FK/IK 混合；不是任意多目标约束叠加。 Stage 23 · 两个世界坐标来源按权重烘焙到长链目标。最多 121 帧，源变化后需重算，尚无实时多目标约束图。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
+| R04 | 目标骨动画及重定目标 | 局部 | 手聊核 | 保留多段 IK 独立 FK/IK 强度、世界坐标键与旧硬切。新增长链对 1–8 个独立根手柄实时加权，可硬切、线性或平滑过渡，无需重算烘焙；命名手柄位置增删经对话审核。已覆盖保存重开、回读、撤销、角度与跨工程引用；不是任意目标或原厂约束图，Apple 真机与桌面 Moho 待验。 | [实时牵引](../Animuse/Core/IK.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
 | R05 | 骨骼重设父级动画、跳过 IK | 局部 | 手聊 | 可录离散换父/解绑，保持切点的世界姿势；可锁定指定关节的 FK 并继续解其他关节。拒绝循环与冲突，不做任意图、多目标混合。 Stage 23 · 批量写入 2–16 个保持姿态的换父和解绑切点。受既有 IK、循环、同帧冲突限制。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
 | R06 | 针骨、偏移绑定、连笔建链 | 局部 | 手聊 | 静态PNG与矢量层可做局部针骨、保留手绘权重的混合蒙皮，以及单骨刚性或2至4根普通骨的保姿偏移；继续可用笔迹建骨链。针骨上限3，动态生成画格、任意外部网格及Apple原生互通未覆盖。 Stage 23 · 叠加针场支持 8 针，独立矢量可直接创建，保留原权重。旧式四槽蒙皮仍为三针加稳定基准，需验证多针大图性能。 | [Stage 23](../Animuse/Core/LocalRigTools.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
 | R07 | 标签、颜色、控制骨隐藏 | 已有 | 手聊核 | 可对单骨或分支设置自定义标牌、RGB 和显隐；在骨骼列表或画布显示，不影响骨名、绑权和实际解算。保留删除标牌和一次撤销；只编辑本地对象。 | [RigVisibility](../Animuse/Core/RigVisibility.swift) | [F02](MOHO-ACCEPTANCE.md#f02) |
@@ -170,15 +170,15 @@
 | ID | 制作行为 | 状态 | 入口 | 实现与边界 | 证据 | 验收 |
 | --- | --- | --- | --- | --- | --- | --- |
 | C01 | 水平、垂直移动和缩放 | 已有 | 手聊镜 | 二维中心与变焦可打键、调曲线，不等价焦距和摄影机 Z 轴分离。 | [TimelineEditing](../Animuse/Core/TimelineEditing.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
-| C02 | 摄影机滚转、俯仰、偏航与环绕 | 局部 | 手聊 | 共用 7 条工程相机动画通道为真实三维网格按帧投影，保留网格深度视差，原生与 AI 可更新项目镜头取样。是可编辑三维源、需要重新取样的网格画面，并非任意实时全三维合成或真机验收。 Stage 23 · 一次设置水平和垂直环绕、滚转、视角及移焦。仅工程镜头，烘焙网格仍须重新采样。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
+| C02 | 摄影机滚转、俯仰、偏航与环绕 | 局部 | 手聊 | 共用 7 条工程相机动画通道为真实三维网格按帧投影，保留网格深度视差，原生与 AI 可更新项目镜头取样。是可编辑三维源、需要重新取样的网格画面，并非任意实时全三维合成或真机验收。 Stage 23 · 一次设置水平和垂直环绕、滚转、视角及移焦。普通画布的网格快照仍须重新采样；立体输出及环绕监看按当前各眼重投影同轨网格。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C03 | 图层的前后距离与继承 | 已有 | 手聊 | 多平面以 10 米为基准，距离限制 2–100 米，子层可继承，非真三维几何。 | [Multiplane](../Animuse/Core/Multiplane.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C04 | 平移时的分层视差 | 已有 | 手聊 | 保留旧式分层视差；新增可选透视投影和分层顺序。纯平面工作流已验证，不扩展到自由 3D 模型。 | [Multiplane](../Animuse/Core/Multiplane.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C05 | 按深度排列和同深度次序 | 已有 | 聊核 | 依深度排序；在相同深度的本机同级可用 AI 深度和层序命令调整，外部引用和其他平面不强行交换。 | [Multiplane](../Animuse/Core/Multiplane.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
-| C06 | 焦点转移、景深 | 局部 | 手聊核 | 加入物理光圈驱动的同网格轨焦点转移。每条孔径射线独立处理遮挡，支持前后对象变锐和变虚；可由原生与 AI 重新取样。单目、同轨和有限历史帧，不是跨轨任意实时光学合成。 Stage 23 · 在相机路径之间逐帧按屈光度插值焦平面。不自动启用物理光圈，立体联合景深需实机比对。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
+| C06 | 焦点转移、景深 | 局部 | 手聊核 | 加入物理光圈驱动的同网格轨焦点转移。每条孔径射线独立处理遮挡，支持前后对象变锐和变虚；可由原生与 AI 重新取样。立体输出对各眼分别按网格光圈光线重算遮挡，仍限同轨；普通画布取有限帧快照。 Stage 23 · 在相机路径之间逐帧按屈光度插值焦平面。不自动启用物理光圈，立体联合景深需实机比对。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C07 | 二维图层转成立体几何、挤出、物体导入 | 局部 | 手引聊 | 局部三维舞台增加按面角导入、变形后贴图和回写 OBJ UV，还有按深度计算的半透明混合；独立像素与 Blender OBJ 读回已测。不是通用材质文件导入、原生实时 3D 或无损交换。 Stage 23 · 导出逐帧变形后的全场景几何与材质。未增加通用实体建模或任意曲面导入。 | [Stage 23](../Animuse/Core/MeshStageSpace.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C08 | 镜头跟随、摇晃与剪辑预设 | 已有 | 手聊镜 | 新增真正考虑各主体深度和已投影边界的分层跟拍，可按镜头时段用安全构图和手持、平稳等机感，保留原机位键。范围限可求边界的原生图层、骨架与指定相机模式，不含任意视频人物检测。 | [SubjectCameraEdit](../Animuse/Core/SubjectCameraEdit.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C09 | 跨镜共享布景与照明 | 已有 | 手聊镜 | 在已授权工程引用内保存背景与灯光的来源和目标映射，刷新同步源画稿与支持的径向灯光帧，保留本地覆盖、每镜时差、曝光、变换和摄像机。支持恢复、脱离和另存重开；不是物理 3D 灯光或未经授权的跨机实时同步。 | [LinkedScenes](../Animuse/Core/LinkedScenes.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
-| C10 | 多视图、立体左右眼与轨道视窗 | 局部 | 手聊核 | 左右眼分别投影、可调眼距和会聚距离、四画面预览与检查轨道相机。无完整任意三维场景操作，iPad 视窗未验。 Stage 23 · 预览增加逐行、逐列和棋盘交错的合成视图。交错设备需要原生分辨率和眼序校准，缩放预览仅供检查。 | [Stage 23](../Animuse/UI/StereoDeliverySheet.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
+| C10 | 多视图、立体左右眼与轨道视窗 | 局部 | 手聊核 | 左右眼分别投影、可调眼距和会聚距离、四画面预览与检查轨道相机。无完整任意三维场景操作，iPad 视窗未验。 Stage 23 · 预览增加逐行、逐列和棋盘交错的合成视图。交错设备需要原生分辨率和眼序校准，缩放预览仅供检查。工程镜头网格不再当作单目平面位移；双眼、主镜头和自由环绕分别重投影。未实现任意跨轨三维遮挡。 | [双眼网格取样](../Animuse/Core/StereoMeshFrame.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C11 | 画布手势、观察与回正 | 待验 | 手聊 | AI 可读并调整取景、定位与回正；设备手势、物理指针和触控笔仍待实测。此类操作不更改作品摄像机。 | [AppModel+EditorDesk](../Animuse/App/AppModel+EditorDesk.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 | C12 | 真实快门运动模糊、全片胶片颗粒 | 局部 | 手聊核 | 实际时间采样的快门模糊与可复现的颗粒；有机位运动和切点的真实主机像素。不是所有图层曝光和电影胶片选项，真机 Metal 未验。 Stage 23 · 三角与正弦快门透过率的逆分布时间采样，保留原均匀快门。Stage 25 · 增加双向逐行曝光和可独立固定的本地图层动画；父级、骨架和机位仍按快门求值。不含逐点曝光或完整胶片响应。 | [Stage 25](../Animuse/Core/FilmExposureRenderer.swift) | [F10](MOHO-ACCEPTANCE.md#f10) |
 
@@ -236,7 +236,7 @@
 | W03 | iPad 多窗口 | 待验 | 手聊 | 可审阅后保存独立工程副本，请求系统在 iPad 打开新窗口；不是同一文档实时协同。真实 iPad 多窗口生命周期待验。 | [AppModel+FileDesk](../Animuse/App/AppModel+FileDesk.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
 | W04 | iCloud 导入、上传及同步 | 待验 | 手聊 | 可审阅后向当前账号的 iCloud Drive 另存工程包，或从用户所选包恢复独立工程；不自动同步或读账户以外的资料。真实 iCloud 签名、上传和权限待验。 | [AppModel+FileDesk](../Animuse/App/AppModel+FileDesk.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
 | W05 | 打包工程及音轨 | 已有 | 手聊 | 可审阅后打包含实际声轨的工程，或从用户选择的完整包恢复；不会自动传送、覆盖原工程或带出外链原件。 | [FileDeskStorage](../Animuse/IO/FileDeskStorage.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
-| W06 | 原生 .moho 项目双向无损交接 | 局部 | 手引聊 | 同源 .moho 中经明确绑定的控制点、对应切线与柔性骨骼子集可编辑、重开并保留原件其余数据；AI 可直接预审这些改动。只验证限定原件结构及主机读回，仍欠原厂所有通道与桌面互开。 Stage 23 · 同源副本逐字段回写纯色或透明画布并解码比对，保留未知同级字段。只支持原件已有整数 RGBA 字段，不含渐变或完整无损双向互开。支持原层级内兄弟重排、安全延长帧范围，并在保留源帧率的前提下支持 23.976、29.97、59.94 的精确帧时基；未编辑的源数据不重写。不接收任意增删层级、改帧率或丢失外部依赖。 | [Stage 23](../Animuse/IO/MohoOverlay.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
+| W06 | 原生 .moho 项目双向无损交接 | 局部 | 手引聊 | 同源 .moho 中经明确绑定的控制点、对应切线与柔性骨骼子集可编辑、重开并保留原件其余数据；AI 可直接预审这些改动。只验证限定原件结构及主机读回，仍欠原厂所有通道与桌面互开。 Stage 23 · 同源副本逐字段回写纯色或透明画布并解码比对，保留未知同级字段。只支持原件已有整数 RGBA 字段，不含渐变或完整无损双向互开。支持原层级内兄弟重排、安全延长帧范围，并在保留源帧率的前提下支持 23.976、29.97、59.94 的精确帧时基；未编辑的源数据不重写。支持经复核按帧编辑既有矢量锚点和控制柄，保持拓扑和未知数据；不接收任意增删层级、改帧率或丢失外部依赖。 | [Stage 23](../Animuse/IO/MohoOverlay.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
 | W07 | 素材模板及角色向导 | 局部 | 手聊镜 | 内置道具、场景与角色装扮可组合；不是任意美术风格、团队角色或骨架目录。 Stage 23 · 按位置、比例、颜色创建 2–4 个独立角色和合成排练。内置三种角色原型，不含团队素材服务。 | [Stage 23](../Animuse/AI/StudioBatchEdit.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 | W08 | 多人库、权限、在线协作和审片版本 | 局部 | 手聊核 | 本机审片服务有隔离项目、角色权限、不可变版本、定帧批注、审批、恢复与回执导入。新增分数帧率回执，旧整数版本保留。AI 只写本机标注；不含生产公网和完整协同。 Stage 23 · 在选定帧段按间隔建立最多 64 个本地审片标记。沿用本机审片权限，不代表云端多人同步和审批。 | [Stage 23](../Animuse/Core/ReviewDraftNote.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
 | W09 | 可编辑快捷键、面板布局与工作区预设 | 已有 | 手聊 | 37 条可自定义键盘命令，支持内置／自建工作区保存、预览和召回，面板可显隐、排序、适配位置。AI 工作区修改走本机审阅；不含任意浮动多屏，iOS 物理键尚未实测。 | [EditorDesk](../Animuse/Core/EditorDesk.swift) | [F16](MOHO-ACCEPTANCE.md#f16) |
@@ -254,12 +254,12 @@
 | A02 | 云端规划 | 待验 | 聊镜 | 新增可选的两次请求流程，先选 ID 再填参数。第二次返回顺序不符会拒绝。 有模型请求、协议解包与校验；模拟响应不能证明线上模型的能力、稳定性或成本。 增加 Responses、Chat Completions 和 Messages 的结构化工具调用，命名工程和图层留在本机，收到工具请求后仍须审阅。模拟协议不等于线上模型已验。 | [CloudPlanner](../Animuse/AI/CloudPlanner.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
 | A03 | 设备端系统模型 | 待验 | 聊镜 | 设备端生成适配可保留动作源的明确缓动及完整贝塞尔四值，拒绝截断或退回默认。主机验证共享编辑桥，不代表 Apple Foundation Models 在真实设备成功生成和调用。 | [FoundationModelsPlanner](../Animuse/AI/FoundationModelsPlanner.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
 | A04 | 对话创建当前工程动作 | 已有 | 聊 | 解算目标、暂存并提交可执行计划；受限于实际接入的预设和参数。 | [PreparedPlan](../Animuse/AI/PreparedPlan.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
-| A05 | 对话：发现和执行专业编辑命令 | 局部 | 聊 | 本轮增加工具目录、工程 JSON 预演、本机单项调用和按选择确认的编辑命令。打开面板后仍可能需要手动操作。 本机可按名称、ID和契约查找，通过分页和当前工程前置条件定位工具，唯一中文名可指定工具顺序。跨两种入口保留预演和撤销；未验真实模型或全部自然语言参数。 批渲染与跨工程引用可由明确的对话请求提出执行计划，用户确认后真执行；不与未授权的本机文件、云配音或任意工程动作混跑。 | [StudioDirectory](../Animuse/AI/StudioDirectory.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
+| A05 | 对话：发现和执行专业编辑命令 | 局部 | 聊 | 本轮增加工具目录、工程 JSON 预演、本机单项调用和按选择确认的编辑命令。打开面板后仍可能需要手动操作。 本机可按名称、ID和契约查找，通过分页和当前工程前置条件定位工具，唯一中文名可指定工具顺序。跨两种入口保留预演和撤销；未验真实模型或全部自然语言参数。 批渲染与跨工程引用可由明确的对话请求提出执行计划，用户确认后真执行；新增匿名本机数值读回和顺序执行的云端工具会话，确认前不写工程。不与未授权的本机文件、云配音或任意工程动作混跑。 | [StudioDirectory](../Animuse/AI/StudioDirectory.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
 | A06 | 模板、分镜 JSON 与镜头编译 | 已有 | 聊镜引 | 对话导演可生成 6–30 秒、最多 3 角色的可编辑分镜和动作，实时逐镜预览并另存工程、校验 MP4。离线路径限已实现的角色和场景；任意创作、云端模型和 iOS 实际交付各自验收。 | [对话导演](../Animuse/App/AppModel+FilmAgent.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 | A07 | 叠加表演和节奏 | 局部 | 镜 | 按镜头安排反应和峰值，不是自由多人物舞台调度。 | [FilmActing](../Animuse/Character/FilmActing.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 | A08 | 审片与剪辑提示 | 局部 | 手聊镜 | 本机实际画面审片可检查透明、黑场、静帧、闪帧和画面跳变，并把真实候选合并为同帧可撤销的时间轴复核标记，既有切点和人工备注不变。仅授权后可将限量数值供模型分析，不传像素、不评判审美。 | [PictureQCNotes](../Animuse/AI/PictureQCNotes.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 | A09 | 模型重写任意工程、自动发布 | 缺项 | 无 | 有意保留边界：分镜不能自行选择文件、批准云配音、未经用户核对启动批量导出，或公开发布。 | [ShortFilmPrompt](../Animuse/AI/ShortFilmPrompt.swift) | [F17](MOHO-ACCEPTANCE.md#f17) |
-| A10 | “创建并导出”原生链路 | 待验 | 手聊镜 | 对话或手动分镜可另存工程后启动原生 MP4，成片卡检查文件、视频画幅与音轨。未以 Apple 真机或模拟器跑完，不以主机替代。 主句可单独标注旁白或主角台词；明确指定小米 MiMo 时，先核对将外发的这句话和预计请求，再生成可编辑人声轨。真实 MiMo 未联调。 | [对话导出](../Animuse/App/AppModel+FilmAgent.swift) | [F14](MOHO-ACCEPTANCE.md#f14) |
+| A10 | “创建并导出”原生链路 | 待验 | 手聊镜 | 对话或手动分镜可另存工程后启动原生 MP4，成片卡检查文件、视频画幅与音轨。未以 Apple 真机或模拟器跑完，不以主机替代。 主句可单独标注旁白或主角台词；明确指定小米 MiMo 时，先核对将外发的这句话和预计请求，再生成可编辑人声轨。多位角色可附带起始秒数，生成独立可编辑的本机语音和口型。真实 MiMo 未联调。 | [对话导出](../Animuse/App/AppModel+FilmAgent.swift) | [F14](MOHO-ACCEPTANCE.md#f14) |
 | A11 | 只凭提示词生成任意角色及电影级视频 | 缺项 | 无 | 合成目标是编辑器已有或导入的资产和时间轴，不是无限的图像/视频模型或成片质量保证。 | [ShortFilmDirector](../Animuse/AI/ShortFilmDirector.swift) | [F11](MOHO-ACCEPTANCE.md#f11) |
 
 

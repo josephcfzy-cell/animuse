@@ -157,6 +157,7 @@ struct TraceSettings: Equatable {
             let relevant = mode == .sceneKeys || project.ikJoints(for: tip, length: cfg.count).contains { $0.id == boneID }
             guard relevant else { continue }
             collect(cfg.cuts.count) { cfg.cuts[$0].time }
+            collect(cfg.cuts.count) { cfg.cuts[$0].end }
             collect(cfg.influence.keys.count) { cfg.influence.keys[$0].time }
             if mode == .selectedKeys {
                 for id in tip.ikHandles {

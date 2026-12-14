@@ -62,6 +62,10 @@ struct StudioReview: Identifiable {
     }
 
     var initialTime: Double {
+        if let anchored = report.items.last(where:{$0.action.preset == "point_key" && $0.action.hint == "frame"}),
+           let frame = Int(exactly:anchored.action.value) {
+            return max(0,min(proposed.duration,proposed.frameClock.seconds(frame)))
+        }
         let item = report.items.last { $0.endTime > at } ?? report.items.last
         guard let item else { return min(at, proposed.duration) }
         if let t = StudioBatchEdit(rawValue:item.action.preset)?.previewTime(item.action,in:proposed) { return t }

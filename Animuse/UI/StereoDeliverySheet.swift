@@ -15,7 +15,8 @@ struct StereoDeliverySheet: View {
     @State private var rangeOn = false
     @State private var lower = "0"
     @State private var upper = "0"
-    @State private var views: [CGImage] = []
+    @State private var views: [CGImage?] = []
+    @State private var orbitError: String?
     @State private var issue: String?
     @State private var previewError: String?
     @State private var loading = false
@@ -106,15 +107,21 @@ struct StereoDeliverySheet: View {
                 slider("俯仰", $pitch, -55...55, 1, "°")
             }
         } footer: {
-            Text("四个窗口同步取样。环绕只影响右下窗口，不写入关键帧。预览为缩小的原画幅，不含制式转换或隔行合场。")
+            Text("四个窗口同步取样。环绕只影响右下窗口，不写入关键帧。工程镜头网格按各眼重新计算顶点和遮挡。预览为缩小的原画幅，不含制式转换或隔行合场。")
         }
     }
 
     private func tile(_ i: Int, _ title: String) -> some View {
         VStack(spacing: 4) {
-            Image(decorative: views[i], scale: 1).resizable().scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: mode == 2 ? 290 : 152)
-                .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 8))
+            if let image = views[i] {
+                Image(decorative:image,scale:1).resizable().scaledToFit()
+                    .frame(maxWidth:.infinity,maxHeight:mode == 2 ? 290 : 152)
+                    .background(Color.black).clipShape(RoundedRectangle(cornerRadius:8))
+            } else if i == 3, let orbitError {
+                Text(orbitError).font(.caption).foregroundStyle(.secondary).padding(6)
+            } else {
+                Color.clear.frame(height:72)
+            }
             Text(title).font(.caption)
         }
     }
@@ -236,13 +243,14 @@ struct StereoDeliverySheet: View {
         var settings: StereoSettings
         var yaw, pitch, seconds: Double
         var transparent: Bool
+        var mode: Int
         var revision: Int
         var active: Bool
     }
 
     private var previewKey: Monitor {
         Monitor(settings: job.settings, yaw: yaw, pitch: pitch, seconds: Double(frame) / rate,
-                transparent: job.transparent, revision: vm.revision, active: ready && !busy)
+                transparent:job.transparent,mode:mode,revision:vm.revision,active: ready && !busy)
     }
 
     @MainActor private func refresh() async {
@@ -258,7 +266,7 @@ struct StereoDeliverySheet: View {
             }, onCancel: { task.cancel() })
             try Task.checkCancellation()
             guard key == previewKey else { return }
-            views = images; loading = false
+            views = images.0; orbitError = images.1; loading = false
         } catch is CancellationError { return }
         catch {
             guard !Task.isCancelled, key == previewKey else { return }
@@ -269,30 +277,42 @@ struct StereoDeliverySheet: View {
     private nonisolated static func monitorLayout(_ layout:StereoLayout) -> StereoLayout {
         [.rows,.columns,.checker].contains(layout) ? layout : .anaglyph
     }
-    private nonisolated static func readbacks(_ project: Project, _ key: Monitor) throws -> [CGImage] {
+    private nonisolated static func readbacks(_ project: Project, _ key: Monitor) throws -> ([CGImage?],String?) {
         try Task.checkCancellation()
         _ = try FrameDeliveryRecipe.frameCount(project)
         guard let renderer = Renderer.make() else { throw ExportError.noRenderer }
-        let scale = min(1, 560 / max(project.canvasWidth, project.canvasHeight))
-        let w = max(1, Int(project.canvasWidth * scale)), h = max(1, Int(project.canvasHeight * scale))
-        renderer.prepare(project: project, streamingShotAssets: true)
-        var samples = [[UInt8]]()
-        for p in [try project.stereoView(.left), try project.stereoView(.right), project,
-                  try project.stereoOrbit(yaw: key.yaw, pitch: key.pitch)] {
+        let scale = min(1,560/max(project.canvasWidth,project.canvasHeight))
+        let w = max(1,Int(project.canvasWidth*scale)), h = max(1,Int(project.canvasHeight*scale))
+        renderer.prepare(project:project,streamingShotAssets:true)
+
+        func read(_ p: Project) throws -> [UInt8] {
             try Task.checkCancellation()
-            guard let pixels = renderer.renderBGRA(project: p, time: key.seconds, width: w, height: h),
-                  pixels.count == w*h*4 else { throw ExportError.renderFailed }
-            samples.append(pixels)
+            let pixels = try renderer.renderStereoBGRA(project:p,time:key.seconds,width:w,height:h)
+            guard pixels.count == w*h*4 else { throw ExportError.renderFailed }
+            return pixels
         }
-        let combined = try StereoDelivery.combine(samples[0], samples[1], width: w, height: h, layout: monitorLayout(key.settings.layout))
-        samples.append(combined)
-        let info = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
-        return try samples.map { raw in
-            guard let provider = CGDataProvider(data: Data(raw) as CFData),
-                  let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w*4,
-                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: provider, decode: nil,
-                      shouldInterpolate: true, intent: .defaultIntent) else { throw ExportError.renderFailed }
+        let left = try read(project.stereoView(.left)), right = try read(project.stereoView(.right))
+        var samples: [[UInt8]?] = [left,right,nil,nil,nil]
+        var orbitIssue: String?
+        if key.mode == 0 {
+            samples[2] = try read(project)
+            // A diagnostic orbit can cross the film gate independently of
+            // production eyes. Preserve the three usable views in that case.
+            do { samples[3] = try read(project.stereoOrbit(yaw:key.yaw,pitch:key.pitch)) }
+            catch is CancellationError { throw CancellationError() }
+            catch { orbitIssue = error.localizedDescription }
+        } else if key.mode == 2 {
+            samples[4] = try StereoDelivery.combine(left,right,width:w,height:h,layout:monitorLayout(key.settings.layout))
+        }
+        let info = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue))
+        let images: [CGImage?] = try samples.map { raw in
+            guard let raw else { return nil }
+            guard let provider = CGDataProvider(data:Data(raw) as CFData),
+                  let image = CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,
+                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:info,provider:provider,decode:nil,
+                    shouldInterpolate:true,intent:.defaultIntent) else { throw ExportError.renderFailed }
             return image
         }
+        return (images,orbitIssue)
     }
 }

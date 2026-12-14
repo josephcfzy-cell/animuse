@@ -63,6 +63,9 @@ import Foundation
         check(draft.items.count == 4 && vm.project == initial,"mixed basket")
         let roles = try ChatAttachment.filmInputs(draft.items,prompt:"第 1 张图当角色，第二张当背景")
         check(roles.map(\.role) == [.actor,.background,.background,.sound],"explicit numbered character/background assignment")
+        let scriptedRoles = try ChatAttachment.filmInputs(draft.items,prompt:film+"，0秒 旁白：“第 1 张图当角色；第二张当背景；静音”")
+        check(scriptedRoles.map(\.role) == [.background,.background,.background,.sound],
+              "a quoted cue cannot reassign or silence imported material")
         let single = try ChatAttachment.filmInputs([draft.items[0]],prompt:"让图里的人物动起来")
         check(single[0].role == .actor,"one implicit subject")
         do {
