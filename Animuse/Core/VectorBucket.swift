@@ -193,6 +193,7 @@ enum VectorBucket {
             guard followers.allSatisfy({ j in
                 !locked.contains(p.layers[j].id) && art.shapes.indices.contains(p.layers[j].pathFollow?.shape ?? -1)
             }) else { throw Problem.overlay }
+            try p.layers[i].remapPaintScopes { $0 + 1 }
             for j in followers { p.layers[j].pathFollow?.shape += 1 }
         }
         p.layers[i].art = filled

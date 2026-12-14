@@ -329,6 +329,7 @@ enum StudioChatTests {
         try await fileDeskController(session:session)
         try await renderPlanCases(session:session)
         try await studioRunCases()
+        try await studioRunCases(viaTools:true)
         try await mediaReviewCases(session:session)
         try await deskController(session:session)
         try await psdDelivery(session:session)

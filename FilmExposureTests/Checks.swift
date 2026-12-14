@@ -77,6 +77,15 @@ enum FilmExposureChecks {
                 check(before.max()! < t)
             }
         }
+        var agent = p
+        agent.markers = [Marker(time:0.25,name:"2 · Agent cut"), Marker(time:0.5,name:"2026 · note"),
+                         Marker(time:0.75,name:"2 ordinary note")]
+        check(try FilmExposureRenderer.times(project:agent,time:0.25,recipe:standard).min()! == 0.25)
+        check(try FilmExposureRenderer.times(project:agent,time:0.249999,recipe:standard).max()! < 0.25)
+        for noteTime in [0.5,0.75] {
+            let notes = try FilmExposureRenderer.times(project:agent,time:noteTime,recipe:standard)
+            check(notes.min()! < noteTime && notes.max()! > noteTime)
+        }
         let uncut = try FilmExposureRenderer.times(project:test,time:0.85,recipe:standard)
         check(uncut.first! < 0.85 && uncut.last! > 0.85)
         check(try FilmExposureRenderer.times(project:test,time:1,recipe:standard).max()! < 1)
@@ -170,6 +179,107 @@ enum FilmExposureChecks {
         camera.camera.x.setKey(time:0.5,value:-128)
         camera.camera.y.defaultValue = 48
         try store(camera,"camera")
+        // Per-layer protection is local, not a frozen plate: the second
+        // object, camera and ancestors continue to be sampled independently.
+        var scene = exposed
+        var upper = l
+        upper.art = VectorArt(shapes: [art.shapes[0]])
+        let lowerArt = VectorArt(shapes: [art.shapes[1]])
+        let lower = Layer(name: "Lower", kind: .vector, order: 1, art: lowerArt, bounds: lowerArt.bounds, anim: l.anim)
+        scene.layers = [upper,lower]
+        let editor = AppModel()
+        editor.project = scene
+        check(try editor.setFilmExposure(angle: 360, samples: 12, grain: 0, seed: 23, phase: 0,
+                                         readout: 1, heldLayers: [upper.id]))
+        let protected = editor.project
+        check(protected.layers[0].holdLocalShutter == true && protected.layers[1].holdLocalShutter == nil)
+        check(protected.camera.exposure?.readout == 1 && protected.layers[0].anim == l.anim)
+        check(try !editor.setFilmExposure(angle: 360, samples: 12, grain: 0, seed: 23, phase: 0,
+                                          readout: 1, heldLayers: [upper.id]))
+        check(editor.writes == 1 && editor.history.undo(current:protected,time:0)?.0 == scene)
+        check(editor.history.redo(current:scene,time:0)?.0 == protected)
+        try store(protected, "scan-local")
+        let heldPack = folder.appendingPathComponent("scan-local.animuse-pack")
+        try ProjectPack.save(protected, audioURL: nil, to: heldPack)
+        check(try ProjectPack.load(Data(contentsOf:heldPack)).0 == protected)
+        for scan in [1.001,-1.001,Double.nan,Double.infinity] {
+            rejects { try editor.setFilmExposure(angle: 180, samples: 8, grain: 0, seed: 1, phase: 0,
+                                                   readout: scan, heldLayers: []) }
+        }
+        rejects { try editor.setFilmExposure(angle: 0, samples: 8, grain: 1, seed: 1, phase: 0, readout: 1) }
+        rejects { try editor.setFilmExposure(angle: 180, samples: 8, grain: 1, seed: 1, phase: 0, heldLayers: [UUID()]) }
+        check(editor.project == protected && editor.writes == 1)
+        var denied = protected
+        denied.layers[1].sourceSample = 0
+        rejects { try FilmExposure.setHeld([lower.id],in:&denied) }
+        check(denied.layers[0].holdLocalShutter == true)
+        denied = protected
+        denied.camera.exposure?.readout = -2
+        rejects { _ = try ProjectFile.decode(JSONEncoder().encode(denied)) }
+
+        var scan = exposed
+        scan.camera.exposure?.readout = 1
+        try store(scan,"scan-down")
+        scan.camera.exposure?.readout = -1
+        try store(scan,"scan-up")
+        scan.markers = [Marker(time:0.25,name:"2 · Agent")]
+        try store(scan,"scan-cut")
+        var movingCamera = camera
+        movingCamera.camera.exposure?.readout = 1
+        try FilmExposure.setHeld([l.id], in: &movingCamera)
+        try store(movingCamera,"scan-camera")
+        var parent = Layer(name:"Parent",kind:.group)
+        parent.anim = l.anim
+        var parented = exposed
+        parented.layers[0].anim = LayerAnimation()
+        parented.layers[0].parentID = parent.id
+        parented.layers[0].holdLocalShutter = true
+        parented.layers.append(parent)
+        parented.camera.exposure?.readout = 1
+        try store(parented, "scan-parent")
+        var noProtection = protected
+        try FilmExposure.setHeld([], in:&noProtection)
+        check(noProtection.layers == scene.layers)
+        check(try FilmExposureRenderer.render(project:protected,time:0.25,width:128,height:257) { shot, ray, _, _ in
+            let pose = Pose(project:shot,time:ray)
+            check(abs((pose.layerTransform[upper.id]?.apply(.zero).x ?? -1) - 144) < 1e-6)
+            check(abs((pose.layerTransform[lower.id]?.apply(.zero).x ?? -1) - 576*ray) < 1e-6)
+            check(shot.camera.exposure == nil && shot.camera.exposureFrameTime == 0.25)
+            let encoded = try JSONEncoder().encode(shot.camera)
+            check(!String(decoding:encoded,as:UTF8.self).contains("exposureFrameTime"))
+            return sweep
+        } == sweep)
+        // Each row sees the same amount of light, with a signed midpoint
+        // shift. Linear alpha is a time ruler independent of gamma encoding.
+        for profile: FilmExposure.Profile? in [nil, .triangle, .sine] {
+            for amount in [-1.0,0.45,1.0] {
+                for count in [2,7,16] {
+                    var trial = exposed
+                    trial.camera.exposure = FilmExposure(angle:270,samples:count,grain:0,phase:0.125,
+                                                         profile:profile,readout:amount)
+                    var moments = [Double]()
+                    let strips = try FilmExposureRenderer.render(project:trial,time:0.25,width:1,height:97) { _,seconds,_,h in
+                        moments.append(seconds)
+                        let alpha = UInt8((128+2400*(seconds-0.25)).rounded())
+                        return [UInt8](repeating:alpha,count:h*4)
+                    }
+                    check(moments == Array(Set(moments)).sorted() && moments.count <= 2*count+1)
+                    for y in 0..<97 {
+                        let shift = (Double(y)+0.5)/97-0.5
+                        let wanted = 128 + 100*(0.125 + amount*shift)
+                        check(abs(Double(strips[4*y+3])-wanted) <= 1.00001)
+                    }
+                    trial.markers = [Marker(time:0.25,name:"2 · Agent")]
+                    for instant in [0.0,0.24999,0.25,1] {
+                        _ = try FilmExposureRenderer.render(project:trial,time:instant,width:1,height:2) { _,ray,_,_ in
+                            check(ray >= 0 && ray < 1 && (ray < 0.25) == (instant < 0.25))
+                            return [UInt8](repeating:0,count:8)
+                        }
+                    }
+                }
+            }
+        }
+        rejects { _ = try FilmExposureRenderer.render(project:scan,time:0.25,width:1,height:2) { _,_,_,_ in [] } }
         let hero = try ShutterStudy.make()
         try store(hero,"Nocturne")
         let pack = folder.appendingPathComponent("Nocturne.animuse-pack")

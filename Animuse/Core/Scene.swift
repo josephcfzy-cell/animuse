@@ -1318,11 +1318,12 @@ extension Project {
 // their destination: editing a layer or removing it cannot orphan a target.
 
 enum SmartDialError: LocalizedError {
-    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey
+    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress
     var errorDescription: String? {
         switch self {
         case .angle: return "修形角须在 −180°…−0.01° 或 0.01°…180°。零度是自动保留的原姿。"
         case .driver: return "请选择有效的驱动骨。骨骼不能驱动自身。"
+        case .paintAddress: return "请检查原稿形状和色标编号（从 0 开始）。色标只支持渐变填色的红、绿、蓝和透明增益。改变绑定的画稿结构前请先删除对应拨杆。"
         case .channel: return "不支持的目标通道、偏移越界，或该切图由画格／媒体管理。"
         case .point: return "请给出不重复的有效节点或控制柄编号和对应的局部偏移（每轴 ±16384）。"
         case .topology: return "修形需要节点与控制柄顺序一致的矢量图层。请先复制原稿，再移动节点。"
@@ -1390,16 +1391,29 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
         }
     }
     var isPaint: Bool { paintTitle != nil }
-    /// Recording needs an actual destination. Removing a pen or ramp later
-    /// makes that dial dormant, not a broken document that cannot be reopened.
-    func canRecord(on layer:Layer) -> Bool {
-        guard isPaint else { return accepts(0,layer:layer) }
+    var supportsColorStop: Bool { self == .fillR || self == .fillG || self == .fillB || self == .fillGain }
+
+    /// Removed paint may be reinstalled later. Its tracks remain addressable
+    /// for deletion, but a new recording requires a real authored destination.
+    func canRecord(on layer: Layer, scope: SmartPaintScope? = nil) -> Bool {
+        guard isPaint else { return scope == nil && accepts(0,layer:layer) }
         guard layer.kind == .vector, let art = layer.art, layer.jointPatch == nil else { return false }
-        if rawValue.hasPrefix("ramp") { return art.shapes.contains { $0.gradient != nil } }
-        if rawValue.hasPrefix("stroke") {
-            return art.shapes.contains { $0.ink != nil || ($0.strokeHex != nil && $0.strokeWidth > 0) }
+        func eligible(_ s: VectorShape) -> Bool {
+            if rawValue.hasPrefix("ramp") { return s.gradient != nil }
+            if rawValue.hasPrefix("stroke") { return s.ink != nil || (s.strokeHex != nil && s.strokeWidth > 0) }
+            return s.gradient != nil || HexColor.parse(s.fillHex).a > 0
         }
-        return art.shapes.contains { $0.gradient != nil || HexColor.parse($0.fillHex).a > 0 }
+        guard let scope else { return art.shapes.contains(where:eligible) }
+        guard scope.valid(for:self), art.shapes.indices.contains(scope.shape) else { return false }
+        let s = art.shapes[scope.shape]
+        guard !s.commands.isEmpty, eligible(s) else { return false }
+        // Non-clip CSG operands contribute only geometry; there is no
+        // independently visible source pigment on such a slot.
+        if rawValue.hasPrefix("stroke") {
+            guard s.liquidMode == .normal else { return false }
+        } else if s.liquidHollow == true || (s.liquidMode != .normal && s.liquidMode != .clip) { return false }
+        if let stop = scope.stop { return stop < s.dialStopCount }
+        return true
     }
 
     var isCamera: Bool { rawValue.hasPrefix("camera") }
@@ -1427,27 +1441,75 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     }
 }
 
-extension Layer {
-    var hasSmartPaint: Bool { smartChannels?.contains(where:{ $0.property.isPaint }) == true }
+/// Addresses are zero-based source slots, never displayed path indices. An
+/// ink ribbon can occupy many displayed slots and order keys can permute them.
+struct SmartPaintScope: Codable, Hashable {
+    var shape: Int
+    var stop: Int? = nil
+
+    func valid(for key: SmartProperty) -> Bool {
+        guard key.isPaint, (0...16383).contains(shape) else { return false }
+        if let stop { return key.supportsColorStop && (0...31).contains(stop) }
+        return true
+    }
+
+    var label: String { "形状\(shape)" + (stop.map { " 色标\($0)" } ?? "") }
 }
 
-/// The scalar curves live on the destination layer. Grade only evaluated copies
-/// so neither a shared style nor any other drawing using it is rewritten.
-struct SmartPaint {
-    private let d: [SmartProperty:Double]
-    init(_ layer: Layer, _ rotations:[UUID:Double]) {
-        d = layer.hasSmartPaint ? SmartChannelTrack.sample(layer.smartChannels, rotations:rotations) : [:]
-    }
-    private subscript(_ key:SmartProperty) -> Double { d[key] ?? 0 }
+extension VectorShape {
+    /// The original two-colour gradient is presented as a pair of stops.
+    var dialStopCount: Int { gradient.map { max(2, $0.stops?.count ?? 0) } ?? 0 }
+}
 
-    /// Expand the actual pressure profile before forming ribbons or CSG, not
-    /// the bounding box or the final silhouette. A zero-pressure taper stays zero.
+extension Layer {
+    var hasSmartPaint: Bool { smartChannels?.contains(where:{ $0.property.isPaint }) == true }
+
+    /// Never inherit a removed slot's controller on its former neighbour.
+    /// A caller that would have to destroy a target must ask for removal first.
+    mutating func remapPaintScopes(_ transform: (Int) -> Int?) throws {
+        guard var tracks = smartChannels, tracks.contains(where:{ $0.scope != nil }) else { return }
+        for i in tracks.indices {
+            guard let scope = tracks[i].scope else { continue }
+            guard let index = transform(scope.shape), (0...16383).contains(index) else { throw SmartDialError.paintAddress }
+            tracks[i].scope?.shape = index
+        }
+        smartChannels = tracks
+    }
+}
+
+/// Grade only evaluated copies. Sum all three scopes before a single clamp:
+/// clipping a layer-wide grade before applying the local grade is not additive.
+struct SmartPaint {
+    private typealias Deltas = [SmartProperty:Double]
+    private var global: Deltas = [:]
+    private var local: [SmartPaintScope:Deltas] = [:]
+    private var hasWidth = false
+    private var globalGrade = false
+    private var localGrades = Set<Int>()
+
+    init(_ layer: Layer, _ rotations:[UUID:Double]) {
+        guard let tracks = layer.smartChannels else { return }
+        for track in tracks where track.property.isPaint {
+            guard let angle = rotations[track.driver] else { continue }
+            var amount = 0.0
+            track.stops.sampleDial(at:angle) { amount += $0.delta * $1 }
+            guard amount != 0 else { continue }
+            if track.property == .strokeWidth { hasWidth = true }
+            else if let target = track.scope { localGrades.insert(target.shape) }
+            else { globalGrade = true }
+            if let scope = track.scope { local[scope,default:[:]][track.property,default:0] += amount }
+            else { global[track.property,default:0] += amount }
+        }
+    }
+
+    /// Expand pressure before ribbons or CSG; a zero-pressure taper stays zero.
     func widths(_ input:VectorArt) -> VectorArt {
-        let delta = self[.strokeWidth]
-        guard delta != 0 else { return input }
-        func width(_ w:Double) -> Double { w > 0 ? min(512,max(0.01,w+delta)) : 0 }
+        guard hasWidth else { return input }
         var shapes = input.shapes
         for i in shapes.indices {
+            let delta = (global[.strokeWidth] ?? 0) + (local[.init(shape:i)]?[.strokeWidth] ?? 0)
+            guard delta != 0 else { continue }
+            func width(_ w:Double) -> Double { w > 0 ? min(512,max(0.01,w+delta)) : 0 }
             var s = shapes[i]
             if var ink = s.ink {
                 for j in ink.stops.indices { ink.stops[j].width = width(ink.stops[j].width) }
@@ -1478,26 +1540,34 @@ struct SmartPaint {
 
     /// Grade after interpolation and pressure tessellation. Equalising two pen
     /// colours by saturation must not change the number/identity of HTML slots.
-    func grade(_ input:VectorArt,pens:Set<Int>) -> VectorArt {
-        guard d.contains(where:{ $0.key.isPaint && $0.key != .strokeWidth && $0.value != 0 }) else { return input }
-        let axis = self[.rampRotation] * Angle.deg2rad, offset = Vec2(self[.rampX],self[.rampY])
-        let scale = min(10,max(0.01,1+self[.rampScale]))
-        func pigment(_ hex:String,_ pen:Bool) -> String {
-            let r = self[pen ? .strokeR : .fillR], g = self[pen ? .strokeG : .fillG]
-            let b = self[pen ? .strokeB : .fillB], gain = self[pen ? .strokeGain : .fillGain]
-            if r == 0 && g == 0 && b == 0 && gain == 0 { return hex }
-            let base = HexColor.parse(hex)
-            return HexColor.format(r:base.r+r/255,g:base.g+g/255,b:base.b+b/255,a:base.a*(1+gain))
-        }
+    func grade(_ input:VectorArt,pens:Set<Int>,sources:[Int]? = nil) -> VectorArt {
+        guard globalGrade || !localGrades.isEmpty else { return input }
         var result = input
         for i in input.shapes.indices {
+            let index = sources?[i] ?? i
+            guard globalGrade || localGrades.contains(index) else { continue }
+            let shape = local[.init(shape:index)]
             var s = input.shapes[i]
+            func d(_ key:SmartProperty) -> Double { (global[key] ?? 0) + (shape?[key] ?? 0) }
+            func pigment(_ hex:String,_ pen:Bool,at stop:Int? = nil) -> String {
+                let one = stop.flatMap { local[.init(shape:index,stop:$0)] }
+                func sum(_ key:SmartProperty) -> Double { d(key) + (one?[key] ?? 0) }
+                let r = sum(pen ? .strokeR : .fillR), g = sum(pen ? .strokeG : .fillG)
+                let b = sum(pen ? .strokeB : .fillB), gain = sum(pen ? .strokeGain : .fillGain)
+                if r == 0 && g == 0 && b == 0 && gain == 0 { return hex }
+                let base = HexColor.parse(hex)
+                return HexColor.format(r:base.r+r/255,g:base.g+g/255,b:base.b+b/255,a:base.a*(1+gain))
+            }
             if let g = s.gradient {
                 let ramp = Self.ramp(g,on:s)
                 if let stops = ramp.stops, let a = ramp.start, let b = ramp.end {
+                    let axis = d(.rampRotation) * Angle.deg2rad, offset = Vec2(d(.rampX),d(.rampY))
+                    let scale = min(10,max(0.01,1+d(.rampScale)))
                     let pivot = ramp.isRadial ? a : (a+b)*0.5
                     func move(_ p:Vec2) -> Vec2 { pivot + offset + (p-pivot).rotated(by:axis)*scale }
-                    let tinted = stops.map { GradientStop(offset:$0.offset, hex:pigment($0.hex,false)) }
+                    let tinted = stops.enumerated().map { j, item in
+                        GradientStop(offset:item.offset,hex:pigment(item.hex,false,at:j))
+                    }
                     let radius = ramp.radius.map { max(0.001,$0*scale) }
                     s.gradient = Gradient(stops:tinted,start:move(a),end:move(b),radial:ramp.isRadial,radius:radius)
                 }
@@ -1565,16 +1635,29 @@ struct SmartChannelTrack: Codable, Hashable {
     var driver: UUID
     var property: SmartProperty
     var stops: [SmartChannelStop]
+    var scope: SmartPaintScope? = nil
+
+    private struct Key: Hashable {
+        let driver: UUID
+        let property: SmartProperty
+        let scope: SmartPaintScope?
+    }
 
     static func validate(_ tracks: [Self]?, bones: Set<UUID>, layer: Layer? = nil, bone: UUID? = nil) throws {
         guard let tracks else { return }
         guard (1...128).contains(tracks.count) else { throw SmartDialError.limit }
-        var used = [SmartProperty: Set<UUID>]()
+        var used = Set<Key>()
         for track in tracks {
             guard bones.contains(track.driver), track.driver != bone,
-                  used[track.property, default: []].insert(track.driver).inserted else { throw SmartDialError.driver }
+                  used.insert(Key(driver:track.driver, property:track.property, scope:track.scope)).inserted else { throw SmartDialError.driver }
             guard track.property.isBone == (bone != nil),
                   track.property.isCamera == (layer == nil && bone == nil) else { throw SmartDialError.channel }
+            if let scope = track.scope {
+                guard scope.valid(for:track.property), let art = layer?.art, art.shapes.indices.contains(scope.shape)
+                else { throw SmartDialError.paintAddress }
+                if let stop = scope.stop, art.shapes[scope.shape].gradient != nil,
+                   stop >= art.shapes[scope.shape].dialStopCount { throw SmartDialError.paintAddress }
+            }
             if track.property.isPaint {
                 guard let layer, layer.kind == .vector, layer.art != nil, layer.jointPatch == nil
                 else { throw SmartDialError.channel }
@@ -1604,13 +1687,46 @@ struct SmartChannelTrack: Codable, Hashable {
     static func sample(_ tracks: [Self]?, rotations: [UUID: Double]) -> [SmartProperty: Double] {
         guard let tracks else { return [:] }
         var result: [SmartProperty: Double] = [:]
-        for track in tracks {
+        for track in tracks where track.scope == nil {
             guard let angle = rotations[track.driver] else { continue }
             track.stops.sampleDial(at: angle) { stop, weight in
                 result[track.property, default: 0] += stop.delta * weight
             }
         }
         return result
+    }
+}
+
+// An older reader ignores unknown optional keys. Omit its required 'property'
+// on scoped entries so that it refuses the file instead of recolouring an
+// entire layer. Existing whole-target entries retain the old wire format.
+extension SmartChannelTrack {
+    private enum Fields: String, CodingKey { case driver, property, stops, scopedProperty, scope }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy:Fields.self)
+        driver = try c.decode(UUID.self,forKey:.driver)
+        stops = try c.decode([SmartChannelStop].self,forKey:.stops)
+        if c.contains(.scope) || c.contains(.scopedProperty) {
+            guard !c.contains(.property) else { throw SmartDialError.paintAddress }
+            property = try c.decode(SmartProperty.self,forKey:.scopedProperty)
+            scope = try c.decode(SmartPaintScope.self,forKey:.scope)
+            guard scope?.valid(for:property) == true else { throw SmartDialError.paintAddress }
+        } else {
+            property = try c.decode(SmartProperty.self,forKey:.property)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy:Fields.self)
+        try c.encode(driver,forKey:.driver)
+        try c.encode(stops,forKey:.stops)
+        if let scope {
+            try c.encode(property,forKey:.scopedProperty)
+            try c.encode(scope,forKey:.scope)
+        } else {
+            try c.encode(property,forKey:.property)
+        }
     }
 }
 

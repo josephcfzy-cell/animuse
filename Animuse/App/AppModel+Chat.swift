@@ -95,6 +95,36 @@ extension AppModel {
             resolvedCloudModel = ""
         }
 
+        // Claim even a malformed dispatch before any director, trace, generic
+        // planner or fallback sees a project title in the original prompt.
+        if let dispatchInput = StudioRun.dispatchInput(text) {
+            defer {
+                // An interrupted transport is not an answer. Leave the
+                // original draft for retry, without overwriting later input.
+                if !answered, inChat, documentEpoch == epoch, pendingStudioHandoff == nil {
+                    assistantNote("调度已取消，没有启动渲染或更改引用。")
+                }
+            }
+            func reply(_ message:String) {
+                answered = true
+                if inChat { assistantNote(message) } else { showToast(message) }
+            }
+            guard !localOnly, effectivePlannerKind == .cloud else { reply(StudioDispatch.unavailable); return }
+            guard !input.preview, let dispatch = StudioDispatch(dispatchInput) else { reply(StudioDispatch.usage); return }
+            do {
+                let message = try await proposeDispatchedRun(dispatch,inChat:inChat,settingsMatch:settingsCheck())
+                guard documentEpoch == epoch, !Task.isCancelled else { return }
+                reply(message)
+            } catch {
+                guard documentEpoch == epoch, !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                if let problem = error as? StudioRun.Problem { reply(problem.localizedDescription) }
+                else if error is StudioDispatch.Problem { reply(StudioDispatch.rejected) }
+                else { reply(planningError(error)) }
+            }
+            return
+        }
+
         // Claim local, user-authored requests before director / network routing.
         // A malformed command must not fall through to a cloud planner.
         if StudioVideoFace.claims(text) {

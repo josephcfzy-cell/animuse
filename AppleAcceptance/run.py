@@ -29,10 +29,13 @@ TESTS = (
     UI + "testEXRRequestMustWaitForConsentAndCanCancel",
 )
 EXTRA = (
+    "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedOrderAndLongerTailMatchNativeFrames",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDraftOwnsPickedMediaBeforeRemovalAndUndo",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testStagedAudioFailureAndCancellationNeverTouchOriginal",
+    "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testReferenceFromComposerSurvivesInEditableFilmAndDecodedShots",
     "AnimuseNativeTests/VideoFaceAcceptanceTests/testVisionRefusesFeaturelessSource",
     "AnimuseUITests/ConversationFilmUITests/testOneSentenceProducesPlayableMP4WithoutLeavingChat",
     "AnimuseUITests/ConversationFilmUITests/testManualToolCanOpenWithoutChangingMode",

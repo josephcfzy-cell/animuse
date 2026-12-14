@@ -313,8 +313,16 @@ public struct Pose {
                 rebuildSubtree(parent.id)
             }
         }
-        for layer in project.layers {
-            let a = layer.anim
+        // A protected layer evaluates its authored local animation and mixed
+        // action at the output frame. Camera, skeleton and each parent still
+        // evaluate independently at the actual sub-frame, preserving occlusion.
+        let rayTime = t
+        let frameTime = source.camera.exposureFrameTime
+        let held = frameTime.map { source.evaluatingActions(at: $0) }
+        for (index, layer) in project.layers.enumerated() {
+            let pin = layer.holdLocalShutter == true && held != nil
+            let t = pin ? (frameTime ?? rayTime) : rayTime
+            let a = pin ? (held?.layers[index].anim ?? layer.anim) : layer.anim
             let pivot = layer.pivot
             let d = SmartChannelTrack.sample(layer.smartChannels, rotations: dialRotations)
             let dx = (a.x.isEmpty ? (smartLayerX[layer.id] ?? 0) : a.x.value(at: t)) + (d[.layerX] ?? 0)

@@ -41,7 +41,7 @@ enum VectorBrush {
         var errorDescription: String? {
             switch self {
             case .parameters: return "笔迹参数不合法。检查颜色、压力、画布坐标和播放时间。"
-            case .texture: return "请绘制至少一个不透明的纹理格。仅自绘印章接收 8×8 四阶纹理。"
+            case .texture: return "印章纹理为空或格式不支持。请选有墨量的图片或绘制纹理格。"
             case .layer: return "请选择要编辑的矢量图层或画格。橡皮不能在空白层上工作。"
             case .visibility: return "当前图层、父组或画稿不可见，请在可见的画格上落笔。"
             case .locked: return "关联工程的画稿为只读，请改源工程，或新建本地画笔层。"
@@ -76,13 +76,14 @@ enum VectorBrush {
     @discardableResult
     static func apply(layerID: UUID?, tip: Tip, points: [Vec2], pressure: [Double] = [],
                       width: Double, color: String = "#252937", spacing: Double = 1,
-                      angle: Double = 0, seed: Int = 1, texture: String? = nil, time: Double = 0,
+                      angle: Double = 0, seed: Int = 1, texture: String? = nil,
+                      imageStamp: ImageStamp? = nil, time: Double = 0,
                       in project: inout Project) throws -> UUID {
         guard time.isFinite, time >= 0, time <= project.duration, time < 86_400 else { throw Problem.parameters }
         guard !project.isPerspectiveCamera else { throw Problem.transform }
         guard layerID != nil || tip != .eraser else { throw Problem.layer }
         let paint = try footprint(tip: tip, points: points, pressure: pressure, width: width, color: color,
-                                  spacing: spacing, angle: angle, seed: seed, texture: texture)
+                                  spacing: spacing, angle: angle, seed: seed, texture: texture, imageStamp: imageStamp)
         var draft = project
         var t = time
         let target: UUID
@@ -140,7 +141,9 @@ enum VectorBrush {
             guard let art = layer.art, !art.isEmpty else { throw Problem.layer }
             guard !art.hasLiquidShapes else { throw Problem.style }
             try checkGeometry(art)
-            shapes = try subtract(local.shapes[0], from: shapes)
+            var surviving = [Int:Int]()
+            shapes = try subtract(local.shapes[0], from: shapes, surviving:&surviving)
+            try draft.layers[i].remapPaintScopes { surviving[$0] }
         } else if tip == .blob, let top = shapes.last, top.fillHex.lowercased() == color.lowercased(),
                   top.gradient == nil, top.strokeHex == nil, top.opacity == 1, top.ink == nil, !top.hasPointLabels,
                   top.liquidMode == .normal, top.liquidHollow != true, top.liquidRounding == nil,
@@ -192,12 +195,17 @@ enum VectorBrush {
 
     /// Used by the live preview, Shelf's pressure test card, touch commit and AI.
     static func footprint(tip: Tip, points: [Vec2], pressure: [Double] = [], width: Double, color: String,
-                          spacing: Double = 1, angle: Double = 0, seed: Int = 1, texture: String? = nil) throws -> VectorArt {
+                          spacing: Double = 1, angle: Double = 0, seed: Int = 1, texture: String? = nil,
+                          imageStamp: ImageStamp? = nil) throws -> VectorArt {
         guard (1...512).contains(points.count), points.allSatisfy(VectorPointAnimation.valid),
               pressure.isEmpty || pressure.count == points.count, pressure.allSatisfy({ (0...1).contains($0) }),
               (1...256).contains(width), (0.25...4).contains(spacing), (-360...360).contains(angle),
               (0...1_000_000).contains(seed), colorIsValid(color) else { throw Problem.parameters }
-        guard tip == .stamp ? validTexture(texture) : texture == nil else { throw Problem.texture }
+        if imageStamp != nil {
+            guard tip == .stamp, texture == nil else { throw Problem.texture }
+        } else {
+            guard tip == .stamp ? validTexture(texture) : texture == nil else { throw Problem.texture }
+        }
         if tip == .freehand {
             return VectorArt(shapes:[try freehand(points,pressure:pressure,width:width,color:color,smooth:true,closed:false)])
         }
@@ -239,7 +247,7 @@ enum VectorBrush {
         case .leaf, .star, .chalk, .stamp:
             var rng = SeededRandom(seed: seed)
             let step = max(1.25, width * spacing * (tip == .chalk ? 0.24 : 1.13))
-            let stamp = try template(tip: tip, texture: texture)
+            let stamp = try imageStamp?.template() ?? template(tip: tip, texture: texture)
             var count = 0
             func put(_ sample: Dab, _ tangent: Vec2) throws {
                 let motif = tip == .chalk ? chalk(using: &rng) : stamp
@@ -250,7 +258,7 @@ enum VectorBrush {
                     count += part.commands.count
                     guard count <= 8192 else { throw Problem.complex }
                     part.commands = VectorArt.transformed(part.commands, by: m)
-                    part.fillHex = color
+                    if imageStamp?.channel != .color { part.fillHex = color }
                     shapes.append(part)
                 }
             }
@@ -500,13 +508,14 @@ enum VectorBrush {
         return out
     }
 
-    private static func subtract(_ tool: VectorShape, from shapes:[VectorShape]) throws -> [VectorShape] {
+    private static func subtract(_ tool: VectorShape, from shapes:[VectorShape], surviving:inout [Int:Int]) throws -> [VectorShape] {
         let extent = VectorArt.computeBounds([tool])
         let cutter = try union([], tool.commands)
         guard !cutter.isEmpty else { throw Problem.miss }
         var changed = false, checks = 0
         var output = [VectorShape]()
-        for shape in shapes {
+        for (slot,shape) in shapes.enumerated() {
+            surviving[slot] = output.count
             guard shape.opacity > 0, overlaps(extent, VectorArt.computeBounds([shape])) else {
                 output.append(shape); continue
             }
@@ -532,7 +541,9 @@ enum VectorBrush {
                 } catch { throw Problem.complex }
                 if !solid.commands.isEmpty { parts.append(solid) }
             }
-            if hit { output += parts; changed = true } else { output.append(shape) }
+            // Erasing even part of a stroke may split fill and outline into
+            // separate solids, so a scoped dial has no safe unique successor.
+            if hit { surviving[slot] = nil; output += parts; changed = true } else { output.append(shape) }
         }
         guard changed else { throw Problem.miss }
         return output
@@ -550,25 +561,29 @@ extension VectorBrush {
         var angle: Double = 0
         var seed: Int = 1
         var texture = VectorBrush.sampleTexture
-        var stamp: String? { tip == .stamp ? texture : nil }
+        var imageStamp: ImageStamp?
+        var activeImage: ImageStamp? { tip == .stamp ? imageStamp : nil }
+        var stamp: String? { tip == .stamp && imageStamp == nil ? texture : nil }
 
         var valid: Bool {
             VectorBrush.colorIsValid(color) && (1...256).contains(width)
                 && (0.25...4).contains(spacing) && (-360...360).contains(angle)
                 && (0...1_000_000).contains(seed)
                 && texture.utf8.count == 64 && texture.utf8.allSatisfy { (48...51).contains($0) }
-                && (tip != .stamp || VectorBrush.validTexture(texture))
+                && imageStamp?.valid != false
+                && (tip != .stamp || imageStamp != nil || VectorBrush.validTexture(texture))
         }
 
         func preview(points: [Vec2], pressure: [Double]) throws -> VectorArt {
             try VectorBrush.footprint(tip:tip, points:points, pressure:pressure, width:width,
-                color:tip == .eraser ? "#F26B85" : color, spacing:spacing, angle:angle, seed:seed, texture:stamp)
+                color:tip == .eraser ? "#F26B85" : color, spacing:spacing, angle:angle, seed:seed, texture:stamp, imageStamp:activeImage)
         }
 
         @discardableResult func apply(layerID: UUID?, points: [Vec2], pressure: [Double], time: Double,
                                       in p: inout Project) throws -> UUID {
             try VectorBrush.apply(layerID:layerID, tip:tip, points:points, pressure:pressure, width:width,
-                                  color:color, spacing:spacing, angle:angle, seed:seed, texture:stamp,time:time, in:&p)
+                                  color:color, spacing:spacing, angle:angle, seed:seed, texture:stamp,
+                                  imageStamp:activeImage,time:time, in:&p)
         }
     }
 
@@ -582,7 +597,8 @@ extension VectorBrush {
                 && s.rangeOfCharacter(from:.controlCharacters) == nil
         }
         static func load(_ data: Data) -> [Preset] {
-            guard data.count <= 64_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
+            // 48 32x32 RGBA dabs: 5,464 base64 bytes each, plus JSON slash escaping.
+            guard data.count <= 576_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
                   presets.count <= 48, Set(presets.map(\.id)).count == presets.count,
                   presets.allSatisfy({ validName($0.folder) && validName($0.name) && $0.recipe.valid })
             else { return [] }
@@ -597,5 +613,152 @@ extension VectorBrush {
         let recipe: Recipe
         let layer: UUID?
         let requireSelection: Bool
+    }
+}
+
+extension VectorBrush {
+    /// A local, bounded brush snapshot, not a reference to an image layer or
+    /// a file name. Mask recipes retain only one coverage byte per cell.
+    /// Color recipes hold straight RGBA with zero RGB for transparent pixels.
+    struct ImageStamp: Codable, Hashable {
+        enum Channel: String, Codable, CaseIterable {
+            case alpha, dark, color
+            var title: String {
+                switch self {
+                case .alpha: return "透明度"
+                case .dark: return "暗度"
+                case .color: return "原色"
+                }
+            }
+        }
+        let channel: Channel
+        let edge: Int
+        let width: Int
+        let height: Int
+        let pixels: Data
+        static let edges = [8,16,32]
+
+        private static func count(_ n:Int, _ longer:Int, _ edge:Int) -> Int {
+            max(1,(n*edge + longer/2)/longer)
+        }
+        var columns:Int { Self.count(width,max(width,height),edge) }
+        var rows:Int { Self.count(height,max(width,height),edge) }
+        var valid: Bool {
+            guard Self.edges.contains(edge), (1...512).contains(width), (1...512).contains(height) else { return false }
+            let stride = channel == .color ? 4 : 1
+            guard pixels.count == columns*rows*stride else { return false }
+            var painted = false
+            let bytes = [UInt8](pixels)
+            for i in Swift.stride(from:0,to:bytes.count,by:stride) {
+                if bytes[i+stride-1] > 0 { painted = true }
+                else if stride == 4 && (bytes[i] | bytes[i+1] | bytes[i+2]) != 0 { return false }
+            }
+            return painted
+        }
+
+        /// Integrate the entire footprint, in integer grid units, including
+        /// fractional source pixels at the boundaries. Area averaging must
+        /// precede unpremultiplication to avoid halos next to clear pixels.
+        init(_ surface:MeshStage.Surface, channel:Channel, edge:Int) throws {
+            let w = surface.width, h = surface.height
+            guard Self.edges.contains(edge), (1...512).contains(w), (1...512).contains(h),
+                  surface.rgba.count == w*h*4 else { throw Problem.texture }
+            let cols = Self.count(w,max(w,h),edge), rows = Self.count(h,max(w,h),edge)
+            let bytes = [UInt8](surface.rgba)
+            var result = Data(capacity:cols*rows*(channel == .color ? 4 : 1))
+            let area = w*h
+            for y in 0..<rows {
+                let y0 = y*h, y1 = y0+h
+                for x in 0..<cols {
+                    let x0 = x*w, x1 = x0+w
+                    var r = 0, g = 0, b = 0, a = 0
+                    for py in (y0/rows)...((y1-1)/rows) {
+                        let dy = min(y1,(py+1)*rows) - max(y0,py*rows)
+                        for px in (x0/cols)...((x1-1)/cols) {
+                            let dx = min(x1,(px+1)*cols) - max(x0,px*cols)
+                            let weight = dx*dy, pos = (py*w+px)*4
+                            let alpha = bytes[pos+3]
+                            guard max(bytes[pos],bytes[pos+1],bytes[pos+2]) <= alpha else { throw Problem.texture }
+                            r += Int(bytes[pos])*weight
+                            g += Int(bytes[pos+1])*weight
+                            b += Int(bytes[pos+2])*weight
+                            a += Int(alpha)*weight
+                        }
+                    }
+                    let opacity = UInt8((a + area/2)/area)
+                    switch channel {
+                    case .alpha: result.append(opacity)
+                    case .dark:
+                        let value = 10000*a - 2126*r - 7152*g - 722*b
+                        result.append(UInt8((value+5000*area)/(10000*area)))
+                    case .color:
+                        for component in [r,g,b] {
+                            result.append(opacity == 0 ? 0 : UInt8((component*255 + a/2)/a))
+                        }
+                        result.append(opacity)
+                    }
+                }
+            }
+            self.channel = channel
+            self.edge = edge
+            width = w
+            height = h
+            pixels = result
+            guard valid else { throw Problem.texture }
+        }
+
+        /// Merge contiguous runs vertically as well as horizontally. Group
+        /// nonoverlapping rectangles by color+opacity in first-appearance
+        /// order. The exact source aspect survives even for a 1×N sliver.
+        fileprivate func template() throws -> [VectorShape] {
+            guard valid else { throw Problem.texture }
+            struct Run:Hashable {
+                let first:Int, last:Int, paint:UInt32
+            }
+            let bytes = [UInt8](pixels)
+            let w = columns, h = rows
+            func paint(_ x:Int,_ y:Int) -> UInt32 {
+                let i = y*w+x
+                if channel != .color { return UInt32(bytes[i]) }
+                let k = i*4
+                let rg = UInt32(bytes[k]) << 24 | UInt32(bytes[k+1]) << 16
+                return rg | UInt32(bytes[k+2]) << 8 | UInt32(bytes[k+3])
+            }
+            var spans = [(run:Run,top:Int,bottom:Int)](), previous = [Run:Int]()
+            for y in 0..<h {
+                var x = 0, current = [Run:Int]()
+                while x < w {
+                    let first = x, code = paint(x,y)
+                    x += 1
+                    while x < w && paint(x,y) == code { x += 1 }
+                    guard code & 255 != 0 else { continue }
+                    let run = Run(first:first,last:x,paint:code)
+                    if let i = previous[run] {
+                        spans[i].bottom = y+1
+                        current[run] = i
+                    } else {
+                        current[run] = spans.count
+                        spans.append((run,y,y+1))
+                    }
+                }
+                previous = current
+            }
+            let sx = Double(width)/Double(max(width,height)), sy = Double(height)/Double(max(width,height))
+            func x(_ i:Int) -> Double { sx*(2*Double(i)/Double(w)-1) }
+            func y(_ i:Int) -> Double { sy*(2*Double(i)/Double(h)-1) }
+            var index = [UInt32:Int](), parts = [VectorShape]()
+            for span in spans {
+                let code = span.run.paint
+                let i = index[code] ?? parts.count
+                if i == parts.count {
+                    index[code] = i
+                    let fill = channel == .color ? String(format:"#%06X",code >> 8) : ""
+                    parts.append(VectorShape(fillHex:fill,commands:[],opacity:Double(code & 255)/255))
+                }
+                parts[i].commands += Shapes.rect(Rect(minX:x(span.run.first),minY:y(span.top),
+                                                      maxX:x(span.run.last),maxY:y(span.bottom)))
+            }
+            return parts
+        }
     }
 }

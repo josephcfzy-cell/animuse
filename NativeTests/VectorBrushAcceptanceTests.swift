@@ -58,3 +58,35 @@ extension VectorBrushAcceptanceTests {
         app.undo(); XCTAssertEqual(app.project,p)
     }
 }
+
+extension VectorBrushAcceptanceTests {
+    @MainActor func testChatImageBrushApprovalAndMetal() async throws {
+        let app = AppModel()
+        var p = Project(name:"原色印章")
+        p.canvasWidth = 256; p.canvasHeight = 128; p.duration = 1; p.fps = 24
+        p.transparentBackground = true
+        let data = APNGEncoder.encode(frames:[.init(rgba:[255,0,0,255,0,0,255,128],width:2,height:1,delayNum:1,delayDen:24)])
+        let image = Asset(name:"源",pngBase64:data.base64EncodedString())
+        p.assets = [image]
+        p.layers = [Layer(name:"画",kind:.vector),
+                    Layer(name:"源",kind:.image,order:1,assetID:image.id,bounds:Rect(minX:0,minY:0,maxX:32,maxY:16))]
+        app.project = p
+        await app.sendChat("图像印章 画 源 color32 96,90,1.5 原色 128,64,1")
+        let preview = try XCTUnwrap(app.pendingStudioReview)
+        XCTAssertEqual(app.project,p)
+        app.finishStudioReview(preview,apply:true)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(app.project))
+        XCTAssertEqual(saved.layers[0].art?.shapes.count,2)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:saved)
+        let bgra = try XCTUnwrap(renderer.renderBGRA(project:saved,time:0,width:256,height:128))
+        let top = (40*256+128)*4, bottom = (88*256+128)*4
+        XCTAssertGreaterThan(bgra[top+2],248)
+        XCTAssertLessThan(bgra[top],5)
+        XCTAssertGreaterThan(bgra[bottom],120)
+        XCTAssertEqual(Int(bgra[bottom+3]),128,accuracy:3)
+        XCTAssertLessThan(bgra[(64*256+96)*4+3],4)
+        app.undo()
+        XCTAssertEqual(app.project,p)
+    }
+}

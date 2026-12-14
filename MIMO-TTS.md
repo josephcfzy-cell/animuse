@@ -6,6 +6,20 @@ API Key 只保存在设备本地钥匙串，不写入工程包、源码、iCloud
 
 这版使用开放平台的普通密钥（`sk-`）。小米的 [Token Plan](https://mimo.mi.com/docs/zh-CN/tokenplan/Token%20Plan/quick-access) 使用另一组套餐网关和 `tp-` / `ttp-` 密钥，当前未接入。
 
+## 从对话直接出片
+
+可以在一条制作指令里写一句台词。示例：
+
+- `做一段 8 秒动画，小狐狸在森林里散步，小米旁白：「天快亮了。」`
+- `做一段 8 秒动画，小狐狸在森林里散步，用小米 MiMo 配音，主角台词：「小灯，跟我来！」`
+- `只用本机，做一段 8 秒机器人动画，主角台词：「出发！」`（系统语音，不用小米）
+
+`旁白`、`配音` 是画外音，不改角色嘴形；`主角台词` 驱动第一位演员。仅支持一句、最多 110 字。小米台词必须带引号，防止把后面的制作要求一起念出来。不指定小米就用本机语音；保存 API Key 本身不会开启云端配音。
+
+对话制作先把台词从画面指令中分离，再按所选分镜模型制作画面。云端分镜仍可能计费，**这与配音确认分开**。预演后，确认框会列出模型、音色、原句和可能的费用。确认后才会向小米提交一次选定台词；拒绝会停止本次制作。只预演、离线要求、缺少密钥、口型不兼容或确认前更改设置均不发起配音。已发出请求后取消仍有可能计费；不会自动重试、换服务、截断台词或覆盖原工程。工程保存后若视频导出失败，可直接发「导出 MP4」重试，不必重做配音。
+
+人声保留为独立的 48 kHz WAV 片段，和原有素材或配乐一起生成可重新混音的立体声音轨。口型以独立人声的音量驱动可编辑的切换键，不从音乐推断，也不是逐音素识别。内置小猫、小狐狸、小兔、机器人可生成四档口型；云端绘制主角时会要求模型一同返回四种嘴形。自带角色需在主角组中有唯一、可见、带 `mouth` 标签的切换图层。无法确认嘴形时可改用画外音，不会擅自改动配角。
+
 ## 接口与工程行为
 
 - 官方请求使用 HTTPS `https://api.xiaomimimo.com/v1/chat/completions`；非流式 WAV，鉴权和音频响应遵循 [小米官方 API 规范](https://mimo.mi.com/docs/zh-CN/api/audio/tts-post) 与 [预置音色指南](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5)。
@@ -21,7 +35,10 @@ API Key 只保存在设备本地钥匙串，不写入工程包、源码、iCloud
 bash MiMoSettingsTests/run.sh
 bash MiMoWireTests/run.sh
 bash MiMoIntegrationTests/run.sh
+bash FilmAgentTests/run.sh
 bash FilmAudioTests/run-film-audio-tests.sh
 ```
+
+可设置 `ANIMUSE_FILM_VOICE_EXPORT` 为一个全新目录运行 `FilmAgentTests/run.sh`。它会保存可编辑工程包、SVG 帧、WAV 和 FFmpeg 编码的 MP4；其中 HTTP 响应是测试正弦波，不是真实小米音色。
 
 在 Mac 上按原有方式用 XcodeGen 生成工程并签名后，建议用你的密钥先测试一句简短的中文，确认 MiMo 配音和同一台词的系统旁白都能成功，再试四镜短片、口型、配乐混音、工程包导入与有声 MP4。设备网络或代理问题先检查设备能否访问官方 API，不要关闭 HTTPS 校验。

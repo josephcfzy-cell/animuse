@@ -37,6 +37,8 @@ struct SmartDialSheet: View {
     @State private var editingShape = true
     @State private var strength: Double = 1
     @State private var property: SmartProperty = .layerRotation
+    @State private var paintShape: Int?
+    @State private var paintStop: Int?
     @State private var delta: Double = 0
     @State private var easing: Easing = .linear
     @State private var board: SmartSculpt?
@@ -66,12 +68,17 @@ struct SmartDialSheet: View {
     private var shapeStops: [SmartShapeStop] {
         vm.project.layer(layer)?.smartShapes?.first { $0.driver == driver }?.stops ?? []
     }
+    private var paintScope: SmartPaintScope? {
+        guard property.isPaint, let paintShape else { return nil }
+        return SmartPaintScope(shape:paintShape,stop:property.supportsColorStop ? paintStop : nil)
+    }
+
     private var channelStops: [SmartChannelStop] {
         let tracks: [SmartChannelTrack]?
         if property.isCamera { tracks = vm.project.camera.smartChannels }
         else if property.isBone { tracks = vm.project.bone(driven)?.smartChannels }
         else { tracks = vm.project.layer(layer)?.smartChannels }
-        return tracks?.first { $0.driver == driver && $0.property == property }?.stops ?? []
+        return tracks?.first { $0.driver == driver && $0.property == property && $0.scope == paintScope }?.stops ?? []
     }
     private var recorded: [Double] { editingShape ? shapeStops.map(\.angle) : channelStops.map(\.angle) }
     private func degrees(_ x: Double) -> String { String(format: "%+.2f°", x) }
@@ -80,7 +87,7 @@ struct SmartDialSheet: View {
         (editingShape ? board != nil : (property.isCamera || target != nil)) &&
         (editingShape || !property.isCamera ||
             (property.optic?.issue(vm.project.camera.multiplane) == nil && property.accepts(delta,layer:nil))) &&
-        (editingShape || !property.isPaint || (vm.project.layer(layer).map { property.canRecord(on:$0) && property.accepts(delta,layer:$0) } ?? false))
+        (editingShape || !property.isPaint || (vm.project.layer(layer).map { property.canRecord(on:$0,scope:paintScope) && property.accepts(delta,layer:$0) } ?? false))
     }
 
     var body: some View {
@@ -155,12 +162,42 @@ struct SmartDialSheet: View {
                     ForEach(available.filter { $0.id != driver }) { b in Text(b.name).tag(Optional(b.id)) }
                 }
             } else if editingShape || !property.isCamera {
-                Picker("目标图层", selection: Binding(get: { layer }, set: { layer = $0; loadEndpoint() })) {
+                Picker("目标图层", selection: Binding(get: { layer }, set: { layer = $0; paintShape = nil; paintStop = nil; loadEndpoint() })) {
                     Text("请选择").tag(UUID?.none)
                     ForEach(layers) { l in Text(l.name).tag(Optional(l.id)) }
                 }
+                if !editingShape && property.isPaint, let l = vm.project.layer(layer) {
+                    paintAddress(l)
+                }
             }
         } footer: { Text("每个角度独立录制。负角和正角分开插值；0° 保留原姿。") }
+    }
+
+    /// Keep the simple chat surface unchanged. These two controls appear
+    /// only when inspecting a paint dial on a particular vector drawing.
+    @ViewBuilder private func paintAddress(_ l:Layer) -> some View {
+        if let art = l.art {
+            Picker("原稿范围", selection:Binding(get:{ paintShape },set:{ paintShape = $0; paintStop = nil; loadEndpoint() })) {
+                Text("整层").tag(Int?.none)
+                ForEach(0..<min(16384,art.shapes.count),id:\.self) { i in
+                    Text("形状\(i)").tag(Optional(i))
+                }
+            }.accessibilityIdentifier("smartDial.shapeScope")
+            if let i = paintShape, property.supportsColorStop, art.shapes.indices.contains(i) {
+                let count = min(32,art.shapes[i].dialStopCount)
+                let saved = (l.smartChannels ?? []).compactMap { item -> Int? in
+                    item.driver == driver && item.property == property && item.scope?.shape == i ? item.scope?.stop : nil
+                }
+                if count > 0 || !saved.isEmpty {
+                    Picker("渐变范围", selection:Binding(get:{ paintStop },set:{ paintStop = $0; loadEndpoint() })) {
+                        Text("整个形状").tag(Int?.none)
+                        ForEach(Set(0..<count).union(saved).sorted(),id:\.self) { index in
+                            Text(index < count ? "色标\(index)" : "色标\(index) · 已暂停").tag(Optional(index))
+                        }
+                    }.accessibilityIdentifier("smartDial.stopScope")
+                }
+            }
+        }
     }
 
     @ViewBuilder private var endpoint: some View {
@@ -245,7 +282,7 @@ struct SmartDialSheet: View {
                     Text("工程镜头网格采用已烘焙画面，修改拨杆后请重采样。")
                 }
             } else if property.isPaint {
-                Text("只影响目标层的现有画稿，不改共享样式。红绿蓝 ±255；透明增益 ±1（−0.5 将原不透明度减半）；线宽 ±512，保留零压笔尖；渐变横纵移 ±4 倍图形宽高，旋转 ±3600°，缩放 −0.99 至 9。")
+                Text("形状及色标编号从 0 开始，按原稿顺序选择。各范围先叠加再限幅，不改共享样式。红绿蓝 ±255；透明增益 ±1（−0.5 将原不透明度减半）；线宽 ±512，保留零压笔尖；渐变横纵移 ±4 倍图形宽高，旋转 ±3600°，缩放 −0.99 至 9。")
                 if !canSave { Text("请检查增量及角度，确认这一层已有对应的填色、轮廓或渐变。") }
             } else {
                 Text("在原动画上相加。位移用画布单位，旋转用度，缩放与变焦 +0.2 表示增加 20 个百分点。透明度 −0.3 表示降低 30 个百分点，切图用整数偏移。")
@@ -314,14 +351,14 @@ struct SmartDialSheet: View {
         guard let driver, let layer else { return nil }
         var trial = vm.project
         if canSave {
-            try? trial.setSmartChannel(target:layer,driver:driver,property:property,angle:angle,delta:delta,easing:easing)
+            guard (try? trial.setSmartChannel(target:layer,driver:driver,property:property,angle:angle,delta:delta,easing:easing,scope:paintScope)) != nil else { return nil }
         }
         guard let source = trial.layer(layer), let art = source.vectorArt(at:vm.currentTime) else { return nil }
         var rotations = vm.pose.dialRotations
         rotations[driver] = preview
         let paint = SmartPaint(source,rotations)
-        guard let slots = try? paint.widths(art).drawingSlots(at:vm.currentTime,rest:source.art) else { return nil }
-        let graded = paint.grade(slots.art,pens:slots.inkSlots.union(slots.liquidPenSlots))
+        guard let slots = try? paint.widths(art).drawingSlots(at:vm.currentTime,rest:source.art,projectRate:trial.frameRate) else { return nil }
+        let graded = paint.grade(slots.art,pens:slots.inkSlots.union(slots.liquidPenSlots), sources:slots.paintSources)
         return VectorArt.DrawingSlots(art:graded,order:slots.order).painted
     }
 
@@ -334,6 +371,7 @@ struct SmartDialSheet: View {
     }
 
     private func resetTargets() {
+        paintShape = nil; paintStop = nil
         if !layers.contains(where: { $0.id == layer }) { layer = layers.first?.id }
         driven = available.first(where: { $0.id != driver })?.id
         loadEndpoint()
@@ -362,7 +400,7 @@ struct SmartDialSheet: View {
                                           strength: strength, easing: easing)
             } else {
                 try project.setSmartChannel(target: target, driver: driver, property: property, angle: angle,
-                                            delta: delta, easing: easing)
+                                            delta: delta, easing: easing, scope: paintScope)
             }
         }
     }
@@ -371,7 +409,7 @@ struct SmartDialSheet: View {
         guard let driver else { return }
         commit("移除智能骨骼姿态") { project in
             if editingShape, let layer { try project.removeSmartShape(layerID: layer, driver: driver, angle: angle) }
-            else { try project.removeSmartChannel(target: target, driver: driver, property: property, angle: angle) }
+            else { try project.removeSmartChannel(target: target, driver: driver, property: property, angle: angle, scope: paintScope) }
         }
     }
 

@@ -3,7 +3,7 @@ import Foundation
 import Combine
 #endif
 
-/// The request is parsed from the user's text, never from a planner action.
+/// Only locally bound requests can enter this review, never a general planner action.
 /// No path, URL, opaque shelf ID, linked instance ID or approval is accepted.
 /// The shelf is resolved on-device, after which all displayed IDs are frozen.
 enum StudioRun {
@@ -33,7 +33,7 @@ enum StudioRun {
         }
     }
 
-    private static func name(_ raw: String) -> String? {
+    static func name(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("《"), s.hasSuffix("》") { s = String(s.dropFirst().dropLast()) }
         guard !s.isEmpty, s.utf8.count <= 200, s == s.trimmingCharacters(in:.whitespaces),
@@ -42,6 +42,26 @@ enum StudioRun {
               s.range(of:#"(?i)(?:不要|不必|取消|拒绝|删除|清空|分享|上传|然后|接着|并导出|\.animuse|\.mp4|\.mov|https?://)"#,options:.regularExpression) == nil
         else { return nil }
         return s
+    }
+
+    /// A conversational shortcut for explicit multi-document requests only.
+    /// Preserve both successful and malformed legacy local commands. Titles
+    /// are never a reason to call a provider, even if a title contains a verb.
+    /// The returned string is local input for the closed-vocabulary scanner;
+    /// it is never a provider message.
+    static func dispatchInput(_ text:String) -> String? {
+        if text.hasPrefix("智能调度") { return text }
+        guard text.contains("《") || StudioDispatch.claims(text) else { return nil }
+        let body = StudioBridge.automatic(text) ?? text
+        let outside = body.replacingOccurrences(of:#"《[^《》]*》"#,with:"《》",options:.regularExpression)
+        if StudioDispatch.claims(outside) { return text } // malformed / nested prefix: refuse locally
+        let slots = outside.filter { $0 == "《" }.count
+        guard slots > 0 else { return nil }
+        let reference = ["引用","重新关联"].contains(where:outside.contains) ||
+            (outside.contains("引入") && outside.contains("图层"))
+        let batch = slots >= 2 && ["接在","拼成","合片","拼接","合并","连成","串成","合成","导出","渲染"].contains(where:outside.contains)
+        guard (reference || batch), request(body) == nil else { return nil }
+        return "智能调度：" + body
     }
 
     static func request(_ text: String) -> Request? {
@@ -276,7 +296,7 @@ enum StudioRun {
 extension StudioRun {
     struct Review {
         let title: String
-        let details: String
+        var details: String
         let entries: [String]
         let sources: [DocumentLibrary.Handle] // metadata only, never a path from the prompt
         let batch: BatchPlan?
@@ -407,9 +427,42 @@ extension AppModel {
             filmInstallationInProgress
     }
 
-    /// No proposal comes from a planner. A typed user request can prepare a
-    /// list of local document metadata, never open documents or start work.
-    func proposeStudioRun(_ request:StudioRun.Request, inChat:Bool, preview:Bool) async -> String {
+    /// Resolve an isolated provider tool request, not a general planner action.
+    /// Never discover models, send project context, retry, or switch providers.
+    func proposeDispatchedRun(_ dispatch:StudioDispatch, inChat:Bool, settingsMatch:() -> Bool) async throws -> String {
+        guard plannerKind == .cloud, !studioRunBusy, pendingStudioHandoff == nil else { throw StudioRun.Problem.busy }
+        #if ANIMUSE_CONTROLLER_HOST
+        guard let queue = studioRunTestQueue else { throw StudioRun.Problem.busy }
+        let transport:AnyClass? = studioDispatchTestTransport
+        #else
+        let queue = renderQueue
+        let transport:AnyClass? = nil
+        #endif
+        guard !queue.isRestoring, !queue.isRunning else { throw StudioRun.Problem.busy }
+        let manual = cloudModel.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual else {
+            return StudioDispatch.unavailable
+        }
+        let epoch = documentEpoch, version = revision, host = docID, snapshot = project
+        let jobs = queue.jobs, settings = queue.settings
+        func current() -> Bool {
+            !Task.isCancelled && epoch == documentEpoch && version == revision && docID == host &&
+            settingsMatch() && (!manual.isEmpty || CloudWire.pickModel(detectedModels) == model) &&
+            !studioRunBusy && pendingStudioHandoff == nil && !queue.isRestoring && !queue.isRunning &&
+            queue.jobs == jobs && queue.settings == settings && snapshot == project
+        }
+        guard current() else { throw StudioRun.Problem.stale }
+        if inChat { assistantNote("正在请云端模型安排任务。工程和图层名已替换为编号，稍后请核对。") }
+        let request = try await dispatch.propose(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,
+                                                 model:model,protocolClass:transport)
+        guard current() else { throw StudioRun.Problem.stale }
+        return await proposeStudioRun(request,inChat:inChat,preview:false,viaTool:true,stillCurrent:current)
+    }
+
+    /// Prepare a list of local document metadata only. All callers share the
+    /// same review and explicit on-device consent before opening any source.
+    func proposeStudioRun(_ request:StudioRun.Request, inChat:Bool, preview:Bool,
+                          viaTool:Bool = false, stillCurrent:() -> Bool = { true }) async -> String {
         guard request != .invalid, !preview else { return StudioRun.usage }
         guard !studioRunBusy, pendingStudioHandoff == nil else { return StudioRun.Problem.busy.localizedDescription }
         #if ANIMUSE_CONTROLLER_HOST
@@ -421,12 +474,13 @@ extension AppModel {
         let epoch = documentEpoch, version = revision, snapshot = project, host = docID
         let jobs = queue.jobs, settings = queue.settings
         do {
-            let review = try await Task.detached(priority:.userInitiated) {
+            var review = try await Task.detached(priority:.userInitiated) {
                 try StudioRun.Review.make(request,library:library,snapshot:snapshot,host:host,jobs:jobs,settings:settings)
             }.value
             guard !Task.isCancelled, !studioRunBusy, documentEpoch == epoch, revision == version, docID == host,
                   queue.jobs == jobs, !queue.isRunning, !queue.isRestoring, queue.settings == settings,
-                  pendingStudioHandoff == nil, snapshot == project else { throw StudioRun.Problem.stale }
+                  pendingStudioHandoff == nil, snapshot == project, stillCurrent() else { throw StudioRun.Problem.stale }
+            if viaTool { review.details = "云端工具提案 · 来源名称由本机匹配。\n" + review.details }
             let approval = StudioRun.Approval(review,queue:queue,library:library,host:host,snapshot:snapshot)
             let handoff = StudioHandoff(kind:.studioRun(approval),epoch:epoch,revision:version,inChat:inChat,wasPlaying:isPlaying)
             pause()

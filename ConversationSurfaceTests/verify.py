@@ -29,12 +29,17 @@ final class Controller {
     var documentEpoch = UUID()
     var chatDraft = ""
     var didSend: [String] = []
+    var slowReply=false, didStart=false
     var filmAgent = FilmState()
     var deskLayout = Desk()
     var panelHeight:Double = 300
     struct FilmState {var isRunning = false}
     struct Desk {var width=345}
-    func sendChat(_ text: String) async { chatDraft=""; didSend.append(text) }
+    func sendChat(_ text: String) async {
+        chatDraft=""; didStart=true
+        if slowReply { try? await Task.sleep(nanoseconds:2_000_000_000) }
+        if !Task.isCancelled { didSend.append(text) }
+    }
 }
 @MainActor
 final class Attachments {
@@ -63,6 +68,7 @@ final class Attachments {
 struct SurfaceProbe {
     let vm = Controller(), attachments = Attachments()
     @Box var submitting = false
+    @Box var submission: Task<Void, Never>? = nil
     @Box var inputFocused = true
     @Box var receiptVisible = true
     func cancelVoice() {}
@@ -71,6 +77,7 @@ probe+=p[p.index('    private var sending: Bool'):p.index('    private var works
 probe+=p[p.index('    private func sendFromComposer'):p.index('    private func toggleVoice()')]
 probe+=r'''
     func invoke(_ text:String){sendFromComposer(text)}
+    func cancel(){cancelSubmission()}
     func settle() async {
         await Task.yield()
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -176,7 +183,23 @@ probe+=r'''
             await v.settle()
             precondition(v.attachments.staged.isEmpty && v.vm.didSend.isEmpty)
         }
-        print("PASS four changes while waiting for the importer (25 sender cases total)")
+        print("PASS four changes while waiting for the importer")
+        let beforeStart=SurfaceProbe()
+        beforeStart.vm.chatDraft = "untouched"
+        beforeStart.invoke("untouched")
+        beforeStart.cancel()
+        await beforeStart.settle()
+        precondition(beforeStart.vm.didSend.isEmpty && beforeStart.vm.chatDraft == "untouched")
+        let inFlight=SurfaceProbe()
+        inFlight.vm.chatDraft = "draft again"
+        inFlight.vm.slowReply = true
+        inFlight.invoke("draft again")
+        while !inFlight.vm.didStart { await Task.yield() }
+        inFlight.cancel()
+        inFlight.invoke("competing request")
+        await inFlight.settle()
+        precondition(inFlight.vm.didSend.isEmpty && inFlight.vm.chatDraft == "draft again")
+        print("PASS cancel before and during planning, restore draft and keep single-flight lock (27 sender cases total)")
     }
 }
 '''
@@ -186,6 +209,6 @@ with tempfile.TemporaryDirectory(prefix="animuse-ui-") as folder:
     source = Path(folder) / "Harness.swift"
     binary = Path(folder) / "probe"
     source.write_text(probe)
-    subprocess.run([os.environ.get("SWIFTC", "swiftc"), "-parse-as-library",
+    subprocess.run([os.environ.get("SWIFTC", "swiftc"), "-parse-as-library", "-module-cache-path", str(Path(folder) / "modules"),
                     str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

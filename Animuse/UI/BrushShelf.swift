@@ -5,7 +5,7 @@ import SwiftUI
 struct BrushQuickBar: View {
     @EnvironmentObject private var vm: AppModel
     var body: some View {
-        if vm.vectorBrush.tip != .eraser {
+        if vm.vectorBrush.tip != .eraser && vm.vectorBrush.activeImage?.channel != .color {
             BrushColorControl(recipe:$vm.vectorBrush).labelsHidden().frame(width:40,height:44)
         }
         Slider(value:$vm.vectorBrush.width,in:1...256,step:1).frame(width:112)
@@ -51,7 +51,13 @@ struct BrushShelf: View {
     @State private var pendingDelete: VectorBrush.Preset?
     @State private var loaded = false
     @State private var level = 3
-    private var shelf:[VectorBrush.Preset] { VectorBrush.Preset.load(stored) }
+    @State private var sampleMode = VectorBrush.ImageStamp.Channel.alpha
+    @State private var sampleEdge = 16
+    @State private var sampling:Task<Void,Never>?
+    @State private var samplingError = ""
+    // Decode sampled RGBA tips only when the shelf changes, not for every
+    // folder and every live size/angle slider update.
+    @State private var shelf = [VectorBrush.Preset]()
 
     var body: some View {
         NavigationStack {
@@ -65,9 +71,13 @@ struct BrushShelf: View {
                 Section {
                     controls
                 } footer: { Text(usage) }
-                if recipe.tip == .stamp { stampEditor }
+                if recipe.tip == .stamp {
+                    imageSampler
+                    if recipe.imageStamp == nil { stampEditor }
+                }
                 storage
             }
+            .disabled(sampling != nil)
             .navigationTitle("画笔库")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -80,13 +90,15 @@ struct BrushShelf: View {
                         vm.brushOnSelection = append
                         vm.useVectorBrush = true
                         dismiss()
-                    }.disabled(!recipe.valid).accessibilityIdentifier("brush.use")
+                    }.disabled(!recipe.valid || sampling != nil).accessibilityIdentifier("brush.use")
                 }
             }
         }
+        .onChange(of:stored,initial:true) { _,data in shelf = VectorBrush.Preset.load(data) }
+        .onDisappear { sampling?.cancel() }
         .onAppear {
             guard !loaded else { return }
-            recipe = vm.vectorBrush
+            loadRecipe(vm.vectorBrush)
             append = vm.brushOnSelection
             loaded = true
         }
@@ -94,7 +106,7 @@ struct BrushShelf: View {
             get:{ pendingDelete != nil },set:{ if !$0 { pendingDelete = nil } }
         ),presenting:pendingDelete) { item in
             Button("删除「\(item.name)」",role:.destructive) {
-                persist(shelf.filter { $0.id != item.id })
+                persist(VectorBrush.Preset.load(stored).filter { $0.id != item.id })
                 pendingDelete = nil
             }
         }
@@ -110,6 +122,7 @@ struct BrushShelf: View {
         if recipe.tip == .blob {
             return "追加到所选层时，融合笔会合并顶端相交的同色填充。手指使用固定压力，Apple Pencil 使用逐点压力。"
         }
+        if recipe.activeImage != nil { return "印章按原图比例绘制，笔宽是长边像素数。上方预览单次落笔，松手写入可编辑的矢量轮廓。" }
         return "笔尖按工程像素绘制，可切到点编辑修改轮廓。预览按压感从轻到重再收笔。"
     }
 
@@ -117,6 +130,14 @@ struct BrushShelf: View {
         Canvas { context,size in
             // Stable swatch scale so large nib settings don't clip the card.
             var swatch = recipe
+            if swatch.activeImage != nil {
+                swatch.width = 60
+                let center = Vec2(Double(size.width)/2,Double(size.height)/2)
+                if let art = try? swatch.preview(points:[center],pressure:[1]) {
+                    VectorBrushPreview.draw(art,erasing:false,in:&context)
+                }
+                return
+            }
             swatch.width = 28
             let length = max(42,Double(size.width)-46)
             let dots = (0...16).map { i -> Vec2 in
@@ -132,7 +153,7 @@ struct BrushShelf: View {
         }
         .frame(height:88)
         .background(Color(white:0.94),in:RoundedRectangle(cornerRadius:15))
-        .accessibilityLabel(recipe.tip.title + " · 28 像素压感示意")
+        .accessibilityLabel(recipe.activeImage == nil ? recipe.tip.title + " · 28 像素压感示意" : "图片印章 · 60 像素单次落笔")
     }
 
     private func familyRow(_ family:VectorBrush.Family) -> some View {
@@ -156,7 +177,7 @@ struct BrushShelf: View {
             Text("\(Int(recipe.width)) px").monospacedDigit()
         }
         if recipe.tip != .eraser {
-            BrushColorControl(recipe:$recipe)
+            if recipe.activeImage?.channel != .color { BrushColorControl(recipe:$recipe) }
             if vm.selectedCelTrack == nil {
                 Toggle("追加到所选矢量层",isOn:$append)
             }
@@ -177,6 +198,71 @@ struct BrushShelf: View {
         }
         if recipe.tip.usesSeed {
             Stepper("纹理种子 · \(recipe.seed)",value:$recipe.seed,in:0...1_000_000)
+        }
+    }
+
+    private var imageSampler:some View {
+        Section {
+            if let stamp = recipe.imageStamp {
+                HStack {
+                    Text("\(stamp.channel.title) · \(stamp.columns) × \(stamp.rows)")
+                    Spacer()
+                    Button("改用手绘纹理") { recipe.imageStamp = nil }
+                        .buttonStyle(.borderless)
+                }
+            }
+            DisclosureGroup("从工程图片制作印章") {
+                Picker("取样方式",selection:$sampleMode) {
+                    ForEach(VectorBrush.ImageStamp.Channel.allCases,id:\.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }.pickerStyle(.segmented)
+                Picker("长边采样格数",selection:$sampleEdge) {
+                    ForEach(VectorBrush.ImageStamp.edges,id:\.self) { edge in
+                        Text("\(edge)").tag(edge)
+                    }
+                }.pickerStyle(.segmented)
+                let sources = vm.project.layers.filter { $0.kind == .image && $0.assetID != nil }
+                if sources.isEmpty {
+                    Text("先从对话框导入一张 PNG 图片。").font(.caption)
+                } else {
+                    Menu("选取图片图层并采样") {
+                        ForEach(sources,id:\.id) { source in
+                            Button(source.name) { capture(source.id) }
+                        }
+                    }.accessibilityIdentifier("brush.capture")
+                }
+            }
+            if sampling != nil { ProgressView("正在采样…") }
+            if !samplingError.isEmpty { Text(samplingError).font(.caption).foregroundStyle(.secondary) }
+        } header: { Text("图片印章") }
+          footer: { Text("采样嵌入的原图，保留比例。透明度和暗度使用画笔颜色；原色保留图中颜色。图案复杂时请降低格数或分笔绘制。") }
+    }
+
+    @MainActor private func capture(_ id:UUID) {
+        guard sampling == nil else { return }
+        let project = vm.project, epoch = vm.documentEpoch, revision = vm.revision
+        let edge = sampleEdge, mode = sampleMode
+        samplingError = ""
+        sampling = Task { @MainActor in
+            defer { sampling = nil }
+            let work = Task.detached(priority:.userInitiated) {
+                let surface = try MeshStage.Surface.snapshot(id,in:project)
+                try Task.checkCancellation()
+                return try VectorBrush.ImageStamp(surface,channel:mode,edge:edge)
+            }
+            do {
+                let stamp = try await withTaskCancellationHandler(operation:{ try await work.value },
+                                                                  onCancel:{ work.cancel() })
+                guard !Task.isCancelled else { return }
+                guard vm.documentEpoch == epoch, vm.revision == revision else {
+                    samplingError = "工程已更改，请重新采样。"
+                    return
+                }
+                recipe.imageStamp = stamp
+            } catch {
+                if !Task.isCancelled { samplingError = error.localizedDescription }
+            }
         }
     }
 
@@ -237,7 +323,7 @@ struct BrushShelf: View {
                     ForEach(shelf.filter { $0.folder == group }) { item in
                         HStack {
                             Button {
-                                recipe = item.recipe
+                                loadRecipe(item.recipe)
                                 folder = item.folder
                                 name = item.name
                                 notice = "已加载「\(item.name)」。"
@@ -260,8 +346,19 @@ struct BrushShelf: View {
           footer: { Text("分类和预设只保存在这台设备。画稿保存为矢量轮廓，不依赖收藏。") }
     }
 
+    private func loadRecipe(_ value:VectorBrush.Recipe) {
+        recipe = value
+        samplingError = ""
+        if let stamp = value.activeImage {
+            sampleMode = stamp.channel
+            sampleEdge = stamp.edge
+        }
+    }
+
     private func persist(_ items:[VectorBrush.Preset]) {
-        guard let data = try? JSONEncoder().encode(items), VectorBrush.Preset.load(data) == items else {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(items), VectorBrush.Preset.load(data) == items else {
             notice = "保存失败，请检查参数。"
             return
         }
@@ -270,11 +367,17 @@ struct BrushShelf: View {
     }
 
     private func savePreset() {
-        guard !shelf.contains(where:{ $0.folder == folder && $0.name == name }) else {
+        // A different window may just have saved to the same library.
+        let latest = VectorBrush.Preset.load(stored)
+        guard !latest.contains(where:{ $0.folder == folder && $0.name == name }) else {
             notice = "此分类已有同名画笔，请更换名称。"
             return
         }
-        guard shelf.count < 48 else { notice = "收藏已满，请先移除一个。"; return }
-        persist(shelf + [VectorBrush.Preset(id:UUID(),folder:folder,name:name,recipe:recipe)])
+        guard latest.count < 48 else { notice = "收藏已满，请先移除一个。"; return }
+        var snapshot = recipe
+        // A leaf or charcoal favorite must not also store an image that
+        // happened to be sampled previously in the working copy.
+        snapshot.imageStamp = recipe.activeImage
+        persist(latest + [VectorBrush.Preset(id:UUID(),folder:folder,name:name,recipe:snapshot)])
     }
 }

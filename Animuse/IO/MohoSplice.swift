@@ -9,11 +9,13 @@ final class MohoSplice {
     private final class Node {
         var children = [String: Node]()
         var replacement: Data?
+        var permutation: [Int]?
     }
     private let root = Node()
     private let data: [UInt8]
     private var pos = 0, copiedTo = 0, pending = 0, bytesReserved = 0
     private var output = Data()
+    private var reorderedBytes = 0
     private(set) var retained = 0
     private(set) var referenceFields = 0
     private(set) var noteFields = 0
@@ -21,7 +23,7 @@ final class MohoSplice {
 
     init(_ input: Data) { data = Array(input) }
 
-    func replace(_ path: [String], _ new: Any) throws {
+    private func locate(_ path: [String]) throws -> Node {
         guard !path.isEmpty, count < 40_000 else { throw Failure.budget }
         var node = root
         for key in path {
@@ -29,7 +31,22 @@ final class MohoSplice {
             if node.children[key] == nil { node.children[key] = Node() }
             node = node.children[key]!
         }
-        guard node.children.isEmpty, node.replacement == nil else { throw Failure.collision }
+        guard node.replacement == nil, node.permutation == nil else { throw Failure.collision }
+        return node
+    }
+
+    /// Indices always refer to the original array, as do any scalar edits
+    /// within it. A permutation cannot duplicate, drop or invent a value.
+    func reorder(_ path: [String], sourceIndices: [Int]) throws {
+        guard (2...1024).contains(sourceIndices.count), Set(sourceIndices) == Set(sourceIndices.indices),
+              sourceIndices != Array(sourceIndices.indices) else { throw Failure.structure }
+        try locate(path).permutation = sourceIndices
+        count += 1
+    }
+
+    func replace(_ path: [String], _ new: Any) throws {
+        let node = try locate(path)
+        guard node.children.isEmpty else { throw Failure.collision }
         let data = try JSONSerialization.data(withJSONObject: new, options: [.fragmentsAllowed, .withoutEscapingSlashes])
         bytesReserved += data.count
         guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
@@ -77,10 +94,36 @@ final class MohoSplice {
         if k == "layer_user_comments" || k == "layer_user_tags" { noteFields += 1 }
     }
 
+    private func copyOriginal(to end: Int) throws {
+        guard end >= copiedTo, output.count + end - copiedTo <= MohoExchange.maxJSON else { throw Failure.budget }
+        output.append(contentsOf: data[copiedTo..<end])
+        retained += end - copiedTo
+        copiedTo = end
+    }
+
+    /// Move whole byte spans after parsing every member and applying child
+    /// patches. Keep each separator, whitespace and unedited numeric token
+    /// verbatim. Bound cumulative work even for nested permutations.
+    private func permute(_ order: [Int], _ spans: [Range<Int>]) throws {
+        guard spans.count == order.count, let first = spans.first, let last = spans.last else { throw Failure.structure }
+        let range = first.lowerBound..<last.upperBound
+        reorderedBytes += range.count
+        guard reorderedBytes <= MohoExchange.maxJSON * 2 else { throw Failure.budget }
+        var result = Data(capacity: range.count)
+        for i in order.indices {
+            if i > 0 { result.append(output[spans[i-1].upperBound..<spans[i].lowerBound]) }
+            result.append(output[spans[order[i]]])
+        }
+        guard result.count == range.count else { throw Failure.verification }
+        output.replaceSubrange(range, with: result)
+        pending -= 1
+    }
+
     private func value(_ node: Node?, depth: Int) throws {
         spaces()
         guard depth <= 96, pos < data.count else { throw Failure.syntax }
         let start = pos
+        if node?.permutation != nil && data[pos] != 91 { throw Failure.syntax }
         if take(123) {
             spaces()
             var keys = Set<String>()
@@ -101,26 +144,35 @@ final class MohoSplice {
             }
         } else if take(91) {
             spaces()
-            var index = 0
+            var index = 0, spans = [Range<Int>]()
+            let order = node?.permutation
             if !take(93) {
                 while true {
+                    if let order {
+                        guard index < order.count else { throw Failure.structure }
+                        spaces()
+                        try copyOriginal(to: pos)
+                    }
+                    let lower = output.count
                     try value(node?.children[String(index)], depth: depth+1)
+                    if order != nil {
+                        try copyOriginal(to: pos)
+                        spans.append(lower..<output.count)
+                    }
                     index += 1; spaces()
                     if take(93) { break }
                     guard take(44) else { throw Failure.syntax }
                 }
             }
+            if let order { try permute(order, spans) }
         } else if data[pos] == 34 { _ = try string() }
         else {
             while pos < data.count && data[pos] > 32 && data[pos] != 44 && data[pos] != 93 && data[pos] != 125 { pos += 1 }
             guard pos > start else { throw Failure.syntax }
         }
         if let bytes = node?.replacement {
-            guard start >= copiedTo, output.count + start - copiedTo + bytes.count <= MohoExchange.maxJSON else {
-                throw Failure.budget
-            }
-            output.append(contentsOf: data[copiedTo..<start])
-            retained += start - copiedTo
+            try copyOriginal(to: start)
+            guard output.count + bytes.count <= MohoExchange.maxJSON else { throw Failure.budget }
             output.append(bytes)
             copiedTo = pos
             pending -= 1
@@ -132,9 +184,7 @@ final class MohoSplice {
         try value(root, depth: 0)
         spaces()
         guard pending == 0, pos == data.count else { throw Failure.syntax }
-        guard output.count + pos - copiedTo <= MohoExchange.maxJSON else { throw Failure.budget }
-        retained += pos - copiedTo
-        output.append(contentsOf: data[copiedTo..<pos])
+        try copyOriginal(to: pos)
         return output
     }
 }

@@ -55,7 +55,7 @@ private struct ReviewedWorker: BatchRenderWorker, @unchecked Sendable {
 }
 
 extension StudioChatTests {
-    @MainActor static func studioRunCases() async throws {
+    @MainActor static func studioRunCases(viaTools:Bool = false) async throws {
         let start = total, failed = failures.count
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("review-" + UUID().uuidString)
@@ -91,12 +91,27 @@ extension StudioChatTests {
         let queue = BatchRenderQueue(directory:dir.appendingPathComponent("Exports"),worker:ReviewedWorker(library:library,directory:dir,order:docs.map(\.id)))
         vm.studioRunTestLibrary = library; vm.studioRunTestQueue = queue
         func ask(_ s:String, chat:Bool = true) async throws -> (StudioHandoff,StudioRun.Approval) {
-            if chat { await vm.sendChat(s) } else { await vm.generateAnimation(s,inChat:false) }
+            var input = s
+            if viaTools {
+                let local = s.hasPrefix("智能编排：") ? "reverse" : s
+                guard let n = DispatchFixture.examples.firstIndex(where:{ $0.local == local }) else {
+                    check(false,"No dispatch mapping: " + s); throw StudioDispatch.Problem.invalid
+                }
+                DispatchFixture.configure(vm,n)
+                input = DispatchFixture.examples[n].prompt
+                if local == "reverse" || n == 6 {
+                    // The real, approved MP4 queue and scoped link also go
+                    // through one ordinary sentence with no command prefix.
+                    input = String(input.dropFirst(5))
+                }
+            }
+            if chat { await vm.sendChat(input) } else { await vm.generateAnimation(input,inChat:false) }
             guard let handoff = vm.pendingStudioHandoff, case .studioRun(let item) = handoff.kind else {
                 check(false,"24 missing approval \(s): \(vm.chatMessages.last?.text ?? "") / \(vm.notices.last ?? "")")
                 throw StudioRun.Problem.missing
             }
-            check(handoff.inChat == chat && item.state == .ready && vm.lookupCount == 0,"24 local only \(s)")
+            check(handoff.inChat == chat && item.state == .ready && vm.lookupCount == 0,"review without model discovery \(s)")
+            check(item.review.details.hasPrefix("云端工具提案") == viaTools,"review identifies its source \(s)")
             return (handoff,item)
         }
         func wait() async throws {
@@ -105,6 +120,14 @@ extension StudioChatTests {
                 try await Task.sleep(nanoseconds:10_000_000)
             }
             throw BatchRenderProblem.output
+        }
+        if viaTools {
+            try await dispatchCases(vm,queue:queue)
+            _ = queue.addDocument(id:docs[0].id,title:"片头")
+            let (pending,review) = try await ask("开始渲染队列")
+            check(review.review.batch?.indices == [0] && !queue.isRunning,"dispatch only proposes start")
+            vm.finishStudioHandoff(pending,confirm:false)
+            queue.clear()
         }
         let exact = "批量导出 片头、片尾 合片 有声 分段5秒"
         for bad in ["不要批量导出 片头、片尾","批量导出 片头、片尾；上传","批量导出 片头、片尾 半尺寸 原尺寸",
@@ -180,7 +203,7 @@ extension StudioChatTests {
         vm.finishStudioHandoff(repeatAll,confirm:false)
         #if ANIMUSE_RUN_VIDEO
         if let out = ProcessInfo.processInfo.environment["ANIMUSE_STUDIO_RUN_OUTPUT"] {
-            let folder = URL(fileURLWithPath:out)
+            let folder = viaTools ? URL(fileURLWithPath:out).appendingPathComponent("dispatch") : URL(fileURLWithPath:out)
             try fm.createDirectory(at:folder,withIntermediateDirectories:true)
             for (run,group) in [files,next,mini].enumerated() {
                 for (i,movie) in group.enumerated() {
@@ -281,7 +304,7 @@ extension StudioChatTests {
         #else
         let boundary = "state-only worker, no MP4"
         #endif
-        print("Reviewed batch and references: \(total-start-(failures.count-failed))/\(total-start) (\(boundary), no Apple SDK).")
+        print("Reviewed batch and references (\(viaTools ? "provider tools" : "local")): \(total-start-(failures.count-failed))/\(total-start) (\(boundary), no Apple SDK).")
     }
 }
 #endif

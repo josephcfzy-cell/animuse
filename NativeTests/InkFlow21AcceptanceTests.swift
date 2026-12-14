@@ -47,3 +47,39 @@ final class InkFlow21AcceptanceTests: XCTestCase {
         XCTAssertGreaterThan(home.filter({ $0 > 0 }).count,180)
     }
 }
+
+extension InkFlow21AcceptanceTests {
+    @MainActor func testReviewedArcKnotsAnimateOnMetal() async throws {
+        let line = VectorShape(fillHex:"#00000000",strokeHex:"#303030",strokeWidth:2,
+                               commands:Shapes.line(Vec2(20,64),Vec2(236,64)))
+        let art = VectorArt(shapes:[line])
+        var project = Project(name:"线稿")
+        project.canvasWidth = 256; project.canvasHeight = 128; project.fps = 24
+        project.duration = 2; project.transparentBackground = true
+        project.layers = [Layer(name:"波纹",kind:.vector,art:art,bounds:art.bounds)]
+        let vm = AppModel()
+        vm.project = project
+        for text in ["沿线笔压 波纹 0 布点 0,2,#FF0000 0.5,44,#00FF00 1,2,#FF0000",
+                     "沿线笔压 波纹 0 布点@24 0,2,#FF0000 0.5,6,#0000FF 1,2,#FF0000"] {
+            let old = vm.project
+            await vm.sendChat(text)
+            let review = try XCTUnwrap(vm.pendingStudioReview)
+            XCTAssertEqual(vm.project,old)
+            vm.finishStudioReview(review,apply:true)
+            vm.pause()
+        }
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        XCTAssertEqual(reopened.layers.first?.art?.shapes.first?.ink?.stops.count,6)
+        let gpu = try XCTUnwrap(Renderer.make())
+        gpu.prepare(project:reopened)
+        let first = try XCTUnwrap(gpu.renderBGRA(project:reopened,time:0,width:256,height:128))
+        let last = try XCTUnwrap(gpu.renderBGRA(project:reopened,time:1,width:256,height:128))
+        let edge = 4*(76*256+128), center = 4*(64*256+128)
+        XCTAssertGreaterThan(first[edge+3],200)
+        XCTAssertLessThan(last[edge+3],5)
+        XCTAssertGreaterThan(first[center+1],200)
+        XCTAssertGreaterThan(last[center],200)
+        vm.undo(); vm.undo()
+        XCTAssertEqual(vm.project,project)
+    }
+}

@@ -19,6 +19,7 @@ struct ChatView: View {
     @State private var movie: AgentMovie?
     @State private var resumeMoviePlayback: UUID?
     @State private var submitting = false
+    @State private var submission: Task<Void, Never>?
     @FocusState private var inputFocused: Bool
 
     private var sending: Bool {
@@ -75,12 +76,13 @@ struct ChatView: View {
             if phase == .background {
                 cancelVoice()
                 if vm.filmAgent.isRunning { vm.cancelFilmAgent() }
+                else { cancelSubmission() }
             }
         }
         .onChange(of: voiceObscured) { _, obscured in if obscured { cancelVoice() } }
         .onChange(of: inputFocused) { _, focused in if focused { voice.cancel() } }
         .onChange(of: voice.isPreparing || voice.isListening) { _, busy in if !busy { resumeVoiceIfNeeded() } }
-        .onDisappear { cancelVoice() }
+        .onDisappear { cancelVoice(); cancelSubmission() }
         .alert("语音输入", isPresented: Binding(get: { voice.errorMessage != nil },
                                               set: { if !$0 { voice.clearError() } })) {
             Button("好", role: .cancel) { voice.clearError() }
@@ -274,16 +276,22 @@ struct ChatView: View {
                     .accessibilityLabel("取消导出").accessibilityIdentifier("chat.xmark.circle")
             }
             .padding(.leading, 14).animuseGlass()
-        } else if let toast = vm.toast, !compressed {
-            ToastView(text: toast, error: vm.toastIsError)
         } else if vm.chatBusy || vm.isPlanning {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在处理请求…").font(.footnote).foregroundStyle(Theme.text)
+                Text(submission?.isCancelled == true ? "正在停止…" : "正在处理请求…")
+                    .font(.footnote).foregroundStyle(Theme.text)
+                if let submission {
+                    Button("取消", action: cancelSubmission)
+                        .font(.footnote).frame(minWidth:44,minHeight:44)
+                        .disabled(submission.isCancelled)
+                        .accessibilityIdentifier("chat.request.cancel")
+                }
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding(.horizontal, 14).padding(.vertical, 4)
             .animuseGlass()
-            .allowsHitTesting(false)
+        } else if let toast = vm.toast, !compressed {
+            ToastView(text: toast, error: vm.toastIsError)
         } else if vm.showReplyCard, let last = vm.chatMessages.last, last.role == .assistant, !compressed {
             replyCard(last.text, lines: compact ? 1 : 4)
         } else if !compact && vm.chatMessages.isEmpty && vm.chatDraft.isEmpty &&
@@ -410,17 +418,29 @@ struct ChatView: View {
         receiptVisible = false
         let epoch = vm.documentEpoch, draft = vm.chatDraft
         let media = attachments.items.map(\.id)
-        Task { @MainActor in
-            defer { submitting = false }
-            guard vm.documentEpoch == epoch, vm.chatDraft == draft, canSubmit,
+        submission = Task { @MainActor in
+            defer {
+                if Task.isCancelled, media.isEmpty, vm.documentEpoch == epoch, vm.chatDraft.isEmpty {
+                    vm.chatDraft = draft
+                }
+                submission = nil
+                submitting = false
+            }
+            guard !Task.isCancelled, vm.documentEpoch == epoch, vm.chatDraft == draft, canSubmit,
                   attachments.items.map(\.id) == media else { return }
             if await attachments.submit(text, to: vm) { return }
             // A caption is never a standalone instruction, even if the picker
             // was cleared by a document change or cancellation.
-            guard media.isEmpty, attachments.isEmpty, vm.documentEpoch == epoch,
+            guard !Task.isCancelled, media.isEmpty, attachments.isEmpty, vm.documentEpoch == epoch,
                   vm.chatDraft == draft, canSubmit else { return }
             await vm.sendChat(text)
         }
+    }
+
+    private func cancelSubmission() {
+        // Cancellation does not release the single-flight guard until the
+        // controller/importer has actually returned and finished cleanup.
+        submission?.cancel()
     }
 
     private func toggleVoice() {
@@ -458,7 +478,9 @@ struct ChatView: View {
 /// its progress always come from the running job, never a decorative timer.
 private struct AgentFilmCard: View {
     @EnvironmentObject private var vm: AppModel
+    @Environment(\.scenePhase) private var phase
     @State private var expanded = false
+    @State private var voicePrompt: FilmVoiceReview?
     let compact: Bool
     let playMovie: (URL) -> Void
     let dismiss: () -> Void
@@ -533,6 +555,22 @@ private struct AgentFilmCard: View {
         .foregroundStyle(Theme.text)
         .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 6)
         .animuseGlass(cornerRadius: 19)
+        .onChange(of: film.voiceReview?.id, initial:true) { _, _ in
+            voicePrompt = vm.filmAgent.voiceReview
+        }
+        .alert("向小米请求一次配音？", isPresented: Binding(
+            get: { voicePrompt != nil }, set: { if !$0 { voicePrompt = nil } }
+        ), presenting: voicePrompt) { review in
+            Button("确认发送") {
+                vm.answerFilmVoice(review.id, approved: phase == .active)
+            }.accessibilityIdentifier("chat.agent.voice.confirm")
+            Button("取消制作", role: .cancel) {
+                vm.answerFilmVoice(review.id, approved: false)
+            }.accessibilityIdentifier("chat.agent.voice.cancel")
+        } message: { review in
+            let role = review.lead ? "主角台词" : "旁白"
+            Text(verbatim: "小米 MiMo · \(MiMoTTS.model) · \(review.voice)\n\(role)：“\(review.line)”\n仅发送这句台词，不含工程和附件。可能消耗小米 API 额度，发送后取消也可能计费。")
+        }
     }
 }
 

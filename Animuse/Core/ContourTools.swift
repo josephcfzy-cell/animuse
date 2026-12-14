@@ -145,3 +145,132 @@ enum ContourTools {
         return result
     }
 }
+
+extension ContourTools {
+    /// A knot on *each* subpath; the old pressure() endpoint-only operation
+    /// keeps its whole-shape sampling and does not rewrite existing projects.
+    struct Knot {
+        let position:Double
+        let width:Double
+        let color:String
+
+        static func valid(_ values:[Knot]) -> Bool {
+            guard (2...32).contains(values.count), values.first?.position == 0, values.last?.position == 1,
+                  zip(values,values.dropFirst()).allSatisfy({ $1.position - $0.position >= 0.0001 })
+            else { return false }
+            return values.allSatisfy { knot in
+                (0...1).contains(knot.position) && (0...512).contains(knot.width) &&
+                [7,9].contains(knot.color.utf8.count) && knot.color.first == "#" &&
+                knot.color.utf8.dropFirst().allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+            }
+        }
+    }
+
+    enum KnotError:LocalizedError {
+        case seam, path
+        var errorDescription:String? {
+            switch self {
+            case .seam: return "闭合笔触的起点和终点须使用相同笔宽、颜色和透明度。"
+            case .path: return "请选有长度的独立轮廓，设 2–32 个有序笔锋点；含新增锚点最多 256 个。"
+            }
+        }
+    }
+
+    /// Curve speed is not uniform: invert arc length, not parameter t.
+    /// Work is bounded by 32 subdivisions of the parameter interval per cut.
+    private static func parameter(_ cmd:PathCommand, start:Vec2, fraction:Double, length:Double) throws -> Double {
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<32 {
+            let t = (lo+hi)/2
+            let prefix:PathCommand
+            switch cmd {
+            case let .quad(c,q):
+                let (a,_) = PointEditing.splitQuad(start,c,q,t)
+                prefix = .quad(control:a.0,to:a.1)
+            case let .cubic(c1,c2,q):
+                let (a,_) = PointEditing.splitCubic(start,c1,c2,q,t)
+                prefix = .cubic(c1:a.0,c2:a.1,to:a.2)
+            case .line,.close: return fraction
+            case .move: throw KnotError.path
+            }
+            let partial = arcLength(from:start,command:prefix)
+            guard partial.isFinite else { throw KnotError.path }
+            if partial < fraction*length { lo = t } else { hi = t }
+        }
+        return (lo+hi)/2
+    }
+
+    /// Keep existing anchors as intermediate samples. Insert missing knots,
+    /// including those on an implicit close. Use the same split parameters on
+    /// all animated poses; an existing keyed profile is never silently shifted.
+    @discardableResult
+    static func pressureKnots(_ id:UUID, shape:Int, knots:[Knot], time:Double?,
+                              in project:inout Project) throws -> (anchors:Int,added:Int) {
+        guard let index = project.layerIndex(id), let art = project.layers[index].art,
+              art.shapes.indices.contains(shape), Knot.valid(knots),
+              !project.linkedSceneList.contains(where:{ $0.layers.values.contains(id) }),
+              !project.layers[index].tags.contains(where:{ $0.hasPrefix("animuse:linked:") })
+        else { throw KnotError.path }
+        if let time {
+            guard time.isFinite, time >= 0, time < project.duration else { throw VectorPointError.time }
+        }
+        var layer = project.layers[index]
+        let path = art.shapes[shape].commands
+        guard (2...512).contains(path.count) else { throw KnotError.path }
+        var cuts = [(slot:Int,t:Double)](), samples = [(slot:Int,position:Double)]()
+        var slot = 0
+        let epsilon = 2e-6
+        while slot < path.count {
+            guard case .move(let origin) = path[slot] else { throw KnotError.path }
+            samples.append((slot+cuts.count,0))
+            slot += 1
+            var previous = origin, length = 0.0
+            var segments = [(slot:Int,start:Vec2,from:Double,to:Double)]()
+            while slot < path.count {
+                let command = path[slot]
+                if case .move = command { break }
+                let segment:Double
+                if case .close = command {
+                    guard knots[0].width == knots.last?.width,
+                          HexColor.parse(knots[0].color) == knots.last.map({ HexColor.parse($0.color) })
+                    else { throw KnotError.seam }
+                    segment = previous.distance(to:origin)
+                } else { segment = arcLength(from:previous,command:command) }
+                segments.append((slot,previous,length,length+segment))
+                length += segment
+                slot += 1
+                guard let end = command.endPoint else { break }
+                previous = end
+            }
+            guard length.isFinite, length > 1e-6 else { throw KnotError.path }
+            for edge in segments {
+                let start = edge.from/length, end = edge.to/length
+                let command = path[edge.slot]
+                for k in knots.dropFirst().dropLast() where k.position > start+epsilon && k.position < end-epsilon {
+                    let t = try parameter(command,start:edge.start,fraction:(k.position-start)/(end-start),
+                                          length:edge.to-edge.from)
+                    samples.append((edge.slot+cuts.count,k.position))
+                    cuts.append((edge.slot,t))
+                }
+                if command.endPoint != nil {
+                    let match = knots.first(where:{ abs($0.position-end) <= epsilon })
+                    samples.append((edge.slot+cuts.count,match?.position ?? end))
+                }
+                guard samples.count <= 256 else { throw KnotError.path }
+            }
+        }
+        if !cuts.isEmpty {
+            try VectorAuthoring.refineInk(&layer,shape:shape,cuts:cuts,replaceBase:time == nil,in:project)
+        }
+        for sample in samples {
+            let right = knots.indices.dropFirst().first(where:{ knots[$0].position >= sample.position }) ?? knots.count-1
+            let a = knots[right-1], b = knots[right]
+            let u = (sample.position-a.position)/(b.position-a.position)
+            let color = HexColor.mix(a.color,b.color,u)
+            let width = a.width + (b.width-a.width)*u
+            try layer.setInkStop(shape:shape,command:sample.slot,width:width,hex:color,time:time)
+        }
+        project.layers[index] = layer
+        return (samples.count,cuts.count)
+    }
+}

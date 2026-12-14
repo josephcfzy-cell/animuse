@@ -50,6 +50,8 @@ extension StudioChatTests {
                 check(vm.project == original,"arc-derived stroke edits undo as one unit")
             } else { check(false,"expected reviewed pressure command from composer") }
         }
+        try await imageStamp25(base)
+        try await inkKnots25(base)
         for kind in StudioBatchEdit.allCases {
             let prompt = kind.example
             var p = base
@@ -243,5 +245,110 @@ extension StudioChatTests {
         let request = StudioDiscovery.localPlan("检查来源冲突")
         check(request?.actions.first?.shape == "source_audit" && StudioSourceAudit.answer(base).contains("PSD"),"23 local preflight")
         return proven
+    }
+}
+
+extension StudioChatTests {
+    @MainActor private static func imageStamp25(_ base:Project) async throws {
+        let data = APNGEncoder.encode(frames:[.init(rgba:[255,0,0,255,0,0,255,128],width:2,height:1,delayNum:1,delayDen:24)])
+        let asset = Asset(name:"印模",pngBase64:data.base64EncodedString())
+        var original = base
+        original.assets = [asset]
+        original.layers.append(Layer(name:"印模",kind:.image,order:1,assetID:asset.id,
+                                     bounds:Rect(minX:10,minY:10,maxX:42,maxY:26)))
+        let guide = StudioDeviceBrief.make(prompt:"用印模做原色印章",context:PlannerContext(project:original))
+        check(guide?.instructions.contains("stamp_image:") == true && guide?.instructions.contains("color32") == true,
+              "D10 device planner can request the full-color brush")
+        let samples = ["印模 color32 96,90,1.5 原色 220,122,1",
+                       "印模 alpha16 48,0,1 #1133CC 168,140,1 222.24,140,0.5",
+                       "印模 dark8 48 #2266FF 168,140"]
+        for (i,text) in samples.enumerated() {
+            let phrase = "图像印章 星 " + text
+            let json = "工具调用 {\"request\":\"\(phrase)\",\"actions\":[{\"preset\":\"stamp_image\",\"target\":\"星\",\"text\":\"\(text)\"}]}"
+            let vm = AppModel()
+            vm.project = original
+            await vm.sendChat(phrase)
+            guard let first = vm.pendingStudioReview else { check(false,"D10 missing image brush proposal"); continue }
+            check(vm.project == original && !vm.history.canUndo,"D10 must not stamp before approval")
+            vm.finishStudioReview(first,apply:false)
+            check(vm.project == original && !vm.history.canUndo,"D10 cancel")
+            var accepted:Project?
+            for prompt in [phrase,json] {
+                await vm.sendChat(prompt)
+                guard let review = vm.pendingStudioReview else { check(false,"D10 image stamp route: " + prompt); continue }
+                vm.finishStudioReview(review,apply:true)
+                let result = vm.project
+                check(vm.history.undoStack.count == 1 && vm.lastStudioReceipt?.tools == ["stamp_image"],"D10 one approved edit")
+                check(result.assets == original.assets && result.layers[1] == original.layers[1],"D10 source is untouched")
+                let marks = Array((result.layers[0].art?.shapes ?? []).dropFirst())
+                if marks.count == (i == 1 ? 4 : 2) {
+                    if i == 0 {
+                        check(marks.map(\.fillHex) == ["#FF0000","#0000FF"] && abs(marks[1].opacity-128.0/255) < 1e-8,"D10 source hue and opacity")
+                        let top = Rect.bounding(points:marks[0].commands.compactMap(\.endPoint))
+                        check(top.center.distance(to:Vec2(220,98)) < 1e-6 && abs(top.width-48) < 1e-6,"D10 preserves aspect and rotates")
+                    } else if i == 1 {
+                        let second = Rect.bounding(points:marks.suffix(2).flatMap { $0.commands.compactMap(\.endPoint) })
+                        check(marks.allSatisfy { $0.fillHex == "#1133CC" } && abs(second.width-27.84) < 1e-6 &&
+                              second.center.distance(to:Vec2(222.24,140)) < 1e-6,"D10 pressure and spacing")
+                    } else {
+                        check(abs(marks[0].opacity - 201.0/255) < 1e-8 && abs(marks[1].opacity - 119.0/255) < 1e-8,
+                              "D10 alpha-weighted darkness")
+                    }
+                } else { check(false,"D10 wrong dab count: \(marks.count)") }
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(result))
+                check(reopened == result,"D10 editable image dabs survive reopen")
+                if let accepted { check(result == accepted,"D10 wire and chat agree") }
+                else { accepted = result }
+                vm.undo()
+                check(vm.project == original,"D10 one-step undo")
+            }
+        }
+        for invalid in ["color32 96 #AABBCC 32,40","alpha32 96 原色 32,40","alpha64 96 #AABBCC 32,40",
+                        "color16 96 原色 1,2,0.2 3,4","alpha8 96,361,1 #AABBCC 2,2",
+                        "dark16 96,10,0 #AABBCC 2,2","dark32 96 #AABBCC 3,4,nan"] {
+            check(StudioBatchEdit.command("图像印章 星 印模 " + invalid) == nil,"D10 reject " + invalid)
+        }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor private static func inkKnots25(_ base:Project) async throws {
+        let vm = AppModel()
+        let drawing = VectorShape(fillHex:"#00000000",strokeHex:"#222222",strokeWidth:2,
+                                  commands:Shapes.line(Vec2(20,120),Vec2(340,120)))
+        let art = VectorArt(shapes:[drawing])
+        var source = base
+        source.layers = [Layer(name:"线稿",kind:.vector,art:art,bounds:art.bounds)]
+        vm.project = source
+        let guide = StudioDeviceBrief.make(prompt:"把线稿改成多色笔锋",context:PlannerContext(project:source))
+        check(guide?.instructions.contains("ink_profile:") == true && guide?.instructions.contains("布点@12") == true,
+              "D09 device planner can request the native profile")
+        let first = "沿线笔压 线稿 0 布点 0,2,#110000 0.3,40,#FF660080 1,2,#000011"
+        let second = "0 布点@24 0,2,#110000 0.3,8,#00FF00 1,2,#000011"
+        let literal = "工具调用 {\"request\":\"沿线笔压 线稿 \(second)\",\"actions\":[{\"preset\":\"ink_profile\",\"target\":\"线稿\",\"text\":\"\(second)\"}]}"
+        await vm.sendChat(first)
+        guard let review = vm.pendingStudioReview else { check(false,"D09 profile proposal missing"); return }
+        check(vm.project == source && !vm.history.canUndo,"D09 no early topology mutation")
+        vm.finishStudioReview(review,apply:true)
+        let mid = vm.project
+        guard let s = mid.layers[0].art?.shapes.first, s.commands.count == 3 else {
+            check(false,"D09 missing editable knot"); return
+        }
+        check(s.commands[1].endPoint == Vec2(116,120) && s.ink?.stop(1,on:s,at:nil).hex == "#FF660080","D09 exact peak and transparency")
+        await vm.sendChat(literal)
+        guard let keyed = vm.pendingStudioReview else { check(false,"D09 tool JSON key missing"); return }
+        vm.finishStudioReview(keyed,apply:true)
+        let result = vm.project
+        let profile = result.layers[0].art?.shapes.first?.ink
+        check(profile?.stops.count == 6 && profile?.stop(1,on:s,at:0.5).width == 24 &&
+              profile?.stop(1,on:s,at:1).hex == "#00FF00","D09 native ink samples in two reviewed edits")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(result))
+        check(reopened == result && vm.history.undoStack.count == 2,"D09 reopened keyed pressure")
+        vm.undo(); check(vm.project == mid,"D09 undo key only")
+        vm.undo(); check(vm.project == source,"D09 undo topology")
+        for bad in ["布点 0.1,2,#112233 1,2,#445566", "布点@-1 0,2,#112233 1,2,#445566",
+                    "布点 0,2,#112233 0,7,#000000 1,2,#445566", "布点 0,2,#1234567 1,2,#445566"] {
+            check(StudioBatchEdit.command("沿线笔压 线稿 0 "+bad) == nil,"D09 invalid pressure input")
+        }
     }
 }

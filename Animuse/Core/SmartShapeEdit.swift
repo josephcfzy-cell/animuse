@@ -123,10 +123,14 @@ extension Project {
     }
 
     mutating func setSmartChannel(target: UUID?, driver: UUID, property: SmartProperty,
-                                  angle: Double, delta: Double, easing: Easing = .linear) throws {
+                                  angle: Double, delta: Double, easing: Easing = .linear,
+                                  scope: SmartPaintScope? = nil) throws {
         try checkSmartDriver(driver)
+        if let scope {
+            guard let l = layer(target), property.canRecord(on:l,scope:scope) else { throw SmartDialError.paintAddress }
+        }
         if let problem = property.optic?.issue(camera.multiplane) { throw problem }
-        if property.isPaint {
+        if property.isPaint && scope == nil {
             guard let layer = layer(target), property.canRecord(on:layer) else { throw SmartDialError.channel }
         }
         if property == .boneRotation, let target,
@@ -135,8 +139,8 @@ extension Project {
             throw SmartDialError.invalidKey
         }
         try editSmartChannels(target: target, property: property) { tracks in
-            let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property }) ?? tracks.count
-            if i == tracks.count { tracks.append(SmartChannelTrack(driver: driver, property: property, stops: [])) }
+            let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == scope }) ?? tracks.count
+            if i == tracks.count { tracks.append(SmartChannelTrack(driver: driver, property: property, stops: [], scope: scope)) }
             var replacement = SmartChannelStop(angle:angle, delta:delta, easing:easing)
             // Changing a value must not silently replace an action's held cut
             // with an interpolated index, or discard an unchanged custom curve.
@@ -146,9 +150,10 @@ extension Project {
         }
     }
 
-    mutating func removeSmartChannel(target: UUID?, driver: UUID, property: SmartProperty, angle: Double? = nil) throws {
+    mutating func removeSmartChannel(target: UUID?, driver: UUID, property: SmartProperty, angle: Double? = nil,
+                                     scope: SmartPaintScope? = nil) throws {
         try editSmartChannels(target: target, property: property) { tracks in
-            guard let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property })
+            guard let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == scope })
             else { throw SmartDialError.missing }
             try tracks[i].stops.removeStop(angle)
             if tracks[i].stops.isEmpty { tracks.remove(at: i) }

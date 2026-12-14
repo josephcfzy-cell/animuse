@@ -27,7 +27,7 @@ struct FilmExposureControl: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("film.exposure.open")
         .sheet(isPresented: $open) {
-            FilmExposureSheet(saved: vm.project.camera.exposure)
+            FilmExposureSheet(project: vm.project)
                 .environmentObject(vm)
         }
     }
@@ -43,18 +43,29 @@ private struct FilmExposureSheet: View {
     @State private var painter = PerformancePainter()
     @State private var issue: String?
 
-    init(saved: FilmExposure?) {
-        _draft = State(initialValue: saved ?? FilmExposure(angle: 0, grain: 0))
+    @State private var held: Set<UUID>
+    private let savedHeld: Set<UUID>
+    private struct PreviewKey: Hashable {
+        var recipe: FilmExposure?
+        var held: Set<UUID>
+    }
+
+    init(project: Project) {
+        let ids = FilmExposure.heldIDs(in: project)
+        savedHeld = ids
+        _held = State(initialValue: ids)
+        _draft = State(initialValue: project.camera.exposure ?? FilmExposure(angle: 0, grain: 0))
     }
 
     private var effective: FilmExposure? { original || !draft.active ? nil : draft }
-    private var changed: Bool { (draft.active ? draft : nil) != vm.project.camera.exposure }
+    private var changed: Bool { held != savedHeld || (draft.active ? draft : nil) != vm.project.camera.exposure }
 
     var body: some View {
         NavigationStack {
             Form {
                 preview
                 shutter
+                layers
                 texture
                 Section {
                     Button("恢复 180° 电影预设") { draft = FilmExposure(); original = false }
@@ -76,7 +87,8 @@ private struct FilmExposureSheet: View {
                     Button("应用") {
                         do {
                             try vm.setFilmExposure(angle: draft.angle, samples: draft.samples,
-                                                   grain: draft.grain, seed: draft.seed, phase: draft.phase, profile:draft.profile)
+                                                   grain: draft.grain, seed: draft.seed, phase: draft.phase,
+                                                   profile: draft.profile, readout: draft.readout, heldLayers: held)
                             dismiss()
                         } catch { issue = error.localizedDescription }
                     }
@@ -108,11 +120,12 @@ private struct FilmExposureSheet: View {
             }
             .frame(height: 184)
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            .task(id: effective) {
+            .task(id: PreviewKey(recipe: effective, held: held)) {
                 image = nil; failed = false
                 do { try await Task.sleep(nanoseconds: 260_000_000) } catch { return }
                 guard !Task.isCancelled else { return }
                 var shot = vm.project
+                do { try FilmExposure.setHeld(held, in: &shot) } catch { failed = true; return }
                 shot.camera.exposure = effective
                 let bytes = await painter.frame(shot, at: vm.currentTime)
                 guard !Task.isCancelled else { return }
@@ -134,6 +147,9 @@ private struct FilmExposureSheet: View {
             LabeledContent("角度", value: String(format: "%.1f°", draft.angle))
             Slider(value: $draft.angle, in: 0...360, step: 0.5)
                 .accessibilityIdentifier("film.exposure.angle").accessibilityLabel("快门角度")
+                .onChange(of: draft.angle) { _, angle in
+                    if angle == 0 { draft.readout = nil; draft.profile = nil }
+                }
             HStack {
                 ForEach([0, 90, 180, 270, 360], id: \.self) { angle in
                     Button(angle == 0 ? "关闭" : "\(angle)°") {
@@ -148,16 +164,40 @@ private struct FilmExposureSheet: View {
                 LabeledContent("曝光中心偏移", value: String(format: "%+.2f 帧", draft.phase))
                 Slider(value: $draft.phase, in: -0.5...0.5, step: 0.01)
                     .accessibilityIdentifier("film.exposure.phase").accessibilityLabel("曝光中心偏移")
+                LabeledContent("传感器扫描", value: draft.scanTitle)
+                Slider(value: Binding(get: { draft.readout ?? 0 }, set: {
+                    let v = ($0 * 100).rounded() / 100
+                    draft.readout = v == 0 ? nil : v
+                }), in: -1...1, step: 0.01)
+                    .accessibilityIdentifier("film.exposure.scan").accessibilityLabel("扫描方向和时长")
+                Button("恢复全局快门") { draft.readout = nil }.disabled(draft.readout == nil)
             }
         } header: {
             Text("运动模糊")
         } footer: {
             if draft.angle > 0 {
-                Text(String(format: "按工程 %@ fps，每帧曝光 %.2f 毫秒。导出帧率会影响曝光时间，更多采样会增加渲染耗时。",
+                Text(String(format: "按工程 %@ fps，每行曝光 %.2f 毫秒。向左为自下而上，向右为自上而下。扫描和增加采样会延长渲染时间。",
                             vm.project.frameClock.label, 1000 * draft.angle / (360 * max(1,vm.project.frameRate))))
             } else {
                 Text("角度为零时，保留单个时间点，可单独使用颗粒。")
             }
+        }
+    }
+
+    private var layers: some View {
+        Section {
+            DisclosureGroup("固定本帧（\(held.count) 层）") {
+                ForEach(FilmExposure.editableLayers(in: vm.project)) { layer in
+                    Toggle(layer.name, isOn: Binding(get: { held.contains(layer.id) }, set: { value in
+                        if value { held.insert(layer.id) } else { held.remove(layer.id) }
+                    }))
+                    .accessibilityIdentifier("film.exposure.hold." + layer.id.uuidString)
+                }
+            }
+        } header: {
+            Text("图层快门")
+        } footer: {
+            Text("选中后，图层自身的变换、透明度、换画与粒子固定在输出帧。父层、相机、骨骼和点形变仍参与运动模糊。全局关闭时保留此选择。")
         }
     }
 

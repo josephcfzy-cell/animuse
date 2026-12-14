@@ -104,11 +104,23 @@ extension StudioPhrases {
             a.size = Double(m[6]) ?? .nan; paint(m[7]); a.shape = m[8]; return a
         }
         if let m = match("删除" + cap,t) { a.preset = "patch_remove"; a.target = m[1]; return a }
+        // Agent artwork includes spaces, e.g. "松林 · 山径" or "风中落叶 3".
+        if let m = match(#"图层快门\s+([^/\\;；\r\n]{1,80}?)\s+(固定本帧|跟随采样|关闭|开启)"#, t) {
+            a.preset = "shutter_set"; a.target = m[1]; a.shape = "layer"
+            a.value = ["固定本帧", "关闭"].contains(m[2]) ? 0 : 1
+            return a
+        }
         let shutter = #"摄影快门\s*"# + n + #"(?:度|°)?\s+采样\s*"# + n + #"\s+颗粒\s*"# + n
-        if let m = match(shutter + #"(?:\s+种子\s*([0-9]{1,10}))?(?:\s+相位\s*"# + n + #")?(?:\s+(三角|正弦))?"#,t) {
+        if let m = match(shutter + #"(?:\s+种子\s*([0-9]{1,10}))?(?:\s+相位\s*"# + n + #")?(?:\s+(三角|正弦))?(?:\s+(向上|向下)?扫描\s*"# + n + #"(?:帧)?)?"#,t) {
             a.preset = "shutter_set"; a.target = "camera"; a.rotate = Double(m[1]) ?? .nan; a.from = Double(m[2]) ?? .nan
             a.value = Double(m[3]) ?? .nan; a.to = Double(m[4]) ?? 23; a.x = Double(m[5]) ?? 0
-            a.hint = ["三角":"triangle","正弦":"sine"][m[6]] ?? ""; return a
+            a.hint = ["三角":"triangle","正弦":"sine"][m[6]] ?? ""
+            if !m[8].isEmpty {
+                let amount = Double(m[8]) ?? .nan
+                guard m[7].isEmpty || amount >= 0 else { return nil }
+                a.y = m[7] == "向上" ? -amount : amount
+            }
+            return a
         }
         if t == "关闭摄影快门与颗粒" { a.preset = "shutter_set"; a.target = "camera"; a.from = 8; return a }
         let baseline = #"立体相机\s+(?:基线|眼距)\s*"# + n + #"(?:毫米|mm)?\s+(?:会聚|汇聚)\s*"# + n + #"(?:米|m)?\s+"#
@@ -136,7 +148,7 @@ extension StudioDirector {
         case .resizePin: return a.hint == "remove"
         case .bindOffset: return a.shape == "smooth"
         case .perspective: return a.hint == "occlusion"
-        case .shutter: return !a.hint.isEmpty || (a.rotate == 0 && a.value == 0)
+        case .shutter: return a.shape == "layer" || a.y != 0 || !a.hint.isEmpty || (a.rotate == 0 && a.value == 0)
         case .brush: return a.shape == "eraser"
         case .curverLink, .curverAxis: return true
         case .curverDial: return a.shape == "remove"
@@ -150,6 +162,14 @@ extension StudioDirector {
         if let edit = actions.first(where: { $0.preset == "media_detach" }),
            plan.actions.count != 1 || edit.target.isEmpty {
             return "请先检查媒体关联，另发「解除媒体关联 1」。不会删除已嵌入的素材。"
+        }
+        // Treat a named shape/stop as part of the user's intent. Even a
+        // well-formed provider reply may omit it and repaint the whole layer.
+        if prompt.contains("智能骨通道"), prompt.contains("形状"),
+           let exact = StudioPhrases.plan(prompt),
+           exact.actions.contains(where:{ ($0.preset == "smart_channel" || $0.preset == "smart_channel_remove") && !$0.text.isEmpty }),
+           (plan.clearFirst || plan.actions != exact.actions) {
+            return "请按指定的形状、色标和档位操作，不要扩大画稿拨杆的作用范围。"
         }
         if actions.contains(where:{ $0.preset == "fk_follow" }),
            let exact = StudioPhrases.plan(prompt),

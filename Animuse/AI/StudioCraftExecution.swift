@@ -45,6 +45,22 @@ extension StudioCraft {
         return result
     }
 
+    /// Missing text is the legacy layer-wide command. A malformed address
+    /// must never broaden a request to the entire drawing.
+    static func paintScope(_ text: String) -> SmartPaintScope? {
+        guard text.utf8.count <= 20 else { return nil }
+        let pieces = text.split(separator:"/",omittingEmptySubsequences:false)
+        func index(_ token: Substring, _ prefix: String) -> Int? {
+            guard token.hasPrefix(prefix), let i = Int(token.dropFirst(prefix.count)),
+                  i >= 0, prefix + String(i) == token else { return nil }
+            return i
+        }
+        guard (1...2).contains(pieces.count), let shape = index(pieces[0],"shape:") else { return nil }
+        if pieces.count == 1 { return SmartPaintScope(shape:shape) }
+        guard let stop = index(pieces[1],"stop:") else { return nil }
+        return SmartPaintScope(shape:shape,stop:stop)
+    }
+
     private struct Arguments {
         var points = [Int]()
         var deltas = [Vec2]()
@@ -52,6 +68,7 @@ extension StudioCraft {
         var mode: SubjectCameraCue.Mode?
         var names = [String]()
         var property: SmartProperty?
+        var scope: SmartPaintScope?
         var easing: Easing = .easeInOut
 
         private static func number(_ s: Substring) -> Double? {
@@ -185,6 +202,11 @@ extension StudioCraft {
                 } else if op == .channel || op == .removeChannel {
                     guard let key = SmartProperty(rawValue:a.shape), !key.isCamera || a.target == "camera" else { return nil }
                     c.shape = a.shape; property = key
+                    if !a.text.isEmpty {
+                        guard let address = StudioCraft.paintScope(a.text), address.valid(for:key) else { return nil }
+                        scope = address
+                        c.text = a.text
+                    }
                     if op == .channel {
                         guard key == .layerSwitch ? StudioSuite.integer(a.value,-65535...65535) : key.accepts(a.value,layer:nil) else { return nil }
                         c.value = a.value
@@ -330,12 +352,12 @@ extension StudioCraft {
                         id = layer.id
                     }
                     if self == .removeChannel {
-                        try draft.removeSmartChannel(target:id,driver:driver.id,property:property,angle:a.rotate)
+                        try draft.removeSmartChannel(target:id,driver:driver.id,property:property,angle:a.rotate,scope:args.scope)
                     } else {
                         if let reason = property.optic?.issue(p.camera.multiplane) {
                             return (t,bad + ": " + reason.localizedDescription)
                         }
-                        try draft.setSmartChannel(target:id,driver:driver.id,property:property,angle:a.rotate,delta:a.value,easing:args.easing)
+                        try draft.setSmartChannel(target:id,driver:driver.id,property:property,angle:a.rotate,delta:a.value,easing:args.easing,scope:args.scope)
                         if property.optic != nil && p.layers.contains(where:{ $0.meshStage?.projectRadius != nil }) {
                             result = "工程镜头网格需重采样"
                         }
@@ -398,6 +420,8 @@ extension StudioCraft {
                 let name = self == .removeKey ? original?.name ?? "" : a.switchTo
                 result = String(max(1,draft.paintUseCount(name)))
             }
+        } catch SmartDialError.paintAddress {
+            return (t,bad + ": " + SmartDialError.paintAddress.localizedDescription)
         } catch { return (t,bad) }
         guard draft != p else { return (t,"bad unchanged edit") }
         p = draft

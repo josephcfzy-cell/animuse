@@ -74,3 +74,35 @@ assert 11<=sizes[0]<=15 and 11<=sizes[1]<=15 and 38<=sizes[2]<=42 and 16<=sizes[
 assert filled.getpixel((110,209))==(69,122,252,255)
 assert legacy.tobytes()[0:80]==filled.tobytes()[0:80]
 print("PASS D08 OUTPUT: actual independent HTML/raster widths %s; editable square keeps opaque fill and variable edge."%sizes)
+
+# Verify all four sampled image dabs independently, including transparent
+# margins. Work in premultiplied space so 1/255 alpha stays meaningful.
+im = open_frame('Brush-ImageStamp').convert('RGBa')
+def stamp_pixel(x, y):
+    if y < 192:
+        if not 32 <= y < 160:
+            return (0,0,0,0)
+        sx, sy, mode = (x%256)//8, (y-32)//8, 'color' if x < 256 else 'alpha'
+    elif x < 256 and 224 <= y < 352:
+        sx, sy, mode = x//8, (y-224)//8, 'dark'
+    elif 352 <= x < 416 and 224 <= y < 352:
+        sx, sy, mode = (y-224)//4, (415-x)//4, 'color'
+    else:
+        return (0,0,0,0)
+    a = (sx + 32*sy)%256
+    r, g, b = (a if sx < 16 else 0), (a if sy >= 8 else 0), a
+    if mode == 'alpha':
+        return (a,0,0,a)
+    if mode == 'dark':
+        v = round(a - .2126*r - .7152*g - .0722*b)
+        return (0,v,0,v)
+    return (r,g,b,a)
+
+peak = 0
+for y in range(im.height):
+    for x in range(im.width):
+        observed = im.getpixel((x,y))
+        goal = stamp_pixel(x,y)
+        peak = max(peak, max(abs(a-b) for a,b in zip(observed,goal)))
+        assert peak <= 1, (x,y,observed,goal)
+print(f"PASS D10 {im.width*im.height:,} pixels: hue, mask, dark luma, 90° rotation, peak premultiplied error {peak}/255")

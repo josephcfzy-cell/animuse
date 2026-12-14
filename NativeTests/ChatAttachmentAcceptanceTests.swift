@@ -1,4 +1,7 @@
 import XCTest
+import Combine
+import CoreGraphics
+@preconcurrency import AVFoundation
 @testable import Animuse
 
 /// Exercise the actual iOS decoders and GPU. No provider, subscription or
@@ -73,4 +76,78 @@ final class ChatAttachmentAcceptanceTests: XCTestCase {
         XCTAssertTrue(copies.allSatisfy { !fs.fileExists(atPath:$0.path) })
         XCTAssertEqual(try Data(contentsOf:original),originalBytes)
     }
+    /// Same production draft used by the toolbar. The fixture enters through
+    /// the local file chooser boundary; PhotosPicker UI requires its own pass.
+    @MainActor
+    func testReferenceFromComposerSurvivesInEditableFilmAndDecodedShots() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated test project without iCloud.")
+        vm.plannerKind = .builtin
+        let before = vm.project
+        let beforeID = try XCTUnwrap(vm.docID)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fixture-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at:file) }
+        var rgb = [UInt8]()
+        for _ in 0..<(320*180) { rgb.append(contentsOf:[255,0,220,255]) }
+        try SequencePNG.encodeStraight(rgb,width:320,height:180,color:.linearSRGB).write(to:file)
+        let draft = ChatAttachmentDraft()
+        draft.files([file],sequence:false,epoch:vm.documentEpoch,vm:vm)
+        for _ in 0..<1000 where draft.isBusy { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(draft.items.first?.role,.background)
+        XCTAssertEqual(vm.project,before)
+        let picked = try XCTUnwrap(draft.items.first)
+        draft.remove(picked.id)
+        XCTAssertTrue(draft.isEmpty)
+        XCTAssertEqual(vm.project,before)
+        draft.files([file],sequence:false,epoch:vm.documentEpoch,vm:vm)
+        for _ in 0..<1000 where draft.isBusy { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertFalse(draft.isEmpty)
+        try FileManager.default.removeItem(at:file)
+
+        var canvases = Set<Data>()
+        let observation = vm.$filmAgent.sink { step in
+            if step.isRunning, let preview = step.preview { canvases.insert(preview) }
+        }
+        defer { observation.cancel(); vm.pause() }
+        let handled = await draft.submit("用这张图做一段 6 秒的动画短片，让小狐狸侧身走向一颗星星",to:vm)
+        XCTAssertTrue(handled)
+        XCTAssertTrue(draft.isEmpty)
+        XCTAssertGreaterThanOrEqual(canvases.count,8)
+        XCTAssertNil(vm.filmAgent.failure)
+        let movie = try XCTUnwrap(vm.filmAgent.outputURL)
+        let savedID = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(savedID,beforeID)
+        let reopened = try ProjectStore.library.open(id:savedID).0
+        XCTAssertEqual(reopened,vm.project)
+        XCTAssertTrue(reopened.layers.contains { $0.kind == .image && $0.assetID != nil })
+        XCTAssertTrue(reopened.layers.contains { $0.name == "小狐狸 · 近腿" })
+        XCTAssertEqual(reopened.markersList.count,4)
+
+        let asset = AVURLAsset(url:movie)
+        let audio = try await asset.loadTracks(withMediaType:.audio)
+        XCTAssertEqual(audio.count,1)
+        let generator = AVAssetImageGenerator(asset:asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        for marker in reopened.markersList {
+            let image = try await generator.image(at:CMTime(seconds:marker.time,preferredTimescale:600)).image
+            XCTAssertEqual(image.width,1920)
+            XCTAssertEqual(image.height,1080)
+            let color = CGColorSpace(name:CGColorSpace.sRGB)!
+            let ctx = try XCTUnwrap(CGContext(data:nil,width:40,height:24,bitsPerComponent:8,bytesPerRow:160,
+                                             space:color,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(image,in:CGRect(x:0,y:0,width:40,height:24))
+            let px = try XCTUnwrap(ctx.data?.assumingMemoryBound(to:UInt8.self))
+            let magenta = (0..<(40*24)).filter { pixel in
+                let off = pixel*4
+                return px[off] > 180 && px[off+1] < 70 && px[off+2] > 145
+            }.count
+            XCTAssertGreaterThan(magenta,480,"Decoded shot must contain the supplied background")
+        }
+        vm.openDocument(id:beforeID)
+        XCTAssertEqual(vm.project,before)
+        if vm.docID == beforeID, savedID != beforeID { vm.deleteDocument(id:savedID) }
+    }
+
 }

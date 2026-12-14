@@ -88,6 +88,9 @@ extension StudioChatTests {
         for fixture in SmartLensFixture.allCases where path.contains("/craft-optics-" + fixture.rawValue + "/") {
             return fixture.wire
         }
+        #if ANIMUSE_CONTROLLER_HOST
+        if path.contains("/craft-scoped25/") { return ScopedFixture25.wire }
+        #endif
         if path.contains("/craft-depthlens/") { return ProjectedShot.wire }
         if path.contains("/craft-uv16/") { return StudioUVFixture.wire }
         guard let script = craftScripts.first(where: { path.contains("/craft-" + $0.id + "/") }) else { return "[]" }
@@ -208,6 +211,7 @@ extension StudioChatTests {
         #if ANIMUSE_CONTROLLER_HOST
         try await smartActionController(evidence)
         try await smartPaintController(evidence)
+        try await scopedPaint25(session:session,evidence:evidence)
         try await smartLens21(session:session)
         #endif
         try await craftReject(base)

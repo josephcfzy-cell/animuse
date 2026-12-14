@@ -40,6 +40,7 @@ final class SmartShapeAcceptanceTests: XCTestCase {
             XCTAssertEqual(Double(try XCTUnwrap(ys.last) + 1), 108, accuracy: 1.5)
         }
         try verifyPaintInMetal(renderer)
+        try verifyScopedPaintInMetal(renderer)
         try verifyLensInMetal(renderer)
     }
 
@@ -77,6 +78,45 @@ final class SmartShapeAcceptanceTests: XCTestCase {
             let vertical = byte(220,136,1)-byte(220,56,1)
             if f == 0 { XCTAssertGreaterThan(horizontal,120); XCTAssertLessThan(abs(vertical),10) }
             if f == 48 { XCTAssertGreaterThan(vertical,120); XCTAssertLessThan(abs(horizontal),10) }
+        }
+    }
+
+    /// Left and right shapes share a base gradient, not their drivers. Probe
+    /// the real final texture in both seek directions. BGRA order is explicit.
+    private func verifyScopedPaintInMetal(_ renderer:Renderer) throws {
+        var p = Project(name:"Scoped pigment")
+        p.duration = 2; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 192
+        p.transparentBackground = false; p.backgroundHex = "#000000"
+        let ramp = Gradient(stops:[.init(offset:0,hex:"#202020"),.init(offset:1,hex:"#202020")],
+                            start:Vec2(0,0.5),end:Vec2(1,0.5))
+        func panel(_ x:Double) -> VectorShape {
+            let path = Shapes.rect(Rect(minX:x,minY:42,maxX:x+120,maxY:150))
+            var item = VectorShape(fillHex:"#FFFFFF",commands:path,gradient:ramp)
+            item.paintStyle = PaintStyle(name:"Neutral",base:ramp)
+            return item
+        }
+        let art = VectorArt(shapes:[panel(24),panel(176)])
+        let layer = Layer(name:"Card",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        let bone = Bone(name:"Lighting")
+        p.layers = [layer]; p.bones = [bone]
+        try p.setSmartChannel(target:layer.id,driver:bone.id,property:.fillR,angle:60,delta:190,scope:.init(shape:0,stop:0))
+        try p.setSmartChannel(target:layer.id,driver:bone.id,property:.fillB,angle:-60,delta:190,scope:.init(shape:0,stop:1))
+        try p.keySmartDriver(driver:bone.id,angle:-60,time:0)
+        try p.keySmartDriver(driver:bone.id,angle:60,time:2)
+        let opened = try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(opened.layers.first?.art,art)
+        renderer.prepare(project:opened)
+        for f in [0,24,48,0] {
+            let pixels = try XCTUnwrap(renderer.renderBGRA(project:opened,time:Double(f)/24,width:320,height:192))
+            func redMinusBlue(_ x:Int) -> Int {
+                let i = (96*320 + x)*4
+                return Int(pixels[i+2]) - Int(pixels[i])
+            }
+            XCTAssertLessThan(abs(redMinusBlue(184)),10)
+            XCTAssertLessThan(abs(redMinusBlue(288)),10)
+            if f == 48 { XCTAssertGreaterThan(redMinusBlue(32)-redMinusBlue(136),100) }
+            if f == 0 { XCTAssertLessThan(redMinusBlue(136),-100); XCTAssertLessThan(abs(redMinusBlue(32)),40) }
+            if f == 24 { XCTAssertLessThan(abs(redMinusBlue(32)),10); XCTAssertLessThan(abs(redMinusBlue(136)),10) }
         }
     }
 

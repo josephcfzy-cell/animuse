@@ -48,6 +48,17 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertGreaterThan(p.camera.zoom.keys.count,60)
         let reread = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
         try ProjectFile.validate(reread)
+        let tail = try XCTUnwrap(reread.layers.first { $0.name == "猛虎 · 尾" })
+        for cut in b.cuts(12).dropLast() {
+            let final = Double(cut.upperBound-1)/24
+            let next = Double(cut.upperBound)/24
+            for channel in [reread.camera.x,reread.camera.y,reread.camera.zoom,tail.anim.rotation] {
+                let expected = channel.value(at:final)
+                XCTAssertEqual(channel.value(at:final+0.75/24),expected,accuracy:1e-9)
+                let incoming = try XCTUnwrap(channel.keys.first { $0.time == next })
+                XCTAssertEqual(channel.value(at:next),incoming.value,accuracy:1e-9)
+            }
+        }
     }
 
     func testScoreFollowsExactFrames() throws {

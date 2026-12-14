@@ -27,8 +27,8 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     var info:(title:String,example:String,fields:String) {
         switch self {
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
-        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。")
-        case .stamp: return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入图片层 alpha或dark 直径1–256 色值 1–32个画布坐标x,y。转为四级矢量印章。")
+        case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA")
+        case .stamp: return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加8/16/32后缀保比例、256级。color8/16/32原色模式须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
         case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible 补缝0–16 2–16个局部x,y,#RRGGBB。重着色时补缝为0。")
         case .seam: return ("融合包络","星 1 0,2 12,14 24,3","形状编号 2–32组帧号,融合半径1–128。仅已配置的液态运算，按帧递增。")
         case .alphaRig: return ("轮廓建骨","纹理 布偶 96","角色名前缀 透明度门限1–254。从未绑定的独立PNG估算双足骨架，保留透明留白的位置与比例。")
@@ -102,10 +102,20 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             }
         }
     }
+    private struct StampInput {
+        let source:String
+        let channel:VectorBrush.ImageStamp.Channel
+        let edge:Int?
+        var recipe:VectorBrush.Recipe
+        let points:[Vec2]
+        let forces:[Double]
+    }
+
     private enum Operation {
         case bend(Int,Bool,Double,Int)
         case ink(Int,[Double],[String])
-        case stamp(String,Bool,Double,String,[Vec2])
+        case profile(Int,Int?,[ContourTools.Knot])
+        case stamp(StampInput)
         case paint(VectorBucket.Mode,Double,[(Vec2,String)])
         case seam(Int,[(Int,Double)])
         case pins(String,Double,[Vec2])
@@ -169,13 +179,44 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             try need(abs(angle) >= 0.001)
             return try .bend(int(w[0],0...16383),w[1] == "纵",angle,int(w[3],2...32))
         case .ink:
+            if (4...34).contains(w.count), w[1] == "布点" || w[1].hasPrefix("布点@") {
+                let frame:Int? = w[1] == "布点" ? nil : try int(String(w[1].dropFirst(3)))
+                let knots:[ContourTools.Knot] = try w.dropFirst(2).map {
+                    let v = try csv($0,3)
+                    return try ContourTools.Knot(position:num(v[0],0...1),width:num(v[1],0...512),color:v[2])
+                }
+                try need(ContourTools.Knot.valid(knots))
+                return try .profile(int(w[0],0...16383),frame,knots)
+            }
             try need(w.count == 4)
             let widths = try w[1].components(separatedBy:",").map { try num($0,0...512) }
             try need((2...32).contains(widths.count))
             return try .ink(int(w[0],0...16383),widths,[color(w[2]),color(w[3])])
         case .stamp:
-            try need((5...36).contains(w.count) && StudioSuite.validName(w[0]) && ["alpha","dark"].contains(w[1]))
-            return try .stamp(w[0],w[1] == "dark",num(w[2],1...256),color(w[3]),w.dropFirst(4).map(point))
+            try need((5...36).contains(w.count) && StudioSuite.validName(w[0]))
+            guard let channel = VectorBrush.ImageStamp.Channel.allCases.first(where:{ w[1].hasPrefix($0.rawValue) })
+            else { throw Problem.format }
+            let edge = VectorBrush.ImageStamp.edges.first { w[1] == channel.rawValue + String($0) }
+            try need(edge != nil || (channel != .color && w[1] == channel.rawValue))
+            var recipe = VectorBrush.Recipe()
+            recipe.tip = .stamp
+            if channel == .color { try need(w[3] == "原色") }
+            else { recipe.color = try color(w[3]) }
+            let size = w[2].components(separatedBy:",")
+            try need(size.count == 1 || size.count == 3)
+            recipe.width = try num(size[0],1...256)
+            if size.count == 3 {
+                recipe.angle = try num(size[1],-360...360)
+                recipe.spacing = try num(size[2],0.25...4)
+            }
+            let pressured = w[4].components(separatedBy:",").count == 3
+            var points = [Vec2](), forces = [Double]()
+            for word in w.dropFirst(4) {
+                let v = try csv(word,pressured ? 3 : 2)
+                points.append(try Vec2(num(v[0]),num(v[1])))
+                if pressured { forces.append(try num(v[2],0...1)) }
+            }
+            return .stamp(StampInput(source:w[0],channel:channel,edge:edge,recipe:recipe,points:points,forces:forces))
         case .paint:
             try need((4...18).contains(w.count) && ["vector","visible","recolor"].contains(w[0]))
             guard let mode = VectorBucket.Mode(rawValue:w[0]) else { throw Problem.format }
@@ -301,6 +342,9 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         guard let op = try? decode(a) else { return nil }
         let frame:Int
         switch op {
+        case .profile(_,let value,_):
+            guard let value else { return nil }
+            frame = value
         case .seam(_,let v): frame = v[v.count/2].0
         case .parent(let v): frame = v[v.count/2].0
         case .blend(_,_,let f,let l,_,_),.effect(_,_,let f,let l,_,_,_,_): frame = (f+l)/2
@@ -345,14 +389,25 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             case let .ink(index,widths,colors):
                 let n = try ContourTools.pressure(layer(a.target).id,shape:index,widths:widths,colors:colors,in:&draft)
                 report = "写入 \(n) 个宽度和颜色节点"
-            case let .stamp(source,dark,width,color,points):
-                let dest = try layer(a.target), bitmap = try layer(source)
+            case let .profile(index,frame,knots):
+                let result = try ContourTools.pressureKnots(layer(a.target).id,shape:index,knots:knots,
+                                                             time:frame.map(time),in:&draft)
+                let target = frame.map { "第 \($0) 帧" } ?? "基准"
+                report = "\(target)笔锋 \(result.anchors) 点 · 沿线新增 \(result.added) 个可编辑锚点"
+            case let .stamp(input):
+                let dest = try layer(a.target), bitmap = try layer(input.source)
                 guard bitmap.kind == .image, bitmap.assetID != nil, dest.kind == .vector else { throw Problem.missing }
                 let raster = try MeshStage.Surface.snapshot(bitmap.id,in:src)
-                let texture = try ContourTools.texture(raster,dark:dark)
-                try VectorBrush.apply(layerID:dest.id,tip:.stamp,points:points,width:width,color:color,
-                                      texture:texture,time:t,in:&draft)
-                report = "从 \(source) 采样 8×8 印章"
+                var recipe = input.recipe
+                if let edge = input.edge {
+                    let stamp = try VectorBrush.ImageStamp(raster,channel:input.channel,edge:edge)
+                    recipe.imageStamp = stamp
+                    report = "从 \(input.source) 采样 \(stamp.columns)×\(stamp.rows) \(input.channel.title)印章"
+                } else {
+                    recipe.texture = try ContourTools.texture(raster,dark:input.channel == .dark)
+                    report = "从 \(input.source) 采样 8×8 印章"
+                }
+                try recipe.apply(layerID:dest.id,points:input.points,pressure:input.forces,time:t,in:&draft)
             case let .paint(mode,gap,seeds):
                 let id = try layer(a.target).id
                 var seen = Set<Int>()

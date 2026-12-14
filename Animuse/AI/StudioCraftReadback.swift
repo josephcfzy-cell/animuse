@@ -65,7 +65,8 @@ enum StudioCraftReadback {
                 let curve = stop.incoming?.hold == true ? "hold" : stop.easing.rawValue
                 return "\(stop.angle)°:\(stop.delta) \(curve)" + (stop.incoming?.window == nil ? "" : " [segment]")
             }.joined(separator:",")
-            var scope = track.property.paintTitle.map { " [整层" + $0 + "]" } ?? ""
+            let address = track.scope.map { $0.label + " · " } ?? "整层"
+            var scope = track.property.paintTitle.map { " [" + address + $0 + "]" } ?? ""
             if let optic = track.property.optic {
                 let status = optic.issue(p.camera.multiplane).map { "暂停：" + $0.localizedDescription } ?? "启用"
                 scope = " [相机" + optic.title + " " + optic.unit + " " + status + "]"
@@ -90,7 +91,13 @@ enum StudioCraftReadback {
         let values = points.prefix(20).enumerated().map { i, pt in
             "\(i):\(pt.ref.shape)/\(pt.ref.command)/\(pt.ref.role.rawValue)(\(pt.position.x),\(pt.position.y))"
         }.joined(separator:" ")
-        return "smart_shape \(StudioDiscovery.label(l.name)) 点号→形状/命令/类型(局部位置) 共 \(points.count) · " + values
+        let paint = art.shapes.prefix(12).enumerated().map { i,s in
+            let fill = s.gradient == nil ? "填色" : "色标×\(s.dialStopCount)"
+            let pen = s.ink != nil || (s.strokeHex != nil && s.strokeWidth > 0) ? " 有线" : ""
+            return "\(i):\(fill)\(pen)"
+        }.joined(separator:" ")
+        return "smart_shape \(StudioDiscovery.label(l.name)) 原稿形状(从0起) " + paint +
+            " · 点号→形状/命令/类型(局部位置) 共 \(points.count) · " + values
     }
     /// Local inspection only. Keep the planner's lightweight authored-state
     /// hints separate from playhead-dependent, fully evaluated measurements.

@@ -1425,6 +1425,9 @@ extension VectorArt {
         var inkSlots: Set<Int> = []
         // A liquid centreline becomes a fill but remains pen-coloured.
         var liquidPenSlots: Set<Int> = []
+        /// Map expanded ink strips and CSG outline slots back to the address
+        /// selected by the user. Non-expanded artwork uses the identity map.
+        var paintSources: [Int]? = nil
         func fillOnly() -> DrawingSlots {
             var copy = self
             for i in copy.art.shapes.indices {
@@ -1457,7 +1460,7 @@ extension VectorArt {
         var offsets: [Int] = []
         var inkSlots = Set<Int>(), penSlots = Set<Int>()
         for (i, shape) in source.shapes.enumerated() {
-            if order != nil { offsets.append(result.count) }
+            offsets.append(result.count)
             guard let p = shape.ink else {
                 if penSources.contains(i) { penSlots.insert(result.count) }
                 result.append(shape)
@@ -1480,7 +1483,13 @@ extension VectorArt {
         }
         offsets.append(result.count)
         let expanded = order.map { slots in slots.flatMap { offsets[$0]..<offsets[$0+1] } }
-        return DrawingSlots(art: VectorArt(shapes: result), order: expanded, inkSlots: inkSlots, liquidPenSlots:penSlots)
+        var sources = [Int]()
+        sources.reserveCapacity(result.count)
+        for i in source.shapes.indices {
+            sources.append(contentsOf:repeatElement(i,count:offsets[i+1]-offsets[i]))
+        }
+        return DrawingSlots(art: VectorArt(shapes: result), order: expanded, inkSlots: inkSlots,
+                            liquidPenSlots:penSlots, paintSources:sources)
     }
 }
 
@@ -2389,7 +2398,7 @@ extension VectorPointPose {
         }
         if layer.hasCurvers { slots.art = try field.art(slots.art) }
         if layer.hasSmartPaint {
-            slots.art = SmartPaint(layer,pose.dialRotations).grade(slots.art, pens:slots.inkSlots.union(slots.liquidPenSlots))
+            slots.art = SmartPaint(layer,pose.dialRotations).grade(slots.art, pens:slots.inkSlots.union(slots.liquidPenSlots), sources:slots.paintSources)
         }
         return slots
     }

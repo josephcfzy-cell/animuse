@@ -1,5 +1,6 @@
 """Check real host-encoded outputs from ANIMUSE_STUDIO_RUN_MP4=1, independent of Swift."""
 import array
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,7 @@ def run(*args):
 
 
 def verify(folder):
+    decoded = {}
     visuals = {}
     for version in (0, 1, 2):
         width, height = (224, 128) if version < 2 else (112, 64)
@@ -30,10 +32,15 @@ def verify(folder):
             assert len(pixels) == stride * n
             assert len({pixels[i:i+stride] for i in range(0, len(pixels), stride)}) >= 20, "unexpected static clip"
             frames.append(pixels)
-            if sound and index == 2:
+            decoded[version, index, "rgb"] = hashlib.sha256(pixels).digest()
+            if sound:
                 assert (int(sound[0]["sample_rate"]), sound[0]["channels"]) == (48000, 2)
                 pcm = array.array("h")
                 pcm.frombytes(run("ffmpeg", "-v", "error", "-i", url, "-map", "0:a:0", "-f", "s16le", "-"))
+                decoded[version, index, "pcm"] = hashlib.sha256(pcm).digest()
+                if index != 2:
+                    assert len(pcm) >= 48000 * 2
+                    continue
                 if sys.byteorder == "big":
                     pcm.byteswap()
                 assert len(pcm) >= 96000 * 2
@@ -48,9 +55,15 @@ def verify(folder):
     assert visuals[0] == visuals[1], "redo changed deterministic frames"
     print("PASS: 9 decoded views across initial, selective redo and muted 50% replay; "
           "all 288 frame visits and hard-cut pixels exact; the first clip is intentionally reused on redo.")
+    return decoded
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python3 StudioChatTests/verify_reviewed_mp4.py OUTPUT_DIRECTORY")
-    verify(Path(sys.argv[1]))
+    if len(sys.argv) != 2 and not (len(sys.argv) == 3 and sys.argv[2] == "--dispatch"):
+        raise SystemExit("usage: python3 StudioChatTests/verify_reviewed_mp4.py OUTPUT_DIRECTORY [--dispatch]")
+    folder = Path(sys.argv[1])
+    direct = verify(folder)
+    if len(sys.argv) == 3:
+        proposed = verify(folder / "dispatch")
+        assert len(direct) == 15 and direct == proposed, "local vs. tool-proposed RGB or PCM differs"
+        print("PASS: 576 decoded frame visits, 9 local/tool RGB pairs and 6 stereo PCM pairs identical.")

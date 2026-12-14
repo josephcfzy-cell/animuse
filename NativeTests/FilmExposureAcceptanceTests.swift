@@ -30,6 +30,19 @@ final class FilmExposureAcceptanceTests: XCTestCase {
         XCTAssertEqual(film[(48*320 + 160)*4+3], 255)
         XCTAssertEqual(film[0], 0)
         XCTAssertEqual(film[3], 0)
+        p.camera.exposure?.readout = 1
+        let downward = try pixels(p)
+        p.camera.exposure?.readout = -1
+        let upward = try pixels(p)
+        func alpha(_ bytes: [UInt8], _ row: Int) -> Int {
+            Int(bytes[(row * 320 + 142) * 4 + 3])
+        }
+        XCTAssertGreaterThan(alpha(downward,24), alpha(downward,70))
+        XCTAssertLessThan(alpha(upward,24), alpha(upward,70))
+        try FilmExposure.setHeld([l.id],in:&p)
+        XCTAssertEqual(try pixels(p), crisp)
+        try FilmExposure.setHeld([],in:&p)
+        p.camera.exposure?.readout = nil
         p.camera.exposure?.grain = 0.65
         let grain = try pixels(p)
         XCTAssertNotEqual(film, grain)

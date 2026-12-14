@@ -42,6 +42,7 @@ func physicsExchangeChecks() throws {
 }
 
 func officialCourseChecks(_ root: URL) throws {
+    try courseOrderEndChecks(root)
     let cases: [(String,Int,Int,Int,Bool)] = [
         ("Cans.moho",7,0,82,false), ("Cans_physics.moho",10,0,85,true),
         ("combi.moho",2,6,44,false), ("Kusi.moho",14,39,58,false)
@@ -100,6 +101,7 @@ private func patched(_ name: String, _ dest: String, _ edit: (inout Project) thr
 }
 
 func overlayChecks() throws {
+    try overlayOrderEndChecks()
     try patched("Koi","Reef") { p in
         let fish = p.layers.firstIndex { $0.name == "锦鲤" }!
         let eye = p.layers.firstIndex { $0.name == "眨眼" }!
@@ -156,7 +158,7 @@ func overlayChecks() throws {
     }
     refuse { $0.mohoOrigin = nil }
     refuse { $0.mohoOrigin = MediaIdentity(sha256:String(repeating:"0",count:64),bytes:p.mohoOrigin!.bytes) }
-    refuse { $0.duration += 1 }
+    refuse { $0.duration += 0.001 }
     refuse { $0.fps += 1 }
     refuse { $0.layers.swapAt(0,1) }
     refuse { $0.layers[0].art!.shapes[0].commands[0] = .move(.zero) }
@@ -206,4 +208,180 @@ func overlayPublic(_ root: URL, names: [String]) throws {
             print("PASS overlay \(name): same version + original structure; \(patch.receipt.preservedJSONBytes) source bytes retained")
         } catch { print("FAIL PUBLIC PATCH", name, error); throw error }
     }
+}
+
+private func swapSlots(_ p: inout Project, _ i: Int, _ j: Int) {
+    let slot = p.layers[i].order
+    p.layers[i].order = p.layers[j].order
+    p.layers[j].order = slot
+}
+
+private func courseOrderEndChecks(_ root: URL) throws {
+    for (name, left, right) in [("Cans","can6","can1"), ("Kusi","eyes","nose")] {
+        let url = root.appendingPathComponent(name+".moho")
+        let bytes = try Data(contentsOf:url)
+        var p = try MohoExchange.load(url).project
+        let a = p.layers.firstIndex { $0.name == left }!
+        let b = p.layers.firstIndex { $0.name == right }!
+        swapSlots(&p,a,b)
+        try p.extendProduction(frames:264)
+        let patch = try MohoOverlay.preview(p,original:url)
+        check(patch.receipt.changedValues == 2 && patch.receipt.changes.count == 2)
+        check(patch.receipt.preservedJSONBytes == patch.receipt.originalJSONBytes-3)
+        let output = work.appendingPathComponent("Private-"+name+"-order.moho")
+        try patch.output.bytes.write(to:output)
+        let copy = try MohoExchange.load(output).project
+        check(copy.layers[a].id == p.layers[b].id && copy.layers[b].id == p.layers[a].id)
+        check(copy.duration == 11 && copy.layers.count == p.layers.count)
+        let original = try Data(contentsOf:url)
+        check(bytes == original)
+        let second = try MohoOverlay.preview(copy,original:output)
+        check(second.receipt.changedValues == 0)
+        print("PASS W06 \(name) source slot swap + 240→264 frames, \(patch.receipt.preservedJSONBytes)/\(patch.receipt.originalJSONBytes) JSON bytes retained")
+    }
+    // A live physics world is not just a static group of shapes.
+    let physics = root.appendingPathComponent("Cans_physics.moho")
+    let base = try MohoExchange.load(physics).project
+    var changed = base
+    try changed.extendProduction(frames:300)
+    rejected { _ = try MohoOverlay.preview(changed,original:physics) }
+    changed = base
+    let children = changed.layers.indices.filter { changed.layers[$0].parentID == changed.layers[0].id }
+    check(children.count >= 2)
+    swapSlots(&changed,children[0],children[1])
+    rejected { _ = try MohoOverlay.preview(changed,original:physics) }
+}
+
+private func overlayOrderEndChecks() throws {
+    typealias Obj = MohoExchange.Object
+    let original = work.appendingPathComponent("PaperFlight.moho")
+    let source = try MohoExchange.prepared(Data(contentsOf:original)).1
+    let base = try MohoExchange.load(original).project
+    var p = base
+    swapSlots(&p,0,1)
+    swapSlots(&p,3,4)
+    let ordered = try MohoOverlay.preview(p,original:original)
+    check(ordered.receipt.changedValues == 2)
+    check(ordered.receipt.originalJSONBytes == ordered.receipt.preservedJSONBytes)
+    let copy = ordered.output.preview.project
+    check(copy.layers.map(\.id) == [1,0,2,4,3,5].map { p.layers[$0].id })
+    check(copy.layers[2].childIDs == [p.layers[4].id,p.layers[3].id])
+    try ordered.output.bytes.write(to:work.appendingPathComponent("SlotSwap.moho"))
+    try saveHTML(p,"SlotSwapTarget")
+    try saveHTML(copy,"SlotSwap")
+
+    // Non-1 start; the command names the new total, not a source frame.
+    // Mix nested and top-level reorders with a longer Unicode patch, a
+    // sampled channel in the extended tail and an unrecognised decimal.
+    var doc = source
+    var settings = doc["project_data"] as! Obj
+    settings["start_frame"] = 7
+    doc["project_data"] = settings
+    var rows = doc["layers"] as! [Obj]
+    rows[0]["unknown"] = "KEEPDECIMAL"
+    doc["layers"] = rows
+    let raw = String(decoding:try JSONSerialization.data(withJSONObject:doc,options:.prettyPrinted), as:UTF8.self)
+        .replacingOccurrences(of:"\"KEEPDECIMAL\"",with:"0.12345678901234567890123456789")
+    let url = work.appendingPathComponent("LongTail.mohoproj")
+    try Data(raw.utf8).write(to:url)
+    var mixed = try MohoExchange.load(url).project
+    check(mixed.duration == 90.0/24)
+    swapSlots(&mixed,0,1)
+    swapSlots(&mixed,3,4)
+    mixed.layers[0].name = "🌅 · 落日（收尾）"
+    mixed.layers[4].anim.x = track([(0,0),(89,10),(113,32)])
+    try mixed.extendProduction(frames:114)
+    let pack = work.appendingPathComponent("LongTail.animuse-pack")
+    try ProjectPack.save(mixed,audioURL:nil,to:pack)
+    let restored = try ProjectPack.load(Data(contentsOf:pack)).0
+    check(restored == mixed)
+    let patch = try MohoOverlay.preview(restored,original:url)
+    check(patch.receipt.changedValues == 7 && patch.receipt.sampledFrames == 114)
+    let result = patch.output.preview.project
+    check(result.duration == 114.0/24 && result.layers[1].name == mixed.layers[0].name)
+    near(result.layers[3].anim.x.value(at:113.0/24),32)
+    try patch.output.bytes.write(to:work.appendingPathComponent("LongTail.moho"))
+    let untouched = try String(contentsOf:url,encoding:.utf8)
+    check(untouched == raw)
+    try saveHTML(mixed,"LongTailTarget")
+    try saveHTML(result,"LongTail")
+
+    func rejectProject(_ edit:(inout Project)->Void) {
+        var q = base; edit(&q)
+        rejected { _ = try MohoOverlay.preview(q,original:original) }
+    }
+    rejectProject { $0.layers[0].order = 1 }
+    rejectProject { $0.layers[0].order = 100 }
+    rejectProject { swapSlots(&$0,0,3) }
+    rejectProject { swapSlots(&$0,0,5) } // spans a group
+    rejectProject { swapSlots(&$0,3,4); $0.layers[4].parentID = nil }
+    rejectProject { $0.duration = 3.5 }
+    rejectProject { $0.duration = 120.0+1/24.0 }
+    rejectProject { $0.duration = 4.0001 }
+    rejectProject { swapSlots(&$0,3,4); $0.layers[3].pivot = .zero }
+    let alternate = work.appendingPathComponent("Dependency.mohoproj")
+    func rejectDocument(_ change:(inout Obj)->Void, extending:Bool=false) throws {
+        var altered = source
+        change(&altered)
+        let bytes = try JSONSerialization.data(withJSONObject:altered)
+        try bytes.write(to:alternate)
+        var local = try MohoExchange.load(alternate).project
+        if extending { try local.extendProduction(frames:120) }
+        else { swapSlots(&local,3,4) }
+        rejected { _ = try MohoOverlay.preview(local,original:alternate) }
+        let unchanged = try Data(contentsOf:alternate)
+        check(bytes == unchanged)
+    }
+    for (key,value) in [("group_mask",1 as Any), ("depth_sort",true), ("distance_sort",true),
+                        ("layer_ordering",["type":"String","when":[0,10],"val":["","A|B"]] as Obj),
+                        ("layer_ref_fileref",["path":"ref.moho"]), ("timing_offset",1)] {
+        try rejectDocument({ doc in
+            var r = doc["layers"] as! [Obj]
+            r[2][key] = value
+            doc["layers"] = r
+        })
+    }
+    try rejectDocument({ doc in
+        var r = doc["layers"] as! [Obj]
+        var nested = r[2]["layers"] as! [Obj]
+        nested[0]["masking"] = 1
+        r[2]["layers"] = nested
+        doc["layers"] = r
+    })
+    try rejectDocument({ $0["opaque_channel"] = ["when":[0,97],"val":[0,1]] },extending:true)
+    try rejectDocument({ $0["opaque_channel"] = ["when":[false],"val":[0]] },extending:true)
+    try rejectDocument({ $0["documentviewstate"] = ["DocState_playEnd":95] },extending:true)
+    try rejectDocument({ doc in
+        var data = doc["project_data"] as! Obj
+        data["soundtrack"] = "ignored.aiff"
+        doc["project_data"] = data
+    },extending:true)
+    let sw = work.appendingPathComponent("SwitchStudy.moho")
+    var switched = try MohoExchange.load(sw).project
+    let switchGroup = switched.layers.first { $0.kind == .switchLayer && $0.childIDs.count > 1 }!
+    let ids = switchGroup.childIDs.compactMap { switched.layerIndex($0) }
+    swapSlots(&switched,ids[0],ids[1])
+    rejected { _ = try MohoOverlay.preview(switched,original:sw) }
+
+    let json = Data(#"{"a":[{"n":1.200000000000000000003},  {"n":2}],"b":42}"#.utf8)
+    let lexical = MohoSplice(json)
+    try lexical.reorder(["a"],sourceIndices:[1,0])
+    try lexical.replace(["a","1","n"],222)
+    let reordered = String(decoding:try lexical.finish(),as:UTF8.self)
+    check(reordered == #"{"a":[{"n":222},  {"n":1.200000000000000000003}],"b":42}"#)
+    for order in [[0,0],[0,1],[1,2],[1,0,2],[-1,0],[1]] {
+        rejected {
+            let bad = MohoSplice(json)
+            try bad.reorder(["a"],sourceIndices:order)
+            _ = try bad.finish()
+        }
+    }
+    for input in [#"{"a":[{},{"script":"unsafe"}]}"#, #"{"a":[{"x":1,"\u0078":2},{}]}"#] {
+        rejected {
+            let bad = MohoSplice(Data(input.utf8))
+            try bad.reorder(["a"],sourceIndices:[1,0])
+            _ = try bad.finish()
+        }
+    }
+    print("PASS W06 two nested permutations, new name + 114 sampled frames (source 7…120); strict invalid slots/dependencies/hidden keys refused")
 }

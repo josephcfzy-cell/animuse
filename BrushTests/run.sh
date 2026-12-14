@@ -9,7 +9,7 @@ sed -n '/^import Foundation$/,/^}$/p' PointGroupTests/run.sh | sed '$d' > "$scra
 awk '/^    func mutate\(label:/ { on=1 } on { print } on && /^    }/ { exit }' Animuse/App/AppModel.swift >> "$scratch/main.swift"
 awk '/^    func toolBegan/ {on=1} /^    \/\/ MARK: - Weight brush/ {exit} on {print}' Animuse/App/AppModel+Tools.swift >> "$scratch/main.swift"
 echo '}' >> "$scratch/main.swift"
-cat BrushTests/Checks.swift BrushTests/Crescent.swift BrushTests/Freehand.swift >> "$scratch/main.swift"
+cat BrushTests/Checks.swift BrushTests/Crescent.swift BrushTests/Freehand.swift BrushTests/ImageStamp.swift >> "$scratch/main.swift"
 "${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 \
    Animuse/App/{AppModel,AppModel+Tools,AppModel+VectorBrush}.swift Animuse/UI/{CanvasOverlay,ToolStrip,BrushShelf,VectorBrushInput}.swift \
    NativeTests/VectorBrushAcceptanceTests.swift UITests/BrushShelfUITests.swift

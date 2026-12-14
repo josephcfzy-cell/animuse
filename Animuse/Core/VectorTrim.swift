@@ -106,16 +106,21 @@ enum VectorTrim {
             let first = affected[0], last = affected[1]
             var styleA = art.shapes[first], styleB = art.shapes[last]
             styleA.commands = []; styleB.commands = []
-            if styleA == styleB, let a = groups[first], let b = groups[last],
+            let controlled = p.layers[index].smartChannels?.contains { t in
+                t.scope?.shape == first || t.scope?.shape == last
+            } == true
+            if !controlled, styleA == styleB, let a = groups[first], let b = groups[last],
                let joined = join(a,b) {
                 groups[first] = joined
                 groups[last] = []
             }
         }
         var shapes = [VectorShape](), changed = 0
+        var slots = [Int:Int]()
         for (k,var s) in art.shapes.enumerated() {
+            slots[k] = shapes.count
             if !touched.contains(k) { shapes.append(s); continue }
-            guard let parts = groups[k], !parts.isEmpty else { changed += 1; continue }
+            guard let parts = groups[k], !parts.isEmpty else { slots[k] = nil; changed += 1; continue }
             var stream = [PathCommand](), previous:BucketCurve?, start:Vec2?
             for c in parts {
                 if previous?.b != c.a || previous?.path != c.path {
@@ -132,6 +137,7 @@ enum VectorTrim {
         }
         guard !shapes.isEmpty, changed > 0 else { throw Problem.trim }
         let edited = VectorArt(shapes:shapes)
+        try p.layers[index].remapPaintScopes { slots[$0] }
         p.layers[index].art = edited
         p.layers[index].bounds = edited.bounds
         return changed

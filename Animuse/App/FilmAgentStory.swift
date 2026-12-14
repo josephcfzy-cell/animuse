@@ -10,7 +10,7 @@ enum FilmAgentStory {
     }
 
     static func length(_ request: DirectorRequest) -> Int {
-        let text = request.brief.lowercased()
+        let text = ((try? VoicePlan.parse(request.brief).story) ?? request.brief).lowercased()
         if let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
             let value = String(text[range]).replacingOccurrences(of:"两",with:"二")
             let digits = Array("零一二三四五六七八九")
@@ -45,25 +45,191 @@ enum FilmAgentStory {
         !muted(brief) && !["不要配乐","不要背景音乐","不加配乐","不加音乐","无配乐","no music","without music"].contains(where:brief.lowercased().contains)
     }
 
-    /// Only the user's explicitly marked line is synthesized. Never turn model output
-    /// into a remote billing instruction or implicitly send it to a speech provider.
-    static func narration(_ brief:String) throws -> String? {
-        guard !muted(brief) else { return nil }
-        let pattern = #"(?:旁白|配音|narration)\s*[:：]\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)"|([^\n；;]+))"#
-        guard let expression = try? NSRegularExpression(pattern:pattern,options:[.caseInsensitive]),
-              let match = expression.firstMatch(in:brief,range:NSRange(brief.startIndex...,in:brief)) else { return nil }
-        if brief.contains("小米配音") || brief.lowercased().contains("mimo") {
-            throw DirectionFailure("小米配音需单独确认，未发出配音请求。请先生成画面，或改用「旁白：…」在本机朗读。")
-        }
-        for i in 1..<match.numberOfRanges {
-            guard let r = Range(match.range(at:i),in:brief) else { continue }
-            let line = brief[r].trimmingCharacters(in:.whitespacesAndNewlines)
-            guard !line.isEmpty, line.count <= 110, line.utf8.count <= 660 else {
-                throw DirectionFailure("请将旁白缩短到 110 字以内。")
+    /// Parse before the first planner request. Only this explicit user field can
+    /// request speech. Never use a role name or a model reply as a paid directive.
+    /// Keeping the spoken line out of the visual brief also prevents "30 秒"/
+    /// "静音"/character names inside dialogue from changing the film.
+    struct VoicePlan {
+        let story: String
+        var line: String?
+        var miMo = false
+        var lead = false
+
+        private static let provider = #"(?:小米\s*(?:mimo)?|(?<![a-z])(?:xiaomi\s+)?mimo(?![a-z]))"#
+        private static let cue = #"(主角台词|主角说|台词|旁白|配音|narration|voiceover|dialogue|tts)\s*[:：]\s*"#
+
+        static func parse(_ text: String) throws -> Self {
+            let example = DirectionFailure("请只写一句带引号的台词，例如「小米旁白：“一路有光。”」或「主角台词：“出发！”」。")
+            let name = try NSRegularExpression(pattern:cue,options:[.caseInsensitive])
+            let hits = name.matches(in:text,range:NSRange(text.startIndex...,in:text))
+            let explicit = provider + #"\s*(?:的\s*)?(?:配音|旁白|主角|台词|tts|narration|dialogue|voiceover)"#
+            guard let field = hits.first, let label = Range(field.range(at:1),in:text),
+                  let tag = Range(field.range,in:text) else {
+                if text.range(of:explicit,options:[.regularExpression,.caseInsensitive]) != nil ||
+                    text.range(of:#"(?<![a-z])mimo(?![a-z])"#,options:[.regularExpression,.caseInsensitive]) != nil {
+                    throw example
+                }
+                return .init(story:text)
             }
-            return line
+            guard hits.count == 1 else { throw example }
+            let tail = text[tag.upperBound...]
+            guard let first = tail.first else { throw example }
+            let close: [Character:Character] = ["「":"」", "『":"』", "“":"”", "\"":"\""]
+            let line: String, next: String.Index
+            if let closing = close[first] {
+                let rest = tail.dropFirst()
+                guard let end = rest.firstIndex(of:closing) else { throw example }
+                line = rest[..<end].trimmingCharacters(in:.whitespacesAndNewlines)
+                next = text.index(after:end)
+            } else {
+                next = tail.firstIndex(where:{ "\n；;".contains($0) }) ?? text.endIndex
+                line = tail[..<next].trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            let before = String(text[..<tag.lowerBound])
+            let after = String(text[next...])
+            let withoutLine = before + " " + after
+            // A mention inside the spoken line is not a choice of provider.
+            // Require adjacency or a standalone request (e.g. 用小米配音，主角台词：…).
+            let selector = #"(?:请\s*)?(?:使用|启用|改用|采用|用|with\s+|use\s+)?"# + provider +
+                #"(?:\s*的)?(?:\s*(?:配音|旁白|语音合成|TTS|narration|voiceover))?"#
+            let options: String.CompareOptions = [.regularExpression,.caseInsensitive]
+            let marked = before.range(of:selector + #"\s*$"#,options:options) != nil ||
+                withoutLine.range(of:explicit,options:options) != nil ||
+                withoutLine.range(of:#"(?:使用|启用|改用|采用|用|with\s+|use\s+)"# + provider,options:options) != nil
+            guard before.range(of:#"(?:不要|不用|别|不加|取消|不要加|without|no)\s*(?:系统|本机|本地)?\s*$"#,
+                               options:options) == nil else { throw example }
+            let role = text[label].lowercased()
+            let lead = ["主角说","主角台词","台词","dialogue"].contains(role)
+            if marked {
+                guard close[first] != nil else { throw example }
+                let negated = #"(?:不|别|禁止|无需|拒绝|禁用|取消|不要|without\b|not\b|no\b)[^，,。；;\n]{0,10}"# + provider
+                guard withoutLine.range(of:negated,options:options) == nil,
+                      withoutLine.range(of:#"(?:本机|系统|本地|device|system)\s*(?:语音|配音|旁白|tts)?\s*(?:$|[,，。；;])"#,options:options) == nil else {
+                    throw DirectionFailure("配音服务要求冲突，未发送请求。请选本机旁白或小米配音。")
+                }
+            } else if role == "tts" || withoutLine.range(of:#"(?<![a-z])mimo(?![a-z])|云端配音|云端旁白"#,options:options) != nil {
+                throw example
+            }
+            let story = (marked ? withoutLine.replacingOccurrences(of:selector,with:" ",options:options) : withoutLine)
+                .trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。；;")))
+            guard !line.isEmpty, line.count <= 110, line.utf8.count <= 660,
+                  line.rangeOfCharacter(from:.controlCharacters) == nil,
+                  line.range(of:#"[\u202A-\u202E\u2066-\u2069]"#,options:.regularExpression) == nil else {
+                throw DirectionFailure("请写 1–110 字的单行台词，不含控制字符。")
+            }
+            guard !FilmAgentStory.muted(story) else {
+                throw DirectionFailure("静音和配音不能同时使用，请移除其中一个。")
+            }
+            return .init(story:story,line:line,miMo:marked,lead:lead)
         }
-        return nil
+    }
+
+    static func requiresOffline(_ brief:String) -> Bool {
+        DirectorRequest.requestsLocalOnly(brief) ||
+            brief.range(of:#"离线|只用本地|仅本地|本地生成|本地完成|只在本机|仅本机|不上传|别上传|不上云|不走云端|不开网络|不用网络|不发云端|不要云端|\boffline\b|\bwithout (?:cloud|internet|network)\b"#,
+                        options:[.regularExpression,.caseInsensitive]) != nil
+    }
+
+    /// Narration is off-camera. Only explicit lead dialogue asks for a mouth;
+    /// reject an ambiguous or unsupported rig before asking for paid synthesis.
+    static func prepareSpeaker(_ name:String?, localLead:Bool, device:Bool,
+                               drawnMouths:[[VectorShape]]?, in p:inout Project) throws -> UUID {
+        let unavailable = DirectionFailure("主角没有可用的口型切换层。请换用带 mouth 标记的角色，或改写为「旁白：…」。")
+        guard let name else { throw unavailable }
+        let actor = p.layers.firstIndex { $0.kind == .group && $0.name == name && $0.parentID == nil && $0.order == 30 }
+        let builtIn = localLead && ["机器人","小狐狸","小兔","小猫"].contains(name)
+        if builtIn || drawnMouths != nil {
+            guard let actor, let i = p.layers.firstIndex(where:{ $0.parentID == p.layers[actor].id &&
+                $0.kind == .vector && $0.name == name + " · 头" }),
+                let slot = p.layers[actor].childIDs.firstIndex(of:p.layers[i].id) else { throw unavailable }
+            var head = p.layers[i]
+            let mouths: [[VectorShape]]
+            if let drawnMouths {
+                mouths = drawnMouths
+            } else if name == "机器人" {
+                mouths = [1.5,3.0,5.0,7.0].map { height in
+                    let path = Shapes.roundedRect(Rect(minX:63,minY:-321-height,maxX:102,maxY:-321+height),radius:height)
+                    return [VectorShape(fillHex:"#145366",commands:path),
+                            VectorShape(fillHex:"#8DFBE6",commands:Shapes.ellipse(center:Vec2(82,-321),rx:15,ry:height*0.65))]
+                }
+            } else {
+                // Separate the original profile's smile from its cheek so there
+                // is no closed-mouth line visible behind the other three poses.
+                guard var art = head.art, let smile = art.shapes.last,
+                      smile.fillHex.uppercased().hasSuffix("7E3A32") else { throw unavailable }
+                art.shapes.removeLast()
+                head.art = art
+                mouths = [[smile]] + [
+                    "643032 M83 -332 Q107 -321 131 -346 Q111 -311 83 -332 Z",
+                    """
+                    462333 M82 -333 Q106 -322 132 -347 Q110 -301 82 -333 Z
+                    ED967D M95 -325 Q106 -328 117 -327 Q107 -317 95 -325 Z
+                    """,
+                    """
+                    3A2133 M80 -334 Q105 -324 132 -347 Q111 -295 80 -334 Z
+                    FBD7BB M89 -332 Q113 -328 127 -343 Q113 -326 91 -330 Z
+                    ED806D M92 -322 Q108 -328 117 -325 Q106 -313 92 -322 Z
+                    """
+                ].map { DirectorPart("口型",0,0,$0).art.shapes }
+            }
+            guard mouths.count == 4, mouths.allSatisfy({ !$0.isEmpty }) else { throw unavailable }
+            // Keep one editable transform above the face and switch: user edits
+            // to a head turn must carry all four cels, not just today's pose.
+            var face = Layer(name:name + " · 面部",kind:.group,parentID:head.parentID,order:head.order,
+                             pivot:head.pivot,bounds:head.bounds,tags:[LinkedScene.stackTag],anim:head.anim)
+            head.parentID = face.id
+            head.anim = .init()
+            var mouth = Layer(name:name + " · 口型",kind:.switchLayer,parentID:face.id,order:head.order+1,
+                              bounds:VectorArt(shapes:mouths.flatMap { $0 }).bounds,tags:["mouth","face"])
+            let labels = ["闭合","微张","开口","大开口"]
+            for (j,shapes) in mouths.enumerated() {
+                var cel = DirectorStage.vector(name + " · " + labels[j],shapes,mouth.order)
+                cel.parentID = mouth.id
+                mouth.childIDs.append(cel.id)
+                p.layers.append(cel)
+            }
+            face.childIDs = [head.id,mouth.id]
+            p.layers[actor].childIDs[slot] = face.id
+            p.layers[i] = head
+            p.layers.append(contentsOf:[face,mouth])
+            return mouth.id
+        }
+        let members = actor.map { Set(p.descendants(ofLayer:p.layers[$0].id)) } ?? []
+        let targets = p.layers.filter { (device || members.contains($0.id)) &&
+            $0.kind == .switchLayer && $0.tags.contains("mouth") }
+        guard targets.count == 1, let mouth = targets.first, mouth.childIDs.count >= 2,
+              mouth.visible, mouth.anim.switchIndex.isDiscrete, !mouth.anim.switchIndex.isMuted else { throw unavailable }
+        // Before paid synthesis, verify the authored switch can actually show
+        // every required shape. A smart driver or hidden parent may override it.
+        guard let i = p.layers.firstIndex(where:{ $0.id == mouth.id }) else { throw unavailable }
+        var probe = p
+        for (n,id) in mouth.childIDs.prefix(4).enumerated() {
+            try Task.checkCancellation()
+            probe.layers[i].anim.switchIndex.keys = [Keyframe(time:0,value:Double(n),easing:.linear)]
+            let pose = Pose(project:probe,time:0)
+            guard let active = pose.activeSwitchChild(mouth), active.id == id, pose.isVisible(active) else {
+                throw unavailable
+            }
+        }
+        return mouth.id
+    }
+
+    static func applySpeech(_ levels:[Int], target:UUID, to p:inout Project) throws {
+        let clock = p.frameClock
+        guard let first = levels.firstIndex(where:{ $0 > 0 }), let last = levels.lastIndex(where:{ $0 > 0 }) else {
+            throw DirectionFailure("人声过轻，无法生成口型。")
+        }
+        // Preserve every imported key outside the actual take. End with a
+        // closed frame if space allows, then restore the pre-existing pose.
+        let start = max(0,first-1), end = min(levels.count,last+2)
+        guard MouthTrack.apply(levels:Array(levels[start..<end]),clock:clock,to:&p,offset:clock.seconds(start),
+                               overlay:true,targetID:target),
+              let mouth = p.layer(target) else { throw DirectionFailure("主角口型轨道不可写。") }
+        // An existing smart-bone or hidden branch may override a switch.
+        let frame = levels.firstIndex(of:3) ?? first
+        let pose = Pose(project:p,time:clock.seconds(frame))
+        guard let selected = pose.activeSwitchChild(mouth), selected.id == mouth.childIDs[min(levels[frame],mouth.childIDs.count-1)],
+              pose.isVisible(selected) else { throw DirectionFailure("主角口型不可见或被其他动作覆盖。") }
     }
 
     static func setting(_ text:String) -> String {

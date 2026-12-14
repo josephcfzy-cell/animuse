@@ -1240,6 +1240,9 @@ public struct Layer: Codable, Hashable, Identifiable {
     }
     var psdArchive: PSDArchive?
     var production: LayerProduction?
+    /// Local animation samples at the output frame instead of the shutter ray.
+    /// On the layer so copying/deleting a layer never leaves orphan camera IDs.
+    var holdLocalShutter: Bool?
     public var anim: LayerAnimation
     public var text: TextSpec?
     public var particle: ParticleSettings?
@@ -1506,14 +1509,45 @@ struct FilmExposure: Codable, Hashable {
     }
     // nil uses the original box shutter and preserves old encodings.
     var profile: Profile? = nil
+    /// Top-to-bottom sensor readout in frame units; negative scans upwards.
+    /// Nil keeps the old global-shutter sample positions bit-for-bit.
+    var readout: Double? = nil
+    var scanTitle: String {
+        guard let readout, readout != 0 else { return "全局快门" }
+        return (readout > 0 ? "向下扫描 " : "向上扫描 ") + String(abs(readout)) + " 帧"
+    }
+
+    static func heldIDs(in p: Project) -> Set<UUID> {
+        Set(p.layers.lazy.filter { $0.holdLocalShutter == true }.map(\.id))
+    }
+
+    static func editableLayers(in p: Project) -> [Layer] {
+        let linked = Set(p.linkedSceneList.flatMap { $0.layers.values })
+        return p.layers.filter { !linked.contains($0.id) && $0.sourceSample == nil &&
+            !$0.tags.contains("animuse:mesh-frame") && $0.jointPatch == nil }
+    }
+
+    /// Only change local layers. A referenced source can already have a
+    /// shutter hold; an unrelated edit must preserve it, not detach it.
+    @discardableResult static func setHeld(_ ids: Set<UUID>, in p: inout Project) throws -> Bool {
+        let edited = ids.symmetricDifference(heldIDs(in: p))
+        guard !edited.isEmpty else { return false }
+        guard edited.isSubset(of: Set(editableLayers(in: p).map(\.id))) else { throw Problem.layer }
+        for i in p.layers.indices where edited.contains(p.layers[i].id) {
+            let id = p.layers[i].id
+            p.layers[i].holdLocalShutter = ids.contains(id) ? true : nil
+        }
+        return true
+    }
 
     var active: Bool { angle > 0 || grain > 0 }
 
     enum Problem: LocalizedError {
-        case invalid, time, frame, budget
+        case invalid, time, frame, budget, layer
         var errorDescription: String? {
             switch self {
-            case .invalid: return "快门角度应为 0…360°、采样 2…16、颗粒 0…1、种子 0…2147483647、相位 −0.5…0.5 帧。"
+            case .invalid: return "快门角度应为 0…360°、采样 2…16、颗粒 0…1、种子 0…2147483647、相位 −0.5…0.5 帧。扫描仅用于非零角度，范围 −1…1 帧。"
+            case .layer: return "请在源工程编辑引用层或选择可独立编辑的本地图层。"
             case .time: return "快门需要有效的时间、时长和帧率。"
             case .frame: return "无法取得完整的快门采样帧。"
             case .budget: return "快门和颗粒单帧最多支持 9,437,184 像素，请缩小输出尺寸。"
@@ -1524,7 +1558,8 @@ struct FilmExposure: Codable, Hashable {
     func validate() throws {
         guard (0...360).contains(angle), (2...16).contains(samples),
               (0...1).contains(grain), (0...2_147_483_647).contains(seed),
-              (-0.5...0.5).contains(phase) else { throw Problem.invalid }
+              (-0.5...0.5).contains(phase), (-1...1).contains(readout ?? 0),
+              angle > 0 || (readout ?? 0) == 0 else { throw Problem.invalid }
     }
 
     @discardableResult func apply(to project: inout Project) throws -> Bool {
@@ -1616,6 +1651,12 @@ public struct CameraAnimation: Codable, Hashable {
     /// Nil preserves both legacy camera JSON and the single-pass renderer.
     var exposure: FilmExposure?
     var subjectCues: [SubjectCameraCue]?
+    // Set only on an offline sample copy. Never read this clock from a
+    // document or write it to one, even if a render callback encodes it.
+    var exposureFrameTime: Double?
+    private enum CodingKeys: String, CodingKey {
+        case smartChannels, zoom, x, y, useTrackCenter, multiplane, exposure, subjectCues
+    }
     public init() {}
     public var isEmpty: Bool {
         let animatedFocus = multiplane?.enabled == true && (multiplane?.focus.isEmpty == false || multiplane?.photoDefocus?.irisStops?.isEmpty == false)

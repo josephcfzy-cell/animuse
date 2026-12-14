@@ -36,7 +36,7 @@ sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift S
 sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
 sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift)
 sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"
-sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift StudioChatTests/StudioRun.swift
+sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift
           Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift)
 if [[ "${ANIMUSE_STUDIO_RUN_MP4:-0}" == 1 ]]; then
   # Optional integration: same production queue and saved-project reader,
@@ -66,6 +66,7 @@ sources+=(StudioChatTests/HoldFrames18.swift StudioChatTests/Freehand19.swift)
 sources+=(InkStrokeTests/Flow21.swift StudioChatTests/InkFlow21.swift)
 sources+=(StudioChatTests/Pose19.swift PlaybackAppearanceTests/MirrorFixture.swift Animuse/App/AppModel+PoseReflect.swift)
 sources+=(SubjectCameraTests/Projected.swift)
+sources+=(SmartShapeTests/ScopedFixture25.swift StudioChatTests/ScopedAI25.swift)
 sources+=(SmartShapeTests/LensFixture.swift StudioChatTests/SmartLens21.swift Animuse/App/AppModel+SmartDial.swift)
 sources+=(MeshSceneTests/UVFixture.swift)
 sources+=(MeshSceneTests/ProjectCameraFixture.swift StudioChatTests/ProjectCamera19.swift)

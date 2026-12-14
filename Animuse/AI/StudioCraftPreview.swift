@@ -58,10 +58,13 @@ extension StudioCraft {
                 return "驱动骨 \(a.switchTo) · \(a.rotate)° · 相机\(optic.title) (\(a.shape)) 叠加 \(a.value)\(optic.unit) · \(a.ease) · 保留镜头键" + (result == "ok" ? "" : " · " + result)
             }
             if let name = SmartProperty(rawValue:a.shape)?.paintTitle {
-                return "驱动骨 \(a.switchTo) · \(a.rotate)° · 整层\(name) (\(a.shape)) 增量 \(a.value) · \(a.ease) · 不改共享样式"
+                let address = Self.paintScope(a.text).map { $0.label + " · " } ?? "整层"
+                return "驱动骨 \(a.switchTo) · \(a.rotate)° · \(address)\(name) (\(a.shape)) 增量 \(a.value) · \(a.ease) · 不改共享样式"
             }
             return "驱动骨 \(a.switchTo) · \(a.rotate)° · \(a.shape) 叠加 \(a.value) · \(a.ease)"
-        case .removeChannel: return "只移除 \(a.switchTo) → \(a.shape) 在 \(a.rotate)° 的增量"
+        case .removeChannel:
+            let scope = Self.paintScope(a.text).map { $0.label + " · " } ?? ""
+            return "只移除 \(a.switchTo) → \(scope)\(a.shape) 在 \(a.rotate)° 的增量"
         case .styleNew: return "\(a.target) · \(a.text) · 仅存入工程样式库"
         case .styleUpdate: return "\(a.target) · \(a.text) · 同步所有关联属性（含隐藏图层）· \(result)"
         case .styleRename: return "\(a.target) → \(a.switchTo) · 保留全部引用"

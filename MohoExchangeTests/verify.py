@@ -216,7 +216,7 @@ if os.getenv("MOHO_PIXELS") == "1":
 if os.getenv("MOHO_QA"):
     qa = Path(os.environ["MOHO_QA"])
     qa.mkdir(exist_ok=True, parents=True)
-    for key in ("Reef","Orbit","Relay","RelayEdit","RelayBound","RelayAuthored"):
+    for key in ("Reef","Orbit","Relay","RelayEdit","RelayBound","RelayAuthored","SlotSwap","SlotSwapTarget","LongTail","LongTailTarget"):
         for path in work.glob(key+".*"):
             shutil.copyfile(path,qa / path.name)
     for path in work.glob("Helio.*"):

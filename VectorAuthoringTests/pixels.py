@@ -50,6 +50,37 @@ with sync_playwright() as p:
     assert len(silhouettes) > 28, len(silhouettes)
     print("PASS HTML player:",2*fps+1,"frames, distinct silhouettes",len(silhouettes),", 4 SVG comparisons")
     player.close()
+    # The actual saved two-anchor stroke should have a visible peak at 50%
+    # arc length. Check the authored ramps, temporal interpolation, and three
+    # independent SVG stills, not just the number of generated anchors.
+    tip = browser.new_page(viewport={"width":480,"height":256}, offline=True)
+    tip.goto((root/"D09-Profile.html").as_uri())
+    tip.add_style_tag(content="#play {visibility:hidden!important} html,body {background:transparent!important}")
+    def stroke_probe(page):
+        frame = Image.open(io.BytesIO(page.screenshot(animations="disabled",omit_background=True))).convert("RGBA")
+        def diameter(x):
+            return sum(frame.getpixel((x,y))[3] >= 128 for y in range(80,176))
+        widths = [sorted(diameter(v) for v in range(x-2,x+3))[2] for x in (96,240,384)]
+        return widths, frame.getpixel((240,128))
+    def verify(profile,f):
+        widths,rgba = profile
+        expected = [14,50-40*f/24,18]
+        assert max(abs(a-b) for a,b in zip(widths,expected)) <= 2, (f,widths,expected)
+        color = [0,255*(1-f/24),255*f/24]
+        assert max(abs(a-b) for a,b in zip(rgba,color)) <= 12 and rgba[3] >= 230, (f,rgba,color)
+    markers = {}
+    for f in range(25):
+        tip.evaluate("n => window.Animuse.render(n)", f)
+        profile = stroke_probe(tip)
+        verify(profile,f)
+        if f in (0,12,24): markers[f] = profile
+    for f in (0,12,24):
+        tip.goto((root/f"D09-Profile-{f}.svg").as_uri())
+        profile = stroke_probe(tip)
+        verify(profile,f)
+        assert profile[0] == markers[f][0], (f,profile,markers[f])
+    print("PASS D09 HTML 25 frames + SVG 3 stills, measured widths and center colors:",markers)
+    tip.close()
     browser.close()
 
 def diff(a,b):

@@ -29,6 +29,18 @@ def main(stage):
                        hostPath="sendChat -> review -> commit -> undo/redo -> pack -> overlay -> reopen")
         receipts.append(receipt)
     if receipts:
+        from zipfile import ZipFile
+        with ZipFile(root / "Kusi.moho") as z:
+            expected = json.loads(z.read("Project.mohoproj"))
+        children = expected["layers"][0]["layers"][6]["layers"]
+        assert [l["name"] for l in children] == ["head ears", "eyes", "nose", "hair top"]
+        children[1], children[2] = children[2], children[1]
+        assert expected["project_data"]["end_frame"] == 240
+        expected["project_data"]["end_frame"] = 264
+        with ZipFile(staging / "Private-Kusi-order.moho") as z:
+            assert z.testzip() is None and z.namelist() == ["Project.mohoproj"]
+            assert json.loads(z.read("Project.mohoproj")) == expected
+        print("PASS W06 AI→native Kusi: independent complete JSON comparison, only head sibling swap + end_frame changed")
         if "ANIMUSE_PERFORMANCE_EVIDENCE" in os.environ:
             path = Path(os.environ["ANIMUSE_PERFORMANCE_EVIDENCE"]) / "PointRig-native.json"
             path.write_text(json.dumps(receipts, indent=2) + "\n")

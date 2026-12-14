@@ -9,6 +9,7 @@ extension StudioChatTests {
         let env = ProcessInfo.processInfo.environment
         let course = URL(fileURLWithPath:env["MOHO_COURSE_FIXTURES"]!,isDirectory:true)
         let scratch = URL(fileURLWithPath:env["TMPDIR"]!,isDirectory:true)
+        try await mohoOrderAndEnd(course:course,scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
             ("combi", "combi#2", "B5", "B3,B1", 4, [2,0])
@@ -61,6 +62,57 @@ extension StudioChatTests {
             if failures.count == count {
                 print("PASS W06 AI→native \(name): sendChat → review → commit → undo/redo → pack → original overlay → .moho reopen; 2 parents + Flexi, no model file access")
             }
+        }
+    }
+
+    /// Keep the existing exact command grammars. The model stages project
+    /// edits only; the human-selected original is supplied after approval.
+    @MainActor private static func mohoOrderAndEnd(course:URL,scratch:URL) async throws {
+        let count = failures.count
+        let source = course.appendingPathComponent("Kusi.moho")
+        let original = try MohoExchange.load(source).project
+        let bytes = try MohoExchange.readSource(source)
+        let label = "W06 Kusi layer order + tail"
+        let vm = AppModel()
+        vm.project = original
+        let request = "调整层序 nose 下移；延长片长 264帧"
+        await vm.sendChat(request)
+        guard let initial = vm.pendingStudioReview else { check(false,label+" missing review"); return }
+        check(initial.plan.actions.map(\.preset) == ["layer_order","extend_reel"], label+" exact tools")
+        check(vm.project == original && !vm.history.canUndo,label+" only previewed")
+        vm.finishStudioReview(initial,apply:false)
+        check(vm.project == original && !vm.history.canUndo,label+" cancelled")
+        await vm.sendChat(request)
+        guard let approved = vm.pendingStudioReview else { check(false,label+" no second review"); return }
+        vm.finishStudioReview(approved,apply:true)
+        let edited = vm.project
+        let eyes = original.layers.first { $0.name == "eyes" }!
+        let nose = original.layers.first { $0.name == "nose" }!
+        check(edited.layer(nose.id)?.order == eyes.order && edited.layer(eyes.id)?.order == nose.order,
+              label+" exact same-parent swap")
+        check(edited.duration == 11 && vm.history.undoStack.count == 1,label+" one atomic commit")
+        check(vm.lastStudioReceipt?.tools == ["layer_order","extend_reel"],label+" receipt")
+        check(vm.exportRequests.isEmpty && vm.imported.isEmpty && vm.lookupCount == 0,
+              label+" no file or network side effects")
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,label+" undo")
+        guard let redone = vm.history.redo(current:vm.project,time:0)?.0, redone == edited else {
+            check(false,label+" redo"); return
+        }
+        let pack = scratch.appendingPathComponent("Private-Kusi-order.animuse-pack")
+        try ProjectPack.save(redone,audioURL:nil,to:pack)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        check(reopened == edited,label+" pack round-trip")
+        let preview = try MohoOverlay.preview(reopened,original:source)
+        check(preview.receipt.changedValues == 2 && preview.receipt.changes.count == 2,label+" two exact edits")
+        let url = scratch.appendingPathComponent("Private-Kusi-order.moho")
+        try preview.output.bytes.write(to:url,options:.withoutOverwriting)
+        let copy = try MohoExchange.load(url).project
+        check(copy.duration == 11 && copy.layer(nose.id)?.order == eyes.order &&
+              copy.layer(eyes.id)?.order == nose.order,label+" native readback")
+        check(try MohoExchange.readSource(source) == bytes,label+" original unchanged")
+        if failures.count == count {
+            print("PASS W06 Kusi: sendChat → decline → sendChat → approve one swap + 240→264 frames → undo/redo → pack → verified .moho copy")
         }
     }
 }

@@ -26,6 +26,9 @@ final class AppModel {
     var pose:Pose { Pose(project:project,time:currentTime) }
     var selectedLayer:Layer? { if case let .layer(id) = selection { return project.layer(id) }; return nil }
     var notice = ""
+    let usePointGuide = false
+    var pointSnapDrag: CanvasSnap.PointDrag?
+    var pointSnapAxis = CanvasSnap.Axis.xy
     func showToast(_ text:String,error:Bool) { notice = text }
     func pick(_ q:Vec2) { beginPointEdit(at:q,tolerance:0.1) }
     func drag(_ q:Vec2) { movePointEdit(to:q) }
@@ -34,12 +37,12 @@ final class AppModel {
 SWIFT
 awk '/^    func mutate\(label:/ {on=1} on {print} on && /^    }/ {exit}' Animuse/App/AppModel.swift >> "$work/main.swift"
 # Exercise the real touch hit-test and drag, not a second point editor.
-awk '/^    private func usesSnappedPointDrag/ {on=1} /^    func toggleClosePath/ {exit} on {print}' Animuse/App/AppModel+Tools.swift >> "$work/main.swift"
+awk '/^    var editableArt:/ {on=1} /^    func toggleClosePath/ {exit} on {print}' Animuse/App/AppModel+Tools.swift >> "$work/main.swift"
 echo '}' >> "$work/main.swift"
-cat VectorAuthoringTests/main.swift VectorAuthoringTests/Junction.swift >> "$work/main.swift"
+cat VectorAuthoringTests/main.swift VectorAuthoringTests/Junction.swift VectorAuthoringTests/PressureKnots.swift >> "$work/main.swift"
 swiftc=${SWIFTC:-swiftc}
 "$swiftc" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" \
-    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,FilmExposureRenderer,PortableMedia,LayerComps,CurverEdit,VectorAuthoring,PointGroupEdit,CanvasSnap,LayerBatch,ShapeStackEdit,MohoPreflight}.swift \
+    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,FilmExposureRenderer,PortableMedia,LayerComps,CurverEdit,VectorAuthoring,PointGroupEdit,VectorBrush,ContourTools,CanvasSnap,LayerBatch,ShapeStackEdit,MohoPreflight}.swift \
     Animuse/Export/{FrameDelivery,FrameBitmap,FrameJPEG,StandaloneSVG,LayerCompArchive}.swift \
     Animuse/App/AppModel+VectorAuthoring.swift "$work/main.swift" -o "$work/test"
 out="${ANIMUSE_INK_OUTPUT:-$work}"

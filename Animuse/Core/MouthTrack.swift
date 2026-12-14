@@ -9,9 +9,11 @@ public enum MouthTrack {
     /// Full imports replace the take; layered speech replaces only its interval,
     /// even at frame 0. An overlapping earlier line must not punch back through.
     public static func apply(levels: [Int], clock: FrameClock, to project: inout Project,
-                             offset: Double = 0, overlay: Bool = false) -> Bool {
+                             offset: Double = 0, overlay: Bool = false, targetID: UUID? = nil) -> Bool {
         guard offset.isFinite, offset >= 0, !levels.isEmpty, clock.rate > 0,
-              let i = project.layers.firstIndex(where: { $0.kind == .switchLayer && $0.tags.contains("mouth") }),
+              let i = project.layers.firstIndex(where: {
+                  (targetID == nil || $0.id == targetID) && $0.kind == .switchLayer && $0.tags.contains("mouth")
+              }),
               !project.layers[i].childIDs.isEmpty, project.layers[i].anim.switchIndex.isDiscrete else { return false }
         let count = project.layers[i].childIDs.count
         let source = project.layers[i].anim.switchIndex

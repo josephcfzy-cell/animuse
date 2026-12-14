@@ -300,6 +300,26 @@ enum DirectorStage {
                 p.camera.y.setKey(time:t,value:min(1080-540/z,max(540/z,cy)),easing:.linear)
                 p.camera.zoom.setKey(time:t,value:z,easing:.linear)
             }
+            if k + 1 < board.shots.count {
+                // A cut marker limits shutter rays to their shot, but the
+                // last outgoing linear key would still interpolate towards
+                // the next lens *before* the marker. Hold only generated
+                // tracks across this one gap, never imported anatomy.
+                let lastFrame = Double(cut.upperBound - 1) / 24
+                func hold(_ track: inout Track) {
+                    guard let i = track.keys.indices.last, track.keys[i].time == lastFrame else { return }
+                    track.keys[i].easing = .segmentStep
+                }
+                hold(&p.camera.x); hold(&p.camera.y); hold(&p.camera.zoom)
+                for rig in rigs {
+                    for index in [rig.base, rig.shadow] + Array(rig.joints.values) {
+                        var a = p.layers[index].anim
+                        hold(&a.x); hold(&a.y); hold(&a.rotation)
+                        hold(&a.scaleX); hold(&a.scaleY); hold(&a.opacity)
+                        p.layers[index].anim = a
+                    }
+                }
+            }
             from = shot.end
         }
         try ProjectFile.validate(p)

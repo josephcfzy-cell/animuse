@@ -113,12 +113,16 @@ struct StudioToolScope: Equatable {
             return "该工具不在可指定的工程编辑清单中。只读、导出和权限操作仍使用各自入口。"
         }
         let op = StudioRegistry.byID[id]
-        return StudioInventory.json([
+        var fields: [String:Any] = [
             "id": id, "title": ChatPlanner.labels[id] ?? id, "contract": contract,
             "requiredNumbers": op?.requiredNumbers.map(\.rawValue) ?? [],
             "gate": op?.prerequisite(in: project) ?? "validate_arguments_and_preview",
             "scope": "ordered_document_edits_only", "requiresReview": true,
             "example": "仅用工具 " + id + "：说明编辑目标和参数"
-        ])
+        ]
+        if id == StudioDirector.shutter.rawValue {
+            fields["requiredNumbersByShape"] = ["layer": StudioSuite.requiredNumbers(id,mode:"layer").map(\.rawValue)]
+        }
+        return StudioInventory.json(fields)
     }
 }

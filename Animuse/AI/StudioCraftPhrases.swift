@@ -27,6 +27,8 @@ extension StudioCraft {
     智能骨转盘 表情 1秒 角度30 线性；智能骨通道 嘴 驱动 表情 角度30 layerX 增量8
     智能骨通道 嘴 驱动 表情 角度30 线宽 增量4；智能骨通道 脸 驱动 表情 角度30 填色红 增量40
     智能骨通道 光 驱动 日照 角度60 渐变旋转 增量90 线性
+    智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红 增量80 线性；智能骨通道 光 驱动 日照 角度-60 形状0 线宽 增量4
+    删除智能骨通道 光 驱动 日照 角度60 形状1 色标0 填色红
     智能骨通道 相机 驱动 运镜 角度60 水平环绕 增量15 线性；智能骨通道 相机 驱动 运镜 角度60 对焦距离 增量4 线性
     删除智能骨形变 嘴 驱动 表情 角度30；删除智能骨通道 嘴 驱动 表情 角度30 layerX
     检查共享样式；打开共享样式库（手动导入或导出）
@@ -120,14 +122,16 @@ extension StudioPhrases {
         if let m = match("删除智能骨形变" + dial,t) {
             a.preset = "smart_shape_remove"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3]); return a
         }
-        let channel = "智能骨通道" + dial + #"\s+([a-z\p{Han}]{1,20})"#
+        let scope = #"(?:\s+形状\s*"# + num + #"(?:\s+色标\s*"# + num + #")?)?"#
+        let channel = "智能骨通道" + dial + scope + #"\s+([a-z\p{Han}]{1,20})"#
         let remove = t.hasPrefix("删除")
         if let m = match(remove ? "删除" + channel : channel + #"\s+增量\s*"# + n + ease,t),
-           let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[4]) == .orderedSame || $0.paintTitle == m[4] || $0.optic?.title == m[4] }) {
+           let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[6]) == .orderedSame || $0.paintTitle == m[6] || $0.optic?.title == m[6] }) {
             a.preset = remove ? "smart_channel_remove" : "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
             if prop.isCamera && ["相机","镜头"].contains(m[1]) { a.target = "camera" }
             a.shape = prop.rawValue
-            if !remove { a.value = number(m[5]); a.ease = easing(m[6]) }
+            if !m[4].isEmpty { a.text = "shape:" + m[4] + (m[5].isEmpty ? "" : "/stop:" + m[5]) }
+            if !remove { a.value = number(m[7]); a.ease = easing(m[8]) }
             return a
         }
         if t.contains("共享样式") {

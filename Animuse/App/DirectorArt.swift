@@ -38,6 +38,50 @@ struct DirectorDrawing:Decodable {
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
     Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as rotation pivot inside piece. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     """
+    /// Only requested for a speaking lead, in the very same drawing request.
+    /// A planner may supply vector artwork, never the line/voice or permission.
+    struct Speaking: Decodable {
+        let pieces: [Piece]
+        let mouths: [[String]]
+        static let instructions = """
+        Leave the mouth out of the head artwork. Add a second top-level JSON field named "mouths".
+        This is an array of FOUR arrays of 1-4 path strings each, in order closed, slight, open, wide.
+        Use the same path grammar and absolute stage coordinates as pieces. All four mouth poses
+        must share a center inside the head, at least 4 units wide, increasing positive heights,
+        smaller than 65% head width and 40% head height. No words, audio or other fields.
+        """
+        func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]]) {
+            let parts = try DirectorDrawing(pieces:pieces).parts()
+            let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
+            guard mouths.count == 4, let head = parts.first(where:{ $0.joint == "头" })?.art.bounds else { throw bad }
+            var poses: [[VectorShape]] = []
+            var origin: Vec2?
+            var prior = 0.0
+            for paths in mouths {
+                guard (1...4).contains(paths.count), paths.allSatisfy(DirectorDrawing.validContour) else { throw bad }
+                let art = DirectorPart("口型",0,0,paths.joined(separator:"\n")).art
+                let box = art.bounds
+                guard art.shapes.count == paths.count, box.width >= 4, box.width <= head.width*0.65,
+                      box.height > prior, box.height <= head.height*0.4,
+                      head.contains(Vec2(box.minX,box.minY)), head.contains(Vec2(box.maxX,box.maxY)) else { throw bad }
+                if let origin {
+                    guard abs(box.center.x-origin.x) <= head.width*0.1,
+                          abs(box.center.y-origin.y) <= head.height*0.12 else { throw bad }
+                } else { origin = box.center }
+                prior = box.height
+                poses.append(art.shapes)
+            }
+            return (parts,poses)
+        }
+    }
+
+    private static func validContour(_ d:String) -> Bool {
+        guard d.utf8.count <= 650, d.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,30} Z$"#,options:.regularExpression) != nil else { return false }
+        let nums = d.split(separator:" ").dropFirst().compactMap { Int($0) }
+        for (i,v) in nums.enumerated() where !(i%2 == 0 ? -240...240 : -520...0).contains(v) { return false }
+        return true
+    }
+
     func parts() throws -> [DirectorPart] {
         let joints = Set(pieces.map(\.part))
         let n = pieces.reduce(0){ $0+$1.paths.count }
@@ -48,11 +92,7 @@ struct DirectorDrawing:Decodable {
         var result:[DirectorPart] = []
         for p in pieces {
             guard (-240...240).contains(p.x),(-520...0).contains(p.y),!p.paths.isEmpty else { throw bad }
-            for d in p.paths {
-                guard d.utf8.count <= 650, d.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,30} Z$"#,options:.regularExpression) != nil else { throw bad }
-                let nums = d.split(separator:" ").dropFirst().compactMap { Int($0) }
-                for (i,v) in nums.enumerated() where !(i%2 == 0 ? -240...240 : -520...0).contains(v) { throw bad }
-            }
+            guard p.paths.allSatisfy(Self.validContour) else { throw bad }
             let part = DirectorPart(p.part,Double(p.x),Double(p.y),p.paths.joined(separator:"\n"))
             guard part.art.shapes.count == p.paths.count, !part.art.bounds.isEmpty else { throw bad }
             result.append(part)

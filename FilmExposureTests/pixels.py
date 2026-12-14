@@ -48,6 +48,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert np.array_equal(images["sharp"][:,:,3],images["grain"][:,:,3])
     assert np.array_equal(images["shutter"], render(scene("shutter"), fmt="tga"))
     print("PASS actual CLI: TIFF ×7 + TGA; full RGBA silhouettes and cut boundaries, camera vs layer motion; SVG refusal.")
+    # Independent shifted-coverage oracle. A one-frame scan at this speed
+    # shifts the midpoint 24px over the image height. A 12-ray global shutter
+    # samples odd x coordinates. The protected upper object must remain as
+    # sharp as the unfiltered output, not an average of a moving plate.
+    scans = {name:render(scene("scan-"+name)) for name in
+             ["down","up","cut","local","camera","parent"]}
+    assert np.array_equal(scans["down"],scans["camera"])
+    assert np.array_equal(scans["down"],scans["parent"])
+    assert np.array_equal(scans["local"],render(proof/"scan-local.animuse-pack",fmt="tga"))
+    assert np.array_equal(scans["local"][:40],images["sharp"][:40])
+    assert np.array_equal(scans["local"][48:],scans["down"][48:])
+    assert not np.array_equal(scans["up"],scans["down"])
+    shifts = (np.arange(96)+0.5)/96 - 0.5
+    worst = 0
+    for key,direction in [("down",1),("up",-1),("cut",-1)]:
+        actual = scans[key][:,:,3]
+        wanted = np.zeros_like(actual,dtype=float)
+        for y in list(range(8,40))+list(range(48,80)):
+            samples = starts + direction * shifts[y]*24
+            lo = np.floor((samples-1)/2)*2+1
+            hi = lo+2
+            if key == "cut":
+                samples = np.maximum(144,samples)
+                lo = np.maximum(144,lo)
+                hi = np.maximum(145,hi)
+            mix = (samples-lo)/(hi-lo)
+            mask = ((x >= lo) & (x < lo+32))*(1-mix) + ((x >= hi) & (x < hi+32))*mix
+            wanted[y] = (255 if y < 40 else 128)*mask.mean(axis=1)
+        err = np.max(np.abs(actual-wanted))
+        assert err <= 1.01, (key,err)
+        worst = max(worst,err)
+        assert not np.any(scans[key][actual == 0]), "premultiplication"
+        assert np.all(scans[key][20,actual[20] > 80,0] == 255)
+    print("PASS shutter scan: TIFF ×6 + reopened pack TGA, both directions, hard cut, local hold, camera and parent; max alpha error", worst)
     sample = json.loads(scene("Nocturne").read_text())
     assert sample["camera"]["exposure"]["angle"] > 0
     clean = json.loads(json.dumps(sample))

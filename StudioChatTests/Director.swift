@@ -228,7 +228,27 @@ extension StudioChatTests {
 
 extension StudioChatTests {
     static let optics = "摄影快门 180度 采样8 颗粒0.15 种子23 相位-0.25；立体相机 基线64 会聚10 左右 交换"
+    static let scanRequest = "摄影快门 270度 采样10 颗粒0 种子15 相位0 正弦 向上扫描0.75帧；图层快门 线稿 固定本帧"
+
     static func directorPhrases(_ p: Project) async throws {
+        var agentStage = p
+        agentStage.layers[p.layers.count - 1].name = "松林 · 山径"
+        let agentHeld = try await edited("图层快门 松林 · 山径 固定本帧",agentStage)
+        check(agentHeld.layers.last?.holdLocalShutter == true && agentHeld.camera == p.camera,
+              "C12 target generated Agent layer names without changing camera settings")
+        let scan = try await edited(scanRequest,p)
+        check(scan.camera.exposure == FilmExposure(angle:270,samples:10,grain:0,seed:15,profile:.sine,readout:-0.75) &&
+              StudioActions.exactLayer("线稿",in:scan)?.holdLocalShutter == true,
+              "C12 directed scan and shutter hold, exact local command")
+        let wires = try PlanParser.parse(#"[{"preset":"shutter_set","target":"camera","rotate":270,"from":10,"value":0,"to":15,"x":0,"hint":"sine","y":-0.75},{"preset":"shutter_set","target":"线稿","shape":"layer","value":0}]"#)
+        let matching = StudioActions.checkedModelPlan(wires,prompt:scanRequest)
+        check(PreparedPlan(matching,project:p,at:0).editedProject == scan,"C12 typed tool replay matches local command")
+        let reversedScan = scanRequest.replacingOccurrences(of:"向上",with:"向下")
+        check(StudioActions.checkedModelPlan(wires,prompt:reversedScan).actions.isEmpty,"C12 model cannot reverse readout")
+        let released = try await edited("图层快门 线稿 跟随采样",scan)
+        check(released.layers == p.layers && released.camera == scan.camera,"C12 layer release preserves global exposure")
+        let positive = try await edited(reversedScan,p)
+        check(positive.camera.exposure?.readout == 0.75,"C12 positive readout")
         let camera = try await edited(optics,p)
         check(camera.camera.exposure?.phase == -0.25 && camera.camera.multiplane?.stereo?.swapEyes == true,"offline optics")
         let paint = try await edited("新建矢量画笔 晚霞 融合笔 宽24 #A1723D 80,120 300,120",p)
@@ -286,6 +306,7 @@ extension StudioChatTests {
         let malformed = [
             #"{"preset":"stereo_set","target":"camera","shape":"pair","hint":"normal","to":10}"#,
             #"{"preset":"shutter_set","target":"camera","rotate":180,"from":8,"value":0.12,"to":1}"#,
+            #"{"preset":"shutter_set","target":"线稿","shape":"layer"}"#,
             #"{"preset":"patch_adjust","target":"肘缝","x":0,"y":0}"#,
             #"{"preset":"curver_key","target":"窗","x":0,"y":0,"moveX":100,"moveY":0}"#,
             #"{"preset":"curver_remove","target":"窗","shape":"curve"}"#,
@@ -304,6 +325,11 @@ extension StudioChatTests {
             #"{"preset":"stereo_set","target":"camera","shape":"pair","hint":"normal","from":64,"to":1}"#,
             #"{"preset":"stereo_set","target":"camera","shape":"pair","hint":"normal","from":64,"to":10,"text":"file:///x"}"#,
             #"{"preset":"shutter_set","target":"camera","rotate":180,"from":8.5,"value":0.12,"to":1,"x":0}"#,
+            #"{"preset":"shutter_set","target":"camera","rotate":180,"from":8,"value":0,"to":1,"x":0,"y":1.1}"#,
+            #"{"preset":"shutter_set","target":"camera","rotate":0,"from":8,"value":0,"to":1,"x":0,"y":0.25}"#,
+            #"{"preset":"shutter_set","target":"线稿","shape":"layer","value":0,"y":0.5}"#,
+            #"{"preset":"shutter_set","target":"线稿","shape":"layer","value":0.2}"#,
+            #"{"preset":"shutter_set","target":"不存在","shape":"layer","value":0}"#,
             #"{"preset":"shutter_set","target":"camera","rotate":180,"from":8,"value":0.12,"to":1e40,"x":0}"#,
             #"{"preset":"stereo_clear","target":"camera"}"#,
             #"{"preset":"patch_remove","target":"窗"}"#,
@@ -392,6 +418,22 @@ extension StudioChatTests {
             await send("撤销")
             let afterUndo = await read("检查AI回执")
             check(vm.project == base && !vm.history.canUndo && afterUndo == StudioReceipt.none,"receipt never survives a revision change")
+            await send(scanRequest)
+            guard let scanGate = vm.pendingStudioReview else { check(false,"C12 missing scan preview"); continue }
+            check(vm.project == base && !vm.history.canUndo && scanGate.summary.joined().contains("固定本帧") &&
+                  scanGate.summary.joined().contains("向上扫描"),"C12 show both changes before mutation")
+            vm.finishStudioReview(scanGate,apply:false)
+            check(vm.project == base && !vm.history.canUndo,"C12 no side effects after declining scan")
+            await send(scanRequest)
+            guard let commit = vm.pendingStudioReview else { check(false,"C12 missing retry"); continue }
+            vm.finishStudioReview(commit,apply:true)
+            let report = await read("检查摄影设置")
+            check(report.contains("向上扫描 0.75") && report.contains("线稿") && report.contains("固定本帧") &&
+                  vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,"C12 atomic camera and layer commit")
+            let saved = try JSONEncoder().encode(vm.project)
+            check(try ProjectFile.decode(saved) == vm.project,"C12 committed camera round trip")
+            await send("撤销")
+            check(vm.project == base && !vm.history.canUndo,"C12 undo both changes")
             let capText = "新建关节补片 肘缝 源 窗 骨骼 手 偏移0,0 半径18 跟随源填充 置于 线稿 上方"
             await send(capText)
             guard let capView = vm.pendingStudioReview else { check(false,"missing patch preview"); continue }

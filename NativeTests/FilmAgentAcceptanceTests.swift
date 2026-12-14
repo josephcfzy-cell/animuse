@@ -88,4 +88,29 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         XCTAssertNil(vm.filmAgent.outputURL)
         XCTAssertFalse(vm.filmAgent.isRunning)
     }
+
+    @MainActor
+    func testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        vm.plannerKind = .builtin
+        let prior = vm.project, priorID = vm.docID
+        var reviews = 0
+        let observer = vm.$filmAgent.sink { state in
+            guard let question = state.voiceReview else { return }
+            reviews += 1
+            // Fail closed even if this path unexpectedly asks for consent.
+            Task { @MainActor in vm.answerFilmVoice(question.id, approved:false) }
+        }
+        defer { observer.cancel(); vm.pause() }
+        await vm.sendChat("只用本机，做一段 6 秒小狐狸动画，小米旁白：「我来了。」")
+        XCTAssertEqual(reviews,0)
+        XCTAssertEqual(vm.project,prior)
+        XCTAssertEqual(vm.docID,priorID)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        XCTAssertNil(vm.filmAgent.voiceReview)
+        XCTAssertFalse(vm.chatBusy)
+        XCTAssertTrue(vm.filmAgent.failure?.contains("离线") == true)
+        XCTAssertTrue(DirectorRequest.requestsLocalOnly(vm.chatDraft))
+    }
 }

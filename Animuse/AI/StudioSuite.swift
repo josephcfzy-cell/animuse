@@ -51,6 +51,7 @@ enum StudioSuite {
     }
 
     static func requiredNumbers(_ kind: String, mode: String) -> [ActionSpec.CodingKeys] {
+        if kind == StudioDirector.shutter.rawValue && mode == "layer" { return [.value] }
         if let op = StudioRegistry.byID[kind] { return op.requiredNumbers }
         switch kind {
         case "layer_transform_group" where LayerMarquee.Rule(rawValue:mode) != nil: return [.x,.y,.from,.to]

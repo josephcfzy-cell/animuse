@@ -13,19 +13,35 @@ enum FilmExposureRenderer {
         let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let first = label.prefix { !$0.isWhitespace && $0 != ":" && $0 != "：" }
         if first.uppercased() == "CUT" || first == "切镜" { return true }
-        return label.prefix(2).count == 2 &&
-            label.prefix(2).allSatisfy { $0.isASCII && $0.isNumber } &&
-            label.dropFirst(2).hasPrefix(" · ")
+        // ShortFilmDirector pads shot numbers ("02 · …"); the chat
+        // DirectorStage does not ("2 · …"). Do not treat years or an
+        // ordinary numbered note as a cut.
+        return (1...2).contains(first.count) &&
+            first.allSatisfy { $0.isASCII && $0.isNumber } &&
+            label.dropFirst(first.count).hasPrefix(" · ")
     }
 
     /// Midpoint quadrature with equal weights. At a boundary, hold the last
     /// legal time in this shot, never blend two different shots or loop to zero.
     static func times(project p: Project, time t: Double, recipe r: FilmExposure) throws -> [Double] {
+        let clock = try schedule(project: p, time: t, recipe: r)
+        return clock.raw.map { clock.clipped($0) }
+    }
+
+    private struct Schedule {
+        let raw: [Double]
+        let lo, hi: Double
+        func clipped(_ t: Double) -> Double { max(lo, min(hi, t)) }
+    }
+
+    /// Keep the raw times through row translation. Clipping before translation
+    /// would pull held motion into an adjacent shot as the scan moves on.
+    private static func schedule(project p: Project, time t: Double, recipe r: FilmExposure) throws -> Schedule {
         try r.validate()
         guard p.fps > 0, p.duration.isFinite, p.duration > 0, t.isFinite,
               t >= 0, t <= p.duration else { throw Problem.time }
         let centre = min(t, p.duration.nextDown)
-        guard r.angle > 0 else { return [centre] }
+        guard r.angle > 0 else { return Schedule(raw: [centre], lo: centre, hi: centre) }
         var lo = 0.0, hi = p.duration.nextDown
         for m in p.markersList where m.time > 0 && m.time < p.duration && cut(m.name) {
             if m.time <= centre { lo = max(lo, m.time) }
@@ -33,7 +49,7 @@ enum FilmExposureRenderer {
         }
         let rate = p.frameRate, duration = r.angle / (360 * rate)
         let start = centre + r.phase / rate - duration * 0.5
-        return (0..<r.samples).map { i in
+        let raw = (0..<r.samples).map { i -> Double in
             // Stratified inverse CDF. Equal energy per ray integrates the
             // chosen transmission function without biasing color or alpha.
             let u = (Double(i) + 0.5) / Double(r.samples)
@@ -41,9 +57,50 @@ enum FilmExposureRenderer {
             switch r.profile {
             case .triangle: phase = u < 0.5 ? sqrt(u/2) : 1-sqrt((1-u)/2)
             case .sine: phase = acos(1-2*u) / Double.pi
-            case nil: return max(lo,min(hi,start + (Double(i) + 0.5) * duration / Double(r.samples)))
+            case nil: return start + (Double(i) + 0.5) * duration / Double(r.samples)
             }
-            return max(lo,min(hi,start + phase*duration))
+            return start + phase*duration
+        }
+        return Schedule(raw: raw, lo: lo, hi: hi)
+    }
+
+    /// A row integrates the same inverse-CDF shutter, shifted about the frame
+    /// centre by the signed sensor scan. Reuse a bounded temporal mesh across
+    /// rows and interpolate in premultiplied linear light. Keep every original
+    /// sample as a node, so infinitesimal scans converge to the global shutter.
+    /// Each kernel conserves both energy and its first temporal moment.
+    private static func rolling(_ clock: Schedule, seconds: Double, height: Int,
+                                sample: (Double, [Float]) throws -> Void) throws {
+        let half = abs(seconds) * 0.5
+        let extra = (clock.raw.count + 1) / 2
+        var nodes = clock.raw
+        for i in 1...extra {
+            let distance = half * Double(i) / Double(extra)
+            nodes.append(clock.raw[0] - distance)
+            nodes.append(clock.raw[clock.raw.count-1] + distance)
+        }
+        // At most 33 unique full-frame evaluations, even for very tall images.
+        nodes = Array(Set(nodes.map { clock.clipped($0) })).sorted()
+        var weights = [[Float]](repeating: [Float](repeating: 0, count: height), count: nodes.count)
+        for row in 0..<height {
+            if row & 63 == 0 { try Task.checkCancellation() }
+            let shift = ((Double(row) + 0.5) / Double(height) - 0.5) * seconds
+            var k = 0
+            for t in clock.raw {
+                let target = clock.clipped(t + shift)
+                while k+1 < nodes.count && nodes[k+1] <= target { k += 1 }
+                if k+1 == nodes.count || target <= nodes[k] {
+                    weights[k][row] += 1
+                } else {
+                    let u = Float((target - nodes[k]) / (nodes[k+1] - nodes[k]))
+                    weights[k][row] += 1-u
+                    weights[k+1][row] += u
+                }
+            }
+        }
+        for i in nodes.indices where weights[i].contains(where: { $0 > 0 }) {
+            try Task.checkCancellation()
+            try sample(nodes[i], weights[i])
         }
     }
 
@@ -85,10 +142,10 @@ enum FilmExposureRenderer {
         UInt8(min(alpha, max(0, x * alpha)) + 0.5)
     }
 
-    private static func accumulate(_ bytes: [UInt8], into sums: inout [SIMD4<Float>], repeats: Int) throws {
+    private static func accumulate(_ bytes: [UInt8], into sums: inout [SIMD4<Float>],
+                                   range: Range<Int>, factor: Float) throws {
         let table = linear
-        let factor = Float(repeats)
-        for j in sums.indices {
+        for j in range {
             if j & 0xFFFF == 0 { try Task.checkCancellation() }
             let k = j * 4
             let a = Int(bytes[k+3])
@@ -110,7 +167,8 @@ enum FilmExposureRenderer {
         guard recipe.active else { return try sample(project, time, width, height) }
         guard (1...16_384).contains(width), (1...16_384).contains(height),
               width * height <= FilmExposure.pixelLimit else { throw Problem.budget }
-        let stamps = try times(project: project, time: time, recipe: recipe)
+        let clock = try schedule(project: project, time: time, recipe: recipe)
+        let stamps = clock.raw.map { clock.clipped($0) }
         let n = width * height
         guard let frame = UInt64(exactly: (time * project.frameRate).rounded()) else {
             throw Problem.time
@@ -147,16 +205,29 @@ enum FilmExposureRenderer {
         // One accumulator plus one transient sample. No frame history or
         // dependence on render order. Coalesce identical boundary timestamps.
         var sums = [SIMD4<Float>](repeating: .zero, count: n)
-        var index = 0
-        while index < stamps.count {
-            try Task.checkCancellation()
-            let t = stamps[index]
-            var end = index + 1
-            while end < stamps.count, stamps[end] == t { end += 1 }
-            let bytes = try sample(clean, t, width, height)
-            guard bytes.count == n * 4 else { throw Problem.frame }
-            try accumulate(bytes, into: &sums, repeats: end - index)
-            index = end
+        if clean.layers.contains(where: { $0.holdLocalShutter == true }) {
+            clean.camera.exposureFrameTime = min(time, project.duration.nextDown)
+        }
+        if let readout = recipe.readout, readout != 0, height > 1 {
+            try rolling(clock, seconds: readout / project.frameRate, height: height) { t, weights in
+                let bytes = try sample(clean, t, width, height)
+                guard bytes.count == n * 4 else { throw Problem.frame }
+                for row in weights.indices where weights[row] > 0 {
+                    try accumulate(bytes, into: &sums, range: row*width..<(row+1)*width, factor: weights[row])
+                }
+            }
+        } else {
+            var index = 0
+            while index < stamps.count {
+                try Task.checkCancellation()
+                let t = stamps[index]
+                var end = index + 1
+                while end < stamps.count, stamps[end] == t { end += 1 }
+                let bytes = try sample(clean, t, width, height)
+                guard bytes.count == n * 4 else { throw Problem.frame }
+                try accumulate(bytes, into: &sums, range: 0..<n, factor: Float(end - index))
+                index = end
+            }
         }
         var out = [UInt8](repeating: 0, count: n * 4)
         let count = Float(stamps.count)

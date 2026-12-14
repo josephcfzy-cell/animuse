@@ -248,6 +248,12 @@ enum VectorAuthoring {
             try eligible(layer,shape:shape,in:project)
             if base.shapes.indices.contains(other), base.shapes[other].hasPointLabels { throw Problem.labeled }
             try weld(&layer,shape:shape,other:other,ends:ends,tolerance:tolerance)
+            if shape != other {
+                try layer.remapPaintScopes { old in
+                    if old == shape || old == other { return nil } // cannot merge independent paint
+                    return old > max(shape,other) ? old - 1 : old
+                }
+            }
             project.layers[i] = layer
             return 1
         case .split(let c,let t):
@@ -868,5 +874,38 @@ private extension VectorAuthoring {
             frame.shapes[min(shape,other)].commands = result.output
             if shape != other { frame.shapes.remove(at:max(shape,other)) }
         }
+    }
+}
+
+extension VectorAuthoring {
+    /// Multiple edits use the same rest-space split parameters on every
+    /// point key, rather than replaying N complete topology migrations.
+    static func refineInk(_ layer:inout Layer, shape:Int, cuts:[(slot:Int,t:Double)],
+                          replaceBase:Bool, in project:Project) throws {
+        guard !cuts.isEmpty, cuts.count <= 256, let base = layer.art, base.shapes.indices.contains(shape),
+              layer.pointAnimation?.clothLayout == nil, layer.warpCage == nil,
+              layer.jointPatch == nil else { throw Problem.indexed }
+        var draft = layer
+        // A plain freehand trace already has pressure stops. A replacement
+        // base profile supersedes *only* those static stops, not hidden edges,
+        // redraw/noise settings or keyed ink. Never orphan indexed animation.
+        if replaceBase, var ink = base.shapes[shape].ink, ink.stops.allSatisfy({ $0.time == nil }) {
+            ink.stops = []
+            if ink == InkProfile() { draft.art?.shapes[shape].ink = nil }
+        }
+        try eligible(draft,shape:shape,in:project)
+        try draft.pointAnimation?.validate(for:base)
+        try rewrite(&draft,shape:shape) { path in
+            var next = path.count, end = 1.0
+            for cut in cuts.reversed() {
+                guard cut.slot <= next, cut.t.isFinite, cut.t > 0 else { throw Problem.input }
+                if cut.slot != next { end = 1 }
+                guard cut.t < end else { throw Problem.input }
+                try split(&path,at:cut.slot,t:cut.t/end)
+                next = cut.slot
+                end = cut.t
+            }
+        }
+        layer = draft
     }
 }

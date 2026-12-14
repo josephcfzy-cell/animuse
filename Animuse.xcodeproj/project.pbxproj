@@ -5,6 +5,16 @@
 	};
 	objectVersion = 56;
 	objects = {
+		205EED33896015FDDE56D0E2 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "StudioDispatch.swift";
+			sourceTree = "<group>";
+		};
+		C5242C96715CEB83177F05F1 = {
+			isa = PBXBuildFile;
+			fileRef = 205EED33896015FDDE56D0E2;
+		};
 		B520D0198F2568C4068FCFD4 = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
@@ -1878,6 +1888,7 @@
 			sourceTree = "<group>";
 			children = (
 				D622CC5F1FEFC1B1FF819487,
+				205EED33896015FDDE56D0E2,
 				26805C006391ECC061ABBD05,
 				B5F076BE40BD862BBC827A97,
 				00590E5D94E197833F93027B,
@@ -5761,6 +5772,7 @@
 				87572593DB5F195FAB069BEB,
 				2A29E75C3522D3FB2C3BAF45,
 				D93F5B8B6939C2C686F4A236,
+				C5242C96715CEB83177F05F1,
 				FE85A0040570C1273EE01FFD,
 				EEB07C82519264DB8FD4D7A7,
 				6A6FAE8298BE5028CF878AFB,

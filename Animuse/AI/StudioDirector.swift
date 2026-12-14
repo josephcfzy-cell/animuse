@@ -100,7 +100,7 @@ enum StudioDirector: String, CaseIterable {
         case .patch: return "target unique new patch name, switchTo opaque vector source, text bone, x,y offset in bone rest coordinates ±4096, size radius 1..2048. Exactly one: hint=source (live fill/animated gradient, no outline, omit color), or color #RRGGBB (manual, omit hint). Optional shape=exact foreground layer to insert patch just above it."
         case .adjust: return "target existing patch, x,y offset, size radius, hint=source (omit color) or manual color #RRGGBB (omit hint). Optionally switchTo=new source, text=new bone, shape=exact foreground to move above; omit to keep them."
         case .remove: return "target exact patch name. Only on explicit request; does not remove original shape."
-        case .shutter: return "target camera, rotate shutter angle 0..360, from integer samples 2..16, value grain 0..1, to integer seed 0..2147483647, x centre phase -0.5..0.5. Optional hint triangle or sine for explicit 三角 or 正弦 temporal response. Default empty = uniform. Both angle and grain 0 disables. Settings not an export."
+        case .shutter: return "target camera, rotate shutter angle 0..360, from integer samples 2..16, value grain 0..1, to integer seed 0..2147483647, x centre phase -0.5..0.5. Optional hint triangle or sine for explicit 三角 or 正弦 temporal response. Optional y signed readout -1..1 frames (positive scans down, default 0 global) only with nonzero angle. Both angle and grain 0 disables. Alternative shape layer, target exact local layer, value 0 hold local tracks at output frame or 1 follow shutter; no other args. Exact request for readout, layer, profile or disable. Settings not an export."
         case .stereo: return "target camera, from baseline mm 0..400, to convergence m 2..100, shape pair|sideBySide|topBottom|anaglyph|rows|columns|checker, hint normal|swap. Settings only, enables depth. To deliver send 打开立体输出 separately."
         case .mono: return "target camera, only on explicit request to disable stereo."
         case .detach: return "target one-based slot as digit string from 检查媒体关联. Require explicit 解除媒体关联 N; keeps embedded asset. Relinking requires separate 打开媒体管理, no names/paths."
@@ -332,6 +332,13 @@ enum StudioDirector: String, CaseIterable {
             c.x = a.x; c.y = a.y; c.size = a.size; c.color = a.color
         case .remove: break
         case .shutter:
+            if a.shape == "layer" {
+                guard a.value == 0 || a.value == 1 else { return false }
+                c.shape = a.shape; c.value = a.value
+                break
+            }
+            guard (-1...1).contains(a.y), a.y == 0 || a.rotate > 0 else { return false }
+            c.y = a.y
             guard a.target == "camera", (0...360).contains(a.rotate), StudioSuite.integer(a.from,2...16),
                   (0...1).contains(a.value), StudioSuite.integer(a.to,0...2147483647), (-0.5...0.5).contains(a.x) else { return false }
             guard a.hint.isEmpty || (a.rotate > 0 && FilmExposure.Profile(rawValue:a.hint) != nil) else { return false }
@@ -562,7 +569,16 @@ enum StudioDirector: String, CaseIterable {
                         liveFill:a.hint == "source",above:above,source:source,bone:bone),in:&draft)
                 } else { _ = try JointPatch.apply(.remove(id:id),in:&draft) }
             case .shutter:
-                _ = try FilmExposure(angle:a.rotate,samples:Int(a.from),grain:a.value,seed:Int(a.to),phase:a.x,profile:FilmExposure.Profile(rawValue:a.hint)).apply(to:&draft)
+                if a.shape == "layer" {
+                    guard let layer = existing else { return (t, "no unique layer") }
+                    var held = FilmExposure.heldIDs(in: draft)
+                    if a.value == 0 { held.insert(layer.id) } else { held.remove(layer.id) }
+                    try FilmExposure.setHeld(held, in: &draft)
+                } else {
+                    try FilmExposure(angle: a.rotate, samples: Int(a.from), grain: a.value, seed: Int(a.to),
+                                     phase: a.x, profile: FilmExposure.Profile(rawValue: a.hint),
+                                     readout: a.y == 0 ? nil : a.y).apply(to: &draft)
+                }
             case .stereo:
                 guard let layout = StereoLayout(rawValue:a.shape) else { return (t,"bad stereo_set") }
                 try StereoEdit.set(baselineMM:a.from,convergenceM:a.to,layout:layout,swapEyes:a.hint == "swap").apply(to:&draft)
@@ -659,8 +675,12 @@ enum StudioDirector: String, CaseIterable {
             return link + "骨骼局部偏移 (\(a.x),\(a.y)) · 半径 \(a.size) px · " + paint
         case .remove: return "只移除补片，保留源画稿与骨骼"
         case .shutter:
+            if a.shape == "layer" {
+                return a.target + (a.value == 0 ? " · 固定本帧的图层变换、透明度和换画。相机、父层与骨骼仍按快门采样" :
+                    " · 恢复图层随快门采样") + "，未修改全局快门、未导出"
+            }
             if a.rotate == 0 && a.value == 0 { return "关闭快门模糊和颗粒，未导出" }
-            return "\(a.rotate)° · \(index) 次采样 · 颗粒 \(a.value) · 种子 \(Int(exactly:a.to) ?? 0) · 相位 \(a.x) · \(FilmExposure.Profile(rawValue:a.hint)?.title ?? "均匀")，未导出"
+            return "\(a.rotate)° · \(index) 次采样 · 颗粒 \(a.value) · 种子 \(Int(exactly:a.to) ?? 0) · 相位 \(a.x) · \(FilmExposure.Profile(rawValue:a.hint)?.title ?? "均匀") · \(FilmExposure(readout: a.y).scanTitle)，未导出"
         case .stereo: return "启用景深层级 · 基线 \(a.from) mm · 会聚 \(a.to) m · \(a.shape) · " + (a.hint == "swap" ? "交换左右眼" : "正常眼序") + "，未导出"
         case .mono: return "只清除立体输出设置，不删除深度和相机键"
         case .detach: return "解除槽位 \(a.target) 的外部关联；保留已嵌入的素材，不读写文件"

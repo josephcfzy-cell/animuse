@@ -58,6 +58,7 @@ final class AppModel {
     var renderQueue = Queue(), exportTask: UUID?, exportRequests: [ExportOptions] = []
     var fileDeskHost = FileDeskHost()
     var studioRunTestQueue:BatchRenderQueue?, studioRunTestLibrary:DocumentLibrary?
+    var studioDispatchTestTransport:AnyClass?, detectedModels:[String] = []
     var docID:String?, filmInstallationInProgress = false
     var imported: [URL] = []
     func ensureCloudModel() async -> String? { lookupCount += 1; return nil }
@@ -151,6 +152,18 @@ extension StudioChatTests {
                     sources:[.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)],original:original)
                 check(candidate.markersList.count == 6 && candidate.layers.filter({$0.kind == .group}).count == 2,
                       "six cut legend creates two independent character stacks")
+                let camera = candidate.camera
+                for cut in DirectorBoard.legend.cuts(12).dropLast() {
+                    let final = Double(cut.upperBound-1)/24
+                    let next = Double(cut.upperBound)/24
+                    let recipe = FilmExposure(angle:360,samples:12,grain:0,phase:0.5,readout:1)
+                    let rays = try FilmExposureRenderer.times(project:candidate,time:final,recipe:recipe)
+                    for track in [camera.x,camera.y,camera.zoom] {
+                        let value = track.value(at:final)
+                        check(rays.allSatisfy { $0 >= final && $0 < next && abs(track.value(at:$0)-value) < 1e-9 },
+                              "C12 outgoing exposure cannot see the next Agent lens")
+                    }
+                }
                 let score = try DirectorBoard.legend.music(12)
                 check(score.clips.count == 7, "music bed and per-shot accents")
             }

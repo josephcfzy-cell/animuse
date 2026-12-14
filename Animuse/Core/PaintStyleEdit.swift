@@ -101,7 +101,34 @@ extension Project {
         return (i, art.shapes[shape])
     }
 
-    private mutating func assignPaint(_ style: PaintStyle, _ layer: Int, _ shape: Int) {
+    /// A hard edge inserts a pair without changing either original endpoint.
+    /// Re-index the original colour slots on every linked use. A wholesale
+    /// change of topology has no reliable mapping, so fail atomically instead.
+    private mutating func assignPaint(_ style: PaintStyle, _ layer: Int, _ shape: Int) throws {
+        if let old = layers[layer].art?.shapes[shape], let next = style.base.stops,
+           old.dialStopCount != next.count, var tracks = layers[layer].smartChannels {
+            let targets = tracks.indices.filter {
+                tracks[$0].scope?.shape == shape && tracks[$0].scope?.stop != nil
+            }
+            if !targets.isEmpty {
+                if old.gradient == nil {
+                    guard targets.allSatisfy({ next.indices.contains(tracks[$0].scope?.stop ?? -1) })
+                    else { throw SmartDialError.paintAddress }
+                } else {
+                    guard let prior = old.gradient?.stops, prior.count + 2 == next.count else { throw SmartDialError.paintAddress }
+                    let slots = (1..<prior.count).filter { j in
+                        next[j].offset == next[j+1].offset &&
+                        prior[j-1].offset < next[j].offset && next[j].offset < prior[j].offset &&
+                        next.prefix(j).elementsEqual(prior.prefix(j)) && next.dropFirst(j+2).elementsEqual(prior.dropFirst(j))
+                    }
+                    guard slots.count == 1, let insert = slots.first else { throw SmartDialError.paintAddress }
+                    for i in targets {
+                        if let stop = tracks[i].scope?.stop, stop >= insert { tracks[i].scope?.stop = stop + 2 }
+                    }
+                    layers[layer].smartChannels = tracks
+                }
+            }
+        }
         layers[layer].art?.shapes[shape].paintStyle = style
         layers[layer].art?.shapes[shape].gradient = style.base
     }
@@ -109,14 +136,17 @@ extension Project {
     private mutating func publishPaint(_ style: PaintStyle, _ layer: Int, _ shape: Int) throws {
         try style.validate()
         let locked = paintReadOnlyLayers
-        assignPaint(style, layer, shape)
-        guard !style.name.isEmpty else { return }
-        for i in layers.indices where layers[i].kind == .vector && !locked.contains(layers[i].id) {
-            let indices = layers[i].art?.shapes.indices ?? 0..<0
-            for j in indices where layers[i].art?.shapes[j].paintStyle?.name == style.name {
-                if i != layer || j != shape { assignPaint(style, i, j) }
+        var draft = self
+        try draft.assignPaint(style, layer, shape)
+        if !style.name.isEmpty {
+            for i in layers.indices where layers[i].kind == .vector && !locked.contains(layers[i].id) {
+                let indices = layers[i].art?.shapes.indices ?? 0..<0
+                for j in indices where layers[i].art?.shapes[j].paintStyle?.name == style.name {
+                    if i != layer || j != shape { try draft.assignPaint(style, i, j) }
+                }
             }
         }
+        self = draft
     }
 
     /// A new name makes an independent copy. Reusing a name requires an
@@ -154,7 +184,7 @@ extension Project {
         let label = try PaintStyle.checkedName(name)
         guard let style = paintStyles.first(where: { $0.name == label }) else { throw PaintStyleError.missing }
         try style.validate()
-        assignPaint(style, i, shape)
+        try assignPaint(style, i, shape)
     }
 
     public mutating func detachPaintStyle(layerID: UUID, shape: Int) throws {

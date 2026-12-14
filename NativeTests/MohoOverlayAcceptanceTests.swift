@@ -115,4 +115,52 @@ final class MohoOverlayAcceptanceTests: XCTestCase {
         XCTAssertGreaterThan(try image(reopened,23)[probe],245)
         for f in 0..<24 { XCTAssertEqual(try image(saved,f),try image(reopened,f)) }
     }
+
+    @MainActor
+    func testReviewedOrderAndLongerTailMatchNativeFrames() async throws {
+        var p = Project(name:"Order witness")
+        p.canvasWidth = 64; p.canvasHeight = 64; p.duration = 1; p.fps = 24
+        func tile(_ name:String, _ fill:String, _ order:Int) -> Layer {
+            let art = VectorArt(shapes:[VectorShape(fillHex:fill,commands:Shapes.rect(
+                Rect(minX:16,minY:16,maxX:48,maxY:48)))])
+            return Layer(name:name,kind:.vector,order:order,art:art,pivot:Vec2(32,32),bounds:art.bounds)
+        }
+        p.layers = [tile("红方","#FF0000",0),tile("蓝方","#0000FF",1)]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".moho")
+        defer { try? FileManager.default.removeItem(at:url) }
+        let bytes = try MohoExchange.encode(p).bytes
+        try bytes.write(to:url)
+        let input = try ChatAttachment([PortableMediaFiles.snapshot(url)])
+        let stage = try await ChatAttachmentImporter.apple.stage([input],project:Project(),time:0,
+            filmSeconds:nil,audioDirectory:FileManager.default.temporaryDirectory)
+        let source = stage.project
+        XCTAssertEqual(source.mohoOrigin,PortableMedia.fingerprint(bytes))
+        let request = "调整层序 红方 置顶；延长片长 36帧"
+        let plan = try await BuiltInPlannerService().plan(prompt:request,context:PlannerContext(project:source))
+        XCTAssertEqual(plan.actions.map(\.preset),["layer_order","extend_reel"])
+        let proposal = await PreparedPlan.prepareForEditor(plan,project:source,at:0)
+        let epoch = UUID()
+        let review = try XCTUnwrap(StudioReview(proposal,original:source,epoch:epoch,revision:1,
+            request:request,at:0,inChat:true,wasPlaying:false))
+        var history = History()
+        XCTAssertNil(review.accept(current:source,time:0,epoch:epoch,revision:2,history:&history))
+        XCTAssertFalse(history.canUndo)
+        let edited = try XCTUnwrap(review.accept(current:source,time:0,epoch:epoch,revision:1,history:&history))
+        XCTAssertEqual(history.undo(current:edited,time:0)?.0,source)
+        let preview = try MohoOverlay.preview(edited,original:url)
+        let copy = try MohoExchange.decode(preview.output.bytes,name:"Copy").project
+        XCTAssertEqual(preview.receipt.changedValues,2)
+        XCTAssertEqual(copy.duration,1.5)
+        XCTAssertEqual(copy.layers.map(\.id),[p.layers[1].id,p.layers[0].id])
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+        let renderer = try XCTUnwrap(Renderer.make())
+        func frame(_ project:Project,_ index:Int) throws -> [UInt8] {
+            renderer.prepare(project:project)
+            return try XCTUnwrap(renderer.renderBGRA(project:project,time:Double(index)/24,width:64,height:64))
+        }
+        let pixel = (32*64+32)*4
+        XCTAssertGreaterThan(try frame(source,0)[pixel],245)
+        XCTAssertGreaterThan(try frame(copy,35)[pixel+2],245)
+        for i in 0..<36 { XCTAssertEqual(try frame(copy,i),try frame(edited,i)) }
+    }
 }

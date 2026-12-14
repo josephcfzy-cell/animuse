@@ -40,7 +40,14 @@ final class FilmFixture: URLProtocol {
             }
             return ["part":label,"x":x,"y":y-60,"paths":paths]
         }
-        let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:["pieces":parts]),as:UTF8.self)
+        var art: [String:Any] = ["pieces":parts]
+        if body.contains("mouths") {
+            let positions = url.path.contains("bad-mouth") ? [1,1,1,1] : [1,3,5,8]
+            art["mouths"] = positions.map { radius in
+                ["752637 M -30 -350 L -18 \(-350-radius) L -5 -350 L -18 \(-350+radius) Z"]
+            }
+        }
+        let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:art),as:UTF8.self)
         let content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : board)
         let data = try! JSONSerialization.data(withJSONObject:["choices":[["message":["content":content]]]])
         let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Length":String(data.count)])!
@@ -184,6 +191,7 @@ enum FilmAgentTests {
         missing.plannerKind = .cloud
         await missing.runConversationFilm(.init(brief:"制作六秒小兔动画"),protocolClass:FilmFixture.self)
         check(FilmFixture.calls.count == 4 && missing.commits == 0 && missing.filmAgent.failure != nil,"missing requested cast: one correction then halt")
+        try await voiceChecks()
         print("PASS FilmAgent: \(checks) checks · controller, staging, motion, real stereo, recovery, uploaded actor, camera-only reference and simulated provider")
     }
 }

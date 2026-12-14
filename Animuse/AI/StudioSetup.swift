@@ -34,7 +34,7 @@ extension StudioActions {
         if StudioCraft.matchesVocabulary(normalized) || StudioDynamics.matchesVocabulary(normalized) || StudioWorkspace.matchesVocabulary(normalized) { return true }
         if ["实时跟随","保姿绑定","骨架切点","透视转身","控制骨","专用层","骨骼层","音频层","视频层","模型层","注释层","改写注释","审片标记","审片意见",
             "lanerange","rigturn","rigcontrols","stagenote","reviewnote"].contains(where: { normalized.contains($0) }) { return true }
-        if ["针骨","笔迹骨链","矢量画笔","矢量橡皮","曲线变形","曲线拨杆","曲线原轴","共享曲线","曲线共享","整组曲线","关节补片","关节缝补","摄影快门","胶片颗粒","立体相机","媒体关联",
+        if ["针骨","笔迹骨链","矢量画笔","矢量橡皮","曲线变形","曲线拨杆","曲线原轴","共享曲线","曲线共享","整组曲线","关节补片","关节缝补","摄影快门","图层快门","胶片颗粒","立体相机","媒体关联",
             "vectorbrush","curver","jointpatch","filmexposure","stereocamera","motionblur"].contains(where: { normalized.contains($0) }) { return true }
         if ["形状排序","笔触","动态描边","描边进度","笔刷噪声","线段显隐","隐藏线段","显示线段","矢量填色","油漆桶","父骨",
             "ik关节","框选图层","框选多层","多层变换","多层显隐","多层显示","多层隐藏","三维投影","3d投影","多人排练","多人合成",
@@ -80,7 +80,7 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
-        if StudioBatchEdit.allCases.contains(where:{ prompt.contains($0.title) }) || prompt.contains("摄影快门") || prompt.contains("逐针") ||
+        if StudioBatchEdit.allCases.contains(where:{ prompt.contains($0.title) }) || prompt.contains("摄影快门") || prompt.contains("图层快门") || prompt.contains("逐针") ||
             (prompt.contains("滚动") && prompt.contains("刚体碰撞")) {
             if let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty,
                plan.clearFirst || plan.actions != exact.actions {

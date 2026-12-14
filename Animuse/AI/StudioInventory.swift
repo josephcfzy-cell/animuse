@@ -17,8 +17,12 @@ enum StudioInventory {
             .subtracting(reviewed).subtracting(effects)
         let motion = Set(MotionLibrary.names)
         let rules: [[String:Any]] = StudioRegistry.operations.map { op in
-            ["id":op.rawValue, "requiredNumbers":op.requiredNumbers.map(\.rawValue),
+            var rule: [String:Any] = ["id":op.rawValue, "requiredNumbers":op.requiredNumbers.map(\.rawValue),
              "gate":op.prerequisite(in:project) ?? "validate_arguments_and_preview", "contract":op.spec]
+            if op.rawValue == StudioDirector.shutter.rawValue {
+                rule["requiredNumbersByShape"] = ["layer": StudioSuite.requiredNumbers(op.rawValue,mode:"layer").map(\.rawValue)]
+            }
+            return rule
         }
         return json(["protocol":"animuse.studio.v1","scope":"registered_dispatch_not_device_or_provider_verification",
                      "explicitOrderedEditToolIDs":StudioToolScope.contracts.keys.sorted(),
@@ -44,8 +48,13 @@ enum StudioInventory {
     static func camera(_ p: Project) -> [String] {
         var result = StudioCraftReadback.optics(p)
         if let e = p.camera.exposure {
-            result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀")")
+            result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀") · \(e.scanTitle)")
         } else { result.append("摄影快门与颗粒已关闭。") }
+        let held = p.layers.filter { $0.holdLocalShutter == true }
+        if !held.isEmpty {
+            let names = held.prefix(12).map { StudioDiscovery.label($0.name) }.joined(separator: "、")
+            result.append("图层快门 · 固定本帧（\(held.count) 层）：" + names + (held.count > 12 ? "…" : ""))
+        }
         if let s = p.camera.multiplane?.stereo {
             let enabled = p.camera.multiplane?.enabled == true ? "" : "（当前景深层级停用）"
             result.append("立体相机\(enabled) · 基线 \(s.baselineMM) mm · 会聚 \(s.convergenceM) m · \(s.layout.title) · " + (s.swapEyes ? "交换眼序" : "正常眼序"))
@@ -148,7 +157,11 @@ enum StudioInventory {
     static func hints(_ p: Project) -> [String] {
         var lines = [String]()
         if let e = p.camera.exposure {
-            lines.append("shutter_set: rotate=\(e.angle) from=\(e.samples) value=\(e.grain) to=\(e.seed) x=\(e.phase)")
+            let hint = e.profile.map { " hint=" + $0.rawValue } ?? ""
+            lines.append("shutter_set: rotate=\(e.angle) from=\(e.samples) value=\(e.grain) to=\(e.seed) x=\(e.phase) y=\(e.readout ?? 0)" + hint)
+        }
+        for l in p.layers.lazy.filter({ $0.holdLocalShutter == true }).prefix(4) {
+            lines.append("shutter_set: shape=layer value=0 target=" + StudioDiscovery.label(l.name))
         }
         if let s = p.camera.multiplane?.stereo {
             lines.append("stereo_set: from=\(s.baselineMM) to=\(s.convergenceM) shape=\(s.layout.rawValue) hint=" + (s.swapEyes ? "swap" : "normal"))

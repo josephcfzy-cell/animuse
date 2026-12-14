@@ -23,6 +23,7 @@ def raw(path, output=False):
 
 
 def verify(work):
+    order_end(work)
     data = []
     for key, names in (("MOHO_FIXTURES",BASE),("MOHO_SWITCH_FIXTURES",MORE)):
         if not os.getenv(key): continue
@@ -113,6 +114,7 @@ def verify(work):
 
 
 def pixels(work,render,Image):
+    order_pixels(work,render)
     def get(name,n):
         path = work/(name+".html")
         _,svg,_ = render.extract(path)
@@ -134,3 +136,103 @@ def pixels(work,render,Image):
         print("PASS",name,"edited vs patched HTML:",diffs.count(0),"/",n,"exact;",
               "worst differing bytes",max(diffs),";",changed,"frames differ from the unmodified original")
 
+
+def reordered(text, path, order):
+    """Independent byte oracle: move original raw JSON tokens and nothing
+    else, retaining every delimiter (including unusual spacing) in its slot."""
+    decoder = json.JSONDecoder()
+    def ws(i):
+        while text[i].isspace():
+            i += 1
+        return i
+    def entries(i):
+        obj = text[i] == "{"
+        assert obj or text[i] == "["
+        i, n = ws(i + 1), 0
+        while text[i] not in "}]":
+            key = n
+            if obj:
+                key, i = decoder.raw_decode(text, i)
+                i = ws(i)
+                assert text[i] == ":"
+                i = ws(i + 1)
+            _, end = decoder.raw_decode(text, i)
+            yield key, (i, end)
+            i = ws(end)
+            if text[i] == ",":
+                i = ws(i + 1)
+            n += 1
+    at = ws(0)
+    for key in path:
+        at = dict(entries(at))[key][0]
+    assert text[at] == "["
+    spans = dict(entries(at))
+    assert sorted(order) == list(spans)
+    values = [text[a:b] for a,b in spans.values()]
+    for i in reversed(range(len(order))):
+        start, end = spans[i]
+        text = text[:start] + values[order[i]] + text[end:]
+    return text
+
+
+def order_end(work):
+    paper = raw(work/"PaperFlight.moho").decode()
+    expected = reordered(paper, ("layers",2,"layers"), [1,0])
+    expected = reordered(expected, ("layers",), [1,0,2,3])
+    assert raw(work/"SlotSwap.moho", True) == expected.encode()
+    print("PASS W06 nested + root permutations: all",len(expected.encode()),"source bytes retained; exact lexical comparison")
+    text = raw(work/"LongTail.moho",True)
+    assert text.count(b"0.12345678901234567890123456789") == 1
+    before = json.loads(raw(work/"LongTail.mohoproj"))
+    after = json.loads(text)
+    assert before["project_data"]["start_frame"] == 7
+    assert before["project_data"]["end_frame"] == 96
+    before["project_data"]["end_frame"] = 120
+    ls = before["layers"]
+    ls[0]["name"] = "🌅 · 落日（收尾）"
+    ls[0],ls[1] = ls[1],ls[0]
+    nested = ls[2]["layers"]
+    nested.reverse()
+    a,b = nested[0]["transforms"]["translation"], after["layers"][2]["layers"][0]["transforms"]["translation"]
+    assert b["when"] == [0]+list(range(7,121))
+    assert len(b["val"]) == len(b["interp"]) == len(b["when"])
+    for k in ("val","interp","when"):
+        assert a[k][0] == b[k][0]
+        del a[k]
+    for n, v in enumerate(b["val"][1:]):
+        x = n*10/89 if n <= 89 else 10+(n-89)*22/24
+        assert isclose(v["x"]*270,x,abs_tol=1e-6)
+        assert v["y"] == v["z"] == 0
+    for k in ("val","interp","when"):
+        del b[k]
+    assert before == after
+    print("PASS W06 independent 114 XY frame pairs, source start=7 length=114, unknown decimal and non-target tree intact")
+    if os.getenv("MOHO_COURSE_FIXTURES"):
+        from course_extract import DOCUMENTS
+        for name, path, order in [
+            ("Cans", ("layers",0,"layers"), [5,1,2,3,4,0]),
+            ("Kusi", ("layers",0,"layers",6,"layers"), [0,2,1,3])]:
+            original = Path(os.environ["MOHO_COURSE_FIXTURES"]) / (name+".moho")
+            assert (original.stat().st_size,sha256(original.read_bytes()).hexdigest()) == DOCUMENTS[original.name]
+            expected = reordered(raw(original).decode(), path, order)
+            expected, n = re.subn(r'("end_frame"\s*:\s*)240\b',r'\g<1>264',expected)
+            assert n == 1
+            assert raw(work/("Private-"+name+"-order.moho"), True) == expected.encode()
+            print("PASS W06",name,"pinned official ZIP unchanged; native JSON exactly moved siblings + end_frame")
+
+
+def order_pixels(work, render):
+    def images(name, n):
+        html = work/(name+".html")
+        _, svg, _ = render.extract(html)
+        return dict(render.frames(html,svg,320,180,1,range(n)))
+    for name,n in [("SlotSwap",96),("LongTail",114)]:
+        a,b = images(name+"Target",n),images(name,n)
+        assert len(a) == len(b) == n
+        diff = [sum(x != y for x,y in zip(a[i],b[i])) for i in range(n)]
+        assert max(diff) <= 32, (name,max(diff))
+        if name == "SlotSwap":
+            before = images("PaperFlight",n)
+            changed = sum(b[i] != before[i] for i in range(n))
+            assert changed >= 90, changed
+        print("PASS W06",name,"HTML target vs reloaded",diff.count(0),"/",n,"exact; max differing BGRA bytes",max(diff))

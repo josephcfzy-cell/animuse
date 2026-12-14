@@ -167,6 +167,11 @@ enum ShapeStackEdit {
             }
             target.smartShapes = tracks
         }
+        if target.hasSmartPaint {
+            var newSlot = Array(repeating:0, count:order.count)
+            for (new,old) in order.enumerated() { newSlot[old] = new }
+            try target.remapPaintScopes { newSlot.indices.contains($0) ? newSlot[$0] : nil }
+        }
         target.art = updated
         p.layers[layerIndex] = target
         // Keep each follower on the same source outline after paint reordering.

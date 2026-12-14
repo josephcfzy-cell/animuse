@@ -1,14 +1,16 @@
 import Foundation
+import CoreFoundation
 
 /// Unlike the clean exchange writer, this mode starts from a freshly selected,
 /// fingerprint-matched source. It is never exposed as an AI file operation.
-/// Only values in reviewed, existing channels are spliced, not layer objects.
+/// Splice only reviewed scalar/channel values and permutations of existing
+/// sibling slots. Never synthesize a layer or serialize an opaque object.
 final class MohoOverlay {
     typealias Obj = MohoExchange.Object
     typealias Path = [String]
     enum Failure: LocalizedError {
         case mismatch, members, script, syntax, collision, unsupported, structure
-        case dependency, budget, time, verification, invalidTrack, sharedPoint
+        case dependency, budget, time, verification, invalidTrack, sharedPoint, order, tail
         var errorDescription: String? {
             switch self {
             case .mismatch: return "与导入时的原件指纹不符。请重新选择当时使用的同一文件。"
@@ -21,7 +23,9 @@ final class MohoOverlay {
             case .structure: return "源图层、骨架、画布或时间范围已改变，无法逐项对应。"
             case .dependency: return "所改轨道有偏时、翻转、引用、静音、活动深度、物理模拟或其他依赖，不能安全回写。"
             case .budget: return "改动超过写回上限。请减少同时修改的轨道或帧数。"
-            case .time: return "只接受源播放范围内的整帧键，不调整片长、帧率或第 0 帧。"
+            case .time: return "仅支持整帧键和原整数帧率。片尾可延长至 120 秒，不能缩短、变速或改第 0 帧。"
+            case .order: return "只可重排同一父级内连续的普通矢量层。请检查切换层、遮罩、排序动画、外部引用或物理依赖。"
+            case .tail: return "原件含片尾以外的键、固定回放范围、外部素材、物理或其他时间依赖，不能安全延长。请在桌面端核对。"
             case .verification: return "重新解码后与本地改动不符，未提供副本。"
             case .invalidTrack: return "修改含无效值、标签、修饰器或不支持的轨道。"
             }
@@ -35,7 +39,7 @@ final class MohoOverlay {
         let verifiedInDesktopMoho = false
         var summary: String {
             let label = changes.isEmpty ? "没有改动，工程 JSON 原样保留" : "\(changes.count) 项改动，回读核对 \(sampledFrames) 个轨道帧"
-            return "\(label)。保留原 JSON \(preservedJSONBytes) / \(originalJSONBytes) 字节，改写 \(changedValues) 个字段值。原件含 \(referenceFields) 个非空路径类字段、\(noteFields) 个非空制作备注或标签字段。"
+            return "\(label)。保留原 JSON \(preservedJSONBytes) / \(originalJSONBytes) 字节，调整 \(changedValues) 个字段或层序。原件含 \(referenceFields) 个非空路径类字段、\(noteFields) 个非空制作备注或标签字段。"
         }
     }
     struct Preview {
@@ -45,7 +49,8 @@ final class MohoOverlay {
 
     private let splice: MohoSplice
     private let p: Project
-    private let start, end: Int
+    private let start, sourceEnd, end: Int
+    private var expectedLayerIDs: [UUID]
     private var changes = [String]()
     private var sampledFrames = 0
     private var sourceLayers = [UUID:(Obj,Path,Bool)]()
@@ -58,10 +63,16 @@ final class MohoOverlay {
     private var frameCount: Int { end-start+1 }
 
     private init(_ project: Project, _ json: Data, _ doc: Obj) throws {
-        guard let settings = doc["project_data"] as? Obj, let a = settings["start_frame"] as? Int,
-              let b = settings["end_frame"] as? Int, (1...1_000_000).contains(a), a <= b,
-              let fps = settings["fps"] as? Double, project.isIntegerFrameRate, fps == Double(project.fps) else { throw Failure.time }
-        p = project; start = a; end = b; splice = MohoSplice(json)
+        guard let settings = doc["project_data"] as? Obj, let a = Self.integer(settings["start_frame"]),
+              let b = Self.integer(settings["end_frame"]), (1...1_000_000).contains(a), a <= b,
+              project.isIntegerFrameRate, Self.integer(settings["fps"]) == project.fps,
+              project.duration > 0, project.duration <= 120 else { throw Failure.time }
+        let count = Int((project.duration * Double(project.fps)).rounded())
+        guard count >= b-a+1, a+count-1 <= 1_000_000, project.frameClock.seconds(count) == project.duration
+        else { throw Failure.time }
+        p = project; start = a; sourceEnd = b; end = a+count-1
+        expectedLayerIDs = project.layers.map(\.id)
+        splice = MohoSplice(json)
     }
 
     static func preview(_ project: Project, original url: URL) throws -> Preview {
@@ -79,16 +90,29 @@ final class MohoOverlay {
         let result = try plan.splice.finish()
         let archive = try MohoExchange.archive(result)
         var decoded = try MohoExchange.decode(archive, name: project.name)
-        guard decoded.version == version, decoded.project.layers.map(\.id) == project.layers.map(\.id),
+        guard decoded.version == version, decoded.project.layers.map(\.id) == plan.expectedLayerIDs,
+              decoded.project.duration == project.duration, decoded.project.fps == project.fps,
               decoded.project.bones.count == project.bones.count else { throw Failure.verification }
-        for verify in plan.checks { try verify(decoded.project) }
+        // Channel checks use the editor's original storage indices, not the
+        // physical order in the returned document. Check identity and painter
+        // slots first, then realign a throwaway copy by the verified UUIDs.
+        var aligned = decoded.project
+        if plan.expectedLayerIDs != project.layers.map(\.id) {
+            let index = Dictionary(uniqueKeysWithValues: aligned.layers.map { ($0.id,$0) })
+            aligned.layers = try project.layers.map { target in
+                guard let layer = index[target.id], layer.order == target.order, layer.parentID == target.parentID
+                else { throw Failure.verification }
+                return layer
+            }
+        }
+        for verify in plan.checks { try verify(aligned) }
         let r = Receipt(changes: plan.changes, originalJSONBytes: json.count,
                         preservedJSONBytes: plan.splice.retained, changedValues: plan.splice.count,
                         referenceFields: plan.splice.referenceFields, noteFields: plan.splice.noteFields,
                         sampledFrames: plan.sampledFrames)
         // Clean-writer omissions do not describe this path. Unknown source
         // content remains in the original representation, NOT the preview.
-        decoded.notes.insert("保留模式：只改列明的主轨或属性，原动作和其他字段不重建。修改的连续轨按整帧取样，不保留原插值；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
+        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。修改的连续轨按整帧取样，不保留原插值；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
         return Preview(output: .init(bytes: archive, preview: decoded), receipt: r)
     }
 
@@ -184,14 +208,136 @@ final class MohoOverlay {
         return a
     }
 
+    // JSONSerialization bridges booleans to NSNumber too. Never accept
+    // true as frame 1 or a numeric 0 as a disabled source channel.
+    private static func integer(_ input: Any?) -> Int? {
+        guard let number = input as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number as? Int
+    }
+
+    private static func off(_ value: Any?) -> Bool {
+        guard let value else { return true }
+        guard let n = value as? NSNumber else { return false }
+        return CFGetTypeID(n) == CFBooleanGetTypeID() && !n.boolValue
+    }
+
+    private static func independent(_ row: Obj) -> Bool {
+        for key in ["layer_ref_uuid", "layer_ref_path", "switch_data"] {
+            if let field = row[key], field as? String != "" { return false }
+        }
+        if let file = row["layer_ref_fileref"], (file as? Obj)?["path"] as? String != "" { return false }
+        if let offset = row["timing_offset"], integer(offset) != 0 { return false }
+        if let physics = row["enable_physics"], !off(physics) {
+            guard let c = physics as? Obj, c["type"] as? String == "Bool",
+                  off(c["ref"]), off(c["mute"]), c["actions"] == nil,
+                  let flags = c["val"] as? [Any], !flags.isEmpty, flags.allSatisfy({ off($0) }),
+                  (c["when"] as? [Int])?.count == flags.count else { return false }
+        }
+        return true
+    }
+
+    /// Every channel, including ones unknown to MohoReader, must end inside
+    /// the original range. Otherwise exposing the tail might resurrect or
+    /// overwrite an authored key which is absent from the editor's preview.
+    private func checkEnd(_ value: Any) throws {
+        if let obj = value as? Obj {
+            if let when = obj["when"] {
+                guard let frames = when as? [Any], frames.allSatisfy({
+                    guard let n = Self.integer($0) else { return false }
+                    return n <= sourceEnd
+                }) else { throw Failure.tail }
+            }
+            for sub in obj.values { try checkEnd(sub) }
+        } else if let values = value as? [Any] {
+            for sub in values { try checkEnd(sub) }
+        }
+    }
+
+    private func extend(_ doc: Obj) throws {
+        guard let settings = doc["project_data"] as? Obj,
+              settings["soundtrack"] == nil || settings["soundtrack"] as? String == "",
+              sourceLayers.count == p.layers.count,
+              sourceLayers.values.allSatisfy({ row,_,driven in
+                  !driven && Self.independent(row) &&
+                  ["MeshLayer","GroupLayer","BoneLayer","SwitchLayer"].contains(row["type"] as? String ?? "")
+              }) else { throw Failure.tail }
+        if let state = doc["documentviewstate"] {
+            guard let view = state as? Obj else { throw Failure.tail }
+            for key in ["DocState_playStart","DocState_playEnd"] where view[key] != nil {
+                guard Self.integer(view[key]) == -1 else { throw Failure.tail }
+            }
+        }
+        try checkEnd(doc)
+        try splice.replace(["project_data","end_frame"],end)
+        changes.append("工程 · 播放范围 \(start)…\(sourceEnd) → \(start)…\(end)（共 \(frameCount) 帧），不拉伸原动画")
+    }
+
+    private static func staticOrder(_ row: Obj) -> Bool {
+        guard off(row["depth_sort"]), off(row["distance_sort"]),
+              row["group_mask"] == nil || integer(row["group_mask"]) == 0 else { return false }
+        guard let ordering = row["layer_ordering"] else { return true }
+        guard let c = ordering as? Obj, c["type"] as? String == "String", off(c["mute"]), off(c["ref"]),
+              c["actions"] == nil, c["val"] as? [String] == [""],
+              let frames = c["when"] as? [Any], frames.count == 1, integer(frames.first) == 0 else { return false }
+        return true
+    }
+
+    /// Reordering a layer in the editor permutes sibling order keys, not its
+    /// backing array. Keep the source hierarchy and every child's UUID; only
+    /// a run of ordinary vector siblings may trade slots. A stationary group
+    /// is a hard barrier, even if it was skipped by the local importer.
+    private func reorder(_ before: inout Project, _ after: Project, _ doc: Obj, _ roots: [Obj]) throws {
+        guard let settings = doc["project_data"] as? Obj, Self.staticOrder(settings), Self.staticOrder(doc)
+        else { throw Failure.order }
+        let groups = Dictionary(grouping: before.layers.indices, by: { before.layers[$0].parentID })
+        for indices in groups.values.sorted(by: { ($0.first ?? 0) < ($1.first ?? 0) }) {
+            let changed = indices.indices.filter { before.layers[indices[$0]].order != after.layers[indices[$0]].order }
+            guard let lo = changed.first, let hi = changed.last else { continue }
+            let parent = before.layers[indices[lo]].parentID
+            var rows = roots, path = ["layers"]
+            if let parent {
+                guard let (raw,base,driven) = sourceLayers[parent], !driven, Self.independent(raw),
+                      ["GroupLayer","BoneLayer"].contains(raw["type"] as? String ?? ""),
+                      Self.staticOrder(raw), let children = raw["layers"] as? [Obj] else { throw Failure.order }
+                rows = children; path = base + ["layers"]
+            }
+            guard rows.count == indices.count else { throw Failure.order }
+            let slots = indices.map { before.layers[$0].order }
+            let order = indices.indices.sorted { after.layers[indices[$0]].order < after.layers[indices[$1]].order }
+            for j in indices.indices {
+                let target = after.layers[indices[order[j]]], source = before.layers[indices[j]]
+                guard target.order == slots[j], target.parentID == parent,
+                      let (raw,here,driven) = sourceLayers[source.id], here == path+[String(j)] else { throw Failure.order }
+                if (lo...hi).contains(j) {
+                    guard !driven, Self.independent(raw), raw["type"] as? String == "MeshLayer",
+                          raw["layers"] == nil, source.childIDs.isEmpty,
+                          ["masking","blend_mode","3d_mode"].allSatisfy({ raw[$0] == nil || Self.integer(raw[$0]) == 0 })
+                    else { throw Failure.order }
+                }
+                expectedLayerIDs[indices[j]] = target.id
+                before.layers[indices[j]].order = after.layers[indices[j]].order
+            }
+            try splice.reorder(path,sourceIndices:order)
+            let moves = changed.map { "\(indices[order[$0]]+1)→\(indices[$0]+1)" }
+            changes.append("同级矢量层 · 原图层序号→新序号（从 1 起）：" + moves.joined(separator:"、"))
+        }
+    }
+
     private func prepare(_ base: Project, _ doc: Obj) throws {
         guard base.canvasWidth == p.canvasWidth, base.canvasHeight == p.canvasHeight,
-              base.fps == p.fps, base.duration == p.duration, base.layers.map(\.id) == p.layers.map(\.id),
+              base.fps == p.fps, base.layers.map(\.id) == p.layers.map(\.id),
               base.bones.count == p.bones.count, let rows = doc["layers"] as? [Obj] else { throw Failure.structure }
         try collect(rows, path: ["layers"])
         guard sourceBones.count == p.bones.count else { throw Failure.structure }
         var before = try canonical(base)
         let after = try canonical(p)
+        if end != sourceEnd {
+            try extend(doc)
+            before.duration = after.duration
+        }
+        if before.layers.map(\.order) != after.layers.map(\.order) {
+            try reorder(&before, after, doc, rows)
+        }
         if before.backgroundHex != after.backgroundHex || before.transparentBackground != after.transparentBackground {
             guard let settings = doc["project_data"] as? Obj, let raw = settings["back_color"] as? Obj,
                   after.backgroundGradient == nil, after.backgroundHex.hasPrefix("#"),

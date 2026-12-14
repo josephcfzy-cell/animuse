@@ -121,6 +121,9 @@ final class AppModel {
     var plannerKind = PlannerKind.builtin, cloudProvider = CloudProvider.openAI
     var cloudAPIKey = "token-test-only", cloudModel = "test", cloudBaseURL = "https://example.invalid/v1"
     var detectedModels: [String] = []
+    var miMoConfigurationVersion = UUID()
+    var miMoVoice = "茉莉"
+    var miMoAPIKey = MiMoOfflineProtocol.testKey
     var effectivePlannerKind: PlannerKind { plannerKind }
     var filmAgentTask: Task<Void,Never>?, filmAgentExportID: UUID?
     var filmAgent = FilmAgentState() {
