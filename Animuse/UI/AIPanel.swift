@@ -21,6 +21,14 @@ struct AIPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
+                    vm.editorDirector = DirectorRequest(brief:prompt)
+                } label: {
+                    Label("动画导演 · 选角、分镜、预演",systemImage:"movieclapper.fill")
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
+                Button {
                     resumeFilmPlayback = vm.isPlaying ? vm.documentEpoch : nil
                     vm.pause()
                     showShortFilm = true
@@ -130,6 +138,7 @@ struct AIPanel: View {
         } message: {
             Text("同名源动作将被当前整段关键帧替换。引用会立即跟随，已复制的关键帧不变。")
         }
+        .sheet(item:$vm.editorDirector) { DirectorSheet(request:$0).environmentObject(vm) }
         .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) { ShortFilmSheet().environmentObject(vm) }
     }
 

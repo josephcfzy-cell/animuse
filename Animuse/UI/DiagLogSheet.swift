@@ -6,6 +6,7 @@ struct DiagLogSheet: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [DiagLog.Entry] = []
+    @AppStorage("diagnostics.includeBrief") private var includeBrief = false
     @State private var copied = false
 
     var body: some View {
@@ -22,6 +23,11 @@ struct DiagLogSheet: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment:.leading,spacing:6) {
+                    Toggle("记录提示词摘要",isOn:$includeBrief)
+                    Text("默认只记流程、模型、参数和结果。开启后会保存最多 360 字的提示词，分享前请检查隐私。关闭不会删除旧记录。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding()
                 if lines.isEmpty { empty }
                 ForEach(Array(lines.reversed())) { entry in
                     row(entry)

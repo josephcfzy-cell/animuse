@@ -1,0 +1,59 @@
+import XCTest
+@testable import Animuse
+
+final class ProductionAgentTests:XCTestCase {
+    func testBriefAndNoSubstitution() throws {
+        XCTAssertTrue(DirectorRequest.routes("生成一段武松打虎的动画视频，影视级"))
+        XCTAssertTrue(DirectorRequest.routes("帮我生成一段动画视频，14秒"))
+        XCTAssertFalse(DirectorRequest.routes("导出当前工程的武松打虎视频"))
+        XCTAssertFalse(DirectorRequest.routes("制作流程：移动武松打虎"))
+        XCTAssertTrue(DirectorRequest.conflict("cat",with:"武松打虎"))
+        XCTAssertEqual(DirectorRequest.length("做一段18秒动画"),18)
+        var b = DirectorBoard.legend
+        b.cast[1].name = "猫"
+        XCTAssertThrowsError(try b.checked(brief:"武松打虎"))
+        for unknown in ["tiger","location","猫头鹰","熊猫",""] {
+            var p = Project()
+            var spec = ActionSpec()
+            spec.preset = "character"
+            spec.shape = unknown
+            var plan = PlanSpec()
+            plan.actions = [spec]
+            let report = ActionApplier.apply(plan,to:&p,at:0)
+            XCTAssertEqual(report.items.first?.status,"unknown character")
+            XCTAssertTrue(p.layers.isEmpty)
+        }
+    }
+
+    func testLegendAndCuts() throws {
+        let b = DirectorBoard.legend
+        for seconds in 6...30 {
+            let cuts = b.cuts(seconds)
+            XCTAssertEqual(cuts.flatMap { Array($0) },Array(0..<(seconds*24)))
+            XCTAssertTrue(cuts.allSatisfy { $0.count >= 12 })
+        }
+        let p = try DirectorStage.compile(b,brief:"武松打虎",seconds:12,
+            sources:[.drawing(DirectorArt.hero),.drawing(DirectorArt.tiger)],original:Project())
+        XCTAssertEqual(p.markersList.count,6)
+        XCTAssertEqual(p.fps,24)
+        XCTAssertEqual(p.layers.filter { $0.kind == .group }.count,2)
+        XCTAssertFalse(p.layers.contains { $0.name.contains("猫") })
+        XCTAssertGreaterThan(try XCTUnwrap(p.layers.first { $0.name == "猛虎 · 尾" }).anim.rotation.keys.count,60)
+        XCTAssertGreaterThan(try XCTUnwrap(p.layers.first { $0.name == "武松 · 近臂" }).anim.rotation.keys.count,60)
+        XCTAssertGreaterThan(p.camera.zoom.keys.count,60)
+        let reread = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
+        try ProjectFile.validate(reread)
+    }
+
+    func testBadBoardAndDiagnostics() {
+        var b = DirectorBoard.legend
+        b.shots[2].end = [32,33]
+        XCTAssertThrowsError(try b.checked(brief:"武松打虎"))
+        b = .legend
+        b.shots[0].moves.removeLast()
+        XCTAssertThrowsError(try b.checked(brief:"武松打虎"))
+        for value in ["密钥：private1234","Authorization: Bearer private1234","\"apiKey\":\"private1234\""] {
+            XCTAssertFalse(DiagLog.redacted(value).contains("private1234"))
+        }
+    }
+}

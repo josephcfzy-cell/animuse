@@ -1,0 +1,185 @@
+import Foundation
+
+/// Local cut-outs use stage units, relative to the contact between feet and ground.
+/// The third field of every path is an SVG contour, never markup from a provider.
+struct DirectorPart {
+    let joint:String
+    let pivot:Vec2
+    let art:VectorArt
+    init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
+        self.joint = joint
+        pivot = Vec2(x,y)
+        var svg = "<svg>"
+        for row in paths.split(separator:"\n") {
+            let parts = row.split(separator:" ",maxSplits:1)
+            if parts.count == 2 { svg += "<path fill='#\(parts[0])' d='\(parts[1])'/>" }
+        }
+        art = VectorArt(shapes:SVGParser.parse(svg+"</svg>").shapes)
+    }
+}
+
+struct DirectorDrawing:Decodable {
+    struct Piece:Decodable {
+        let part:String
+        let x:Int
+        let y:Int
+        let paths:[String]
+    }
+    var pieces:[Piece]
+
+    static let instructions = """
+    Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
+    {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
+    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as rotation pivot inside piece. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    """
+    func parts() throws -> [DirectorPart] {
+        let joints = Set(pieces.map(\.part))
+        let n = pieces.reduce(0){ $0+$1.paths.count }
+        let bad = DirectionFailure("角色图形不完整。需要头、躯干和至少 14 条有效轮廓，请重绘或用本地素材。")
+        guard (4...9).contains(pieces.count), (14...48).contains(n), joints.count == pieces.count,
+              joints.isSubset(of:["远腿","远臂","尾","躯干","头","近腿","近臂","衣带","饰物"]),
+              joints.contains("头"),joints.contains("躯干") else { throw bad }
+        var result:[DirectorPart] = []
+        for p in pieces {
+            guard (-240...240).contains(p.x),(-520...0).contains(p.y),!p.paths.isEmpty else { throw bad }
+            for d in p.paths {
+                guard d.utf8.count <= 650, d.range(of:#"^[A-Fa-f0-9]{6} M -?[0-9]{1,3} -?[0-9]{1,3}( (L( -?[0-9]{1,3}){2}|Q( -?[0-9]{1,3}){4}|C( -?[0-9]{1,3}){6})){2,30} Z$"#,options:.regularExpression) != nil else { throw bad }
+                let nums = d.split(separator:" ").dropFirst().compactMap { Int($0) }
+                for (i,v) in nums.enumerated() where !(i%2 == 0 ? -240...240 : -520...0).contains(v) { throw bad }
+            }
+            let part = DirectorPart(p.part,Double(p.x),Double(p.y),p.paths.joined(separator:"\n"))
+            guard part.art.shapes.count == p.paths.count, !part.art.bounds.isEmpty else { throw bad }
+            result.append(part)
+        }
+        let b = VectorArt(shapes:result.flatMap { $0.art.shapes }).bounds
+        guard b.height >= 250,b.width >= 80,b.maxY >= -36 else { throw bad }
+        return result
+    }
+}
+
+enum DirectorArt {
+    static var hero:[DirectorPart] { [
+        DirectorPart("远腿",14,-203,"""
+        101D31 M-34 -217 L53 -211 L125 -145 L111 -99 L146 -22 L198 -12 Q213 0 183 0 L108 0 L71 -100 L-14 -132 Z
+        2F5360 M12 -183 L64 -193 L115 -144 L79 -110 L80 -140 Z
+        718582 M93 -98 L116 -105 L133 -54 L105 -62 Z
+        D6BC85 M96 -84 L119 -97 L124 -86 Z M103 -68 L125 -80 L130 -70 Z
+        """),
+        DirectorPart("远臂",30,-348,"""
+        102233 M-5 -358 Q50 -392 77 -342 L118 -292 L184 -352 L212 -318 L133 -229 L32 -273 Z
+        406171 M38 -365 L104 -294 L74 -268 L84 -298 Z
+        A4462D M123 -293 L174 -340 L194 -315 L141 -266 Z
+        E3B96B M131 -301 L153 -271 L146 -265 Z M164 -332 L188 -304 L184 -299 Z
+        D88954 M171 -350 L181 -376 L211 -381 L225 -356 L219 -332 L196 -317 Z
+        FFD999 M177 -358 L185 -373 L208 -374 L219 -358 L207 -364 Z
+        7F382A M198 -351 L222 -359 L209 -343 L198 -346 L182 -332 Z
+        """),
+        DirectorPart("近腿",-15,-207,"""
+        162739 M-63 -241 L47 -218 L-56 -109 L-95 -98 L-155 -25 L-114 -12 Q-96 0 -126 0 L-213 0 L-210 -23 L-143 -132 L-118 -181 Z
+        35516A M-82 -195 L-21 -200 L-60 -130 L-105 -111 L-88 -145 L-136 -126 Z
+        537581 M-23 -199 L-64 -152 L-116 -131 L-72 -163 Z
+        879289 M-146 -123 L-105 -97 L-156 -42 L-177 -63 Z
+        DFC895 M-148 -117 L-117 -88 L-126 -78 Z M-157 -100 L-133 -72 L-141 -66 Z M-165 -84 L-146 -55 L-151 -50 Z
+        78402B M-209 -26 L-171 -40 L-157 -24 L-192 -28 Z
+        """),
+        DirectorPart("躯干",0,-212,"""
+        101F31 M-86 -347 Q-46 -384 33 -387 L87 -304 L56 -218 L103 -164 L60 -137 L11 -169 L-45 -154 L-173 -124 L-103 -209 L-76 -236 Z
+        28506A M-70 -344 L-17 -372 L38 -340 L60 -301 L20 -219 L-99 -189 L-68 -248 Z
+        477484 M-64 -312 L-17 -369 L-12 -314 L35 -252 L-47 -290 Z M-81 -204 L-40 -192 L-132 -146 Z
+        D8905E M-14 -397 L36 -414 L54 -330 L42 -293 L-20 -363 Z
+        F7D593 M35 -384 L46 -380 L72 -333 L51 -298 Z
+        141A27 M-41 -373 L-21 -387 L48 -298 L74 -342 L85 -316 L44 -242 Z
+        C8C7A4 M-53 -368 L-33 -374 L49 -277 L82 -331 L84 -312 L47 -256 Z
+        0B1827 M-68 -288 L-25 -270 L23 -245 L-38 -254 Z M-53 -211 L-33 -212 L-101 -150 Z
+        922E23 M-77 -254 L49 -232 L58 -204 L-82 -219 Z
+        E85A2C M-77 -252 L47 -230 L39 -222 L-53 -234 L-85 -224 Z
+        FFD47C M20 -237 L50 -231 L50 -209 L17 -213 Z
+        673329 M26 -230 L43 -228 L43 -218 L25 -221 Z
+        """),
+        DirectorPart("衣带",-56,-234,"""
+        B93827 M-64 -245 Q-143 -250 -168 -211 Q-220 -166 -301 -201 Q-216 -135 -139 -194 L-63 -220 Z
+        F56B35 M-63 -242 Q-137 -229 -183 -202 Q-129 -246 -104 -241 Z
+        7C2328 M-78 -236 Q-180 -222 -239 -269 Q-181 -191 -63 -224 Z
+        """),
+        DirectorPart("头",9,-387,"""
+        101623 M-49 -457 Q-100 -494 -70 -526 Q-19 -563 0 -511 Q38 -514 63 -481 L57 -444 L4 -394 L-88 -366 L-44 -410 L-102 -394 Z
+        344254 M-64 -513 Q-33 -540 -14 -512 L-48 -513 L-57 -484 Z M-48 -470 Q-18 -528 42 -485 L-6 -486 Z
+        BC643D M-25 -464 L53 -472 L62 -434 L81 -415 L66 -412 L53 -376 L10 -384 L-12 -411 Z
+        EAA363 M-4 -464 L52 -468 L62 -431 L75 -416 L52 -415 L27 -394 L3 -408 Z
+        FFD194 M32 -455 L57 -450 L60 -432 L76 -416 L55 -420 L48 -431 L23 -421 Z
+        131925 M-39 -473 L3 -460 L14 -413 L-1 -419 L-15 -400 Z M12 -451 L57 -439 L49 -432 L25 -435 Z
+        FBE9BA M27 -435 L52 -431 L44 -425 Z
+        211A23 M43 -433 L50 -433 L46 -425 L42 -427 Z M35 -400 L66 -405 L56 -399 Z M7 -404 L28 -393 L51 -390 L60 -397 L55 -372 L20 -381 Z
+        EBA265 M-6 -440 Q-28 -454 -16 -428 L-4 -418 Z
+        C73925 M-59 -479 L55 -487 L66 -471 L-39 -451 L-84 -469 Z
+        FF8440 M-53 -475 L52 -485 L63 -479 L-21 -469 Z
+        """),
+        DirectorPart("飘带",-39,-466,"""
+        D34429 M-34 -479 Q-112 -453 -146 -468 Q-198 -485 -242 -443 Q-191 -462 -157 -449 Q-100 -431 -36 -462 Z
+        FDA04A M-62 -465 Q-106 -452 -150 -465 Q-115 -444 -62 -465 Z
+        """),
+        DirectorPart("近臂",-46,-340,"""
+        122437 M-15 -348 Q-56 -395 -95 -333 L-146 -261 L-117 -217 L-39 -249 L-26 -286 L-78 -278 Z
+        3A6579 M-42 -362 Q-83 -371 -107 -302 L-132 -264 L-96 -271 L-74 -325 Z
+        628B90 M-47 -361 L-80 -345 L-103 -315 L-82 -350 Z
+        A8AC98 M-132 -274 L-83 -288 L-66 -253 L-122 -229 Z
+        654434 M-122 -269 L-77 -284 L-59 -258 L-103 -235 Z
+        E6BE78 M-108 -276 L-94 -243 L-89 -244 Z M-87 -282 L-76 -251 L-69 -254 Z
+        B45F36 M-79 -285 L-55 -310 L-26 -308 L-14 -287 L-36 -260 L-65 -256 Z
+        F5AA66 M-78 -288 L-54 -310 L-31 -307 L-25 -294 L-47 -298 L-63 -279 Z
+        """)
+    ] }
+
+    static var tiger:[DirectorPart] { [
+        DirectorPart("尾",169,-205,"""
+        23222A M135 -210 C288 -189 249 -391 365 -337 Q409 -312 379 -284 Q368 -334 325 -313 C260 -284 318 -156 143 -174 Z
+        E58B38 M153 -205 Q243 -205 251 -260 L274 -250 Q253 -170 158 -180 Z M261 -283 Q272 -320 304 -335 L313 -313 L276 -277 Z
+        """),
+        DirectorPart("远腿",130,-190,"""
+        522D29 M87 -217 L187 -202 L152 -114 L203 -75 L205 -4 L118 -4 Q105 -25 163 -34 L163 -53 L81 -91 Z
+        A95027 M106 -183 L167 -164 L132 -107 L186 -73 L148 -76 L97 -96 Z
+        E2AF74 M188 -25 L201 -4 L121 -4 L134 -22 Z
+        """),
+        DirectorPart("远臂",-120,-178,"""
+        712F22 M-100 -219 L-69 -132 L-133 -91 L-210 -20 L-213 -6 L-309 -6 Q-305 -31 -239 -40 L-183 -136 L-172 -217 Z
+        1D1E26 M-205 -99 L-151 -86 L-192 -116 Z M-219 -72 L-181 -71 L-211 -89 Z
+        E0B781 M-246 -36 L-213 -24 L-214 -5 L-304 -5 Q-300 -29 -246 -36 Z
+        """),
+        DirectorPart("躯干",0,-174,"""
+        261B22 M-214 -206 Q-194 -316 -98 -294 Q35 -255 124 -292 Q222 -288 217 -203 L183 -124 L77 -117 Q-42 -51 -164 -110 Z
+        D76824 M-199 -224 Q-176 -307 -101 -289 Q17 -257 116 -285 Q201 -291 207 -209 L157 -137 L110 -142 Q-5 -69 -153 -115 Z
+        F39B35 M-190 -242 Q-139 -311 -58 -273 L53 -267 L121 -283 L181 -268 L116 -234 L59 -238 L-17 -184 L-108 -221 Z
+        FFC354 M-163 -272 Q-132 -306 -70 -277 L4 -264 L-102 -272 Z
+        F2D69F M-166 -173 Q-36 -90 72 -147 L155 -173 L128 -131 Q-10 -70 -138 -111 Z
+        20212B M-133 -292 Q-90 -255 -118 -183 L-114 -248 L-163 -284 Z M-85 -290 Q-43 -251 -87 -217 L-67 -252 Z M-46 -277 L-10 -272 L-21 -221 L-67 -174 L-38 -230 Z M6 -273 L34 -271 L21 -224 L37 -193 L6 -219 Z M53 -274 L83 -281 L57 -243 L52 -196 L37 -232 Z M104 -287 L135 -288 L101 -253 L85 -225 Z M-39 -107 Q-56 -136 -18 -172 L-27 -138 L-9 -100 Z M36 -107 L25 -150 L71 -184 L47 -139 Z
+        """),
+        DirectorPart("近腿",143,-212,"""
+        2B2024 M117 -255 Q214 -277 211 -183 L168 -109 L226 -80 L258 -5 L151 -1 Q147 -24 202 -32 L179 -60 L86 -93 L72 -182 Z
+        CC5C20 M121 -253 Q200 -263 204 -193 L157 -110 L218 -74 L239 -28 L205 -26 L186 -65 L93 -100 L80 -181 Z
+        F39431 M147 -250 Q209 -227 165 -161 L139 -122 L193 -78 L108 -108 L90 -175 Z
+        22202A M183 -245 L198 -224 L124 -193 L146 -223 Z M203 -201 L201 -180 L135 -160 Z M184 -154 L171 -134 L140 -135 Z M174 -97 L217 -77 L191 -77 Z M220 -65 L227 -48 L186 -64 Z
+        F9DEAB M205 -34 Q238 -45 245 -20 L250 -5 L157 -5 Q155 -25 205 -34 Z
+        472722 M173 -3 L184 -17 L184 -3 Z M193 -4 L200 -21 L203 -4 Z
+        """),
+        DirectorPart("近臂",-103,-187,"""
+        241C23 M-162 -214 Q-88 -283 -53 -189 L-78 -108 L-47 -26 L-49 -1 L-171 -1 Q-179 -22 -113 -35 L-155 -103 Z
+        E17A28 M-156 -205 Q-87 -272 -62 -192 L-88 -111 L-52 -32 L-103 -25 L-147 -105 Z
+        F9AD40 M-106 -226 Q-72 -206 -85 -180 L-113 -114 L-79 -39 L-104 -35 L-135 -113 Z
+        20202A M-143 -200 L-85 -182 L-151 -177 Z M-144 -151 L-95 -136 L-147 -133 Z M-86 -121 L-93 -96 L-134 -105 Z M-132 -78 L-81 -75 L-124 -62 Z
+        F8DB9A M-112 -43 L-53 -36 L-53 -6 L-168 -6 Q-167 -27 -123 -31 Z
+        55362A M-149 -5 L-136 -20 L-137 -5 Z M-125 -5 L-117 -21 L-115 -5 Z
+        """),
+        DirectorPart("头",-157,-233,"""
+        1C1D27 M-261 -282 Q-280 -341 -229 -327 L-207 -302 L-172 -304 Q-112 -362 -116 -279 L-95 -231 L-117 -223 L-94 -183 L-131 -190 L-153 -131 L-190 -151 L-230 -140 L-291 -184 L-275 -233 Z
+        EB802A M-262 -257 Q-240 -322 -175 -295 L-136 -314 L-151 -270 L-119 -243 L-151 -244 L-122 -206 L-178 -155 L-256 -188 Z
+        F6B642 M-251 -267 Q-232 -305 -188 -292 L-161 -260 L-196 -216 L-239 -211 Z
+        FFE3AC M-254 -245 L-225 -221 L-169 -265 L-188 -231 L-138 -235 L-165 -206 L-131 -206 L-173 -153 L-213 -164 L-235 -143 L-295 -187 Z
+        1F1D24 M-251 -282 L-183 -269 L-218 -265 L-205 -244 L-231 -266 Z M-221 -303 L-198 -268 L-208 -292 L-180 -287 L-169 -275 L-174 -298 Z M-151 -280 L-117 -310 L-126 -279 Z M-211 -225 L-157 -259 L-177 -231 L-199 -215 Z M-173 -223 L-123 -245 L-146 -219 Z M-172 -201 L-123 -217 L-153 -194 Z M-249 -250 L-265 -257 L-267 -230 L-252 -222 Z
+        FFC549 M-202 -225 L-179 -236 L-190 -222 Z
+        161721 M-194 -229 L-188 -233 L-189 -220 Z M-289 -206 L-253 -198 L-275 -181 L-295 -190 Z M-274 -181 Q-243 -177 -218 -193 L-234 -155 L-260 -163 Z
+        FFF2D6 M-262 -177 L-247 -177 L-254 -149 Z M-239 -179 L-228 -186 L-239 -162 Z
+        9B432B M-254 -224 L-234 -248 L-207 -216 L-228 -190 L-262 -201 Z
+        40282A M-235 -201 L-152 -187 L-225 -196 Z M-226 -189 L-158 -160 L-221 -185 Z
+        """)
+    ] }
+}

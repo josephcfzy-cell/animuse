@@ -32,16 +32,16 @@ public final class DiagLog {
     public static func error(_ category: String, _ message: String) { shared.add("错误·" + category, message) }
 
     public func add(_ category: String, _ message: String) {
-        let clean = DiagLog.redacted(message)
+        let clean = String(DiagLog.redacted(message).components(separatedBy:.newlines).joined(separator:" ").prefix(1024))
         lock.lock()
         nextID += 1
         let entry = Entry(id: nextID, stamp: formatter.string(from: Date()), category: category, message: clean)
         entries.append(entry)
         if entries.count > DiagLog.maxLines { entries.removeFirst(entries.count - DiagLog.maxLines) }
         let all = entries
-        lock.unlock()
         // A few hundred short lines: rewriting the file is simpler than trimming it in place.
         queue.async { try? (all.map { $0.line }.joined(separator: "\n") + "\n").write(to: self.fileURL, atomically: true, encoding: .utf8) }
+        lock.unlock()
     }
 
     public var lines: [Entry] {
@@ -55,8 +55,8 @@ public final class DiagLog {
     public func clear() {
         lock.lock()
         entries = []
-        lock.unlock()
         queue.async { try? "".write(to: self.fileURL, atomically: true, encoding: .utf8) }
+        lock.unlock()
     }
 
     /// Waits until everything added so far is on disk.
@@ -79,6 +79,7 @@ public final class DiagLog {
     }
 
     private static let patterns: [(pattern: String, template: String)] = [
+        (#"(?i)((?:api[_\- ]?key|token|secret|password|authorization|密钥|密码)["']?\s*[:=：]\s*["']?)(?:bearer\s+)?[^\s,;"']+"#, "$1…"),
         (#"sk-[A-Za-z0-9_\-]{6,}"#, "sk-…"),
         (#"(?i)(bearer\s+)[A-Za-z0-9._\-]{6,}"#, "$1…"),
         (#"(?i)((?:api[_\- ]?key|\bkey|token|secret|password|authorization)\s*[:=]\s*[\"']?)[^\s,;\"']{4,}"#, "$1…"),

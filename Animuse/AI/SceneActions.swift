@@ -107,7 +107,13 @@ extension ActionApplier {
             // hint carries "hair=long;hairColor=#…;outfit=school;hat=cap;glasses=round;pos=left"
             let tokens = ActionHint.parse(a.hint)
             let kind = (a.shape.isEmpty ? a.target : a.shape).lowercased()
-            let preset: CharacterSpec.Preset = (kind.contains("robot") || kind.contains("机器人")) ? .robot : (kind.contains("cat") || kind.contains("猫")) ? .cat : .blob
+            let preset: CharacterSpec.Preset
+            switch kind.trimmingCharacters(in:.whitespacesAndNewlines) {
+            case "robot","机器人","小机器人": preset = .robot
+            case "cat","猫","小猫","猫咪": preset = .cat
+            case "blob","团子","小团子": preset = .blob
+            default: return (t0,"unknown character")
+            }
             var look = Look()
             look.apply(tokens: tokens)
             var spec = CharacterSpec(preset: preset, name: a.text.isEmpty ? nil : a.text,

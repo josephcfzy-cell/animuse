@@ -176,6 +176,8 @@ final class AppModel: ObservableObject {
     // Chat-first UI
     @Published var chatMessages: [ChatMessage] = []
     @Published var chatBusy = false
+    @Published var chatDirector: DirectorRequest?
+    @Published var editorDirector: DirectorRequest?
     @Published var pendingStudioReview: StudioReview?
     @Published var pendingStudioHandoff: StudioHandoff?
     @Published var chatDraft = ""

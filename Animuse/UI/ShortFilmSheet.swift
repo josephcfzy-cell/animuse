@@ -11,6 +11,8 @@ struct ShortFilmSheet: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var editing: Bool
 
+    @State private var director:DirectorRequest?
+    @State private var filmTrace = ProductionTrace()
     @State private var brief = ""
     @State private var seconds = 20.0
     @State private var customDuration = false
@@ -148,6 +150,9 @@ struct ShortFilmSheet: View {
 
     var body: some View {
         storyPreview
+        .sheet(item:$director) { request in
+            DirectorSheet(request:request,installed:{ dismiss() }).environmentObject(vm)
+        }
         .alert("无法完成操作", isPresented: Binding(get: { failure != nil },
                                               set: { if !$0 { failure = nil } })) {
             Button("好", role: .cancel) { failure = nil }
@@ -261,7 +266,10 @@ struct ShortFilmSheet: View {
     @ViewBuilder private var setup: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("讲个故事").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Text("先看分镜，再决定是否创建新工程。预览不会改动当前作品。")
+            Button("动画导演 · 原创角色与多角色互动") {
+                director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:offline)
+            }
+            Text("经典短片仅支持猫、机器人或团子。其他角色请用动画导演。")
                 .font(.subheadline).foregroundStyle(.secondary)
         }
         if draft != nil {
@@ -904,6 +912,14 @@ struct ShortFilmSheet: View {
         guard !busy, readyToPlan else { return }
         editing = false
         let epoch = vm.documentEpoch
+        let trace = ProductionTrace()
+        filmTrace = trace
+        trace.begin(external ? "" : brief,route:"经典短片 · \(source) · \(seconds)s")
+        if !external && (DirectorRequest.routes(brief) || DirectorRequest.legend(brief)) {
+            trace.step("转入动画导演")
+            director = DirectorRequest(brief:brief,seconds:min(30,max(6,Int(seconds))),localOnly:offline,trace:trace)
+            return
+        }
         let requested = seconds
         let selectedFormat = format
         let selectedContinuity = continuity == "auto" ? nil : continuity
@@ -928,6 +944,12 @@ struct ShortFilmSheet: View {
                 try Task.checkCancellation()
                 guard epoch == vm.documentEpoch else { return }
                 let checked = try ShortFilmInput.validated(plan, seconds: requested)
+                trace.step("经典方案 · \(checked.character) · \(checked.shots.count) 镜")
+                if !external && DirectorRequest.conflict(checked.character,with:input) {
+                    trace.step("未指定该模板，暂停替代",failed:true)
+                    director = DirectorRequest(brief:input,seconds:min(30,max(6,Int(requested))),localOnly:useTemplate,trace:trace)
+                    return
+                }
                 // Replace only after success; a failed retry must not destroy edits.
                 draft = checked
                 sourceName = origin
@@ -940,7 +962,7 @@ struct ShortFilmSheet: View {
                 previewPaused = false
                 reviewing = true
                 renderStills(checked)
-            } catch { report(error) }
+            } catch { trace.step("经典分镜失败 · \(type(of:error))",failed:true); report(error) }
         }
     }
 
@@ -1001,6 +1023,7 @@ struct ShortFilmSheet: View {
                     guard scenePhase == .active, isCurrent(approval) else { throw CancellationError() }
                 }
                 try await vm.installShortFilm(checked, narrate: includeVoice, score: includeScore, useMiMo: approval != nil)
+                filmTrace.step("经典短片已创建 · "+checked.character)
                 if exportAfterInstall, !Task.isCancelled, scenePhase == .active {
                     var options = ExportOptions()
                     options.format = .mp4
@@ -1298,7 +1321,16 @@ private struct FilmMotionWindow: Sendable {
 
 /// Independent serial Metal previews never contend for the editor's live renderer.
 /// Only bounded PNG data crosses the actor boundary.
-private actor ShortFilmFrameBuilder {
+actor ShortFilmFrameBuilder {
+    func stage(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],original:Project) throws -> Project {
+        try DirectorStage.compile(board,brief:brief,seconds:seconds,sources:sources,original:original)
+    }
+
+    func directorPreview(_ project:Project,times:[Double]) throws -> [Data] {
+        guard (1...120).contains(times.count),let renderer = Renderer.make(),renderer.setupError == nil else { throw ExportError.noRenderer }
+        return try renderShot(project,with:renderer,times:times,longEdge:480)
+    }
+
     func render(_ draft: ShortFilmDraft) throws -> [[Data]] {
         try Task.checkCancellation()
         guard ShortFilmDirector.shotRange.contains(draft.shots.count), draft.shots.count <= 6 else {
@@ -1320,7 +1352,7 @@ private actor ShortFilmFrameBuilder {
         return images
     }
 
-    func renderMotion(_ draft: ShortFilmDraft, window: FilmMotionWindow) throws -> [Data] {
+    fileprivate func renderMotion(_ draft: ShortFilmDraft, window: FilmMotionWindow) throws -> [Data] {
         try Task.checkCancellation()
         let project = try ShortFilmDirector.project(from: draft)
         guard project.fps == window.projectRate, (1...45).contains(window.frames.count),

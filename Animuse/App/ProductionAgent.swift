@@ -1,0 +1,206 @@
+import Foundation
+
+struct DirectorRequest: Identifiable {
+    let id = UUID()
+    let brief: String
+    var seconds: Int = 12
+    var localOnly = false
+    var trace = ProductionTrace()
+
+    static func legend(_ text: String) -> Bool {
+        let s = text.lowercased()
+        return (s.contains("武松") || s.contains("wu song") || s.contains("wusong"))
+            && (s.contains("虎") || s.contains("tiger"))
+    }
+
+    static func routes(_ text: String) -> Bool {
+        let s = text.lowercased()
+        if s.hasPrefix("导演：") || s.hasPrefix("动画制作：") { return true }
+        if ["工具调用","智能编排","制作流程","导出","删除","重命名","选择","移动","隐藏","显示","给图层","调整","设置","暂存分支","粘贴分支"].contains(where:s.hasPrefix) { return false }
+        if legend(s) { return true }
+        let film = ["短片","电影","影视级","动画视频","动画片","cinematic","short film","分镜","一段动画","视频"].contains(where:s.contains)
+        let make = ["做","生成","制作","创作","拍","导演","create","make","animate","generate"].contains(where:s.contains)
+        return film && make && !["导出","转码","导入","当前工程","当前动画","当前图层"].contains(where:s.contains)
+    }
+
+    static func length(_ text:String, fallback:Int = 12) -> Int {
+        guard let range = text.range(of:#"(?<![\d.])\d{1,3}(?=\s*(秒|s\b|seconds?\b))"#,options:[.regularExpression,.caseInsensitive]),
+              let n = Int(text[range]) else { return fallback }
+        return min(30,max(6,n))
+    }
+
+    static func conflict(_ shape:String, with text:String) -> Bool {
+        let s = text.lowercased()
+        switch shape.lowercased() {
+        case "cat","猫","小猫": return !["猫","cat","kitten"].contains(where:s.contains) || s.contains("熊猫") || s.contains("猫头鹰")
+        case "robot","机器人": return !s.contains("机器人") && !s.contains("robot")
+        case "blob","团子","": return !["团子","blob","团团","默认角色","新建工程","新建项目","新建角色"].contains(where:s.contains)
+        default: return false
+        }
+    }
+}
+
+struct ProductionTrace {
+    let id = String(UUID().uuidString.prefix(8))
+    private let start = Date()
+    func step(_ detail:String, failed:Bool = false) {
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        let line = "\(id) +\(ms)ms \(detail)"
+        if failed { DiagLog.error("制作",line) } else { DiagLog.note("制作",line) }
+    }
+    static func token(_ s:String) -> String {
+        guard s.utf8.count <= 80, s.range(of:#"^[a-zA-Z0-9_.:/-]+$"#,options:.regularExpression) != nil,
+              !s.contains("://") else { return "…" }
+        return s
+    }
+    func begin(_ brief:String, route:String) {
+        var detail = "\(route) · \(brief.count) 字 · 武松与虎=\(DirectorRequest.legend(brief))"
+        if UserDefaults.standard.bool(forKey:"diagnostics.includeBrief") {
+            let cleaned = DiagLog.redacted(brief)
+                .replacingOccurrences(of:#"(?i)(https?://|file:|data:)\S+|[A-Za-z0-9_+/=-]{24,}"#,with:"…",options:.regularExpression)
+            detail += " · " + String(cleaned.prefix(360))
+        }
+        step(detail)
+    }
+    func plan(_ plan:PlanSpec, engine:String) {
+        step("\(engine) · \(plan.actions.count) 动作 · 清空=\(plan.clearFirst)")
+        for (i,a) in plan.actions.prefix(32).enumerated() {
+            step("#\(i+1) \(Self.token(a.preset)) \(Self.token(a.shape)) t=\(a.start) 时长=\(a.duration) ×\(a.repeatCount) 位移=\(a.moveX),\(a.moveY) 旋转=\(a.rotate)")
+        }
+        if plan.actions.count > 32 { step("其余 \(plan.actions.count-32) 项省略") }
+    }
+}
+
+struct DirectionFailure: LocalizedError {
+    let message: String
+    init(_ text:String) { message = text }
+    var errorDescription:String? { message }
+}
+
+struct DirectorBoard: Codable, Equatable {
+    struct Role: Codable, Equatable {
+        var name:String
+        var design:String
+    }
+    struct Shot: Codable, Equatable {
+        var beat:String
+        var lens:String
+        var moves:[String]
+        var end:[Int]
+        var weight:Int
+    }
+    var title:String
+    var setting:String
+    var cast:[Role]
+    var shots:[Shot]
+
+    static let lenses = ["全景","推进","双人","主角","对手","拉远"]
+    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场"]
+    static let settings = ["暮色竹林","月夜山谷","晨雾松岭"]
+    static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
+        Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),
+        Role(name:"猛虎",design:"橙背黑纹、白颊长尾，压低肩胛潜行")
+    ],shots:[
+        Shot(beat:"暮色入林，武松听见身后草响",lens:"推进",moves:["前行","静候"],end:[33,82],weight:4),
+        Shot(beat:"虎伏低肩背，尾尖挑起",lens:"对手",moves:["回望","蓄力"],end:[33,77],weight:3),
+        Shot(beat:"猛虎跃出，武松撤步让开",lens:"全景",moves:["闪避","扑跃"],end:[22,51],weight:3),
+        Shot(beat:"衣带急收，武松转身蓄势",lens:"主角",moves:["蓄力","回望"],end:[26,54],weight:2),
+        Shot(beat:"武松迎面反击，虎向后跃开",lens:"双人",moves:["反击","闪避"],end:[39,69],weight:3),
+        Shot(beat:"猛虎退入林中，落叶归于平静",lens:"拉远",moves:["静候","退场"],end:[39,88],weight:5)
+    ])
+
+    func checked(brief:String) throws -> Self {
+        func valid(_ v:String,_ n:Int) -> Bool {
+            !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
+            v.rangeOfCharacter(from:.controlCharacters) == nil
+        }
+        guard valid(title,48), Self.settings.contains(setting), (1...3).contains(cast.count),
+              Set(cast.map(\.name)).count == cast.count, cast.allSatisfy({ valid($0.name,22) && valid($0.design,180) }),
+              (3...8).contains(shots.count) else { throw DirectionFailure("片名、场景、角色或镜头数不合规，请重新规划。") }
+        let names = cast.map(\.name).joined(separator:" ").lowercased()
+        let input = brief.lowercased()
+        if (input.contains("武松") && !names.contains("武松")) ||
+            ((input.contains("虎") || input.contains("tiger")) && !(names.contains("虎") || names.contains("tiger"))) ||
+            (["猫","cat","robot","机器人","blob","团子"].contains { names.contains($0) && DirectorRequest.conflict($0,with:input) }) {
+            throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
+        }
+        for (i,s) in shots.enumerated() {
+            guard valid(s.beat,90), Self.lenses.contains(s.lens), (1...8).contains(s.weight),
+                  s.moves.count == cast.count, s.end.count == cast.count,
+                  s.moves.allSatisfy(Self.moves.contains), s.end.allSatisfy({ (12...88).contains($0) }),
+                  zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= 18 }) else {
+                throw DirectionFailure("镜头 \(i+1) 的动作、机位或站位不合规。相邻角色至少间隔 18%。")
+            }
+        }
+        guard shots.contains(where:{ $0.moves.contains(where:{ $0 != "静候" }) }) else {
+            throw DirectionFailure("分镜中没有表演动作，请补充动作。")
+        }
+        return self
+    }
+
+    static let instructions = """
+    Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
+    {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
+    Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
+    """
+
+    func cuts(_ seconds:Int) -> [Range<Int>] {
+        let sum = shots.reduce(0) { $0+$1.weight }
+        let spare = seconds*24 - shots.count*12
+        var cursor = 0, used = 0
+        return shots.enumerated().map { index, shot in
+            used += shot.weight
+            let end = (index+1)*12 + used*spare/sum
+            defer { cursor = end }
+            return cursor..<end
+        }
+    }
+}
+
+/// The text provider receives only the brief and the approved role description.
+/// No project layer names, images, paths or document are transmitted.
+struct DirectorService {
+    let provider: CloudProvider
+    let url:String
+    let key:String
+    let model:String
+    let trace:ProductionTrace
+
+    func ask<T:Decodable>(_ type:T.Type, system:String, input:String, validate:(T)throws -> Void) async throws -> T {
+        let wire = CloudProvider.resolved(provider,baseURL:url)
+        guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
+              !key.isEmpty, !model.isEmpty else { throw DirectionFailure("请先配置 HTTPS 模型地址、密钥和模型。") }
+        var hint = ""
+        for attempt in 1...2 {
+            try Task.checkCancellation()
+            trace.step("\(T.self) · \(wire.rawValue) · \(ProductionTrace.token(model)) · 第 \(attempt) 次")
+            var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
+            request.maxTokens = 4096
+            let session = URLSession(configuration:.ephemeral)
+            defer { session.invalidateAndCancel() }
+            let (bytes,response) = try await session.data(for:CloudWire.chatRequest(request))
+            try Task.checkCancellation()
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status), bytes.count < 1_000_000 else {
+                throw DirectionFailure("模型响应异常（HTTP \(status)）。没有替换为默认角色。")
+            }
+            do {
+                let raw = try CloudWire.extractText(provider:wire,data:bytes)
+                guard raw.utf8.count <= 48000, let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
+                    throw DirectionFailure("模型未返回完整 JSON。")
+                }
+                let value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
+                try validate(value)
+                return value
+            } catch {
+                let reason = (error as? DirectionFailure)?.message ?? "返回格式不符合分镜或美术规范。"
+                trace.step("校验失败 · "+reason,failed:true)
+                if attempt == 2 { throw DirectionFailure(reason) }
+                hint = "\nCorrect this validation error and return the whole JSON again: "+reason
+            }
+        }
+        throw DirectionFailure("模型未能生成有效数据。")
+    }
+}

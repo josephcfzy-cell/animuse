@@ -84,6 +84,7 @@ struct ChatView: View {
         .sheet(isPresented: $vm.showChatSettings, onDismiss: settingsClosed) { ChatSettingsSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatLog) { ChatLogSheet().environmentObject(vm) }
         .sheet(isPresented: $vm.showChatProjects, onDismiss: projectsClosed) { DocumentSheet().environmentObject(vm) }
+        .sheet(item:$vm.chatDirector) { DirectorSheet(request:$0).environmentObject(vm) }
         .sheet(isPresented: $vm.showDiagLog) { DiagLogSheet().environmentObject(vm) }
         .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) {
             ShortFilmSheet().environmentObject(vm)
@@ -345,6 +346,18 @@ struct ChatView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             AnimuseGlassGroup(spacing: 4) {
                 HStack(spacing: 8) {
+                    Button {
+                        inputFocused = false
+                        cancelVoice()
+                        vm.chatDirector = DirectorRequest(brief:vm.chatDraft)
+                    } label: {
+                        Label("动画导演",systemImage:"movieclapper.fill")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Theme.accent)
+                            .padding(.horizontal,14).frame(minHeight:44)
+                    }
+                    .buttonStyle(.plain).animuseGlass()
+                    .accessibilityIdentifier("chat.director")
+                    .disabled(vm.chatBusy || vm.isPlanning || vm.isRecording || vm.exportTask != nil)
                     StudioDirectoryButton(draft:$vm.chatDraft).animuseGlass()
                     Button(action: openShortFilm) {
                         Label("AI 短片", systemImage: "film")
@@ -452,7 +465,7 @@ struct ChatView: View {
 
     private var voiceObscured: Bool {
         vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showAdvanced || vm.showChatSettings || vm.showChatLog || vm.showChatProjects ||
-            vm.showDiagLog || vm.showOnboarding || showPhotos || showFile || showShortFilm
+            vm.showDiagLog || vm.showOnboarding || showPhotos || showFile || showShortFilm || vm.chatDirector != nil
     }
 
     private func cancelVoice() {

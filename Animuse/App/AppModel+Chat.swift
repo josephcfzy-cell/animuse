@@ -93,6 +93,21 @@ extension AppModel {
             resolvedCloudModel = ""
         }
 
+        let trace = ProductionTrace()
+        trace.begin(text,route:inChat ? "聊天" : "高级 AI")
+        defer { trace.step(answered ? "本轮已处理" : "已取消或状态已变化") }
+        if DirectorRequest.routes(text) {
+            answered = true
+            guard exportTask == nil, !isRecording else { showToast("请先完成录音或导出。"); return }
+            let request = DirectorRequest(brief:text,trace:trace)
+            trace.step("路由 · 动画导演 · 等待审片")
+            if inChat {
+                assistantNote("已进入动画导演。请先核对角色、镜头和时长，再制作预演。")
+                chatDirector = request
+            } else { editorDirector = request }
+            return
+        }
+
         // Never expose a copied character, its dependencies or its source
         // document to a planner. Only these exact local commands can read it.
         if ["暂存分支","粘贴分支","镜像粘贴分支","清空分支剪贴板"].contains(where:text.hasPrefix) {
@@ -245,6 +260,7 @@ extension AppModel {
         func finish(_ reply: String, error: Bool = false, presets: [String] = []) {
             let message = notice.isEmpty ? reply : notice + "\n" + reply
             answered = true
+            trace.step(error ? "计划未执行" : "已回复",failed:error)
             if inChat {
                 assistantNote(message)
                 let next = ChatPlanner.suggestions(after: presets)
@@ -256,6 +272,7 @@ extension AppModel {
 
         for pass in 0..<attempts {
             guard current() else { return }
+            trace.step("规划 · \(kind.rawValue) · \(ProductionTrace.token(resolvedCloudModel)) · 第 \(pass+1) 次")
             var plan: PlanSpec
             do {
                 if let literalBatch {
@@ -271,9 +288,10 @@ extension AppModel {
             } catch {
                 guard current(), !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
                 let message = planningError(error)
-                DiagLog.error("AI", "\(kind.rawValue): \(message)")
+                trace.step(kind.rawValue+" · "+message,failed:true)
                 if kind != .builtin && pass + 1 < attempts {
                     kind = .builtin
+                    trace.step("请求失败，改用内置指令")
                     context.feedback = []
                     notice = message + "已改用内置指令。"
                     continue
@@ -282,7 +300,15 @@ extension AppModel {
                 return
             }
             guard current() else { return }
-            DiagLog.note("AI", "\(kind.rawValue) · 第 \(pass + 1) 次 · \(plan.actions.count) 个动作")
+            trace.plan(plan,engine:kind.rawValue)
+            for a in plan.actions where a.preset == "character" || (a.preset == "project" && a.text.lowercased() == "new") {
+                let shape = a.shape.isEmpty && a.preset == "character" ? a.target : a.shape
+                if DirectorRequest.conflict(shape,with:text) {
+                    trace.step("拦截无依据的角色替代 · "+ProductionTrace.token(shape),failed:true)
+                    finish("计划使用了你没指定的预设角色，未改动工程。请打开「动画导演」指定角色或已有图层。",error:true)
+                    return
+                }
+            }
             let retry = kind != .builtin && pass + 1 < attempts
             if plan.actions.isEmpty {
                 // A legitimate answer or clarifying question must not trigger another billable request.
@@ -334,6 +360,10 @@ extension AppModel {
             }
             let prepared = await PreparedPlan.prepareForEditor(plan, project: base, at: at)
             guard current() else { return }
+            for (i,item) in prepared.report.items.prefix(32).enumerated() {
+                let status = item.isOK ? "通过" : String(item.status.prefix(60))
+                trace.step("预检 #\(i+1) · \(ProductionTrace.token(item.action.preset)) · \(status)",failed: !item.isOK)
+            }
             if let failure = prepared.failure {
                 if retry && !plan.actions.contains(where: { $0.preset == "track_motion" || $0.preset == "vector_bucket" || StudioSequence.kind($0) != nil }) {
                     context.feedback = prepared.report.items.map { "\($0.action.preset): \($0.status)" }
@@ -350,6 +380,7 @@ extension AppModel {
                 pause()
                 answered = true
                 pendingStudioReview = staged
+                trace.step("等待预演确认")
                 if !notice.isEmpty {
                     if inChat { assistantNote(notice) } else { showToast(notice) }
                 }
@@ -379,6 +410,7 @@ extension AppModel {
                 if inChat && !isPlaying { play() }
             }
 
+            trace.step("提交 · 编辑=\(prepared.editedProject != nil) · 新建=\(creating != nil) · 附加操作=\(prepared.effects.count)")
             let notes = performChatEffects(prepared.effects, inChat: inChat)
             var reply = plan.reply
             if !inChat && prepared.editedProject != nil {
@@ -397,6 +429,7 @@ extension AppModel {
     func finishStudioReview(_ review: StudioReview, apply: Bool) {
         guard pendingStudioReview?.id == review.id else { return }
         pendingStudioReview = nil
+        DiagLog.note("预演",apply ? "请求应用" : "取消")
         guard review.epoch == documentEpoch else { return }
         func tell(_ message: String, error: Bool = false) {
             if review.inChat { assistantNote(message) } else { showToast(message, error: error) }
