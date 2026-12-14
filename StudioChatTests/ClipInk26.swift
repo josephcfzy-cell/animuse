@@ -41,11 +41,25 @@ extension StudioChatTests {
             try ProjectPack.save(app.project,audioURL:nil,to:pack)
             let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
             check(reopened == app.project && reopened.layers[0].pointAnimation == layer.pointAnimation,"D19 editable pack reopens")
-            for f in [24,0,12,21,8,24] {
-                let t = Double(f)/24
+            // A terminal pose is editable at t == duration. SVG only exports
+            // actual exposure frames: [0, duration), i.e. F0 ... F23 here.
+            guard let count = reopened.frameClock.count(seconds:reopened.duration), count == 24 else {
+                check(false,"D19 fixture must have 24 exposures"); continue
+            }
+            for f in [count-1,0,12,21,8,count-1,count] {
+                let t = reopened.frameClock.seconds(f)
                 let a = RenderInputs.pointFrame(layer:reopened.layers[0],pose:Pose(project:reopened,time:t))
                 let b = RenderInputs.pointFrame(layer:native.project.layers[0],pose:Pose(project:native.project,time:t))
                 check(a != nil && a?.art == b?.art,"D19 reopened conversation versus native at frame \(f)")
+                if f == count {
+                    do {
+                        _ = try StandaloneSVG.encode(reopened,time:t)
+                        check(false,"D19 SVG must not add an extra exposure at the end")
+                    } catch FrameDeliveryProblem.range {
+                        check(t == reopened.duration,"D19 terminal pose is outside the SVG exposure range")
+                    }
+                    continue
+                }
                 let still = try StandaloneSVG.encode(reopened,time:t)
                 check(String(decoding:still,as:UTF8.self).contains("#E2FBFF"),"D19 actual SVG keeps closed source pen at \(f)")
             }

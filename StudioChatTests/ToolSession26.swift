@@ -334,9 +334,14 @@ extension StudioChatTests {
         check(StudioToolSession(filmLine,in:p,selected:mainID) == nil &&
               StudioToolSession("工具对话 　: 检查所选图层",in:p,selected:mainID) != nil,
               "explicit prefix agreement, including separator whitespace")
+        let filmRequestsBefore = vm.conversationFilmRequests.count
         await vm.sendChat(filmLine);network(0)
-        check(vm.chatDirector != nil && vm.pendingStudioReview == nil,"film route stays with director, not tool session")
-        vm.chatDirector = nil
+        check(vm.conversationFilmRequests.count == filmRequestsBefore + 1 &&
+              vm.conversationFilmRequests.last?.brief == StudioReview.request(filmLine).prompt &&
+              vm.conversationFilmPreviews.last == true && vm.chatDirector == nil &&
+              vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil && vm.project == p &&
+              vm.exportRequests.isEmpty,
+              "quoted tool words stay in the dedicated non-exporting speech preview, not the tool session")
         for change in 0..<5 {
             setup(.completions,fixture:fixture(),onSend:{ i in
                 guard i == 3 else { return }

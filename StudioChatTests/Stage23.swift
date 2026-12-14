@@ -50,6 +50,7 @@ extension StudioChatTests {
                 check(vm.project == original,"arc-derived stroke edits undo as one unit")
             } else { check(false,"expected reviewed pressure command from composer") }
         }
+        try await maskOpacity28()
         try await imageStamp25(base)
         try await inkKnots25(base)
         for kind in StudioBatchEdit.allCases {
@@ -349,6 +350,42 @@ extension StudioChatTests {
         for bad in ["布点 0.1,2,#112233 1,2,#445566", "布点@-1 0,2,#112233 1,2,#445566",
                     "布点 0,2,#112233 0,7,#000000 1,2,#445566", "布点 0,2,#1234567 1,2,#445566"] {
             check(StudioBatchEdit.command("沿线笔压 线稿 0 "+bad) == nil,"D09 invalid pressure input")
+        }
+    }
+}
+
+
+extension StudioChatTests {
+    @MainActor static func maskOpacity28() async throws {
+        let vm = AppModel()
+        var project = Project(name:"蒙版强度")
+        let bounds = Rect(center:Vec2(100,85),size:Vec2(120,90))
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#334466",strokeHex:nil,strokeWidth:0,commands:Shapes.rect(bounds))])
+        project.layers = ["星","云","月"].enumerated().map {
+            Layer(name:$0.element,kind:.vector,order:$0.offset,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        }
+        vm.project = project
+        for value in ["-0.01","1.01","NaN","inf"] {
+            check(StudioBatchEdit.command("分发蒙版 月 星,云 " + value + " normal") == nil,
+                  "L09 refuse invalid opacity " + value)
+        }
+        for value in ["0","0.0001","1"] {
+            let prompt = "分发蒙版 月 星,云 " + value + " normal"
+            await vm.sendChat(prompt)
+            guard let preview = vm.pendingStudioReview else {
+                check(false,"L09 composer did not stage " + prompt)
+                continue
+            }
+            check(vm.project == project,"L09 preview leaves document unchanged")
+            vm.finishStudioReview(preview,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            let opacity = Double(value)!
+            let entry = MaskStencil(source:project.layers[2].id,opacity:opacity)
+            check(reopened == vm.project && reopened.layers.prefix(2).allSatisfy { $0.maskStencils == [entry] },
+                  "L09 exact opacity persisted " + value)
+            check(MaskStencil.coverage([entry]) { _ in 1 } == opacity,"L09 opacity coverage " + value)
+            vm.undo()
+            check(vm.project == project,"L09 both masks undo in one step")
         }
     }
 }

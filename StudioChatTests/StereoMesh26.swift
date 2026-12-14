@@ -3,7 +3,7 @@ import Foundation
 #if ANIMUSE_CONTROLLER_HOST
 extension StudioChatTests {
     @MainActor static func stereoMesh26() async throws {
-        let before = total
+        let before = total, initialFailures = failures.count
         let (base,id) = try StereoMeshFixture.stage()
         let vm = AppModel()
         vm.project = base
@@ -24,7 +24,22 @@ extension StudioChatTests {
         check(authored.assets == base.assets && authored.layers == base.layers && vm.exportRequests.isEmpty,
               "enabling stereo does not flatten or write an export")
         await vm.sendChat("检查立体相机")
-        check(vm.chatMessages.last?.text.contains("按各眼重投影") == true,"actual Chat exposes saved mesh route")
+        // The chat bubble announces a sheet. The readback itself is on
+        // studioInspect.text; "完成" must release it before the next request.
+        guard let inspection = vm.pendingStudioHandoff,
+              case .inspection(let text) = inspection.kind else {
+            check(false,"stereo inspection did not open a read-only sheet")
+            return
+        }
+        check(text.contains("按各眼重投影") && text.contains("基线 400"),
+              "inspection shows the saved stereo baseline and mesh projection route")
+        let messageCount = vm.chatMessages.count
+        await vm.sendChat("打开立体输出")
+        check(vm.pendingStudioHandoff?.id == inspection.id && vm.chatMessages.count == messageCount,
+              "an open read-only sheet cannot be replaced by a second command")
+        vm.finishStudioHandoff(inspection,confirm:false)
+        check(vm.pendingStudioHandoff == nil && vm.project == authored && vm.history.undoStack.count == 1,
+              "dismissing inspection leaves the saved camera and history intact")
         await vm.sendChat("打开立体输出")
         guard let gate = vm.pendingStudioHandoff, case .tool(.stereo) = gate.kind else {
             check(false,"stereo chat does not reach the native stereo monitor")
@@ -51,6 +66,7 @@ extension StudioChatTests {
         check(vm.project == authored,"undo exact project stereo alone")
         await vm.sendChat("撤销")
         check(vm.project == base,"undo original mesh and camera")
+        guard failures.count == initialFailures else { return }
         print("PASS C10 \(total-before) active Chat composer/review/panel/reopen/undo checks for dual-eye mesh.")
     }
 }

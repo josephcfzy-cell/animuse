@@ -277,7 +277,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             let names = w[0].components(separatedBy:",")
             try need((2...16).contains(names.count) && names.allSatisfy(StudioSuite.validName) &&
                      !names.contains(a.target) && Set(names).count == names.count)
-            return try .matte(names,num(w[1],0.001...1),w[2])
+            return try .matte(names,num(w[1],0...1),w[2])
         case .ramp:
             try need((3...16).contains(w.count))
             let knots:[(Int,Int)] = try w.map {
