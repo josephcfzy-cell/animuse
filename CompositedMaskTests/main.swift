@@ -168,5 +168,48 @@ func particleFanout() throws {
     }
 }
 try particleFanout()
+
+// Editable text contributes its actual glyph alpha to a composed source.
+// Keep a transparent child to exercise ordinary group ownership.
+do {
+    var p = Project(name:"Animated title matte")
+    p.canvasWidth = 160; p.canvasHeight = 96; p.duration = 1; p.fps = 24
+    p.transparentBackground = true
+    let bounds = Rect(minX:0,minY:0,maxX:160,maxY:96)
+    let textBounds = Rect(minX:12,minY:8,maxX:100,maxY:72)
+    var title = Layer(name:"Editable title",kind:.text,order:0,pivot:textBounds.center,bounds:textBounds,
+                      text:TextSpec(text:"HI",fontSize:56,colorHex:"#FFFFFF"))
+    title.anim.x.setKey(time:0,value:0,easing:.linear)
+    title.anim.x.setKey(time:0.5,value:28,easing:.linear)
+    title.anim.opacity.setKey(time:0,value:0.75)
+    let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.rect(bounds))])
+    let blank = Layer(name:"Hidden helper",kind:.vector,order:1,visible:false,art:art,bounds:bounds)
+    let plate = Layer(name:"Red fill",kind:.vector,order:2,art:art,bounds:bounds)
+    p.layers = [title,blank,plate]
+    let group = try GroupCompositeEdit.create(name:"Title alpha",members:[title.id,blank.id],in:&p)
+    p.layers[p.layerIndex(group)!].visible = false
+    try MaskStackEdit.apply(.set(target:plate.id,entries:[.init(source:group,composited:true)]),in:&p)
+    let plan = try CompositeMaskGraph.plan(p)
+    expect(plan.order == [group] && plan.members[group]?.contains(title.id) == true,"text is a live matte member")
+    expect(GroupCompositeEdit.memberSourceIDs(in:p).contains(title.id),"hidden source text stays resident")
+    expect(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"editable title and motion survive save")
+    for frame in [0,12] {
+        let svg = try StandaloneSVG.encode(p,time:Double(frame)/24)
+        let xml = String(decoding:svg,as:UTF8.self)
+        expect(xml.contains(">HI</text>") && xml.contains("matte0"),"glyphs included in SVG matte")
+        try svg.write(to:output.appendingPathComponent("title-\(frame).svg"))
+    }
+    let html = HTMExport.encode(project:p,audio:nil,options:.init(everySourceFrame:true))
+    expect(html.contains(">HI</text>") && html.contains("MatteArt"),"editable text alpha in animated HTML")
+    try Data(html.utf8).write(to:output.appendingPathComponent("title.html"))
+    for invalid in [TextSpec(text:"A\nB"),TextSpec(text:"WRAP",boxWidth:36)] {
+        var draft = p
+        draft.layers[draft.layerIndex(title.id)!].text = invalid
+        do {
+            _ = try CompositeMaskGraph.plan(draft)
+            fatalError("unsupported text layout was accepted")
+        } catch CompositeMaskGraph.Problem.child { expect(true,"unsupported text layout fails closed") }
+    }
+}
 try Projected.run(output:output) { expect($0,$1) }
 print("PASS \(checks) composed-mask host checks: scope-local opacity, ordered live DAG, variance, cycle/unsafe-space refusal, archive, SVG and HTML made")

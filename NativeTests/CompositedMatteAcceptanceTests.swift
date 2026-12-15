@@ -3,6 +3,46 @@ import XCTest
 
 /// Real programmable blending, shader coordinate space and texture lifetime.
 final class CompositedMatteAcceptanceTests: XCTestCase {
+    func testEditableTextContributesAnimatedGlyphAlpha() async throws {
+        var p = Project(name:"Editable title alpha")
+        p.canvasWidth = 160; p.canvasHeight = 96; p.fps = 24; p.duration = 1
+        p.transparentBackground = true
+        let box = Rect(minX:0,minY:0,maxX:160,maxY:96)
+        let titleBox = Rect(minX:12,minY:8,maxX:100,maxY:72)
+        var title = Layer(name:"Title",kind:.text,order:0,pivot:titleBox.center,bounds:titleBox,
+                          text:TextSpec(text:"HI",fontSize:56,colorHex:"#FFFFFF"))
+        title.anim.x.setKey(time:0,value:0,easing:.linear)
+        title.anim.x.setKey(time:0.5,value:28,easing:.linear)
+        title.anim.opacity.setKey(time:0,value:0.75)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.rect(box))])
+        let blank = Layer(name:"Hidden helper",kind:.vector,order:1,visible:false,art:art,bounds:box)
+        let plate = Layer(name:"Red",kind:.vector,order:2,art:art,bounds:box)
+        p.layers = [title,blank,plate]
+        let group = try GroupCompositeEdit.create(name:"Title alpha",members:[title.id,blank.id],in:&p)
+        p.layers[try XCTUnwrap(p.layerIndex(group))].visible = false
+        try MaskStackEdit.apply(.set(target:plate.id,entries:[.init(source:group,composited:true)]),in:&p)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(reopened,p)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:reopened,streamingShotAssets:true)
+        func centroid(_ bytes:[UInt8]) -> Double {
+            var moment = 0.0, sum = 0.0
+            for y in 0..<96 { for x in 0..<160 {
+                let i = 4*(y*160+x), a = Double(bytes[i+3])
+                XCTAssertEqual(bytes[i],0); XCTAssertEqual(bytes[i+1],0)
+                XCTAssertEqual(Double(bytes[i+2]),Double(bytes[i+3]),accuracy:2)
+                moment += a*Double(x); sum += a
+            }}
+            XCTAssertGreaterThan(sum,1000)
+            XCTAssertLessThan(sum,160*96*255*0.5)
+            return moment/max(1,sum)
+        }
+        let first = try XCTUnwrap(renderer.renderBGRA(project:reopened,time:0,width:160,height:96))
+        let second = try XCTUnwrap(renderer.renderBGRA(project:reopened,time:0.5,width:160,height:96))
+        XCTAssertEqual(centroid(second)-centroid(first),28,accuracy:2)
+        XCTAssertEqual(try XCTUnwrap(renderer.renderBGRA(project:reopened,time:0,width:160,height:96)),first)
+    }
+
     func testHiddenNestedMatteUsesChildEffectsAndIndependentAlpha() async throws {
         var project = Project(name:"已合成的透明源")
         project.canvasWidth = 160; project.canvasHeight = 96

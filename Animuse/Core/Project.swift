@@ -3984,7 +3984,7 @@ enum CompositeMaskGraph {
         var errorDescription: String? {
             switch self {
             case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
-            case .child: return "组合成蒙版的子树可含普通矢量、未变形 PNG、普通及曲线粒子、嵌套组或矢量切换；暂不支持特殊轨。"
+            case .child: return "组合成蒙版的子树可含普通矢量、未变形 PNG、二维单行文字、普通及曲线粒子、嵌套组或矢量切换；暂不支持特殊轨。"
             case .particle: return "粒子蒙版需使用组合成来源或处于其组内，并使用无绑定、无特效、正常混合的静态矢量图稿。"
             case .particleBank: return "曲线粒子蒙版需要完整的本地曲线粒子组、唯一有效引导线及不重复的完整粒子槽位。"
             case .particleBudget: return "组合成蒙版中每个粒子层最多 256 个实例，画面与来源组累计最多 2,048 个实例；曲线单条最多 512 段、累计最多 2,048 段。"
@@ -4100,6 +4100,20 @@ enum CompositeMaskGraph {
             id = layer(next)?.parentID
         }
         return false
+    }
+
+    /// The native texture path and portable text markup both support a
+    /// single editable line. Do not implicitly flatten text or substitute a
+    /// different font layout for wrapping, curve deformation or projection.
+    static func eligibleText(_ l:Layer) -> Bool {
+        guard l.kind == .text, let text = l.text, !text.text.isEmpty,
+              text.text.utf8.count <= 4096, !text.text.contains(where: { $0.isNewline }),
+              text.boxWidth == 0, (1...512).contains(text.fontSize),
+              text.tracking.isFinite, text.strokeWidth.isFinite,
+              l.boundBoneIDs.isEmpty, !l.hasCurvers, l.pathFollow == nil,
+              l.warpCage == nil, l.weightOverrides?.isEmpty != false,
+              !l.bounds.isEmpty, l.childIDs.isEmpty else { return false }
+        return [l.bounds.minX,l.bounds.minY,l.bounds.maxX,l.bounds.maxY].allSatisfy(\.isFinite)
     }
 
     static func eligibleGroup(_ l:Layer) -> Bool {
@@ -4230,6 +4244,10 @@ enum CompositeMaskGraph {
                     guard !row.samplesTextureMesh, row.boundBoneIDs.count <= 1,
                           let media = row.assetID, assets.contains(media), !row.bounds.isEmpty,
                           children[id]?.isEmpty != false else { throw Problem.child }
+                    renderables += 1
+                case .text:
+                    guard eligibleText(row), children[id]?.isEmpty != false else { throw Problem.child }
+                    guard !projected else { throw Problem.depth }
                     renderables += 1
                 case .particle:
                     guard children[id]?.isEmpty != false else { throw Problem.particle }
