@@ -109,15 +109,37 @@ import Foundation
         check(plates[1].childIDs.count == 24,"whole decoded movie")
         let bytes = try Data(contentsOf:url(picture)).base64EncodedString()
         check(p.assets.contains(where: { $0.pngBase64 == bytes }),"actor bytes reach editable film")
+        let starts = p.markersList.map { Int(($0.time * p.frameRate).rounded()) }
+        check(starts == [0,41,68,109],"uneven storyboard uses actual frame cuts")
+        let cut = try ChatAttachmentStage.backdropSpans(2,in:p)[1].start
+        let boundary = Int((cut * p.frameRate).rounded())
+        check(boundary == 68 && starts.contains(boundary) && boundary != 72,"switch backdrop at existing camera cut, not mid-shot")
         var seen = Set<UUID>()
         for n in 0..<144 {
             let pose = Pose(project:p,time:p.frameClock.seconds(n))
-            check((pose.effectiveOpacity(plates[0]) > 0.5) == (n < 72),"still plate boundary f\(n)")
+            check((pose.effectiveOpacity(plates[0]) > 0.5) == (n < boundary),"still plate boundary f\(n)")
             if let child = pose.activeSwitchChild(plates[1]), pose.isVisible(child) {
-                seen.insert(child.id); check(n >= 72,"movie cannot leak before cut")
-            } else { check(n < 72,"no movie holes") }
+                seen.insert(child.id)
+                check(n >= boundary && child.id == plates[1].childIDs[(n-boundary)%24],
+                      "movie starts in phase at cut, no early frame or holes f\(n)")
+            } else { check(n < boundary,"no movie holes") }
         }
         check(seen.count == 24,"movie cycles all frames")
+        check(try ChatAttachmentStage.backdropSpans(1,in:p) == [.init(start:0,end:6)],"single plate covers the complete film")
+        let four = try ChatAttachmentStage.backdropSpans(4,in:p)
+        check(four.map(\.start) == p.markersList.map(\.time) &&
+              four.map(\.end) == Array(p.markersList.dropFirst().map(\.time)) + [6],
+              "ordered one-to-one background and shot assignment")
+        do {
+            _ = try ChatAttachmentStage.backdropSpans(5,in:p)
+            check(false,"extra plates must not be silently dropped")
+        } catch ChatAttachment.Issue.plateCuts { check(true,"extra plates require a revised storyboard") }
+        var unaligned = p
+        unaligned.markers?[1].time += 1.0 / 240
+        do {
+            _ = try ChatAttachmentStage.backdropSpans(2,in:unaligned)
+            check(false,"sub-frame cuts must not be rounded away")
+        } catch ChatAttachment.Issue.changed { check(true,"reject off-frame cut atomically") }
         guard let master = p.audio else { fatalError("missing mix") }
         let source = ProjectStore.audioDirectory
         let mix = source.appendingPathComponent(master.fileName)

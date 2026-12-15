@@ -4,7 +4,7 @@ import Foundation
 /// or provider filenames survive the selection. Not Codable or a planner tool.
 struct ChatAttachment: Identifiable {
     enum Issue: LocalizedError {
-        case unsupported, limit, sequence, audio, voice, reference, document, roles, ambiguous, changed, decode, preview, busy, combined
+        case unsupported, limit, sequence, audio, voice, reference, document, roles, ambiguous, changed, decode, preview, busy, combined, plateCuts
         var errorDescription: String? {
             switch self {
             case .unsupported: return "支持照片、视频、音频、SVG、PSD、EXR、OBJ、Moho 和 Animuse 工程。"
@@ -21,6 +21,7 @@ struct ChatAttachment: Identifiable {
             case .preview: return "附件和预演指令不会直接改动画布。请说明要预演的短片，或单独发送附件。"
             case .busy: return "还有制作、录制或导出任务进行中。附件已保留。"
             case .combined: return "暂不支持直接用这个附件制作短片，请先单独发送到画布。"
+            case .plateCuts: return "背景素材多于分镜，无法按镜头完整分配。请减少背景素材，或要求更多镜头后重试。"
             }
         }
     }
@@ -278,18 +279,52 @@ final class ChatAttachmentStage {
         return references[0]
     }
 
-    /// Equal spans on integer frame boundaries. Native cut-out actors and
-    /// their contact shadows stay ahead of the artwork, even for video.
-    func decorate(_ film: inout Project) throws {
-        guard let ticks = film.frameClock.count(seconds:film.duration), ticks >= backdrops.count,
-              film.frameClock == project.frameClock, abs(film.duration - project.duration) <= 1e-6 else {
+    /// Each backdrop is active for one or more consecutive, complete shots.
+    /// Choose the nearest existing cut to an even allocation (ties earlier),
+    /// reserving one shot per remaining source. Never cut within a shot.
+    static func backdropSpans(_ count:Int, in film:Project) throws -> [StageLane.Span] {
+        guard count > 0 else { return [] }
+        let clock = film.frameClock
+        guard let ticks = clock.count(seconds:film.duration), ticks <= 720,
+              let markers = film.markers, !markers.isEmpty, markers.count <= 12 else {
             throw ChatAttachment.Issue.changed
         }
+        let starts = try markers.map { marker -> Int in
+            guard let frame = Int(exactly:(marker.time * clock.rate).rounded()),
+                  (0..<ticks).contains(frame), abs(clock.seconds(frame) - marker.time) < 1e-7 else {
+                throw ChatAttachment.Issue.changed
+            }
+            return frame
+        }
+        guard starts.first == 0, zip(starts,starts.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw ChatAttachment.Issue.changed
+        }
+        guard count <= starts.count else { throw ChatAttachment.Issue.plateCuts }
+        let cuts = starts + [ticks]
+        var first = 0
+        return (0..<count).map { index in
+            let last: Int
+            if index + 1 == count { last = starts.count }
+            else {
+                let candidates = (first + 1)...(starts.count - (count - index - 1))
+                let target = ticks * (index + 1)
+                // Compare exact rational distances without a fractional-frame tie.
+                last = candidates.min { abs(count * cuts[$0] - target) < abs(count * cuts[$1] - target) }!
+            }
+            defer { first = last }
+            return .init(start:clock.seconds(cuts[first]),end:clock.seconds(cuts[last]))
+        }
+    }
+
+    /// Native actors and contact shadows stay ahead of the shot-aligned plates.
+    func decorate(_ film: inout Project) throws {
+        guard film.frameClock == project.frameClock, abs(film.duration - project.duration) <= 1e-6 else {
+            throw ChatAttachment.Issue.changed
+        }
+        let spans = try Self.backdropSpans(backdrops.count,in:film)
         var p = film
         for (i,plate) in backdrops.enumerated() {
-            let span = StageLane.Span(start:p.frameClock.seconds((ticks*i)/backdrops.count),
-                                      end:p.frameClock.seconds((ticks*(i+1))/backdrops.count))
-            _ = try plate.install(in:&p,name:"对话背景 \(i+1)",fill:true,order:-354+i,span:span)
+            _ = try plate.install(in:&p,name:"对话背景 \(i+1)",fill:true,order:-354+i,span:spans[i])
         }
         if let audio = project.audio {
             p.audio = audio; p.audioArrangement = project.audioArrangement

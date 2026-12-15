@@ -1,5 +1,6 @@
 """Compare independent librsvg playback with original RGB and stereo PCM fixtures."""
 import io
+import json
 import sys
 import wave
 from pathlib import Path
@@ -14,15 +15,19 @@ def verify(root):
     page, svg, data = render.extract(html)
     assert 'secret-hero' not in page and 'private-video' not in page
     assert data['n'] >= 144, data['n']
+    project = json.loads((root/"Chat.json").read_bytes())
+    cuts = [round(marker["time"] * 24) for marker in project["markers"]]
+    assert cuts == [0, 41, 68, 109], cuts
+    cut = cuts[2]
     yellow = []
     red = []
-    for index, raw in render.frames(html, svg, 320, 180, 1, [0, 34, 71, 72, 79, 89, 110, 143]):
+    for index, raw in render.frames(html, svg, 320, 180, 1, [0, 34, cut-1, cut, cut+7, cut+17, 110, 143]):
         frame = np.frombuffer(raw, dtype=np.uint8).reshape((180, 320, 4)).astype('int16')
         b, g, r, a = frame.transpose(2, 0, 1)
         pink = (r > 215) & (g < 90) & (b > 75) & (b < 150)
         red.append(int(pink.sum()))
         assert pink.sum() > 25, (index, 'missing source actor', pink.sum())
-        if index < 72:
+        if index < cut:
             dominant = (r < 35) & (g < 75) & (b > 95)
         else:
             dominant = (r < 59) & (g > 107) & (b < 122)
