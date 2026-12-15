@@ -504,8 +504,11 @@ enum FilmAgentStory {
             let parts = FilmAgentArt.character(name)
             return .drawing(i == 0 ? parts : parts.map { $0.lookingLeft() })
         }
-        let end:[Int] = n == 1 ? [63] : n == 2 ? [37,65] : n == 3 ? [25,50,75] : []
-        let near:[Int] = n == 1 ? [44] : n == 2 ? [30,74] : n == 3 ? [21,50,79] : []
+        let reverse = n == 1 && actorIDs.count == 1 &&
+            ["向左走","往左走","朝左走","从右往左","walk left","walk to the left"].contains(where:s.contains) &&
+            !["向右走","往右走","朝右走","从左往右","walk right","walk to the right"].contains(where:s.contains)
+        let end:[Int] = n == 1 ? [reverse ? 14 : 63] : n == 2 ? [37,65] : n == 3 ? [25,50,75] : []
+        let near:[Int] = n == 1 ? [reverse ? 26 : 44] : n == 2 ? [30,74] : n == 3 ? [21,50,79] : []
         let leap = ["跳","跃","飞起","jump","leap"].contains(where:s.contains)
         let fast = ["跑","追","奔","run","chase"].contains(where:s.contains)
         let prop = PropFactory.names.first { item in

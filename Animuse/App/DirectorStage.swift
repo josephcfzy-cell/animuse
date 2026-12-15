@@ -10,6 +10,7 @@ enum DirectorStage {
         var joints:[String:Int]
         var scale:Double
         var shadow:Int
+        var reference:FilmReferenceRig.Motion? = nil
     }
     static func vector(_ name:String,_ shapes:[VectorShape],_ order:Int) -> Layer {
         let art = VectorArt(shapes:shapes)
@@ -147,13 +148,15 @@ enum DirectorStage {
             guard !box.isEmpty else { throw DirectionFailure("所选素材在首帧不可见。请选择有内容的顶层组。") }
             let shift = Vec2(p.layers[i].anim.x.value(at:0),p.layers[i].anim.y.value(at:0))
             p.layers[i].order = 30+index*50
-            p.layers[i].pivot = Vec2(box.center.x,box.maxY)-shift
+            let rigged = p.layers.dropFirst(count).compactMap { FilmReferenceRig.Motion($0,in:p,pose:pose) }
+            let reference = rigged.count == 1 ? rigged.first : nil
+            p.layers[i].pivot = Vec2(box.center.x,reference?.floor ?? box.maxY)-shift
             p.layers[i].anim = LayerAnimation()
-            return Rig(base:i,joints:[:],scale:min(510/box.height,580/box.width),shadow:shadow)
+            return Rig(base:i,joints:[:],scale:min(510/box.height,580/box.width),shadow:shadow,reference:reference)
         }
     }
 
-    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0) {
+    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, referenceFacing:Double? = nil) {
         let side = actor == 0 ? 1.0 : -1.0
         let pulse = sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
@@ -188,6 +191,19 @@ enum DirectorStage {
         p.layers[rig.shadow].anim.y.setKey(time:t,value:ground)
         p.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-jump/430)
         p.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-jump/250)
+        if let reference = rig.reference {
+            let facing = referenceFacing ?? reference.facing
+            let drop = reference.pose(u:u,time:t,travel:travel,scale:rig.scale,walking:run && abs(travel) > 1,
+                                      lookBack:action == "回望",in:&p)
+            // Reflect only pixels already confirmed to be a true profile.
+            // Apply uniform scale after the editable limbs; leveling the
+            // root keeps the computed ground contacts on the same plane.
+            p.layers[rig.base].anim.scaleX.setKey(time:t,value:rig.scale*facing*reference.facing,easing:.linear)
+            p.layers[rig.base].anim.scaleY.setKey(time:t,value:rig.scale,easing:.linear)
+            p.layers[rig.base].anim.rotation.setKey(time:t,value:0,easing:.linear)
+            p.layers[rig.base].anim.y.setKey(time:t,value:ground-pivot.y-jump+drop*rig.scale,easing:.linear)
+            return
+        }
         var lowest = -Double.infinity
         for (label,i) in rig.joints {
             let rotation:Double
@@ -244,12 +260,26 @@ enum DirectorStage {
             try Task.checkCancellation()
             rigs.append(try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p))
         }
+        let intent = FilmAgentStory.routingBrief(brief).lowercased()
+        let profileRequested = ["侧身","侧面","侧脸","profile","side-on","side view"].contains(where:intent.contains) &&
+            !["不要侧身","不用侧面","不要侧面","不需要侧面","不要求侧面","not in profile","without a side view"].contains(where:intent.contains)
+        if profileRequested {
+            for (i,source) in sources.enumerated() {
+                guard case .branch(let id) = source, original.layer(id)?.tags.contains(FilmReferenceRig.flat) == true,
+                      board.shots.contains(where:{ ["前行","退场","扑跃","闪避"].contains($0.moves[i]) }) else { continue }
+                throw DirectionFailure("这张图未通过单人全身侧面和双脚检查，未生成假侧面走路。请选一张面向侧面且双脚清楚的全身图，或改作背景。")
+            }
+        }
         var from = rigs.count == 1 ? [34] : rigs.count == 2 ? [19,84] : [16,50,84]
+        var directions = rigs.map { $0.reference?.facing }
         let cuts = board.cuts(seconds)
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
             let cut = cuts[k]
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
+            for i in directions.indices where rigs[i].reference != nil && shot.end[i] != from[i] {
+                directions[i] = shot.end[i] > from[i] ? 1 : -1
+            }
             if let prop = shot.prop {
                 let art = PropFactory.art(prop,colorHex:"#FFDB73")
                 let label = PropFactory.labels[prop] ?? prop
@@ -260,7 +290,7 @@ enum DirectorStage {
                 layer.anim.opacity.setKey(time:start+(end-start)*0.85,value:1)
                 layer.anim.opacity.setKey(time:end,value:0)
                 let target = shot.lens == "对手" ? rigs.count-1 : 0
-                let direction = target == 0 ? 1.0 : -1.0
+                let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
                 layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
                 layer.anim.x.setKey(time:end,value:Double(shot.end[target])*19.2+direction*198)
                 layer.anim.y.setKey(time:start,value:412)
@@ -280,7 +310,8 @@ enum DirectorStage {
                 for i in rigs.indices {
                     let x = Double(from[i])+Double(shot.end[i]-from[i])*eased
                     positions.append(x)
-                    act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(shot.end[i]-from[i])*19.2)
+                    act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(shot.end[i]-from[i])*19.2,
+                        referenceFacing:directions[i])
                 }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
@@ -288,7 +319,7 @@ enum DirectorStage {
                 case "主角","对手":
                     let who = shot.lens == "主角" ? 0 : rigs.count-1
                     z = 1.83+0.18*eased
-                    cx = positions[who]*19.2+(who == 0 ? 90 : -90)
+                    cx = positions[who]*19.2 + 90*(directions[who] ?? (who == 0 ? 1 : -1))
                     cy = who == 0 ? 505 : 625
                 case "推进": z = 1+0.19*eased; cx = middle
                 case "拉远": z = 1.33-0.33*eased; cx = middle
@@ -317,6 +348,9 @@ enum DirectorStage {
                         hold(&a.x); hold(&a.y); hold(&a.rotation)
                         hold(&a.scaleX); hold(&a.scaleY); hold(&a.opacity)
                         p.layers[index].anim = a
+                    }
+                    for index in rig.reference?.boneIndices ?? [] {
+                        hold(&p.bones[index].anim.rotation)
                     }
                 }
             }

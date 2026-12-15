@@ -54,5 +54,34 @@ def verify(root):
     print('Independent playback: 8 HTML frames, minimum actor pixels', min(red),
           'moving marker centroids', yellow, 'stereo sample values', len(actual), 'peak error', error)
 
+def verify_profile(root):
+    # Independent player/rasterizer on the exact editable project. The two
+    # shoes have diagnostic source colors, not added geometry or markers.
+    html = root/'Profile.html'
+    page, svg, data = render.extract(html)
+    assert 'profile.png' not in page
+    assert data['n'] == 145
+    samples = [8, 11, 15, 19, 22, 25, 30, 34, 38]
+    counts, floor, lifts = [], [], []
+    for index, raw in render.frames(html, svg, 480, 270, 1, samples):
+        crop = np.frombuffer(raw, dtype=np.uint8).reshape((270, 480, 4))[180:226, 88:202].astype('int16')
+        b, g, r, a = crop.transpose(2, 0, 1)
+        cyan = (r < 95) & (g > 180) & (b > 177) & (np.abs(g-b) < 20)
+        gold = (r > 220) & (g > 166) & (g < 235) & (b < 100)
+        cy, _ = np.where(cyan)
+        go, _ = np.where(gold)
+        assert len(cy) > 14 and len(go) > 14, (index, 'real source shoe texels missing', len(cy), len(go))
+        counts.extend([len(cy),len(go)])
+        floor.append(max(cy.max(),go.max())+180)
+        lifts.append(float(np.median(cy)-np.median(go)))
+    assert max(floor)-min(floor) <= 8 and min(floor) >= 209 and max(floor) <= 225, floor
+    assert min(lifts) < -1 and max(lifts) > 1, ('non-alternating visible shoe swing', lifts)
+    print('Independent profile:', len(samples), 'HTML frames; minimum real shoe texels', min(counts),
+          'floor rows', (min(floor),max(floor)), 'opposed lift range', (round(min(lifts),2),round(max(lifts),2)))
+
+
 if __name__ == '__main__':
-    verify(Path(sys.argv[1]))
+    root = Path(sys.argv[1])
+    verify(root)
+    if (root/'Profile.html').exists():
+        verify_profile(root)

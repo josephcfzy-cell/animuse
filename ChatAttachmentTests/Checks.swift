@@ -248,6 +248,7 @@ import Foundation
         draft.load(epoch:vm.documentEpoch,vm:vm) { throw ProviderIssue() }
         while draft.isBusy { await Task.yield() }
         check(!vm.note.contains("secret-file") && draft.isEmpty,"provider messages are sanitized")
+        count += try await profile(root)
         print("Attachment entry: \(count) passed, 144 in-app Pose frames, 24 unique decoded frames, audio pack + mixed document + undo")
     }
 }

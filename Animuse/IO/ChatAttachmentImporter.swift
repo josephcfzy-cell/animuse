@@ -12,6 +12,7 @@ struct ChatAttachmentImporter {
     let audioLength: (URL) throws -> Double
     let voiceLevels: (URL, FrameClock, Double) throws -> [Int]
     let render: (AudioArrangement, Double) async throws -> (URL, AudioTrack)
+    var profile: ((Frame) -> FilmReferenceRig.Plan?)? = nil
 
     /// No external name is used in an assistant message or generated layer.
     private func name(_ stem: String, in p: Project) -> String {
@@ -91,8 +92,9 @@ struct ChatAttachmentImporter {
                 let stamps = item.role == .actor ? [] : item.inputs.map(\.stamp)
                 let plate = ChatPlate(frames:frames,stamps:stamps,movie:false,hold:2)
                 try state.stage(plate,film:film,role:item.role,name:label)
-                if film && item.role == .actor {
-                    state.note("图片按整体表演。无法单独分离主体时保留原图。")
+                if film, item.role == .actor, let id = state.focus, let image = frames.first {
+                    try Task.checkCancellation()
+                    state.prepareFilmActor(profile?(image),id:id)
                 }
                 #if canImport(UIKit) && !ANIMUSE_CONTROLLER_HOST
                 if !film, item.role == .actor, let id = state.focus, let image = frames.first {
@@ -190,7 +192,7 @@ extension ChatAttachmentImporter {
         let png = try PortableMediaFiles.Decoder.apple.still(data)
         guard let source = CGImageSourceCreateWithData(png as CFData,nil),
               let image = CGImageSourceCreateImageAtIndex(source,0,nil) else { throw Issue.decode }
-        if actor, let cutout = isolatedActor(image), let pixels = Exporter.pngData(cutout) {
+        if actor, !hasCutoutAlpha(image), let cutout = isolatedActor(image), let pixels = Exporter.pngData(cutout) {
             return Frame(name:name,pngBase64:pixels.base64EncodedString(),width:Double(cutout.width),height:Double(cutout.height))
         }
         return Frame(name:name,pngBase64:png.base64EncodedString(),width:Double(image.width),height:Double(image.height))
@@ -234,7 +236,53 @@ extension ChatAttachmentImporter {
     }, render:{ mix,duration in
         let result = try await AudioMixFiles.render(mix,duration:duration,preview:false)
         return (result.url,result.track)
-    })
+    }, profile:measuredProfile)
+
+    private static func analysisMask(_ image:CGImage) -> ImageMask {
+        let scale = min(1,160/Double(max(image.width,image.height)))
+        let w = max(1,Int(Double(image.width)*scale)), h = max(1,Int(Double(image.height)*scale))
+        let rgba = VectorRasterizer.withRGBAContext(width:w,height:h) { context in
+            context.interpolationQuality = .medium
+            context.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        }
+        return ImageMask.fromRGBA(rgba,width:w,height:h)
+    }
+
+    private static func hasCutoutAlpha(_ image:CGImage) -> Bool {
+        guard image.alphaInfo != .none, image.alphaInfo != .noneSkipFirst, image.alphaInfo != .noneSkipLast else { return false }
+        let alpha = analysisMask(image).alpha
+        return alpha.filter { $0 < 35 }.count > alpha.count/8
+    }
+
+    /// Apple provides on-device body point confidence and face yaw. The
+    /// CPU-side geometric/matte gate still has to pass on the exact frame
+    /// that is saved. A lone face or a transparent nonperson is not enough.
+    private static func measuredProfile(_ frame:Frame) -> FilmReferenceRig.Plan? {
+        guard !Task.isCancelled, let bytes = Data(base64Encoded:frame.pngBase64),
+              let source = CGImageSourceCreateWithData(bytes as CFData,nil),
+              let image = CGImageSourceCreateImageAtIndex(source,0,nil),
+              hasCutoutAlpha(image) else { return nil }
+        let body = VNDetectHumanBodyPoseRequest()
+        let face = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage:image,options:[:])
+        guard (try? handler.perform([body,face])) != nil, !Task.isCancelled,
+              let poses = body.results, poses.count == 1, let observation = poses.first,
+              let faces = face.results, faces.count == 1, let yaw = faces.first?.yaw?.doubleValue else { return nil }
+        let keys:[FilmReferenceRig.Joint:VNHumanBodyPoseObservation.JointName] = [
+            .nose:.nose,.neck:.neck,.leftEar:.leftEar,.rightEar:.rightEar,
+            .leftShoulder:.leftShoulder,.rightShoulder:.rightShoulder,.leftElbow:.leftElbow,.rightElbow:.rightElbow,
+            .leftWrist:.leftWrist,.rightWrist:.rightWrist,
+            .leftHip:.leftHip,.rightHip:.rightHip,.leftKnee:.leftKnee,.rightKnee:.rightKnee,
+            .leftAnkle:.leftAnkle,.rightAnkle:.rightAnkle
+        ]
+        var points = [FilmReferenceRig.Joint:FilmReferenceRig.Point]()
+        for (joint,name) in keys {
+            if let hit = try? observation.recognizedPoint(name) {
+                points[joint] = .init(x:Double(hit.location.x),y:1-Double(hit.location.y),confidence:Double(hit.confidence))
+            }
+        }
+        return FilmReferenceRig.plan(mask:analysisMask(image),points:points,faceYaw:yaw)
+    }
 
     /// A photo explicitly added as a character can use the existing
     /// single-image rig on a canvas. Keep the whole edit in one undo.

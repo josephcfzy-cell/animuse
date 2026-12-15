@@ -128,9 +128,11 @@ struct ChatAttachment: Identifiable {
             }
         }
         let photo = #"(?:这张(?:参考图|照片|图片|图)?|参考图|照片|图片|上传的图)"#
+        let motion = #"(?:侧身|侧面|侧着身|侧着|向左|向右|往左|往右|朝左|朝右|先){0,3}(?:动起来|走|跑|跳)"#
+        let subject = #"(?<!不要)(?<!禁止)(?<!无需)(?<!不必)(?<!别)让(?:这张)?(?:参考图|照片|图片|附图|图)(?:里|中|上)?的?(?:人物|人像|主体|人|角色|猫|狗|小猫|小狗)"#
         if assigned.isEmpty,
            text.range(of:photo+actor,options:.regularExpression) != nil ||
-           text.range(of:#"让(?:这张)?(?:图|照片|图片|参考图)(?:里|中|上)的?(?:人物|人像|主体|人|角色|猫|狗|小猫|小狗)(?:动起来|走|跑|跳)"#,options:.regularExpression) != nil ||
+           text.range(of:subject+motion,options:.regularExpression) != nil ||
            text.contains("photoastheactor") || text.contains("imageasthecharacter") {
             if indices.count == 1 { try choose(indices[0],.actor) }
             else if !indices.contains(where:{ result[$0].roleWasChosen && result[$0].role == .actor }) { throw Issue.ambiguous }
@@ -268,6 +270,22 @@ final class ChatAttachmentStage {
         if film { try useActor(id) }
         if !film && plate.frames.count > 1 { references.append(id) }
         focus = id
+    }
+
+    /// Only a just-staged picture chosen as a film actor can take this
+    /// on-device path. An uncertain silhouette is never labelled as a rig.
+    func prepareFilmActor(_ plan:FilmReferenceRig.Plan?, id:UUID) {
+        if let plan {
+            var draft = project
+            if (try? FilmReferenceRig.bind(plan,to:id,in:&draft)) != nil {
+                project = draft
+                note("已在本机为已有侧面角色建立可编辑骨架：双腿、膝关节、落脚点" +
+                     (plan.arms.isEmpty ? "；未可靠识别手臂，未自动配手臂动作。" : "和 \(plan.arms.count) 条清晰手臂。"))
+                return
+            }
+        }
+        if let i = project.layerIndex(id) { project.layers[i].tags.append(FilmReferenceRig.flat) }
+        note("未确认清晰的单人全身侧面和双脚，保留已有图像用于整体表演，不会把正面图当成侧面走路。")
     }
 
     /// For an unnamed face capture the chosen source must not depend on
