@@ -886,16 +886,94 @@ extension VectorAuthoring {
               layer.pointAnimation?.clothLayout == nil, layer.warpCage == nil,
               layer.jointPatch == nil else { throw Problem.indexed }
         var draft = layer
-        // A plain freehand trace already has pressure stops. A replacement
-        // base profile supersedes *only* those static stops, not hidden edges,
-        // redraw/noise settings or keyed ink. Never orphan indexed animation.
-        if replaceBase, var ink = base.shapes[shape].ink, ink.stops.allSatisfy({ $0.time == nil }) {
-            ink.stops = []
-            if ink == InkProfile() { draft.art?.shapes[shape].ink = nil }
+        let source = base.shapes[shape]
+        // Noise uses source command indices; subdividing would change the
+        // random pattern. Keep that case explicit rather than re-seeding it.
+        if let ink = source.ink {
+            guard !ink.hasNoise, !ink.hasBrushKeys, ink.redrawEvery == nil else { throw Problem.indexed }
         }
-        try eligible(draft,shape:shape,in:project)
+        var eligibility = draft
+        eligibility.art?.shapes[shape].ink = nil
+        try eligible(eligibility,shape:shape,in:project)
         try draft.pointAnimation?.validate(for:base)
-        try rewrite(&draft,shape:shape) { path in
+        var bySlot = [Int:[Double]]()
+        for cut in cuts {
+            guard source.commands.indices.contains(cut.slot),cut.slot > 0,
+                  cut.t.isFinite,cut.t > 0,cut.t < 1,
+                  cut.t > (bySlot[cut.slot]?.last ?? 0) else { throw Problem.input }
+            bySlot[cut.slot,default:[]].append(cut.t)
+        }
+        var remapped = source.ink
+        if var profile = remapped {
+            let old = profile
+            var ends = [Int:Int](), edges = [Int:Range<Int>]()
+            var cursor = 0
+            for slot in source.commands.indices {
+                let count = (bySlot[slot]?.count ?? 0)+1
+                edges[slot] = cursor..<(cursor+count)
+                ends[slot] = cursor+count-1
+                cursor += count
+            }
+            profile.stops = try old.stops.map { stop in
+                guard let index = ends[stop.command] else { throw Problem.indexed }
+                var next = stop; next.command = index; return next
+            }
+            profile.hiddenEdges = try old.hiddenEdges.flatMap { slot -> [Int] in
+                guard let span = edges[slot] else { throw Problem.indexed }
+                return Array(span)
+            }
+            // Carry the previous stroke's style to each inserted anchor at
+            // the rest-space arc fraction. Endpoint records remain exact.
+            // Intermediate sRGB values use the existing 8-bit color mixer.
+            for slot in bySlot.keys.sorted() {
+                guard let ts = bySlot[slot], let span = edges[slot],
+                      let start = source.commands[slot-1].endPoint else { throw Problem.path }
+                let command = source.commands[slot]
+                let right: Int
+                let length: Double
+                if case .close = command {
+                    right = PointEditing.subpathStart(source.commands,slot)
+                    guard let end = source.commands[right].endPoint else { throw Problem.path }
+                    length = start.distance(to:end)
+                } else {
+                    right = slot
+                    length = ContourTools.arcLength(from:start,command:command)
+                }
+                guard length.isFinite,length > 1e-8 else { throw Problem.path }
+                let left = slot-1
+                let rawTimes = old.stops.filter { $0.command == left || $0.command == right }.compactMap(\.time).sorted()
+                var times = [Double]()
+                for t in rawTimes where times.last.map({ t-$0 >= 1e-7 }) ?? true { times.append(t) }
+                guard profile.stops.count + ts.count*(times.count+1) <= 4096 else { throw InkError.complexity }
+                for (n,t) in ts.enumerated() {
+                    let u:Double
+                    switch command {
+                    case .line,.close: u = t
+                    case let .quad(control,end):
+                        let (prefix,_) = PointEditing.splitQuad(start,control,end,t)
+                        u = ContourTools.arcLength(from:start,command:.quad(control:prefix.0,to:prefix.1))/length
+                    case let .cubic(c1,c2,end):
+                        let (prefix,_) = PointEditing.splitCubic(start,c1,c2,end,t)
+                        u = ContourTools.arcLength(from:start,command:.cubic(c1:prefix.0,c2:prefix.1,to:prefix.2))/length
+                    case .move: throw Problem.path
+                    }
+                    guard u.isFinite,(0...1).contains(u) else { throw Problem.path }
+                    for time in [nil] + times.map({ Optional($0) }) {
+                        let lhs = old.stop(left,on:source,at:time), rhs = old.stop(right,on:source,at:time)
+                        profile.stops.append(InkStop(command:span.lowerBound+n,width:lhs.width+(rhs.width-lhs.width)*u,
+                                                     hex:HexColor.mix(lhs.hex,rhs.hex,u),time:time))
+                    }
+                }
+            }
+            profile.stops.sort {
+                $0.command == $1.command ? ($0.time ?? -1) < ($1.time ?? -1) : $0.command < $1.command
+            }
+            remapped = profile
+        }
+        // Apply the SAME subdivision to base and every shape key. The
+        // remapped style is common source metadata, not baked into geometry.
+        try rewriteArt(&draft) { artwork in
+            var path = artwork.shapes[shape].commands
             var next = path.count, end = 1.0
             for cut in cuts.reversed() {
                 guard cut.slot <= next, cut.t.isFinite, cut.t > 0 else { throw Problem.input }
@@ -905,7 +983,10 @@ extension VectorAuthoring {
                 next = cut.slot
                 end = cut.t
             }
+            artwork.shapes[shape].commands = path
+            artwork.shapes[shape].ink = remapped
         }
+        if let art = draft.art { try art.validateInk() }
         layer = draft
     }
 }

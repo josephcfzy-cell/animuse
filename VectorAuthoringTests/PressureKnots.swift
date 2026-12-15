@@ -66,10 +66,28 @@ do {
     check(try ProjectPack.load(Data(contentsOf:pack)).0 == p,"D09 two ink profiles and animated positions reopen")
     let original = p
     let different = [cool[0], K(position:0.4,width:22,color:"#123456"), cool[4]]
-    reject("D09 do not silently move existing keyed stops") {
-        try ContourTools.pressureKnots(target,shape:0,knots:different,time:1.5,in:&p)
-    }
-    check(p == original,"D09 entire failed profile remains atomic")
+    // Existing animated colors survive refinement at a later frame.
+    let oldShape = original.layers[0].art!.shapes[0]
+    let priorEnd = oldShape.commands.count-1
+    let previousEnd = oldShape.ink!.stop(priorEnd,on:oldShape,at:1)
+    let inserted = try ContourTools.pressureKnots(target,shape:0,knots:different,time:1.5,in:&p)
+    check(inserted.added == 1,"D09 insert a knot after ink keys exist")
+    let newShape = p.layers[0].art!.shapes[0]
+    let newEnd = newShape.commands.count-1
+    let remappedEnd = newShape.ink!.stop(newEnd,on:newShape,at:1)
+    check(previousEnd.width == remappedEnd.width && previousEnd.hex == remappedEnd.hex,"D09 exact old endpoint ink record")
+    check(p.layers[0].pointAnimation?.keys.map(\.id) == original.layers[0].pointAnimation?.keys.map(\.id),"D09 preserve geometry key IDs after keyed ink refinement")
+    check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"D09 keyed ink refinement roundtrip")
+    var masked = scene(Shapes.line(start,end))
+    let maskedID = masked.layers[0].id
+    try masked.layers[0].setInkStop(shape:0,command:0,width:4,hex:"#FF0000",time:0)
+    try masked.layers[0].setInkStop(shape:0,command:1,width:12,hex:"#0000FF",time:1)
+    try masked.layers[0].setInkEdge(shape:0,command:1,hidden:true)
+    try ContourTools.pressureKnots(maskedID,shape:0,knots:cool,time:1.5,in:&masked)
+    let maskedShape = masked.layers[0].art!.shapes[0]
+    check(maskedShape.ink?.hiddenEdges == [1,2,3,4],"D09 hidden edge follows all new segments")
+    check(maskedShape.ink?.stop(4,on:maskedShape,at:1).width == 12,"D09 endpoint key remapped with hidden edges")
+    check(try ProjectFile.decode(JSONEncoder().encode(masked)) == masked,"D09 hidden keyed ink roundtrip")
     var line = scene(Shapes.line(start,end))
     let lineID = line.layers[0].id
     try line.layers[0].setInkStop(shape:0,command:1,width:3,hex:"#112233")
