@@ -141,6 +141,10 @@ enum StudioDirectory {
         "desk.view_frame":"画布观察 中心#,# 缩放# 旋转#","desk.view_column":"选中键列 #帧",
         "desk.view_track_find":"检索轨道 全部 第#页",
         "desk.guide_shift":"移位描摹 过去 偏移#,# 旋转# 缩放#",
+        "desk.guide_sampling":"描摹采样 场景关键帧 每侧#张 不透明度#",
+        "media.psdUpdate":"刷新PSD图稿 #","media.psdMerge":"合并PSD图层 #",
+        "media.psdArchive":"合并PSD并归档移除层 #",
+        "media.replace":"替换嵌入素材 #","media.compress":"无损压缩素材 #",
         "media.sequence":"导入图片序列 每张#帧","media.video":"导入参考视频 每#帧 最多#张",
         "media.movie":"导入无声电影 源#到#帧 放到#帧 正放#%",
         "media.movieSound":"导入有声电影 源#到#帧 放到#帧 正放#%",
@@ -154,12 +158,31 @@ enum StudioDirectory {
         "output.batch":"生成批渲染清单 #到#帧 有声"
     ]
 
+    /// Finite, discoverable variants. No free text, paths or arbitrary flags.
+    static func numericTemplates(_ id:String) -> [String] {
+        guard let recipe = numericRecipes[id] else { return [] }
+        switch id {
+        case "desk.guide_shift":
+            return [recipe,recipe.replacingOccurrences(of:"过去",with:"将来")]
+        case "desk.guide_sampling":
+            return [recipe,recipe.replacingOccurrences(of:"场景关键帧",with:"相邻帧"),
+                    recipe.replacingOccurrences(of:"场景关键帧",with:"选中关键帧")]
+        case "media.movie","media.movieSound","media.moviePitch":
+            return [recipe,recipe.replacingOccurrences(of:"正放",with:"倒放")]
+        case "media.videoCut","media.videoSync","media.videoPitch":
+            return [recipe,recipe.replacingOccurrences(of:"倒放",with:"正放")]
+        default: return [recipe]
+        }
+    }
+
     static func numericReview(_ id:String,request:String) -> ActionSpec? {
-        guard let recipe = numericRecipes[id], request.utf8.count <= 240 else { return nil }
-        let pattern = recipe.components(separatedBy:"#").map { NSRegularExpression.escapedPattern(for:$0) }
-            .joined(separator:#"-?[0-9]{1,7}(?:\.[0-9]{1,3})?"#)
-        guard request.range(of:pattern, options:.regularExpression) == request.startIndex..<request.endIndex,
-              let parsed = handoff(request), parsed.id == id else { return nil }
+        guard request.utf8.count <= 240 else { return nil }
+        let matches = numericTemplates(id).contains { recipe in
+            let pattern = recipe.components(separatedBy:"#").map { NSRegularExpression.escapedPattern(for:$0) }
+                .joined(separator:#"-?[0-9]{1,7}(?:\.[0-9]{1,3})?"#)
+            return request.range(of:pattern, options:.regularExpression) == request.startIndex..<request.endIndex
+        }
+        guard matches, let parsed = handoff(request), parsed.id == id else { return nil }
         return parsed.plan.actions.first
     }
 

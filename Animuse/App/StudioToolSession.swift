@@ -1099,7 +1099,10 @@ enum AnimationAgent {
                     if review || recipe != nil { offered.insert(item.id) }
                     var row:Object = ["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
                                       "route":review ? "review" : item.group == .edit ? "edit" : "local_only"]
-                    if let recipe { row["route"] = "numeric_review"; row["template"] = recipe }
+                    if let recipe {
+                        row["route"] = "numeric_review"; row["template"] = recipe
+                        row["templates"] = StudioDirectory.numericTemplates(item.id)
+                    }
                     entries.append(row)
                 }
                 return ["ok":true,"page":p,"total":items.count,"items":entries]

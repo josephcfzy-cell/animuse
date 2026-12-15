@@ -89,6 +89,12 @@ enum FilmAgentTests {
         let board = try FilmAgentStory.local(visual.story,actorIDs:[],hasBackdrop:false).board
         check(board.shots.count == 5 && board.shots[1].moves == ["静候","挥手"] &&
               board.shots[4].moves == ["鞠躬","静候"],"shot actions are assigned by subject")
+        let groupStory = "剧情成片：小狐狸挥手。小兔点头。小猫走来。小狐狸和小兔鞠躬。小兔与小猫惊喜。小狐狸看向小兔。"
+        let groupBoard = try FilmAgentStory.local(groupStory,actorIDs:[],hasBackdrop:false).board
+        check(groupBoard.cast.map(\.name) == ["小狐狸","小兔","小猫"],"coordinated cast remains ordered")
+        check(groupBoard.shots[3].moves == ["鞠躬","鞠躬","静候"],"explicit pair does not move third actor")
+        check(groupBoard.shots[4].moves == ["静候","表情","表情"],"expressions follow named coordinated subjects")
+        check(groupBoard.shots[5].moves == ["表情","静候","静候"],"gaze target is not a performer")
         let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
         check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")
         let automatic = "剧情成片：小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"

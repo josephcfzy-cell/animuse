@@ -554,6 +554,27 @@ enum FilmAgentStory {
     /// cuts. Do not let a verb in one sentence move every actor in the film.
     private static let expressionWords = ["惊讶","惊喜","吃惊","开心","笑","难过","伤心","担心","生气","皱眉","眨眼","闭眼","睁眼","抬眼","垂眼","望向","看向","注视"]
 
+    /// Only explicit coordinated subjects are plural. A named object of
+    /// “看向/抛给” must not be treated as a second performer.
+    private static func coordinatedSubjects(_ phrase:String) -> [String] {
+        let parts = phrase.components(separatedBy:CharacterSet(charactersIn:"和与及"))
+        guard parts.count >= 2 else { return [] }
+        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","蓄力","抛","扔","接住","开口","说","看"]
+        var actors = [String]()
+        for part in parts.dropLast() {
+            guard !actionWords.contains(where:part.contains), let actor = cast(part).first,
+                  cast(part).count == 1, !actors.contains(actor) else { return [] }
+            actors.append(actor)
+        }
+        guard let last = parts.last, let actor = cast(last).first,
+              !actors.contains(actor) else { return [] }
+        // The final subject must precede the first recognized performance verb.
+        guard let verb = actionWords.compactMap({ last.range(of:$0)?.lowerBound }).min(),
+              cast(String(last[..<verb])) == [actor] else { return [] }
+        actors.append(actor)
+        return actors
+    }
+
     /// Split only our own profile drawings. Preserve the existing animated
     /// parent, including an already installed dialogue switch.
     static func performFaces(_ board:DirectorBoard,seconds:Int,in p:inout Project) throws {
@@ -610,8 +631,10 @@ enum FilmAgentStory {
                 var cue = ""
                 for phrase in shot.beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
                     if let mentioned = cast(phrase).first, let i = board.cast.firstIndex(where:{ $0.name == mentioned }) { subject = i }
-                    if (actor == subject || phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")) &&
-                        !["不要","没有","不再","并未"].contains(where:phrase.contains) { cue += phrase }
+                    let plural = coordinatedSubjects(phrase)
+                    let ensemble = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
+                    let addressed = !plural.isEmpty ? plural.contains(name) : ensemble || actor == subject
+                    if addressed && !["不要","没有","不再","并未"].contains(where:phrase.contains) { cue += phrase }
                 }
                 let wide = ["惊讶","惊喜","吃惊"].contains(where:cue.contains)
                 let sad = ["难过","伤心","担心"].contains(where:cue.contains)
@@ -690,7 +713,8 @@ enum FilmAgentStory {
                 let actors = cast(phrase).compactMap { names.firstIndex(of:$0) }
                 if let actor = actors.first { subject = actor }
                 let group = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
-                let targets = group ? Array(names.indices) : [subject]
+                let namedGroup = coordinatedSubjects(phrase).compactMap { names.firstIndex(of:$0) }
+                let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]
                 let verb: String
                 if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
                 if phrase.contains("抛给") || phrase.contains("扔给") {

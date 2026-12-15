@@ -278,6 +278,27 @@ extension StudioChatTests {
             let reply = probe.read(askNumber)
             check(reply["ok"] as? Bool == true && probe.nativeReview != nil && probe.draft == testProject && !probe.completed,"review numeric "+id)
         }
+        // Additional literal choices are discoverable and validated by the same native parser.
+        for (id,request) in [("desk.guide_shift","移位描摹 将来 偏移10,-6 旋转12 缩放1.4"),
+                             ("desk.guide_sampling","描摹采样 相邻帧 每侧3张 不透明度0.5"),
+                             ("desk.guide_sampling","描摹采样 选中关键帧 每侧2张 不透明度0.4"),
+                             ("media.videoCut","重剪视频 1 源4到20帧 放到24帧 正放50%"),
+                             ("media.movieSound","导入有声电影 源0到47帧 放到12帧 倒放100%"),
+                             ("media.psdUpdate","刷新PSD图稿 2"),("media.compress","无损压缩素材 3")] {
+            var probe = AnimationAgent.Stage(project:testProject,goal:request,at:0)
+            _ = probe.read(try call("inspect_master_timeline",["page":1]))
+            let directory = probe.read(try call("find_capabilities",["query":id,"page":1]))
+            let rows = directory["items"] as? [[String:Any]]
+            check(rows?.first(where:{ $0["id"] as? String == id })?["templates"] as? [String] == StudioDirectory.numericTemplates(id),
+                  "discover literal choices "+id)
+            let reply = probe.read(try call("request_numeric_review",["id":id,"request":request]))
+            check(reply["ok"] as? Bool == true && probe.nativeReview != nil && probe.draft == testProject,
+                  "alternate reviewed operation "+id)
+        }
+        check(StudioDirectory.numericReview("desk.guide_sampling",request:"描摹采样 相邻帧 每侧9张 不透明度0.5") == nil,
+              "native limits still apply")
+        check(StudioDirectory.numericReview("media.psdUpdate",request:"合并PSD并归档移除层 2") == nil,
+              "cannot change refresh into archive")
         var reel = testProject
         try reel.editFilmMaster { m in m.cuts = Array(repeating:.init(source:0,start:0,count:1,scene:"PrivateScene"),count:2048) }
         var masterReader = AnimationAgent.Stage(project:reel,goal:"检查母片",at:0)
