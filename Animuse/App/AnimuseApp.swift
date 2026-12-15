@@ -36,7 +36,18 @@ struct WindowRoot: View {
             .onReceive(NotificationCenter.default.publisher(for: AppModel.deskDidChange)) { _ in
                 model.loadDesk(restoreLayout:false)
             }
+            .onReceive(NotificationCenter.default.publisher(for: DocumentLibrary.didSaveRevision)) { notice in
+                guard scenePhase == .active, let receipt = ProjectStore.library.savedRevision(from:notice) else { return }
+                model.receivedSavedReference(receipt)
+            }
+            .onChange(of: model.documentEpoch) { _, _ in
+                if scenePhase == .active { model.resumeSavedReferenceRefresh() }
+            }
+            .onChange(of: model.docID) { _, _ in
+                if scenePhase == .active { model.resumeSavedReferenceRefresh() }
+            }
             .onAppear {
+                if scenePhase == .active { model.resumeSavedReferenceRefresh() }
                 PhoneCrashReporter.shared.start()
                 if let config = try? PhoneLiveConfig.decode(liveConfig) { config.apply(to: model) }
                 let session = AVAudioSession.sharedInstance()
@@ -49,6 +60,7 @@ struct WindowRoot: View {
                 if let config = try? PhoneLiveConfig.decode(data) { config.apply(to: model) }
             }
             .onDisappear {
+                model.suspendSavedReferenceRefresh()
                 model.endMediaWatch()
                 model.pause()
                 model.flushDocumentIfNeeded()
@@ -58,6 +70,8 @@ struct WindowRoot: View {
                 model.openProject(from: url)
             }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .active { model.resumeSavedReferenceRefresh() }
+                else { model.suspendSavedReferenceRefresh() }
                 if phase == .background {
                     model.endMediaWatch()
                     model.pause()

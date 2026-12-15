@@ -354,6 +354,7 @@ final class AppModel: ObservableObject {
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
     var autosaveWork: DispatchWorkItem?
+    let savedReferenceWatcher = SavedReferenceWatcher()
     private var toastTask: Task<Void, Never>?
 
     struct DragState {

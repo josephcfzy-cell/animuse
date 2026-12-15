@@ -24,6 +24,11 @@ cat >> "$scratch/Shell.swift" <<'SWIFT'
     var history = History()
     var selectedKeys = Set<TimelineKey>()
     var toast = ""
+    struct FilmState { var isRunning = false; var hasDrawingHold = false }
+    let savedReferenceWatcher = SavedReferenceWatcher()
+    var portableMediaBusy = false, isPlaying = false, inputActive = false, baking = false
+    var pendingStudioHandoff: Int?, drag: Int?, strokePoints = [Vec2]()
+    var filmAgent = FilmState()
     func changed() { revision += 1 }
     func pause() {}
     func showToast(_ text: String, error: Bool = false) { toast = text }
@@ -32,12 +37,12 @@ SWIFT
 awk '/^    func mutate\(label:/ {on=1} on {print} on && /^    }/ {exit}' Animuse/App/AppModel.swift >> "$scratch/Shell.swift"
 echo '}' >> "$scratch/Shell.swift"
 "${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 \
-    Animuse/App/{AppModel+References,AppModel+Documents}.swift Animuse/UI/{DocumentSheet,SceneReferencesView}.swift \
+    Animuse/App/{AppModel+References,AppModel+Documents,AnimuseApp,SavedReferenceRefresh}.swift Animuse/UI/{DocumentSheet,SceneReferencesView,SavedReferenceToggle}.swift \
     Animuse/Core/{LinkedScenes,Project,Pose}.swift NativeTests/NestedReferencesAcceptanceTests.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-2}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,PropFactory,HTMExport,LayerComps}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
-    LinkedSceneTests/Astrarium.swift Animuse/App/AppModel+References.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/Checks.swift -o "$scratch/check"
+    LinkedSceneTests/Astrarium.swift Animuse/App/{AppModel+References,SavedReferenceRefresh}.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/{Checks,SavedReferenceChecks}.swift -o "$scratch/check"
 if [[ ${LINKED_SCENE_PIXELS:-0} == 1 ]]; then
     export LINKED_SCENE_OUTPUT="${LINKED_SCENE_OUTPUT:-$scratch/evidence}"
 fi

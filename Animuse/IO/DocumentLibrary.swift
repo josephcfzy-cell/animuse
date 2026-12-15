@@ -10,10 +10,40 @@ final class DocumentLibrary {
         let url: URL
     }
 
-    fileprivate struct Stamp: Equatable {
+    fileprivate struct Stamp: Hashable, Sendable {
         let modified: Date
         let fileNumber: UInt64
         let size: UInt64
+    }
+
+    /// Issued only after this library atomically saves a project. It contains
+    /// neither a path nor a document, and cannot be imported.
+    struct SavedRevision: Hashable, Sendable {
+        let id: String
+        fileprivate let stamp: Stamp
+        fileprivate let libraryID: UUID
+        let sequence: UInt64
+        var modified: Date { stamp.modified }
+
+        func isSameFile(as other:Self) -> Bool { libraryID == other.libraryID && id == other.id && stamp == other.stamp }
+    }
+    static let didSaveRevision = Notification.Name("animuse.document-library.saved-revision")
+    private static let revisionKey = "savedRevision"
+
+    func savedRevision(from notice: Notification) -> SavedRevision? {
+        guard notice.name == Self.didSaveRevision, let owner = notice.object as? DocumentLibrary, owner === self
+        else { return nil }
+        guard let receipt = notice.userInfo?[Self.revisionKey] as? SavedRevision, receipt.libraryID == libraryID else { return nil }
+        return receipt
+    }
+
+    private func announceSaved(_ revision: SavedRevision) {
+        // Notification handlers may start a read. Never invoke them on the
+        // serial file lane or before a successful atomic write.
+        DispatchQueue.main.async { [self] in
+            NotificationCenter.default.post(name: Self.didSaveRevision, object: self,
+                                            userInfo: [Self.revisionKey: revision])
+        }
     }
 
     final class Handle {
@@ -26,10 +56,11 @@ final class DocumentLibrary {
     }
 
     enum LibraryError: LocalizedError {
-        case invalidName, conflict, missingAudio
+        case invalidName, conflict, missingAudio, superseded
         var errorDescription: String? {
             switch self {
             case .invalidName: return "请使用有效的工程名称。"
+            case .superseded: return "来源已有更新的保存版本。"
             case .conflict: return "工程已在别处更改或移除。请先保存副本，再打开最新版本。"
             case .missingAudio: return "找不到工程音频。请重新导入音频，或改为保存单文件副本。"
             }
@@ -39,6 +70,9 @@ final class DocumentLibrary {
     private let directory: URL
     private let queue = DispatchQueue(label: "com.minis.animuse.document-writes", qos: .utility)
     private let fm = FileManager.default
+    private let libraryID = UUID()
+    private var saveSequence: UInt64 = 0 // serial file lane only
+    private var recentSaves = [String: SavedRevision]()
 
     init(directory: URL) { self.directory = directory }
 
@@ -102,14 +136,42 @@ final class DocumentLibrary {
     /// The batch cache keys the exact bytes decoded in this read transaction.
     /// Re-encoding a project is not a stable key: UUID-indexed maps may reorder.
     func openSnapshot(id: String) throws -> (Project, Handle, Data) {
+        try openSnapshot(id:id,expecting:nil)
+    }
+
+    private func openSnapshot(id:String, expecting expected:Stamp?) throws -> (Project, Handle, Data) {
         try queue.sync {
             let url = try self.url(for: id)
             guard let stamp = try self.stamp(at: url) else { throw CocoaError(.fileReadNoSuchFile) }
+            if let expected, stamp != expected { throw LibraryError.superseded }
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
             let p = try ProjectFile.decode(bytes)
             guard try self.stamp(at: url) == stamp else { throw LibraryError.conflict }
             return (p, Handle(id: id, stamp: stamp), bytes)
         }
+    }
+
+    /// Catch up on successful in-app saves already observed by this library.
+    /// Foreground return must not begin watching modifications made in Files.
+    func savedRevisions(_ ids: Set<String>) -> [SavedRevision] {
+        guard ids.count <= 128 else { return [] }
+        return queue.sync { ids.sorted().compactMap { recentSaves[$0] } }
+    }
+
+    func stillSaved(_ receipt:SavedRevision) -> Bool {
+        guard receipt.libraryID == libraryID else { return false }
+        return queue.sync {
+            guard let url = try? self.url(for:receipt.id), let stamp = try? self.stamp(at:url) else { return false }
+            return stamp == receipt.stamp
+        }
+    }
+
+    /// A coalesced or superseded notice must never authorize a different
+    /// file revision. The caller can wait for its own successful save event.
+    func openSavedRevision(_ revision: SavedRevision) throws -> Project? {
+        guard revision.libraryID == libraryID else { return nil }
+        do { return try openSnapshot(id:revision.id,expecting:revision.stamp).0 }
+        catch LibraryError.superseded { return nil }
     }
 
     /// Pin shelf entries by metadata alone. No document content is read before
@@ -155,14 +217,33 @@ final class DocumentLibrary {
 
     @discardableResult
     func save(_ project: Project, to handle: Handle) throws -> Data {
-        try queue.sync { try write(project, to: handle) }
+        try queue.sync {
+            let (bytes, receipt) = try saveAndReceipt(project,to:handle)
+            announceSaved(receipt)
+            return bytes
+        }
+    }
+
+    // Called on the serial lane; no one can roll the handle forward between
+    // taking the save stamp and creating the receipt.
+    private func saveAndReceipt(_ project:Project,to handle:Handle) throws -> (Data,SavedRevision) {
+        let bytes = try write(project,to:handle)
+        guard let stamp = handle.stamp else { throw LibraryError.conflict }
+        saveSequence &+= 1
+        let receipt = SavedRevision(id:handle.id,stamp:stamp,libraryID:libraryID,sequence:saveSequence)
+        recentSaves[handle.id] = receipt
+        if recentSaves.count > 128, let oldest = recentSaves.values.min(by:{ $0.sequence < $1.sequence }) {
+            recentSaves.removeValue(forKey:oldest.id)
+        }
+        return (bytes,receipt)
     }
 
     func enqueueSave(_ project: Project, to handle: Handle,
                      completion: @escaping @MainActor (Result<Data, Error>) -> Void) {
         queue.async {
-            let result = Result { try self.write(project, to: handle) }
-            DispatchQueue.main.async { completion(result) }
+            let result = Result { try self.saveAndReceipt(project,to:handle) }
+            if case .success((_,let receipt)) = result { self.announceSaved(receipt) }
+            DispatchQueue.main.async { completion(result.map { $0.0 }) }
         }
     }
 

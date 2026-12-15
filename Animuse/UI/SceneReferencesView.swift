@@ -269,6 +269,7 @@ struct SceneReferencesView: View {
                 else { vm.setReferenceAuto(link, enabled: false); reload() }
             }))
             .disabled((source == nil || group == nil) && !automatic.contains(link.id))
+            SavedReferenceToggle(link:link,available:source != nil && group != nil)
             Menu("更多") {
                 if group != nil {
                     Button("选中本地引用组") {
