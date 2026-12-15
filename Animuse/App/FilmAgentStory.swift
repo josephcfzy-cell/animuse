@@ -827,7 +827,7 @@ enum FilmAgentStory {
                 lens = n == 2 ? "双人" : "全景"
             }
             else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
-                lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "推进"
+                lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "中间角色"
             } else { lens = n == 2 ? "双人" : "推进" }
             let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : action == "前行" ? 5 : 3
             let prop = PropFactory.names.first { prop in

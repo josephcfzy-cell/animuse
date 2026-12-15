@@ -417,7 +417,7 @@ enum DirectorStage {
                     held.insert(prop)
                     layer.tags.append("film-transfer")
                 } else {
-                    let target = shot.lens == "对手" ? rigs.count-1 : 0
+                    let target = DirectorBoard.focusIndex(shot.lens,count:rigs.count) ?? 0
                     let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
                     layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
                     layer.anim.x.setKey(time:end,value:Double(shot.end[target])*19.2+direction*198)
@@ -446,11 +446,13 @@ enum DirectorStage {
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
                 switch shot.lens {
-                case "主角","对手":
-                    let who = shot.lens == "主角" ? 0 : rigs.count-1
+                case "主角","对手","中间角色":
+                    guard let who = DirectorBoard.focusIndex(shot.lens,count:rigs.count) else {
+                        throw DirectionFailure("特写角色与演员数量不一致。")
+                    }
                     z = 1.83+0.18*eased
-                    cx = positions[who]*19.2 + 90*(directions[who] ?? (who == 0 ? 1 : -1))
-                    cy = who == 0 ? 505 : 625
+                    cx = positions[who]*19.2 + (shot.lens == "中间角色" ? 0 : 90*(directions[who] ?? (who == 0 ? 1 : -1)))
+                    cy = shot.lens == "中间角色" || who == 0 ? 505 : 625
                     if paragraph, rigs[who].reference == nil {
                         // Leave headroom for the ears. At the edge of the set
                         // crop below the shoulders instead of clipping the head.
@@ -586,7 +588,7 @@ enum DirectorStage {
         var seen = Set<Int>()
         for (k,cut) in cuts.enumerated() {
             let lens = board.shots[k].lens
-            let required = lens == "主角" ? [0] : lens == "对手" ? [rigs.count-1] : Array(rigs.indices)
+            let required = DirectorBoard.focusIndex(lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
             for frame in [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1] {
                 try Task.checkCancellation()
                 let pose = Pose(project:p,time:Double(frame)/24)

@@ -125,6 +125,27 @@ enum FilmAgentTests {
             let reopened = try ProjectFile.decode(JSONEncoder().encode(gazeFilm))
             check(reopened == gazeFilm,"named gaze tracks survive reopening")
         }
+        do {
+            let script = "剧情成片：小狐狸挥手。小兔点头。小猫鞠躬。小兔特写，惊喜地抬眼。三人一起鞠躬。"
+            let directed = try FilmAgentStory.local(script,actorIDs:[],hasBackdrop:false)
+            let selected = directed.board
+            check(selected.shots[1].lens == "中间角色" && selected.shots[3].lens == "中间角色","middle actor gets its own reaction and explicit close-up")
+            check(DirectorBoard.focusIndex("中间角色",count:3) == 1 && DirectorBoard.focusIndex("中间角色",count:2) == nil,
+                  "focus index requires three actors")
+            var invalid = DirectorBoard.legend
+            invalid.shots[0].lens = "中间角色"
+            check((try? invalid.checked(brief:"武松与猛虎")) == nil,"reject invalid middle close-up instead of silently switching roles")
+            let film = try DirectorStage.compile(selected,brief:script,seconds:12,sources:directed.sources,original:Project())
+            let cut = selected.cuts(12)[3]
+            let time = Double(cut.lowerBound+cut.count/2)/24
+            let pose = Pose(project:film,time:time)
+            let actor = film.layers.first { $0.parentID == nil && $0.name == "小兔" }!
+            let origin = actor.pivot.x+actor.anim.x.value(at:time)
+            check(abs(pose.camera.center.x-origin) < 1 && pose.camera.zoom > 2,
+                  "actual camera targets middle actor instead of pushing the ensemble")
+            check(try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(selected)) == selected,
+                  "new lens survives storyboard roundtrip")
+        }
         let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
         check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")
         let automatic = "剧情成片：小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"

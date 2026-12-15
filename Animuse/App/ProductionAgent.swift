@@ -177,7 +177,19 @@ struct DirectorBoard: Codable, Equatable {
     var cast:[Role]
     var shots:[Shot]
 
-    static let lenses = ["全景","推进","双人","主角","对手","拉远"]
+    static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
+
+    /// Old boards keep their endpoint semantics. A middle close-up is only
+    /// meaningful for three actors; it is never a fallback to another role.
+    static func focusIndex(_ lens:String,count:Int) -> Int? {
+        guard count > 0 else { return nil }
+        switch lens {
+        case "主角": return 0
+        case "对手": return count-1
+        case "中间角色": return count == 3 ? 1 : nil
+        default: return nil
+        }
+    }
     static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情"]
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
@@ -264,7 +276,7 @@ struct DirectorBoard: Codable, Equatable {
             guard valid(s.beat,90) else {
                 throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
             }
-            guard Self.lenses.contains(s.lens) else {
+            guard Self.lenses.contains(s.lens), s.lens != "中间角色" || cast.count == 3 else {
                 throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
             }
             if let prop = s.prop, !PropFactory.names.contains(prop) {
@@ -306,6 +318,7 @@ struct DirectorBoard: Codable, Equatable {
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.

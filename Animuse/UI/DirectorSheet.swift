@@ -422,7 +422,9 @@ private struct DirectorShotEditor:View {
         DisclosureGroup {
             TextField("镜头目的",text:$shot.beat,axis:.vertical)
             Picker("景别",selection:$shot.lens) {
-                ForEach(DirectorBoard.lenses,id:\.self) { Text($0).tag($0) }
+                ForEach(DirectorBoard.lenses.filter { $0 != "中间角色" || cast.count == 3 },id:\.self) { lens in
+                    Text(lens == "中间角色" ? cast[1].name+"特写" : lens).tag(lens)
+                }
             }
             Picker("点缀道具",selection:$shot.prop) {
                 Text("无").tag(nil as String?)
