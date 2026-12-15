@@ -143,7 +143,7 @@ extension StudioChatTests {
             try performanceEvidence(StudioInventory.manifest(base),"Catalog.json")
         }
         try await strictPerformance(base)
-        try await squashStretchRouting()
+        let squashProof = try await squashStretchRouting()
         for provider in [CloudProvider.openAI,.anthropic] {
             var actual = Set<String>()
             for (group,first,ids) in sheets {
@@ -203,7 +203,8 @@ extension StudioChatTests {
         #if ANIMUSE_CONTROLLER_HOST
         try await performanceController(sheets,byID)
         #endif
-        return proven
+        // The dedicated native-controller fixture supplies its actual commit receipt.
+        return proven.union(squashProof)
     }
 
     static func performanceCheck(_ id:String,_ p:Project,_ previous:Project,_ expected:PlanSpec,_ review:StudioReview) throws -> String {
@@ -343,7 +344,7 @@ extension StudioChatTests {
 
 extension StudioChatTests {
 
-    @MainActor static func squashStretchRouting() async throws {
+    @MainActor static func squashStretchRouting() async throws -> Set<String> {
         let start = total
         var p = Project(name:"Squash controller")
         let root = Bone(name:"Root",head:Vec2(30,60))
@@ -372,13 +373,19 @@ extension StudioChatTests {
         let width = Pose(project:expected,time:0.5).boneWorld[forearm.id]!.applyVector(Vec2(0,1)).length
         check(nearly(width,sqrt(0.5)) && expected.bone(root.id)?.squashStretch == nil,"actual pose of the named bone")
 
+        var committedTools = Set<String>()
         let vm = AppModel(); vm.project = p
         await vm.sendChat(intent)
         check(vm.project == p && vm.history.undoStack.isEmpty,"no mutation or undo record before preview confirmation")
         if let review = vm.pendingStudioReview {
             check(review.proposed == expected,"actual chat previews same native edit")
             vm.finishStudioReview(review,apply:true)
-            check(vm.project == expected && vm.history.undoStack.count == 1,"actual chat commits once")
+            if let receipt = vm.lastStudioReceipt, receipt.tools == [id],
+               receipt.matches(vm.documentEpoch,vm.revision),
+               vm.project == expected, vm.project != p, vm.history.undoStack.count == 1 {
+                committedTools.formUnion(receipt.tools)
+            }
+            check(committedTools == [id],"actual chat commits once with a revision-bound native receipt")
             vm.finishStudioReview(review,apply:true)
             check(vm.history.undoStack.count == 1,"cannot replay confirmation")
         } else { check(false,"missing chat review") }
@@ -408,7 +415,8 @@ extension StudioChatTests {
         ambiguous.bones.append(Bone(name:forearm.name,parentID:root.id,head:Vec2(29,20)))
         let rejected = PreparedPlan(exact,project:ambiguous,at:0)
         check(rejected.failure != nil && rejected.editedProject == nil,"no best-effort match for duplicate names")
-        print("PASS squash/stretch native + local/scoped chat: \(total-start) assertions")
+        print("Squash/stretch native + local/scoped chat: \(total-start) assertions; committed \(committedTools.sorted())")
+        return committedTools
     }
 
     static func strictPerformance(_ p:Project) async throws {
