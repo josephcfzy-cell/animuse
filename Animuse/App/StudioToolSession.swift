@@ -685,6 +685,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"shape":["type":"integer"],"page":["type":"integer"],"time":["type":"number"]]),
         schema("inspect_ink","Read source pen color, width, hidden edges and reveal/brush settings of one vector shape at an absolute clip time. Page from 1; use before and after editing ink. Does not report rendered pixels.",
                ["target":["type":"string"],"shape":["type":"integer"],"page":["type":"integer"],"time":["type":"number"]]),
+        schema("inspect_mask_stack","Read the actual resolved ordered matte stack, including inherited group rules, operations, source opacity and composed subtree size at an absolute clip time. Four entries per page. This is not sampled pixel coverage.",
+               ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_bucket","Inspect linked fill slots and sample one target-local seed at an absolute clip time. Page from 1. Reports resolved authored vector geometry, not composited pixels.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"],"x":["type":"number"],"y":["type":"number"]]),
         schema("inspect_liquid","Inspect one liquid painter block at absolute clip time, chosen by any source shape index in that block. Reports sampled radius and actual resolved local vector bounds; not final pixels or skinned geometry.",
@@ -712,6 +714,7 @@ enum AnimationAgent {
     Use inspect_geometry before editing numbered shapes, anchors or handles, and after an edit at its actual absolute clip time. Shape -2 lists the existing geometry keys; -1 lists shapes, then request a particular shape to read actual local coordinates. The sample is authored local geometry, not the final skinned or projected image. Distinguish the command index from the point list index. Project inspection returns IDs alongside names for duplicate-name disambiguation. Never use the redacted labels as targets.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
+    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
@@ -792,6 +795,49 @@ enum AnimationAgent {
                 let ids = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) == nil ? "" : $0.1.uuidString }
                 observed = true; checkedAfterEdit = true
                 return ["ok":true,"kind":kind,"page":p,"page_size":6,"total":objects.count,"names":names,"ids":ids]
+            case "inspect_mask_stack":
+                guard Set(a.keys) == ["target","time","page"],let p = page(a),
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(target,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                      let timeArg = a["time"],let timeData = try? JSONSerialization.data(withJSONObject:[timeArg]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:timeData))?.first,
+                      time.isFinite,(0...draft.duration).contains(time),
+                      let resolved = try? MemberMask.resolve(draft.sortedLayers),
+                      let receiver = resolved.first(where:{ $0.id == layer.id }),
+                      let graph = try? CompositeMaskGraph.plan(draft,resolved:resolved)
+                else { return error("Specify a unique visible-to-agent layer, valid clip time and resolvable matte graph.") }
+                let entries = receiver.maskStencils
+                let window = entries.enumerated().dropFirst((p-1)*4).prefix(4)
+                guard !window.isEmpty || p == 1 else { return error("Mask page out of range.") }
+                let pose = Pose(project:draft,time:time)
+                var rows = [Object]()
+                for (i,entry) in window {
+                    guard let source = resolved.first(where:{ $0.id == entry.source }),
+                          let original = draft.layer(entry.source) else { return error("Unresolved matte source.") }
+                    let safe = AnimationAgent.safeLabel(original.name,keys:keys) != nil
+                    let alpha = pose.stencilOpacity[source.id] ?? 1
+                    guard alpha.isFinite else { return error("Invalid sampled opacity.") }
+                    var row:Object = ["index":i,"source_id":safe ? source.id.uuidString : "",
+                                      "kind":source.kind.rawValue,"operation":entry.operation.rawValue,
+                                      "opacity":entry.opacity,"source_opacity":alpha,
+                                      "inverted":entry.inverted,"exclude_strokes":entry.excludeStrokes == true,
+                                      "expand_pixel":entry.expandPixel == true,"composited":entry.composited == true,
+                                      "begins_product":entry.beginsProduct,"source_display_gate":pose.isVisible(source)]
+                    if entry.composited == true {
+                        row["subtree_members"] = graph.members[source.id]?.count ?? 0
+                        row["graph_order"] = graph.order.firstIndex(of:source.id) ?? -1
+                    }
+                    rows.append(row)
+                }
+                observed = true
+                return ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,"page_size":4,
+                        "authored_total":layer.maskStencils.count,"resolved_total":entries.count,
+                        "inherited_or_routed":entries != layer.maskStencils,
+                        "receiver_visible_gate":pose.isVisible(receiver),
+                        "member_seed":layer.memberMask?.seed.rawValue ?? "",
+                        "composite_sources":graph.order.count,"projected":graph.usesProjectedMattes,
+                        "space":"matte_expression_not_pixel_coverage","items":rows]
             case "inspect_vector_pose":
                 guard Set(a.keys) == ["target","shape","page","time"],let p = page(a),
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,

@@ -375,6 +375,32 @@ extension StudioChatTests {
             }
             check(vectorReader.draft == rig && afterSplit.draft == editedRig,"vector inspection is read-only")
         }
+        do {
+            var matte = Project(name:"Agent matte readback")
+            let box = Rect(minX:0,minY:0,maxX:160,maxY:96)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(box))])
+            var title = Layer(name:"Private/Title",kind:.text,order:0,bounds:box,text:TextSpec(text:"SECRET-TITLE",fontSize:24))
+            title.anim.opacity.setKey(time:0,value:0.5)
+            let helper = Layer(name:"Helper",kind:.vector,order:1,visible:false,art:art,bounds:box)
+            let receiver = Layer(name:"Receiver",kind:.vector,order:2,art:art,bounds:box)
+            matte.layers = [title,helper,receiver]
+            let source = try GroupCompositeEdit.create(name:"Title source",members:[title.id,helper.id],in:&matte)
+            let parent = try GroupCompositeEdit.create(name:"Routed",members:[source,receiver.id],in:&matte)
+            try GroupCompositeEdit.routeMask(target:parent,policy:MemberMask(seed:.hide,rules:[.init(child:source,role:.compositeAddHidden)]),in:&matte)
+            var inspect = AnimationAgent.Stage(project:matte,goal:"检查蒙版",at:0)
+            let request = try call("inspect_mask_stack",["target":"Receiver","page":1,"time":0])
+            let result = inspect.read(request)
+            let exchange = try StudioToolSession.Exchange(call:request,output:result)
+            let rows = result["items"] as? [[String:Any]]
+            check(result["ok"] as? Bool == true && result["authored_total"] as? Int == 0 &&
+                  result["resolved_total"] as? Int == 1 && result["inherited_or_routed"] as? Bool == true &&
+                  rows?.first?["source_id"] as? String == source.uuidString &&
+                  rows?.first?["composited"] as? Bool == true && rows?.first?["subtree_members"] as? Int == 3 &&
+                  rows?.first?["source_display_gate"] as? Bool == false,"resolved inherited composition")
+            check(!exchange.result.contains("SECRET-TITLE") && !exchange.result.contains("Private/Title"),"no source text or private labels")
+            check(inspect.read(try call("inspect_mask_stack",["target":"Receiver","page":2,"time":0]))["ok"] as? Bool == false,"mask page bound")
+            check(inspect.draft == matte,"mask inspection is read-only")
+        }
         var reel = testProject
         try reel.editFilmMaster { m in m.cuts = Array(repeating:.init(source:0,start:0,count:1,scene:"PrivateScene"),count:2048) }
         var masterReader = AnimationAgent.Stage(project:reel,goal:"检查母片",at:0)
