@@ -8,6 +8,7 @@ struct StandaloneSVG {
     private let camera: AffineTransform
     private let viewport: String
     private var definitions: [String] = []
+    private var compositeIDs: [UUID:String] = [:]
     private var sequence = 0
     private var stencilBytesRemaining = 64 * 1024 * 1024
 
@@ -100,6 +101,16 @@ struct StandaloneSVG {
                 order = indices.map { order[$0] }
                 spans = try GroupCompositeEdit.spans(p, order:order)
             }
+        }
+        let mattePlan = try CompositeMaskGraph.plan(p)
+        for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
+        for id in mattePlan.order {
+            let value = try compositeSource(id,plan:mattePlan,order:order,spans:spans)
+            guard value.utf8.count <= stencilBytesRemaining else {
+                throw FrameDeliveryProblem.unsupported("组合成蒙版超出矢量输出容量")
+            }
+            stencilBytesRemaining -= value.utf8.count
+            definitions.append(value)
         }
         let starts = Dictionary(grouping:spans.indices, by:{ spans[$0].range.lowerBound })
         let ends = Dictionary(grouping:spans.indices, by:{ spans[$0].range.upperBound })
@@ -200,12 +211,43 @@ struct StandaloneSVG {
         return HTMExport.staticArt(art, fill: nil, defs: &definitions, counter: &sequence, animatedID: id)
     }
 
-    private mutating func markup(_ layer: Layer, id: String) throws -> String {
+    /// Build canonical definitions in topological order. The group, its
+    /// nested masks and paint all render normally over transparent pixels.
+    /// Referencing a definition never copies the scene backdrop or an eye.
+    private mutating func compositeSource(_ root:UUID,plan:CompositeMaskGraph.Plan,
+                                          order:[Layer],spans:[GroupCompositeEdit.Span]) throws -> String {
+        guard let prefix = compositeIDs[root], let scope = spans.first(where:{ $0.layer.id == root }),
+              let members = plan.members[root] else { throw CompositeMaskGraph.Problem.source }
+        let included = spans.indices.filter { members.contains(spans[$0].layer.id) }
+        let begins = Dictionary(grouping:included,by:{ spans[$0].range.lowerBound })
+        let finishes = Dictionary(grouping:included,by:{ spans[$0].range.upperBound })
+        var body = "<g id=\"\(prefix)\">"
+        for i in scope.range {
+            try Task.checkCancellation()
+            for j in begins[i] ?? [] {
+                body += try markup(spans[j].layer,id:prefix+"Group"+String(j),matteRoot:root,resolved:plan.layers)
+            }
+            let row = order[i]
+            if pose.compositeMatteOpacity(row,within:root,resolvedLayers:plan.layers) > 0.001 {
+                body += try markup(row,id:prefix+"Layer"+String(i),matteRoot:root,resolved:plan.layers)
+            }
+            for _ in finishes[i+1] ?? [] { body += "</g>" }
+            guard body.utf8.count <= stencilBytesRemaining else {
+                throw FrameDeliveryProblem.unsupported("组合成蒙版超出矢量输出容量")
+            }
+        }
+        return body+"</g>"
+    }
+
+    private mutating func markup(_ layer: Layer, id: String, matteRoot:UUID? = nil,
+                                 resolved:[UUID:Layer] = [:]) throws -> String {
         let name = HTMExport.esc(Self.clean(layer.name))
-        let opacity = HTMExport.n(pose.compositeOpacity(layer))
+        let opacity = HTMExport.n(matteRoot.map {
+            pose.compositeMatteOpacity(layer,within:$0,resolvedLayers:resolved)
+        } ?? pose.compositeOpacity(layer))
         var attrs = "id=\"\(id)\" opacity=\"\(opacity)\""
         if layer.isolatedGroup == true {
-            let mode = HTMExport.cssBlend(layer.blendMode ?? .normal)
+            let mode = HTMExport.cssBlend(layer.id == matteRoot ? .normal : (layer.blendMode ?? .normal))
             attrs += " style=\"isolation:isolate;mix-blend-mode:\(mode)\""
         } else if let mode = layer.blendMode, mode != .normal { attrs += " style=\"mix-blend-mode:\(HTMExport.cssBlend(mode))\"" }
         let entries = layer.maskStencils
@@ -215,8 +257,14 @@ struct StandaloneSVG {
             var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight)
             for (j, entry) in entries.enumerated() {
                 let mid = entry.source
-                guard let source = pose.layerAt(mid) else { throw MaskStackEdit.Problem.source }
                 let name = id + "Stencil" + String(j)
+                if entry.composited == true {
+                    guard let alpha = compositeIDs[mid] else { throw CompositeMaskGraph.Problem.source }
+                    writer.append(entry,name:name,markup:"<use xlink:href=\"#\(alpha)\"/>",whitened:false,
+                                  attributes:"",defs:&definitions)
+                    continue
+                }
+                guard let source = pose.layerAt(mid) else { throw MaskStackEdit.Problem.source }
                 var m = camera * (pose.layerTransform[mid] ?? .identity)
                 if pose.depthPlanes?.frame != nil {
                     guard source.kind == .vector || projectedRasters[mid] != nil else {

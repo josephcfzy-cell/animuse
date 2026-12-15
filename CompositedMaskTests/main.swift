@@ -1,0 +1,124 @@
+import Foundation
+
+var checks = 0
+func expect(_ ok:@autoclosure () -> Bool, _ detail:String) {
+    checks += 1
+    if !ok() { fatalError(detail) }
+}
+
+func fixture() throws -> (Project,UUID,UUID,UUID,UUID,UUID) {
+    var project = Project(name:"已合成的透明源")
+    project.canvasWidth = 160; project.canvasHeight = 96
+    project.fps = 24; project.duration = 1; project.transparentBackground = true
+
+    func rect(_ name:String, _ color:String, _ order:Int, _ box:Rect,
+              _ opacity:Double = 1, visible:Bool = true) -> Layer {
+        let art = VectorArt(shapes:[VectorShape(fillHex:color,commands:Shapes.rect(box))])
+        var layer = Layer(name:name,kind:.vector,order:order,visible:visible,art:art,bounds:art.bounds)
+        layer.anim.opacity.setKey(time:0,value:opacity)
+        return layer
+    }
+    let bounds = Rect(minX:0,minY:0,maxX:160,maxY:96)
+    let rawA = rect("裁掉右下角","#000000",0,.init(minX:16,minY:8,maxX:140,maxY:72),visible:false)
+    let rawB = rect("裁掉顶端","#000000",1,.init(minX:10,minY:24,maxX:147,maxY:88),visible:false)
+    var left = rect("会动的半透明轮廓","#33FF99",2,.init(minX:20,minY:16,maxX:78,maxY:66),0.6)
+    left.anim.x.setKey(time:0,value:0,easing:.linear)
+    left.anim.x.setKey(time:0.5,value:16)
+    let right = rect("另一半透明轮廓","#0000FF",3,.init(minX:48,minY:32,maxX:104,maxY:82),0.4)
+    var fx = rect("只有阴影覆盖指定像素","#33FF99",4,.init(minX:113,minY:30,maxX:121,maxY:50))
+    var shadow = LayerEffects()
+    shadow.shadow = true; shadow.shadowBlur = 0
+    shadow.shadowOffset = Vec2(14,0); shadow.shadowColorHex = "#000000FF"
+    fx.effects = shadow
+    let middle = rect("第二组合成接收层","#0070FF",5,bounds,0.9)
+    let cover = rect("只有这层应发光","#FF0000",9,bounds,0.75)
+    project.layers = [rawA,rawB,left,right,fx,middle,cover]
+    let first = try GroupCompositeEdit.create(name:"半透明合成 A",members:[left.id,right.id,fx.id],in:&project)
+    let second = try GroupCompositeEdit.create(name:"使用 A 后再合成的 B",members:[first,middle.id],in:&project)
+    try GroupCompositeEdit.apply(target:first,isolate:true,blend:.multiply,opacity:0.5,at:0,in:&project)
+    try GroupCompositeEdit.apply(target:second,isolate:true,blend:.overlay,opacity:0.8,at:0,in:&project)
+    try MaskStackEdit.apply(.set(target:first,entries:[.init(source:rawA.id,opacity:0.8)]),in:&project)
+    try MaskStackEdit.apply(.set(target:second,entries:[.init(source:rawB.id,opacity:0.75)]),in:&project)
+    try GroupCompositeEdit.routeMask(target:second,policy:MemberMask(seed:.hide,rules:[
+        .init(child:first,role:.compositeAddHidden)
+    ]),in:&project)
+    // Both groups are hidden in the scene. Matte source alpha remains
+    // meaningful; neither the ancestor eye nor its attenuation gets
+    // applied early to a nested source.
+    project.layers[project.layerIndex(first)!].visible = false
+    project.layers[project.layerIndex(second)!].visible = false
+
+    return (project,first,second,cover.id,middle.id,left.id)
+ }
+let output = URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
+let (original,a,b,cover,middle,left) = try fixture()
+
+let legacy = try ProjectFile.decode(JSONEncoder().encode(original))
+expect(legacy == original,"membership alpha flag and old stacks roundtrip")
+let graph = try CompositeMaskGraph.plan(original)
+expect(graph.order == [a],"an embedded source is already visible to plan")
+expect(graph.members[a]?.contains(left) == true,"nested vector member captured")
+expect(GroupCompositeEdit.memberSourceIDs(in:original).contains(left),"hidden process assets stay resident")
+let layer = graph.layers[left]!
+let pose = Pose(project:original,time:0.25)
+expect(!pose.isVisible(layer),"the authored and routed eyes are hidden")
+expect(abs(pose.compositeMatteOpacity(layer,within:a,resolvedLayers:graph.layers)-0.6)<1e-12,
+       "a detached root samples its own child opacity")
+expect(abs(pose.compositeMatteOpacity(graph.layers[a]!,within:a,resolvedLayers:graph.layers)-0.5)<1e-12,
+       "the hidden root's own authored opacity applies once")
+expect(pose.compositeMatteOpacity(graph.layers[a]!,within:b,resolvedLayers:graph.layers)==0,
+       "matte-only child is not double drawn as a member of its recipient")
+expect(graph.layers[middle]?.maskStencils.count == 1 &&
+       graph.layers[middle]?.maskStencils[0].source == a &&
+       graph.layers[middle]?.maskStencils[0].composited == true,
+       "a composed child takes one alpha input, not a raw union")
+
+for (label,op,invert,grow) in [("plain",MaskStencil.Operation.add,false,false),
+                              ("inverse",.add,true,false),("subtract",.subtract,false,false),
+                              ("grow",.add,false,true)] {
+    var project = original
+    try MaskStackEdit.apply(.set(target:cover,entries:[
+        .init(source:b,operation:op,inverted:invert,opacity:0.9,expandPixel:grow ? true : nil,composited:true)
+    ]),in:&project)
+    let copy = try ProjectFile.decode(JSONEncoder().encode(project))
+    expect(copy == project,"\(label) local project roundtrip")
+    let graph = try CompositeMaskGraph.plan(copy)
+    expect(graph.order == [a,b],"\(label) topology stable and dependencies first")
+    expect(graph.members[b]?.isSuperset(of:Set([a,b,middle,left])) == true,"\(label) input subtree complete")
+    let h = HTMExport.encode(project:copy,audio:nil,options:.init(everySourceFrame:true))
+    expect(!h.isEmpty && h.contains("cm0") && h.contains("MatteArt"),"\(label) animated live alpha definitions")
+    try Data(h.utf8).write(to:output.appendingPathComponent(label+".html"))
+    for f in [0,6,12] {
+        let t = copy.frameClock.seconds(f)
+        let image = try StandaloneSVG.encode(copy,time:t)
+        expect(!image.isEmpty,"\(label) exported frame \(f)")
+        try image.write(to:output.appendingPathComponent(label+"-\(f).svg"))
+    }
+    if label == "plain" {
+        let package = output.appendingPathComponent("Nested.animuse-pack")
+        try ProjectPack.save(copy,audioURL:nil,to:package)
+        let restored = try ProjectPack.load(Data(contentsOf:package)).0
+        expect(restored == copy,"canonical project pack restores source references and flags")
+        var draft = copy
+        do {
+            try MaskStackEdit.apply(.set(target:a,entries:[.init(source:b,composited:true)]),in:&draft)
+            fatalError("cycle accepted")
+        } catch CompositeMaskGraph.Problem.cycle { expect(draft == copy,"indirect graph cycle fails atomically") }
+        do {
+            try MaskStackEdit.apply(.set(target:middle,entries:[.init(source:b,composited:true)]),in:&draft)
+            fatalError("subtree self-dependency accepted")
+        } catch CompositeMaskGraph.Problem.cycle { expect(draft == copy,"consumer inside its own source fails atomically") }
+        do {
+            try MaskStackEdit.apply(.set(target:cover,entries:[.init(source:b,excludeStrokes:true,composited:true)]),in:&draft)
+            fatalError("cannot remove whole-group outline faithfully")
+        } catch MaskStackEdit.Problem.fillOnly { expect(draft == copy,"reject unsupported group stroke exclusion") }
+        draft.camera.multiplane = MultiplaneCamera()
+        draft.camera.multiplane?.enabled = true
+        do {
+            _ = try CompositeMaskGraph.plan(draft)
+            fatalError("unsupported depth accepted")
+        } catch CompositeMaskGraph.Problem.depth { expect(true,"unsupported depth fails closed") }
+        expect(HTMExport.encode(project:draft,audio:nil).isEmpty,"unsupported depth never silently draws an unmasked picture")
+    }
+}
+print("PASS \(checks) composed-mask host checks: scope-local opacity, ordered live DAG, variance, cycle/unsafe-space refusal, archive, SVG and HTML made")

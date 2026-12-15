@@ -137,6 +137,15 @@ actor ReviewPainter {
         let scale = 640 / max(project.canvasWidth, project.canvasHeight)
         let w = max(1, Int((project.canvasWidth * scale).rounded()))
         let h = max(1, Int((project.canvasHeight * scale).rounded()))
+        guard let mattes = try? CompositeMaskGraph.plan(project) else { return nil }
+        if !mattes.order.isEmpty {
+            // A hidden matte source's isolated children still need textures.
+            // The shot window pins them without editing the review project.
+            renderer.prepare(project:project,streamingShotAssets:true)
+            guard !Task.isCancelled,
+                  let pixels = renderer.renderBGRA(project:project,time:time,width:w,height:h) else { return nil }
+            return Exporter.pngData(from:pixels,width:w,height:h)
+        }
         let pose = Pose(project: project, time: time)
         var ids = Set<UUID>()
         for l in project.layers where pose.isVisible(l) {

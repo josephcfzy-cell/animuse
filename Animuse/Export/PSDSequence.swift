@@ -6,7 +6,7 @@ import Foundation
 /// know about siblings. Only the last draw step isolates one leaf.
 enum PSDSequence {
     enum Problem: LocalizedError {
-        case dimensions, layers, pixels, budget, range, destination
+        case dimensions, layers, pixels, budget, range, destination, compositedMatte
         var errorDescription: String? {
             switch self {
             case .dimensions: return "分层 PSD 需整数画布，最多 16777216 像素。"
@@ -15,15 +15,21 @@ enum PSDSequence {
             case .budget: return "分层数据超过单帧 96 MiB 或 ZIP32 限制。请缩小画布、减少帧数或改用 8 位。"
             case .range: return "请用从 0 开始的工程帧号，包含首尾。序列最多 65535 帧。"
             case .destination: return "PSD 导出位置不可用，或目标文件已存在。"
+            case .compositedMatte: return "分层 PSD 尚不能保持跨组的合成蒙版依赖。请选择 PNG 序列或透明视频，不会生成不完整的 PSD。"
             }
         }
     }
     typealias Reader = (Project, Double, UUID?) throws -> [UInt8]
     private static let budget = 96 * 1024 * 1024
 
+    static func requireIndependentPlates(_ project: Project) throws {
+        guard try CompositeMaskGraph.plan(project).order.isEmpty else { throw Problem.compositedMatte }
+    }
+
     /// Pixel planes have predictable linear storage. Reject a range whose
     /// merged previews alone cannot fit before rendering or touching disk.
     static func validate(_ p: Project, range: Range<Int>, archive: Bool, depth: Int) throws {
+        try requireIndependentPlates(p)
         guard FrameClock.editingRates.contains(p.fps), let count = p.frameClock.count(seconds: p.duration),
               !range.isEmpty, range.lowerBound >= 0, range.upperBound <= min(count, Int(Int32.max)),
               archive ? range.count <= 65535 : range.count == 1 else { throw Problem.range }
@@ -221,7 +227,7 @@ extension ExportOptions {
               count <= Int(Int32.max) else { throw PSDSequence.Problem.range }
         let range: Range<Int>
         switch scope {
-        case "": return options
+        case "": try PSDSequence.requireIndependentPlates(p); return options
         case "current":
             guard playhead.isFinite, playhead >= 0, playhead <= p.duration else { throw PSDSequence.Problem.range }
             let frame = min(count-1,Int(floor(playhead*p.frameRate+1e-7)))

@@ -145,8 +145,10 @@ private struct MemberMaskSheet: View {
                                 get:{ roles[child.id] },
                                 set:{ role in
                                     roles[child.id] = role
-                                    if role == nil || role == .skip || role?.silhouettes == true {
+                                    if role == nil || role == .skip || role?.silhouettes == true || role?.composited == true {
                                         fillSources.remove(child.id)
+                                    }
+                                    if role == nil || role == .skip || role?.silhouettes == true {
                                         expandedSources.remove(child.id)
                                     }
                                     problem = ""
@@ -154,7 +156,7 @@ private struct MemberMaskSheet: View {
                             )) {
                                 Text("接收").tag(MemberMask.Role?.none)
                                 ForEach(MemberMask.Role.allCases,id:\.self) { role in
-                                    if role == .skip || (role.silhouettes ? child.isolatedGroup == true : (child.kind == .vector || child.kind == .image)) {
+                                    if mayChoose(role,for:child) {
                                         Text(role.title).tag(Optional(role))
                                     }
                                 }
@@ -178,7 +180,7 @@ private struct MemberMaskSheet: View {
                                 )).accessibilityIdentifier("composite.fillOnly." + child.id.uuidString)
                             }
                         }
-                        Text("组轮廓取隔离组内直接子层的原始矢量／PNG 轮廓并集，跟随各自透明度和组变换，不取组透明度、眼睛或混合后的画面。").font(.footnote)
+                        Text("组轮廓取直接子层的原始并集；组合成取实际 Alpha，包含组透明度、子层眼睛、内部蒙版和子层特效，不取组外背景。组合成暂只用于平面摄影机。").font(.footnote)
                         Text("添加会显示来源；隐加、隐减只取透明度。重置会先清空累计蒙版，再添加当前来源。排除描边只采样填充，保留原画笔触；纯线稿会得到空蒙版。支持矢量和未变形 PNG，每个接收层含本层蒙版最多累计 8 个来源。")
                             .font(.footnote)
                     }
@@ -197,6 +199,15 @@ private struct MemberMaskSheet: View {
                 }
             }
         }
+    }
+
+    private func mayChoose(_ role:MemberMask.Role,for child:Layer) -> Bool {
+        if role == .skip { return true }
+        if role.composited {
+            return CompositeMaskGraph.eligibleGroup(child) && vm.project.camera.multiplane?.enabled != true
+        }
+        if role.silhouettes { return child.isolatedGroup == true }
+        return child.kind == .vector || child.kind == .image
     }
 
     private func commit() {

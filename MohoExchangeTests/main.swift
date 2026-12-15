@@ -282,6 +282,43 @@ func nativeLossWarning() throws {
     print("PASS six unsupported settings disclosed; local .moho readback excludes them; not desktop acceptance")
 }
 
+func composedMatteRefusal() throws {
+    let original = try MohoExchange.encode(paperFlight()).bytes
+    let url = work.appendingPathComponent("ComposedMatteSource.moho")
+    try original.write(to:url)
+    let p = try MohoExchange.load(url).project
+    guard let group = p.layers.first(where:{ $0.kind == .group }),
+          let target = p.layers.first(where:{ $0.isRenderable && $0.parentID == nil }) else {
+        fatalError("missing Moho baseline fixture")
+    }
+    let retained = try MohoOverlay.preview(p,original:url).output.bytes
+    check(!retained.isEmpty)
+    var direct = p
+    try GroupCompositeEdit.apply(target:group.id,isolate:true,blend:.normal,opacity:nil,at:0,in:&direct)
+    try MaskStackEdit.apply(.set(target:target.id,entries:[.init(source:group.id,composited:true)]),in:&direct)
+    var membership = p
+    try GroupCompositeEdit.apply(target:group.id,isolate:true,blend:.normal,opacity:nil,at:0,in:&membership)
+    let host = try GroupCompositeEdit.create(name:"合成来源父组",members:[target.id,group.id],in:&membership)
+    try GroupCompositeEdit.routeMask(target:host,policy:.init(seed:.hide,rules:[
+        .init(child:group.id,role:.compositeAddHidden)
+    ]),in:&membership)
+    for draft in [direct,membership] {
+        for overlay in [false,true] {
+            do {
+                if overlay { _ = try MohoOverlay.preview(draft,original:url) }
+                else { _ = try MohoExchange.encode(draft) }
+                check(false,"unsupported composited matte silently disappeared from Moho export")
+            } catch MohoExchange.Problem.compositeMatte {
+                check(true,"strict composited matte refusal")
+            }
+        }
+    }
+    let untouched = try Data(contentsOf:url)
+    check(untouched == original,"writeback refusal leaves original bytes intact")
+    print("PASS both composited matte modes explicitly refused by both Moho deliverers; original unchanged")
+}
+
+try composedMatteRefusal()
 try actionChecks()
 try nativeLossWarning()
 try boundaryTests()

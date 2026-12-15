@@ -1367,6 +1367,25 @@ actor ShortFilmFrameBuilder {
         let scale = longEdge / max(project.canvasWidth, project.canvasHeight)
         let width = max(1, Int((project.canvasWidth * scale).rounded()))
         let height = max(1, Int((project.canvasHeight * scale).rounded()))
+        let mattes = try CompositeMaskGraph.plan(project)
+        if !mattes.order.isEmpty {
+            renderer.prepare(project:project,streamingShotAssets:true)
+        } else {
+            try prepareReviewAssets(project,with:renderer,times:times)
+        }
+        return try times.map { t in
+            try Task.checkCancellation()
+            return try autoreleasepool {
+                guard let pixels = renderer.renderBGRA(project: project, time: t, width: width, height: height),
+                      let data = Exporter.pngData(from: pixels, width: width, height: height) else {
+                    throw ExportError.renderFailed
+                }
+                return data
+            }
+        }
+    }
+
+    private func prepareReviewAssets(_ project:Project, with renderer:Renderer, times:[Double]) throws {
         // Prepare textures only for the selected samples; pose evaluation still uses the full project.
         var required = Set<UUID>()
         for t in times {
@@ -1382,16 +1401,6 @@ actor ShortFilmFrameBuilder {
         renderer.prepare(project: assets)
         guard !required.isEmpty, required.allSatisfy({ renderer.cache.asset(for: $0) != nil }) else {
             throw ExportError.renderFailed
-        }
-        return try times.map { t in
-            try Task.checkCancellation()
-            return try autoreleasepool {
-                guard let pixels = renderer.renderBGRA(project: project, time: t, width: width, height: height),
-                      let data = Exporter.pngData(from: pixels, width: width, height: height) else {
-                    throw ExportError.renderFailed
-                }
-                return data
-            }
         }
     }
 }

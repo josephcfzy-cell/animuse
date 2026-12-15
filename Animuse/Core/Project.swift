@@ -831,11 +831,14 @@ struct MaskStencil: Codable, Hashable {
     /// Use the silhouette before inversion, opacity and stack operations.
     /// Optional so pre-expansion archives retain their old byte representation.
     var expandPixel: Bool?
+    /// Sample the resolved alpha of this isolated subtree, not its raw art.
+    /// The source root's eye controls display, never its matte contribution.
+    var composited: Bool?
     /// A resolved layer can receive a complete second expression, not just
     /// intersecting factors. Derived on the render copy; never a file opcode.
     var beginsProduct: Bool = false
     private enum CodingKeys: String, CodingKey {
-        case source, operation, inverted, opacity, excludeStrokes, expandPixel
+        case source, operation, inverted, opacity, excludeStrokes, expandPixel, composited
     }
     var shaderOperation: Float {
         let base: Float
@@ -895,6 +898,20 @@ struct MemberMask: Codable, Hashable {
     enum Role: String, Codable, CaseIterable {
         case skip, add, addHidden, subtract, replace, replaceHidden
         case groupAdd, groupAddHidden, groupSubtract, groupReplace, groupReplaceHidden
+        case compositeAdd, compositeAddHidden, compositeSubtract, compositeReplace, compositeReplaceHidden
+        var composited: Bool {
+            switch self {
+            case .compositeAdd,.compositeAddHidden,.compositeSubtract,.compositeReplace,.compositeReplaceHidden: return true
+            default: return false
+            }
+        }
+        var removes: Bool { self == .subtract || self == .groupSubtract || self == .compositeSubtract }
+        var resets: Bool {
+            switch self {
+            case .replace,.replaceHidden,.groupReplace,.groupReplaceHidden,.compositeReplace,.compositeReplaceHidden: return true
+            default: return false
+            }
+        }
         var silhouettes: Bool {
             switch self {
             case .groupAdd,.groupAddHidden,.groupSubtract,.groupReplace,.groupReplaceHidden: return true
@@ -914,9 +931,19 @@ struct MemberMask: Codable, Hashable {
             case .groupSubtract: return "组轮廓隐减"
             case .groupReplace: return "组轮廓重置添加"
             case .groupReplaceHidden: return "组轮廓重置隐加"
+            case .compositeAdd: return "组合成添加"
+            case .compositeAddHidden: return "组合成隐加"
+            case .compositeSubtract: return "组合成隐减"
+            case .compositeReplace: return "组合成重置添加"
+            case .compositeReplaceHidden: return "组合成重置隐加"
             }
         }
-        var draws: Bool { self == .skip || self == .add || self == .replace || self == .groupAdd || self == .groupReplace }
+        var draws: Bool {
+            switch self {
+            case .skip,.add,.replace,.groupAdd,.groupReplace,.compositeAdd,.compositeReplace: return true
+            default: return false
+            }
+        }
     }
     struct Rule: Codable, Hashable {
         var child: UUID
@@ -1025,8 +1052,20 @@ struct MemberMask: Codable, Hashable {
                     sources = rows
                 } else { sources = [slot] }
                 if !role.draws { output[slot].visible = false }
-                if role == .replace || role == .replaceHidden || role == .groupReplace || role == .groupReplaceHidden {
-                    state = Clip(black:true,stack:[])
+                if role.resets { state = Clip(black:true,stack:[]) }
+                if role.composited {
+                    guard CompositeMaskGraph.eligibleGroup(layer) else { throw CompositeMaskGraph.Problem.source }
+                    if role.removes {
+                        if !state.black {
+                            state.stack.append(MaskStencil(source:layer.id,operation:.subtract,
+                                                           expandPixel:rule.expandPixel,composited:true))
+                        }
+                    } else if state.black || !state.stack.isEmpty {
+                        state.stack.append(MaskStencil(source:layer.id,expandPixel:rule.expandPixel,composited:true))
+                        state.black = false
+                    }
+                    guard state.stack.count <= MaskStencil.limit else { throw Problem.overlap }
+                    continue
                 }
                 for index in sources {
                     let source = sorted[index]
@@ -1038,7 +1077,7 @@ struct MemberMask: Codable, Hashable {
                     else { throw MaskStackEdit.Problem.source }
                     // A - (B union C) = A * (1-B) * (1-C), including
                     // partially transparent overlap. Reset only once per folder.
-                    if role == .subtract || role == .groupSubtract {
+                    if role.removes {
                         if !state.black { state.stack.append(MaskStencil(source:source.id,operation:.subtract,excludeStrokes:rule.excludeStrokes,expandPixel:rule.expandPixel)) }
                     } else if state.black || !state.stack.isEmpty {
                         state.stack.append(MaskStencil(source:source.id,excludeStrokes:rule.excludeStrokes,expandPixel:rule.expandPixel))
@@ -3523,6 +3562,18 @@ enum GroupCompositeEdit {
                 if let parent = source.parentID, groups.contains(parent) { ids.insert(source.id) }
             }
         }
+        let composite = CompositeMaskGraph.sources(in:p.layers)
+        if !composite.isEmpty {
+            var children: [UUID:[Layer]] = [:]
+            for l in p.layers { if let parent = l.parentID { children[parent,default:[]].append(l) } }
+            var frontier = Array(composite), seen = composite
+            while let parent = frontier.popLast() {
+                for leaf in children[parent] ?? [] where seen.insert(leaf.id).inserted {
+                    if leaf.isRenderable { ids.insert(leaf.id) }
+                    frontier.append(leaf.id)
+                }
+            }
+        }
         return ids
     }
 
@@ -3531,8 +3582,10 @@ enum GroupCompositeEdit {
     static let maxDepth = 8
     static func validate(_ p: Project) throws {
         try validateHierarchy(p)
-        if p.layers.contains(where:{ $0.memberMask != nil }) {
-            _ = try MemberMask.resolve(p.sortedLayers)
+        let hasMembers = p.layers.contains { $0.memberMask != nil }
+        if hasMembers || !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+            let resolved = hasMembers ? try MemberMask.resolve(p.sortedLayers) : p.sortedLayers
+            _ = try CompositeMaskGraph.plan(p,resolved:resolved)
             let ids = memberSourceIDs(in:p)
             let images = Set(p.layers.filter { $0.kind == .image && ids.contains($0.id) }.compactMap { $0.assetID })
             for asset in images {
@@ -3635,8 +3688,120 @@ enum GroupCompositeEdit {
     }
 }
 
-/// A mask references *uncomposited* artwork, not another stack. This keeps
-/// evaluation bounded, independent of z-order, and impossible to recurse.
+/// Every composed-mask node is an isolated group painted to a transparent
+/// local canvas. Edges come from masks on its folder AND all rendered
+/// descendants, including newly resolved sibling-mask rules. Ownership,
+/// render order, and mask dependency are three different relations.
+enum CompositeMaskGraph {
+    struct Plan {
+        let order: [UUID]
+        let layers: [UUID:Layer]
+        let members: [UUID:Set<UUID>]
+
+        static let empty = Plan(order:[],layers:[:],members:[:])
+    }
+
+    enum Problem: LocalizedError {
+        case source, child, cycle, budget, depth
+        var errorDescription: String? {
+            switch self {
+            case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
+            case .child: return "组合成蒙版的子树需要普通矢量或未变形 PNG，可包含嵌套组、矢量切换和逐层效果；暂不支持特殊轨。"
+            case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
+            case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
+            case .depth: return "组合成蒙版当前仅支持平面摄影机；请关闭多平面后再启用。"
+            }
+        }
+    }
+
+    static let maxSources = 8
+    static let maxMembers = 128
+    static let maxAccumulatedMembers = 384
+
+    static func eligibleGroup(_ l:Layer) -> Bool {
+        l.kind == .group && l.isolatedGroup == true && l.stageLane == nil && l.jointPatch == nil && !l.hasVisualEffects
+    }
+
+    static func sources(in layers:[Layer]) -> Set<UUID> {
+        var ids = Set<UUID>()
+        for l in layers {
+            for m in l.maskStencils where m.composited == true { ids.insert(m.source) }
+            for r in l.memberMask?.rules ?? [] where r.role.composited { ids.insert(r.child) }
+        }
+        return ids
+    }
+
+    static func order(_ project:Project) throws -> [UUID] { try plan(project).order }
+
+    static func plan(_ project:Project,resolved:[Layer]? = nil) throws -> Plan {
+        let authored = sources(in:project.layers)
+        guard !authored.isEmpty else { return .empty }
+        guard project.camera.multiplane?.enabled != true else { throw Problem.depth }
+        let rows = try resolved ?? MemberMask.resolve(project.sortedLayers)
+        let required = authored.union(sources(in:rows))
+        guard !project.layers.contains(where:{ l in
+            l.maskStencils.contains(where:{ $0.composited == true && $0.source == l.id })
+        }) else { throw Problem.cycle }
+        guard required.count <= maxSources else { throw Problem.budget }
+        var index: [UUID:Layer] = [:], children: [UUID:[UUID]] = [:]
+        for l in rows {
+            guard index.updateValue(l,forKey:l.id) == nil else { throw Problem.cycle }
+            if let parent = l.parentID { children[parent,default:[]].append(l.id) }
+        }
+        var members: [UUID:Set<UUID>] = [:], dependencies: [UUID:[UUID]] = [:]
+        let assets = Set(project.assets.map(\.id))
+        var accumulated = 0
+        for l in rows where required.contains(l.id) {
+            guard eligibleGroup(l) else { throw Problem.source }
+            var tree = Set<UUID>(), used = Set<UUID>(), frontier = [(l.id,0)], renderables = 0
+            while let (id,hops) = frontier.popLast() {
+                guard tree.insert(id).inserted, hops <= 128, let row = index[id] else { throw Problem.cycle }
+                guard tree.count <= maxMembers else { throw Problem.budget }
+                guard row.stageLane == nil, row.jointPatch == nil else { throw Problem.child }
+                switch row.kind {
+                case .group:
+                    guard !row.hasVisualEffects else { throw Problem.child }
+                case .switchLayer:
+                    guard row.mediaSamples == nil, row.meshStage == nil else { throw Problem.child }
+                case .vector:
+                    // Empty cels are valid; the containing group still clips.
+                    guard row.art != nil, children[id]?.isEmpty != false else { throw Problem.child }
+                    renderables += 1
+                case .image:
+                    guard !row.samplesTextureMesh, row.boundBoneIDs.count <= 1,
+                          let media = row.assetID, assets.contains(media), !row.bounds.isEmpty,
+                          children[id]?.isEmpty != false else { throw Problem.child }
+                    renderables += 1
+                default: throw Problem.child
+                }
+                for entry in row.maskStencils where entry.composited == true {
+                    guard entry.excludeStrokes != true else { throw MaskStackEdit.Problem.fillOnly }
+                    used.insert(entry.source)
+                }
+                for child in children[id] ?? [] { frontier.append((child,hops+1)) }
+            }
+            guard renderables > 0 else { throw Problem.child }
+            accumulated += tree.count
+            guard accumulated <= maxAccumulatedMembers else { throw Problem.budget }
+            members[l.id] = tree
+            dependencies[l.id] = rows.compactMap { used.contains($0.id) ? $0.id : nil }
+            guard used.isSubset(of:required) else { throw Problem.source }
+        }
+        guard members.count == required.count else { throw Problem.source }
+        var active = Set<UUID>(), done = Set<UUID>(), sorted = [UUID]()
+        func visit(_ id:UUID) throws {
+            if done.contains(id) { return }
+            guard active.insert(id).inserted else { throw Problem.cycle }
+            for parent in dependencies[id] ?? [] { try visit(parent) }
+            active.remove(id); done.insert(id); sorted.append(id)
+        }
+        for l in rows where required.contains(l.id) { try visit(l.id) }
+        return Plan(order:sorted,layers:index,members:members)
+    }
+}
+
+/// Legacy entries sample raw art; explicitly composited entries refer to
+/// checked isolated subtrees in an acyclic group dependency graph.
 enum MaskStackEdit {
     enum Edit {
         case set(target: UUID, entries: [MaskStencil])
@@ -3649,8 +3814,8 @@ enum MaskStackEdit {
             case .target: return "选择图像、矢量、文字或隔离合成组作为受蒙版影响的内容；缝补层和粒子不支持组合蒙版。"
             case .owner: return "请在来源工程编辑引用图层。"
             case .settings: return "请选择 1 至 8 个不重复的蒙版源，强度为 0 至 100%。"
-            case .source: return "蒙版源须为矢量或未变形的 PNG；不支持缝补、特效和多骨骼位图。"
-            case .nested: return "不能以自身或另一层的蒙版结果作为蒙版源。"
+            case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"
+            case .nested: return "普通蒙版不能以自身或另一层的蒙版结果为来源。请用无循环的组合成蒙版。"
             case .png: return "蒙版源的 PNG 素材缺失或无效。"
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
             }
@@ -3671,12 +3836,15 @@ enum MaskStackEdit {
         case .set(_, let entries):
             guard !entries.isEmpty, entries.count <= MaskStencil.limit else { throw Problem.settings }
             guard !entries.contains(where: { linked.contains($0.source) }) else { throw Problem.owner }
-            guard !p.layers.contains(where: { $0.maskStencils.contains(where: { $0.source == id }) }) else { throw Problem.nested }
+            guard !p.layers.contains(where: { $0.maskStencils.contains(where: { $0.source == id && $0.composited != true }) })
+            else { throw Problem.nested }
             var draft = p
             draft.layers[i].installMaskStack(entries)
-            if draft.layers.contains(where:{ $0.memberMask != nil }) { try GroupCompositeEdit.validate(draft) }
             try validate(draft)
-            for entry in entries {
+            if draft.layers.contains(where:{ $0.memberMask != nil }) || !CompositeMaskGraph.sources(in:draft.layers).isEmpty {
+                try GroupCompositeEdit.validate(draft)
+            }
+            for entry in entries where entry.composited != true {
                 guard let source = draft.layer(entry.source), !source.hasVisualEffects else { throw Problem.source }
                 if source.kind == .image {
                     guard !source.deformsBitmap else { throw Problem.source }
@@ -3717,8 +3885,14 @@ enum MaskStackEdit {
             else { throw Problem.settings }
             for entry in entries {
                 guard let source = layers[entry.source], source.jointPatch == nil else { throw Problem.source }
-                guard source.id != l.id, source.maskLayerID == nil, source.maskStack == nil else { throw Problem.nested }
                 guard !entry.beginsProduct else { throw Problem.settings }
+                if entry.composited == true {
+                    guard CompositeMaskGraph.eligibleGroup(source) else { throw CompositeMaskGraph.Problem.source }
+                    guard source.id != l.id else { throw CompositeMaskGraph.Problem.cycle }
+                    guard entry.excludeStrokes != true else { throw Problem.fillOnly }
+                    continue
+                }
+                guard source.id != l.id, source.maskLayerID == nil, source.maskStack == nil else { throw Problem.nested }
                 if entry.excludeStrokes == true && (source.kind != .vector || source.hasVisualEffects) {
                     throw Problem.fillOnly
                 }

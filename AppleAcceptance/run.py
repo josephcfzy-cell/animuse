@@ -75,6 +75,7 @@ EXTRA = (
     "AnimuseNativeTests/MaskStackAcceptanceTests/testMixedMatteAnimationAndBlendModes",
     "AnimuseNativeTests/CineIrisAcceptanceTests/testShapedIrisDecodesAndRacksThroughMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testNestedGroupsMaskAndOpacityInMetal",
+    "AnimuseNativeTests/CompositedMatteAcceptanceTests/testHiddenNestedMatteUsesChildEffectsAndIndependentAlpha",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testCrossPlaneIsolationOcclusionAndRackInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testNestedRefreshRoundTripAndPixels",
     "AnimuseNativeTests/NativeAcceptanceTests/testSegmentRecoveryReassemblesGlobalFramesAndAudio",

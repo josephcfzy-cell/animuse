@@ -42,7 +42,7 @@ enum MohoExchange {
     }
 
     enum Problem: LocalizedError {
-        case limit, format, container, inflate, malformed, empty, changed
+        case limit, format, container, inflate, malformed, empty, changed, compositeMatte
         var errorDescription: String? {
             switch self {
             case .limit: return "超出安全限制：文件 32 MiB、工程 JSON 16 MiB、画布 8192、时长 120 秒，或几何/关键帧过多。"
@@ -52,6 +52,7 @@ enum MohoExchange {
             case .malformed: return "工程数据不完整，或图形、关键帧、层级结构不受支持。"
             case .empty: return "没有可转换的矢量形状或骨骼。未写入工程。"
             case .changed: return "当前工程已切换或修改，请重新预览。"
+            case .compositeMatte: return "此工程含组合成蒙版，Moho 交换无法无损写入。未生成文件；请保留 Animuse 工程或改用成片交付。"
             }
         }
     }
@@ -160,7 +161,12 @@ enum MohoExchange {
         return (json, doc, version)
     }
 
+    static func requireRepresentableMatte(_ project: Project) throws {
+        guard CompositeMaskGraph.sources(in:project.layers).isEmpty else { throw Problem.compositeMatte }
+    }
+
     static func encode(_ project: Project, includeProduction: Bool = false) throws -> Output {
+        try requireRepresentableMatte(project)
         try MohoPreflight.checkLiveBuckets(project)
         try ProjectFile.validate(project)
         let writer = MohoWriter(project)

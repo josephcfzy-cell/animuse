@@ -31,6 +31,7 @@ struct StencilUniforms {
     float4 rect;         // untransformed texture bounds
     float4 settings;     // operation, inverted, weight, posed opacity
     float4 pixelAxes;    // project-pixel X and Y steps in render-target pixels (zero = unexpanded)
+    float4 screenSample; // x=1: resolved group alpha in screen pixels, not layer world
 };
 
 static inline float4x4 skinMatrix(constant float4x4* bones, float4 idx, float4 w) {
@@ -143,7 +144,7 @@ static inline float applyStencil(float accumulated, thread float& prior, float2 
             }
         }
     } else {
-        a = stencilAlpha(world,m,image,smp);
+        a = stencilAlpha(m.screenSample.x > 0.5f ? pixel : world,m,image,smp);
     }
     a = (m.settings.y > 0.5f ? 1.0f - a : a) * m.settings.z;
     float op = m.settings.x;

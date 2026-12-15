@@ -78,6 +78,7 @@ final class MohoOverlay {
     }
 
     static func preview(_ project: Project, original url: URL) throws -> Preview {
+        try MohoExchange.requireRepresentableMatte(project)
         try MohoPreflight.checkLiveBuckets(project)
         let bytes = try MohoExchange.readSource(url)
         guard let stamp = project.mohoOrigin, stamp.bytes == bytes.count,

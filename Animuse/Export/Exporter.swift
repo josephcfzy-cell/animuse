@@ -269,6 +269,7 @@ final class Exporter {
 
     /// Layered PSD of the current pose (no Metal needed – vector/text/images are rasterised with CoreGraphics).
     func exportPSD(project: Project, depth: Int = 8, time: Double = 0, progress: @escaping @Sendable (Double) -> Void) throws -> Output {
+        try PSDSequence.requireIndependentPlates(project)
         let url = Self.outputURL("psd")
         var layers: [PSDWriter.Layer] = []
         let renderables = project.sortedLayers

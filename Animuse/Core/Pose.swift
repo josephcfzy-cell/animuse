@@ -1048,6 +1048,28 @@ extension Pose {
     /// Opacity delivered to the surface containing this drawable. Ancestor
     /// switch visibility remains in effect, but an isolated group's opacity
     /// belongs only to the operation placing its completed surface.
+    /// A source group is evaluated as a transparent standalone branch.
+    /// The root eye and all ancestors above it are intentionally excluded.
+    /// Subgroup attenuation is still applied exactly once at its own boundary.
+    func compositeMatteOpacity(_ layer:Layer, within root:UUID, resolvedLayers:[UUID:Layer]) -> Double {
+        if layer.id == root { return min(1,max(0,stencilOpacity[root] ?? 1)) }
+        guard layer.visible, let own = layerOpacity[layer.id], own > 0 else { return 0 }
+        var value = own, seen = Set([layer.id]), cursor = layer, isolated = false
+        while let id = cursor.parentID, seen.insert(id).inserted, let parent = resolvedLayers[id] {
+            if id == root { return min(1,max(0,value)) }
+            guard parent.visible, let opacity = layerOpacity[id], opacity > 0 else { return 0 }
+            if parent.kind == .switchLayer && activeChild[id] != cursor.id { return 0 }
+            if parent.isolatedGroup == true { isolated = true }
+            if !isolated { value *= opacity }
+            cursor = parent
+        }
+        return 0
+    }
+
+    func compositeMatteOpacity(_ source:Layer) -> Double {
+        min(1,max(0,stencilOpacity[source.id] ?? 1))
+    }
+
     func compositeOpacity(_ layer: Layer) -> Double {
         guard effectiveOpacity(layer) > 0 else { return 0 }
         var value = layerOpacity[layer.id] ?? 0

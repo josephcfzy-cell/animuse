@@ -68,7 +68,8 @@ public enum HTMExport {
         }
         guard project.layers.count <= 2_048, project.bones.count <= 2_048 else { throw ExactProblem.complexity }
         let switching = VectorSwitchInterpolation.sampledIDs(in: project)
-        var cost = 1 + project.bones.count * 6
+        let mattePlan = try CompositeMaskGraph.plan(project)
+        var cost = 1 + project.bones.count * 6 + mattePlan.members.values.reduce(0) { $0 + $1.count * 2 }
         let limit = 12_000_000 / (count + 1)
         for layer in project.layers {
             cost += 8 + layer.maskStencils.count * 8
@@ -125,6 +126,21 @@ public enum HTMExport {
         guard let spans = try? GroupCompositeEdit.spans(project, order:renderables) else { return "" }
         let groups = Array(spans.reversed())
         let nodes = renderables + groups.map(\.layer)
+        guard let mattePlan = try? CompositeMaskGraph.plan(project) else { return "" }
+        let nodeSlots = Dictionary(uniqueKeysWithValues:nodes.enumerated().map { ($1.id,$0) })
+        var matteIDs: [UUID:String] = [:], matteSlots: [UUID:[UUID:Int]] = [:]
+        var matteRows: [(id:String,root:UUID,layer:Layer,values:[Double])] = []
+        var matteMembers = Set<UUID>()
+        for (i,root) in mattePlan.order.enumerated() {
+            let prefix = "cm"+String(i)
+            matteIDs[root] = prefix
+            for (j,layer) in nodes.enumerated() where mattePlan.members[root]?.contains(layer.id) == true {
+                matteSlots[root,default:[:]][layer.id] = matteRows.count
+                matteRows.append((prefix+"O"+String(j),root,layer,[]))
+                if layer.isRenderable { matteMembers.insert(layer.id) }
+            }
+        }
+        guard matteRows.isEmpty || frames <= 2_000_000 / matteRows.count else { return "" }
         var pointPaths = Array(repeating: PointPathSamples(), count: nodes.count)
         var warpedImages = [Int: CurverImageSamples]()
         var jointWindows = [Int: JointWindowSamples]()
@@ -239,6 +255,11 @@ public enum HTMExport {
                 let m = pose.skinMatrix(forBone: b)
                 boneFrames.append(contentsOf: [m.a, m.b, m.c, m.d, m.tx, m.ty])
             }
+            for i in matteRows.indices {
+                let root = matteRows[i].root, layer = matteRows[i].layer
+                let alpha = pose.compositeMatteOpacity(layer,within:root,resolvedLayers:mattePlan.layers)
+                matteRows[i].values.append(alpha)
+            }
             for (i, l) in nodes.enumerated() {
                 opac[i].append(groups.isEmpty ? pose.effectiveOpacity(l) : pose.compositeOpacity(l))
                 if l.samplesTextureMesh {
@@ -311,6 +332,7 @@ public enum HTMExport {
         var body: [String] = []
         var layersJSON: [String] = []
         var depthJSON: [String] = []
+        var maskByID: [UUID:String] = [:]
         var counter = 0
         let identity: [Double] = [1, 0, 0, 1, 0, 0]
         if let g = project.backgroundGradient {
@@ -336,9 +358,17 @@ public enum HTMExport {
                 var stencils: [String] = []
                 for (j, entry) in entries.enumerated() {
                     let mid = entry.source
+                    let prefix = j == 0 ? name : name + "s" + String(j)
+                    if entry.composited == true {
+                        guard let alpha = matteIDs[mid], let slot = nodeSlots[mid] else { return "" }
+                        writer.append(entry,name:prefix,markup:"<use href=\"#\(alpha)\"/>",whitened:false,
+                                      attributes:"",defs:&defs)
+                        let grow = entry.expandPixel == true ? ",\"expandPixel\":true" : ""
+                        stencils.append("\"stencil\":\"\(prefix)\",\"source\":\(slot)"+grow)
+                        continue
+                    }
                     guard let slot = sourceSlots[mid] else { return "" }
                     let source = renderables[slot]
-                    let prefix = j == 0 ? name : name + "s" + String(j)
                     var content: String
                     if source.kind == .vector, let art = entry.excludeStrokes == true ? fillArt[mid] : (liquidArt[mid] ?? source.art), !art.shapes.isEmpty {
                         content = staticArt(stencilArt(art), fill:nil, defs:&defs, counter:&counter, animatedID:prefix, ordered:source.art?.hasStackKeys == true, dial:source.hasSmartPaint)
@@ -369,6 +399,7 @@ public enum HTMExport {
                 }
                 defs.append(writer.definition)
                 worldMask = name
+                maskByID[l.id] = name
                 if stencils.count == 1 { maskJSON.append(stencils[0]) }
                 else { maskJSON.append("\"stencils\":[{" + stencils.joined(separator:"},{") + "}]") }
                 if !writer.regions.isEmpty {
@@ -475,7 +506,17 @@ public enum HTMExport {
             default:
                 continue
             }
-            let markup = "<g id=\"\(id)\"\(attrs)>\(inner)</g>"
+            let markup: String
+            if matteMembers.contains(l.id) {
+                // Leave the drawable's animation/paint in one DOM subtree.
+                // A matte can use it without inheriting the visible eye or
+                // the containing scene's opacity/clip.
+                let art = id + "MatteArt"
+                let visibleBlend = worldMask == nil ? blending : ""
+                let artAttributes = attrs.dropFirst(visibleBlend.count)
+                markup = "<g id=\"\(id)\"\(visibleBlend)><g id=\"\(art)\"\(artAttributes)>\(inner)</g></g>"
+                json.append("\"artEl\":\"\(art)\"")
+            } else { markup = "<g id=\"\(id)\"\(attrs)>\(inner)</g>" }
             if let mask = worldMask {
                 // Blend against the scene, not an isolated transparent mask child.
                 body.append("<g mask=\"url(#\(mask))\"\(blending)>\(markup)</g>")
@@ -493,6 +534,47 @@ public enum HTMExport {
             }
             if opac[i].contains(where: { abs($0 - 1) > 1e-4 }) { json.append("\"o\":[" + opac[i].map(n).joined(separator: ",") + "]") }
             layersJSON.append("{" + json.joined(separator: ",") + "}")
+        }
+
+        var matteAlphaJSON = [String]()
+        if !mattePlan.order.isEmpty {
+            func matteAttrs(_ layer:Layer,root:UUID) -> String? {
+                guard let slot = matteSlots[root]?[layer.id], let alpha = matteRows[slot].values.first else { return nil }
+                let mode = cssBlend(layer.id == root ? .normal : layer.blendMode ?? .normal)
+                let isolation = layer.isolatedGroup == true ? "isolation:isolate;" : ""
+                let mask = maskByID[layer.id].map { " mask=\"url(#\($0))\"" } ?? ""
+                return "id=\"\(matteRows[slot].id)\" opacity=\"\(matrixNumber(alpha))\" style=\"\(isolation)mix-blend-mode:\(mode)\""+mask
+            }
+            for root in mattePlan.order {
+                guard let id = matteIDs[root], let scope = spans.first(where:{ $0.layer.id == root }),
+                      let members = mattePlan.members[root] else { return "" }
+                let nested = spans.indices.filter { members.contains(spans[$0].layer.id) }
+                let starts = Dictionary(grouping:nested,by:{ spans[$0].range.lowerBound })
+                let ends = Dictionary(grouping:nested,by:{ spans[$0].range.upperBound })
+                var drawing = "<g id=\"\(id)\">"
+                for i in scope.range {
+                    for j in starts[i] ?? [] {
+                        guard let attrs = matteAttrs(spans[j].layer,root:root) else { return "" }
+                        drawing += "<g \(attrs)>"
+                    }
+                    guard let attrs = matteAttrs(renderables[i],root:root) else { return "" }
+                    drawing += "<g \(attrs)><use href=\"#L\(i)MatteArt\"/></g>"
+                    for _ in ends[i+1] ?? [] { drawing += "</g>" }
+                }
+                drawing += "</g>"
+                inkBytesRemaining -= drawing.utf8.count
+                guard inkBytesRemaining >= 0 else { return "" }
+                defs.append(drawing)
+            }
+            for row in matteRows {
+                guard let first = row.values.first, row.values.count == frames else { return "" }
+                if row.values.contains(where:{ $0 != first }) {
+                    let values = row.values.map(matrixNumber).joined(separator:",")
+                    inkBytesRemaining -= values.utf8.count + row.id.utf8.count + 8
+                    guard inkBytesRemaining >= 0 else { return "" }
+                    matteAlphaJSON.append("[\"\(row.id)\",[\(values)]]")
+                }
+            }
         }
 
         // Only planes that actually go out of focus need a filter. Keep static
@@ -586,9 +668,20 @@ public enum HTMExport {
         if !boneIDs.isEmpty { data += ",\"bones\":{\"n\":\(boneIDs.count),\"f\":[" + boneFrames.map(matrixNumber).joined(separator: ",") + "]}" }
         if !depthJSON.isEmpty { data += ",\"planes\":[" + depthJSON.joined(separator: ",") + "]" }
         if !opticsJSON.isEmpty { data += ",\"pinhole\":[" + opticsJSON.joined(separator: ",") + "]" }
+        if !matteAlphaJSON.isEmpty { data += ",\"compositeAlpha\":[" + matteAlphaJSON.joined(separator:",") + "]" }
         data += ",\"layers\":[" + layersJSON.joined(separator: ",") + "]}"
 
         let needsMaskExpansion = nodes.contains { $0.maskStencils.contains { $0.expandPixel == true } }
+        var player = needsMaskExpansion ? expandingMaskRuntime : runtime
+        if !mattePlan.order.isEmpty {
+            // Leave legacy HTML byte-identical. The portable composite player
+            // updates the shared artwork, plus the separate scope alpha rows.
+            player = player.replacingOccurrences(of:"L.el.setAttribute('transform', mat(L.m, f * 6))",
+                with:"(L.artEl ? byId(L.artEl) : L.el).setAttribute('transform', mat(L.m, f * 6))")
+            let clamp = "f = Math.max(0, Math.min(nf - 1, f));"
+            player = player.replacingOccurrences(of:clamp,with:clamp +
+                " if (data.compositeAlpha) data.compositeAlpha.forEach(function(row) { byId(row[0]).setAttribute('opacity', row[1][f]); });")
+        }
         var audioTag = ""
         if let audio, !audio.isEmpty {
             audioTag = "<audio id=\"voice\" preload=\"auto\" src=\"data:\(esc(audioMime));base64,\(audio.base64EncodedString())\"></audio>"
@@ -625,7 +718,7 @@ public enum HTMExport {
         \(audioTag)
         <script type="application/json" id="animuse-data">\(jsonSafe(data))</script>
         <script>
-        \(needsMaskExpansion ? expandingMaskRuntime : runtime)
+        \(player)
         </script>
         </body>
         </html>
@@ -1619,7 +1712,13 @@ struct MaskSVG {
             let v = black ? 0 : 1
             let rgb = "0 0 0 0 \(v) "
             let matrix = rgb + rgb + rgb + "0 0 0 1 0"
-            defs.append("<filter id=\"\(name)Tint\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"matrix\" values=\"\(matrix)\"/></filter>")
+            // The default objectBoundingBox filter clips a composed
+            // shadow/glow extending beyond the union of raw child paths.
+            // Alpha is already in world/canvas space; grow the tint region
+            // with the mask viewport when the portable camera moves.
+            let scope = e.composited == true ? " "+expansionBounds : ""
+            if e.composited == true { regions.append(name + "Tint") }
+            defs.append("<filter id=\"\(name)Tint\"\(scope) color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"matrix\" values=\"\(matrix)\"/></filter>")
             content = "<g filter=\"url(#\(name)Tint)\">\(markup)</g>"
         }
         content = "<g id=\"\(name)Shape\"\(attributes)>\(content)</g>"

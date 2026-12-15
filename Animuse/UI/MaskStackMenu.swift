@@ -47,7 +47,11 @@ private struct MaskStackEditor: View {
         let linked = Set(vm.project.linkedSceneList.flatMap { $0.layers.values })
         return vm.project.sortedLayers.filter { candidate in
             guard candidate.id != layer.id, !used.contains(candidate.id), !linked.contains(candidate.id),
-                  !candidate.effectSettings.isActive, candidate.maskLayerID == nil, candidate.jointPatch == nil else { return false }
+                  candidate.jointPatch == nil else { return false }
+            if CompositeMaskGraph.eligibleGroup(candidate) {
+                return vm.project.camera.multiplane?.enabled != true
+            }
+            guard !candidate.effectSettings.isActive, candidate.maskLayerID == nil else { return false }
             return (candidate.kind == .vector && candidate.art?.isEmpty == false) ||
                    (candidate.kind == .image && !candidate.hasCurvers && candidate.boundBoneIDs.count <= 1)
         }
@@ -72,16 +76,20 @@ private struct MaskStackEditor: View {
                         let choices = available
                         Menu {
                             ForEach(Array(choices.enumerated()),id:\.element.id) { index, source in
-                                Button("\(index + 1). \(source.name) · \(source.kind == .image ? "PNG" : "矢量")") {
-                                    entries.append(MaskStencil(source:source.id)); error = ""
+                                let composite = CompositeMaskGraph.eligibleGroup(source)
+                                let type = composite ? "组合成" : (source.kind == .image ? "PNG" : "矢量")
+                                Button("\(index + 1). \(source.name) · \(type)") {
+                                    entries.append(MaskStencil(source:source.id,composited:composite ? true : nil))
+                                    error = ""
                                 }
+                                .accessibilityIdentifier("mask.stack.source." + source.id.uuidString)
                             }
                         } label: {
                             Label("添加蒙版源（\(entries.count)/\(MaskStencil.limit)）",systemImage:"plus.circle")
                         }
                         .accessibilityIdentifier("mask.stack.add")
                         .disabled(choices.isEmpty)
-                        if choices.isEmpty { Text("没有可添加的本地矢量或未变形的 PNG 图层。").font(.footnote) }
+                        if choices.isEmpty { Text("没有可添加的本地矢量、未变形 PNG 或可合成的隔离组。").font(.footnote) }
                     }
                     if !entries.isEmpty { Button("清空列表",role:.destructive) { entries.removeAll() } }
                     if !error.isEmpty { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -113,7 +121,10 @@ private struct MaskStackEditor: View {
             Toggle("向外扩一像素",isOn:Binding(get:{ expand.wrappedValue == true },
                                                  set:{ expand.wrappedValue = $0 ? true : nil }))
                 .accessibilityIdentifier("mask.stack.expandPixel." + row.source.uuidString)
-            if vm.project.layer(row.source)?.kind == .vector {
+            if row.composited == true {
+                Text("取整组实际合成 Alpha，计入组透明度、子层眼睛、蒙版和子层效果；关闭源组眼睛仅隐藏原画。")
+                    .font(.footnote)
+            } else if vm.project.layer(row.source)?.kind == .vector {
                 let fill = binding(row,\.excludeStrokes)
                 Toggle("排除描边",isOn:Binding(get:{ fill.wrappedValue == true },
                                               set:{ fill.wrappedValue = $0 ? true : nil }))
@@ -134,7 +145,7 @@ private struct MaskStackEditor: View {
                 Button("移除",role:.destructive) { entries.removeAll { $0.source == row.source } }
             }.buttonStyle(.borderless)
         } header: {
-            Text("\(i+1). \(vm.project.layer(row.source)?.name ?? "素材缺失")")
+            Text("\(i+1). \(vm.project.layer(row.source)?.name ?? "素材缺失")" + (row.composited == true ? " · 组合成" : ""))
         }
     }
 

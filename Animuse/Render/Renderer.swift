@@ -205,7 +205,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if vm.onionSkin {
             guard let next = encodeOnion(scene:project, transform:transform, time:vm.currentTime,
                                          into:enc, destination:rpd, command:cmd) else {
-                setupError = "合成组参考帧失败，请检查层级、蒙版和画面尺寸。"
+                if setupError == nil { setupError = "合成组参考帧失败，请检查层级、蒙版和画面尺寸。" }
                 return
             }
             canvas = next
@@ -301,6 +301,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// a serial Metal queue. Two size classes keep in-focus and padded depth
     /// passes from reallocating each other's buffers for every sibling.
     private var groupScratch: [Int: MTLTexture] = [:]
+    // A composite matte must outlive its group scratch pass. Keep one
+    // distinct texture for each source until all consumers in this pose
+    // have been encoded. The same serial command queue also reuses them
+    // for subsequent preview, onion-skin, eye and export passes.
+    private var compositeMaskPool = [MTLTexture]()
+    private var compositeMasks = [UUID:MTLTexture]()
+    private struct MatteScope {
+        let root: UUID
+        let layers: [UUID:Layer]
+    }
     private var groupQuad: (vertex: MTLBuffer, index: MTLBuffer)?
     private func surface(like target: MTLTexture, level: Int, padded: Bool) -> MTLTexture? {
         let slot = level * 2 + (padded ? 1 : 0)
@@ -342,12 +352,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                            into first: MTLRenderCommandEncoder, destination: MTLRenderPassDescriptor,
                            command: MTLCommandBuffer, spans: [GroupCompositeEdit.Span], level: Int = 0,
                            tint: SIMD4<Float> = SIMD4(1,1,1,1), layout:DepthPlanes.Stack? = nil,
-                           defocus:Bool = true) -> MTLRenderCommandEncoder? {
+                           defocus:Bool = true, matte:MatteScope? = nil) -> MTLRenderCommandEncoder? {
         var enc = first
         var cursor = range.lowerBound
         for (index,item) in spans.enumerated() where item.level == level && range.contains(item.range.lowerBound) {
             if cursor < item.range.lowerBound {
-                encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<item.range.lowerBound,isolated:level>0)
+                encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<item.range.lowerBound,
+                       isolated:level>0,matte:matte)
             }
             guard item.range.upperBound <= range.upperBound, level < GroupCompositeEdit.maxDepth else {
                 enc.endEncoding(); failedComposite = true; return nil
@@ -356,7 +367,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             let folder = item.layer
             // PSD stores isolated-group opacity and blend on its folder,
             // not once per child (overlaps would otherwise darken).
-            let alpha = (soloPlate == nil ? Float(pose.compositeOpacity(folder)) : 1) * tint.w
+            let local = matte.map { pose.compositeMatteOpacity(folder,within:$0.root,resolvedLayers:$0.layers) }
+                ?? pose.compositeOpacity(folder)
+            let alpha = (soloPlate == nil ? Float(local) : 1) * tint.w
             let mixed = layout?.mixed.contains(index) == true
             if alpha <= 0.001 || (!mixed && pose.depthPlanes?[folder.id]?.pinhole?.edgeOn == true) { continue }
             enc.endEncoding()
@@ -371,7 +384,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             // This also handles an eye crossing the group's anchor in orbit.
             for (j,entry) in folder.maskStencils.enumerated() {
                 // Expanded entries already unproject individual fragment positions.
-                if entry.expandPixel == true { continue }
+                if entry.expandPixel == true || entry.composited == true { continue }
                 let pin = pose.depthPlanes?[entry.source]?.pinhole
                 if pin?.edgeOn == true { masks.uniforms[j].settings.w = 0; continue }
                 let view = transform.matrix
@@ -393,7 +406,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                    destination:pass,command:command,spans:spans,level:level+1,defocus:defocus)
             } else {
                 filled = drawStack(pose:pose,transform:transform,range:item.range,into:child,
-                                   destination:pass,command:command,spans:spans,level:level+1)
+                                   destination:pass,command:command,spans:spans,level:level+1,matte:matte)
             }
             guard let filled else { return nil }
             filled.endEncoding()
@@ -407,11 +420,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             var identity = matrix_identity_float4x4
             var palette = [identity]
             var uniforms = LayerUniforms(layerMatrix:identity, tint:SIMD4(tint.x,tint.y,tint.z,alpha))
-            drawAsset(asset,mode:soloPlate == nil ? (folder.blendMode ?? .normal) : .normal,proj:&identity,palette:&palette,
+            // The root matte is composited over transparent, not its parent's
+            // background. Within the matte, descendants retain their modes.
+            let mode: BlendMode = soloPlate == nil && matte?.root != folder.id ? (folder.blendMode ?? .normal) : .normal
+            drawAsset(asset,mode:mode,proj:&identity,palette:&palette,
                       uniforms:&uniforms,masks:masks,into:enc)
         }
         if cursor < range.upperBound {
-            encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<range.upperBound,isolated:level>0)
+            encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<range.upperBound,
+                   isolated:level>0,matte:matte)
         }
         return enc
     }
@@ -464,6 +481,85 @@ final class Renderer: NSObject, MTKViewDelegate {
         return canvas
     }
 
+    /// Complete every referenced isolated source over transparency in
+    /// dependency order. A source can be used more than once, but never
+    /// samples its own destination, its parent backdrop or an earlier pose.
+    /// This consumes the initial encoder on failure like drawStack.
+    private func prepareCompositeMasks(pose:Pose, transform:ViewTransform,
+                                       initial:MTLRenderCommandEncoder, destination:MTLRenderPassDescriptor,
+                                       command:MTLCommandBuffer, spans:[GroupCompositeEdit.Span]) -> MTLRenderCommandEncoder? {
+        compositeMasks.removeAll(keepingCapacity:true)
+        let plan: CompositeMaskGraph.Plan
+        do {
+            plan = try CompositeMaskGraph.plan(pose.project)
+        } catch {
+            initial.endEncoding()
+            setupError = "合成蒙版：\(error.localizedDescription)"
+            return nil
+        }
+        if plan.order.isEmpty {
+            compositeMaskPool.removeAll(keepingCapacity:true)
+            return initial
+        }
+        // Editable PSD cannot pull one leaf without changing what other
+        // leaf-based matte surfaces contain. A depth band may also sample
+        // beyond the edge of this cropped 2D matte. Refuse both, not flatten.
+        guard soloPlate == nil, pose.depthPlanes == nil,
+              let attachment = destination.colorAttachments[0], let target = attachment.texture else {
+            initial.endEncoding()
+            setupError = "合成蒙版暂不支持分层读取或多平面景深。"
+            return nil
+        }
+        let width = target.width, height = target.height
+        let budget = 192 * 1024 * 1024
+        guard width > 0, height > 0, width <= budget / 4 / height / plan.order.count else {
+            initial.endEncoding()
+            setupError = "合成蒙版表面超过 192 MiB。请降低导出分辨率或减少来源。"
+            return nil
+        }
+        if compositeMaskPool.count != plan.order.count ||
+            compositeMaskPool.first?.width != width || compositeMaskPool.first?.height != height {
+            compositeMaskPool.removeAll(keepingCapacity:true)
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                width:width,height:height,mipmapped:false)
+            desc.storageMode = .private
+            desc.usage = [.renderTarget,.shaderRead]
+            for i in plan.order.indices {
+                guard let texture = device.makeTexture(descriptor:desc) else {
+                    compositeMaskPool.removeAll(keepingCapacity:true)
+                    initial.endEncoding()
+                    setupError = "合成蒙版表面无法在当前设备分配。请降低分辨率。"
+                    return nil
+                }
+                texture.label = "Animuse · resolved matte \(i+1)"
+                compositeMaskPool.append(texture)
+            }
+        }
+        let indices = Dictionary(uniqueKeysWithValues:spans.map { ($0.layer.id,$0) })
+        initial.endEncoding()
+        for (i,id) in plan.order.enumerated() {
+            guard let span = indices[id] else {
+                setupError = "合成蒙版来源不再包含可渲染子层。"
+                return nil
+            }
+            let texture = compositeMaskPool[i]
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:0)
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = command.makeRenderCommandEncoder(descriptor:pass),
+                  let filled = drawStack(pose:pose,transform:transform,range:span.range,into:encoder,
+                      destination:pass,command:command,spans:spans,level:span.level,defocus:false,
+                      matte:MatteScope(root:id,layers:plan.layers)) else { return nil }
+            filled.endEncoding()
+            guard !failedComposite, !failedPointFrame else { return nil }
+            compositeMasks[id] = texture
+        }
+        attachment.loadAction = .load
+        return command.makeRenderCommandEncoder(descriptor:destination)
+    }
+
     /// Native preview and original-resolution exports share pass boundaries.
     private func finishFrame(pose: Pose, transform: ViewTransform, initial: MTLRenderCommandEncoder,
                              destination: MTLRenderPassDescriptor, command: MTLCommandBuffer) -> Bool {
@@ -473,14 +569,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             return false
         }
         if spans.isEmpty { groupScratch.removeAll(keepingCapacity:true) }
+        guard let canvas = prepareCompositeMasks(pose:pose,transform:transform,initial:initial,
+                             destination:destination,command:command,spans:spans) else {
+            if setupError == nil { setupError = "合成蒙版无法生成完整的来源表面。" }
+            return false
+        }
         let result: MTLRenderCommandEncoder?
         if let depth = pose.depthPlanes {
             let layout = DepthPlanes.Stack(depth:depth,order:drawOrder,spans:spans)
-            result = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:transform,into:initial,
+            result = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:transform,into:canvas,
                               destination:destination,command:command,spans:spans,level:0)
         } else {
             depthCompositor = nil
-            result = drawStack(pose:pose,transform:transform,range:drawOrder.indices,into:initial,
+            result = drawStack(pose:pose,transform:transform,range:drawOrder.indices,into:canvas,
                                destination:destination,command:command,spans:spans)
         }
         guard let result else {
@@ -491,12 +592,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         return true
     }
 
-    // Each item is 112 bytes, matching StencilUniforms in Shaders.metal.
+    // Each item is 128 bytes, matching StencilUniforms in Shaders.metal.
     private struct StencilUniforms {
         var matrix: simd_float4x4
         var rect: SIMD4<Float>
         var settings: SIMD4<Float>
         var pixelAxes: SIMD4<Float> = .zero
+        var screenSample: SIMD4<Float> = .zero
     }
     private struct PreparedMasks {
         var uniforms = [StencilUniforms]()
@@ -510,6 +612,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard entries.count <= MaskStencil.limit else { return nil }
         for entry in entries {
             let id = entry.source
+            if entry.composited == true {
+                guard let texture = compositeMasks[id], entry.excludeStrokes != true,
+                      Double(texture.width) == view.width, Double(texture.height) == view.height else { return nil }
+                var axes = SIMD4<Float>.zero
+                if entry.expandPixel == true {
+                    let step = view.scale / max(0.01,pose.camera.zoom)
+                    let x = Float(step*cos(view.rotation)), y = Float(step*sin(view.rotation))
+                    axes = SIMD4(x,y,-y,x)
+                }
+                let item = StencilUniforms(matrix:matrix_identity_float4x4,
+                    rect:SIMD4(0,0,Float(texture.width),Float(texture.height)),
+                    settings:SIMD4(entry.shaderOperation,entry.inverted ? 1 : 0,Float(entry.opacity),1),
+                    pixelAxes:axes,screenSample:SIMD4(1,0,0,0))
+                result.uniforms.append(item)
+                result.textures.append(texture)
+                continue
+            }
             guard let source = pose.layerAt(id), source.isRenderable else { return nil }
             // Vector stencils need the *deformed* shape. Sampling an
             // undeformed texture quad here would lose the skeletal mesh.
@@ -561,7 +680,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func encode(pose: Pose, transform: ViewTransform, into enc: MTLRenderCommandEncoder,
-                        tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), range: Range<Int>? = nil, isolated: Bool = false) {
+                        tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), range: Range<Int>? = nil,
+                        isolated: Bool = false, matte: MatteScope? = nil) {
         guard pipeline != nil, let sampler else { return }
         enc.setCullMode(.none)
         enc.setFragmentSamplerState(sampler, index: 0)
@@ -572,10 +692,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let soloPlate, soloPlate != layer.id { continue }
             // drawOrder is already renderable-only. Match Pose.isVisible's threshold
             // without walking the parent/switch chain twice for each visible layer.
-            let effective = isolated ? pose.compositeOpacity(layer) : pose.effectiveOpacity(layer)
+            let effective = matte.map { pose.compositeMatteOpacity(layer,within:$0.root,resolvedLayers:$0.layers) }
+                ?? (isolated ? pose.compositeOpacity(layer) : pose.effectiveOpacity(layer))
             guard effective > 0.001 else { continue }
             guard let asset = frameAsset(layer, pose: pose) else {
-                if soloPlate != nil { failedComposite = true }
+                // Unready or missing source assets must not convert a
+                // partially rendered alpha surface into visible artwork.
+                let intentionalBlank = layer.kind == .vector && layer.art?.isEmpty == true
+                if soloPlate != nil || (matte != nil && !intentionalBlank) { failedComposite = true }
                 continue
             }
             // Preserve W until Metal clips each triangle and does perspective-
@@ -738,13 +862,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             let v = placement.applied(center: transform.center, scale: transform.scale, rotation: transform.rotation)
             var ghost = transform
             ghost.center = v.center; ghost.scale = v.scale; ghost.rotation = v.rotation
+            guard let canvas = prepareCompositeMasks(pose:pose,transform:ghost,initial:active,
+                                  destination:destination,command:command,spans:spans) else { return nil }
             let next: MTLRenderCommandEncoder?
             if let depth = pose.depthPlanes {
                 let layout = DepthPlanes.Stack(depth:depth,order:drawOrder,spans:spans)
-                next = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:ghost,into:active,
+                next = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:ghost,into:canvas,
                                  destination:destination,command:command,spans:spans,level:0,tint:tint,defocus:false)
             } else {
-                next = drawStack(pose:pose,transform:ghost,range:drawOrder.indices,into:active,
+                next = drawStack(pose:pose,transform:ghost,range:drawOrder.indices,into:canvas,
                                  destination:destination,command:command,spans:spans,tint:tint)
             }
             guard let next else { return nil }
