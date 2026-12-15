@@ -63,6 +63,33 @@ enum StudioActions {
     static func exactLayer(_ name: String, in p: Project) -> Layer? {
         resolve(name, in: p.layers, id: \.id, label: \.name, aliases: [:])
     }
+    static func exactRigSource(_ name:String, in p:Project) -> Layer? {
+        // Copied children intentionally have the same display names as the
+        // original. Resolve unique top-level identity before testing rig
+        // capability; never pick an ordinal, fuzzy alias or a linked copy.
+        let target = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let id = UUID(uuidString:target) {
+            guard let candidate = p.layer(id), p.mayReferenceRig(candidate) else { return nil }
+            return candidate
+        }
+        let candidates = p.layers.filter { $0.parentID == nil && $0.name == target }
+        guard candidates.count == 1, let candidate = candidates.first, p.mayReferenceRig(candidate) else { return nil }
+        return candidate
+    }
+    static func exactLiveRig(_ target:String, in p:Project) -> LinkedScene? {
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        let matches = p.liveRigReferences.filter { link in
+            if let id = UUID(uuidString:literal) { return link.groupID == id }
+            return p.layer(link.groupID)?.name == literal
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+    static func exactLiveRigSourceBone(_ target:String, of link:LinkedScene, in p:Project) -> UUID? {
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let id = UUID(uuidString:literal) { return link.bones[id] != nil && p.bone(id) != nil ? id : nil }
+        let matches = link.bones.keys.filter { p.bone($0)?.name == literal }
+        return matches.count == 1 ? matches.first : nil
+    }
     static func bone(_ name: String, in p: Project) -> Bone? {
         resolve(name, in: p.bones, id: \.id, label: \.name, aliases: boneNames)
     }

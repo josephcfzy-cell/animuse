@@ -230,7 +230,8 @@ extension AppModel {
 
         // Claim even a malformed dispatch before any director, trace, generic
         // planner or fallback sees a project title in the original prompt.
-        if let dispatchInput = StudioRun.dispatchInput(text) {
+        let reservedRigEdit = StudioWorkspace.reservesRigRouter(text)
+        if !reservedRigEdit, let dispatchInput = StudioRun.dispatchInput(text) {
             defer {
                 // An interrupted transport is not an answer. Leave the
                 // original draft for retry, without overwriting later input.
@@ -378,8 +379,21 @@ extension AppModel {
             if inChat { assistantNote(message) } else { showToast(message) }
             return
         }
+        // Explicit local rig creation must not send names to a provider,
+        // even when the configured brain is cloud or the options are invalid.
+        let rigLiteral: PlanSpec?
+        if StudioWorkspace.rigEditCommands.contains(where:text.hasPrefix) {
+            guard let proposal = StudioWorkspace.literalRigPlan(text) else {
+                answered = true
+                let help = text.hasPrefix(StudioWorkspace.rigCommand) ? StudioWorkspace.rigCommandHelp : StudioWorkspace.rigBoneHelp
+                if inChat { assistantNote(help) }
+                else { showToast(help,error:true) }
+                return
+            }
+            rigLiteral = proposal
+        } else { rigLiteral = nil }
         let direct = StudioBatchEdit.command(text) == nil ? nil : StudioWorkflow.parse("制作流程：" + text)
-        let literalBatch = direct ?? StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
+        let literalBatch = rigLiteral ?? direct ?? StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
         let job = StudioBridge.automatic(text)
         if job == nil && literalBatch == nil && (text.hasPrefix("智能编排") || text.hasPrefix("工具调用")) {
             answered = true
@@ -393,7 +407,7 @@ extension AppModel {
             if inChat { assistantNote(reply) } else { showToast(reply) }
             return
         }
-        if literalBatch == nil, let request = StudioRun.request(job ?? text) {
+        if !reservedRigEdit, literalBatch == nil, let request = StudioRun.request(job ?? text) {
             answered = true
             let message = await proposeStudioRun(request,inChat:inChat,preview:input.preview)
             guard documentEpoch == epoch, !Task.isCancelled else { return }

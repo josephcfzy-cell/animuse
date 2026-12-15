@@ -108,6 +108,14 @@ extension ActionSpec: Codable {
             }
             if shape == "customNoise" { _ = try c.decode(Double.self,forKey:.value) }
         }
+        if kind == "link_live_rig" {
+            _ = try c.decode(String.self,forKey:.target)
+            if try c.decodeIfPresent(String.self,forKey:.shape) == "place" {
+                for field in StudioSuite.requiredNumbers(kind,mode:"place") {
+                    _ = try c.decode(Double.self,forKey:field)
+                }
+            }
+        }
         if kind == "liquid_move", try c.decodeIfPresent(String.self, forKey:.shape) == "radius" {
             _ = try c.decode(Double.self, forKey:.value)
         }

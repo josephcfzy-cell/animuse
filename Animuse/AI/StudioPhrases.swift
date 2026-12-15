@@ -13,6 +13,12 @@ enum StudioPhrases {
     }
 
     static func plan(_ prompt: String) -> PlanSpec? {
+        if StudioWorkspace.rigEditCommands.contains(where:prompt.hasPrefix) {
+            // User-authored source/alias labels may contain words such as
+            // “刷新引用”. Do not classify those data as an external command.
+            let help = prompt.hasPrefix(StudioWorkspace.rigCommand) ? StudioWorkspace.rigCommandHelp : StudioWorkspace.rigBoneHelp
+            return StudioWorkspace.literalRigPlan(prompt) ?? StudioToolScope.reply(help)
+        }
         if let lookup = StudioDiscovery.localPlan(prompt) { return lookup }
         if let qc = StudioPictureQC.natural(prompt) { return qc }
         if let files = StudioFileDesk.freePlan(prompt) { return files }

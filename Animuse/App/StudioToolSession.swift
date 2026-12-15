@@ -1180,10 +1180,15 @@ extension AppModel {
                                         request:goal,at:at,inChat:inChat,wasPlaying:wasPlaying)
         else { throw StudioToolSession.Problem.inconsistent }
         pendingStudioReview = review
-        if preview { return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。" }
-        // Explicit Agent goal authorizes reversible current-document edits.
-        // Review's existing revision check and single undo remain in force.
         if let destination { chatTaskReview = (review.id,destination) }
+        let requiresRigApproval = prepared.scene.actions.contains {
+            StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
+        }
+        if preview || requiresRigApproval {
+            return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
+        }
+        // Explicit Agent goals authorize other reversible current-document
+        // edits; creating a persistent live rig link always requires review.
         finishStudioReview(review,apply:true)
         return nil // native controller already reported the actual result
     }

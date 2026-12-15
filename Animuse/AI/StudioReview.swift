@@ -77,6 +77,12 @@ struct StudioReview: Identifiable {
         if ["point_bend","point_noise"].contains(item.action.preset) { return min(proposed.duration,item.action.to) }
         if item.action.preset == "point_snap", let t = try? CanvasSnap.frame(item.action.from,in:proposed) { return t }
         if ["group_composite","link_place","layer_snap","rig_path"].contains(item.action.preset) { return min(proposed.duration,max(0,item.action.from)) }
+        if item.action.preset == "link_live_rig", item.action.shape == "place" {
+            return min(proposed.duration,max(0,item.action.from))
+        }
+        if item.action.preset == "link_rig_bone_key", let frame = Int(exactly:item.action.from) {
+            return min(proposed.duration,proposed.frameClock.seconds(frame))
+        }
         // A master proposal describes a different clock. Never display its
         // index as seconds or pretend to be viewing an external snapshot.
         if let op = StudioEditorial(rawValue:item.action.preset), op.master {

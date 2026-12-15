@@ -123,6 +123,10 @@ struct PreparedPlan {
             guidance = "「检查光阑」可查看当前摄影景深。先校准镜头，叶片数 0 或 3–11，宽高比 0.5–2。"
         case "bad layer_metadata","bad layer_metadata_clear":
             guidance = "请输入「检查制作标注」。一次可选 1–64 个明确、不重复的本机图层；不能改引用内部。"
+        case "bad link_rig_bone_key","bad link_rig_bone_follow":
+            guidance = "请选择唯一的实例组和其原骨，指定实际已有的通道。 " + StudioWorkspace.rigBoneHelp
+        case "bad link_live_rig":
+            guidance = "请指定唯一的顶层角色组或它的 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个实例。 " + StudioWorkspace.rigCommandHelp
         case "bad link_place","bad link_local":
             guidance = "请「检查引用组」，指定已存在的本机引用组完整名称。本次编辑不读来源；如需更新，单独发送「刷新第1个引用」并核对来源。"
         case "bad render_checkpoint","bad render_checkpoint_clear":

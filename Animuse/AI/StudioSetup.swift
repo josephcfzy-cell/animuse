@@ -81,6 +81,15 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioWorkspace.rigEditCommands.contains(where:prompt.hasPrefix) ||
+           plan.actions.contains(where:{ StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true }) {
+            guard !plan.clearFirst, let exact = StudioWorkspace.literalRigPlan(prompt), plan.actions == exact.actions
+            else {
+                let help = prompt.hasPrefix(StudioWorkspace.rigCommand) ? StudioWorkspace.rigCommandHelp : StudioWorkspace.rigBoneHelp
+                return StudioToolScope.reply(help)
+            }
+            return plan
+        }
         let explicitAlpha = (prompt.contains("蒙版堆栈") || prompt.contains("联动组蒙版")) &&
             [":组合成","：组合成",":composite","：composite"].contains(where:prompt.contains)
         let plannedAlpha = plan.actions.contains { a in

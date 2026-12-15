@@ -11,7 +11,10 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     case iris = "depth_iris", gaussian = "depth_gaussian"
     case aperture = "aperture_key", removeAperture = "aperture_remove"
     case metadata = "layer_metadata", erase = "layer_metadata_clear"
-    case place = "link_place", local = "link_local"
+    case place = "link_place", local = "link_local", rig = "link_live_rig"
+    case rigBoneKey = "link_rig_bone_key", rigBoneFollow = "link_rig_bone_follow"
+
+    var alwaysReviewsLiveRig: Bool { [.rig,.rigBoneKey,.rigBoneFollow].contains(self) }
     case segment = "render_checkpoint", whole = "render_checkpoint_clear"
 
     var title: String {
@@ -31,6 +34,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return "清除制作标注"
         case .place: return "定位引用组"
         case .local: return "引用组转本地"
+        case .rig: return "新建实时角色引用"
+        case .rigBoneKey: return "角色引用骨骼键"
+        case .rigBoneFollow: return "角色引用骨骼恢复跟随"
         case .segment: return "分段恢复"
         case .whole: return "清除分段恢复"
         }
@@ -53,6 +59,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return "Explicit 清除制作标注 only. target comma-separated 1..64 local layer names. Remove artist tags, note and label; never touch bindings."
         case .place: return "target existing linked wrapper by exact group name. from absolute seconds, x/y local pixel offsets ±16384, scaleX uniform scale 0.01..10, rotate ±3600 degrees, opacity 0..1. Host transform only. No source access."
         case .local: return "Explicit 引用组转本地 only. target exact existing linked wrapper name. Keep visible local snapshot, remove live association. No source access."
+        case .rig: return "Explicit 新建实时角色引用 only. target is the exact unique top-level source name or UUID. Create one live same-document rig with independent placement. Optional text is the exact requested new wrapper name. Leave shape empty if no position is requested. shape=place requires from (absolute seconds), x and y (local offsets), scaleX (uniform scale), rotate (degrees), opacity. Exact request only, no invented settings, no file access or export."
+        case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review."
+        case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
         case .segment: return "target project, value integer checkpoint duration in seconds 1..600. Save a recovery recipe only. Does not queue, render, overwrite or export."
         case .whole: return "target project, only on 清除分段恢复. Clear checkpoint recipe only, not queue files, media or completed frames."
         }
@@ -61,6 +70,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     var requiredNumbers: [ActionSpec.CodingKeys] {
         switch self {
         case .group: return [.from,.opacity]
+        case .rigBoneKey: return [.from,.value]
         case .iris: return [.value,.rotate,.scaleX]
         case .place: return [.from,.x,.y,.scaleX,.rotate,.opacity]
         case .segment,.reel: return [.value]
@@ -73,7 +83,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     func timed(_ mode: String) -> Bool { false }
     func requiresExactRequest(_ a: ActionSpec) -> Bool {
         switch self {
-        case .bone,.pass,.gaussian,.metadata,.erase,.local,.whole,.removeAperture,.pointSnap: return true
+        case .bone,.pass,.gaussian,.metadata,.erase,.local,.rig,.rigBoneKey,.rigBoneFollow,.whole,.removeAperture,.pointSnap: return true
         default: return false
         }
     }
@@ -93,6 +103,11 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .metadata,.snap: return p.layers.isEmpty ? "needs_local_layers" : nil
         case .erase: return p.layers.contains { $0.production != nil } ? nil : "needs_artist_metadata"
         case .place,.local: return p.linkedSceneList.isEmpty ? "needs_existing_local_reference" : nil
+        case .rigBoneKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
+        case .rigBoneFollow: return p.liveRigReferences.contains { !$0.rigBoneChannelList.isEmpty } ?
+            nil : "needs_existing_live_rig_channel_override"
+        case .rig: return p.liveRigReferences.count < LinkedScene.liveRigLimit &&
+            p.layers.contains(where:{ p.mayReferenceRig($0) }) ? nil : "needs_local_rig_source_or_capacity"
         case .segment: return FrameClock.editingRates.contains(p.fps) && p.duration > 0 && p.duration <= 3600 ? nil : "needs_delivery_frame_rate_and_duration"
         case .whole: return p.renderCheckpointSeconds == nil ? "needs_checkpoint_recipe" : nil
         }
@@ -127,7 +142,28 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             guard BlendMode(rawValue:a.shape) != nil, (0...86400).contains(a.from),
                   a.opacity == -1 || (0...1).contains(a.opacity) else { return false }
             c.shape = a.shape; c.from = a.from; c.opacity = a.opacity
+        case .rigBoneKey,.rigBoneFollow:
+            guard StudioSuite.validName(a.switchTo), let channel = BoneProperty(rawValue:a.shape)
+            else { return false }
+            c.switchTo = a.switchTo; c.shape = channel.rawValue
+            if self == .rigBoneKey {
+                guard StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames), channel.range.contains(a.value)
+                else { return false }
+                c.from = a.from; c.value = a.value
+            }
         case .pass,.local: break
+        case .rig:
+            guard a.target.count <= 160, a.text.isEmpty ||
+                    (a.text.count <= 64 && StudioSuite.validName(a.text) && UUID(uuidString:a.text) == nil)
+            else { return false }
+            c.text = a.text
+            if a.shape == "place" {
+                guard (0...86400).contains(a.from), abs(a.x) <= 16384, abs(a.y) <= 16384,
+                      (0.01...10).contains(a.scaleX), abs(a.rotate) <= 3600, (0...1).contains(a.opacity)
+                else { return false }
+                c.shape = a.shape; c.from = a.from; c.x = a.x; c.y = a.y
+                c.scaleX = a.scaleX; c.rotate = a.rotate; c.opacity = a.opacity
+            }
         case .iris:
             guard a.target == "camera", a.value == 0 || StudioSuite.integer(a.value,3...11),
                   abs(a.rotate) <= 180, (0.5...2).contains(a.scaleX) else { return false }
@@ -224,6 +260,39 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             case .gaussian:
                 try PhotographicDepthEdit.apply(.gaussian,in:&draft)
                 result = "只重置散焦形状；保留焦距、光圈及对焦轨"
+            case .rigBoneKey,.rigBoneFollow:
+                guard let link = StudioActions.exactLiveRig(a.target,in:p),
+                      let bone = StudioActions.exactLiveRigSourceBone(a.switchTo,of:link,in:p),
+                      let original = p.bone(bone),
+                      let channel = BoneProperty(rawValue:a.shape) else { return (t,bad) }
+                let wrapper = p.layer(link.groupID)?.name ?? a.target
+                if self == .rigBoneKey, let frame = Int(exactly:a.from) {
+                    try draft.editRigReferenceChannel(link.groupID,sourceBone:bone,channel:channel,edit:.key(frame:frame,value:a.value))
+                    result = "仅「\(wrapper)」的源骨「\(original.name)」 · \(channel.rawValue) · 第 \(frame) 帧 = \(a.value)；保留源骨、其它实例和通道"
+                } else {
+                    guard link.rigBoneChannelList.contains(where:{ $0.source == bone && $0.channel == channel })
+                    else { return (t,bad) }
+                    try draft.editRigReferenceChannel(link.groupID,sourceBone:bone,channel:channel,edit:.followSource)
+                    result = "移除「\(wrapper)」中「\(original.name)」的 \(channel.rawValue) 本地键，恢复该通道跟随来源"
+                }
+            case .rig:
+                guard let source = StudioActions.exactRigSource(a.target,in:p),
+                      a.shape != "place" || a.from <= p.duration,
+                      a.text.isEmpty || !p.layers.contains(where: {
+                          TargetResolver.normalize($0.name) == TargetResolver.normalize(a.text)
+                      }) else { return (t,bad) }
+                let group = try draft.makeRigReference(to:source.id)
+                guard let edge = draft.liveRigReferences.first(where:{ $0.groupID == group }),
+                      let layerIndex = draft.layerIndex(group) else { return (t,bad) }
+                if !a.text.isEmpty { draft.layers[layerIndex].name = a.text }
+                if a.shape == "place" {
+                    try LinkedScenes.place(edge.id,at:a.from,x:a.x,y:a.y,scale:a.scaleX,
+                                           rotation:a.rotate,opacity:a.opacity,in:&draft)
+                }
+                let placement = a.shape == "place" ?
+                    " · \(a.from)s 位移(\(a.x),\(a.y)) 缩放\(a.scaleX) 旋转\(a.rotate)° 不透明度\(a.opacity)" : ""
+                result = "「\(draft.layers[layerIndex].name)」←「\(source.name)」 · \(edge.layers.count) 层 / \(edge.bones.count) 骨" +
+                    placement + " · 来源实时跟随，不读取文件"
             case .place,.local:
                 guard let layer = StudioActions.exactLayer(a.target,in:p) else { return (t,bad) }
                 let links = p.linkedSceneList.filter { $0.groupID == layer.id }
