@@ -286,7 +286,9 @@ private struct ProfileStride {
             var local: [UUID: Double] = [:]
             for (leg, target) in zip(legs, goals) {
                 for b in [leg.thigh, leg.shin, leg.foot].compactMap({ $0 }) {
-                    let sx = b.anim.scaleX.value(at: time), sy = b.anim.scaleY.value(at: time)
+                    // This analytic gait assumes uniform joint bases. A
+                    // compensated scale can be anisotropic even with equal authored keys.
+                    let scale = b.sampledScale(at:time), sx = scale.x, sy = scale.y
                     guard sx > 1e-5, abs(sx - sy) < 1e-7,
                           b.id == leg.thigh.id || (abs(b.anim.x.value(at: time)) < 1e-7 &&
                               abs(b.anim.y.value(at: time)) < 1e-7) else { throw Problem.geometry(b.name) }

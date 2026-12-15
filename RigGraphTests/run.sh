@@ -26,10 +26,10 @@ awk '/^    func mutate\(label:/ {on=1} on {print} on && /^    }/ {exit}' Animuse
 echo '}' >> "$scratch/main.swift"
 cat RigGraphTests/Checks.swift >> "$scratch/main.swift"
 "${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 \
-    Animuse/App/{AppModel+ChainIK,AppModel+Editing,AppModel+Tier5}.swift Animuse/UI/{ChainIKSheet,BonesPanel,CanvasOverlay}.swift \
+    Animuse/App/{AppModel+ChainIK,AppModel+Editing,AppModel+Tier5}.swift Animuse/UI/{ChainIKSheet,BonesPanel,CanvasOverlay,PropertiesPanel}.swift \
     NativeTests/RigGraphAcceptanceTests.swift UITests/RigGraphUITests.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" \
-    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,TraceGuides,AnimatedLayerIndex,LinkedScenes,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport}.swift \
+    Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,TraceGuides,JointPatch,LocalRigTools,SmartShapeEdit,PaintStyleEdit,PathFollowEdit,PortableMedia,VectorOutlineEdit,AnimatedLayerIndex,LinkedScenes,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport}.swift \
     Animuse/Export/PSDLayerVisibility.swift Animuse/App/AppModel+ChainIK.swift "$scratch/main.swift" -o "$scratch/test"
 "$scratch/test" "${PACK_FIXTURES:-$scratch}"
 if [[ "${RIG_PIXELS:-0}" == 1 ]]; then

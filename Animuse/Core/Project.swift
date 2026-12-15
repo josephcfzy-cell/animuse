@@ -1533,6 +1533,9 @@ public struct Bone: Codable, Hashable, Identifiable {
     public var dynamics: BoneDynamics?
     /// Optional rotation limits relative to the rest pose.
     public var constraints: AngleConstraint?
+    /// Bone-local width compensation driven by the evaluated longitudinal
+    /// scale. Nil keeps legacy poses, keys and serialized files unchanged.
+    var squashStretch: Double?
     /// When set, this bone's two-bone chain (parent + itself) aims at the target bone every frame (live IK, no bake).
     public var ikTargetID: UUID?
     /// Marks this bone as an IK handle: dragging it translates it instead of rotating.
@@ -1551,6 +1554,49 @@ public struct Bone: Codable, Hashable, Identifiable {
         self.id = id; self.name = name; self.parentID = parentID; self.head = head; self.length = length
         self.restAngle = restAngle; self.bendSign = bendSign; self.colorHex = colorHex; self.tags = tags; self.anim = anim; self.dynamics = dynamics; self.constraints = constraints
         self.ikTargetID = ikTargetID; self.isIKTarget = isIKTarget
+    }
+}
+
+/// Per-bone 2D area compensation. This does not extend an IK chain toward a
+/// distant handle or synthesize any new animation tracks.
+enum BoneSquashStretch {
+    enum Problem: LocalizedError {
+        case source, strength
+        var errorDescription: String? {
+            switch self {
+            case .source: return "请选择本工程的一根骨骼，不支持 IK 手柄或外部引用骨骼。"
+            case .strength: return "自动挤压拉伸的补偿强度必须在 0% 至 100% 之间。"
+            }
+        }
+    }
+    static func valid(_ strength: Double) -> Bool { strength.isFinite && (0...1).contains(strength) }
+    static func width(_ authored: Vec2, strength: Double?) -> Vec2 {
+        guard let strength, strength > 0, valid(strength),
+              authored.x.isFinite, authored.y.isFinite else { return authored }
+        // Preserve mirrored X/Y signs and any explicit Y track. Clamp only
+        // the compensation's input to avoid a singularity near scale zero.
+        let longitudinal = min(32, max(1.0/32, abs(authored.x)))
+        if longitudinal == 1 { return authored }
+        let width = authored.y * pow(longitudinal,-strength)
+        return Vec2(authored.x,width.isFinite ? width : authored.y)
+    }
+}
+
+extension Bone {
+    /// Receives the same mixed FK/action/dial tracks used by pose evaluation.
+    func sampledScale(at time: Double) -> Vec2 {
+        BoneSquashStretch.width(Vec2(anim.scaleX.value(at:time),anim.scaleY.value(at:time)),strength:squashStretch)
+    }
+}
+
+extension Project {
+    mutating func setBoneSquashStretch(_ id: UUID, strength: Double?) throws {
+        guard let i = boneIndex(id), !bones[i].isIKTarget,
+              !linkedSceneList.contains(where:{ $0.bones.values.contains(id) }) else {
+            throw BoneSquashStretch.Problem.source
+        }
+        if let strength, !BoneSquashStretch.valid(strength) { throw BoneSquashStretch.Problem.strength }
+        bones[i].squashStretch = strength.flatMap { $0 > 0 ? $0 : nil }
     }
 }
 
@@ -3717,6 +3763,7 @@ extension Bone {
                       ikTargetID: c.decodeIfPresent(UUID.self, forKey: .ikTargetID),
                       isIKTarget: c.decodeIfPresent(Bool.self, forKey: .isIKTarget) ?? false)
         controlLabel = try c.decodeIfPresent(String.self, forKey: .controlLabel)
+        squashStretch = try c.decodeIfPresent(Double.self, forKey: .squashStretch)
         ikChain = try c.decodeIfPresent(IKChain.self, forKey: .ikChain)
         parentCuts = try c.decodeIfPresent([BoneParentCut].self, forKey: .parentCuts)
         ikLocked = try c.decodeIfPresent(Bool.self, forKey: .ikLocked)
@@ -3803,6 +3850,10 @@ enum ProjectFile {
         }
         for bone in project.bones {
             if let label = bone.controlLabel, !Bone.validControlLabel(label) { throw ReadError.invalidControlLabel }
+            if let strength = bone.squashStretch {
+                guard BoneSquashStretch.valid(strength), strength > 0 else { throw BoneSquashStretch.Problem.strength }
+                guard !bone.isIKTarget else { throw BoneSquashStretch.Problem.source }
+            }
         }
         if project.bones.contains(where: { $0.fkFollow != nil }) {
             try FKFollowSpec.validateGraph(project.bones)

@@ -75,6 +75,25 @@ struct PropertiesPanel: View {
                     miniSlider("最大", value: Binding(get: { c.maxDeg }, set: { v in vm.setConstraintMax(bone: b, value: v) }), range: ClosedRange(uncheckedBounds: (-180, 180)), suffix: "°")
                 }
             }
+            if !b.isIKTarget && !vm.project.linkedSceneList.contains(where:{ $0.bones.values.contains(b.id) }) {
+                Toggle("自动挤压拉伸",isOn:Binding(get:{ b.squashStretch != nil },set:{ on in
+                    setSquashStretch(b.id,strength:on ? 1 : nil)
+                }))
+                .font(.caption)
+                .accessibilityIdentifier("bone.squashStretch.toggle")
+                if let strength = b.squashStretch {
+                    let choices = Set([0.25, 0.5, 0.75, 1, strength]).sorted()
+                    Picker("宽度补偿",selection:Binding(get:{ strength },set:{ setSquashStretch(b.id,strength:$0) })) {
+                        ForEach(choices,id:\.self) { amount in
+                            Text(amount.formatted(.percent.precision(.fractionLength(0...1)))).tag(amount)
+                        }
+                    }
+                    .pickerStyle(.menu).font(.caption)
+                    .accessibilityIdentifier("bone.squashStretch.strength")
+                    Text("缩放 X 改长短，Y 宽度自动补偿。可继续修 Y；不会拉长 IK 链。")
+                        .font(.caption2).foregroundStyle(Theme.secondary)
+                }
+            }
             Divider2()
             Picker("关键帧轨道", selection: $boneProp) {
                 ForEach(BoneProperty.allCases) { Text($0.title).tag($0) }
@@ -88,6 +107,11 @@ struct PropertiesPanel: View {
                 vm.setKeyEasing(boneProp, bone: b.id, keyID: id, easing: e)
             }
         }
+    }
+
+    private func setSquashStretch(_ bone: UUID, strength: Double?) {
+        do { try vm.applyChainEdit(.squashStretch(bone:bone,strength:strength)) }
+        catch { vm.showToast(error.localizedDescription,error:true) }
     }
 
     // MARK: Layer

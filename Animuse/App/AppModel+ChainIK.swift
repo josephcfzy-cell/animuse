@@ -13,6 +13,7 @@ enum ChainEdit {
     case parent(bone: UUID, parent: UUID?)
     case removeParent(bone: UUID, time: Double)
     case lock(bone: UUID, locked: Bool)
+    case squashStretch(bone: UUID, strength: Double?)
 
     var label: String {
         switch self {
@@ -26,6 +27,7 @@ enum ChainEdit {
         case .parent: return "切换骨骼父级"
         case .removeParent: return "删除父级键"
         case .lock: return "切换跳过 IK"
+        case .squashStretch: return "自动挤压拉伸"
         }
     }
 }
@@ -74,6 +76,10 @@ extension AppModel {
             id = bone
         case let .lock(bone, locked):
             try IK.lockJoint(boneID: bone, locked: locked, in: &next)
+            id = bone
+        case let .squashStretch(bone,strength):
+            try next.setBoneSquashStretch(bone,strength:strength)
+            try ProjectFile.validate(next)
             id = bone
         }
         try next.validateIKChains()

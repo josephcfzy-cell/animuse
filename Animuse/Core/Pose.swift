@@ -213,17 +213,18 @@ public struct Pose {
             let value = follow(bone,.rotation,Vec2(angle,0)).x
             return bone.constraints?.clamp(value) ?? value
         }
-        for bone in evaluationOrder where !rigs.inactive.contains(bone.id) {
+        func place(_ bone:Bone, rotation rotDelta:Double) {
             let a = bone.anim
-            // Translation is a world-aligned offset layered on top of the parent chain (feels natural on a touch screen).
-            let rotDelta = rotationDelta(bone)
+            let scale = bone.sampledScale(at:t)
+            // Translation is a world-aligned offset layered on top of the parent chain.
             dialRotations[bone.id] = rotDelta
             let local = AffineTransform.translation(bone.head)
                 * AffineTransform.rotation(radians: (bone.restAngle + rotDelta) * Angle.deg2rad)
-                * AffineTransform.scale(a.scaleX.value(at: t), a.scaleY.value(at: t))
+                * AffineTransform.scale(scale.x,scale.y)
             let parent = parentBasis(of: bone)
             boneWorld[bone.id] = AffineTransform.translation(Vec2(a.x.value(at: t), a.y.value(at: t))) * (parent * local)
         }
+        for bone in evaluationOrder where !rigs.inactive.contains(bone.id) { place(bone,rotation:rotationDelta(bone)) }
         // Live IK: bones with an IK target re-aim their two-bone chain every frame (no bake needed).
         var ikBones = evaluationOrder.filter { $0.ikTargetID != nil && !rigs.inactive.contains($0.id) }
         if !ikBones.isEmpty {
@@ -243,14 +244,7 @@ public struct Pose {
                 ikBones.sort { (rootOrder[$0.id] ?? 0) < (rootOrder[$1.id] ?? 0) }
             }
             func rebuild(_ bone: Bone) {
-                let a = bone.anim
-                let rotDelta = forcedRotation[bone.id] ?? rotationDelta(bone)
-                dialRotations[bone.id] = rotDelta
-                let local = AffineTransform.translation(bone.head)
-                    * AffineTransform.rotation(radians: (bone.restAngle + rotDelta) * Angle.deg2rad)
-                    * AffineTransform.scale(a.scaleX.value(at: t), a.scaleY.value(at: t))
-                let parent = parentBasis(of: bone)
-                boneWorld[bone.id] = AffineTransform.translation(Vec2(a.x.value(at: t), a.y.value(at: t))) * (parent * local)
+                place(bone,rotation:forcedRotation[bone.id] ?? rotationDelta(bone))
             }
             func rebuildSubtree(_ id: UUID) {
                 var frontier = children[id] ?? []
@@ -293,7 +287,8 @@ public struct Pose {
                 guard let tid = bone.ikTargetID, let targetWorld = boneWorld[tid],
                       let parent = bone.parentID.flatMap({ project.bone($0) }) else { continue }
                 let target = targetWorld.apply(.zero)
-                if parent.ikLocked == true || bone.ikLocked == true || parent.parentCut(at: t) != nil {
+                if parent.ikLocked == true || bone.ikLocked == true || parent.parentCut(at: t) != nil ||
+                    parent.squashStretch != nil || bone.squashStretch != nil {
                     // Legacy analytic IK has no local angle lock or affine
                     // parent-space input. Use the constrained path only when
                     // opted in, leaving existing documents unchanged.

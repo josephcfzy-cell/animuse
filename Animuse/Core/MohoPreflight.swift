@@ -215,6 +215,7 @@ enum MohoPreflight {
         issue(.omitted,"binding","变形笼、弯曲器、关节补片或绑定偏移",layers {
             $0.warpCage != nil || $0.curvers?.isEmpty == false || $0.jointPatch != nil || $0.hasPoseOffsets
         })
+        issue(.omitted,"boneSquashStretch","骨骼自动挤压拉伸的宽度补偿",bones { $0.squashStretch != nil })
         issue(.omitted,"rig","IK、动力学、换父或延迟约束",bones {
             $0.ikTargetID != nil || $0.ikChain != nil || $0.fkFollow != nil || $0.dynamics != nil || $0.parentCuts?.isEmpty == false
         })

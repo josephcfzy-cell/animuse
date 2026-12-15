@@ -48,6 +48,7 @@ final class MohoWriter {
         if p.layers.contains(where: { $0.art?.hasStackKeys == true }) { nativeFeatures.append("形状排序动画") }
         if p.layers.contains(where: { $0.art?.hasRadiusKeys == true }) { nativeFeatures.append("液态半径动画") }
         if p.bones.contains(where: { $0.fkFollow != nil }) { nativeFeatures.append("FK 跟随与延迟") }
+        if p.bones.contains(where: { $0.squashStretch != nil }) { nativeFeatures.append("骨骼自动挤压拉伸的宽度补偿") }
         if p.layers.contains(where: { $0.rigidBindOffset != nil }) { nativeFeatures.append("刚性绑定姿态偏移") }
         if p.layers.contains(where: { $0.smoothBindOffsets != nil }) { nativeFeatures.append("多骨保姿绑定") }
         if p.layers.contains(where: { $0.timelineBlock != nil }) { nativeFeatures.append("序列器图层入点与显隐切点") }

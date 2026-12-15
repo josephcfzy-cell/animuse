@@ -519,7 +519,7 @@ extension IK {
         for i in joints.indices {
             let b = joints[i]
             translations += Vec2(b.anim.x.value(at: time), b.anim.y.value(at: time))
-            let sx = b.anim.scaleX.value(at: time), sy = b.anim.scaleY.value(at: time)
+            let scale = b.sampledScale(at:time), sx = scale.x, sy = scale.y
             guard sx.isFinite, sy.isFinite, abs(sx) >= 1e-8, abs(sy) >= 1e-8 else { return nil }
             let offset = i + 1 < count ? joints[i+1].head : Vec2(b.length, 0)
             let effective = Vec2(sx * offset.x, sy * offset.y)
