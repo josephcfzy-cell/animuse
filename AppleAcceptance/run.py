@@ -60,6 +60,8 @@ EXTRA = (
     "AnimuseNativeTests/VectorAuthoringAcceptanceTests/testMagnetDrivesReopenedMetalPixels",
     "AnimuseNativeTests/GroundedGaitAcceptanceTests/testWorldSpaceFootfallsSurviveRoundTripAndMetal",
     "AnimuseNativeTests/FrameClockAcceptanceTests/testFractionalClockUndoReopenAndAudioMovie",
+    "AnimuseNativeTests/ProResAudioAcceptanceTests/testChatConfirmationAndStaleMasterDoNotExport",
+    "AnimuseNativeTests/ProResAudioAcceptanceTests/testVoicedMovieRetainsEncodedAlphaAndExactPCM",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testSourceOutlinePreservesControlPointsAndNativePixels",
     "AnimuseNativeTests/GeometryPresetAcceptanceTests/testReopensEditableGeometryAndReadsMetalPixels",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterEditUndoReopenAndRender",

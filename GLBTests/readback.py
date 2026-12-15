@@ -216,3 +216,67 @@ for label, frame, t, nodes, world, doc, acc in sample_takes("library-cels", {"Ma
 
 print(f"PASS GLB independent takes: {sample_count} vertex samples, max error {library_peak:.7f}px; "
       "mainline + 2 sources, layer-only held switch and fractional endpoint")
+
+def expected_warp(label, t):
+    # An analytically specified five-vertex triangle fan. At the center the
+    # Native Smart Bone drives the joint rotation about (180,120). Neither
+    # this arithmetic nor the GLB accessor parser uses Animuse's warp solver.
+    layer_x, radius, angle, pin_x = 15*t, 20+8*t, math.radians(10*t), 0
+    if label == "Smile":
+        layer_x, radius, angle = 0, 20, math.radians(40*t)
+    elif label == "Lean":
+        layer_x, radius, angle, pin_x = 0, 20, 0, -14*t/.75
+    authored = [(150,80),(250,80),(150,160),(250,160),
+                (180+radius*math.cos(angle)+pin_x,120+radius*math.sin(angle))]
+    return [((x+layer_x-200)/200,(120-y)/200) for x,y in authored]
+
+morph_total, morph_peak = 0, 0.0
+for name in ("warp-main","warp-actions","warp-solo","warp-legacy"):
+    doc, acc = read(name)
+    n = next(i for i,node in enumerate(doc["nodes"]) if node["name"] == "WarpMouth")
+    node = doc["nodes"][n]
+    mesh = doc["meshes"][node["mesh"]]
+    prim, = mesh["primitives"]
+    if name == "warp-legacy":
+        assert "targets" not in prim and "weights" not in mesh and len(doc["skins"]) == 1
+        continue
+    targets = prim["targets"]
+    assert "skin" not in node and "JOINTS_0" not in prim["attributes"] and all(set(t)=={"POSITION"} for t in targets)
+    assert len(targets) == len(mesh["extras"]["targetNames"]) and 2 <= len(targets) <= 8
+    assert mesh["weights"] == [0]*len(targets)
+    assert not (name == "warp-solo" and "skins" in doc)
+    if name != "warp-solo":
+        assert len(doc["skins"]) == 1 and any("skin" in row for row in doc["nodes"])
+    expected_names = [("Animuse",1)] if name == "warp-main" else [("Mainline Action",1),("Smile",.5),("Lean",.75)]
+    assert [a["name"] for a in doc["animations"]] == [k for k,_ in expected_names]
+    assert [x[0] for x in acc[prim["indices"]]] == [0,2,4,2,3,4,3,1,4,1,0,4]
+    assert acc[prim["attributes"]["TEXCOORD_0"]] == [(0,0),(1,0),(0,1),(1,1),(.5,.5)]
+    vertices = acc[prim["attributes"]["POSITION"]]
+    displacement = [acc[t["POSITION"]] for t in targets]
+    assert all(len(d) == len(vertices) == 5 for d in displacement)
+    assert all(abs(d[j][0]) + abs(d[j][1]) < 1e-9 for d in displacement for j in range(4))
+    for take, (label, end) in zip(doc["animations"], expected_names):
+        samplers = {c["target"]["path"]:take["samplers"][c["sampler"]]
+                    for c in take["channels"] if c["target"]["node"] == n}
+        sampler = samplers["weights"]
+        assert sampler["interpolation"] == "STEP"
+        times = [v[0] for v in acc[sampler["input"]]]
+        assert len(times) == math.ceil(end*24)+1 and times[0] == 0 and abs(times[-1]-end) < 1e-7
+        flat = [v[0] for v in acc[sampler["output"]]]
+        assert doc["accessors"][sampler["output"]]["type"] == "SCALAR"
+        assert len(flat) == len(times)*len(targets) and min(flat) >= 0 and max(flat) <= 1
+        assert any(w > 0.001 for w in flat)
+        for i,t in enumerate(times):
+            props = dict(node)
+            for path in ("translation","rotation","scale"):
+                if path in samplers:
+                    props[path] = acc[samplers[path]["output"]][i]
+            for j, want in enumerate(expected_warp(label,t)):
+                w = flat[i*len(targets):(i+1)*len(targets)]
+                local = [v+sum(w[k]*displacement[k][j][p] for k in range(len(targets))) for p,v in enumerate(vertices[j])]
+                got = apply(trs(props), local)[:2]
+                error = math.dist(got,want)*200
+                assert error < .001, (name,label,i,j,got,want,error)
+                morph_total += 1
+                morph_peak = max(morph_peak,error)
+print(f"PASS GLB morph independent POSITION + weights: {morph_total} vertices, max {morph_peak:.8f}px; fixed UVs/topology and unchanged ordinary skin")

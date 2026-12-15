@@ -143,6 +143,7 @@ extension StudioChatTests {
             try performanceEvidence(StudioInventory.manifest(base),"Catalog.json")
         }
         try await strictPerformance(base)
+        try await squashStretchRouting()
         for provider in [CloudProvider.openAI,.anthropic] {
             var actual = Set<String>()
             for (group,first,ids) in sheets {
@@ -341,6 +342,75 @@ extension StudioChatTests {
 }
 
 extension StudioChatTests {
+
+    @MainActor static func squashStretchRouting() async throws {
+        let start = total
+        var p = Project(name:"Squash controller")
+        let root = Bone(name:"Root",head:Vec2(30,60))
+        var forearm = Bone(name:"前臂",parentID:root.id,head:Vec2(42,0),restAngle:23)
+        forearm.anim.scaleX.setKey(time:0.5,value:2)
+        p.bones = [root,forearm]
+        let intent = "自动挤压拉伸 前臂 强度50%"
+        let id = "bone_squash_stretch"
+        let exact = try await builtin(intent,p)
+        let proposal = try StudioBridge.scopedPlan(#"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":50}]}"#)
+        let checked = StudioActions.checkedModelPlan(proposal,prompt:intent)
+        check(StudioToolFinder.id("自动挤压拉伸") == id && StudioToolFinder.id(id) == id,"unique registered tool")
+        check(StudioSuite.requiredNumbers(id,mode:"") == [.value],"registered required percentage")
+        check(exact.actions.count == 1 && exact.actions == proposal.actions && checked.actions == proposal.actions,"local and strict wire share one command")
+        if case let .selected(scope) = StudioToolScope.parse("仅用工具 自动挤压拉伸：" + intent) {
+            check(scope.checked(proposal).actions == exact.actions,"selected tool and Agent edit path share same scope")
+        } else { check(false,"missing explicit tool selection") }
+
+        let m = AppModel(); m.project = p
+        try m.applyChainEdit(.squashStretch(bone:forearm.id,strength:0.5))
+        let expected = m.project
+        let viaChat = await PreparedPlan.prepareForEditor(exact,project:p,at:0)
+        let viaCloud = await PreparedPlan.prepareForEditor(checked,project:p,at:0)
+        check(viaChat.failure == nil && viaChat.effects.isEmpty && viaChat.editedProject == expected,"chat equals native control")
+        check(viaCloud.failure == nil && viaCloud.effects.isEmpty && viaCloud.editedProject == expected,"provider wire equals native control")
+        let width = Pose(project:expected,time:0.5).boneWorld[forearm.id]!.applyVector(Vec2(0,1)).length
+        check(nearly(width,sqrt(0.5)) && expected.bone(root.id)?.squashStretch == nil,"actual pose of the named bone")
+
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat(intent)
+        check(vm.project == p && vm.history.undoStack.isEmpty,"no mutation or undo record before preview confirmation")
+        if let review = vm.pendingStudioReview {
+            check(review.proposed == expected,"actual chat previews same native edit")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1,"actual chat commits once")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.history.undoStack.count == 1,"cannot replay confirmation")
+        } else { check(false,"missing chat review") }
+
+        let off = try await builtin("关闭自动挤压拉伸 前臂",expected)
+        check(PreparedPlan(off,project:expected,at:0).editedProject == p,"explicit disable restores original")
+        for raw in [
+            #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂"}]}"#,
+            #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":"50"}]}"#,
+            #"{"actions":[{"preset":"bone_squash_stretch","target":"前臂","value":50,"script":"ignored?"}]}"#
+        ] {
+            check((try? StudioBridge.scopedPlan(raw)) == nil,"strict wire requires number, rejects extra fields")
+        }
+        for bad in ["自动挤压拉伸 前臂", "自动挤压拉伸 前臂 强度101%", "自动挤压拉伸 前臂 强度-1%",
+                    "自动挤压拉伸 前臂 强度1.5%", "自动挤压拉伸 前臂 强度50%；导出 MP4"] {
+            let rejected = try await builtin(bad,p)
+            check(rejected.actions.isEmpty && !rejected.reply.isEmpty,"malformed or mixed effect cannot fall through: " + bad)
+        }
+        var wrong = proposal; wrong.actions[0].value = 60
+        check(StudioActions.checkedModelPlan(wrong,prompt:intent).actions.isEmpty,"model cannot change percentage")
+        wrong = proposal; wrong.actions[0].target = "Root"
+        check(StudioActions.checkedModelPlan(wrong,prompt:intent).actions.isEmpty,"model cannot change bone")
+        wrong = proposal; wrong.clearFirst = true
+        check(StudioActions.checkedModelPlan(wrong,prompt:intent).actions.isEmpty,"cannot clear document")
+        check(StudioActions.checkedModelPlan(proposal,prompt:"让角色挥手").actions.isEmpty,"model cannot inject a rig setting")
+        var ambiguous = p
+        ambiguous.bones.append(Bone(name:forearm.name,parentID:root.id,head:Vec2(29,20)))
+        let rejected = PreparedPlan(exact,project:ambiguous,at:0)
+        check(rejected.failure != nil && rejected.editedProject == nil,"no best-effort match for duplicate names")
+        print("PASS squash/stretch native + local/scoped chat: \(total-start) assertions")
+    }
+
     static func strictPerformance(_ p:Project) async throws {
         for job in performanceScripts {
             let plan = try PlanParser.parse(job.wire)

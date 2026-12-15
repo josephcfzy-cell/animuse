@@ -81,7 +81,7 @@ enum StudioDirectory {
             let s = mediaExamples[mode.rawValue] ?? ""
             list.append(Item(.media,"media."+mode.rawValue,s,s,"请替换示例帧号和素材编号，需要文件时手动选择"))
         }
-        let delivery = ["mp4":"导出 MP4","prores":"导出 ProRes","gif":"导出 GIF","apng":"导出 APNG","webp":"导出 WebP",
+        let delivery = ["mp4":"导出 MP4","prores":"导出有声 ProRes","proressilent":"导出无声 ProRes","gif":"导出 GIF","apng":"导出 APNG","webp":"导出 WebP",
                         "png":"导出透明 PNG 序列","psd":"导出 PSD","exr":"导出 EXR 序列","jpg":"导出当前帧 JPEG 质量85",
                         "bmp":"导出当前帧 BMP","tga":"导出当前帧 TGA","tiff":"导出透明 TIFF 16位 PackBits 序列 0 到 23 帧","svg":"导出 SVG 序列 0 到 12 帧",
                         "html":"逐帧导出有声网页","silent":"逐帧导出无声网页","batch":"生成批渲染清单 0到23帧 有声",
@@ -130,6 +130,7 @@ enum StudioDirectory {
         let expected:String
         if let frame = StudioFrames.decode(a) { expected = "output." + frame.format }
         else if let sound = StudioWeb.soundChoice(a) { expected = sound ? "output.html" : "output.silent" }
+        else if let sound = StudioProRes.soundChoice(a) { expected = sound ? "output.prores" : "output.proressilent" }
         else if let output = StudioSequence.kind(a), StudioSequence.valid(a) { expected = "output." + output }
         else {
             switch a.preset {

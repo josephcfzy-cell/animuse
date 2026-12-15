@@ -24,7 +24,7 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .mp4: return "H.264，可带原音频，可直接分享"
-        case .proRes: return ".mov 带透明通道，给剪辑软件用"
+        case .proRes: return ".mov · Alpha · 可选 48 kHz 双声道 PCM，给剪辑软件用"
         case .gif: return "动图，256 色 + 透明，社交平台通用（默认 50% 尺寸、15 fps）"
         case .apng: return "无损动图，保留半透明，文件大小随画面而变"
         case .webp: return "内置无损 WebP，保留半透明；复杂画面可能较大"
@@ -112,6 +112,9 @@ struct ExportOptions: Hashable {
         clock(for:project).count(seconds:project.duration) ?? 1
     }
     var includeAudio = true
+    /// Keep existing ProRes calls silent unless the user explicitly opts in.
+    /// Don't couple this to the default-on MP4 and HTML setting.
+    var includeProResAudio = false
     var htmlEverySourceFrame = false
     var highQualityMP4 = false
     /// Queue edits use a whole final frame, even for a fractional input duration.
@@ -470,6 +473,19 @@ final class Exporter {
         renderer.prepare(project: p, streamingShotAssets: true)
 
         guard options.format == .mp4 || proRes else { throw ExportError.unsupportedFormat("请选择视频格式") }
+        var audioScratch: URL?
+        defer { if let audioScratch { try? FileManager.default.removeItem(at:audioScratch) } }
+        var sound: (url: URL, plan: ProResSoundtrack)?
+        if proRes, options.includeProResAudio {
+            let track = try ProResSoundtrack.source(in:project)
+            guard let source = ProjectStore.audioURL(fileName:track.fileName) else { throw ProResSoundtrack.Problem.missing }
+            let plan = try ProResSoundtrack(clock:clock,frames:frames,duration:project.duration)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Animuse-ProResSound-"+UUID().uuidString)
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+            audioScratch = directory
+            let staged = try ProResAudioMovie.stage(source:source,plan:plan,in:directory)
+            sound = (staged,plan)
+        }
         let audioURL: URL?
         if options.includeAudio, !proRes, let audio = project.audio {
             guard let source = ProjectStore.audioURL(fileName: audio.fileName) else { throw ExportError.noAudioFile }
@@ -495,7 +511,12 @@ final class Exporter {
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
-        if clock.denominator != 1 {
+        if proRes {
+            // Preserve odd integer rates (e.g. 37 fps) as well as NTSC rates
+            // before copying these compressed pictures into the voiced MOV.
+            writer.movieTimeScale = CMTimeScale(clock.numerator)
+            input.mediaTimeScale = CMTimeScale(clock.numerator)
+        } else if clock.denominator != 1 {
             // AVFoundation otherwise often picks 600 ticks/sec, which cannot
             // represent every NTSC frame, notably 1001/24000.
             writer.movieTimeScale = 240_000
@@ -549,11 +570,11 @@ final class Exporter {
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f * clock.denominator), timescale: CMTimeScale(clock.numerator))) else {
                 throw ExportError.setupFailed(writer.error?.localizedDescription ?? "append frame \(f)")
             }
-            progress(Double(f + 1) / Double(frames))
+            progress((sound == nil ? 1 : 0.9)*Double(f + 1) / Double(frames))
         }
         // Frame-aligned projects (including AI short films) have an exact editorial out point.
         // Retain the encoder's existing behavior for arbitrary imported fractional durations.
-        if options.completeLastFrame || clock.denominator != 1 || abs(project.duration * clock.rate - Double(frames)) < 1e-6 {
+        if proRes || options.completeLastFrame || clock.denominator != 1 || abs(project.duration * clock.rate - Double(frames)) < 1e-6 {
             writer.endSession(atSourceTime: CMTime(value: CMTimeValue(frames * clock.denominator), timescale: CMTimeScale(clock.numerator)))
         }
         input.markAsFinished()
@@ -563,6 +584,13 @@ final class Exporter {
         guard writer.status == .completed else { throw ExportError.setupFailed(writer.error?.localizedDescription ?? "finishWriting") }
 
         try Task.checkCancellation()
+        if let sound {
+            let movie = Self.outputURL("mov",stem:options.outputStem("Animuse-ProRes"),directory:workingDirectory)
+            try await ProResAudioMovie.mux(video:url,sound:sound.url,clock:clock,frames:frames,
+                                         samples:sound.plan.count,to:movie) { progress(0.9 + 0.09 * $0) }
+            progress(1)
+            return Output(url:movie,frameCount:frames)
+        }
         if let audioURL {
             let muxed = Self.outputURL("mp4", stem: options.outputStem("Animuse-audio"), directory: workingDirectory)
             var keepMuxed = false

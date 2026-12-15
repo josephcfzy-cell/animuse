@@ -186,3 +186,60 @@ if not fbx:
                 reach_peak = max(reach_peak, delta)
                 reach_count += len(pts)
     print("PASS Blender independent Reach IK/Smart Bone", reach_count, "vertex samples; max error", reach_peak*200, "px")
+
+    # Import actual Blender KeyBlocks (not transformed object copies), activate
+    # every named take, and evaluate the real geometry via the depsgraph.
+    warp_checked = 0
+    warp_peak = 0
+    for file in ("warp-main","warp-actions","warp-solo"):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        scene = bpy.context.scene
+        scene.render.fps = 24
+        assert bpy.ops.import_scene.gltf(filepath=str(root / (file + ".glb"))) == {'FINISHED'}
+        mouth = scene.objects["WarpMouth"]
+        keys = mouth.data.shape_keys
+        names = [block.name for block in keys.key_blocks]
+        assert names[1:] == [f"Warp {i+1}" for i in range(len(names)-1)]
+        assert 3 <= len(names) <= 9 and len(mouth.data.vertices) == 5
+        assert not any(mod.type == "ARMATURE" for mod in mouth.modifiers)
+        if file != "warp-solo":
+            assert any(mod.type == "ARMATURE" for mod in scene.objects["OrdinarySkin"].modifiers)
+        takes = {"Animuse":24} if file == "warp-main" else {"Mainline Action":24,"Smile":12,"Lean":18}
+        for label, last in takes.items():
+            for owner in [keys, mouth]:
+                ad = owner.animation_data
+                assert ad and set(t.name for t in ad.nla_tracks) == set(takes), (file, label, owner.name)
+                ad.use_nla = False
+                ad.action = ad.nla_tracks[label].strips[0].action
+                assert math.dist(ad.action.frame_range,(0,last)) < .0001
+            for frame in range(last+1):
+                scene.frame_set(frame)
+                deps = bpy.context.evaluated_depsgraph_get()
+                sample = mouth.evaluated_get(deps)
+                pts = [sample.matrix_world @ v.co for v in sample.data.vertices]
+                t = frame/24
+                layer_x, radius, angle, pin_x = 15*t, 20+8*t, math.radians(10*t), 0
+                if label == "Smile":
+                    layer_x, radius, angle = 0, 20, math.radians(40*t)
+                elif label == "Lean":
+                    layer_x, radius, angle, pin_x = 0, 20, 0, -14*t/.75
+                want = [(150,80),(250,80),(150,160),(250,160),
+                        (180+radius*math.cos(angle)+pin_x,120+radius*math.sin(angle))]
+                for p,q in zip(pts,want):
+                    delta = math.dist((p.x,p.z),((q[0]+layer_x-200)/200,(120-q[1])/200))*200
+                    assert delta < .001, (file, label, frame, p, q, delta)
+                    warp_checked += 1
+                    warp_peak = max(warp_peak,delta)
+        # An editor can actually adjust the independent displacement.
+        keys.animation_data_clear()
+        mouth.animation_data_clear()
+        for key in list(keys.key_blocks)[1:]:
+            key.value = 0
+        deps = bpy.context.evaluated_depsgraph_get()
+        mesh = mouth.evaluated_get(deps)
+        rest = mesh.data.vertices[4].co.copy()
+        keys.key_blocks[1].value = 1
+        bpy.context.view_layer.update()
+        mesh = mouth.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        assert (mesh.data.vertices[4].co-rest).length > .01 and len(mesh.data.vertices) == 5
+    print("PASS Blender GLB shape keys", warp_checked, "sampled vertices; max error", warp_peak, "px; directly editable")

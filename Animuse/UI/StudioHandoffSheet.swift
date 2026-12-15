@@ -112,6 +112,16 @@ private struct StudioHandoffSheet: View {
                             .padding()
                     }
                     .navigationTitle("本机检查")
+                case .proResMovie(let o, let count):
+                    VStack(alignment:.leading,spacing:16) {
+                        Text("ProRes 4444 MOV · Alpha · \(vm.project.frameClock.display) fps · \(count) 帧")
+                        Text(o.includeProResAudio ? "带工程当前已发布的音轨 · 48 kHz 双声道 PCM。" : "静音。不读取音轨。")
+                        Text("确认后只写入本机，不上传或自动分享。").font(.caption)
+                        Button("确认导出 ProRes") { vm.finishStudioHandoff(handoff,confirm:true) }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("studioProRes.confirm")
+                            .disabled(!valid || vm.renderQueue.isRunning || vm.exportTask != nil)
+                    }.padding().navigationTitle("确认透明电影")
                 case .web(let o, let count):
                     VStack(alignment:.leading,spacing:16) {
                         Text("按工程帧率 \(vm.project.frameClock.display) fps 导出 \(count) 个有效画格，不抽帧。")
@@ -149,7 +159,7 @@ private struct StudioHandoffSheet: View {
                         else if tool.focus == .bone, let name = vm.selectedBone?.name { Text("骨骼 · " + name) }
                         else if tool.focus != .none, let name = vm.selectedLayer?.name { Text("图层 · " + name) }
                         if !valid { Text("工程已更改，请取消后重新发送。").foregroundStyle(.red) }
-                        Button((tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
+                        Button((tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions || tool == .glbMorphs || tool == .glbMorphActions ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("studioTool.open." + tool.rawValue)
                             .disabled(!valid || unmet(tool) != nil)
@@ -206,9 +216,10 @@ private struct StudioHandoffSheet: View {
         return min(end,max(0,Int(exactly:floor(vm.currentTime*vm.project.frameRate+1e-7)) ?? 0))
     }
     private func unmet(_ tool:StudioTool) -> String? {
-        if (tool == .glbActions || tool == .glbRigActions) && vm.project.actionList.isEmpty { return "请先保存本地动作，或单独发送「打开 GLB 交付」。" }
+        if (tool == .glbMorphs || tool == .glbMorphActions) && !vm.project.layers.contains(where: { $0.warpCage != nil }) { return "请先给图片添加三角笼变形。" }
+        if (tool == .glbActions || tool == .glbRigActions || tool == .glbMorphActions) && vm.project.actionList.isEmpty { return "请先保存本地动作，或单独发送「打开 GLB 交付」。" }
         if (tool == .fbx || tool == .glbRigActions) && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
-        if (tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
+        if (tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions || tool == .glbMorphs || tool == .glbMorphActions) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
         switch tool.focus {
         case .vector:
             guard let l = vm.selectedLayer, l.kind == .vector, l.art?.isEmpty == false else { return "请先选择有画稿的矢量层。" }
@@ -266,6 +277,8 @@ private struct StudioHandoffSheet: View {
         case .glb: NavigationStack { GLBExportSheet() }
         case .glbActions,.glbRigActions:
             NavigationStack { GLBExportSheet(artwork:tool == .glbActions, includeActions:true, prepareOnOpen:true) }
+        case .glbMorphs,.glbMorphActions:
+            NavigationStack { GLBExportSheet(includeActions:tool == .glbMorphActions, includeMorphs:true, prepareOnOpen:true) }
         case .fbx,.fbxArt:
             NavigationStack { GLBExportSheet(fbx:true, artwork:tool == .fbxArt, prepareOnOpen:true) }
         case .film: ShortFilmSheet()

@@ -38,7 +38,9 @@ enum StudioPhrases {
                 // Never let an incomplete studio command fall through to a broad motion match.
                 if advanced {
                     plan.actions = []
-                    if StudioPointRig.mentions(text) {
+                    if StudioBoneSquashStretch.mentions(text) {
+                        plan.reply = StudioBoneSquashStretch.examples
+                    } else if StudioPointRig.mentions(text) {
                         plan.reply = "请核对形状、节点和骨骼名称。\n" + StudioPointRig.examples
                     } else if ["跟踪", "追踪", "稳像"].contains(where: { text.contains($0) }) {
                         plan.reply = "请指定已导入的序列、首帧归一化坐标和图层。例如：运动跟踪 序列 0.25,0.48 到 星星。可选后缀：遮挡补间最多3张（1–8，默认丢点即停）。"
@@ -75,6 +77,7 @@ enum StudioPhrases {
         if let action = StudioBatchEdit.command(t) { return action }
         if let action = StudioDrawing.command(t) { return action }
         if let action = StudioPointRig.command(t) { return action }
+        if let action = StudioBoneSquashStretch.command(t) { return action }
         if let action = StudioActionEdit.command(t) { return action }
         if let action = StudioContinuity.command(t) { return action }
         if let action = StudioTimeline.command(t) { return action }

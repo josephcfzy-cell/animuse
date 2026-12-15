@@ -19,7 +19,7 @@ extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
     static func supportsLongReel(_ id:String) -> Bool {
-        StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
+        id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
         StudioPointRig(rawValue:id) != nil || StudioWorkspace(rawValue:id) != nil || StudioEditorial(rawValue:id) != nil ||
             StudioLayerEffect(rawValue:id) != nil || StudioPerformance(rawValue:id) != nil || StudioInk(rawValue:id) != nil ||
             StudioContinuity(rawValue:id) != nil || StudioTimeline(rawValue:id) != nil || StudioSound(rawValue:id) != nil
@@ -41,10 +41,65 @@ enum StudioRegistry {
         list.append(contentsOf: StudioPointRig.allCases.map { $0 as any StudioOperation })
         list.append(contentsOf: StudioBatchEdit.allCases.map { $0 as any StudioOperation })
         list.append(contentsOf: StudioDrawing.allCases.map { $0 as any StudioOperation })
+        list.append(StudioBoneSquashStretch())
         return list
     }()
     static let byID = Dictionary(uniqueKeysWithValues: operations.map { ($0.rawValue, $0) })
     static let instructions = operations.map { "- " + $0.rawValue + ": " + $0.spec }.joined(separator:"\n")
+}
+
+/// Exactly the Bone inspector edit: no generated starter keys, guessed
+/// character root, inverse-kinematic reach change, or app/file effects.
+struct StudioBoneSquashStretch: StudioOperation {
+    static let id = "bone_squash_stretch"
+    static let examples = "例如「自动挤压拉伸 前臂 强度50%」或「关闭自动挤压拉伸 前臂」。请指定唯一骨名和整数百分比。"
+    let rawValue = Self.id
+    let title = "自动挤压拉伸"
+    let spec = "Only on exact 自动挤压拉伸 骨名 强度50% or 关闭自动挤压拉伸 骨名. target exact unique local bone name or UUID, not IK targets or references. value required integer percentage 0..100 (0 disables); no other fields. Static bone-local width compensation only. Never add animation keys, choose a root implicitly, or extend IK reach."
+    let requiredNumbers: [ActionSpec.CodingKeys] = [.value]
+    func timed(_ mode: String) -> Bool { false }
+    func requiresExactRequest(_ a: ActionSpec) -> Bool { true }
+    func prerequisite(in p: Project) -> String? {
+        let linked = Set(p.linkedSceneList.flatMap { $0.bones.values })
+        return p.bones.contains(where:{ !$0.isIKTarget && !linked.contains($0.id) }) ? nil : "needs_local_articulated_bone"
+    }
+    func valid(_ a: ActionSpec) -> Bool {
+        guard a.preset == rawValue, StudioSuite.validName(a.target), StudioSuite.integer(a.value,0...100) else { return false }
+        var canonical = ActionSpec()
+        canonical.preset = rawValue; canonical.target = a.target; canonical.value = a.value
+        return a == canonical
+    }
+    func apply(_ a: ActionSpec, at t: Double, in p: inout Project) -> (end:Double,status:String) {
+        guard valid(a), t.isFinite, t >= 0, t <= p.duration,
+              let bone = StudioActions.exactBone(a.target,in:p) else { return (t,"bad squash/stretch arguments or bone") }
+        var draft = p
+        do {
+            try draft.setBoneSquashStretch(bone.id,strength:a.value / 100)
+            guard draft != p else { return (t,"bad unchanged edit") }
+            try ProjectFile.validate(draft)
+        } catch { return (t,"bad squash/stretch: " + error.localizedDescription) }
+        p = draft
+        return (t,detail(a,result:""))
+    }
+    func detail(_ a: ActionSpec, result: String) -> String {
+        a.value == 0 ? "关闭自动挤压拉伸 · 原动画保留" : "自动挤压拉伸 \(a.value.formatted())% · 不改变关键帧或 IK 触及距离"
+    }
+    static func mentions(_ source: String) -> Bool {
+        source.contains("自动挤压拉伸") || source.lowercased().contains(id)
+    }
+    static func command(_ source: String) -> ActionSpec? {
+        let target = #"([^;；\n]{1,96}?)"#
+        let parsed: (name:String,value:Double)
+        if let m = StudioPhrases.match(#"自动挤压拉伸\s+"# + target + #"\s+强度\s*([0-9]{1,3})\s*[%％]"#,source),
+           let value = Double(m[2]) {
+            parsed = (m[1],value)
+        } else if let m = StudioPhrases.match(#"关闭自动挤压拉伸\s+"# + target,source) {
+            parsed = (m[1],0)
+        } else { return nil }
+        var action = ActionSpec()
+        action.preset = id; action.target = parsed.name; action.value = parsed.value
+        return Self().valid(action) ? action : nil
+    }
 }
 
 /// These commands are document operations, not file or service calls. Times are

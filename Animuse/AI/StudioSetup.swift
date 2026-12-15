@@ -26,6 +26,7 @@ extension StudioActions {
     static func isSetupRequest(_ prompt: String) -> Bool {
         let s = prompt.lowercased()
         let normalized = s.filter { !$0.isWhitespace }
+        if StudioBoneSquashStretch.mentions(normalized) { return true }
         if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
         if StudioProduction.multiRequest(normalized) { return true }
         if ["色板","横向弯曲","纵向弯曲","点群弯曲","节点扰动"].contains(where:normalized.contains) { return true }
@@ -59,7 +60,7 @@ extension StudioActions {
         if let one = plan.actions.first(where: { $0.preset == "studio_tool" || $0.preset == "inspect_stage" || StudioSequence.kind($0) != nil || StudioSequence.isEXRImport($0) }) {
             if plan.actions.count != 1 || plan.clearFirst { return one }
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
-                StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil ? nil : one
+                StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
         if let dedicated = plan.actions.first(where: { $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
@@ -80,6 +81,17 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioBoneSquashStretch.mentions(prompt) || plan.actions.contains(where:{ $0.preset == StudioBoneSquashStretch.id }) {
+            guard let exact = StudioPhrases.plan(prompt), !plan.clearFirst, exact.actions == plan.actions,
+                  exact.actions.contains(where:{ $0.preset == StudioBoneSquashStretch.id }) else {
+                return StudioToolScope.reply(StudioBoneSquashStretch.examples)
+            }
+        }
+        if plan.actions.contains(where:{ $0.preset == "studio_tool" && $0.shape == StudioProRes.shape }) {
+            guard !plan.clearFirst, StudioProRes.localPlan(prompt)?.actions == plan.actions else {
+                return StudioToolScope.reply("请先明确请求「导出有声 ProRes」或「导出无声 ProRes」。没有导出。")
+            }
+        }
         let specifiedLiveChain = prompt.contains("实时牵引") || (prompt.uppercased().contains("IK") && prompt.contains("手柄") && prompt.contains("位置"))
         if specifiedLiveChain || plan.actions.contains(where:StudioProfessional.liveChainRequest) {
             if let exact = StudioPhrases.plan(prompt), exact.actions.contains(where:StudioProfessional.liveChainRequest) {

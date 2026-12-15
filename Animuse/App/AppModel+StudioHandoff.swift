@@ -18,6 +18,7 @@ struct StudioHandoff: Identifiable {
         case tool(StudioTool)
         case frames(StudioFrames)
         case web(ExportOptions, Int)
+        case proResMovie(ExportOptions, Int)
         case sequence(ExportOptions, passes: Int)
         case importEXR
     }
@@ -52,6 +53,19 @@ struct StudioHandoff: Identifiable {
             }
             request.from = range.lowerBound; request.through = range.upperBound - 1
             return .frames(request)
+        }
+        if let sound = StudioProRes.soundChoice(action) {
+            var options = ExportOptions()
+            options.format = .proRes; options.fps = project.fps
+            options.includeProResAudio = sound
+            _ = try Exporter.dimensions(project:project,options:options)
+            guard let frames = project.frameClock.count(seconds:project.duration),
+                  (1...Int(Int32.max)).contains(frames) else { throw ProResSoundtrack.Problem.duration }
+            if sound {
+                _ = try ProResSoundtrack.source(in:project)
+                _ = try ProResSoundtrack(clock:project.frameClock,frames:frames,duration:project.duration)
+            }
+            return .proResMovie(options,frames)
         }
         if let sound = StudioWeb.soundChoice(action) {
             let count = try HTMExport.exactFrameCount(for:project)
@@ -170,7 +184,7 @@ extension AppModel {
             if renderQueue.isRunning || exportTask != nil {
                 switch kind {
                 case .picture, .pictureNotes: return PictureQC.Problem.busy.localizedDescription
-                case .sequence, .web, .frames, .tool(.frames), .tool(.stereo): return "已有导出任务，请等它完成后再发起导出。"
+                case .sequence, .web, .proResMovie, .frames, .tool(.frames), .tool(.stereo): return "已有导出任务，请等它完成后再发起导出。"
                 default: break
                 }
             }
@@ -192,6 +206,7 @@ extension AppModel {
             case .frames(let request): return request.explanation
             case .tool(let tool): return "请确认打开「" + tool.title + "」。" + tool.explanation
             case .web: return "请核对工程帧率、逐帧范围与声音，确认后才在本机写出网页。"
+            case .proResMovie: return "请核对 ProRes 4444 的透明通道和音频设置，确认后只写入本机。"
             case .sequence(let options, _):
                 if options.format.isAnimated {
                     return "请核对\(options.format.title) 的帧率、透明度和全片范围，确认前不会写入文件。"
@@ -281,6 +296,16 @@ extension AppModel {
                 try applyPictureNotes(draft)
                 note("已写入 \(draft.additions.count) 个复核标记，可一次撤销。")
             } catch { note(error.localizedDescription,error:true) }
+        case .proResMovie(let options,let count):
+            guard confirm else { note("已取消，没有导出 ProRes。"); return }
+            guard selectedFile == nil, options.format == .proRes, options.fps == project.fps,
+                  !renderQueue.isRunning, exportTask == nil,
+                  project.frameClock.count(seconds:project.duration) == count else {
+                note("导出状态或画格范围已变化，请重新发起。",error:true); return
+            }
+            startExport(options:options)
+            if exportTask != nil { note("正在导出 ProRes 4444。完成后可在本机分享。") }
+            else { note("未开始导出，请查看音轨或重试。",error:true) }
         case .web(let options, let count):
             guard confirm else { note("已取消，没有开始逐帧网页导出。"); return }
             guard selectedFile == nil, options.format == .html, options.htmlEverySourceFrame,

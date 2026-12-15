@@ -246,6 +246,93 @@ func actionLibraryCases() throws {
 }
 try actionLibraryCases()
 
+// Closed-form triangle fan: only the interior vertex is moved. The first
+// motion combines cage keys with a pinned joint driven by a Smart Bone; the
+// second and third motions reuse named action sources with empty main clocks.
+func morphCases() throws {
+    func line(_ a:Double,_ b:Double,_ seconds:Double) -> Track {
+        Track(keys:[.init(time:0,value:a,easing:.linear),.init(time:seconds,value:b,easing:.linear)])
+    }
+    var stage = Project(name:"Private title must not escape")
+    stage.canvasWidth = 400; stage.canvasHeight = 240; stage.duration = 1; stage.fps = 24
+    let bounds = Rect(center:Vec2(200,120),size:Vec2(100,80))
+    var dial = Bone(name:"Face dial",head:Vec2(120,120),length:20)
+    dial.anim.rotation = line(0,30,1)
+    let pin = Bone(name:"Mouth pin",head:Vec2(180,120),length:30)
+    stage.bones = [dial,pin]
+    stage.smartBones = [.init(name:"Smile driver",boneID:dial.id,inputMin:-60,inputMax:60,
+                              targets:[.init(kind:.boneRotation,targetID:pin.id,from:0,to:20)])]
+    let asset = Asset(name:"Warp bitmap",pngBase64:png.base64EncodedString())
+    stage.assets = [asset]
+    var image = Layer(name:"WarpMouth",kind:.image,order:0,assetID:asset.id,bounds:bounds)
+    image.anim.x = line(0,15,1)
+    var cage = try WarpCage.custom(bounds:bounds,text:"0.5,0.5 | 0,2,4 2,3,4 3,1,4 1,0,4")
+    cage.bones[4] = pin.id
+    var end = cage.rest; end[4].x += 8
+    cage.keys[0].easing = .linear
+    cage.keys.append(.init(time:1,controls:end,easing:.linear,hold:false))
+    image.warpCage = cage
+    let regular = Layer(name:"OrdinarySkin",kind:.image,order:1,assetID:asset.id,bounds:bounds,boundBoneIDs:[pin.id])
+    stage.layers = [image,regular]
+    var smile = BoneAnimation(); smile.rotation = line(0,60,0.5)
+    let a = ActionClip(name:"Smile",duration:0.5,bones:[dial.id:smile],layers:[:])
+    var lean = BoneAnimation(); lean.x = line(0,-14,0.75)
+    let b = ActionClip(name:"Lean",duration:0.75,bones:[pin.id:lean],layers:[:])
+    try stage.storeAction(a); try stage.storeAction(b)
+    let file = folder.appendingPathComponent("warp.animuse")
+    try JSONEncoder().encode(stage).write(to:file)
+    let p = try ProjectFile.decode(Data(contentsOf:file))
+    precondition(p == stage && p.actionInstanceList.isEmpty)
+    let legacy = try GLBExport.encode(p, includeActions:true, raster:texture)
+    precondition(legacy.morphTargets == 0 && legacy.skeletons == 1)
+    try save(legacy,"warp-legacy")
+    let rendered = try GLBExport.encode(p, includeActions:true, includeMorphs:true, raster:texture)
+    let again = try GLBExport.encode(p, includeActions:true, includeMorphs:true, raster:texture)
+    precondition(rendered.actionCount == 2 && rendered.skeletons == 1 && rendered.meshes == 2 &&
+                 rendered.morphTargets >= 2 && rendered.morphTargets <= 8 && rendered.approximatedLayers == 0)
+    precondition(rendered.data == again.data && p == stage)
+    try save(rendered,"warp-actions")
+    try save(GLBExport.encode(p, includeMorphs:true, raster:texture),"warp-main")
+    var solo = p; solo.layers = [image]
+    let only = try GLBExport.encode(solo, includeActions:true, includeMorphs:true, raster:texture)
+    precondition(only.meshes == 1 && only.skeletons == 0 && only.actionCount == 2)
+    try save(only,"warp-solo")
+    reject("warp guide-only") { try GLBExport.encode(p, includeMorphs:true) }
+    reject("warp padding mismatch") { try GLBExport.encode(p,includeMorphs:true) { layer in
+        .init(png:png,bounds:layer.bounds.insetBy(-5,-5))
+    } }
+    reject("warp + ordinary skin double-bake") {
+        var bad = p; bad.layers[0].boundBoneIDs = [pin.id]
+        return try GLBExport.encode(bad,includeMorphs:true,raster:texture)
+    }
+    reject("warp requires nonprojective topology") {
+        var bad = p; bad.layers[0].warpCage = try WarpCage(bounds:bounds,columns:1,rows:1)
+        return try GLBExport.encode(bad,includeMorphs:true,raster:texture)
+    }
+    reject("warp requires animated poses") {
+        var bad = p; bad.bones[0].anim = BoneAnimation(); bad.layers[0].warpCage?.keys.removeLast()
+        return try GLBExport.encode(bad,includeMorphs:true,raster:texture)
+    }
+    reject("unevaluable cage due to action pin fold") {
+        var bad = p
+        bad.actions?[1].bones[pin.id]?.x = line(0,-80,0.75)
+        return try GLBExport.encode(bad,includeActions:true,includeMorphs:true,raster:texture)
+    }
+    reject("warp target budget") {
+        var bad = p
+        var grid = try WarpCage(bounds:bounds,columns:4,rows:4)
+        grid.keys[0].easing = .linear
+        for (i,v) in [6,7,8,11,12,13,16,17,18].enumerated() {
+            var points = grid.rest; points[v].x += 2
+            grid.keys.append(.init(time:Double(i+1)/24,controls:points,easing:.linear,hold:false))
+        }
+        bad.layers[0].warpCage = grid; bad.bones[0].anim = BoneAnimation()
+        return try GLBExport.encode(bad,includeMorphs:true,raster:texture)
+    }
+    print("PASS GLB morph Swift: native save/reopen, genuine cage + Smart Bone + action samples, static fallback, conventional skin, refusal limits")
+}
+try morphCases()
+
 // Binary FBX uses the identical editable project and animation fixtures.
 // Check real imported armatures, clusters and textures in blender.py.
 func saveFBX(_ value: GLBExport.Output, _ file: String) throws {

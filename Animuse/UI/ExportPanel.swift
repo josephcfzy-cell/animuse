@@ -72,6 +72,7 @@ struct ExportPanel: View {
         .onChange(of: vm.documentEpoch) { _, _ in
             layerCompID = nil; options.splitLayerComps = false; options.sequenceFrames = nil
             psdMode = ""; psdFirst = 0; psdLast = 0
+            options.includeProResAudio = false
         }
         .onChange(of: vm.project.layerCompList.map(\.id)) { _, ids in
             if let layerCompID, !ids.contains(layerCompID) { self.layerCompID = nil }
@@ -213,6 +214,18 @@ struct ExportPanel: View {
                     .font(.caption).foregroundStyle(.orange)
             }
         }
+        if options.format == .proRes {
+            let canUseSound = (try? ProResSoundtrack.source(in:vm.project)) != nil
+            Toggle("带声音 · 48 kHz 双声道 PCM",isOn:$options.includeProResAudio)
+                .disabled(!canUseSound && !options.includeProResAudio).font(.caption)
+                .accessibilityIdentifier("export.proResAudio")
+            if !canUseSound {
+                Text(vm.project.audioArrangement != nil
+                     ? "有声导出前，请在混音台添加片段并应用最新混音。"
+                     : "导入工程音轨后可导出有声 ProRes。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
         if options.format == .mp4 {
             Toggle("高画质编码", isOn: $options.highQualityMP4).font(.caption)
             if options.highQualityMP4 {
@@ -290,7 +303,7 @@ struct ExportPanel: View {
                         width: w, height: h)
                 }
                 if vm.project.transparentBackground, options.format == .mp4 {
-                    Label2(text: "透明背景在 MP4 中会变成黑色；需要 Alpha 请选 PNG 或 EXR 序列。")
+                    Label2(text: "透明背景在 MP4 中会变成黑色；需要 Alpha 请选 ProRes 4444、PNG 或 EXR 序列。")
                 }
                 if let p = vm.exportProgress {
                     VStack(alignment: .leading, spacing: 6) {

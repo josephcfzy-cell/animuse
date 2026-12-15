@@ -15,9 +15,10 @@ enum GLBExport {
         let skippedParticles: Int
         let approximatedLayers: Int
         var actionCount = 0
+        var morphTargets = 0
     }
     enum Problem: LocalizedError {
-        case empty, limits, graph, transform, texture(String), timing, weights, action(String)
+        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String)
         var errorDescription: String? {
             switch self {
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
@@ -26,6 +27,7 @@ enum GLBExport {
             case .transform: return "变换包含无效值、奇异父骨或无法按 TRS 表示的斜切。请先简化非均匀缩放。"
             case .texture(let name): return "无法生成「\(name)」的贴图，请检查素材及图层尺寸。"
             case .timing: return "引擎交付支持 1–120 帧/秒、最多 7200 帧。请检查时长和帧率。"
+            case .morph(let reason): return "无法导出网格变形：" + reason
             case .action(let reason): return "无法附带动作库：" + reason
             case .weights: return "权重或蒙皮索引不合法，无法安全导出。"
             }
@@ -35,9 +37,9 @@ enum GLBExport {
     /// Passing nil makes a skinned guide rig without any artwork. Supplying a rasterizer
     /// makes a cutout stage, with the same weights and grid as the editor. Synchronous;
     /// callers should run on a worker. No project changes, file I/O or networking.
-    static func encode(_ source: Project, includeActions: Bool = false,
+    static func encode(_ source: Project, includeActions: Bool = false, includeMorphs: Bool = false,
                        raster: ((Layer) throws -> Texture)? = nil) throws -> Output {
-        try write(source, raster:raster, to:Builder(includeActions: includeActions))
+        try write(source, raster:raster, to:Builder(includeActions: includeActions, includeMorphs: includeMorphs))
     }
 
     /// A clip's own clock never borrows the position, duration or repetitions
@@ -130,6 +132,134 @@ enum GLBExport {
         return result
     }
 
+    /// Editable glTF POSITION displacements and a scalar weight per
+    /// target and sample. Split signed axes so all weights stay in 0...1.
+    private struct WarpTake {
+        let source: [Vec2]
+        let uv: [Vec2]
+        let indices: [UInt32]
+        let targetName: String
+        var frames = [[Vec2]]()
+
+        init(_ layer: Layer) throws {
+            guard let cage = Self.cage(layer) else {
+                throw Problem.morph("「\(layer.name)」须是没有其他变形或蒙版的三角笼图片。")
+            }
+            try cage.validateTopology()
+            let mesh = try cage.imageMesh(padded:layer.bounds, refine:false)
+            source = mesh.positions; uv = mesh.uvs; indices = mesh.indices; targetName = layer.name
+        }
+        static func cage(_ layer: Layer) -> WarpCage? {
+            // A native bitmap WarpCageField maps each source triangle once.
+            // Combined smooth skin is post-skinned in Animuse, the opposite
+            // of glTF's order. Refuse rather than invert or apply skin twice.
+            guard layer.kind == .image, let cage = layer.warpCage, cage.bounds == layer.bounds,
+                  !cage.isPerspectiveQuad, layer.boundBoneIDs.isEmpty,
+                  layer.curvers?.isEmpty != false, layer.pathFollow?.bend != true,
+                  layer.overlayPins.isEmpty, layer.mediaSamples == nil, layer.sourceSample == nil,
+                  layer.maskStencils.isEmpty, layer.jointPatch == nil,
+                  !layer.hasVisualEffects
+            else { return nil }
+            return cage
+        }
+
+        mutating func append(layer: Layer, pose: Pose, visible: Bool) throws {
+            guard let cage = layer.warpCage else { throw Problem.graph }
+            do {
+                let field = try WarpCageField(cage, pose:pose)
+                frames.append(source.map(field.apply))
+            } catch {
+                // An invisible card has zero scale. Its latent deformed
+                // geometry is irrelevant if its cage is undefined there.
+                guard !visible else { throw error }
+                frames.append(frames.last ?? source)
+            }
+        }
+
+        func moves(_ range: Range<Int>) -> Bool {
+            guard let first = frames.first, range.upperBound <= frames.count else { return false }
+            return frames[range].contains { $0 != first }
+        }
+
+        func pack() throws -> WarpTargets {
+            guard let base = frames.first, base.count == source.count else { throw Problem.graph }
+            let mesh = SkinMesh(vertices:zip(base,uv).map {
+                SkinVertex(position:$0.0, uv:$0.1, boneIndex:[0,0,0,0], boneWeight:[0,0,0,0])
+            },indices:indices)
+            let dims = base.count*2
+            let tolerance = 0.001 // design px, check the decoded Float below
+            let addBasis = tolerance*0.25
+            var residual = frames.map { frame -> [Double] in
+                zip(frame,base).flatMap { p,b in [p.x-b.x,p.y-b.y] }
+            }
+            var targets = [[Float]](), columns = [[Float]]()
+            func dot(_ a:[Double], _ b:[Double]) -> Double {
+                var value = 0.0
+                for k in a.indices { value += a[k]*b[k] }
+                return value
+            }
+            func peak(_ r:[Double]) -> Double {
+                var value = 0.0
+                for j in stride(from:0,to:dims,by:2) { value = max(value, hypot(r[j],r[j+1])) }
+                return value
+            }
+            while true {
+                try Task.checkCancellation()
+                // Pivot at the largest residual to avoid a weak first sample.
+                guard let pivot = residual.indices.max(by: { peak(residual[$0]) < peak(residual[$1]) }),
+                      peak(residual[pivot]) > addBasis else { break }
+                let candidate = residual[pivot]
+                let norm = sqrt(dot(candidate,candidate))
+                guard norm.isFinite, norm > 0, targets.count < 8 else {
+                    throw Problem.morph("「\(targetName)」超过 8 个可移植变形目标。请缩短片段或减少独立变形。")
+                }
+                let axis = candidate.map { $0/norm }
+                var amplitude = [Double]()
+                for i in residual.indices {
+                    let weight = dot(residual[i],axis)
+                    amplitude.append(weight)
+                    for j in 0..<dims { residual[i][j] -= axis[j]*weight }
+                }
+                for sign in [1.0,-1.0] {
+                    let top = amplitude.reduce(0.0) { max($0,$1*sign) }
+                    guard top > 1e-9 else { continue }
+                    guard targets.count < 8 else {
+                        throw Problem.morph("「\(targetName)」超过 8 个可移植变形目标。请缩短片段或减少独立变形。")
+                    }
+                    var output = [Float]()
+                    for j in stride(from:0,to:dims,by:2) {
+                        output += [Float(axis[j]*top*sign/200),Float(-axis[j+1]*top*sign/200),0]
+                    }
+                    targets.append(output)
+                    columns.append(amplitude.map { Float(max(0,min(1,$0*sign/top))) })
+                }
+            }
+            // Validate the actual binary Float payload rather than its fit
+            // in Doubles. Reject a pose if quantization breaks the bound.
+            let weights = frames.indices.map { row in columns.map { $0[row] } }
+            for (i, frame) in frames.enumerated() {
+                try Task.checkCancellation()
+                for j in frame.indices {
+                    var x = Double(Float(base[j].x/200)), y = Double(Float(-base[j].y/200))
+                    for k in targets.indices {
+                        x += Double(targets[k][3*j])*Double(weights[i][k])
+                        y += Double(targets[k][3*j+1])*Double(weights[i][k])
+                    }
+                    guard hypot(x*200-frame[j].x, -y*200-frame[j].y) < tolerance else {
+                        throw Problem.morph("「\(targetName)」的 GLB 变形超出数值误差界。")
+                    }
+                }
+            }
+            return WarpTargets(mesh:mesh, deltas:targets, weights:weights)
+        }
+    }
+
+    fileprivate struct WarpTargets {
+        let mesh: SkinMesh
+        let deltas: [[Float]]
+        let weights: [[Float]]
+    }
+
     /// Both interchange formats must evaluate exactly the same poses, frame
     /// clock, material snapshots, skin weights and visibility decisions. Pass
     /// one mesh at a time to a typed writer; never decode a generated GLB.
@@ -193,6 +323,14 @@ enum GLBExport {
         let takes = try takes(project, includeActions: builder?.includeActions == true, artwork: raster != nil)
         if raster == nil { project.layers.removeAll() }
         let samples = takes.reduce(0) { $0 + $1.seconds.count }
+        var warp = [UUID: WarpTake]()
+        let withMorphs = builder?.includeMorphs == true
+        if withMorphs {
+            guard raster != nil else { throw Problem.morph("请选择贴图纸片动画。") }
+            for layer in art where WarpTake.cage(layer) != nil { warp[layer.id] = try WarpTake(layer) }
+            guard warp.values.reduce(0, { $0 + $1.source.count }) * samples <= 200_000
+            else { throw Problem.morph("全部片段的网格顶点采样超过 20 万，请分段导出。") }
+        }
         guard art.count <= 256, samples * (art.count + bones.count) <= 500_000 else { throw Problem.limits }
         let centre = AffineTransform.translation(Vec2(-project.canvasWidth / 2, -project.canvasHeight / 2))
         var motion = [UUID: [AffineTransform]]()
@@ -222,6 +360,13 @@ enum GLBExport {
                     let alpha = pose.effectiveOpacity(layer)
                     guard alpha.isFinite else { throw Problem.transform }
                     opacity[layer.id, default: []].append(min(1, max(0, alpha)))
+                    if withMorphs && layer.warpCage != nil {
+                        if warp[layer.id] != nil {
+                            try warp[layer.id]?.append(layer:layer, pose:pose, visible:alpha > 0.001)
+                        } else if alpha > 0.001 {
+                            throw Problem.morph("「\(layer.name)」不是支持的独立三角笼图片。请简化或关闭变形输出。")
+                        }
+                    }
                     let m = alpha > 0.001 ? (pose.layerTransform[layer.id] ?? .identity) : .scale(0, 0)
                     layerMotion[layer.id, default: []].append(centre * m)
                 }
@@ -245,6 +390,7 @@ enum GLBExport {
                 let hasBone = hasRig && clip.bones.values.contains { !$0.isEmpty }
                 let hasLayer = clip.layers.contains { visible.contains($0.key) && !$0.value.isEmpty }
                 let drivesCards = hasBone || hasLayer || cards.contains { card in
+                    if warp[card.id]?.moves(start..<end) == true { return true }
                     guard let m = layerMotion[card.id] else { return false }
                     return m[start..<end].contains { $0 != m[start] }
                 }
@@ -271,7 +417,7 @@ enum GLBExport {
             groups[matrices] = index
             return index
         }
-        var meshCount = 0
+        var meshCount = 0, morphTargets = 0
         if let raster {
             let map = Dictionary(uniqueKeysWithValues: bones.enumerated().map { ($0.element.id, $0.offset) })
             for (order, layer) in art.enumerated() {
@@ -283,7 +429,9 @@ enum GLBExport {
                 let mainPeak = alphas.prefix(takes[0].seconds.count).max() ?? 0
                 let peak = mainPeak > 0.001 ? mainPeak : maximum
                 if alphas.contains(where: { $0 > 0.001 && abs($0 - peak) > 0.001 }) ||
-                    layer.effectSettings.animated || layer.hasPointKeys || layer.hasSmartShapes || layer.hasSmartPaint || layer.hasCurvers || layer.maskLayerID != nil || (layer.blendMode != nil && layer.blendMode != .normal) {
+                    layer.effectSettings.animated || layer.hasPointKeys || layer.hasSmartShapes || layer.hasSmartPaint ||
+                    (layer.hasCurvers && warp[layer.id] == nil) ||
+                    layer.maskLayerID != nil || (layer.blendMode != nil && layer.blendMode != .normal) {
                     approximated += 1
                 }
                 guard layer.effectSettings.padding.isFinite, abs(layer.effectSettings.padding) < 1e6,
@@ -291,6 +439,17 @@ enum GLBExport {
                 let image = try raster(layer)
                 guard image.png.count >= 33, image.png.prefix(8) == Data([137,80,78,71,13,10,26,10]),
                       image.bounds.width > 0, image.bounds.height > 0 else { throw Problem.texture(layer.name) }
+                if let deformation = warp[layer.id], let builder {
+                    // Texture UVs and authored cage order are the native grid.
+                    guard zip(image.bounds.arrayForGLB,layer.bounds.arrayForGLB).allSatisfy({ abs($0-$1) <= 1e-7 })
+                    else { throw Problem.morph("「\(layer.name)」的贴图边界与网格不一致。") }
+                    let packet = try deformation.pack()
+                    try builder.warpSurface(packet,name:layer.name,png:image.png,alpha:peak,
+                                            depth:Float(order)*0.0001,transforms:matrices)
+                    morphTargets += packet.deltas.count
+                    meshCount += 1
+                    continue
+                }
                 let palette = Array(layer.boundBoneIDs.prefix(60))
                 let grid = layer.meshSpec()
                 let weighted = !palette.isEmpty
@@ -321,10 +480,13 @@ enum GLBExport {
             meshCount += 1
         }
         guard meshCount > 0 else { throw Problem.empty }
+        if withMorphs && morphTargets == 0 {
+            throw Problem.morph("当前采样范围没有可见的三角笼变形动画；请检查变形关键帧或拨杆动作。")
+        }
         let data = try writer.finish(fps: project.frameRate, seconds: project.duration)
         return Output(data: data, samples: samples, meshes: meshCount, skeletons: groups.count,
                       skippedParticles: raster == nil ? 0 : source.layers.filter { $0.kind == .particle }.count,
-                      approximatedLayers: approximated, actionCount: takes.count - 1)
+                      approximatedLayers: approximated, actionCount: takes.count - 1, morphTargets: morphTargets)
     }
 }
 
@@ -342,11 +504,14 @@ private extension GLBExport {
             var samplers = [Object]()
         }
         let includeActions: Bool
+        let includeMorphs: Bool
         private var animations = [Animation]()
         private var starts = Set<Int>()
         private var channelCount = 0
 
-        init(includeActions: Bool) { self.includeActions = includeActions }
+        init(includeActions: Bool, includeMorphs: Bool) {
+            self.includeActions = includeActions; self.includeMorphs = includeMorphs
+        }
 
         func start(seconds:[Double],fps:Double) throws {
             try appendTake(includeActions ? "Mainline Action" : "Animuse", seconds: seconds)
@@ -392,6 +557,21 @@ private extension GLBExport {
                 nodes[node]["mesh"] = token
                 roots.append(node)
             }
+        }
+
+        fileprivate func warpSurface(_ data: WarpTargets,name:String,png:Data,alpha:Double,depth:Float,
+                         transforms:[AffineTransform]) throws {
+            let material = try material(png:png,alpha:alpha)
+            let meshID = try mesh(data.mesh,name:name,material:material,palette:[],depth:depth,
+                                  targets:data.deltas)
+            let node = try movingNode(name,transforms)
+            nodes[node]["mesh"] = meshID
+            roots.append(node)
+            guard !data.deltas.isEmpty else { return }
+            // A scalar stream: frames times all targets, not a vector accessor.
+            // Each named variant resets unrelated targets.
+            try animationTrack(node:node,path:"weights",width:data.deltas.count,type:"SCALAR",
+                               values:data.weights.flatMap { $0 })
         }
 
         typealias Object = [String: Any]
@@ -447,6 +627,21 @@ private extension GLBExport {
             return accessors.count - 1
         }
 
+        private func animationTrack(node:Int,path:String,width:Int,type:String,values:[Float]) throws {
+            let target: Object = ["node": node, "path": path]
+            guard animations.last?.range.upperBound == values.count / width else { throw Problem.graph }
+            for i in animations.indices {
+                let range = animations[i].range
+                channelCount += 1
+                guard channelCount <= 40_000 else { throw Problem.limits }
+                let data = Array(values[range.lowerBound * width ..< range.upperBound * width])
+                let id = try floats(data, type:type, size:type == "SCALAR" ? 1 : width, reuse:true)
+                let sampler = animations[i].samplers.count, clock = animations[i].clock
+                animations[i].samplers.append(["input": clock, "output": id, "interpolation": "STEP"])
+                animations[i].channels.append(["sampler": sampler, "target": target])
+            }
+        }
+
         func movingNode(_ name: String, _ frames: [AffineTransform]) throws -> Int {
             try Task.checkCancellation()
             let index = nodes.count
@@ -481,18 +676,7 @@ private extension GLBExport {
                 // Keep a clock even for a completely static keyed pose library.
                 guard (includeActions && index == 0 && key == "translation") ||
                         values.indices.contains(where: { values[$0] != values[$0 % n] }) else { return }
-                let target: Object = ["node": index, "path": key]
-                for i in animations.indices {
-                    let range = animations[i].range
-                    guard range.upperBound * n <= values.count else { throw Problem.graph }
-                    channelCount += 1
-                    guard channelCount <= 40_000 else { throw Problem.limits }
-                    let data = Array(values[range.lowerBound * n ..< range.upperBound * n])
-                    let id = try floats(data, type: n == 3 ? "VEC3" : "VEC4", size: n, reuse: true)
-                    let sampler = animations[i].samplers.count, clock = animations[i].clock
-                    animations[i].samplers.append(["input": clock, "output": id, "interpolation": "STEP"])
-                    animations[i].channels.append(["sampler": sampler, "target": target])
-                }
+                try animationTrack(node:index,path:key,width:n,type:n == 3 ? "VEC3" : "VEC4",values:values)
             }
             try track("translation", position, 3)
             try track("rotation", rotation, 4)
@@ -516,7 +700,8 @@ private extension GLBExport {
             return materials.count - 1
         }
 
-        func mesh(_ mesh: SkinMesh, name: String, material: Int, palette: [Int], depth: Float) throws -> Int {
+        func mesh(_ mesh: SkinMesh, name: String, material: Int, palette: [Int], depth: Float,
+                  targets: [[Float]] = []) throws -> Int {
             var positions = [Float](), uvs = [Float](), weights = [Float](), joints = [UInt16]()
             for v in mesh.vertices {
                 positions += [Float(v.position.x / 200), -Float(v.position.y / 200), depth]
@@ -538,8 +723,18 @@ private extension GLBExport {
             }
             guard mesh.indices.allSatisfy({ $0 < UInt16.max }) else { throw Problem.limits }
             let indices = try shorts(mesh.indices.map { UInt16($0) }, joints: false)
-            let primitive: Object = ["attributes": attributes, "indices": indices, "material": material]
-            meshes.append(["name": name, "primitives": [primitive]])
+            var primitive: Object = ["attributes": attributes, "indices": indices, "material": material]
+            var object: Object = ["name": name]
+            if !targets.isEmpty {
+                primitive["targets"] = try targets.map { delta -> [String:Int] in
+                    guard delta.count == positions.count else { throw Problem.graph }
+                    return ["POSITION": try floats(delta,type:"VEC3",size:3,bounds:true,vertex:true)]
+                }
+                object["weights"] = Array(repeating:0,count:targets.count)
+                object["extras"] = ["targetNames":targets.indices.map { "Warp \($0+1)" }]
+            }
+            object["primitives"] = [primitive]
+            meshes.append(object)
             return meshes.count - 1
         }
 
