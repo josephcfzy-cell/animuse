@@ -689,12 +689,14 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
         schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity or switchIndex), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
-        schema("request_numeric_review","Propose one discovered numeric_review for human confirmation. Copy the template exactly, replacing each # with a number explicitly requested by the user. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
+        schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
+        schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -710,8 +712,9 @@ enum AnimationAgent {
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
+    Use inspect_bone_pose after smart-bone, parenting or rig changes; compare actual world endpoints and evaluated local rotation rather than authored rotation alone.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
-    Check authored scalar keys with inspect_track. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
+    Check authored scalar keys with inspect_track. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify with inspect_project after the final edit. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
@@ -984,6 +987,37 @@ enum AnimationAgent {
                 }
                 observed = true
                 return result
+            case "inspect_bone_pose":
+                guard Set(a.keys) == ["target","time"],
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      time.isFinite,(0...draft.duration).contains(time)
+                else { return error("Specify a unique visible-to-agent bone and an absolute clip time.") }
+                let pose = Pose(project:draft,time:time)
+                let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+                var result:Object = ["ok":true,"id":bone.id.uuidString,"time":time,"active":false,
+                                     "authored_rotation":bone.anim.rotation.value(at:time)]
+                if !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil,
+                   let angle = pose.dialRotations[bone.id] {
+                    let head = pose.boneHead(evaluated), tail = pose.boneTail(evaluated)
+                    guard [angle,head.x,head.y,tail.x,tail.y].allSatisfy(\.isFinite) else {
+                        return error("Evaluated pose is not finite.")
+                    }
+                    result["active"] = true
+                    result["local_rotation"] = angle
+                    result["world_head"] = [head.x,head.y]
+                    result["world_tail"] = [tail.x,tail.y]
+                    let parent = evaluated.activeParentID(at:time).flatMap { draft.bone($0) }
+                    result["has_parent"] = parent != nil
+                    if let parent, AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
+                        result["parent_id"] = parent.id.uuidString
+                    }
+                }
+                observed = true
+                return result
             case "inspect_cage":
                 guard Set(a.keys) == Set(["target","time","kind","page"]),let p = page(a),
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
@@ -1101,11 +1135,22 @@ enum AnimationAgent {
                                       "route":review ? "review" : item.group == .edit ? "edit" : "local_only"]
                     if let recipe {
                         row["route"] = "numeric_review"; row["template"] = recipe
-                        row["templates"] = StudioDirectory.numericTemplates(item.id)
+                        let templates = StudioDirectory.numericTemplates(item.id)
+                        row["template_count"] = templates.count
+                        if templates.count <= 3 { row["templates"] = templates }
                     }
                     entries.append(row)
                 }
                 return ["ok":true,"page":p,"total":items.count,"items":entries]
+            case "describe_capability":
+                guard Set(a.keys) == ["id","page"],let p = page(a),
+                      let id = a["id"] as? String,StudioDirectory.numericRecipes[id] != nil
+                else { return error("Unknown template review capability.") }
+                let templates = StudioDirectory.numericTemplates(id)
+                let window = Array(templates.dropFirst((p-1)*4).prefix(4))
+                guard !window.isEmpty else { return error("Template page out of range.") }
+                offered.insert(id)
+                return ["ok":true,"id":id,"page":p,"total":templates.count,"templates":window]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),

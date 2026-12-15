@@ -82,7 +82,7 @@ enum StudioDirectory {
             list.append(Item(.media,"media."+mode.rawValue,s,s,"请替换示例帧号和素材编号，需要文件时手动选择"))
         }
         let delivery = ["mp4":"导出 MP4","prores":"导出有声 ProRes","proressilent":"导出无声 ProRes","gif":"导出 GIF","apng":"导出 APNG","webp":"导出 WebP",
-                        "png":"导出透明 PNG 序列","psd":"导出 PSD","exr":"导出 EXR 序列","jpg":"导出当前帧 JPEG 质量85",
+                        "png":"导出 PNG 序列","psd":"导出 PSD","exr":"导出 EXR 序列","jpg":"导出当前帧 JPEG 质量85",
                         "bmp":"导出当前帧 BMP","tga":"导出当前帧 TGA","tiff":"导出透明 TIFF 16位 PackBits 序列 0 到 23 帧","svg":"导出 SVG 序列 0 到 12 帧",
                         "html":"逐帧导出有声网页","silent":"逐帧导出无声网页","batch":"生成批渲染清单 0到23帧 有声",
                         "cache":"检查渲染缓存","load":"检查工程负载"]
@@ -135,11 +135,15 @@ enum StudioDirectory {
     }()
 
     /// A model may propose numeric variations of these explicit recipes.
-    /// Every other literal, including codec, direction and unit, stays fixed.
+    /// Every other literal must match one of the finite advertised choices.
+    /// A template without # is an exact choice, not free-form text.
     static let numericRecipes:[String:String] = [
         "desk.view_seek":"跳到第#帧","desk.view_step":"播放头步进 #",
         "desk.view_frame":"画布观察 中心#,# 缩放# 旋转#","desk.view_column":"选中键列 #帧",
         "desk.view_track_find":"检索轨道 全部 第#页",
+        "desk.flag":"工作区显示 bones on","desk.color":"工作区色标 red",
+        "desk.guide_side":"描摹参考 将来 隐藏","desk.guide_power":"描摹参考 开启",
+        "desk.guide_reset":"复位描摹 过去",
         "desk.guide_shift":"移位描摹 过去 偏移#,# 旋转# 缩放#",
         "desk.guide_sampling":"描摹采样 场景关键帧 每侧#张 不透明度#",
         "media.psdUpdate":"刷新PSD图稿 #","media.psdMerge":"合并PSD图层 #",
@@ -152,6 +156,7 @@ enum StudioDirectory {
         "media.videoCut":"重剪视频 # 源#到#帧 放到#帧 倒放#%",
         "media.videoSync":"音画重剪 # 源#到#帧 放到#帧 倒放#%",
         "media.videoPitch":"保调音画重剪 # 源#到#帧 放到#帧 倒放#%",
+        "output.png":"导出 PNG 序列","output.exr":"导出 EXR 序列","output.psd":"导出 PSD",
         "output.jpg":"导出当前帧 JPEG 质量#",
         "output.tiff":"导出透明 TIFF 16位 PackBits 序列 # 到 # 帧",
         "output.svg":"导出 SVG 序列 # 到 # 帧",
@@ -162,6 +167,26 @@ enum StudioDirectory {
     static func numericTemplates(_ id:String) -> [String] {
         guard let recipe = numericRecipes[id] else { return [] }
         switch id {
+        case "desk.flag":
+            return ["tools","panel","bones","onion"].flatMap { flag in
+                ["on","off"].map { "工作区显示 "+flag+" "+$0 }
+            }
+        case "desk.color":
+            return EditorDesk.ColorJump.allCases.map { "工作区色标 "+$0.rawValue }
+        case "desk.guide_side":
+            return ["过去","将来"].flatMap { side in ["显示","隐藏"].map { "描摹参考 "+side+" "+$0 } }
+        case "desk.guide_power": return [recipe,"描摹参考 关闭"]
+        case "desk.guide_reset": return [recipe,"复位描摹 将来"]
+        case "output.png":
+            return [recipe,"导出 PNG 范围#到#帧","导出 PNG P3 16位 范围#到#帧",
+                    "导出 PNG sRGB 16位 范围#到#帧","导出所有图层组合 PNG P3 16位 范围#到#帧"]
+        case "output.exr":
+            return [recipe,"导出 EXR 范围#到#帧","导出 EXR ACEScg PIZ 范围#到#帧",
+                    "导出 EXR ACEScg float32 ZIP 范围#到#帧","导出 EXR Rec.2020 PXR24 范围#到#帧",
+                    "导出 EXR P3 B44 范围#到#帧","导出所有图层组合 EXR ACEScg float32 ZIP 范围#到#帧"]
+        case "output.psd":
+            return [recipe,"导出第#帧 PSD","导出 PSD 序列",
+                    "导出 PSD 序列 #到#帧 16位","导出 PSD 序列 #到#帧"]
         case "desk.guide_shift":
             return [recipe,recipe.replacingOccurrences(of:"过去",with:"将来")]
         case "desk.guide_sampling":

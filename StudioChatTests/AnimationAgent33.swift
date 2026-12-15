@@ -299,6 +299,49 @@ extension StudioChatTests {
               "native limits still apply")
         check(StudioDirectory.numericReview("media.psdUpdate",request:"合并PSD并归档移除层 2") == nil,
               "cannot change refresh into archive")
+        for (id,request) in [("desk.flag","工作区显示 onion off"),
+                             ("desk.color","工作区色标 turquoise"),
+                             ("desk.guide_side","描摹参考 过去 显示"),
+                             ("desk.guide_power","描摹参考 关闭"),
+                             ("desk.guide_reset","复位描摹 将来"),
+                             ("output.png","导出 PNG P3 16位 范围0到23帧"),
+                             ("output.exr","导出所有图层组合 EXR ACEScg float32 ZIP 范围0到23帧"),
+                             ("output.psd","导出 PSD 序列 0到23帧 16位")] {
+            var probe = AnimationAgent.Stage(project:testProject,goal:request,at:0)
+            _ = probe.read(try call("inspect_master_timeline",["page":1]))
+            let templates = StudioDirectory.numericTemplates(id)
+            var advertised = [String]()
+            for page in 1...((templates.count+3)/4) {
+                let query = try call("describe_capability",["id":id,"page":page])
+                let response = probe.read(query)
+                _ = try StudioToolSession.Exchange(call:query,output:response)
+                advertised += response["templates"] as? [String] ?? []
+            }
+            check(templates == advertised,"paginated exact choices "+id)
+            let reply = probe.read(try call("request_numeric_review",["id":id,"request":request]))
+            check(reply["ok"] as? Bool == true && probe.nativeReview != nil && probe.draft == testProject,
+                  "template review only "+id)
+        }
+        check(StudioDirectory.numericReview("output.exr",request:"导出 EXR ACEScg PIZ 范围23到0帧") == nil,
+              "invalid range stays rejected")
+        var rig = Project(name:"Agent pose readback")
+        var controller = Bone(name:"Dial",head:Vec2(20,20))
+        let follower = Bone(name:"Follower",head:Vec2(100,80))
+        controller.anim.rotation.setKey(time:0,value:60)
+        rig.bones = [controller,follower]
+        try rig.setSmartChannel(target:follower.id,driver:controller.id,property:.boneRotation,angle:60,delta:35)
+        var reader = AnimationAgent.Stage(project:rig,goal:"检查从骨姿势",at:0)
+        let poseQuery = try call("inspect_bone_pose",["target":"Follower","time":0])
+        let poseReceipt = reader.read(poseQuery)
+        _ = try StudioToolSession.Exchange(call:poseQuery,output:poseReceipt)
+        check(poseReceipt["active"] as? Bool == true && poseReceipt["authored_rotation"] as? Double == 0 &&
+              poseReceipt["local_rotation"] as? Double == 35,"actual driven rotation differs from authored track")
+        let expected = Pose(project:rig,time:0).boneTail(follower)
+        let tail = poseReceipt["world_tail"] as? [Double]
+        check(tail == [expected.x,expected.y],"actual world endpoint readback")
+        check(reader.read(try call("inspect_bone_pose",["target":"Follower","time":true]))["ok"] as? Bool == false,
+              "reject boolean pose time")
+        check(reader.draft == rig,"pose inspection does not edit")
         var reel = testProject
         try reel.editFilmMaster { m in m.cuts = Array(repeating:.init(source:0,start:0,count:1,scene:"PrivateScene"),count:2048) }
         var masterReader = AnimationAgent.Stage(project:reel,goal:"检查母片",at:0)
