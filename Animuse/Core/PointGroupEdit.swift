@@ -26,8 +26,8 @@ enum PointGroupEdit {
     }
 
     static func anchorList(_ art: VectorArt, shape: Int) -> [ArtPoint] {
-        guard art.shapes.indices.contains(shape) else { return [] }
-        return PointEditing.points(in: art).filter { $0.ref.shape == shape && $0.ref.role == .anchor }
+        guard shape == -1 || art.shapes.indices.contains(shape) else { return [] }
+        return PointEditing.points(in: art).filter { (shape == -1 || $0.ref.shape == shape) && $0.ref.role == .anchor }
     }
 
     /// Explicit rectangle, never an empty list: [] in apply means ALL.
@@ -45,6 +45,10 @@ enum PointGroupEdit {
     @discardableResult
     static func apply(layerID: UUID, shape: Int, anchors: [Int], operation: Operation,
                       time: Double, keyed: Bool, in project: inout Project) throws -> Int {
+        if shape == -1 {
+            return try acrossShapes(layerID:layerID, shapes:anchors, operation:operation,
+                                    time:time,keyed:keyed,in:&project)
+        }
         guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
               let base = project.layers[idx].art, !base.isEmpty else { throw Problem.selection }
         guard !project.linkedSceneList.contains(where: { $0.layers.values.contains(layerID) }) else { throw Problem.locked }
@@ -257,6 +261,85 @@ enum PointGroupEdit {
         }
         project.layers[idx] = layer
         return edited.count
+    }
+
+    /// Transform complete selected shapes together around one common pivot.
+    /// Empty selection explicitly selects all. Preserve the original topology,
+    /// paint and existing shape keys, and validate before changing the document.
+    private static func acrossShapes(layerID:UUID, shapes:[Int], operation:Operation,
+                                     time:Double, keyed:Bool, in project:inout Project) throws -> Int {
+        guard case let .affine(scale,rotation,shear,offset,fixed) = operation else { throw Problem.parameters }
+        guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
+              let base = project.layers[idx].art, !base.isEmpty else { throw Problem.selection }
+        guard !project.linkedSceneList.contains(where: { $0.layers.values.contains(layerID) }) else { throw Problem.locked }
+        guard time.isFinite, time >= 0, time <= project.duration else { throw VectorPointError.time }
+        var layer = project.layers[idx]
+        if !keyed && (layer.hasPointKeys || layer.weightOverrides?.isEmpty == false || layer.hasSmartShapes) {
+            throw Problem.keyed
+        }
+        guard let current = keyed ? layer.vectorArt(at:time,samplingPaint:false) : base,
+              current.pointTopology == base.pointTopology else { throw VectorPointError.topology }
+        guard shapes.count <= 4096, Set(shapes).count == shapes.count else { throw Problem.selection }
+        let all = Set(current.shapes.indices)
+        let selected = shapes.isEmpty ? all : Set(shapes)
+        guard !selected.isEmpty,selected.isSubset(of:all) else { throw Problem.selection }
+        // A subset may share a welded junction with an unselected shape.
+        guard selected == all || !current.hasPointLabels else { throw Problem.refinement }
+        var budget = 4096
+        for item in current.shapes {
+            for command in item.commands {
+                switch command {
+                case .close: break
+                case .move,.line: budget -= 1
+                case .quad: budget -= 2
+                case .cubic: budget -= 3
+                }
+                guard budget >= 0 else { throw VectorPointError.limit }
+            }
+        }
+        let points = PointEditing.points(in:current)
+        let anchors = points.filter { selected.contains($0.ref.shape) && $0.ref.role == .anchor }
+        guard let left = anchors.map(\.position.x).min(), let right = anchors.map(\.position.x).max(),
+              let top = anchors.map(\.position.y).min(), let bottom = anchors.map(\.position.y).max()
+        else { throw Problem.selection }
+        let pivot = fixed ?? Vec2((left+right)/2,(top+bottom)/2)
+        guard VectorPointAnimation.valid(pivot),VectorPointAnimation.valid(offset),
+              (0.01...20).contains(abs(scale.x)),(0.01...20).contains(abs(scale.y)),
+              abs(rotation) <= 3600, abs(shear.x) <= 10, abs(shear.y) <= 10,
+              abs(1-shear.x*shear.y) >= 1e-6 else { throw Problem.parameters }
+        let skew = AffineTransform(a:1,b:shear.y,c:shear.x,d:1,tx:0,ty:0)
+        let matrix = AffineTransform.translation(pivot+offset) *
+            AffineTransform.rotation(radians:rotation*Angle.deg2rad) * skew *
+            AffineTransform.scale(scale.x,scale.y) * AffineTransform.translation(-pivot)
+        var changed = Set<PointRef>()
+        let positions = try points.map { pt -> Vec2 in
+            guard selected.contains(pt.ref.shape) else { return pt.position }
+            let next = matrix.apply(pt.position)
+            guard VectorPointAnimation.valid(next) else { throw Problem.parameters }
+            if next != pt.position {
+                let owner = pt.ref.command - (pt.ref.role == .controlOut ? 1 : 0)
+                changed.insert(PointRef(shape:pt.ref.shape,command:owner,role:.anchor))
+            }
+            return next
+        }
+        guard !changed.isEmpty else { return 0 }
+        guard let replacement = current.replacingPositions(positions) else { throw VectorPointError.topology }
+        try replacement.validateLiquidShapes()
+        if keyed {
+            let old = layer.pointAnimation?.key(at:time)
+            try layer.keyVectorArt(replacement,at:time,easing:old?.easing ?? .easeInOut)
+            if let old, let slot = layer.pointAnimation?.keys.firstIndex(where: { $0.id == old.id }) {
+                layer.pointAnimation?.keys[slot].curveWindow = old.curveWindow
+            }
+        } else {
+            layer.art = replacement
+            layer.bounds = replacement.bounds
+        }
+        var candidate = project
+        candidate.layers[idx] = layer
+        try ProjectFile.validate(candidate)
+        project = candidate
+        return changed.count
     }
 
     /// Error is Euclidean in layer-local design pixels, before skinning or

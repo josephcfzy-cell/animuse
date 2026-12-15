@@ -72,6 +72,21 @@ check(try ProjectFile.decode(JSONEncoder().encode(vm.project)) == vm.project)
 check(try vm.editPointGroup(layerID: layer.id, shape: 0, anchors:[],
     op:.affine(scale:Vec2(1,1),rotation:0,shear:.zero,offset:.zero),time:1,keyed:true) == 0)
 check(vm.project == saved)
+// Cross-shape affine must use a single pivot; separate per-shape
+// rotations would leave the distance between their centers unchanged.
+var multi = project
+let groupOp = PointGroupEdit.Operation.affine(scale:Vec2(2,2),rotation:0,shear:.zero,offset:.zero,pivot:Vec2(0,0))
+check(try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[0,1],operation:groupOp,time:1,keyed:true,in:&multi) > 0)
+let groupArt = multi.layer(layer.id)!.vectorArt(at:1)!
+equal(pos(groupArt,0,0),pos(art,0,0)*2)
+equal(pos(groupArt,1,1,.controlOut),pos(art,1,1,.controlOut)*2)
+check(groupArt.shapes[2] == witness)
+check(multi.layer(layer.id)!.art == art)
+let groupSaved = multi
+reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[0,0],operation:groupOp,time:1,keyed:true,in:&multi) }
+reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[999],operation:groupOp,time:1,keyed:true,in:&multi) }
+check(multi == groupSaved)
+check(try ProjectFile.decode(JSONEncoder().encode(multi)) == multi)
 let out = URL(fileURLWithPath: CommandLine.arguments[1],isDirectory:true)
 try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
 let pack = out.appendingPathComponent("Point-Group.animuse-pack")
