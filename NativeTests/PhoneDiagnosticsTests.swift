@@ -4,6 +4,25 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentReadsActualVectorGeometry() throws {
+        var project = Project(name:"Geometry")
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:10,minY:20,maxX:30,maxY:50)))])
+        let layer = Layer(name:"Tile",kind:.vector,art:art,bounds:art.bounds)
+        project.layers = [layer]
+        var stage = AnimationAgent.Stage(project:project,goal:"修改 Tile 的点",at:0)
+        let list = try StudioToolCall(id:"list",name:"inspect_geometry",arguments:["target":layer.id.uuidString,"shape":-1,"page":1])
+        XCTAssertEqual(stage.read(list)["total"] as? Int,1)
+        let pointCall = try StudioToolCall(id:"points",name:"inspect_geometry",arguments:["target":"Tile","shape":0,"page":1])
+        let result = stage.read(pointCall)
+        let points = try XCTUnwrap(result["points"] as? [[String:Any]])
+        XCTAssertEqual(points.first?["command"] as? Int,0)
+        XCTAssertEqual(points.first?["x"] as? Double,10)
+        XCTAssertEqual(points.first?["y"] as? Double,20)
+        XCTAssertEqual(stage.draft,project)
+        let missing = try StudioToolCall(id:"bad",name:"inspect_geometry",arguments:["target":"Tile","shape":8,"page":1])
+        XCTAssertEqual(stage.read(missing)["ok"] as? Bool,false)
+    }
+
     func testAgentDiscoveryAndCommitGate() throws {
         XCTAssertEqual(AnimationAgent.goal("Agent：画一只猫"), "画一只猫")
         XCTAssertEqual(AnimationAgent.goal("全自动: 跳舞"), "跳舞")
