@@ -172,7 +172,7 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(becomesTrue(timeout: 40) { undo.isEnabled }, "a chip runs its suggestion")
     }
 
-    func testReplyCardOpensTheLogAndClearEmptiesIt() {
+    func testSplitTranscriptClearEmptiesOnlyTheConversation() {
         let app = launch("-ui-test-open", "log")
         XCTAssertTrue(app.staticTexts["挥挥手，然后跳两下"].waitForExistence(timeout: 10))
         app.buttons["chat.expanded.menu"].tap()
@@ -186,8 +186,8 @@ final class ButtonSweepUITests: XCTestCase {
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
         XCTAssertTrue(becomesTrue { !app.staticTexts["挥挥手，然后跳两下"].exists }, "清空 empties the conversation")
-        app.buttons["关闭"].tap()
-        XCTAssertTrue(becomesTrue { !app.staticTexts["chat.expanded.title"].exists }, "关闭 leaves the log")
+        XCTAssertTrue(element("chat.transcript", in: app).exists)
+        XCTAssertTrue(element("chat.canvas", in: app).exists)
     }
 
     func testSettingsOpenTourAndToolsDoNotReplaceChat() {

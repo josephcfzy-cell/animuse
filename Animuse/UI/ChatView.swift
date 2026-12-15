@@ -23,6 +23,8 @@ struct ChatView: View {
     @State private var submitting = false
     @State private var submission: Task<Void, Never>?
     @FocusState private var inputFocused: Bool
+    @SceneStorage("animuse.chat.canvasFraction") private var canvasFraction = 0.55
+    @GestureState private var splitDrag: CGFloat = 0
 
     private var sending: Bool {
         vm.chatBusy || vm.isPlanning || vm.filmAgent.isRunning || attachments.isBusy
@@ -87,25 +89,71 @@ struct ChatView: View {
         .background(Theme.workspaceBackdrop.ignoresSafeArea())
     }
 
-    // Keep the original renderer mounted while reading or replying in chat.
-    // Both modes use the same composer, task, draft, attachments and submit lock.
+    // A single persistent renderer and composer. Only the proposed sizes
+    // change; scrolling a message never moves the split or hides the stage.
     private var workspaceMain: some View {
-        ZStack {
-            ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false }) {
-                chatActions
+        GeometryReader { space in
+            let handle: CGFloat = min(26, space.size.height)
+            let available = max(0, space.size.height - handle)
+            let base = boundedCanvasHeight(CGFloat(canvasFraction) * available, available: available)
+            let height = boundedCanvasHeight(base + splitDrag, available: available)
+            VStack(spacing: 0) {
+                ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false }) {
+                    chatActions
+                }
+                .frame(height: height)
+                .clipped()
+                splitHandle(height: handle, available: available, base: base)
+                SplitChatTranscript(block: { taskChangeBlock }, controls: taskStrip)
+                    .environmentObject(vm)
+                    .frame(height: max(0, available - height))
+                    .clipped()
             }
-            .opacity(vm.showChatLog ? 0 : 1)
-            .allowsHitTesting(!vm.showChatLog)
-            .accessibilityHidden(vm.showChatLog)
-            if vm.showChatLog {
-                ExpandedChatTranscript(block: { taskChangeBlock }, close: {
-                    inputFocused = false
-                    vm.showChatLog = false
-                }, tasks: {
-                    inputFocused = false
-                    showTasks = true
-                }, newTask: { _ = startTask() })
-                .environmentObject(vm)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    // On a small keyboard-constrained viewport, scale both minimums down
+    // instead of exceeding its bounds. The stored fraction is not changed
+    // by transient keyboard or rotation geometry.
+    private func boundedCanvasHeight(_ proposed: CGFloat, available: CGFloat) -> CGFloat {
+        let minCanvas = min(144, available * 0.40)
+        let minChat = min(112, available * 0.45)
+        return min(max(proposed, minCanvas), max(minCanvas, available - minChat))
+    }
+
+    private func splitHandle(height: CGFloat, available: CGFloat, base: CGFloat) -> some View {
+        ZStack {
+            Rectangle().fill(Theme.panel.opacity(0.8))
+            Rectangle().fill(Theme.stroke).frame(height: 1)
+            Capsule().fill(Theme.secondary).frame(width: 42, height: 5)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Theme.card, in: Capsule())
+        }
+        .frame(height: height)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($splitDrag) { value, state, _ in
+                state = value.translation.height
+            }
+            .onEnded { value in
+                guard available > 0 else { return }
+                canvasFraction = Double(boundedCanvasHeight(base + value.translation.height, available: available) / available)
+            })
+        .onTapGesture(count: 2) { canvasFraction = 0.55 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("画布与对话分隔条")
+        .accessibilityIdentifier("chat.split.handle")
+        .accessibilityValue("\(Int((available > 0 ? base / available : 0.55) * 100))% 画布")
+        .accessibilityHint("上下拖动调整大小，双击恢复默认比例")
+        .accessibilityAdjustableAction { direction in
+            guard available > 0 else { return }
+            switch direction {
+            case .increment:
+                canvasFraction = Double(boundedCanvasHeight(base + available * 0.10, available: available) / available)
+            case .decrement:
+                canvasFraction = Double(boundedCanvasHeight(base - available * 0.10, available: available) / available)
+            @unknown default: break
             }
         }
     }
@@ -120,6 +168,16 @@ struct ChatView: View {
             // The optional tour is available in Settings; first launch goes directly to the canvas.
         }
         .onChange(of: vm.keyboardDismissRequest) { _, _ in inputFocused = false }
+        .onChange(of: vm.showChatLog, initial: true) { _, requested in
+            // Legacy "history" commands now enlarge the lower pane, not a sheet.
+            if requested {
+                canvasFraction = 0.36
+                vm.showChatLog = false
+            }
+        }
+        .onChange(of: vm.showsToolDrawer) { _, open in
+            if open { canvasFraction = max(canvasFraction, 0.74) }
+        }
         .onChange(of: vm.activeChatSessionID) { _, _ in
             inputFocused = false
             cancelVoice()
@@ -289,7 +347,7 @@ struct ChatView: View {
             Label("设置", systemImage: "gearshape")
         }.accessibilityIdentifier("chat.gearshape")
         Button { prepareMenuAction(); vm.showChatLog = true } label: {
-            Label("展开对话", systemImage:"bubble.left.and.bubble.right")
+            Label("放大对话区", systemImage:"bubble.left.and.bubble.right")
         }.accessibilityIdentifier("chat.history")
         StudioDirectoryButton(draft:$vm.chatDraft) {
             prepareMenuAction()
@@ -365,18 +423,8 @@ struct ChatView: View {
     }
 
     private var taskStrip: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             taskPicker(compact: false)
-            Button { vm.showChatLog = true } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.accent)
-            .accessibilityLabel("展开对话")
-            .accessibilityIdentifier("chat.expand")
             Button { startTask() } label: {
                 Label("新建任务", systemImage: "square.and.pencil")
                     .lineLimit(1).frame(minWidth: 44, minHeight: 44)
@@ -390,14 +438,12 @@ struct ChatView: View {
             .accessibilityHint(taskChangeBlock ?? "新建独立对话，保留当前工程画布")
         }
         .font(.subheadline.weight(.medium))
-        .padding(.horizontal, 8)
     }
 
     private func bottomBar(height: CGFloat) -> some View {
         let compact = height < 500 || inputFocused || vm.showsToolDrawer
         let compressed = height < 225
         return VStack(spacing: compact ? 4 : 8) {
-            if !vm.showChatLog && !compact && !sending { taskStrip }
             feedback(compact: compact, compressed: compressed)
             if !attachments.isEmpty || attachments.isBusy {
                 ChatAttachmentStrip(draft: attachments)
@@ -411,8 +457,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
             if !vm.filmAgent.isRunning || !compressed {
-                composer(lineLimit: vm.showChatLog ? (compressed ? 2 : 6) : (compressed ? 1 : compact ? 3 : 5),
-                         compact: !vm.showChatLog && (compact || sending))
+                composer(lineLimit: compressed ? 1 : compact ? 3 : 6, compact: false)
                     .disabled(vm.filmAgent.isRunning)
             }
         }
@@ -453,21 +498,6 @@ struct ChatView: View {
             .animuseGlass()
         } else if let toast = vm.toast, !compressed {
             ToastView(text: toast, error: vm.toastIsError)
-        } else if !vm.showChatLog, vm.showReplyCard, let last = vm.chatMessages.last, last.role == .assistant, !compressed {
-            replyCard(last.text, lines: compact ? 3 : 6)
-        } else if !vm.showChatLog && !compact && vm.chatMessages.isEmpty && vm.chatDraft.isEmpty &&
-                    attachments.isEmpty && vm.previewScenario == nil && !voice.isListening {
-            Button {
-                vm.chatDraft = "做一段 6 秒的武松打虎动画短片"
-                inputFocused = true
-            } label: {
-                Label("试试：做一段 6 秒的武松打虎动画短片", systemImage: "sparkles")
-                    .font(.footnote).multilineTextAlignment(.leading)
-                    .foregroundStyle(Theme.secondary).frame(minHeight:44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chat.example")
-            .accessibilityHint("填入示例，不会自动发送")
         }
         if let url = vm.exportResult, !film.isRunning, url != film.outputURL, !inputFocused,
            !compressed, vm.exportProgress == nil {
@@ -538,23 +568,6 @@ struct ChatView: View {
         }
         .padding(5)
         .animuseGlass(cornerRadius: 27)
-    }
-
-    private func replyCard(_ text: String, lines: Int) -> some View {
-        Button { vm.showChatLog = true } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "sparkles").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent).padding(.top, 2)
-                Text(text).font(.footnote).foregroundStyle(Theme.text).multilineTextAlignment(.leading).lineLimit(lines)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up").font(.caption2).foregroundStyle(Theme.secondary)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("展开完整对话，可继续输入和发送")
-        .animuseGlass(cornerRadius: 18)
     }
 
     // MARK: Voice
@@ -1085,15 +1098,12 @@ private struct ChatTaskSheet: View {
     }
 }
 
-/// Large live conversation surface. It never owns another text field or
-/// submission task: the workspace composer remains mounted below it.
-private struct ExpandedChatTranscript: View {
+/// Always-visible lower conversation pane, sharing the workspace composer.
+private struct SplitChatTranscript<Controls: View>: View {
     @EnvironmentObject private var vm: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let block: () -> String?
-    let close: () -> Void
-    let tasks: () -> Void
-    let newTask: () -> Void
+    let controls: Controls
     @State private var clearing: UUID?
     @State private var clearFailure: String?
     @State private var followsLatest = true
@@ -1102,11 +1112,12 @@ private struct ExpandedChatTranscript: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider2()
+            Rectangle().fill(Theme.stroke).frame(height: 1)
             transcript
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.workspaceBackdrop.ignoresSafeArea())
+        .accessibilityIdentifier("chat.split.transcript")
+        .background(Theme.panelBackdrop)
         .alert("清空当前任务？", isPresented: Binding(
             get: { clearing != nil }, set: { if !$0 { clearing = nil } }
         ), presenting: clearing) { id in
@@ -1122,35 +1133,20 @@ private struct ExpandedChatTranscript: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Button(action: close) {
-                Image(systemName: "chevron.down")
-                    .frame(width: 44, height: 44)
-                    .animuseGlass()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
-            .accessibilityHint("返回动画画布")
-            VStack(alignment: .leading, spacing: 2) {
-                Text("对话").font(.headline)
-                    .accessibilityIdentifier("chat.expanded.title")
-                Text(vm.activeChatSessionTitle).font(.caption)
-                    .foregroundStyle(Theme.secondary).lineLimit(1)
-                    .accessibilityIdentifier("chat.history.title")
-            }
-            Spacer(minLength: 0)
+            controls
             Menu {
-                Button("切换任务", action: tasks).disabled(block() != nil)
-                Button("新建任务", action: newTask).disabled(block() != nil)
                 Button("清空", role: .destructive) { clearing = vm.activeChatSessionID }
                     .disabled(block() != nil || (vm.chatMessages.isEmpty && vm.chatDraft.isEmpty))
             } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44).animuseGlass()
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("对话管理")
             .accessibilityIdentifier("chat.expanded.menu")
         }
         .foregroundStyle(Theme.text)
-        .padding(.horizontal, 12).padding(.vertical, 6)
+        .padding(.horizontal, 12)
     }
 
     private var transcript: some View {
