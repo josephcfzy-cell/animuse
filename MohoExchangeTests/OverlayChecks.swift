@@ -394,7 +394,11 @@ private func overlayOrderEndChecks() throws {
     rejectProject { swapSlots(&$0,0,5) } // spans a group
     rejectProject { swapSlots(&$0,3,4); $0.layers[4].parentID = nil }
     rejectProject { $0.duration = 3.5 }
-    rejectProject { $0.duration = 120.0+1/24.0 }
+    var longTail = base
+    try longTail.extendProduction(frames:600*24)
+    let extended = try MohoOverlay.preview(longTail,original:original)
+    near(extended.output.preview.project.duration,600)
+    rejectProject { $0.duration = 600.0+1/24.0 }
     rejectProject { $0.duration = 4.0001 }
     rejectProject { swapSlots(&$0,3,4); $0.layers[3].pivot = .zero }
     let alternate = work.appendingPathComponent("Dependency.mohoproj")

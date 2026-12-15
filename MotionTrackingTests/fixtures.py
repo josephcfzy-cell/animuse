@@ -105,3 +105,11 @@ for i in range(8):
                 for u in range(-8,9):
                     pixels[(y+v)*w+x+u] = 24+(u*31+v*13+u*v*57+(j*32+17)*(v*v-u*3+v*7))%202
         (out/f"multi-{drift}-{i}.png").write_bytes(png(w,h,pixels))
+
+# A reproducible textured rigid plane translated exactly one pixel per exposure.
+import random
+rng = random.Random(1234)
+plane = [rng.randrange(256) for _ in range(128 * 100)]
+for i in range(4):
+    pixels = [plane[y*128 + ((x-i) % 128)] for y in range(100) for x in range(128)]
+    (out / ("grid-%d.png" % i)).write_bytes(png(128,100,pixels))

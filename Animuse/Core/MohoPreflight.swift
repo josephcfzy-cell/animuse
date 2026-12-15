@@ -4,6 +4,16 @@ import Foundation
 /// and the chat inspection. No URL, attachment, script, upload or device API.
 /// A zero count is not a certificate of third-party compatibility.
 enum MohoPreflight {
+    /// Count actual pictures, including a final partial picture at 1001 rates.
+    /// Individual action, sample, byte and work budgets are still enforced.
+    static let exchangeSeconds = 600
+    static func exchangeFrames(_ project:Project) -> Int? {
+        let clock = project.frameClock
+        guard let count = clock.count(seconds:project.duration),
+              let maximum = clock.count(seconds:Double(exchangeSeconds)),
+              count <= maximum else { return nil }
+        return count
+    }
     enum Level: String, Codable { case omitted, approximation, limit }
     struct Finding: Codable, Hashable {
         let code: String
@@ -128,7 +138,7 @@ enum MohoPreflight {
         let history = sourceReview(p)?.summary ?? ""
         return head + history + "已记录原件指纹。范围：\(scope.count) 层（含键 \(keyed)，切换 \(switches)，跟随路径 \(paths)）。"
             + "可核对纯色或透明底色、图层变换、显隐、切换曝光、跟随进度、本地静态描边、骨骼主轨、原骨架内逐点绑定和柔性骨组。共享锚点须一致。这里只统计候选，不判断是否已修改。"
-            + "可先说「调整层序 层名 上移」或「延长片长 264帧」（新总帧数）。仅限同级普通矢量调序、原帧率（整数或 23.976 / 29.97 / 59.94）延长至 120 秒内；回写时另查源文件依赖。"
+            + "可先说「调整层序 层名 上移」或「延长片长 264帧」（新总帧数）。仅限同级普通矢量调序、原帧率（整数或 23.976 / 29.97 / 59.94）延长至 \(exchangeSeconds) 秒内；回写时另查源文件依赖。"
             + "要编辑矢量节点，可说「第24帧 矢量点 导线 0:1 入柄 偏移 0,26」（帧、形状、命令均从 0 开始）。保留首帧和原拓扑，回写只支持可表达的原生锚点与切线。"
             + "请打开 Moho 工程交换，重选同一原件并核对整份差异。保留原文件中的隐藏数据，不支持的改动会中止；只能另存副本。"
     }
@@ -150,7 +160,7 @@ enum MohoPreflight {
         }
         issue(.limit,"liveBucket","联动填色需固定后再新建交换副本，不支持原件回写",layers { $0.art?.hasBucketRegions == true })
         if p.canvasWidth > 8192 || p.canvasHeight > 8192 || p.fps > 120 ||
-            p.duration > 120 || p.layers.count > 1024 || p.bones.count > 512 ||
+            exchangeFrames(p) == nil || p.layers.count > 1024 || p.bones.count > 512 ||
             p.actionList.count > 256 || p.markersList.count > 4095 {
             issue(.limit,"documentLimits","工程尺寸、时长、帧率或数量超限",1)
         }

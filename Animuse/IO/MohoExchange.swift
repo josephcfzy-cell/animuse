@@ -45,7 +45,7 @@ enum MohoExchange {
         case limit, format, container, inflate, malformed, empty, changed, compositeMatte
         var errorDescription: String? {
             switch self {
-            case .limit: return "超出安全限制：文件 32 MiB、工程 JSON 16 MiB、画布 8192、时长 120 秒，或几何/关键帧过多。"
+            case .limit: return "超出安全限制：文件 32 MiB、工程 JSON 16 MiB、画布 8192、时长 \(MohoPreflight.exchangeSeconds) 秒（按完整画格计），或几何/关键帧过多。"
             case .format: return "请选择 Moho 12 及之后的 .moho 或 Project.mohoproj。暂不读取 .anme。"
             case .container: return "工程压缩包损坏、加密或缺少唯一的 Project.mohoproj。"
             case .inflate: return "工程压缩数据无效或当前环境不支持 DEFLATE。"

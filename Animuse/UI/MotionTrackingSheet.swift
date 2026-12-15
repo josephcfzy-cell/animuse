@@ -72,6 +72,12 @@ struct MotionTrackingSheet: View {
                                     }
                                 }
                                 if seed != nil && proposal == nil && job == nil {
+                                    if twoPoints && second != nil {
+                                        Button("撤销上一个点") {
+                                            if more.isEmpty { second = nil } else { more.removeLast() }
+                                            failure = nil
+                                        }
+                                    }
                                     Button("清除选点") { seed = nil; second = nil; more = []; failure = nil }
                                 }
                             }
@@ -89,7 +95,7 @@ struct MotionTrackingSheet: View {
                     if let failure {
                         Text(failure).foregroundStyle(.red).accessibilityIdentifier("tracking.failure")
                     }
-                    Text("单点测平移，2–8 点可测旋转和等比缩放。多点须在同一刚体上。最多 180 张。没有足够纹理、目标出画或多处相似时会停止。参考素材只在本机分析，不会传给模型。")
+                    Text("单点测平移，2–\(MotionTracking.markerLimit) 点可测旋转和等比缩放。多点须在同一刚体上。最多 180 张。没有足够纹理、目标出画或多处相似时会停止。参考素材只在本机分析，不会传给模型。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -140,7 +146,7 @@ struct MotionTrackingSheet: View {
             }.pickerStyle(.segmented)
             Toggle("多点旋转与缩放", isOn: $twoPoints).accessibilityIdentifier("tracking.pair")
             if twoPoints {
-                Stepper("参与拟合的点数  \(pointCount)",value:$pointCount,in:2...8)
+                Stepper("参与拟合的点数  \(pointCount)",value:$pointCount,in:2...MotionTracking.markerLimit)
                     .accessibilityIdentifier("tracking.count")
                 Text("依次点选，任意两点至少相距 12 分析像素。贴附以第一点为准，额外点参与旋转和缩放。").font(.footnote)
             }

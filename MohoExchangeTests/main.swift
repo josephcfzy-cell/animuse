@@ -181,8 +181,26 @@ func boundaryTests() throws {
     for url in bad { rejected { _ = try MohoExchange.load(url) } }
     rejected { _ = try MohoExchange.encode(Project()) }
     var p = try paperFlight()
-    p.duration = 121
-    rejected { _ = try MohoExchange.encode(p) }
+    for seconds in [119,120,121,600] {
+        p.duration = Double(seconds)
+        let written = try MohoExchange.encode(p)
+        let reopened = try MohoExchange.decode(written.bytes,name:"long").project
+        near(reopened.duration,p.duration)
+        check(!MohoPreflight.inspect(reopened).findings.contains { $0.code == "documentLimits" })
+    }
+    for rate in [24000,30000,60000] {
+        try p.setFrameRate(numerator:rate,denominator:1001)
+        p.duration = 600
+        let frames = Int(ceil(600 * Double(rate) / 1001))
+        let first = try MohoExchange.encode(p).preview.project
+        near(first.duration,p.frameClock.seconds(frames))
+        let second = try MohoExchange.encode(first).preview.project
+        near(second.duration,first.duration)
+        p.duration = p.frameClock.seconds(frames+1)
+        check(MohoPreflight.inspect(p).findings.contains { $0.code == "documentLimits" })
+        rejected { _ = try MohoExchange.encode(p) }
+    }
+    print("PASS W06 sparse long-document exchange, 119/120/121/600 s and 3 fractional boundaries")
     print("PASS deflated ZIP + raw JSON + nonzero Data slice + ignored scripts/links + \(bad.count+2) rejection paths")
 }
 

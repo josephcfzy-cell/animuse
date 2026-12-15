@@ -149,6 +149,26 @@ struct TrackingAcceptance {
         rejection(bad,source,target,label: "smart driver",reason: "driver")
         print("PASS real PNG -> NCC -> follow / pin / stabilize; 48 poses, 24–240 fps; rejected ambiguous and occluded frames")
         do {
+            var (grid,src,dst) = try project(count:4)
+            for i in 0..<4 { grid.assets[i].pngBase64 = try png("grid-\(i)") }
+            var seeds = [Vec2]()
+            for y in 0..<4 {
+                for x in 0..<8 { seeds.append(Vec2(Double(12+x*14)/128,Double(18+y*20)/100)) }
+            }
+            let raw = seeds.map { "\($0.x),\($0.y)" }.joined(separator:"+")
+            let prompt = "多点跟踪 序列 " + raw + " 到 星星 剔除单点"
+            guard let parsed32 = StudioProduction.multiCommand(prompt) else { fatalError("32-point parser") }
+            check(StudioProduction.matchesSeed(parsed32,prompt:prompt) && StudioProduction.extras(parsed32.text) == Array(seeds.dropFirst(2)),"32 user-provided anchors retained")
+            check(StudioProduction.multiCommand("多点跟踪 序列 " + raw + "+0.1,0.1 到 星星") == nil,"33 anchors rejected")
+            let gridFit = try MotionTracking.prepare(sourceID:src,targetID:dst,seed:seeds[0],
+                secondSeed:seeds[1],extraSeeds:Array(seeds.dropFirst(2)),rejectOne:true,in:grid)
+            check(gridFit.samples.count == 4 && gridFit.samples.allSatisfy { $0.extraUV.count == 30 && !$0.estimated && $0.fitError < 0.01 },"32 anchors measured on the PNG sequence")
+            check(abs((gridFit.project.layer(dst)?.anim.x.keys.last?.value ?? -1) - 3) < 0.01,"32-point translation")
+            var noisy = seeds
+            noisy[30] += Vec2(0.2,0.1)
+            let robust = try MotionTracking.consensus(seeds,noisy,weights:Array(repeating:1,count:32),pixels:Vec2(128,100),at:1)
+            check(robust.excluded == 30 && robust.worst < 1e-8,"unique outlier recovery on 32 anchors")
+            print("PASS L23: 32 measured PNG markers, original seed validation and single-outlier consensus")
             let basis = [Vec2(10,12),Vec2(72,7),Vec2(15,88),Vec2(61,60)]
             let moved = basis.map { $0.rotated(by:0.47)*1.4 + Vec2(17,-9) }
             let fit = try MotionTracking.similarity(basis,moved,weights:[1,0.1,0.91,0.8],pixels:Vec2(1,1),at:1)

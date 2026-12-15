@@ -20,7 +20,7 @@ enum StudioProduction {
     - liquid_move: target vector layer, from=shape index, moveX/moveY in local pixels, scaleX=uniform scale. shape key and start=relative seconds to key the whole operand; shape source edits unkeyed source geometry at start 0. For existing blend/add/subtract/intersect only: shape radius with value (blend 1..128, others 0..128) at start, ease linear|easeIn|easeOut|easeInOut. Explicit deletion only: removeRadius at start deletes one key; clearRadius at 0 removes all radius keys. Reinspect indices after a mode change: clip and intersect move above constructive operands.
     - channel_mute: shape bone|layer|camera, target exact name (camera for camera), switchTo scalar channel rotation|x|y|scaleX|scaleY|opacity|zoom|focus, layer switchIndex (drawing switch or cel; mute holds setup child including referenced animation), or active 3D camera channels yaw|pitch|roll|orbitYaw|orbitPitch|dolly|fov, hint mute|unmute. Requires authored keys or placed switch animation.
     - key_label: same shape/target/switchTo, from=absolute seconds of an existing key, hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear. Color metadata only. Never round to a nearby key.
-    - track_motion: standalone, target=unbound static layer; switchTo=existing imported sequence. from,to=explicit user-given x,y normalized point strictly inside first image (top-left 0,0). If no point, ask; never invent a point or track. One point bakes position keys. For a pair of user-given points include second normalized x,y as moveX,moveY and bake rotation and uniform scale too. For 3..8 markers use only exact 多点跟踪 / 多点贴附 / 多点稳像, first two as above, text contains remaining markers as space-separated x,y pairs, e.g. 0.6,0.8 0.4,0.7. Never omit or guess an anchor. shape follow (default offsets), pin (attach pivot) or stabilize (inverse motion on sequence itself; target=switchTo). Pin or stabilize only if explicitly requested. value=0 by default (strict; abort on any loss). Only when user explicitly appends “遮挡补间最多N张” set value=N (1..8, integer exposure count per gap); never choose this on their behalf or retry on failure. Estimated frames use orange keys. Only for the explicit suffix 剔除单点 and 4..8 anchors set hint rejectOne to discard at most one uniquely inconsistent match per exposure.
+    - track_motion: standalone, target=unbound static layer; switchTo=existing imported sequence. from,to=explicit user-given x,y normalized point strictly inside first image (top-left 0,0). If no point, ask; never invent a point or track. One point bakes position keys. For a pair of user-given points include second normalized x,y as moveX,moveY and bake rotation and uniform scale too. For 3..\(MotionTracking.markerLimit) markers use only exact 多点跟踪 / 多点贴附 / 多点稳像, first two as above, text contains remaining markers as space-separated x,y pairs, e.g. 0.6,0.8 0.4,0.7. Never omit or guess an anchor. shape follow (default offsets), pin (attach pivot) or stabilize (inverse motion on sequence itself; target=switchTo). Pin or stabilize only if explicitly requested. value=0 by default (strict; abort on any loss). Only when user explicitly appends “遮挡补间最多N张” set value=N (1..8, integer exposure count per gap); never choose this on their behalf or retry on failure. Estimated frames use orange keys. Only for the explicit suffix 剔除单点 and 4..\(MotionTracking.markerLimit) anchors set hint rejectOne to discard at most one uniquely inconsistent match per exposure.
     - inspect_stage: read-only, standalone; shape \(StudioDiscovery.inspectionNames.joined(separator:"|")). For layer use target name. For bucket use target vector layer and explicit x,y local seed only. Never mix inspection with edits or imports.
     - For a requested local frame check use inspect_stage shape=picture_qc, explicit integer from/to (inclusive, zero-based, <=360 frames). target empty for numbered shot markers, "none" for no cuts, or ascending comma-separated first frames of new shots. No file or pixel payload. Requires a local tap. picture_result is local readback. QC14 hints, when explicitly shared, are measurements for review, not proof of intent or verified errors.
     - export: standalone for sequences. shape exr|png, target srgb (default) or p3, EXR also acescg|rec2020|gamma (srgb means linear Rec.709; gamma only for explicit nonlinear sRGB), PNG also untagged. text allComps ONLY for all saved layer comps, text range or rangeComps for explicit 范围0到12帧 suffix with required from and to inclusive frame endpoints, hint float32 only for EXR full float; EXR switchTo zip (default)|zips|none|piz|pxr24|b44 ONLY when explicitly requested (PXR24 lossy for FLOAT, B44 lossy for HALF); EXR side backplate ONLY for explicitly requested linear floating point backplate (not gamma): human picks a local EXR, no paths; PNG hint png16 for 16-bit sequences, hint still for a single transparent PNG at the playhead (not allComps). Human must confirm before rendering. import shape exr asks user to select one local file.
@@ -50,7 +50,7 @@ enum StudioProduction {
         guard (timed ? (0...600).contains(a.start) : a.start == 0), a.repeatCount == 1, !a.target.isEmpty, a.svg.isEmpty,
               a.target.utf8.count <= (["x_sheet", "copy_sheet"].contains(a.preset) ? 4096 : 512),
               a.switchTo.utf8.count <= 512, a.hint.utf8.count <= 32,
-              a.text.utf8.count <= (a.preset == "liquid_polygon" ? 4096 : (a.preset == "track_motion" ? 256 : 0)),
+              a.text.utf8.count <= (a.preset == "liquid_polygon" ? 4096 : (a.preset == "track_motion" ? 960 : 0)),
               !a.target.contains("://"), !a.switchTo.contains("://"),
               a.from.isFinite, a.to.isFinite, a.value.isFinite else { return false }
         switch a.preset {
@@ -277,9 +277,9 @@ enum StudioProduction {
 
     static func extras(_ text:String) -> [Vec2]? {
         if text.isEmpty { return [] }
-        guard text.utf8.count <= 256 else { return nil }
+        guard text.utf8.count <= 960 else { return nil }
         let parts = text.split(separator:" ",omittingEmptySubsequences:false)
-        guard (1...6).contains(parts.count) else { return nil }
+        guard (1...(MotionTracking.markerLimit-2)).contains(parts.count) else { return nil }
         var result = [Vec2]()
         for part in parts {
             guard let m = StudioPhrases.match(#"((?:0)?\.\d{1,12}),((?:0)?\.\d{1,12})"#,String(part)),
@@ -294,12 +294,12 @@ enum StudioProduction {
     static func multiCommand(_ prompt:String) -> ActionSpec? {
         let name = #"([\p{Han}A-Za-z0-9_.·#-]{1,80})"#
         let tail = #"(?:\s+遮挡补间最多\s*([1-8])\s*张)?(?:\s+(剔除单点))?"#
-        let points = #"([0-9.,，+ ]{11,300})"#
+        let points = #"([0-9.,，+ ]{11,1024})"#
         let pattern = #"(多点跟踪|多点贴附|多点稳像)\s+"# + name + #"\s+"# + points + #"(?:\s*(?:到|至)\s*"# + name + #")?"# + tail
         guard let m = StudioPhrases.match(pattern,prompt), (m[1] == "多点稳像") == m[4].isEmpty else { return nil }
         let parts = m[3].replacingOccurrences(of:"，",with:",").split(separator:"+",omittingEmptySubsequences:false)
             .map { $0.trimmingCharacters(in:.whitespaces) }
-        guard (3...8).contains(parts.count), let first = extras(parts[0]), first.count == 1,
+        guard (3...MotionTracking.markerLimit).contains(parts.count), let first = extras(parts[0]), first.count == 1,
               let next = extras(parts[1]), next.count == 1,
               !parts.contains(where:{ $0.isEmpty || $0.contains(" ") }) else { return nil }
         var a = ActionSpec()

@@ -65,8 +65,7 @@ final class MohoReader {
               let fps = data["fps"] as? Double, let start = data["start_frame"] as? Int,
               let end = data["end_frame"] as? Int, let layers = doc["layers"] as? [Obj] else { throw Problem.malformed }
         guard (1...8192).contains(w), (1...8192).contains(h), (1...120).contains(fps),
-              (0...1_000_000).contains(start), (start...1_000_000).contains(end),
-              end - start < 120 * Int(fps.rounded()) else { throw Problem.limit }
+              (0...1_000_000).contains(start), (start...1_000_000).contains(end) else { throw Problem.limit }
         first = start; last = end
         project.name = label(["name": name], "Moho")
         project.canvasWidth = Double(w); project.canvasHeight = Double(h)
@@ -80,6 +79,7 @@ final class MohoReader {
             if fps != Double(project.fps) { notes.insert("帧率已取整为 \(project.fps) fps，保留帧号。") }
         }
         project.duration = seconds(end+1)
+        guard MohoPreflight.exchangeFrames(project) == end-start+1 else { throw Problem.limit }
         if version > 1045 { notes.insert("比已测样本更新的版本；只读取可识别字段。") }
         if let color = data["back_color"] as? Obj {
             project.backgroundHex = try Self.color(color, divisor: 255)

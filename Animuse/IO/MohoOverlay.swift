@@ -23,7 +23,7 @@ final class MohoOverlay {
             case .structure: return "源图层、骨架、画布或时间范围已改变，无法逐项对应。"
             case .dependency: return "所改轨道有偏时、翻转、引用、静音、活动深度、物理模拟或其他依赖，不能安全回写。"
             case .budget: return "改动超过写回上限。请减少同时修改的轨道或帧数。"
-            case .time: return "请保留原帧率并使用整帧键。支持整数帧率和 23.976、29.97、59.94。片尾可延长至 120 秒，不能缩短、变速或改第 0 帧。"
+            case .time: return "请保留原帧率并使用整帧键。支持整数帧率和 23.976、29.97、59.94。片尾可延长至 \(MohoPreflight.exchangeSeconds) 秒，不能缩短、变速或改第 0 帧。"
             case .order: return "只可重排同一父级内连续的普通矢量层。请检查切换层、遮罩、排序动画、外部引用或物理依赖。"
             case .tail: return "原件含片尾以外的键、固定回放范围、外部素材、物理或其他时间依赖，不能安全延长。请在桌面端核对。"
             case .geometry: return "当前节点动画不能按原路径回写。请保留首个可见帧、原拓扑和共享锚点，并核对共用控制柄或退化曲线。"
@@ -68,8 +68,7 @@ final class MohoOverlay {
         guard let settings = doc["project_data"] as? Obj, let a = Self.integer(settings["start_frame"]),
               let b = Self.integer(settings["end_frame"]), (1...1_000_000).contains(a), a <= b,
               Self.matchesClock(settings["fps"],project.frameClock),
-              project.duration > 0, project.duration <= 120 else { throw Failure.time }
-        guard let count = project.frameClock.count(seconds:project.duration),
+              let count = MohoPreflight.exchangeFrames(project),
               count >= b-a+1, a+count-1 <= 1_000_000, project.frameClock.seconds(count) == project.duration
         else { throw Failure.time }
         p = project; start = a; sourceEnd = b; end = a+count-1

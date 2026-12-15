@@ -4,6 +4,7 @@ import Foundation
 /// tracks. Analysis and publication are separate so failures cannot leave a partial path.
 enum MotionTracking {
     static let limit = 180
+    static let markerLimit = 32
     static let recoveryLimit = 8
     enum Mode: String, CaseIterable {
         case follow, pin, stabilize
@@ -296,7 +297,7 @@ enum MotionTracking {
     }
     static func similarity(_ base:[Vec2], _ current:[Vec2], weights:[Double],
                            pixels:Vec2, at frame:Int) throws -> Fit {
-        guard (3...8).contains(base.count), current.count == base.count, weights.count == base.count,
+        guard (3...markerLimit).contains(base.count), current.count == base.count, weights.count == base.count,
               weights.allSatisfy({ (0.01...1).contains($0) }),
               pixels.x > 0, pixels.y > 0 else { throw Problem.baseline }
         let total = weights.reduce(0,+)
@@ -329,7 +330,7 @@ enum MotionTracking {
     /// Retain all anchors by default. Only an explicit opt-in with at least
     /// four observations can omit a single uniquely inconsistent match.
     static func consensus(_ base:[Vec2],_ current:[Vec2],weights:[Double],pixels:Vec2,at frame:Int) throws -> Fit {
-        guard (4...8).contains(base.count), current.count == base.count, weights.count == base.count,
+        guard (4...markerLimit).contains(base.count), current.count == base.count, weights.count == base.count,
               pixels.x > 0, pixels.y > 0, weights.allSatisfy({ (0.01...1).contains($0) }) else { throw Problem.baseline }
         if let full = try? similarity(base,current,weights:weights,pixels:pixels,at:frame) { return full }
         var candidate:Fit?
@@ -353,7 +354,7 @@ enum MotionTracking {
                         secondSeed: Vec2? = nil, maxGap: Int = 0,
                         extraSeeds:[Vec2] = [], rejectOne:Bool = false, in p: Project) throws -> Preview {
         guard !rejectOne || extraSeeds.count >= 2 else { throw Problem.seed }
-        guard extraSeeds.count <= 6, extraSeeds.isEmpty || secondSeed != nil else { throw Problem.seed }
+        guard extraSeeds.count <= markerLimit-2, extraSeeds.isEmpty || secondSeed != nil else { throw Problem.seed }
         let seeds = [seed] + (secondSeed.map { [$0] } ?? []) + extraSeeds
         guard seeds.allSatisfy({ $0.x > 0 && $0.y > 0 && $0.x < 1 && $0.y < 1 }) else { throw Problem.seed }
         var additional = extraSeeds.map { Trace(seed:$0,maxGap:maxGap) }

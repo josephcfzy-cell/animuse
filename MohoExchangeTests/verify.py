@@ -86,7 +86,7 @@ for k in ("mime", "point", "cycle", "keys", "repeat", "duration", "none", "unsup
     if k == "repeat":
         case["layers"].append(l)
     if k == "duration":
-        case["project_data"]["end_frame"] = 24 * 121
+        case["project_data"]["end_frame"] = 24 * 600 + 1
     if k == "none":
         case["layers"] = []
     if k == "unsupported":

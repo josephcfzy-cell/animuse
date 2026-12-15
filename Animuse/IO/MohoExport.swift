@@ -29,9 +29,9 @@ final class MohoWriter {
 
     func build() throws -> Obj {
         guard (1...8192).contains(p.canvasWidth), (1...8192).contains(p.canvasHeight),
-              p.fps <= 120, p.duration <= 120, p.layers.count <= 1024, p.bones.count <= 512,
+              p.fps <= 120, let pictures = MohoPreflight.exchangeFrames(p), p.layers.count <= 1024, p.bones.count <= 512,
               p.markersList.count <= 4095 else { throw Problem.limit }
-        end = max(1, Int(ceil(p.duration * p.frameRate - 1e-8)))
+        end = pictures
         if p.audio != nil || p.audioArrangement != nil || !p.assets.isEmpty {
             notes.insert("不嵌入音频、图像或其他外部素材。")
         }
