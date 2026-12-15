@@ -102,10 +102,10 @@ struct DirectorRequest: Identifiable {
                 "preview only", "don't export", "do not export", "no export", "don't render", "do not render"].contains(where:s.contains)
     }
 
-    static func length(_ text:String, fallback:Int = 12) -> Int {
+    static func length(_ text:String, fallback:Int = 12, maximum:Int = 30) -> Int {
         guard let range = text.range(of:#"(?<![\d.])\d{1,3}(?=\s*(秒|s\b|seconds?\b))"#,options:[.regularExpression,.caseInsensitive]),
               let n = Int(text[range]) else { return fallback }
-        return min(30,max(6,n))
+        return min(maximum,max(6,n))
     }
 
     static func conflict(_ shape:String, with text:String) -> Bool {
@@ -178,7 +178,7 @@ struct DirectorBoard: Codable, Equatable {
     var shots:[Shot]
 
     static let lenses = ["全景","推进","双人","主角","对手","拉远"]
-    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬"]
+    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住"]
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
         Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),
@@ -206,7 +206,7 @@ struct DirectorBoard: Codable, Equatable {
     /// actor or out-of-range value is ambiguous; leave it to strict validation.
     /// Manual edits, imported boards, and stage compilation always stay strict.
     func spacingForGeneration() -> (board:Self, corrected:[Int]) {
-        guard (2...3).contains(cast.count), (3...8).contains(shots.count) else { return (self,[]) }
+        guard (2...3).contains(cast.count), (3...24).contains(shots.count) else { return (self,[]) }
         var board = self
         var corrected: [Int] = []
         for (i,shot) in shots.enumerated() {
@@ -248,7 +248,7 @@ struct DirectorBoard: Codable, Equatable {
         }
         guard valid(title,48), Self.settings.contains(setting), (1...3).contains(cast.count),
               Set(cast.map(\.name)).count == cast.count, cast.allSatisfy({ valid($0.name,22) && valid($0.design,180) }),
-              (3...8).contains(shots.count) else { throw DirectionFailure("片名、场景、角色或镜头数不合规，请重新规划。") }
+              (3...(FilmAgentStory.storyBody(brief) == nil ? 8 : 24)).contains(shots.count) else { throw DirectionFailure("片名、场景、角色或镜头数不合规，请重新规划。") }
         let names = cast.map(\.name).joined(separator:" ").lowercased()
         let input = brief.lowercased()
         if (input.contains("武松") && !names.contains("武松")) ||
@@ -279,6 +279,12 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if s.moves.contains("抛出") || s.moves.contains("接住") {
+                guard s.prop != nil, s.moves.filter({ $0 == "抛出" }).count == 1,
+                      s.moves.filter({ $0 == "接住" }).count == 1, s.lens == "全景" else {
+                    throw DirectionFailure("传递道具需要全景、一个道具及一对抛出与接住动作。")
+                }
+            }
             guard s.end.count == cast.count else {
                 throw DirectionFailure("\(shot) 的站位 end 需要 \(cast.count) 个整数，特写也须保留全部角色，如 \(sample)。")
             }
@@ -300,13 +306,14 @@ struct DirectorBoard: Codable, Equatable {
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
 
     /// All cuts land on integer frames. At 24 fps each frame equals 2,000 stereo samples per channel.
     func music(_ seconds:Int) throws -> AudioArrangement {
-        guard (6...30).contains(seconds), (3...8).contains(shots.count), shots.allSatisfy({(1...8).contains($0.weight)}) else {
+        guard (6...60).contains(seconds), (3...24).contains(shots.count), shots.count <= seconds*2, shots.allSatisfy({(1...8).contains($0.weight)}) else {
             throw DirectionFailure("配乐时长与分镜不符。")
         }
         let bed = AudioArrangement.Score(kind:.strings,bpm:72,root:57,frames:seconds*48000,duck:0.4)
@@ -314,7 +321,7 @@ struct DirectorBoard: Codable, Equatable {
         for (i,range) in cuts(seconds).enumerated() {
             let fast = shots[i].moves.contains { ["反击","扑跃","闪避"].contains($0) }
             let cue = AudioArrangement.Score(kind:fast ? .pulse : .felt,bpm:fast ? 132 : 72,
-                root:fast ? 69 : [57,60,62,64,67,69,64,62][i],frames:range.count*2000,duck:0.5)
+                root:fast ? 69 : [57,60,62,64,67,69,64,62][i % 8],frames:range.count*2000,duck:0.5)
             let pan = Double(shots[i].end.first ?? 50)/160-0.3125
             clips.append(cue.makeClip(start:Double(range.lowerBound)/24,gain:fast ? 0.66 : 0.42,pan:pan))
         }

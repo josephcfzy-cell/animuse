@@ -179,6 +179,27 @@ enum StudioDirectory {
         return text
     }
 
+    /// ID-only proposals. Only include fixed recipes whose inputs are fully
+    /// specified by the title. The model cannot substitute an example index,
+    /// path, name, export range, share destination or a confirmation flag.
+    static let reviewable:[String:ActionSpec] = {
+        var result = single
+        let fixed:Set<String> = [
+            "desk.inspect","desk.view_read","desk.view_merge","desk.view_expand","desk.view_zero",
+            "desk.view_fit","desk.view_pause","desk.view_track_close","desk.guide_inspect",
+            "file.clone","file.window","file.pack","file.restore","file.celShelf",
+            "media.psd","media.svg","media.svgArt",
+            "output.mp4","output.gif","output.apng","output.webp","output.png","output.psd","output.exr",
+            "output.prores","output.proressilent","output.html","output.silent","output.cache","output.load"
+        ]
+        for item in items where fixed.contains(item.id) {
+            guard let request = handoff(item.prompt), request.id == item.id,
+                  let action = request.plan.actions.first else { continue }
+            result[item.id] = action
+        }
+        return result
+    }()
+
     /// Only local reports and a typed confirmation may be selected without
     /// arguments. Files, sensor activation, generated scripts and delivery
     /// cannot be supplied by this router.

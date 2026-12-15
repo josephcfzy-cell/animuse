@@ -148,7 +148,7 @@ struct ChainIKSheet: View {
         let active = tip.ikTargets(at:vm.currentTime)
         if !active.contains(where:{ $0.id == editingHandle }) { editingHandle = active.first?.id }
         let event = tip.ikChain?.cuts.first { abs($0.time-vm.currentTime) <= 1e-8 }
-        mixTargets = event?.targets ?? (active.count <= 8 ? active : Array(active.prefix(1)))
+        mixTargets = event?.targets ?? active
         // The editor accepts relative numbers. For an interpolated list the
         // tiny fading tails may be below the allowed authored minimum.
         if event == nil, let maxWeight = mixTargets.map(\.weight).max(), maxWeight > 0 {
@@ -322,10 +322,19 @@ struct ChainIKSheet: View {
         }
         return Section {
             DisclosureGroup("设置实时牵引与目标过渡") {
+                if mixTargets.count > IKChain.targetLimit {
+                    Text("过渡中的两组手柄共 \(mixTargets.count) 个。请到过渡结束帧再编辑，单组最多 \(IKChain.targetLimit) 个。")
+                        .foregroundStyle(.orange)
+                }
+                let sum = mixTargets.reduce(0.0) { $0+$1.weight }
                 ForEach(mixTargets) { row in
                     HStack {
                         Text(vm.project.bone(row.id)?.name ?? "缺失")
                         Spacer()
+                        if sum.isFinite && sum > 0 && row.weight > 0 {
+                            Text((row.weight/sum).formatted(.percent.precision(.fractionLength(1))))
+                                .font(.caption.monospacedDigit())
+                        }
                         TextField("相对权重",value:weight(row.id),format:.number.precision(.fractionLength(0...3)))
                             .textFieldStyle(.roundedBorder).keyboardType(.decimalPad).frame(maxWidth:88)
                             .accessibilityLabel((vm.project.bone(row.id)?.name ?? "手柄") + "的相对权重")
@@ -335,7 +344,7 @@ struct ChainIKSheet: View {
                         .buttonStyle(.borderless)
                     }
                 }
-                if mixTargets.count < 8 && !choices.isEmpty {
+                if mixTargets.count < IKChain.targetLimit && !choices.isEmpty {
                     Menu("加入已有独立手柄") {
                         ForEach(choices) { h in Button(h.name) { mixTargets.append(.init(id:h.id)) } }
                     }.accessibilityIdentifier("chainIK.addLiveTarget")

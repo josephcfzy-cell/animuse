@@ -11,6 +11,7 @@ enum FilmAgentStory {
 
     static func length(_ request: DirectorRequest) -> Int {
         let text = routingBrief(request.brief).lowercased()
+        let maximum = storyBody(request.brief) == nil ? 30 : 60
         if let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
             let value = String(text[range]).replacingOccurrences(of:"两",with:"二")
             let digits = Array("零一二三四五六七八九")
@@ -21,7 +22,7 @@ enum FilmAgentStory {
                 return digits.firstIndex(of:first)
             }
             if fields.count == 2, let a = digit(fields[0],empty:1), let b = digit(fields[1],empty:0) {
-                return min(30,max(6,10*a+b))
+                return min(maximum,max(6,10*a+b))
             }
             if let n = digit(value,empty:0) { return max(6,n) }
         }
@@ -33,7 +34,7 @@ enum FilmAgentStory {
             let spoken = plan.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
             fallback = max(fallback,2*silent + spoken)
         }
-        return min(30,max(6,DirectorRequest.length(text,fallback:fallback)))
+        return min(maximum,max(6,DirectorRequest.length(text,fallback:fallback,maximum:maximum)))
     }
 
     /// Inspect only the visual/control brief when dispatching a film. A line an
@@ -161,7 +162,8 @@ enum FilmAgentStory {
                 guard cue.startFrame < last, end <= last, end-cue.startFrame >= 12 else {
                     throw DirectionFailure("第 \(i+1) 句超出片长或与下一句重叠。请按时间顺序为每句留至少 0.5 秒。")
                 }
-                return .init(frames:cue.startFrame..<end,actor:cue.actor,text:cue.text)
+                let stop = speakingBeats.isEmpty ? end : min(end,cue.startFrame+30*24)
+                return .init(frames:cue.startFrame..<stop,actor:cue.actor,text:cue.text)
             }
         }
 
@@ -216,7 +218,7 @@ enum FilmAgentStory {
             let pattern = #"(^|[，,。；;！!？?\n])\s*([\p{L}\p{N}_·]{1,22}?)(?:说道|回答|说|问|答|喊)\s*[:：]?\s*(“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*")"#
             let regex = try NSRegularExpression(pattern:pattern)
             let matches = regex.matches(in:body,range:NSRange(body.startIndex...,in:body))
-            guard matches.count <= 6 else { throw cueExample }
+            guard matches.count <= 12 else { throw DirectionFailure("剧情成片每片最多 12 句对白。") }
             var visual = "", cursor = body.startIndex
             var lines:[Cue] = [], indices:[Int] = []
             for match in matches {
@@ -253,7 +255,7 @@ enum FilmAgentStory {
             }
             guard lines.isEmpty || !FilmAgentStory.muted(visual) else { throw DirectionFailure("静音和对白不能同时使用。") }
             let count = FilmAgentStory.storyBeats(visual).count
-            guard count > 0, count <= 8 else { throw DirectionFailure("剧情成片支持 1–8 镜，请将长故事分场制作。") }
+            guard count > 0, count <= 24 else { throw DirectionFailure("剧情成片支持 1–24 镜，请将长故事分场制作。") }
             return .init(story:"剧情成片：" + visual,cues:lines,speakingBeats:indices,beatCount:count)
         }
 
@@ -551,13 +553,19 @@ enum FilmAgentStory {
     /// A fallback director for local actors. Track actor positions across
     /// cuts. Do not let a verb in one sentence move every actor in the film.
     private static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
-        guard let body = storyBody(brief), !names.isEmpty else { return nil }
+        guard let body = storyBody(brief) else { return nil }
         var beats = storyBeats(body)
-        guard !beats.isEmpty, beats.count <= 8 else {
-            throw DirectionFailure("本机分镜支持 1–8 句剧情。长故事请分场制作。")
+        guard !beats.isEmpty, beats.count <= 24 else {
+            throw DirectionFailure("本机分镜支持 1–24 句剧情。长故事请分场制作。")
         }
         if beats.count == 1 { beats.insert("全景入画",at:0) }
         if beats.count == 2 { beats.append("拉远，定格") }
+        if names.isEmpty {
+            return beats.enumerated().map { i,beat in
+                .init(beat:String(beat.prefix(90)),lens:i == 0 ? "全景" : beat.contains("拉远") ? "拉远" : "推进",
+                      moves:[],end:[],weight:3)
+            }
+        }
         let n = names.count
         var positions = n == 1 ? [34] : n == 2 ? [19,84] : [16,50,84]
         var subject = 0
@@ -571,6 +579,12 @@ enum FilmAgentStory {
                 let targets = group ? Array(names.indices) : [subject]
                 let verb: String
                 if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
+                if phrase.contains("抛给") || phrase.contains("扔给") {
+                    guard actors.count == 2 else { throw DirectionFailure("请同时写明两位角色，例如小狐狸把星星抛给小兔。") }
+                    moves[actors[0]] = "抛出"; moves[actors[1]] = "接住"
+                    subject = actors[1]
+                    continue
+                }
                 if phrase.contains("挥手") || phrase.contains("招手") { verb = "挥手" }
                 else if phrase.contains("点头") { verb = "点头" }
                 else if phrase.contains("摇头") { verb = "摇头" }
@@ -591,14 +605,14 @@ enum FilmAgentStory {
                     let right = phrase.contains("向右") || phrase.contains("往右")
                     let sign = left ? -1 : right ? 1 : (a == 0 ? 1 : -1) * (verb == "退场" ? -1 : 1)
                     let delta = verb == "扑跃" ? 8 : phrase.contains("跑") ? 24 : 15
-                    let lo = a == 0 ? 12 : positions[a-1]+18
-                    let hi = a == n-1 ? 88 : positions[a+1]-18
+                    let lo = a == 0 ? 12 : positions[a-1]+25
+                    let hi = a == n-1 ? 88 : positions[a+1]-25
                     positions[a] = min(hi,max(lo,positions[a]+sign*delta))
                 }
             }
             let action = moves[subject]
             let lens:String
-            if beat.contains("全景") || i == 0 { lens = "全景" }
+            if moves.contains("抛出") || beat.contains("全景") || i == 0 { lens = "全景" }
             else if beat.contains("拉远") || i == beats.count-1 { lens = "拉远" }
             else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬"].contains(action) {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "推进"
@@ -608,12 +622,68 @@ enum FilmAgentStory {
                 guard let label = PropFactory.labels[prop] else { return false }
                 return beat.contains(label)
             }
+            if moves.contains("抛出") || moves.contains("接住") {
+                guard prop != nil, moves.filter({ $0 == "抛出" }).count == 1, moves.filter({ $0 == "接住" }).count == 1 else {
+                    throw DirectionFailure("请把一次抛接写成独立的一句，并指定内置道具，例如小狐狸把星星抛给小兔。")
+                }
+            }
             shots.append(.init(beat:String(beat.prefix(90)),lens:lens,moves:moves,end:positions,weight:weight,prop:prop))
         }
         if !shots.contains(where:{ $0.moves.contains(where:{ $0 != "静候" }) }) {
             throw DirectionFailure("未识别到可表演的动作。请写明走、跑、跳、挥手、点头、摇头、鞠躬或回望，或使用云端分镜。")
         }
         return shots
+    }
+
+    /// The local script owns scene boundaries even when a remote director
+    /// supplies the choreography. A repeated setting reuses its original art.
+    static func locations(_ brief:String, board:DirectorBoard) throws -> [String] {
+        guard let body = storyBody(brief) else { return Array(repeating:board.setting,count:board.shots.count) }
+        var beats = storyBeats(body)
+        if beats.count == 1 { beats.append("定格"); beats.append("拉远") }
+        if beats.count == 2 { beats.append("拉远") }
+        guard board.shots.count == beats.count else { throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。") }
+        var last = board.setting
+        var result = [String]()
+        for beat in beats {
+            if let open = beat.firstIndex(of:"【") {
+                guard let close = beat[open...].firstIndex(of:"】"),
+                      !beat[beat.index(after:close)...].contains("【") else {
+                    throw DirectionFailure("每镜只写一个完整场景，例如【灯塔湾】。")
+                }
+                let name = String(beat[beat.index(after:open)..<close])
+                guard DirectorBoard.settings.contains(name) else {
+                    throw DirectionFailure("没有这个场景，请使用【森林】【海边日落】【灯塔湾】等内置场景。")
+                }
+                last = name
+            } else if let match = DirectorBoard.settings.first(where:beat.contains) {
+                last = match
+            } else if let theme = SceneComposer.theme(matching:beat) { last = theme.name }
+            result.append(last)
+        }
+        guard Set(result).count <= 6 else { throw DirectionFailure("单片最多使用六套不同布景。") }
+        return result
+    }
+
+    static func atmosphere(_ places:[String], cuts:[Range<Int>], into mix:inout AudioArrangement) {
+        guard Set(places).count > 1, places.count == cuts.count else { return }
+        var start = 0
+        while start < places.count {
+            var end = start+1
+            while end < places.count && places[end] == places[start] { end += 1 }
+            let kind:AudioArrangement.Score.Kind?
+            switch places[start] {
+            case "海边日落","灯塔湾": kind = .surf
+            case "雨夜街道","赛博朋克": kind = .rain
+            default: kind = nil
+            }
+            if let kind {
+                let frames = cuts[end-1].upperBound-cuts[start].lowerBound
+                let score = AudioArrangement.Score(kind:kind,bpm:72,root:48,frames:frames*2000,duck:0.65)
+                mix.clips.append(score.makeClip(start:Double(cuts[start].lowerBound)/24,gain:0.22,pan:0))
+            }
+            start = end
+        }
     }
 
     static func setting(_ text:String) -> String {
@@ -664,7 +734,7 @@ enum FilmAgentStory {
         let n = max(known.count,actorIDs.count)
         guard n <= 3 else { throw DirectionFailure("这一版最多三位演员，请减少角色后重试。") }
         let scenic = n == 0
-        let title = setting(s)
+        let title = storyBody(brief).flatMap { storyBeats($0).first }.map(setting) ?? setting(s)
         if scenic && !hasBackdrop {
             let landscape = ["空镜","风景","场景漫游","无人","景色","风光","延时摄影","landscape","scenery","timelapse"].contains(where:s.contains)
             guard landscape || requestsEmptyStage(brief) else {
@@ -710,8 +780,11 @@ enum FilmAgentStory {
 
     /// A camera-only film is deliberately actor-free. A reference plate is inserted
     /// by the attachment transaction after this stage, never hidden behind scenery.
-    static func scenic(_ board:DirectorBoard,seconds:Int,hasBackdrop:Bool) throws -> Project {
-        var p = base(board,seconds:seconds,scenery:!hasBackdrop)
+    static func scenic(_ board:DirectorBoard,seconds:Int,hasBackdrop:Bool,brief:String = "") throws -> Project {
+        var p = base(board,seconds:seconds,scenery:false)
+        if !hasBackdrop {
+            try DirectorStage.stageLocations(locations(brief,board:board),cuts:board.cuts(seconds),in:&p)
+        }
         let points:[(Double,Double,Double)] = [
             (960,540,1),(925,524,1.10),(1004,511,1.22),(1032,546,1.16),(960,540,1)
         ]
@@ -720,11 +793,12 @@ enum FilmAgentStory {
             let t = Double(cuts[i].lowerBound)/24
             p.markers?.append(Marker(time:t,name:"\(i+1) · \(board.shots[i].beat)",colorHex:"#FAB956"))
         }
-        for i in points.indices {
+        for i in 0...cuts.count {
+            let point = points[i == cuts.count ? 4 : i % 4]
             let t = i == cuts.count ? p.duration : Double(cuts[i].lowerBound)/24
-            p.camera.x.setKey(time:t,value:points[i].0)
-            p.camera.y.setKey(time:t,value:points[i].1)
-            p.camera.zoom.setKey(time:t,value:points[i].2)
+            p.camera.x.setKey(time:t,value:point.0)
+            p.camera.y.setKey(time:t,value:point.1)
+            p.camera.zoom.setKey(time:t,value:point.2)
         }
         try ProjectFile.validate(p)
         return p

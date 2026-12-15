@@ -27,6 +27,7 @@ public enum IK {
 /// Optional on the driven tip. Ordinary two-bone rigs keep the analytic
 /// solver. A cut chooses live world-space handles; IK/FK is a separate track.
 struct IKChain: Codable, Hashable {
+    static let targetLimit = 16
     struct Target: Codable, Hashable, Identifiable {
         var id: UUID
         var weight: Double = 1
@@ -86,7 +87,7 @@ struct IKChain: Codable, Hashable {
         }
 
         static func valid(_ targets:[Target]) -> Bool {
-            (1...8).contains(targets.count) && Set(targets.map(\.id)).count == targets.count
+            (1...IKChain.targetLimit).contains(targets.count) && Set(targets.map(\.id)).count == targets.count
                 && targets.allSatisfy { Target.range.contains($0.weight) }
         }
 

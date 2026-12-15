@@ -2015,7 +2015,7 @@ public struct AudioArrangement: Codable, Hashable {
         }
     }
 
-    public static let maximumClips = 24
+    public static let maximumClips = 64
     public static let maximumSourceDuration = 3600.0
 
     /// Key times are offsets into the original source, not the timeline,
@@ -2259,7 +2259,7 @@ public struct AudioArrangement: Codable, Hashable {
             case .invalidAutomation: return "请检查自动化键的采样、数值或重叠。每条曲线最多 2048 键。"
             case .invalidSource: return "音源无效或缺失，请从工程包重新导入。"
             case .missing: return "没有这个声音片段，请先在混音台添加音源。"
-            case .limit: return "每个工程最多 24 个声音片段，音源总计限 128 MiB。"
+            case .limit: return "每个工程最多 \(AudioArrangement.maximumClips) 个声音片段，音源总计限 128 MiB。"
             case .empty: return "没有可听片段。请检查起点、静音和音量。"
             case .unpublished: return "请先加入当前音轨，可以静音保留原件，再应用混音。"
             case .duration: return "混音支持最长 120 秒的工程，音源最长 60 分钟。"

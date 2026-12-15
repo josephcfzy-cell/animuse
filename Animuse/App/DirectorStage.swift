@@ -16,6 +16,44 @@ enum DirectorStage {
         let art = VectorArt(shapes:shapes)
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
+    static func stageLocations(_ locations:[String],cuts:[Range<Int>],in p:inout Project) throws {
+        guard locations.count == cuts.count, let first = locations.first else { throw DirectionFailure("没有可用的场景。") }
+        if locations.allSatisfy({ $0 == first }) { scenery(first,&p); return }
+        var installed = Set<String>()
+        var back = -900, front = 400
+        for name in locations where installed.insert(name).inserted {
+            try Task.checkCancellation()
+            var scene = Project()
+            scene.duration = p.duration; scene.fps = p.fps
+            scene.canvasWidth = p.canvasWidth; scene.canvasHeight = p.canvasHeight
+            scenery(name,&scene)
+            // The canvas background cannot switch at cuts. Store the sky in
+            // each set so gradients also follow the exposure gates.
+            if let gradient = scene.backgroundGradient {
+                let rect = Rect(minX:0,minY:0,maxX:p.canvasWidth,maxY:p.canvasHeight)
+                let sky = VectorShape(fillHex:scene.backgroundHex,commands:Shapes.rect(rect),gradient:gradient)
+                scene.layers.append(vector("天空",[sky],-1000))
+            }
+            var gates = [TimelineBlock.Gate]()
+            var visible = true
+            for i in locations.indices {
+                let active = locations[i] == name
+                if active != visible {
+                    gates.append(.init(time:Double(cuts[i].lowerBound)/24,shown:active))
+                    visible = active
+                }
+            }
+            for var layer in scene.layers.sorted(by:{ $0.order < $1.order }) {
+                layer.timelineBlock = TimelineBlock(gates:gates)
+                layer.name = name+" · "+layer.name
+                layer.tags.append("film-set:"+name)
+                if layer.order >= 300 { layer.order = front; front += 1 }
+                else { layer.order = back; back += 1 }
+                p.layers.append(layer)
+            }
+        }
+    }
+
     static func scenery(_ setting:String,_ p:inout Project) {
         if let theme = SceneComposer.themes.first(where:{ $0.name == setting }) {
             SceneComposer.build(theme,into:&p)
@@ -177,7 +215,10 @@ enum DirectorStage {
         let gesture = pow(pulse,2)
         let nod = action == "点头" ? gesture * (8 - 7*cos(4*Double.pi*u)) : 0
         let shake = action == "摇头" ? gesture * sin(6*Double.pi*u) * 13 : 0
-        let wave = action == "挥手" ? min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) : 0
+        let handPhase = action == "接住" ? 1-u : u
+        let reach = min(1,max(0,min(handPhase/0.19,(0.58-handPhase)/0.29)))
+        let wave = action == "挥手" ? min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
+            ["抛出","接住"].contains(action) ? 91*reach*reach*(3-2*reach) : 0
         let bow = action == "鞠躬" ? gesture * 24 : 0
         let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
         let ground = 869.0 + Double(actor)*11
@@ -250,7 +291,7 @@ enum DirectorStage {
 
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
         _ = try board.checked(brief:brief)
-        guard (6...30).contains(seconds),sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
+        guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
         var p = Project(name:board.title)
         p.canvasWidth = 1920
         p.canvasHeight = 1080
@@ -261,7 +302,9 @@ enum DirectorStage {
         p.loop = false
         p.camera.useTrackCenter = true
         p.markers = []
-        if includeScenery { scenery(board.setting,&p) }
+        if includeScenery {
+            try stageLocations(FilmAgentStory.locations(brief,board:board),cuts:board.cuts(seconds),in:&p)
+        }
         var rigs:[Rig] = []
         for i in sources.indices {
             try Task.checkCancellation()
@@ -280,6 +323,8 @@ enum DirectorStage {
         }
         var from = rigs.count == 1 ? [34] : rigs.count == 2 ? [19,84] : [16,50,84]
         var directions = rigs.map { $0.reference?.facing }
+        var transfers = [(shot:Int,layer:Int,sender:Int,receiver:Int)]()
+        var held = Set<String>()
         let cuts = board.cuts(seconds)
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
@@ -288,7 +333,11 @@ enum DirectorStage {
             for i in directions.indices where rigs[i].reference != nil && shot.end[i] != from[i] {
                 directions[i] = shot.end[i] > from[i] ? 1 : -1
             }
-            if let prop = shot.prop {
+            if let prop = shot.prop, !held.contains(prop) || shot.moves.contains("抛出") {
+                if held.contains(prop), let previous = transfers.last(where:{ board.shots[$0.shot].prop == prop }),
+                   shot.moves[previous.receiver] != "抛出" {
+                    throw DirectionFailure("连续抛接同一道具时，请让上一镜的接收者抛出。")
+                }
                 let art = PropFactory.art(prop,colorHex:"#FFDB73")
                 let label = PropFactory.labels[prop] ?? prop
                 var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
@@ -297,14 +346,20 @@ enum DirectorStage {
                 layer.anim.opacity.setKey(time:start+(end-start)*0.18,value:1)
                 layer.anim.opacity.setKey(time:start+(end-start)*0.85,value:1)
                 layer.anim.opacity.setKey(time:end,value:0)
-                let target = shot.lens == "对手" ? rigs.count-1 : 0
-                let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
-                layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
-                layer.anim.x.setKey(time:end,value:Double(shot.end[target])*19.2+direction*198)
-                layer.anim.y.setKey(time:start,value:412)
-                layer.anim.y.setKey(time:end,value:285)
-                layer.anim.rotation.setKey(time:start,value:-12)
-                layer.anim.rotation.setKey(time:end,value:12)
+                if let sender = shot.moves.firstIndex(of:"抛出"), let receiver = shot.moves.firstIndex(of:"接住") {
+                    transfers.append((k,p.layers.count,sender,receiver))
+                    held.insert(prop)
+                    layer.tags.append("film-transfer")
+                } else {
+                    let target = shot.lens == "对手" ? rigs.count-1 : 0
+                    let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
+                    layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
+                    layer.anim.x.setKey(time:end,value:Double(shot.end[target])*19.2+direction*198)
+                    layer.anim.y.setKey(time:start,value:412)
+                    layer.anim.y.setKey(time:end,value:285)
+                    layer.anim.rotation.setKey(time:start,value:-12)
+                    layer.anim.rotation.setKey(time:end,value:12)
+                }
                 p.layers.append(layer)
             }
             let isTravel = shot.moves.contains(where:{ $0 == "前行" || $0 == "退场" })
@@ -335,6 +390,15 @@ enum DirectorStage {
                         // crop below the shoulders instead of clipping the head.
                         cy = 465
                         z = 2.15+0.15*eased
+                        // Keep both faces inside a shared medium shot when
+                        // a single would bisect the other performer's face.
+                        if rigs.count == 2, abs(from[0]-from[1]) < 42,
+                           abs(shot.end[0]-shot.end[1]) < 42,
+                           !shot.beat.contains("特写") {
+                            z = min(1.55+0.10*eased,1920/(abs(positions[0]-positions[1])*19.2+640))
+                            cx = middle + (who == 0 ? -32 : 32)
+                            cy = 555
+                        }
                     }
                 case "推进": z = 1+0.19*eased; cx = middle
                 case "拉远": z = 1.33-0.33*eased; cx = middle
@@ -370,6 +434,53 @@ enum DirectorStage {
                 }
             }
             from = shot.end
+        }
+        // Sample the completed rig, including jumps and bows. Bake only
+        // the prop, leaving the caster and receiver animation editable.
+        for (k,index,sender,receiver) in transfers {
+            let next = transfers.first { $0.shot > k && board.shots[$0.shot].prop == board.shots[k].prop }
+            let stop = next.map { cuts[$0.shot].lowerBound } ?? seconds*24
+            var layer = p.layers[index]
+            let first = cuts[k].lowerBound, span = cuts[k].count-1
+            let release = first+Int((0.22*Double(span)).rounded())
+            let catchFrame = first+span-(release-first)
+            let sign:Double = receiver > sender ? 1 : -1
+            func grip(_ i:Int,_ frame:Int) throws -> Vec2 {
+                let time = Double(frame)/24
+                let pose = Pose(project:p,time:time)
+                if let arm = rigs[i].joints["近臂"] {
+                    let part = p.layers[arm]
+                    if let m = pose.layerTransform[part.id] {
+                        return m.apply(Vec2(part.bounds.center.x,part.bounds.maxY+22))
+                    }
+                }
+                let base = p.layers[rigs[i].base]
+                guard let m = pose.layerTransform[base.id] else { throw DirectionFailure("无法读取抛接角色位置。") }
+                return m.apply(base.pivot) + Vec2((i == sender ? sign : -sign)*146,-214)
+            }
+            let left = try grip(sender,release), right = try grip(receiver,catchFrame)
+            let rise = min(278,max(160,abs(right.x-left.x)*0.44))
+            layer.anim.opacity.keys.removeAll()
+            if first > 0 { layer.anim.opacity.setKey(time:Double(first-1)/24,value:0,easing:.segmentStep) }
+            layer.anim.opacity.setKey(time:Double(first)/24,value:1,easing:.segmentStep)
+            if next != nil { layer.anim.opacity.setKey(time:Double(stop)/24,value:0,easing:.segmentStep) }
+            layer.anim.rotation.setKey(time:Double(release)/24,value:0,easing:.linear)
+            layer.anim.rotation.setKey(time:Double(catchFrame)/24,value:sign*288,easing:.linear)
+            for frame in first..<stop {
+                try Task.checkCancellation()
+                let t = Double(frame)/24
+                let point:Vec2
+                if frame < release { point = try grip(sender,frame) }
+                else if frame > catchFrame { point = try grip(receiver,frame) }
+                else {
+                    let f = Double(frame-release)/Double(catchFrame-release)
+                    point = left+(right-left)*f-Vec2(0,4*rise*f*(1-f))
+                }
+                let ease:Easing = cuts.contains(where:{ $0.upperBound == frame+1 }) ? .segmentStep : .linear
+                layer.anim.x.setKey(time:t,value:point.x,easing:ease)
+                layer.anim.y.setKey(time:t,value:point.y,easing:ease)
+            }
+            p.layers[index] = layer
         }
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)

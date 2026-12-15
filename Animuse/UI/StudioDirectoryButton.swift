@@ -42,10 +42,18 @@ struct StudioDirectorySheet:View {
     @State private var ids = [String]()
     @State private var request = ""
     @State private var replacement:String?
+    private enum Access: String, CaseIterable {
+        case all = "全部", edit = "工程编辑", review = "请求确认", local = "仅本机"
+    }
+    @State private var access = Access.all
+    private func route(_ item:StudioDirectory.Item) -> Access {
+        if StudioDirectory.reviewable[item.id] != nil { return .review }
+        return item.group == .edit ? .edit : .local
+    }
     private var filtered:[StudioDirectory.Item] {
         let key = StudioToolFinder.folded(search)
         return StudioDirectory.items.filter { e in
-            (group == nil || group == e.group) && (key.isEmpty ||
+            (access == .all || access == route(e)) && (group == nil || group == e.group) && (key.isEmpty ||
               StudioToolFinder.folded(e.title + e.id + e.prompt + e.description).contains(key))
         }
     }
@@ -79,6 +87,11 @@ struct StudioDirectorySheet:View {
                 } header: { Text("组合工程编辑") } footer: {
                     Text("可指定 1–4 步，也可不选。智能编排最多 8 步，云端模式可能发起两次请求。发送后核对预演。文件和面板请单独使用。")
                 }
+                Picker("Agent 调用方式",selection:$access) {
+                    ForEach(Access.allCases,id:\.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }.pickerStyle(.segmented)
                 let entries = filtered
                 Section {
                     ForEach(entries) { item in
@@ -98,7 +111,7 @@ struct StudioDirectorySheet:View {
                         } label: {
                             VStack(alignment:.leading,spacing:4) {
                                 Text(item.title).font(.body)
-                                Text(item.group.rawValue + " · " + item.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                Text(route(item).rawValue + " · " + item.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                         }
                     }

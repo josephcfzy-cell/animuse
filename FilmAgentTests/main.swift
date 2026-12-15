@@ -105,6 +105,73 @@ enum FilmAgentTests {
               "both mouths and the animated wave exist in project")
         check((try? FilmAgentStory.VoicePlan.parse("剧情成片：小兔说：“未完")) == nil,"malformed quote fails locally")
         check((try? FilmAgentStory.VoicePlan.parse("剧情成片：静音，小兔说：“出发”")) == nil,"no implicit sound")
+        let expectedCuts = visual.paced(board).cuts(8).map(\.lowerBound)
+        check(filmed.markersList.map { Int(($0.time*24).rounded()) } == expectedCuts &&
+              filmed.audioArrangement?.fileClips.map { Int(($0.start*24).rounded()) } == Array(expectedCuts[2...3]),
+              "retimed dialogue, markers, camera and mix share one board")
+        let longStory = "剧情成片：60秒，" + String(repeating:"小兔点头。",count:24)
+        let longBoard = try FilmAgentStory.local(longStory,actorIDs:[],hasBackdrop:false).board
+        let longMusic = try longBoard.music(60)
+        check(FilmAgentStory.length(.init(brief:longStory)) == 60 && longBoard.shots.count == 24 &&
+              longMusic.clips.count == 25 && longBoard.cuts(60).last?.upperBound == 1440,"24 shots and full 60 second score")
+        check((try? FilmAgentStory.VoicePlan.parse(longStory+"小兔挥手。")) == nil,"reject 25th shot")
+        let minute = AppModel()
+        await minute.runConversationFilm(.init(brief:longStory,localOnly:true))
+        check(minute.commits == 1 && minute.project.duration == 60 && minute.project.markersList.count == 24 &&
+              minute.project.audioArrangement?.clips.count == 25,"minute timeline and mix \(minute.notes)")
+        let dialogue = "剧情成片：" + String(repeating:"小兔说：“海风在路上。”",count:12)
+        check((try? FilmAgentStory.VoicePlan.parse(dialogue).cues.count) == 12 &&
+              (try? FilmAgentStory.VoicePlan.parse(dialogue+"小兔说：“再见。”")) == nil,"12 lines maximum")
+        let sequence = "剧情成片：14秒，【海边日落】小狐狸走来。小兔挥手。小狐狸点头。【灯塔湾】两人一起向前走。小狐狸把星星抛给小兔。小兔跳起来。【天台夜景】小兔回望星星。小狐狸挥手。【海边日落】小兔点头。两人一起鞠躬。"
+        let movieVM = AppModel()
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_SEQUENCE_EXPORT"], !path.isEmpty {
+            if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
+                throw DirectionFailure("请选择空白样片目录。")
+            }
+            movieVM.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
+        }
+        await movieVM.runConversationFilm(.init(brief:sequence,localOnly:true))
+        let multi = movieVM.project
+        check(movieVM.commits == 1 && multi.markersList.count == 10 && (movieVM.outputFolder == nil || movieVM.filmAgent.failure == nil),"scene delivery \(movieVM.notes)")
+        check(multi.layers.filter { $0.name == "小狐狸" || $0.name == "小兔" }.count == 2,"preserve the two actors across cuts")
+        let settings = ["海边日落","海边日落","海边日落","灯塔湾","灯塔湾","灯塔湾","天台夜景","天台夜景","海边日落","海边日落"]
+        for (i,marker) in multi.markersList.enumerated() {
+            for delta in [0.0,-1.0/24] where marker.time+delta >= 0 {
+                let pose = Pose(project:multi,time:marker.time+delta)
+                let visible = Set(multi.layers.filter { pose.isVisible($0) }.flatMap(\.tags).filter { $0.hasPrefix("film-set:") })
+                check(visible == ["film-set:"+settings[delta == 0 ? i : i-1]],"only one set active at cut \(i)")
+            }
+        }
+        let pass = multi.layers.first { $0.tags.contains("film-transfer") }
+        check((pass?.anim.y.keys.map(\.value).min() ?? 700) < 600 && (pass?.anim.x.keys.count ?? 0) > 12,"editable prop flight")
+        guard let held = pass, let arm = multi.layers.first(where:{ $0.name == "小兔 · 近臂" }) else {
+            throw DirectionFailure("Missing star or receiving arm")
+        }
+        for frame in [184,196,209,241,272,304,320,335] {
+            let time = Double(frame)/24
+            let pose = Pose(project:multi,time:time)
+            let grip = pose.layerTransform[arm.id]!.apply(Vec2(arm.bounds.center.x,arm.bounds.maxY+22))
+            check(pose.isVisible(held) && held.anim.opacity.value(at:time) == 1 &&
+                  abs(held.anim.x.value(at:time)-grip.x) < 0.01 && abs(held.anim.y.value(at:time)-grip.y) < 0.01,
+                  "star follows the receiving hand after the cut at \(frame)")
+        }
+        let relay = "剧情成片：小狐狸把星星抛给小兔。小兔把星星抛给小狐狸。小狐狸点头。"
+        let back = try FilmAgentStory.local(relay,actorIDs:[],hasBackdrop:false)
+        let returned = try DirectorStage.compile(back.board,brief:relay,seconds:6,sources:back.sources,original:Project())
+        let stars = returned.layers.filter { $0.tags.contains("film-transfer") }
+        let returnAt = returned.markersList[1].time
+        for t in [returnAt-1.0/24,returnAt,5.9] {
+            let lit = stars.filter { $0.anim.opacity.value(at:t) == 1 }
+            check(stars.count == 2 && lit.count == 1 && lit.first?.id == stars[t < returnAt ? 0 : 1].id,
+                  "reverse throw has one visible star")
+        }
+        let unavailable = "剧情成片：小狐狸把星星抛给小兔。小狐狸把星星抛给小兔。小兔点头。"
+        let invalidThrow = try FilmAgentStory.local(unavailable,actorIDs:[],hasBackdrop:false)
+        check((try? DirectorStage.compile(invalidThrow.board,brief:unavailable,seconds:6,sources:invalidThrow.sources,original:Project())) == nil,
+              "no silent reassignment to previous sender")
+        check(multi.audioArrangement?.clips.filter { $0.score?.kind == .surf }.count == 3,"surf beds respect location transitions")
+        if movieVM.outputFolder != nil { check(movieVM.filmAgent.outputURL != nil,"end-to-end movie export") }
+        print("PASS story sequence: \(multi.layers.count) layers, 10 shots, 3 reusable sets, frame-accurate audio and transfer")
         let quotes = try FilmAgentStory.VoicePlan.parse("剧情成片：小狐狸跑来，挥手说：“你好！”小兔轻声回答：“再见。”然后小狐狸点头，最后小兔鞠躬。")
         check(quotes.beatCount == 4 && quotes.cues.compactMap(\.actor) == ["小狐狸","小兔"],"Chinese dialogue and sequential actions")
         check(DirectorRequest.requestsLocalOnly("仅本机，"+story) && DirectorRequest.requestsLocalOnly("离线，Agent："+story),"explicit offline never lost")

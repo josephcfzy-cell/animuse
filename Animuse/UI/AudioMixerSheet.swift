@@ -156,7 +156,7 @@ struct AudioMixerSheet: View {
                 .disabled(clips.count >= AudioArrangement.maximumClips)
                 .accessibilityIdentifier("mixer.import")
         } footer: {
-            Text("首次添加将保留现有工程音轨。最多 24 段，单/双声道，源文件合计 128 MiB。")
+            Text("首次添加将保留现有工程音轨。最多 \(AudioArrangement.maximumClips) 段，单/双声道，源文件合计 128 MiB。")
         }
     }
 

@@ -62,3 +62,7 @@ fi
 if [[ -n "${ANIMUSE_PARAGRAPH_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-paragraph.py "$ANIMUSE_PARAGRAPH_EXPORT"
 fi
+
+if [[ -n "${ANIMUSE_SEQUENCE_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-sequence.py "$ANIMUSE_SEQUENCE_EXPORT"
+fi

@@ -209,7 +209,34 @@ extension StudioChatTests {
         check(restricted["ok"] as? Bool == false && !stage.ended,"cloud cannot export")
         let after = stage.read(ask)
         check(after["ok"] as? Bool == true && stage.ended && !stage.completed && stage.nativeReview != nil,"review request is not completion")
-        print("Directory \(StudioDirectory.items.count) entries, \(StudioDirectory.single.count) standalone reviews, \(StudioToolFinder.entries.count) edit entries")
+        let handles = (1...16).map { "灯\($0):1" }.joined(separator:",")
+        check(StudioProfessional.liveTargets(handles)?.count == 16 && StudioProfessional.liveTargets(handles+",灯17:1") == nil,"IK target limit matches editor")
+        var testProject = native.project
+        testProject.markers = [Marker(time:0.5,name:"NeverSendMarker",colorHex:"#FFFFFF")]
+        let sound = AudioTrack(fileName:"private.wav",displayName:"NeverSendAudio",duration:0.5)
+        testProject.audioArrangement = AudioArrangement(clips:(0..<64).map { _ in .init(source:sound) })
+        var delivery = AnimationAgent.Stage(project:testProject,goal:"请输出 mp4",at:0)
+        for (kind,page) in [("markers",1),("mix",13)] {
+            let c = try call("inspect_edit_timeline",["kind":kind,"page":page])
+            let reply = delivery.read(c)
+            _ = try StudioToolSession.Exchange(call:c,output:reply)
+            let items = reply["items"] as? [[String:Any]]
+            check(items?.count == (page == 1 ? 1 : 4) && !String(describing:reply).contains("NeverSend") &&
+                  !String(describing:reply).contains("private.wav"),"timeline privacy and pagination "+kind)
+            if page == 13 { check(items?.last?["slot"] as? Int == 64,"last mixer slot") }
+        }
+        _ = delivery.read(try call("find_capabilities",["query":"output.mp4","page":1]))
+        let extra = delivery.read(try call("request_native_review",["id":"output.mp4","confirm":true]))
+        check(extra["ok"] as? Bool == false && !delivery.ended,"no automatic confirmation")
+        _ = delivery.read(try call("request_native_review",["id":"output.mp4"]))
+        check(delivery.nativeReview == StudioDirectory.reviewedMP4 && !delivery.completed && delivery.draft == testProject,"review only")
+        for id in ["file.share","file.cloud","file.cancel","media.prune","media.replace","desk.view_seek"] {
+            check(StudioDirectory.reviewable[id] == nil,"no implied arguments or sharing "+id)
+        }
+        for id in ["file.pack","media.psd","output.gif","desk.view_zero"] {
+            check(StudioDirectory.reviewable[id] != nil,"explicit native review "+id)
+        }
+        print("Directory \(StudioDirectory.items.count) entries, \(StudioDirectory.reviewable.count) standalone reviews, \(StudioToolFinder.entries.count) edit entries")
         let examples: [(String,String,Bool,Bool)] = [
             ("Agent：生成一段8秒动画，小狐狸走向森林中的星星","生成一段8秒动画，小狐狸走向森林中的星星",false,false),
             ("全自动：制作一部有声动画短片，小狐狸寻找星星","制作一部有声动画短片，小狐狸寻找星星",false,false),

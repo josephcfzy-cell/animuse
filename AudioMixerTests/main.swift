@@ -76,7 +76,19 @@ func plannerTest() throws {
     p.audioArrangement!.clips = [Clip(source: original)]
     p.audioArrangement!.clips.append(p.audioArrangement!.clips[0])
     expectFailure("duplicate IDs") { try ProjectFile.validate(p) }
-    p.audioArrangement!.clips = (0...24).map { _ in Clip(source: original) }
+    p.audio = nil
+    p.audioArrangement = AudioArrangement(clips:(0..<64).map { Clip(source:original,start:seconds($0*8)) })
+    try ProjectFile.validate(p)
+    for index in [24,63] { try AudioArrangement.edit(&p,clipIndex:index,gain:0.5) }
+    let roundTrip = try ProjectFile.decode(JSONEncoder().encode(p))
+    precondition(roundTrip == p)
+    let output = try AudioMixEngine.render(roundTrip.audioArrangement!,duration:seconds(512)) { _,range,append in
+        try append([Float](repeating:0.5,count:range.count*2))
+    }
+    precondition(output.frames == 512 && close(output.samples[23*16],0.5))
+    precondition(close(output.samples[24*16],0.25) && close(output.samples[63*16],0.25))
+    print("PASS S04: 64 clips, slots 25 and 64 edited, project reopened, 512 stereo frames")
+    p.audioArrangement!.clips.append(Clip(source:original))
     expectFailure("too many clips") { try ProjectFile.validate(p) }
     print("PASS transactional AI edit, invalid bounds/IDs/paths, protected master, stale mix, pending publication")
 }
