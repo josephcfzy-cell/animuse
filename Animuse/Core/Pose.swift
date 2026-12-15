@@ -64,6 +64,12 @@ public struct Pose {
         self.init(project:source,time:t,applySubjectCamera:true)
     }
 
+    /// Editor/Agent measurement of actual stage geometry, before subject
+    /// camera and depth-plane projection. Keep constraints and action mixing.
+    static func unprojected(project:Project,time:Double) -> Pose {
+        Pose(project:project,time:time,applySubjectCamera:false)
+    }
+
     private init(project source:Project,time t:Double,applySubjectCamera:Bool) {
         // Keep the authored project available to editors. Only this evaluation gets
         // the mixed tracks, before Smart Bones, live IK, parenting and camera projection.

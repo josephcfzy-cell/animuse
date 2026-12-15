@@ -724,7 +724,7 @@ enum AnimationAgent {
     Use inspect_bone_pose after smart-bone, parenting or rig changes; compare actual world endpoints and evaluated local rotation rather than authored rotation alone.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
-    Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify with inspect_project after the final edit. Native receipt and structural validity are not artistic or pixel verification.
+    Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
 
@@ -777,13 +777,25 @@ enum AnimationAgent {
         /// Read and discovery calls have no access to asset bytes, file paths,
         /// rendered images, project JSON, or credentials.
         mutating func read(_ call:StudioToolCall) -> Object {
+            let output = readUnchecked(call)
+            if call.name.hasPrefix("inspect_"), output["ok"] as? Bool == true {
+                // Only a successful, transmissible receipt can satisfy the
+                // read-after-edit gate. An invalid page, nonfinite number
+                // or oversized reply is not proof and cannot seal a draft.
+                guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
+                      data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
+                observed = true; checkedAfterEdit = true
+            }
+            return output
+        }
+
+        private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
             case "inspect_project":
                 guard Set(a.keys) == Set(["kind","page"]),let p = page(a), let kind = a["kind"] as? String else { return error("Invalid inspection.") }
                 if kind == "scene" {
                     guard p == 1 else { return error("Scene has one page.") }
-                    observed = true; checkedAfterEdit = true
                     return ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
                             "fps":draft.frameRate,"playhead":at,"layers":draft.layers.count,"bones":draft.bones.count,
                             "actions":draft.actionList.count,"transparent":draft.transparentBackground,"edits":report.items.count]
@@ -796,7 +808,6 @@ enum AnimationAgent {
                 guard !entries.isEmpty || p == 1 else { return error("Page out of range.") }
                 let names = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) ?? "[private label]" }
                 let ids = entries.map { AnimationAgent.safeLabel($0.0,keys:keys) == nil ? "" : $0.1.uuidString }
-                observed = true; checkedAfterEdit = true
                 return ["ok":true,"kind":kind,"page":p,"page_size":6,"total":objects.count,"names":names,"ids":ids]
             case "inspect_layer_pose":
                 guard Set(a.keys) == ["target","time"],
@@ -848,7 +859,6 @@ enum AnimationAgent {
                             r.minX < draft.canvasWidth && r.minY < draft.canvasHeight
                     }
                 }
-                observed = true
                 return result
             case "inspect_mask_stack":
                 guard Set(a.keys) == ["target","time","page"],let p = page(a),
@@ -885,7 +895,6 @@ enum AnimationAgent {
                     }
                     rows.append(row)
                 }
-                observed = true
                 return ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,"page_size":4,
                         "authored_total":layer.maskStencils.count,"resolved_total":entries.count,
                         "inherited_or_routed":entries != layer.maskStencils,
@@ -907,7 +916,10 @@ enum AnimationAgent {
                       let shape = (try? JSONDecoder().decode([Int].self,from:shapeData))?.first,
                       base.shapes.indices.contains(shape),base.shapes[shape].commands.count <= 4096
                 else { return error("Specify an ordinary vector layer, a nonnegative shape index, and a valid clip time. Use inspect_cage for cages.") }
-                let pose = Pose(project:draft,time:time)
+                // The rendered pose includes multiplane affine projection.
+                // Use the same constraint evaluation without that projection
+                // so the promised stage coordinates are truly pre-camera.
+                let pose = Pose.unprojected(project:draft,time:time)
                 guard let value = VectorPointPose(layer:layer,pose:pose),
                       value.local.pointTopology == base.pointTopology,
                       value.posed.pointTopology == base.pointTopology
@@ -931,7 +943,6 @@ enum AnimationAgent {
                                  "skinned":[deformed.position.x,deformed.position.y],
                                  "stage":[point.position.x,point.position.y]])
                 }
-                observed = true
                 return ["ok":true,"layer":layer.id.uuidString,"shape":shape,"time":time,"page":p,"page_size":4,
                         "total":authored.count,"points":rows,"visible_gate":pose.isVisible(layer),
                         "smart_shapes":layer.hasSmartShapes,"bound_bones":layer.boundBoneIDs.count,
@@ -967,7 +978,6 @@ enum AnimationAgent {
                         return row
                     }
                     let reveal = profile.sample(at:time), brush = profile.brush(at:time)
-                    observed = true
                     return ["ok":true,"layer":layer.id.uuidString,"shape":index,"time":time,"page":p,"page_size":6,
                             "total":indices.count,"has_ink":source.ink != nil,"has_stroke":source.strokeHex != nil && source.strokeWidth > 0,
                             "reveal_start":reveal.start,"reveal_end":reveal.end,"width_scale":reveal.widthScale,
@@ -982,7 +992,6 @@ enum AnimationAgent {
                     let rows:[Object] = window.map { key in
                         ["time":key.time,"hold":key.hold,"easing":key.easing.rawValue]
                     }
-                    observed = true
                     return ["ok":true,"layer":layer.id.uuidString,"page":p,"page_size":8,
                             "total":keys.count,"keys":rows]
                 }
@@ -991,7 +1000,6 @@ enum AnimationAgent {
                         ["shape":i,"commands":art.shapes[i].commands.count]
                     }
                     guard !shapes.isEmpty || p == 1 else { return error("Shape page out of range.") }
-                    observed = true
                     return ["ok":true,"layer":layer.id.uuidString,"page":p,"page_size":8,
                             "total":art.shapes.count,"keyed":layer.hasPointKeys,"time":time,"shapes":shapes]
                 }
@@ -1009,7 +1017,6 @@ enum AnimationAgent {
                     ["index":(p-1)*8+offset,"command":pt.ref.command,"role":String(describing:pt.ref.role),
                      "x":pt.position.x,"y":pt.position.y]
                 }
-                observed = true
                 return ["ok":true,"layer":layer.id.uuidString,"shape":index,"page":p,"page_size":8,
                         "total":points.count,"space":"layer_local_authored","time":time,"points":rows]
             case "inspect_bucket":
@@ -1047,7 +1054,6 @@ enum AnimationAgent {
                 } catch {
                     hit["reason"] = "sample_unavailable"
                 }
-                observed = true
                 return ["ok":true,"layer":layer.id.uuidString,"time":numbers[0],"page":p,"page_size":6,
                         "total":indices.count,"has_linked_fill":art.hasBucketRegions,"slots":rows,"seed":hit]
             case "inspect_liquid":
@@ -1076,7 +1082,6 @@ enum AnimationAgent {
                 let bounds = VectorArt.computeBounds(contours)
                 let operand = art.shapes[index]
                 let base = art.shapes[span.lowerBound]
-                observed = true
                 return ["ok":true,"layer":layer.id.uuidString,"time":time,
                         "source_shape":index,"base_shape":span.lowerBound,"end_shape":span.upperBound-1,
                         "operation":operand.liquidMode.rawValue,"sampled_radius":operand.liquidRounding ?? (operand.liquidMode == .blend ? 12 : 0),
@@ -1132,7 +1137,6 @@ enum AnimationAgent {
                         }
                     }
                 }
-                observed = true
                 return result
             case "inspect_bone_pose":
                 guard Set(a.keys) == ["target","time"],
@@ -1163,7 +1167,6 @@ enum AnimationAgent {
                         result["parent_id"] = parent.id.uuidString
                     }
                 }
-                observed = true
                 return result
             case "inspect_cage":
                 guard Set(a.keys) == Set(["target","time","kind","page"]),let p = page(a),
@@ -1192,7 +1195,6 @@ enum AnimationAgent {
                             "evaluated":[actual.x,actual.y],"bound":bone != nil,
                             "bone":safe ?? "", "bone_id":safe == nil ? "" : (bone?.id.uuidString ?? "")]
                 }
-                observed = true
                 return ["ok":true,"layer":layer.id.uuidString,"time":time,"kind":kind,"page":p,"page_size":size,
                         "total":total,"vertices":mesh.rest.count,"faces":mesh.triangles.count/3,
                         "rows":rows]
@@ -1219,7 +1221,6 @@ enum AnimationAgent {
                     }
                 } else { return error("Unknown timeline kind.") }
                 guard p == 1 || !rows.isEmpty else { return error("Page out of range.") }
-                observed = true
                 return ["ok":true,"page":p,"total":total,"items":rows,"fps":draft.frameRate]
             case "inspect_track":
                 guard Set(a.keys) == Set(["kind","target","channel","time","page"]), let p = page(a),
@@ -1247,7 +1248,6 @@ enum AnimationAgent {
                 let slice = track.keys.dropFirst((p-1)*6).prefix(6)
                 guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
                 let entries:[Object] = slice.map { ["time":$0.time,"value":$0.value,"easing":$0.easing.rawValue] }
-                observed = true
                 return ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
                         "time":time,"sample":track.value(at:time),"muted":track.isMuted]
             case "inspect_master_timeline":
@@ -1262,7 +1262,6 @@ enum AnimationAgent {
                                  "gain":c.gain,"lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut])
                     frame += c.count
                 }
-                observed = true
                 return ["ok":true,"page":p,"total":cuts.count,"items":rows,"fps":draft.frameRate,
                         "sources":draft.filmMaster?.sources.count ?? 0]
             case "find_capabilities":

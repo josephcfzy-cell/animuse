@@ -159,7 +159,18 @@ extension StudioChatTests {
         _ = session.read(try StudioToolCall(id:"discover",name:"describe_tool",arguments:["id":"face_key","page":1]))
         let json = #"{"preset":"face_key","target":"小兔 · 眼神","start":0.25,"shape":"openness","value":0.08}"#
         let call = try StudioToolCall(id:"pose",name:"apply_edit",arguments:["action_json":json])
-        guard let action = session.prepare(call)?.actions.first else { check(false,"face_key discovery/prepare"); return }
+        guard let requested = session.prepare(call), let action = requested.actions.first else { check(false,"face_key discovery/prepare"); return }
+        let prepared = PreparedPlan(requested,project:session.draft,at:0)
+        let accepted = session.receive(prepared,requested:requested)
+        check(accepted["ok"] as? Bool == true && !session.checkedAfterEdit,"staged native edit requires a fresh read")
+        let finish = try StudioToolCall(id:"finish",name:"finish_task",arguments:["outcome":"complete","note":"checked eye track"])
+        check(session.read(finish)["ok"] as? Bool == false && !session.ended,"cannot finish without a post-edit inspection")
+        let invalid = try StudioToolCall(id:"bad",name:"inspect_track",arguments:["kind":"layer","target":eyes.name,"channel":"scaleY","time":0.25,"page":99])
+        check(session.read(invalid)["ok"] as? Bool == false && !session.checkedAfterEdit,"failed inspection does not verify")
+        let verified = try StudioToolCall(id:"verify",name:"inspect_track",arguments:["kind":"layer","target":eyes.name,"channel":"scaleY","time":0.25,"page":1])
+        check(session.read(verified)["sample"] as? Double == 0.08 && session.checkedAfterEdit,"specialized track read verifies the staged edit")
+        check(session.read(finish)["ok"] as? Bool == true && session.sealed() != nil,"verified edit seals for review, not direct mutation")
+        check(p.layers[0].anim.scaleY.value(at:0.25) == 1,"source remains unchanged before review")
         _ = StudioProfessional.apply(action,at:0.25,in:&p)
         let track = p.layers[0].anim.scaleY
         check(track.value(at:0.25) == 0.08 && track.keys[0].easing == .segmentStep,"preserve eye cut interpolation")
@@ -374,6 +385,18 @@ extension StudioChatTests {
                 check(vectorReader.read(try call("inspect_vector_pose",args))["ok"] as? Bool == false,"reject invalid vector pose query")
             }
             check(vectorReader.draft == rig && afterSplit.draft == editedRig,"vector inspection is read-only")
+            var depth = rig
+            depth.camera.multiplane = MultiplaneCamera(enabled:true,aperture:0,perspective:1)
+            depth.layers[0].planeDistance = 5
+            let projected = VectorPointPose(layer:depth.layers[0],pose:Pose(project:depth,time:0))!.canvas
+            let projectedEnd = projected.shapes[0].commands[1].endPoint!
+            check(projectedEnd.distance(to:end) > 1,"multiplane actually changes display geometry")
+            var depthReader = AnimationAgent.Stage(project:depth,goal:"检查投影前舞台",at:0)
+            let depthResult = depthReader.read(request)
+            let depthControls = depthResult["points"] as? [[String:Any]]
+            check(depthControls?.last?["stage"] as? [Double] == [end.x,end.y] &&
+                  depthResult["space"] as? String == "stage_before_camera_and_compositing",
+                  "vector stage readback excludes actual multiplane projection")
         }
         do {
             var matte = Project(name:"Agent matte readback")
