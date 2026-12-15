@@ -332,6 +332,40 @@ do {
     near(Pose(project:p,time:0).dialRotations[tip.id]!,-50)
 }
 
+// Subdivide an animated, signed multi-dial drawing without baking either
+// source point keys or smart-shape stops. Compare the actual corrected locus.
+do {
+    var source = rig
+    let original = source.layers[0].art!
+    var shifted = original
+    shifted.shapes[0].commands[1] = .line(original.shapes[0].commands[1].endPoint!+Vec2(24,-12))
+    try source.layers[0].keyVectorArt(shifted,at:2,easing:.linear)
+    let prior = source
+    let bone = Bone(name:"Rigid support",head:Vec2(20,20))
+    source.bones.append(bone)
+    source.layers[0].bindingMode = .rigid
+    source.layers[0].boundBoneIDs = [bone.id]
+    let bound = source
+    _ = try VectorAuthoring.apply(layerID:id,shape:0,operation:.split(command:1,t:0.375),time:0,keyed:false,in:&source)
+    check(source.layers[0].boundBoneIDs == [bone.id])
+    check(source.layers[0].pointAnimation?.keys.map(\.id) == prior.layers[0].pointAnimation?.keys.map(\.id))
+    check(source.layers[0].smartShapes?.map(\.driver) == prior.layers[0].smartShapes?.map(\.driver))
+    for frame in 0...48 {
+        let t = Double(frame)/24
+        let a = VectorPointPose(layer:bound.layers[0],pose:Pose(project:bound,time:t))!.posed.shapes[0].commands
+        let b = VectorPointPose(layer:source.layers[0],pose:Pose(project:source,time:t))!.posed.shapes[0].commands
+        near(b[0].endPoint!,a[0].endPoint!)
+        near(b[1].endPoint!,a[0].endPoint!.lerp(a[1].endPoint!,0.375))
+        near(b[2].endPoint!,a[1].endPoint!)
+    }
+    check(try ProjectFile.decode(JSONEncoder().encode(source)) == source)
+    var unsafe = bound
+    unsafe.layers[0].bindingMode = .smooth
+    let saved = unsafe
+    reject { _ = try VectorAuthoring.apply(layerID:id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&unsafe) }
+    check(unsafe == saved)
+}
+
 // Link/clipboard cloning must map the controls, not depend on old UUIDs.
 var clone = stage("Copy")
 _ = Clipboard.paste(Clipboard.copyLayer(id,from:rig,includeBones:true),into:&clone,layerOffset:.zero,boneOffset:.zero)

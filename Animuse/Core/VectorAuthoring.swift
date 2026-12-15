@@ -258,8 +258,17 @@ enum VectorAuthoring {
             return 1
         case .split(let c,let t):
             guard !keyed, t > 0, t < 1 else { throw Problem.input }
-            try rewrite(&layer,shape:shape) { try split(&$0,at:c,t:t) }
-            project.layers[i] = layer
+            if layer.hasSmartShapes || base.shapes[shape].ink != nil ||
+                (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1) {
+                try refineInk(&layer,shape:shape,cuts:[(c,t)],replaceBase:true,in:project,preserveAffineRig:true)
+                var candidate = project
+                candidate.layers[i] = layer
+                try ProjectFile.validate(candidate)
+                project = candidate
+            } else {
+                try rewrite(&layer,shape:shape) { try split(&$0,at:c,t:t) }
+                project.layers[i] = layer
+            }
             return 1
         case .delete(let c):
             guard !keyed else { throw Problem.input }
@@ -332,7 +341,8 @@ enum VectorAuthoring {
         try rewriteArt(&layer) { try edit(&$0.shapes[shape].commands) }
     }
 
-    private static func rewriteArt(_ layer:inout Layer,edit:(inout VectorArt) throws -> Void) throws {
+    private static func rewriteArt(_ layer:inout Layer,preserveSmart:Bool = false,
+                                   edit:(inout VectorArt) throws -> Void) throws {
         guard let base = layer.art else { throw VectorPointError.layer }
         var revised = base
         try edit(&revised)
@@ -352,6 +362,43 @@ enum VectorAuthoring {
             }
             try next.validate(for:revised)
             layer.pointAnimation = next
+        }
+        if preserveSmart, var tracks = layer.smartShapes {
+            // Subdivision is affine in source coordinates. Transform each
+            // unscaled correction vector field with the same operation,
+            // preserving signed angles, easing and strength independently.
+            let old = PointEditing.points(in:base).map(\.position)
+            let rest = PointEditing.points(in:revised).map(\.position)
+            let stopCount = tracks.reduce(0) { $0+$1.stops.count }
+            guard stopCount <= 1_000_000 / max(1,rest.count) else { throw SmartDialError.limit }
+            for i in tracks.indices {
+                guard tracks[i].topology == base.pointTopology else { throw SmartDialError.topology }
+                tracks[i].topology = revised.pointTopology
+                for j in tracks[i].stops.indices {
+                    var stop = tracks[i].stops[j], goal = old
+                    guard stop.indices.count == stop.deltas.count else { throw SmartDialError.point }
+                    for (index,delta) in zip(stop.indices,stop.deltas) {
+                        guard goal.indices.contains(index) else { throw SmartDialError.point }
+                        goal[index] = goal[index]+delta
+                    }
+                    guard var frame = base.replacingPositions(goal) else { throw SmartDialError.topology }
+                    try edit(&frame)
+                    guard frame.pointTopology == revised.pointTopology else { throw SmartDialError.topology }
+                    let moved = PointEditing.points(in:frame).map(\.position)
+                    guard moved.count == rest.count else { throw SmartDialError.topology }
+                    stop.indices = []; stop.deltas = []
+                    for k in rest.indices {
+                        let delta = moved[k]-rest[k]
+                        if abs(delta.x) > 1e-9 || abs(delta.y) > 1e-9 {
+                            stop.indices.append(k); stop.deltas.append(delta)
+                        }
+                    }
+                    // A neutral stop is still an interpolation boundary.
+                    if stop.indices.isEmpty { stop.indices = [0]; stop.deltas = [.zero] }
+                    tracks[i].stops[j] = stop
+                }
+            }
+            layer.smartShapes = tracks
         }
         layer.art = revised
         layer.bounds = revised.bounds
@@ -881,7 +928,7 @@ extension VectorAuthoring {
     /// Multiple edits use the same rest-space split parameters on every
     /// point key, rather than replaying N complete topology migrations.
     static func refineInk(_ layer:inout Layer, shape:Int, cuts:[(slot:Int,t:Double)],
-                          replaceBase:Bool, in project:Project) throws {
+                          replaceBase:Bool, in project:Project,preserveAffineRig:Bool = false) throws {
         guard !cuts.isEmpty, cuts.count <= 256, let base = layer.art, base.shapes.indices.contains(shape),
               layer.pointAnimation?.clothLayout == nil, layer.warpCage == nil,
               layer.jointPatch == nil else { throw Problem.indexed }
@@ -894,6 +941,18 @@ extension VectorAuthoring {
         }
         var eligibility = draft
         eligibility.art?.shapes[shape].ink = nil
+        if preserveAffineRig {
+            // A whole-layer single rigid bone uses one affine skin matrix
+            // for every anchor and handle. Smooth blends and overlay pins
+            // do not commute with subdivision; never silently resample them.
+            guard !draft.hasPointRig, draft.pinOverlayCount == nil,
+                  draft.boundBoneIDs.isEmpty ||
+                    (draft.bindingMode == .rigid && draft.boundBoneIDs.count == 1)
+            else { throw Problem.indexed }
+            try draft.validateSmartShapes(bones:Set(project.bones.map(\.id)))
+            eligibility.smartShapes = nil
+            eligibility.boundBoneIDs = []
+        }
         try eligible(eligibility,shape:shape,in:project)
         try draft.pointAnimation?.validate(for:base)
         var bySlot = [Int:[Double]]()
@@ -972,7 +1031,7 @@ extension VectorAuthoring {
         }
         // Apply the SAME subdivision to base and every shape key. The
         // remapped style is common source metadata, not baked into geometry.
-        try rewriteArt(&draft) { artwork in
+        try rewriteArt(&draft,preserveSmart:preserveAffineRig) { artwork in
             var path = artwork.shapes[shape].commands
             var next = path.count, end = 1.0
             for cut in cuts.reversed() {
@@ -987,6 +1046,7 @@ extension VectorAuthoring {
             artwork.shapes[shape].ink = remapped
         }
         if let art = draft.art { try art.validateInk() }
+        if preserveAffineRig { try draft.validateSmartShapes(bones:Set(project.bones.map(\.id))) }
         layer = draft
     }
 }

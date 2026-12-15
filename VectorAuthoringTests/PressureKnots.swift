@@ -88,6 +88,17 @@ do {
     check(maskedShape.ink?.hiddenEdges == [1,2,3,4],"D09 hidden edge follows all new segments")
     check(maskedShape.ink?.stop(4,on:maskedShape,at:1).width == 12,"D09 endpoint key remapped with hidden edges")
     check(try ProjectFile.decode(JSONEncoder().encode(masked)) == masked,"D09 hidden keyed ink roundtrip")
+    // The ordinary insert-node command shares the same animated ink
+    // remapper, rather than requiring the pressure-knot tool.
+    var subdivided = masked
+    let originalCommands = maskedShape.commands.count
+    _ = try V.apply(layerID:maskedID,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&subdivided)
+    let splitShape = subdivided.layers[0].art!.shapes[0]
+    check(splitShape.commands.count == originalCommands+1 && splitShape.ink?.hiddenEdges == [1,2,3,4,5],
+          "ordinary split retains the hidden source edge and remaps others")
+    check(splitShape.ink?.stop(originalCommands,on:splitShape,at:1).width == 12,
+          "ordinary split retains exact endpoint ink key")
+    check(try ProjectFile.decode(JSONEncoder().encode(subdivided)) == subdivided,"ordinary split ink reopen")
     var line = scene(Shapes.line(start,end))
     let lineID = line.layers[0].id
     try line.layers[0].setInkStop(shape:0,command:1,width:3,hex:"#112233")
