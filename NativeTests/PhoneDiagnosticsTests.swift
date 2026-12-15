@@ -4,6 +4,41 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAIIndexedCrossShapeTransform() throws {
+        var p = Project(name:"AI cross-shape")
+        let art = VectorArt(shapes:[
+            VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:10,minY:20,maxX:50,maxY:60))),
+            VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:80,minY:90,maxX:120,maxY:130)))
+        ])
+        let layer = Layer(name:"Character",kind:.vector,art:art,bounds:art.bounds)
+        p.layers = [layer]; p.duration = 2
+        var edit = ActionSpec()
+        edit.preset = "point_group"; edit.target = "Character"; edit.shape = "key"
+        edit.from = -2; edit.switchTo = "0:0,1:1"; edit.moveX = 5; edit.moveY = -3
+        XCTAssertTrue(StudioProfessional.valid(edit))
+        let original = p
+        _ = StudioProfessional.apply(edit,at:1,in:&p)
+        XCTAssertNotEqual(p,original)
+        let sampled = try XCTUnwrap(p.layers[0].vectorArt(at:1))
+        let prior = PointEditing.points(in:art)
+        let after = PointEditing.points(in:sampled)
+        for (x,y) in zip(prior,after) {
+            let selected = (x.ref.shape == 0 && x.ref.command == 0) ||
+                (x.ref.shape == 1 && x.ref.command == 1)
+            XCTAssertEqual(y.position,selected ? x.position + Vec2(5,-3) : x.position)
+        }
+        let saved = p
+        for invalid in ["","0:0,0:0","0:0,","-1:1","0:bad"] {
+            edit.switchTo = invalid
+            XCTAssertFalse(StudioProfessional.valid(edit))
+            _ = StudioProfessional.apply(edit,at:1,in:&p)
+            XCTAssertEqual(p,saved)
+        }
+        edit.switchTo = "0:0,9:999"
+        _ = StudioProfessional.apply(edit,at:1,in:&p)
+        XCTAssertEqual(p,saved)
+    }
+
     func testAgentReadsActualVectorGeometry() throws {
         var project = Project(name:"Geometry")
         let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:10,minY:20,maxX:30,maxY:50)))])

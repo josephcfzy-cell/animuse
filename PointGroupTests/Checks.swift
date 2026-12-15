@@ -125,6 +125,25 @@ let mixedSaved = mixedAnchors
 reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:[Int.max],operation:partialMove,time:1,keyed:true,in:&mixedAnchors) }
 check(mixedAnchors == mixedSaved)
 check(try ProjectFile.decode(JSONEncoder().encode(mixedAnchors)) == mixedAnchors)
+// Explicitly welded anchors in different source shapes must stay exact.
+// Selecting only one member also transforms the other member and its handles.
+var welded = project
+var a = VectorShape(fillHex:"#00000000",strokeHex:"#FFFFFF",strokeWidth:2,commands:[.move(Vec2(80,80)),.line(Vec2(120,80))])
+var b = VectorShape(fillHex:"#00000000",strokeHex:"#FFFFFF",strokeWidth:2,commands:[.move(Vec2(80,80)),.cubic(c1:Vec2(80,100),c2:Vec2(90,120),to:Vec2(110,140))])
+a.pointJunctions = [0:1]; b.pointJunctions = [0:1]
+let weldedArt = VectorArt(shapes:[a,b])
+welded.layers[0].art = weldedArt
+welded.layers[0].bounds = weldedArt.bounds
+try ProjectFile.validate(welded)
+let oneWeld = PointGroupEdit.anchorCode(shape:0,command:0)!
+check(try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:[oneWeld],operation:partialMove,time:1,keyed:true,in:&welded) == 2)
+let weldedSample = welded.layers[0].vectorArt(at:1)!
+equal(pos(weldedSample,0,0),Vec2(92,72))
+equal(pos(weldedSample,1,0),Vec2(92,72))
+equal(pos(weldedSample,1,1,.controlOut),Vec2(92,92))
+equal(pos(weldedSample,1,1,.controlIn),Vec2(90,120))
+equal(pos(weldedSample,0,1),Vec2(120,80))
+check(try ProjectFile.decode(JSONEncoder().encode(welded)) == welded)
 let out = URL(fileURLWithPath: CommandLine.arguments[1],isDirectory:true)
 try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
 let pack = out.appendingPathComponent("Point-Group.animuse-pack")
