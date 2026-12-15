@@ -95,6 +95,19 @@ enum FilmAgentTests {
         check(groupBoard.shots[3].moves == ["鞠躬","鞠躬","静候"],"explicit pair does not move third actor")
         check(groupBoard.shots[4].moves == ["静候","表情","表情"],"expressions follow named coordinated subjects")
         check(groupBoard.shots[5].moves == ["表情","静候","静候"],"gaze target is not a performer")
+        let formationStory = "剧情成片：小狐狸向右走。小兔向左走。小狐狸和小兔向右走。小狐狸和小兔朝左散步。"
+        let formation = try FilmAgentStory.local(formationStory,actorIDs:[],hasBackdrop:false).board
+        let start = formation.shots[1].end, together = formation.shots[2].end, backAgain = formation.shots[3].end
+        check(together[0] > start[0] && together[0]-start[0] == together[1]-start[1] &&
+              backAgain[0] < together[0] && backAgain[0]-together[0] == backAgain[1]-together[1],
+              "directed formation maintains spacing in both directions")
+        check(formation.shots[2].lens == "双人","shared action stays in shared shot")
+        let trioStory = "剧情成片：小狐狸挥手。小兔点头。小猫朝左走。小狐狸和小兔朝右走。小猫鞠躬。"
+        let trio = try FilmAgentStory.local(trioStory,actorIDs:[],hasBackdrop:false).board
+        let prior = trio.shots[2].end, shifted = trio.shots[3].end
+        check(shifted[2] == prior[2] && shifted[0]-prior[0] == shifted[1]-prior[1] &&
+              shifted[2]-shifted[1] >= 25 && trio.shots[3].lens == "全景",
+              "formation respects stationary actor and ensemble framing")
         let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
         check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")
         let automatic = "剧情成片：小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"

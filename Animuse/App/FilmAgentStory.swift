@@ -559,7 +559,7 @@ enum FilmAgentStory {
     private static func coordinatedSubjects(_ phrase:String) -> [String] {
         let parts = phrase.components(separatedBy:CharacterSet(charactersIn:"和与及"))
         guard parts.count >= 2 else { return [] }
-        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","蓄力","抛","扔","接住","开口","说","看"]
+        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","开口","说","看"]
         var actors = [String]()
         for part in parts.dropLast() {
             guard !actionWords.contains(where:part.contains), let actor = cast(part).first,
@@ -689,6 +689,25 @@ enum FilmAgentStory {
         }
     }
 
+    /// For an explicitly directed ensemble, translate the selected actors as
+    /// one formation. Clamp one shared displacement against the canvas and
+    /// unselected neighbors, never move actors one by one into each other's
+    /// old positions. Preserve cast order and relative spacing.
+    private static func moveFormation(_ positions:inout [Int], actors:[Int], displacement:Int) {
+        let selected = Set(actors)
+        guard !selected.isEmpty else { return }
+        var lower = Int.min, upper = Int.max
+        for i in actors {
+            let left = i > 0 && !selected.contains(i-1) ? positions[i-1]+25 : 12
+            let right = i+1 < positions.count && !selected.contains(i+1) ? positions[i+1]-25 : 88
+            lower = max(lower,left-positions[i])
+            upper = min(upper,right-positions[i])
+        }
+        guard lower <= upper else { return }
+        let step = min(upper,max(lower,displacement))
+        for i in selected { positions[i] += step }
+    }
+
     private static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
         guard let body = storyBody(brief) else { return nil }
         var beats = storyBeats(body)
@@ -732,21 +751,29 @@ enum FilmAgentStory {
                 else if phrase.contains("蹲") || phrase.contains("蓄力") { verb = "蓄力" }
                 else if phrase.contains("回头") || phrase.contains("回望") { verb = "回望" }
                 else if phrase.contains("退场") || phrase.contains("离开") { verb = "退场" }
-                else if ["走","跑","奔","前行","靠近","追"].contains(where:phrase.contains) { verb = "前行" }
+                else if ["走","跑","奔","前行","靠近","追","散步","迈步"].contains(where:phrase.contains) { verb = "前行" }
                 else if phrase.contains("开口") { verb = "点头" }
                 else if expressionWords.contains(where:phrase.contains) { verb = "表情" }
                 else { continue }
+                let left = ["向左","往左","朝左"].contains(where:phrase.contains)
+                let right = ["向右","往右","朝右"].contains(where:phrase.contains)
+                let traveling = ["前行","退场","扑跃"].contains(verb)
+                let distance = verb == "扑跃" ? 8 : phrase.contains("跑") ? 24 : 15
+                if traveling && targets.count > 1 && left != right {
+                    // An explicit direction applies to all named performers,
+                    // but never the stationary third actor.
+                    for a in targets { moves[a] = verb }
+                    moveFormation(&positions,actors:targets,displacement:left ? -distance : distance)
+                    continue
+                }
                 for a in targets {
                     if (phrase.contains("开口") || verb == "表情") && moves[a] != "静候" { continue }
                     moves[a] = verb
-                    guard ["前行","退场","扑跃"].contains(verb) else { continue }
-                    let left = phrase.contains("向左") || phrase.contains("往左")
-                    let right = phrase.contains("向右") || phrase.contains("往右")
+                    guard traveling else { continue }
                     let sign = left ? -1 : right ? 1 : (a == 0 ? 1 : -1) * (verb == "退场" ? -1 : 1)
-                    let delta = verb == "扑跃" ? 8 : phrase.contains("跑") ? 24 : 15
                     let lo = a == 0 ? 12 : positions[a-1]+25
                     let hi = a == n-1 ? 88 : positions[a+1]-25
-                    positions[a] = min(hi,max(lo,positions[a]+sign*delta))
+                    positions[a] = min(hi,max(lo,positions[a]+sign*distance))
                 }
             }
             let action = moves[subject]
@@ -755,6 +782,11 @@ enum FilmAgentStory {
             else if beat.contains("推近") || beat.contains("推进") { lens = "推进" }
             else if beat.contains("双人") { lens = "双人" }
             else if beat.contains("拉远") || (i == beats.count-1 && !beat.contains("特写")) { lens = "拉远" }
+            else if !beat.contains("特写") && moves.filter({ $0 != "静候" }).count > 1 {
+                // A shared performance should not cut to just the first
+                // speaker by default. With three actors keep a wide stage.
+                lens = n == 2 ? "双人" : "全景"
+            }
             else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "推进"
             } else { lens = n == 2 ? "双人" : "推进" }
