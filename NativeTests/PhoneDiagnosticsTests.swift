@@ -4,6 +4,31 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentDiscoveryAndCommitGate() throws {
+        XCTAssertEqual(AnimationAgent.goal("Agent：画一只猫"), "画一只猫")
+        XCTAssertEqual(AnimationAgent.goal("全自动: 跳舞"), "跳舞")
+        XCTAssertNil(AnimationAgent.goal("普通对话"))
+        var stage = AnimationAgent.Stage(project:Project(name:"Agent"),goal:"设置红色背景",at:0)
+        let action = try StudioToolCall(id:"a",name:"apply_edit",arguments:["action_json":#"{"preset":"background","color":"#FF0000"}"#])
+        XCTAssertNil(stage.prepare(action))
+        let inspect = try StudioToolCall(id:"b",name:"inspect_project",arguments:["kind":"scene","page":1])
+        XCTAssertEqual(stage.read(inspect)["ok"] as? Bool,true)
+        XCTAssertNil(stage.prepare(action), "Discovery is required before an edit.")
+        let describe = try StudioToolCall(id:"c",name:"describe_tool",arguments:["id":"background"])
+        XCTAssertEqual(stage.read(describe)["ok"] as? Bool,true)
+        let plan = try XCTUnwrap(stage.prepare(action))
+        let prepared = PreparedPlan(plan,project:stage.draft,at:0)
+        XCTAssertEqual(stage.receive(prepared,requested:plan)["ok"] as? Bool,true)
+        XCTAssertNil(stage.sealed())
+        let finish = try StudioToolCall(id:"d",name:"finish_task",arguments:["outcome":"complete","note":"done"])
+        XCTAssertEqual(stage.read(finish)["ok"] as? Bool,false)
+        _ = stage.read(inspect)
+        XCTAssertEqual(stage.read(finish)["ok"] as? Bool,true)
+        let result = try XCTUnwrap(stage.sealed()?.editedProject)
+        XCTAssertEqual(result.backgroundHex,"#FF0000")
+        XCTAssertNotEqual(stage.original,result)
+    }
+
     func testImmediateCanvasCommands() {
         XCTAssertEqual(ImmediateEditorCommand.parse("清空画布。"), .clearCanvas)
         XCTAssertEqual(ImmediateEditorCommand.parse("清空背景"), .clearBackground)

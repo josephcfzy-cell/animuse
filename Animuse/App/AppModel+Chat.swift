@@ -107,13 +107,24 @@ extension AppModel {
                 switch status {
                 case "401", "403": return "云端认证失败，请核对密钥和访问权限。"
                 case "429": return "云端请求受限，请稍后再试。"
-                default: return "云端暂时无法完成请求。"
+                case "400", "422": return "云端拒绝请求（HTTP \(status)），请核对模型是否支持当前协议及工具调用。"
+                case "404": return "云端接口或模型未找到（HTTP 404），请检查地址和模型名称。"
+                default: return "云端请求失败（HTTP \(status)）。"
                 }
             case .parse, .empty: return "没有收到可用的动画计划。"
             }
         }
-        if (error as? URLError)?.code == .timedOut { return "等待云端响应超时。" }
-        return "模型请求未完成。"
+        if let network = error as? URLError {
+            switch network.code {
+            case .timedOut: return "等待云端响应超时。"
+            case .notConnectedToInternet, .networkConnectionLost: return "网络连接不可用或已中断。"
+            case .cannotFindHost, .dnsLookupFailed: return "无法解析云端接口域名，请核对地址。"
+            case .cannotConnectToHost: return "无法连接云端服务，请检查地址及网络。"
+            case .secureConnectionFailed, .serverCertificateUntrusted: return "云端 HTTPS 连接或证书验证失败。"
+            default: return "模型网络请求失败（\(network.code.rawValue)）。"
+            }
+        }
+        return "模型请求未完成。未收到可执行结果。"
     }
 
     func sendChat(_ raw: String) async {
@@ -165,6 +176,28 @@ extension AppModel {
             assistantNote("请直接说要执行的选项内容，我不会猜测或修改画布。")
             return
         }
+
+        #if !ANIMUSE_CONTROLLER_HOST
+        if let goal = AnimationAgent.goal(text) {
+            answered = true
+            guard !localOnly else {
+                if inChat { assistantNote("通用 Agent 目前需要云端工具模型；离线时请使用本地原生指令。") }
+                else { showToast("通用 Agent 目前需要云端工具模型。", error:true) }
+                return
+            }
+            do {
+                if let message = try await runAnimationAgent(goal,inChat:inChat,preview:input.preview,settingsMatch:settingsCheck()) {
+                    if inChat { assistantNote(message) } else { showToast(message) }
+                }
+            } catch {
+                guard documentEpoch == epoch, activeChatSessionID == taskID else { return }
+                let message = Task.isCancelled ? "Agent 已取消，未提交临时改动。" :
+                    (error is StudioToolSession.Problem ? error.localizedDescription : planningError(error)) + " Agent 未提交临时改动。"
+                if inChat { assistantNote(message) } else { showToast(message,error:true) }
+            }
+            return
+        }
+        #endif
 
         // Explicit bounded tool dialogue must be claimed before legacy
         // rendering, file, director or generic context-bearing routes.
