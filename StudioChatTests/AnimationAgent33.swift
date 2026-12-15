@@ -148,6 +148,33 @@ private final class Agent33Transport: URLProtocol {
 }
 
 extension StudioChatTests {
+    @MainActor static func checkFaceKeys() throws {
+        var p = Project()
+        var eyes = DirectorStage.vector("小兔 · 眼神",[VectorShape(fillHex:"#102030",commands:Shapes.circle(center:Vec2(70,70),r:10))],1)
+        eyes.tags = ["film-eyes"]
+        eyes.anim.scaleY.setKey(time:0.25,value:1,easing:.segmentStep)
+        p.layers = [eyes]
+        var session = AnimationAgent.Stage(project:p,goal:"把小兔 · 眼神在0.25秒闭合",at:0)
+        _ = session.read(try StudioToolCall(id:"inspect",name:"inspect_master_timeline",arguments:["page":1]))
+        _ = session.read(try StudioToolCall(id:"discover",name:"describe_tool",arguments:["id":"face_key","page":1]))
+        let json = #"{"preset":"face_key","target":"小兔 · 眼神","start":0.25,"shape":"openness","value":0.08}"#
+        let call = try StudioToolCall(id:"pose",name:"apply_edit",arguments:["action_json":json])
+        guard let action = session.prepare(call)?.actions.first else { check(false,"face_key discovery/prepare"); return }
+        _ = StudioProfessional.apply(action,at:0.25,in:&p)
+        let track = p.layers[0].anim.scaleY
+        check(track.value(at:0.25) == 0.08 && track.keys[0].easing == .segmentStep,"preserve eye cut interpolation")
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        var read = AnimationAgent.Stage(project:saved,goal:"核对",at:0)
+        let query = try StudioToolCall(id:"read",name:"inspect_track",arguments:["kind":"layer","target":eyes.name,"channel":"scaleY","time":0.25,"page":1])
+        check(read.read(query)["sample"] as? Double == 0.08,"read eye aperture after reopening")
+        var bad = action
+        bad.shape = "tilt"
+        _ = StudioProfessional.apply(bad,at:0.25,in:&p)
+        check(p == saved,"brow keys cannot target eyes")
+        bad.shape = "openness"; bad.value = 4
+        check(!StudioProfessional.valid(bad),"refuse extreme aperture")
+    }
+
     @MainActor static func agentFilmRouting33() async throws {
         let start = total, failed = failures.count
         let batch = AppModel()
@@ -189,6 +216,7 @@ extension StudioChatTests {
         } else { check(false,"missing local MP4 handoff") }
         await native.sendChat("预演：仅本机，Agent：导出 MP4")
         check(native.pendingStudioHandoff == nil && native.exportRequests.isEmpty,"native preview never delivers")
+        try checkFaceKeys()
         var stage = AnimationAgent.Stage(project:native.project,goal:"工具",at:0)
         func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall { try .init(id:"test",name:name,arguments:args) }
         let query = try call("inspect_track",["kind":"camera","target":"","channel":"zoom","time":0,"page":1])
@@ -236,6 +264,27 @@ extension StudioChatTests {
         for id in ["file.pack","media.psd","output.gif","desk.view_zero"] {
             check(StudioDirectory.reviewable[id] != nil,"explicit native review "+id)
         }
+        for (id,_) in StudioDirectory.numericRecipes {
+            let example = StudioDirectory.items.first { $0.id == id }?.prompt ?? ""
+            var probe = AnimationAgent.Stage(project:testProject,goal:example,at:0)
+            let askNumber = try call("request_numeric_review",["id":id,"request":example])
+            check(probe.read(askNumber)["ok"] as? Bool == false,"numeric review needs discovery")
+            _ = probe.read(try call("inspect_master_timeline",["page":1]))
+            _ = probe.read(try call("find_capabilities",["query":id,"page":1]))
+            for bad in [example+"；执行",example+"/private", "导出 MP4"] {
+                let denied = probe.read(try call("request_numeric_review",["id":id,"request":bad]))
+                check(denied["ok"] as? Bool == false && !probe.ended,"reject extra parameters "+id)
+            }
+            let reply = probe.read(askNumber)
+            check(reply["ok"] as? Bool == true && probe.nativeReview != nil && probe.draft == testProject && !probe.completed,"review numeric "+id)
+        }
+        var reel = testProject
+        try reel.editFilmMaster { m in m.cuts = Array(repeating:.init(source:0,start:0,count:1,scene:"PrivateScene"),count:2048) }
+        var masterReader = AnimationAgent.Stage(project:reel,goal:"检查母片",at:0)
+        let lastPage = masterReader.read(try call("inspect_master_timeline",["page":410]))
+        let rows = lastPage["items"] as? [[String:Any]]
+        check(rows?.count == 3 && rows?.last?["at"] as? Int == 2047 && !String(describing:lastPage).contains("PrivateScene"),"master page privacy and clock")
+        print("Numeric recipes \(StudioDirectory.numericRecipes.count)")
         print("Directory \(StudioDirectory.items.count) entries, \(StudioDirectory.reviewable.count) standalone reviews, \(StudioToolFinder.entries.count) edit entries")
         let examples: [(String,String,Bool,Bool)] = [
             ("Agent：生成一段8秒动画，小狐狸走向森林中的星星","生成一段8秒动画，小狐狸走向森林中的星星",false,false),

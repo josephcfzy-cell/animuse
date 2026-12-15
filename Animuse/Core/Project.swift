@@ -1371,7 +1371,7 @@ public struct Layer: Codable, Hashable, Identifiable {
     /// the ordered palette. The optional pin suffix never consumes paint
     /// weights, nor can its indices shift an ordinary binding.
     var smoothBindOffsets: [AffineTransform]?
-    static let maxOverlayPins = 8
+    static let maxOverlayPins = 16
     var pinOverlayCount: Int?
     var hasPoseOffsets: Bool { rigidBindOffset != nil || smoothBindOffsets != nil }
     var overlayPins: [UUID] { Array(boundBoneIDs.suffix(max(0,min(Layer.maxOverlayPins,pinOverlayCount ?? 0)))) }
@@ -4721,7 +4721,7 @@ enum ProjectFile {
 // The editor's own project (source 0) stays live. Structural validation never
 // opens an embedded pack, even if an untrusted archive contains nested EDLs.
 public struct FilmMaster: Codable, Hashable {
-    static let maxSources = 32, maxCuts = 1024, byteLimit = 96 * 1024 * 1024
+    static let maxSources = 64, maxCuts = 2048, byteLimit = 96 * 1024 * 1024
     struct Source: Codable, Hashable {
         let name: String
         let frames: Int
@@ -4743,7 +4743,7 @@ public struct FilmMaster: Codable, Hashable {
             switch self {
             case .source: return "镜头源无效或已变化。请重新选取完整的 Animuse 工程包。"
             case .range: return "请检查镜头位置和源帧范围。入点从 0 开始，出点不包含在内。"
-            case .limit: return "母时间轴最多 60 分钟、1,024 镜；最多 32 个外部源，共 96 MiB。"
+            case .limit: return "母时间轴最多 60 分钟、2,048 镜；最多 64 个外部源，共 96 MiB。"
             case .audio: return "增益须在 0–2；先入、延出须有源余量；淡入与淡出不可交叠。最多同时混合 8 条声音。"
             case .title: return "场次名须为 1–50 个单行字符。"
             case .stale: return "工程已修改，请重新打开母时间轴。"

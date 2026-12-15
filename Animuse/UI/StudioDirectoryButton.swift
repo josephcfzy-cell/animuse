@@ -47,7 +47,7 @@ struct StudioDirectorySheet:View {
     }
     @State private var access = Access.all
     private func route(_ item:StudioDirectory.Item) -> Access {
-        if StudioDirectory.reviewable[item.id] != nil { return .review }
+        if StudioDirectory.reviewable[item.id] != nil || StudioDirectory.numericRecipes[item.id] != nil { return .review }
         return item.group == .edit ? .edit : .local
     }
     private var filtered:[StudioDirectory.Item] {
@@ -96,6 +96,9 @@ struct StudioDirectorySheet:View {
                 Section {
                     ForEach(entries) { item in
                         DisclosureGroup {
+                            if let recipe = StudioDirectory.numericRecipes[item.id] {
+                                Text("可指定数字后申请确认 · " + recipe).font(.caption).textSelection(.enabled)
+                            }
                             if !item.description.isEmpty { Text(item.description).font(.footnote).textSelection(.enabled) }
                             if let op = StudioRegistry.byID[item.id], let reason = StudioBatchEdit(rawValue:item.id)?.missing(in:vm.project) ?? op.prerequisite(in:vm.project) {
                                 Text("请先满足条件 · " + reason).font(.caption).foregroundStyle(.orange)

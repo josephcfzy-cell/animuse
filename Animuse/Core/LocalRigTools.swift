@@ -21,7 +21,7 @@ enum LocalRigTools {
             case .source: return "请选择本机矢量层或静态 PNG，不能使用逐点绑定、变形网格、补片、特效或受保护图层。"
             case .resolution: return "针骨半径过小，无法覆盖矢量控制点或位图网格。"
             case .duration: return "选择片长范围内的一帧和本机针骨。"
-            case .limit: return "叠加针场最多 8 个针骨，旧式矢量蒙皮最多 3 个、每条链需要 2–17 个点，工程不得超过 512 根骨骼。"
+            case .limit: return "叠加针场最多 16 个针骨，旧式矢量蒙皮最多 3 个、每条链需要 2–17 个点，工程不得超过 512 根骨骼。"
             }
         }
     }

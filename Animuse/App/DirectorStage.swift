@@ -54,8 +54,74 @@ enum DirectorStage {
         }
     }
 
+    /// The stock sets place the horizon below our actors' feet. Compose
+    /// the city to a shorter plate and continue the pavement to full bleed.
+    private static func cityStage(_ theme:SceneTheme,in p:inout Project) {
+        let wet = theme.id == "rain_night"
+        let w = p.canvasWidth, h = p.canvasHeight
+        let floor = 792.0
+        let height = floor / (wet ? 0.86 : 0.84)
+        let city = SceneTheme(id:theme.id,name:theme.name,summary:theme.summary,keywords:theme.keywords,
+                              sky:theme.sky,weather:wet ? nil : theme.weather) { width,_ in
+            theme.draw(width,height)
+        }
+        SceneComposer.build(city,into:&p)
+        let pavement = Rect(minX:-4,minY:floor+9,maxX:w+4,maxY:h+4)
+        let gradient = Gradient(fromHex:wet ? "#364C72" : "#293553",toHex:"#111931",angleDeg:90)
+        var road = [VectorShape(fillHex:"#233452",commands:Shapes.rect(pavement),gradient:gradient)]
+        for i in 0..<9 {
+            let depth = Double(i*i)*4.0
+            let strip = Rect(minX:0,minY:floor+12+depth,maxX:w,maxY:floor+14+depth)
+            road.append(VectorShape(fillHex:"#93B7DC",commands:Shapes.rect(strip),opacity:0.14))
+        }
+        if wet {
+            for i in 0..<66 {
+                let x = Double((i*173)%1920), y = floor+20+Double(i*71%252)
+                let reflection = abs(x-1436) < 100
+                road.append(VectorShape(fillHex:reflection ? "#FFD58F" : "#91C5FF",
+                    commands:Shapes.ellipse(center:Vec2(x,y),rx:Double(18+i*13%95),ry:Double(1+i%4)),
+                    opacity:reflection ? 0.38 : 0.12))
+            }
+        }
+        p.layers.append(vector("地面",road,-200))
+        guard wet else { return }
+        // Two tiled depth planes. Travel exactly one tile before resetting
+        // so native export and SVG both keep streaks on the wind vector.
+        for plane in 0...1 {
+            let distance = plane == 0 ? 768.0 : 1152.0
+            let drift = distance/12
+            let width = plane == 0 ? 1.6 : 2.8
+            var strokes = [VectorShape]()
+            for i in 0..<(plane == 0 ? 56 : 31) {
+                let x = Double((i*727+plane*31)%2180)-120
+                let y = Double((i*439+plane*163)%Int(distance))
+                let length = width*Double(9+i%8)
+                for tile in -1...1 {
+                    let a = Vec2(x-Double(tile)*drift,y+Double(tile)*distance)
+                    let b = a+Vec2(-length/12,length)
+                    strokes.append(VectorShape(fillHex:"#00000000",strokeHex:"#ACDFFF",strokeWidth:width,
+                        commands:Shapes.line(a,b),opacity:plane == 0 ? 0.30 : 0.19))
+                }
+            }
+            var rain = vector(plane == 0 ? "远雨" : "近雨",strokes,plane == 0 ? -150 : 400)
+            rain.tags.append("film-rain")
+            for s in 0..<Int(ceil(p.duration)) {
+                let start = Double(s)
+                rain.anim.x.setKey(time:start,value:0,easing:.linear)
+                rain.anim.y.setKey(time:start,value:0,easing:.linear)
+                rain.anim.x.setKey(time:start+23/24,value:-drift*23/24,easing:.segmentStep)
+                rain.anim.y.setKey(time:start+23/24,value:distance*23/24,easing:.segmentStep)
+            }
+            p.layers.append(rain)
+        }
+    }
+
     static func scenery(_ setting:String,_ p:inout Project) {
         if let theme = SceneComposer.themes.first(where:{ $0.name == setting }) {
+            if ["rain_night","night_roof"].contains(theme.id), p.canvasWidth == 1920, p.canvasHeight == 1080 {
+                cityStage(theme,in:&p)
+                return
+            }
             SceneComposer.build(theme,into:&p)
             for i in p.layers.indices {
                 let front = p.layers[i].kind == .particle || p.layers[i].name == "scene_front"
@@ -404,6 +470,29 @@ enum DirectorStage {
                 case "拉远": z = 1.33-0.33*eased; cx = middle
                 case "双人": z = 1.25+0.11*sin(u*Double.pi); cx = middle; cy = 560
                 default: break
+                }
+                if paragraph {
+                    if shot.beat.contains("固定机位") {
+                        z = 1; cx = 960; cy = 540
+                    } else if shot.beat.contains("横移") {
+                        // Travel only within the overscan that leaves all
+                        // actors in frame. Fix the travel range for the shot.
+                        let left = min(from[0],shot.end[0])
+                        let right = max(from[rigs.count-1],shot.end[rigs.count-1])
+                        z = min(1.34,1920/(Double(right-left)*19.2+744))
+                        z = max(1,z)
+                        let lo = max(960/z,Double(right)*19.2+228-960/z)
+                        let hi = min(1920-960/z,Double(left)*19.2-265+960/z)
+                        let path = shot.beat.contains("向左横移") ? 1-eased : eased
+                        cx = lo <= hi ? lo+(hi-lo)*path : middle
+                        cy = 540
+                    } else if shot.lens == "推进" && shot.beat.contains("推近") {
+                        z = 1+0.48*eased
+                        if rigs.count > 1 {
+                            z = min(z,max(1,1920/((positions.last!-positions[0])*19.2+580)))
+                        }
+                        cy = 540-38*eased
+                    }
                 }
                 let x = min(1920-960/z,max(960/z,cx))
                 p.camera.x.setKey(time:t,value:x,easing:.linear)

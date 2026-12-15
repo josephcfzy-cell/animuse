@@ -552,6 +552,120 @@ enum FilmAgentStory {
 
     /// A fallback director for local actors. Track actor positions across
     /// cuts. Do not let a verb in one sentence move every actor in the film.
+    private static let expressionWords = ["惊讶","惊喜","吃惊","开心","笑","难过","伤心","担心","生气","皱眉","眨眼","闭眼","睁眼","抬眼","垂眼","望向","看向","注视"]
+
+    /// Split only our own profile drawings. Preserve the existing animated
+    /// parent, including an already installed dialogue switch.
+    static func performFaces(_ board:DirectorBoard,seconds:Int,in p:inout Project) throws {
+        let cuts = board.cuts(seconds)
+        for (actor,role) in board.cast.enumerated() where role.design == "侧面分层原画" {
+            let name = role.name
+            let robot = name == "机器人"
+            guard let root = p.layers.firstIndex(where: { $0.parentID == nil && $0.order == 30+actor*50 && $0.name == name }),
+                  let slot = p.layers[root].childIDs.firstIndex(where:{ id in
+                      p.layer(id)?.name == name+" · 头" || p.layer(id)?.name == name+" · 面部"
+                  }), let owner = p.layers.firstIndex(where:{ $0.id == p.layers[root].childIDs[slot] }) else { continue }
+            let speaking = p.layers[owner].kind == .group
+            let headIndex = speaking ? p.layers.firstIndex(where:{ $0.parentID == p.layers[owner].id && $0.name == name+" · 头" }) : owner
+            guard let h = headIndex, var art = p.layers[h].art else { continue }
+            var head = p.layers[h]
+            var face = p.layers[owner]
+            if !speaking {
+                face = Layer(name:name+" · 面部",kind:.group,parentID:head.parentID,order:head.order,
+                             pivot:head.pivot,bounds:head.bounds,tags:[LinkedScene.stackTag],anim:head.anim)
+                head.parentID = face.id
+                head.anim = .init()
+                face.childIDs = [head.id]
+            }
+            let eyes = robot ? ["9FFCE7","F6E09A"] : ["392B32","121D30","FFF5D9"]
+            func isEye(_ s:VectorShape) -> Bool { eyes.contains(String(s.fillHex.uppercased().suffix(6))) }
+            let eyeArt = art.shapes.filter(isEye)
+            let browArt = art.shapes.filter { !robot && $0.fillHex.uppercased().hasSuffix("522D31") }
+            guard eyeArt.count == eyes.count, robot || browArt.count == 1 else { continue }
+            art.shapes.removeAll { isEye($0) || (!robot && $0.fillHex.uppercased().hasSuffix("522D31")) }
+            var lips = [Layer]()
+            if !speaking && !robot, let smile = art.shapes.last, smile.fillHex.uppercased().hasSuffix("7E3A32") {
+                art.shapes.removeLast()
+                lips.append(DirectorStage.vector(name+" · 微笑",[smile],head.order+1))
+                let poses = [("担忧","7E3A32 M84 -323 Q111 -349 134 -333 Q108 -339 84 -323 Z"),
+                             ("惊讶","572B36 M98 -331 Q113 -347 121 -332 Q129 -310 109 -312 Q91 -311 98 -331 Z")]
+                for (label,path) in poses {
+                    let part = DirectorPart(label,0,0,path)
+                    lips.append(DirectorStage.vector(name+" · "+label,(actor == 0 ? part : part.lookingLeft()).art.shapes,head.order+1))
+                }
+                for j in lips.indices { lips[j].tags.append("film-expression") }
+            }
+            head.art = art
+            var eye = DirectorStage.vector(name+" · 眼神",eyeArt,head.order+2)
+            eye.tags.append("film-eyes")
+            var brow = DirectorStage.vector(name+" · 眉毛",robot ? eyeArt : browArt,head.order+3)
+            brow.tags.append("film-brow")
+            let sign:Double = actor == 0 ? 1 : -1
+            var closed = false
+            var subject = 0
+            for (k,shot) in board.shots.enumerated() {
+                try Task.checkCancellation()
+                let cut = cuts[k]
+                let first = cut.lowerBound, last = cut.upperBound-1
+                var cue = ""
+                for phrase in shot.beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
+                    if let mentioned = cast(phrase).first, let i = board.cast.firstIndex(where:{ $0.name == mentioned }) { subject = i }
+                    if (actor == subject || phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")) &&
+                        !["不要","没有","不再","并未"].contains(where:phrase.contains) { cue += phrase }
+                }
+                let wide = ["惊讶","惊喜","吃惊"].contains(where:cue.contains)
+                let sad = ["难过","伤心","担心"].contains(where:cue.contains)
+                let angry = ["生气","皱眉"].contains(where:cue.contains)
+                let joy = ["开心","笑"].contains(where:cue.contains)
+                for j in lips.indices {
+                    let selected = wide ? 2 : (angry || sad ? 1 : 0)
+                    lips[j].anim.opacity.setKey(time:Double(first)/24,value:j == selected ? 1 : 0,easing:.segmentStep)
+                }
+                let before = closed
+                if cue.contains("闭眼") { closed = true }
+                if cue.contains("睁眼") { closed = false }
+                let blink = !closed && !before && (cue.contains("眨眼") || (!wide && (k+actor*2)%3 == 1))
+                let beat = first + max(4,cut.count*2/5)
+                let strength:Double = wide ? 1.32 : joy ? 0.46 : angry ? 0.70 : sad ? 0.8 : 1
+                let lift:Double = wide ? -13 : sad ? -6 : joy ? -4 : angry ? 6 : 0
+                let tilt:Double = sad ? -23 : angry ? 21 : joy ? -6 : 0
+                let gaze:Double = cue.contains("抬眼") ? -7 : cue.contains("垂眼") || sad ? 6 : 0
+                let tracking = shot.moves[actor] == "抛出" || shot.moves[actor] == "接住"
+                let prop = tracking ? p.layers.first { $0.tags.contains("film-transfer") &&
+                    $0.anim.opacity.value(at:Double(beat)/24) > 0.5 } : nil
+                var samples = Set([first,first+3,beat,last-3,last])
+                if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
+                if tracking { samples.formUnion(stride(from:first,through:last,by:3)) }
+                for f in samples.sorted() {
+                    let time = Double(f)/24
+                    let amount = min(1,Double(f-first)/4,Double(last-f)/4)
+                    let shut = (f == first ? before : closed) || (blink && (beat...beat+1).contains(f))
+                    let squint = shut ? 0.08 : 1+(strength-1)*amount
+                    let ease:Easing = f == last ? .segmentStep : .easeInOut
+                    var dx = (cue.contains("望向") || cue.contains("注视") || cue.contains("看向")) ? sign*7*amount : 0
+                    var dy = gaze*amount
+                    if let prop {
+                        dx = min(9,max(-9,(prop.anim.x.value(at:time)-p.layers[root].anim.x.value(at:time))/32))*amount
+                        dy = min(9,max(-9,(prop.anim.y.value(at:time)-486)/24))*amount
+                    }
+                    eye.anim.x.setKey(time:time,value:dx,easing:ease)
+                    eye.anim.y.setKey(time:time,value:dy,easing:ease)
+                    eye.anim.scaleY.setKey(time:time,value:squint,easing:ease)
+                    brow.anim.y.setKey(time:time,value:lift*amount,easing:ease)
+                    brow.anim.rotation.setKey(time:time,value:sign*tilt*amount,easing:ease)
+                }
+            }
+            for var part in lips + (robot ? [eye] : [eye,brow]) {
+                part.parentID = face.id
+                face.childIDs.append(part.id)
+                p.layers.append(part)
+            }
+            p.layers[h] = head
+            if speaking { p.layers[owner] = face }
+            else { p.layers[root].childIDs[slot] = face.id; p.layers.append(face) }
+        }
+    }
+
     private static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
         guard let body = storyBody(brief) else { return nil }
         var beats = storyBeats(body)
@@ -596,9 +710,10 @@ enum FilmAgentStory {
                 else if phrase.contains("退场") || phrase.contains("离开") { verb = "退场" }
                 else if ["走","跑","奔","前行","靠近","追"].contains(where:phrase.contains) { verb = "前行" }
                 else if phrase.contains("开口") { verb = "点头" }
+                else if expressionWords.contains(where:phrase.contains) { verb = "表情" }
                 else { continue }
                 for a in targets {
-                    if phrase.contains("开口") && moves[a] != "静候" { continue }
+                    if (phrase.contains("开口") || verb == "表情") && moves[a] != "静候" { continue }
                     moves[a] = verb
                     guard ["前行","退场","扑跃"].contains(verb) else { continue }
                     let left = phrase.contains("向左") || phrase.contains("往左")
@@ -613,8 +728,10 @@ enum FilmAgentStory {
             let action = moves[subject]
             let lens:String
             if moves.contains("抛出") || beat.contains("全景") || i == 0 { lens = "全景" }
-            else if beat.contains("拉远") || i == beats.count-1 { lens = "拉远" }
-            else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬"].contains(action) {
+            else if beat.contains("推近") || beat.contains("推进") { lens = "推进" }
+            else if beat.contains("双人") { lens = "双人" }
+            else if beat.contains("拉远") || (i == beats.count-1 && !beat.contains("特写")) { lens = "拉远" }
+            else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "推进"
             } else { lens = n == 2 ? "双人" : "推进" }
             let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : action == "前行" ? 5 : 3

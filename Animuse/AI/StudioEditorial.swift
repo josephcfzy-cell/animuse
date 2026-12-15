@@ -53,7 +53,7 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
         case .maskMembers: return "Only on exact 联动组蒙版. target isolated folder; shape hide/reveal/stack/off; switchTo comma-separated child:role, role=skip/add/addHidden/subtract/replace/replaceHidden. For a direct isolated collection use groupAdd/groupAddHidden/groupSubtract/groupReplace/groupReplaceHidden: raw member union ignoring eyes and group opacity. For explicit resolved isolated-group alpha use compositeAdd/compositeAddHidden/compositeSubtract/compositeReplace/compositeReplaceHidden, never :fill with these roles; :expand allowed in flat camera projects. Append :fill to any vector source role except skip for 排除描边. For 外扩一像素 append :expand (after :fill if present) to a direct vector/PNG or explicit composite-alpha source; shape=expand|unexpand toggles that one option on switchTo=one existing source. Replace all rules. shape=fill|full toggles this option on switchTo=one existing source only, preserving other roles. Other/future members clip in layer order. off omits switchTo. shape=join moves switchTo=root artwork into an active live root group, preserving rules."
         case .maskSplit: return "Only on exact 分发组蒙版. target=masked isolated group; switchTo=comma-separated direct children to exempt. Move group mask stack to each remaining child; after compositing can differ from before. Do not replace child masks."
         case .moveScene: return "target master; from=zero-based cut index inside a contiguous same-title scene. shape previous|next. Move the whole scene across one neighboring scene; review the revised order."
-        case .insert: return "target master. Editor 镜1 = from 0. from=zero-based insertion slot 0...N; to=source 0 (current) or 1..32 ALREADY staged. x=zero-based first source frame; value=frame COUNT not endpoint. text=scene 1..50 chars. Integer frames throughout. Never open a file."
+        case .insert: return "target master. Editor 镜1 = from 0. from=zero-based insertion slot 0...N; to=source 0 (current) or 1..64 ALREADY staged. x=zero-based first source frame; value=frame COUNT not endpoint. text=scene 1..50 chars. Integer frames throughout. Never open a file."
         case .move: return "target master; from=zero-based cut index, to=final zero-based index. Later indices refer to result."
         case .trim: return "target master; from=zero-based cut index, x=new zero-based first source frame and value=frame COUNT. Preserve sound handles."
         case .sound: return "target master; from=zero-based cut index. value=gain 0..2; x,y=extra leading/trailing sound frames (J/L), moveX,moveY=fade-in/out frames. All required integers except gain. Needs enough source handles; does not publish audio."
@@ -156,7 +156,7 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
         guard a.preset == rawValue, StudioSuite.validName(a.target) else { return false }
         var c = ActionSpec(); c.preset = rawValue; c.target = a.target
         if master {
-            guard a.target == "master", StudioSuite.integer(a.from,0...1023) else { return false }
+            guard a.target == "master", StudioSuite.integer(a.from,0...(FilmMaster.maxCuts-1)) else { return false }
             c.from = a.from
         }
         switch self {
@@ -176,14 +176,14 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
                   a.value + a.x <= Double(FrameClock.maxProductionFrames) else { return false }
             c.x = a.x; c.value = a.value
             if self == .insert {
-                guard StudioSuite.integer(a.to,0...32), Self.name(a.text), FilmMaster.nameOK(a.text) else { return false }
+                guard StudioSuite.integer(a.to,0...FilmMaster.maxSources), Self.name(a.text), FilmMaster.nameOK(a.text) else { return false }
                 c.to = a.to; c.text = a.text
             }
         case .moveScene:
             guard ["previous","next"].contains(a.shape) else { return false }
             c.shape = a.shape
         case .move,.duplicate:
-            guard StudioSuite.integer(a.to,0...1023), self != .move || a.from != a.to else { return false }
+            guard StudioSuite.integer(a.to,0...(FilmMaster.maxCuts-1)), self != .move || a.from != a.to else { return false }
             c.to = a.to
         case .split:
             guard StudioSuite.integer(a.value,1...(FrameClock.maxProductionFrames-1)) else { return false }

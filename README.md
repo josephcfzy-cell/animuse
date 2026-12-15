@@ -1,6 +1,6 @@
 # Animuse — 说一句话就动起来的 AI 动画工作室（iOS）
 
-[多场景试拍与 Agent 调用范围](docs/STORY-SEQUENCES.md) · [从剧情生成可编辑短片](docs/STORY-PRODUCTION.md) · [Moho 差距与 36 项验收任务](docs/MOHO-GAP-TRACKER.md)
+[角色表演、运镜与 Agent 调用](docs/STORY-PERFORMANCE.md) · [多场景试拍](docs/STORY-SEQUENCES.md) · [从剧情生成可编辑短片](docs/STORY-PRODUCTION.md) · [Moho 差距与 36 项验收任务](docs/MOHO-GAP-TRACKER.md)
 
 ## 原生能力与 AI 调用扩展
 

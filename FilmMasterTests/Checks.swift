@@ -92,6 +92,25 @@ let settings = BatchRenderSettings()
 func plan(_ project: Project) throws -> FilmMasterMedia.Plan {
     try .init(project:project,currentAudio:url("cue.wav"),scratch:root,settings:settings)
 }
+var longEdit = host
+let repeated = try FilmMasterMedia.add(green,to:&longEdit)
+try longEdit.editFilmMaster { m in
+    m.sources = Array(repeating:m.sources[0],count:64)
+    m.cuts = (0..<2048).map { i in
+        FilmMaster.Cut(source:i % 2 == 0 ? repeated : 64,start:i % 10,count:2,scene:"段落\(i/16)")
+    }
+}
+let reopenedMaster = try ProjectFile.decode(JSONEncoder().encode(longEdit))
+let longPlan = try plan(reopenedMaster)
+check(longPlan.shots.count == 2 && longPlan.spec.frames == 4096,"resolve only referenced sources")
+for index in 0..<4096 {
+    let point = longPlan.master.index(at:index)
+    check(point?.cut == index/2 && point?.source == (index/2 % 2 == 0 ? 1 : 64) &&
+          point?.frame == (index/2 % 10 + index%2),"timeline after reload")
+}
+reject { try longEdit.masterDuplicate(at:2047,to:2048) }
+reject { try FilmMasterMedia.add(green,to:&longEdit) }
+check(longEdit == reopenedMaster,"master limit rejection is atomic")
 let edit = try plan(again)
 let original = try plan(pristine)
 check(edit.spec.frames == 75 && edit.spec.fps == 29 && edit.audioSources == [0,2])

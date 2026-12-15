@@ -67,7 +67,7 @@ enum FilmMasterMedia {
         let cues: [Cue]
         var audioSources: [Int] { Set(cues.map(\.source)).sorted() }
 
-        /// Sources 1…32 always resolve from the EDL. The caller may supply
+        /// Sources 1…64 always resolve from the EDL. The caller may supply
         /// exactly one active audio URL for source 0 from the user's open
         /// project. An untrusted imported audio filename never becomes a URL.
         init(project: Project, currentAudio: URL?, scratch: URL, settings: BatchRenderSettings) throws {

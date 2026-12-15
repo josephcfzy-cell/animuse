@@ -474,6 +474,9 @@ extension AppModel {
                     throw DirectionFailure("多位角色指向同一个口型轨道，请为演员分别绑定各自的口型。")
                 }
             }
+            if paragraph && !usesCloud && deviceDraft == nil {
+                try FilmAgentStory.performFaces(board,seconds:seconds,in:&film)
+            }
             guard film.duration == Double(seconds), film.fps == 24, film.canvasWidth == 1920,
                   film.canvasHeight == 1080, film.layers.contains(where:\.isRenderable),
                   let markers = film.markers, markers.count == count else {

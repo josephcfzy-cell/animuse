@@ -3,7 +3,7 @@ import Foundation
 /// All of these actions run the same native operations as the editor. No
 /// submitted script, file, sensor or external resource enters this pipeline.
 enum StudioProfessional {
-    static let edits = StudioSuite.edits + ["guide_line", "camera3d", "ik_chain", "ik_key", "ik_remove", "ik_retarget", "point_group", "point_perspective", "point_restore", "face_demo", "brush_stroke"]
+    static let edits = StudioSuite.edits + ["guide_line", "camera3d", "ik_chain", "ik_key", "ik_remove", "ik_retarget", "point_group", "point_perspective", "point_restore", "face_key", "face_demo", "brush_stroke"]
     static let instructions = """
     \(StudioSuite.instructions)
     Additional preview edits (1–8 per request, clearFirst=false, repeatCount=1, start=seconds relative to the edit origin, inside clip; static start=0). Only precise existing names, never guess indexes.
@@ -12,6 +12,7 @@ enum StudioProfessional {
     - ik_chain: static, target tip bone, value 2..16 integer links toward root; optional switchTo independent IK handle, else reuse/create. shape clear disconnects; standalone shape bake samples and REPLACES joint rotations across the clip, then disconnects. Both only on explicit request. ik_key: target configured tip, shape position (x,y required world pixels), influence (value 0..1 FK→IK) or both (x,y,value). For position and both, switchTo names an exact contributing handle and is required if mixed. ik_retarget: target tip, switchTo an existing independent IK handle at start or shape new to create a fresh handle. For realtime weighted targets set shape=mix, text="HandA:1,HandB:3" (1–\(IKChain.targetLimit) existing independent handles, positive relative weights .001..1000), value=0 hard cut or .001..60 fade seconds beginning at start, ease linear|easeInOut (smooth), switchTo empty. FK/IK influence and original motion are unchanged. ik_remove: target tip, shape position|influence|target, remove only an exact existing key on explicit request; for position switchTo names a contributing handle if mixed.
     - point_group: target vector layer, from=shape index (0-based required), or -1 for affine across complete shapes around one common pivot (switchTo comma-separated shape indices, empty=all shapes, no rectangle); from=-2 selects individual anchors across shapes, switchTo="0:1,2:4" (shape:command, nonempty, explicit). Welded junctions and closing endpoints follow together. For a single shape switchTo comma-separated unique anchor command indices (empty=all) OR "rect:12,24 40,80" (inclusive anchor marquee in local coordinates; empty hit fails), shape key or base (static unkeyed source only); optional scaleX/Y, rotate degrees, x/y shear, moveX/Y local pixel offset; text="pivot:12,34" for an explicit pivot. point_perspective: same selection including from=-1 or -2 sharing one source rectangle and homography; only curves with both endpoints selected get rational subdivision, text="0,0 32,0 40,24 0,24" four absolute local corners TL TR BR BL, clockwise and convex. May subdivide fully selected curves across all shape keys (0.02 local px); do not reuse stale indices. point_restore: same selection, shape key only, x,y local brush center, size radius, value strength (0..1), requires existing point keys.
     - brush_stroke: 矢量压感落笔. shape=blob|freehand|chisel|chalk|bristle|leaf|star|stamp; text="20,30,0.5 50,60,1" (1..128 world-pixel x,y,pressure triples, pressure 0..1); size width 1..256, color #RRGGBB, value spacing 0.25..4, rotate degrees ±360, from integer seed 0..1000000. target empty creates a local vector layer, else exact existing vector/cel layer. For stamp, hint=64 digits 0..3 (8x8 manual texture); other tips hint empty. No external files. start relative seconds; preview and undo.
+    - face_key: 表情关键帧. Single key at start seconds. Exact existing generated eye layer (e.g. 小兔 · 眼神): shape openness value 0.05..1.5 (0.08 closed, 1 normal), lookX or lookY value -12..12 pixels, positive right/down. Generated brow (e.g. 小兔 · 眉毛): shape lift value -18..18 pixels positive up, or tilt value -35..35 degrees clockwise. No other fields. Use inspect_track to verify layer scaleY, x, y or rotation.
     - face_demo: ONLY for explicit synthetic facial calibration, target new clip name, no capture. For actual camera, Lua templates, Moho file exchange ask user to send respectively 打开实时面捕, 打开 Lua 脚本工作台, 打开 Moho 工程交换. Never submit code, paths, recordings or a studio_tool action. Use inspect_stage shape camera3d or ik for local read-only status.
     """
     static let cameraLabels: [String:String] = ["yaw":"偏航", "pitch":"俯仰", "roll":"滚转",
@@ -21,7 +22,7 @@ enum StudioProfessional {
         if StudioSuite.edits.contains(a.preset) { return StudioSuite.timed(a) }
         switch a.preset {
         case "camera3d": return ["key", "remove", "easing"].contains(a.shape)
-        case "ik_key", "ik_remove", "ik_retarget", "face_demo", "brush_stroke": return true
+        case "ik_key", "ik_remove", "ik_retarget", "face_key", "face_demo", "brush_stroke": return true
         case "point_group", "point_perspective", "point_restore": return a.shape == "key"
         default: return false
         }
@@ -214,6 +215,15 @@ enum StudioProfessional {
               a.scaleX == 1, a.scaleY == 1, a.moveX == 0, a.moveY == 0, a.rotate == 0,
               a.preset == "ik_key" || (a.x == 0 && a.y == 0) else { return false }
         switch a.preset {
+        case "face_key":
+            guard a.switchTo.isEmpty else { return false }
+            switch a.shape {
+            case "openness": return (0.05...1.5).contains(a.value)
+            case "lookX","lookY": return (-12...12).contains(a.value)
+            case "lift": return (-18...18).contains(a.value)
+            case "tilt": return (-35...35).contains(a.value)
+            default: return false
+            }
         case "camera3d": return cameraEdit(a) != nil
         case "ik_chain":
             if a.shape == "clear" || a.shape == "bake" { return a.value == 0 && a.switchTo.isEmpty }
@@ -320,6 +330,24 @@ enum StudioProfessional {
                 if staged.layer(layer.id)?.art?.pointTopology != layer.art?.pointTopology {
                     status += "（曲线已细分，历史形状帧同步分割，请重查编号）"
                 }
+            case "face_key":
+                let brow = a.shape == "lift" || a.shape == "tilt"
+                guard let l = StudioActions.exactLayer(a.target,in:staged),
+                      !staged.linkedSceneList.contains(where:{ $0.layers.values.contains(l.id) }),
+                      l.kind == .vector, l.tags.contains(brow ? "film-brow" : "film-eyes"),
+                      let index = staged.layers.firstIndex(where:{ $0.id == l.id }) else { return (t,"bad face target") }
+                let path:WritableKeyPath<LayerAnimation,Track>
+                switch a.shape {
+                case "openness": path = \.scaleY
+                case "lookX": path = \.x
+                case "tilt": path = \.rotation
+                default: path = \.y
+                }
+                var track = l.anim[keyPath:path]
+                guard !track.isMuted, track.modifier == nil, !track.isDiscrete else { return (t,"bad face channel") }
+                let ease = track.keys.first(where:{ abs($0.time-t) < 1e-8 })?.easing ?? .easeInOut
+                track.setKey(time:t,value:a.shape == "lift" ? -a.value : a.value,easing:ease)
+                staged.layers[index].anim[keyPath:path] = track
             case "face_demo":
                 let n = try FacePerformance.demo(in: &staged, start: t, name: a.target)
                 guard n > 0 else { return (t, "bad face demo") }
@@ -377,6 +405,7 @@ enum StudioProfessional {
                 return fade + " · 实时牵引 " + mix + " · 保留原手柄运动和 FK/IK 强度"
             }
             return a.shape == "new" ? "创建并切到新\(fallback)" : "切到手柄 \(a.switchTo)"
+        case "face_key": return "\(a.target) · \(a.shape) = \(a.value) · \(fallback)"
         case "face_demo": return "合成校准片段 · 2 秒 · 新建动作源与引用，不采集人脸"
         default:
             let whereTo = a.shape == "key" ? "形状关键帧" : "基准稿"

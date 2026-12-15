@@ -15,7 +15,7 @@ public enum ChatPlanner {
         "cage_topology": "自定义三角网格", "local_pin": "局部针骨", "bone_parent": "动态父骨", "ik_lock": "IK 关节锁", "layer_transform_group": "多层变换", "layer_visible_group": "多层显隐",
         "mesh_create": "三维投影", "mesh_adjust": "调整三维投影", "cast_demo": "合成多人排练",
         "render_plan": "本机渲染预检", "file_desk": "工程与交付", "media_pick": "本机素材预演",
-        "video_face": "视频面捕", "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",
+        "video_face": "视频面捕", "face_key": "表情关键帧", "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",
         "x_sheet": "编辑曝光表", "expose_drawing": "复用画稿", "copy_sheet": "复制曝光区间",
         "liquid_shape": "液态形状", "liquid_polygon": "添加液态形状", "liquid_path": "添加复合液态路径", "track_motion": "运动跟踪",
         "inspect_stage": "检查工程", "liquid_move": "移动液态形状", "channel_mute": "调整通道静音", "key_label": "标记关键帧",

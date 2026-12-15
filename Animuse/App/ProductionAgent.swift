@@ -178,7 +178,7 @@ struct DirectorBoard: Codable, Equatable {
     var shots:[Shot]
 
     static let lenses = ["全景","推进","双人","主角","对手","拉远"]
-    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住"]
+    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情"]
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
         Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),

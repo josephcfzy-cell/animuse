@@ -693,7 +693,9 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity or switchIndex), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
-        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
+        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
+        schema("request_numeric_review","Propose one discovered numeric_review for human confirmation. Copy the template exactly, replacing each # with a number explicitly requested by the user. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
+        schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_tool","Read a native action contract and prerequisites. Request page 1, then each remaining page before applying.",["id":["type":"string"],"page":["type":"integer"]]),
@@ -709,7 +711,7 @@ enum AnimationAgent {
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
-    Check authored scalar keys with inspect_track. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review. Never mix it with edits. For local_only items finish blocked.
+    Check authored scalar keys with inspect_track. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify with inspect_project after the final edit. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
@@ -1067,6 +1069,21 @@ enum AnimationAgent {
                 observed = true
                 return ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
                         "time":time,"sample":track.value(at:time),"muted":track.isMuted]
+            case "inspect_master_timeline":
+                guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
+                let cuts = draft.filmMaster?.cuts ?? []
+                let start = (p-1)*5
+                guard p == 1 || start < cuts.count else { return error("Page out of range.") }
+                var frame = cuts.prefix(start).reduce(0) { $0+$1.count }
+                var rows = [Object]()
+                for (i,c) in cuts.enumerated().dropFirst(start).prefix(5) {
+                    rows.append(["index":i,"at":frame,"source":c.source,"start":c.start,"count":c.count,
+                                 "gain":c.gain,"lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut])
+                    frame += c.count
+                }
+                observed = true
+                return ["ok":true,"page":p,"total":cuts.count,"items":rows,"fps":draft.frameRate,
+                        "sources":draft.filmMaster?.sources.count ?? 0]
             case "find_capabilities":
                 guard Set(a.keys) == Set(["query","page"]), let p = page(a), let q = a["query"] as? String,
                       q.utf8.count <= 96 else { return error("Invalid directory request.") }
@@ -1078,11 +1095,24 @@ enum AnimationAgent {
                 var entries = [Object]()
                 for item in slice {
                     let review = StudioDirectory.reviewable[item.id] != nil
-                    if review { offered.insert(item.id) }
-                    entries.append(["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
-                                    "route":review ? "review" : item.group == .edit ? "edit" : "local_only"])
+                    let recipe = StudioDirectory.numericRecipes[item.id]
+                    if review || recipe != nil { offered.insert(item.id) }
+                    var row:Object = ["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
+                                      "route":review ? "review" : item.group == .edit ? "edit" : "local_only"]
+                    if let recipe { row["route"] = "numeric_review"; row["template"] = recipe }
+                    entries.append(row)
                 }
                 return ["ok":true,"page":p,"total":items.count,"items":entries]
+            case "request_numeric_review":
+                guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                      Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
+                      let request = a["request"] as? String,
+                      let action = StudioDirectory.numericReview(id,request:request) else {
+                    return error("Requires a discovered numeric template and no edits. Use only requested values.")
+                }
+                nativeReview = action
+                ended = true
+                return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
@@ -1118,6 +1148,7 @@ enum AnimationAgent {
                     "ok":true,"id":id,"page":p,"pages":parts.count,"contract":parts[p-1],
                     "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
                     "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
+                if id == "face_key" { description["required_numbers"] = ["value"] }
                 if let overrides = StudioSuite.requiredNumbersByShape(id) {
                     description["required_numbers_by_shape"] = overrides
                 }

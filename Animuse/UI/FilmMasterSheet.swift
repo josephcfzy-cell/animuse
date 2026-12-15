@@ -237,7 +237,7 @@ struct FilmMasterSheet: View {
                 Label("追加源\(source) 的镜头",systemImage:"plus.circle")
             }.disabled(frames(source) == 0).accessibilityIdentifier("master.append")
         } header: { Text("镜头源") } footer: {
-            Text("仅选择相同画布与帧率的单镜头 .animuse-pack。镜头包及声音将完整嵌入工程，分享工程会一同分享。上限 32 个，合计 96 MiB。")
+            Text("仅选择相同画布与帧率的单镜头 .animuse-pack。镜头包及声音将完整嵌入工程，分享工程会一同分享。上限 64 个，合计 96 MiB。")
         }
     }
 

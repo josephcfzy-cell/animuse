@@ -76,6 +76,23 @@ enum BitmapRigFixture {
         check(zip(bind.vertices,bind.source).allSatisfy({$0.0.distance(to:$0.1)<1e-7}),"R06 bind frame preserves every mesh vertex")
         let center=bind.source.firstIndex(of:Vec2(160,90))!
         check(end.vertices[center].distance(to:Vec2(160,112))<1e-6,"R06 weighted base and secondary pin")
+        var dense = edited
+        for j in 1...15 {
+            let pt = Vec2(64+Double(j%5)*40,54+Double(j/5)*24)
+            let key = try LocalRigTools.apply(.pin(layer:layer,name:"袖口\(j)",center:pt,radius:32),in:&dense)[0]
+            if j == 15 {
+                try LocalRigTools.apply(.movePin(id:key,time:1,position:pt+Vec2(0,-20)),in:&dense)
+            }
+        }
+        let restored = try ProjectFile.decode(JSONEncoder().encode(dense))
+        let denseGrid = try grid(restored,1)
+        check(restored.layers[0].overlayPins.count == 16 && restored.layers[0].skinBaseIDs == ids &&
+              zip(denseGrid.vertices,end.vertices).contains { $0.0.distance(to:$0.1) > 1 },
+              "16th pin deforms reopened image without changing base skin")
+        do {
+            try LocalRigTools.apply(.pin(layer:layer,name:"越界",center:Vec2(120,70),radius:40),in:&dense)
+            check(false,"17th pin accepted")
+        } catch LocalRigTools.Problem.limit { check(dense == restored,"17th pin atomic rejection") }
         var painted=edited
         WeightTools.smooth(project:&painted,layerID:layer,passes:2)
         WeightTools.normalize(project:&painted,layerID:layer)

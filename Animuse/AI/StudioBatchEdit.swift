@@ -39,7 +39,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible或linked 补缝0–16 2–16个局部x,y,#RRGGBB。重着色和联动时补缝为0。linked须为同一凸轮廓与贯穿直线的两侧各取一个点。")
         case .seam: return ("融合包络","星 1 0,2 12,14 24,3","形状编号 2–32组帧号,融合半径1–128。仅已配置的液态运算，按帧递增。")
         case .alphaRig: return ("轮廓建骨","纹理 布偶 96","角色名前缀 透明度门限1–254。从未绑定的独立PNG估算双足骨架，保留透明留白的位置与比例。")
-        case .pins: return ("叠加针场","星 布 120 60,65 140,65 60,105 140,105","针名前缀 半径8–2048 1–8个静止坐标x,y。按序命名，保留原蒙皮。")
+        case .pins: return ("叠加针场","星 布 120 60,65 140,65 60,105 140,105","针名前缀 半径8–2048 1–16个静止坐标x,y。按序命名，保留原蒙皮。")
         case .blend: return ("双源牵引","手尖 左标 右标 0 24 0 1","来源骨A 来源骨B 首帧 末帧 起始B权重 终止B权重。按原姿态的世界骨头位置混合，写长链目标，最多121帧。")
         case .parent: return ("换父序列","道具 4,左手 16,右手 30,-","2–16组帧号,父骨名。减号表示切回根，每次保持世界姿势。")
         case .cage: return ("网格多钉","星 2 2 12 3,2,1 4,5,-1 5,2,1","列数 行数 帧号 2–32组顶点编号,横偏移,纵偏移。同帧写多点。")
@@ -281,7 +281,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             try need(w.count == 2 && StudioSuite.validName(w[0]) && w[0].count <= 22)
             return try .alphaRig(w[0],int(w[1],1...254))
         case .pins:
-            try need((3...10).contains(w.count) && StudioSuite.validName(w[0]) && w[0].count <= 36)
+            try need((3...(Layer.maxOverlayPins+2)).contains(w.count) && StudioSuite.validName(w[0]) && w[0].count <= 36)
             let pts = try w.dropFirst(2).map(point)
             try need(Set(pts).count == pts.count)
             return try .pins(w[0],num(w[1],8...2048),pts)

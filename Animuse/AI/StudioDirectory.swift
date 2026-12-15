@@ -134,7 +134,35 @@ enum StudioDirectory {
         return a
     }()
 
-    /// Only typed requests from the local user may supply arguments to this route.
+    /// A model may propose numeric variations of these explicit recipes.
+    /// Every other literal, including codec, direction and unit, stays fixed.
+    static let numericRecipes:[String:String] = [
+        "desk.view_seek":"跳到第#帧","desk.view_step":"播放头步进 #",
+        "desk.view_frame":"画布观察 中心#,# 缩放# 旋转#","desk.view_column":"选中键列 #帧",
+        "desk.view_track_find":"检索轨道 全部 第#页",
+        "desk.guide_shift":"移位描摹 过去 偏移#,# 旋转# 缩放#",
+        "media.sequence":"导入图片序列 每张#帧","media.video":"导入参考视频 每#帧 最多#张",
+        "media.movie":"导入无声电影 源#到#帧 放到#帧 正放#%",
+        "media.movieSound":"导入有声电影 源#到#帧 放到#帧 正放#%",
+        "media.moviePitch":"导入保调电影 源#到#帧 放到#帧 正放#%",
+        "media.videoCut":"重剪视频 # 源#到#帧 放到#帧 倒放#%",
+        "media.videoSync":"音画重剪 # 源#到#帧 放到#帧 倒放#%",
+        "media.videoPitch":"保调音画重剪 # 源#到#帧 放到#帧 倒放#%",
+        "output.jpg":"导出当前帧 JPEG 质量#",
+        "output.tiff":"导出透明 TIFF 16位 PackBits 序列 # 到 # 帧",
+        "output.svg":"导出 SVG 序列 # 到 # 帧",
+        "output.batch":"生成批渲染清单 #到#帧 有声"
+    ]
+
+    static func numericReview(_ id:String,request:String) -> ActionSpec? {
+        guard let recipe = numericRecipes[id], request.utf8.count <= 240 else { return nil }
+        let pattern = recipe.components(separatedBy:"#").map { NSRegularExpression.escapedPattern(for:$0) }
+            .joined(separator:#"-?[0-9]{1,7}(?:\.[0-9]{1,3})?"#)
+        guard request.range(of:pattern, options:.regularExpression) == request.startIndex..<request.endIndex,
+              let parsed = handoff(request), parsed.id == id else { return nil }
+        return parsed.plan.actions.first
+    }
+
     static func handoff(_ prompt:String) -> (id:String,plan:PlanSpec)? {
         if ["导出 MP4","导出MP4","导出当前工程的视频"].contains(prompt) {
             var plan = PlanSpec()
@@ -189,6 +217,7 @@ enum StudioDirectory {
             "desk.view_fit","desk.view_pause","desk.view_track_close","desk.guide_inspect",
             "file.clone","file.window","file.pack","file.restore","file.celShelf",
             "media.psd","media.svg","media.svgArt",
+            "output.bmp","output.tga","desk.view_play","desk.guide_undo","desk.guide_redo","desk.undo","desk.redo",
             "output.mp4","output.gif","output.apng","output.webp","output.png","output.psd","output.exr",
             "output.prores","output.proressilent","output.html","output.silent","output.cache","output.load"
         ]

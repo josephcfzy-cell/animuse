@@ -172,6 +172,39 @@ enum FilmAgentTests {
         check(multi.audioArrangement?.clips.filter { $0.score?.kind == .surf }.count == 3,"surf beds respect location transitions")
         if movieVM.outputFolder != nil { check(movieVM.filmAgent.outputURL != nil,"end-to-end movie export") }
         print("PASS story sequence: \(multi.layers.count) layers, 10 shots, 3 reusable sets, frame-accurate audio and transfer")
+        check(filmed.layers.filter { $0.tags.contains("film-eyes") }.count == 2,"dialogue and expression rig coexist")
+        let performance = "剧情成片：16秒，【雨夜街道】小狐狸走来。小兔难过地垂眼。小狐狸担心地看向小兔。小狐狸把星星抛给小兔。小兔惊喜地抬眼。小兔开心地眨眼。【天台夜景】镜头向右横移，两人一起走。缓慢推近，小兔闭眼。小兔睁眼微笑。固定机位，两人一起鞠躬。"
+        let acting = AppModel()
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_PERFORMANCE_EXPORT"], !path.isEmpty {
+            if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
+                throw DirectionFailure("请选择空白样片目录。")
+            }
+            acting.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
+        }
+        await acting.runConversationFilm(.init(brief:performance,localOnly:true))
+        let stage = acting.project
+        check(acting.commits == 1 && stage.markersList.count == 10 && (acting.outputFolder == nil || acting.filmAgent.outputURL != nil),"performance delivery \(acting.notes)")
+        let t = stage.markersList.map(\.time)+[stage.duration]
+        let eye = stage.layers.first { $0.name == "小兔 · 眼神" }!
+        let brow = stage.layers.first { $0.name == "小兔 · 眉毛" }!
+        let other = stage.layers.first { $0.name == "小狐狸 · 眼神" }!
+        func mid(_ i:Int) -> Double { (t[i]+t[i+1])/2 }
+        check(brow.anim.rotation.value(at:mid(1)) > 15 && eye.anim.y.value(at:mid(1)) > 4 && other.anim.y.value(at:mid(1)) == 0,"sad gaze limited to actor")
+        check(eye.anim.scaleY.value(at:mid(4)) > 1.2 && eye.anim.y.value(at:mid(4)) < -5,"surprise")
+        check(eye.anim.scaleY.value(at:mid(7)) < 0.1 && eye.anim.scaleY.value(at:mid(8)) > 0.3,"held and released blink")
+        check(stage.camera.x.value(at:t[7]-1/24) > stage.camera.x.value(at:t[6])+50,"rightward pan")
+        check(stage.camera.zoom.value(at:t[8]-1/24) > stage.camera.zoom.value(at:t[7])+0.2,"push in")
+        check(stage.camera.zoom.value(at:mid(9)) == 1,"locked wide")
+        let mouths = stage.layers.filter { $0.tags.contains("film-expression") && $0.name.hasPrefix("小兔") }
+        for (i,label) in [(1,"担忧"),(4,"惊讶"),(5,"微笑")] {
+            let visible = mouths.filter { $0.anim.opacity.value(at:mid(i)) == 1 }
+            check(visible.count == 1 && visible.first?.name.hasSuffix(label) == true,"exact expression mouth on shot \(i)")
+        }
+        let rain = stage.layers.filter { $0.tags.contains("film-rain") }
+        check(rain.count == 2 && rain.allSatisfy { Pose(project:stage,time:mid(1)).isVisible($0) && !Pose(project:stage,time:mid(8)).isVisible($0) },"rain gated by location")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(stage))
+        check(reopened == stage && Pose(project:reopened,time:mid(4)).isVisible(eye),"expression rig reopens")
+        print("PASS performance · \(stage.layers.count) layers, \(t.map { Int(($0*24).rounded()) })")
         let quotes = try FilmAgentStory.VoicePlan.parse("剧情成片：小狐狸跑来，挥手说：“你好！”小兔轻声回答：“再见。”然后小狐狸点头，最后小兔鞠躬。")
         check(quotes.beatCount == 4 && quotes.cues.compactMap(\.actor) == ["小狐狸","小兔"],"Chinese dialogue and sequential actions")
         check(DirectorRequest.requestsLocalOnly("仅本机，"+story) && DirectorRequest.requestsLocalOnly("离线，Agent："+story),"explicit offline never lost")
