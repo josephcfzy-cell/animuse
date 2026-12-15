@@ -4,6 +4,25 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentInspectsInkAtRequestedTime() throws {
+        var project = Project(name:"Animated ink")
+        project.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#00000000",strokeHex:"#000000",strokeWidth:2,commands:[.move(Vec2(0,0)),.line(Vec2(100,0))])])
+        let layer = Layer(name:"Stroke",kind:.vector,art:art,bounds:art.bounds)
+        project.layers = [layer]
+        try project.layers[0].setInkStop(shape:0,command:1,width:4,hex:"#FF0000")
+        try project.layers[0].setInkStop(shape:0,command:1,width:12,hex:"#0000FF",time:1)
+        try project.layers[0].setInkEdge(shape:0,command:1,hidden:true)
+        var stage = AnimationAgent.Stage(project:project,goal:"检查 Stroke 的笔锋",at:0)
+        let call = try StudioToolCall(id:"ink",name:"inspect_ink",arguments:["target":"Stroke","shape":0,"page":1,"time":0.5])
+        let result = stage.read(call)
+        let rows = try XCTUnwrap(result["stops"] as? [[String:Any]])
+        XCTAssertEqual(rows.last?["width"] as? Double,8)
+        XCTAssertEqual(rows.last?["color"] as? String,"#800080")
+        XCTAssertEqual(rows.last?["hidden_edge"] as? Bool,true)
+        XCTAssertEqual(stage.draft,project)
+    }
+
     func testAIIndexedCrossShapeTransform() throws {
         var p = Project(name:"AI cross-shape")
         let art = VectorArt(shapes:[
