@@ -1,0 +1,92 @@
+name: Fast Debug IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: "Ignore previous build cache (use if incremental build fails)"
+        type: boolean
+        default: false
+  push:
+    branches: [dev, 'dev/**']
+    paths:
+      - 'Animuse/**'
+      - 'Animuse.xcodeproj/**'
+      - 'project.yml'
+      - '.github/workflows/fast-debug.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Generate project and identify toolchain
+        id: toolchain
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+          swift --version
+          fingerprint=$({ xcodebuild -version; swift --version; xcodegen --version; xcrun --sdk iphoneos --show-sdk-version; uname -m; printf '%s\n' "$GITHUB_WORKSPACE"; } | shasum -a 256 | cut -c1-16)
+          echo "id=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore device Debug build cache
+        if: ${{ !inputs.clean }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/DerivedData/Build
+            build/DerivedData/ModuleCache.noindex
+            build/DerivedData/SDKStatCaches.noindex
+          key: animuse-device-debug-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('project.yml') }}-${{ github.sha }}
+          restore-keys: |
+            animuse-device-debug-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('project.yml') }}-
+      - name: Compile unsigned Debug app
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild -project Animuse.xcodeproj -scheme Animuse -configuration Debug \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_COMPILATION_MODE=incremental \
+            GCC_OPTIMIZATION_LEVEL=0 DEBUG_INFORMATION_FORMAT=dwarf \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee build/fast-debug.log
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          APP=build/DerivedData/Build/Products/Debug-iphoneos/Animuse.app
+          test -f "$APP/Info.plist"
+          test -f "$APP/Animuse"
+          rm -rf build/Payload build/Animuse-debug-unsigned.ipa
+          mkdir -p build/Payload
+          ditto "$APP" build/Payload/Animuse.app
+          (cd build && zip -qry Animuse-debug-unsigned.ipa Payload)
+          echo "Debug IPA requires signing with your existing installer." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Debug IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Animuse-debug-unsigned-ipa
+          path: build/Animuse-debug-unsigned.ipa
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload compiler log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-debug-log
+          path: build/fast-debug.log
+          if-no-files-found: ignore
+          retention-days: 7
