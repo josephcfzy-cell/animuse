@@ -18,6 +18,13 @@ sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/Ap
 # recipe declarations while recording requests instead of touching Apple APIs.
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/ {exit} {print}'   Animuse/Export/Exporter.swift > "$scratch/Recipe.swift"
+# The handoff also uses pure dimension preflight. Compile the same method,
+# without pulling AVFoundation, Metal or Photos into the host.
+{
+  echo 'enum Exporter {'
+  sed -n '/^    static func dimensions(/,/^    }/p' Animuse/Export/Exporter.swift
+  echo '}'
+} >> "$scratch/Recipe.swift"
 # Compile the production key dispatcher, editor choices, navigation, and
 # clipboard logic. Only UIKit and its audio/display boundary are replaced.
 {
@@ -98,7 +105,7 @@ sources+=(StudioChatTests/{Timeline,Sound,MediaReview,Continuity,ActionEdit}.swi
 sources+=(Animuse/App/{AppModel+ActionInstances,AppModel+PortableAction}.swift PortableActionTests/Profile.swift)
 sources+=(Animuse/App/{ChatTaskStore,AppModel+ChatTasks}.swift StudioChatTests/TaskConversation.swift)
 sources+=("$scratch/ChatMethods.swift" "$scratch/Recipe.swift"
-  Animuse/App/AppModel+StudioHandoff.swift Animuse/Export/LayerCompArchive.swift
+  Animuse/App/AppModel+StudioHandoff.swift Animuse/Export/{LayerCompArchive,ProResSoundtrack}.swift
   Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift StudioChatTests/PSDDelivery.swift
   Animuse/Export/{FrameDelivery,FrameBitmap,FrameJPEG,StandaloneSVG}.swift
   StudioChatTests/{Performance,AudioFixture,GaitFixture,InkScripts}.swift
