@@ -29,6 +29,11 @@ struct StudioToolScope: Equatable {
                 table[id] = line
             }
         }
+        // Keep new native professional tools discoverable even on a
+        // host whose legacy setup catalog has not listed them yet.
+        if let brush = lines.first(where: { $0.hasPrefix("- brush_stroke:") || $0.hasPrefix("    - brush_stroke:") }) {
+            table["brush_stroke"] = brush
+        }
         return table
     }()
 

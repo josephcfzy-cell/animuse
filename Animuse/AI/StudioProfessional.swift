@@ -3,7 +3,7 @@ import Foundation
 /// All of these actions run the same native operations as the editor. No
 /// submitted script, file, sensor or external resource enters this pipeline.
 enum StudioProfessional {
-    static let edits = StudioSuite.edits + ["guide_line", "camera3d", "ik_chain", "ik_key", "ik_remove", "ik_retarget", "point_group", "point_perspective", "point_restore", "face_demo"]
+    static let edits = StudioSuite.edits + ["guide_line", "camera3d", "ik_chain", "ik_key", "ik_remove", "ik_retarget", "point_group", "point_perspective", "point_restore", "face_demo", "brush_stroke"]
     static let instructions = """
     \(StudioSuite.instructions)
     Additional preview edits (1–8 per request, clearFirst=false, repeatCount=1, start=seconds relative to the edit origin, inside clip; static start=0). Only precise existing names, never guess indexes.
@@ -11,6 +11,7 @@ enum StudioProfessional {
     - camera3d: shape key, switchTo yaw (±65°)|pitch (±60°)|roll (±720°)|orbitYaw (±70°)|orbitPitch (±55°)|dolly (-80..1.75 metres)|fov (15..125°), value required; ease applies to outgoing segment. shape easing with switchTo and ease changes an exact existing key. First key extends backwards, so supply a start key for animation. shape remove with switchTo removes just that key; static shape on|off keeps keys; reset deletes 3D channels only on explicit request.
     - ik_chain: static, target tip bone, value 3..16 integer links toward root; optional switchTo independent IK handle, else reuse/create. shape clear disconnects; standalone shape bake samples and REPLACES joint rotations across the clip, then disconnects. Both only on explicit request. ik_key: target configured tip, shape position (x,y required world pixels), influence (value 0..1 FK→IK) or both (x,y,value). For position and both, switchTo names an exact contributing handle and is required if mixed. ik_retarget: target tip, switchTo an existing independent IK handle at start or shape new to create a fresh handle. For realtime weighted targets set shape=mix, text="HandA:1,HandB:3" (1–8 existing independent handles, positive relative weights .001..1000), value=0 hard cut or .001..60 fade seconds beginning at start, ease linear|easeInOut (smooth), switchTo empty. FK/IK influence and original motion are unchanged. ik_remove: target tip, shape position|influence|target, remove only an exact existing key on explicit request; for position switchTo names a contributing handle if mixed.
     - point_group: target vector layer, from=shape index (0-based required), or -1 for affine across complete shapes around one common pivot (switchTo comma-separated shape indices, empty=all shapes, no rectangle); from=-2 selects individual anchors across shapes, switchTo="0:1,2:4" (shape:command, nonempty, explicit). Welded junctions and closing endpoints follow together. For a single shape switchTo comma-separated unique anchor command indices (empty=all) OR "rect:12,24 40,80" (inclusive anchor marquee in local coordinates; empty hit fails), shape key or base (static unkeyed source only); optional scaleX/Y, rotate degrees, x/y shear, moveX/Y local pixel offset; text="pivot:12,34" for an explicit pivot. point_perspective: same selection including from=-1 or -2 sharing one source rectangle and homography; only curves with both endpoints selected get rational subdivision, text="0,0 32,0 40,24 0,24" four absolute local corners TL TR BR BL, clockwise and convex. May subdivide fully selected curves across all shape keys (0.02 local px); do not reuse stale indices. point_restore: same selection, shape key only, x,y local brush center, size radius, value strength (0..1), requires existing point keys.
+    - brush_stroke: 矢量压感落笔. shape=blob|freehand|chisel|chalk|bristle|leaf|star|stamp; text="20,30,0.5 50,60,1" (1..128 world-pixel x,y,pressure triples, pressure 0..1); size width 1..256, color #RRGGBB, value spacing 0.25..4, rotate degrees ±360, from integer seed 0..1000000. target empty creates a local vector layer, else exact existing vector/cel layer. For stamp, hint=64 digits 0..3 (8x8 manual texture); other tips hint empty. No external files. start relative seconds; preview and undo.
     - face_demo: ONLY for explicit synthetic facial calibration, target new clip name, no capture. For actual camera, Lua templates, Moho file exchange ask user to send respectively 打开实时面捕, 打开 Lua 脚本工作台, 打开 Moho 工程交换. Never submit code, paths, recordings or a studio_tool action. Use inspect_stage shape camera3d or ik for local read-only status.
     """
     static let cameraLabels: [String:String] = ["yaw":"偏航", "pitch":"俯仰", "roll":"滚转",
@@ -20,7 +21,7 @@ enum StudioProfessional {
         if StudioSuite.edits.contains(a.preset) { return StudioSuite.timed(a) }
         switch a.preset {
         case "camera3d": return ["key", "remove", "easing"].contains(a.shape)
-        case "ik_key", "ik_remove", "ik_retarget", "face_demo": return true
+        case "ik_key", "ik_remove", "ik_retarget", "face_demo", "brush_stroke": return true
         case "point_group", "point_perspective", "point_restore": return a.shape == "key"
         default: return false
         }
@@ -157,8 +158,40 @@ enum StudioProfessional {
         (["ik_key","ik_remove"].contains(a.preset) && !a.switchTo.isEmpty)
     }
 
+    private static func brushSamples(_ text:String) -> (points:[Vec2],pressure:[Double])? {
+        guard text.utf8.count <= 1600 else { return nil }
+        let parts = text.split(whereSeparator: { $0.isWhitespace })
+        guard (1...128).contains(parts.count) else { return nil }
+        var points = [Vec2](), pressure = [Double]()
+        for part in parts {
+            let fields = part.split(separator:",",omittingEmptySubsequences:false)
+            guard fields.count == 3, let x = Double(fields[0]), let y = Double(fields[1]),
+                  let p = Double(fields[2]),VectorPointAnimation.valid(Vec2(x,y)),(0...1).contains(p) else { return nil }
+            points.append(Vec2(x,y)); pressure.append(p)
+        }
+        return (points,pressure)
+    }
+
+    private static func brushValid(_ a:ActionSpec) -> Bool {
+        guard let tip = VectorBrush.Tip(rawValue:a.shape),tip != .eraser,
+              (0...600).contains(a.start),(1...256).contains(a.size),
+              (0.25...4).contains(a.value),(-360...360).contains(a.rotate),
+              let seed = Int(exactly:a.from),(0...1_000_000).contains(seed),
+              VectorBrush.colorIsValid(a.color),brushSamples(a.text) != nil,
+              a.target.utf8.count <= 256,
+              a.target == a.target.trimmingCharacters(in:.whitespacesAndNewlines),
+              a.target.rangeOfCharacter(from:.controlCharacters.union(CharacterSet(charactersIn:"/\\;；"))) == nil,
+              tip == .stamp ? VectorBrush.validTexture(a.hint) : a.hint.isEmpty else { return false }
+        var only = ActionSpec()
+        only.preset = a.preset; only.shape = a.shape; only.start = a.start
+        only.target = a.target; only.text = a.text; only.size = a.size; only.color = a.color
+        only.value = a.value; only.rotate = a.rotate; only.from = a.from; only.hint = a.hint
+        return only == a
+    }
+
     static func valid(_ a: ActionSpec) -> Bool {
         if StudioSuite.edits.contains(a.preset) { return StudioSuite.valid(a) }
+        if a.preset == "brush_stroke" { return brushValid(a) }
         if a.preset == "guide_line" {
             return a.start == 0 && a.repeatCount == 1 && a.svg.isEmpty && a.target.isEmpty && a.hint.isEmpty && a.switchTo.isEmpty &&
                 !a.text.isEmpty && a.text.count <= 64 && a.text.utf8.count <= 256 && a.text == a.text.trimmingCharacters(in: .whitespacesAndNewlines) &&
@@ -211,6 +244,21 @@ enum StudioProfessional {
         var status = "ok", end = t
         do {
             switch a.preset {
+            case "brush_stroke":
+                guard let tip = VectorBrush.Tip(rawValue:a.shape),let samples = brushSamples(a.text),
+                      let seed = Int(exactly:a.from) else { return (t,"bad brush parameters") }
+                let target:UUID?
+                if a.target.isEmpty { target = nil }
+                else {
+                    guard let layer = StudioActions.exactLayer(a.target,in:staged) else { return (t,"no unique brush target") }
+                    target = layer.id
+                }
+                let id = try VectorBrush.apply(layerID:target,tip:tip,points:samples.points,pressure:samples.pressure,
+                    width:a.size,color:a.color,spacing:a.value,angle:a.rotate,seed:seed,
+                    texture:tip == .stamp ? a.hint : nil,time:t,in:&staged)
+                try ProjectFile.validate(staged)
+                guard let result = staged.layer(id) else { return (t,"bad brush result") }
+                status = "ok \(result.art?.shapes.count ?? 0) shapes"
             case "guide_line":
                 guard let guide = DrawingGuide(rawValue: a.shape) else { return (t,"bad guide line") }
                 _ = try DrawingGuide.addLine(from: Vec2(a.from,a.to), to: Vec2(a.moveX,a.moveY), guide: guide,
@@ -283,6 +331,7 @@ enum StudioProfessional {
             switch a.preset {
             case "guide_line": return (t,"bad guide line")
             case "camera3d": return (t,"bad camera3d")
+            case "brush_stroke": return (t,"bad brush stroke")
             case "face_demo": return (t,"bad face demo")
             case "ik_chain","ik_key","ik_remove","ik_retarget": return (t,"bad ik chain")
             default: return (t,"bad point group")
@@ -296,6 +345,8 @@ enum StudioProfessional {
     static func detail(_ a: ActionSpec, fallback: String) -> String {
         if StudioSuite.edits.contains(a.preset) { return StudioSuite.detail(a, fallback:fallback) }
         switch a.preset {
+        case "brush_stroke":
+            return "\(a.shape) · \(brushSamples(a.text)?.points.count ?? 0) 个压感点 · \(a.size) px · \(a.color) · \(fallback)"
         case "guide_line":
             return "\(a.text) · \(a.shape) · (\(a.from), \(a.to)) → (\(a.moveX), \(a.moveY)) · \(a.color) · \(a.value) px"
         case "camera3d":

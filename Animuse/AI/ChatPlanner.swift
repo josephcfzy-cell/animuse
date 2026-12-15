@@ -8,7 +8,7 @@ public enum ChatPlanner {
 
     /// Short Chinese labels used to describe a finished plan ("好了：挥手 ×3、跳跃 ×2").
     public static let labels: [String: String] = [
-        "guide_line": "吸附绘线", "camera3d": "三维镜头", "ik_chain": "多节 IK 链", "ik_key": "IK 目标与权重",
+        "brush_stroke": "矢量压感笔刷", "guide_line": "吸附绘线", "camera3d": "三维镜头", "ik_chain": "多节 IK 链", "ik_key": "IK 目标与权重",
         "ik_retarget": "IK 切换手柄", "ik_remove": "删除 IK 关键帧", "point_group": "点群变换", "point_perspective": "点群透视", "point_restore": "点群还原",
         "ink_stop": "锚点笔触", "ink_key": "动态描边", "ink_brush": "笔刷噪声", "ink_edge": "线段显示",
         "ink_delete": "删除笔触键", "ink_clear": "清除笔触", "vector_bucket": "矢量填色", "vector_trim": "裁尾与焊接", "shape_stack": "形状排序",

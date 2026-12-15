@@ -236,7 +236,7 @@ struct BrushShelf: View {
             if sampling != nil { ProgressView("正在采样…") }
             if !samplingError.isEmpty { Text(samplingError).font(.caption).foregroundStyle(.secondary) }
         } header: { Text("图片印章") }
-          footer: { Text("采样嵌入的原图，保留比例。透明度和暗度使用画笔颜色；原色保留图中颜色。图案复杂时请降低格数或分笔绘制。") }
+          footer: { Text("采样嵌入的原图，保留比例。透明度和暗度使用画笔颜色；原色保留图中颜色。最高支持 64 格。图案复杂时请降低格数或分笔绘制；超过矢量预算的笔迹不会提交。") }
     }
 
     @MainActor private func capture(_ id:UUID) {

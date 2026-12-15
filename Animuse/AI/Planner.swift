@@ -154,6 +154,7 @@ extension ActionSpec: Codable {
             let mode = try c.decodeIfPresent(String.self, forKey: .shape) ?? ""
             var required = StudioSuite.requiredNumbers(kind, mode:mode)
             switch kind {
+            case "brush_stroke": required = [.size,.value,.rotate,.from]
             case "guide_line": required = [.from,.to,.moveX,.moveY,.value]
             case "point_group","point_perspective": required = [.from]
             case "point_restore": required = [.from,.x,.y,.size,.value]

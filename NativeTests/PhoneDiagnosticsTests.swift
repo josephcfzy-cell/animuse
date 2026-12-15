@@ -4,6 +4,29 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentBrushUsesNativePressureGeometry() throws {
+        var p = Project(name:"Pressure stroke")
+        p.duration = 2
+        var action = ActionSpec()
+        action.preset = "brush_stroke"; action.shape = "freehand"; action.text = "30,40,0.2 70,40,1 110,60,0.4"
+        action.size = 20; action.value = 1; action.color = "#335577"; action.from = 1
+        XCTAssertTrue(StudioProfessional.valid(action))
+        XCTAssertNotNil(StudioToolScope.contracts["brush_stroke"])
+        let expected = try VectorBrush.footprint(tip:.freehand,points:[Vec2(30,40),Vec2(70,40),Vec2(110,60)],
+                                                pressure:[0.2,1,0.4],width:20,color:"#335577",seed:1)
+        _ = StudioProfessional.apply(action,at:0,in:&p)
+        XCTAssertEqual(p.layers.count,1)
+        XCTAssertEqual(p.layers.first?.art,expected)
+        let saved = p
+        action.text = "30,40,2"
+        XCTAssertFalse(StudioProfessional.valid(action))
+        _ = StudioProfessional.apply(action,at:0,in:&p)
+        XCTAssertEqual(p,saved)
+        action.text = "30,40,0.5"; action.target = "missing"
+        _ = StudioProfessional.apply(action,at:0,in:&p)
+        XCTAssertEqual(p,saved)
+    }
+
     func testAgentInspectsInkAtRequestedTime() throws {
         var project = Project(name:"Animated ink")
         project.duration = 2

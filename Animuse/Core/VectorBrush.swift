@@ -597,8 +597,8 @@ extension VectorBrush {
                 && s.rangeOfCharacter(from:.controlCharacters) == nil
         }
         static func load(_ data: Data) -> [Preset] {
-            // 48 32x32 RGBA dabs: 5,464 base64 bytes each, plus JSON slash escaping.
-            guard data.count <= 576_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
+            // 48 64x64 RGBA dabs, bounded even with base64 slash escaping.
+            guard data.count <= 2_200_000, let presets = try? JSONDecoder().decode([Preset].self,from:data),
                   presets.count <= 48, Set(presets.map(\.id)).count == presets.count,
                   presets.allSatisfy({ validName($0.folder) && validName($0.name) && $0.recipe.valid })
             else { return [] }
@@ -636,7 +636,7 @@ extension VectorBrush {
         let width: Int
         let height: Int
         let pixels: Data
-        static let edges = [8,16,32]
+        static let edges = [8,16,32,64]
 
         private static func count(_ n:Int, _ longer:Int, _ edge:Int) -> Int {
             max(1,(n*edge + longer/2)/longer)
