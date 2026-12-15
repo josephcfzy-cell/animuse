@@ -289,6 +289,49 @@ check(props.layers[0].smartChannels?.map(\.driver) == [b])
 check(props.bones.last?.smartChannels == nil && props.camera.smartChannels == nil)
 try ProjectFile.validate(props)
 
+// An actual three-stage control chain, additive drivers, saved source
+// keys, reordered storage and legacy feedback are independent of draw order.
+do {
+    var p = stage("Cascading dials")
+    var driver = Bone(name:"Driver",head:Vec2(10,10))
+    let follower = Bone(name:"Follower",head:Vec2(30,10))
+    let tip = Bone(name:"Tip",head:Vec2(50,10))
+    var extra = Bone(name:"Extra",head:Vec2(70,10))
+    driver.anim.rotation.setKey(time:0,value:60)
+    extra.anim.rotation.setKey(time:0,value:20)
+    p.bones = [tip,follower,extra,driver]
+    p.layers = [slat]
+    try p.setSmartChannel(target:follower.id,driver:driver.id,property:.boneRotation,angle:60,delta:30)
+    try p.setSmartChannel(target:follower.id,driver:extra.id,property:.boneRotation,angle:20,delta:10)
+    try p.setSmartChannel(target:tip.id,driver:follower.id,property:.boneRotation,angle:40,delta:-50)
+    try p.setSmartChannel(target:tip.id,driver:follower.id,property:.boneX,angle:40,delta:12)
+    try p.setSmartChannel(target:id,driver:tip.id,property:.layerX,angle:-50,delta:25)
+    let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+    check(saved == p)
+    for order in [p.bones,Array(p.bones.reversed())] {
+        p.bones = order
+        let pose = Pose(project:p,time:0)
+        near(pose.dialRotations[follower.id]!,40)
+        near(pose.dialRotations[tip.id]!,-50)
+        near(pose.boneHead(tip),tip.head+Vec2(12,0))
+        near(pose.layerTransform[id]!.apply(slat.pivot),slat.pivot+Vec2(25,0))
+        check(p.bone(follower.id)!.anim.rotation.isEmpty && p.bone(tip.id)!.anim.rotation.isEmpty)
+    }
+    let before = p
+    reject { try p.setSmartChannel(target:driver.id,driver:tip.id,property:.boneRotation,angle:-50,delta:10) }
+    check(before == p,"reject feedback transaction")
+    // Existing serialized feedback uses the original one-pass snapshot.
+    p.bones[p.boneIndex(driver.id)!].smartChannels = [
+        SmartChannelTrack(driver:tip.id,property:.boneRotation,stops:[.init(angle:-50,delta:10,easing:.linear)])
+    ]
+    let legacy = Pose(project:p,time:0)
+    near(legacy.dialRotations[driver.id]!,60)
+    near(legacy.dialRotations[follower.id]!,40)
+    near(legacy.dialRotations[tip.id]!,0)
+    try p.removeSmartChannel(target:driver.id,driver:tip.id,property:.boneRotation)
+    near(Pose(project:p,time:0).dialRotations[tip.id]!,-50)
+}
+
 // Link/clipboard cloning must map the controls, not depend on old UUIDs.
 var clone = stage("Copy")
 _ = Clipboard.paste(Clipboard.copyLayer(id,from:rig,includeBones:true),into:&clone,layerOffset:.zero,boneOffset:.zero)

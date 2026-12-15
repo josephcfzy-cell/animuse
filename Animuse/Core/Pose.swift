@@ -118,19 +118,26 @@ public struct Pose {
                 }
             }
         }
-        // Bone-to-bone actions read one immutable, action-mixed input snapshot.
-        // No recursive driving, feedback or layer-order dependence. Writing
-        // only into this pose's copy keeps live IK's input scales consistent.
+        // Signed rotation drivers cascade through an acyclic dependency
+        // graph. Authored tracks stay intact; only this pose's copy changes.
+        // Legacy feedback branches use the old snapshot, not iteration.
         if project.bones.contains(where: { $0.smartChannels != nil }) {
-            var inputs: [UUID: Double] = [:]
+            var raw: [UUID: Double] = [:], snapshot: [UUID: Double] = [:]
             for b in project.bones where !rigs.inactive.contains(b.id) {
-                let raw = b.anim.rotation.isEmpty ? (smartBoneRotation[b.id] ?? 0) : b.anim.rotation.value(at: t)
-                inputs[b.id] = b.constraints?.clamp(raw) ?? raw
+                let value = b.anim.rotation.isEmpty ? (smartBoneRotation[b.id] ?? 0) : b.anim.rotation.value(at: t)
+                raw[b.id] = value
+                snapshot[b.id] = b.constraints?.clamp(value) ?? value
             }
+            let resolved = SmartChannelTrack.rotationInputs(project.bones,raw:raw)
             for i in project.bones.indices where project.bones[i].smartChannels != nil {
                 let b = project.bones[i]
-                let changes = SmartChannelTrack.sample(b.smartChannels, rotations: inputs)
-                guard !changes.isEmpty else { continue }
+                guard raw[b.id] != nil else { continue }
+                let inputs = resolved.unresolved.contains(b.id) ? snapshot : resolved.angles
+                var changes = SmartChannelTrack.sample(b.smartChannels, rotations: inputs)
+                // The rotational contribution was sampled before this
+                // target's angle was changed, including for legacy cycles.
+                changes[.boneRotation] = resolved.deltas[b.id] ?? 0
+                guard changes.values.contains(where:{ $0 != 0 }) else { continue }
                 var a = b.anim
                 func add(_ key: SmartProperty, _ track: inout Track) {
                     guard let delta = changes[key], delta != 0 else { return }

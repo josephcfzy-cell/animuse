@@ -110,6 +110,14 @@ extension Project {
             try edit(&channels)
             let result = channels.isEmpty ? nil : channels
             try SmartChannelTrack.validate(result, bones: ids, bone: target)
+            if property == .boneRotation {
+                let old = Set((bones[i].smartChannels ?? []).filter { $0.property == .boneRotation }.map(\.driver))
+                let next = Set((result ?? []).filter { $0.property == .boneRotation }.map(\.driver))
+                for driver in next.subtracting(old) {
+                    guard !SmartChannelTrack.closesRotationCycle(bones,driver:driver,target:target)
+                    else { throw SmartDialError.dependencyCycle }
+                }
+            }
             bones[i].smartChannels = result
         } else {
             guard let target else { throw SmartDialError.channel }

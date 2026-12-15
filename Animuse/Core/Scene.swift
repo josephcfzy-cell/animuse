@@ -1373,11 +1373,12 @@ extension Project {
 // their destination: editing a layer or removing it cannot orphan a target.
 
 enum SmartDialError: LocalizedError {
-    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress
+    case angle, driver, channel, point, topology, time, ownership, limit, missing, capture, invalidKey, paintAddress, dependencyCycle
     var errorDescription: String? {
         switch self {
         case .angle: return "修形角须在 −180°…−0.01° 或 0.01°…180°。零度是自动保留的原姿。"
         case .driver: return "请选择有效的驱动骨。骨骼不能驱动自身。"
+        case .dependencyCycle: return "智能骨骼旋转驱动形成循环。请先解除反馈路径，再建立控制关系。"
         case .paintAddress: return "请检查原稿形状和色标编号（从 0 开始）。色标只支持渐变填色的红、绿、蓝和透明增益。改变绑定的画稿结构前请先删除对应拨杆。"
         case .channel: return "不支持的目标通道、偏移越界，或该切图由画格／媒体管理。"
         case .point: return "请给出不重复的有效节点或控制柄编号和对应的局部偏移（每轴 ±16384）。"
@@ -1781,6 +1782,79 @@ struct SmartChannelTrack: Codable, Hashable {
         guard delta != 0 else { return base }
         let magnitude = min(100, max(0.01, abs(base) + delta))
         return base < 0 ? -magnitude : magnitude
+    }
+
+    /// Graph edges are rotation dependencies only. Translation, paint and
+    /// camera consumers do not feed rotation back into a control bone.
+    private static func rotationEdges(_ bones:[Bone], active:Set<UUID>) -> [UUID:Set<UUID>] {
+        var edges = [UUID:Set<UUID>]()
+        for bone in bones where active.contains(bone.id) {
+            for track in bone.smartChannels ?? [] where track.property == .boneRotation && active.contains(track.driver) {
+                edges[track.driver,default:[]].insert(bone.id)
+            }
+        }
+        return edges
+    }
+
+    /// Refuse a newly authored feedback edge; existing legacy feedback files
+    /// can still be opened and repaired by removing a track.
+    static func closesRotationCycle(_ bones:[Bone],driver:UUID,target:UUID) -> Bool {
+        if driver == target { return true }
+        let edges = rotationEdges(bones,active:Set(bones.map(\.id)))
+        var visited = Set<UUID>(), pending = [target]
+        while let node = pending.popLast() {
+            if node == driver { return true }
+            guard visited.insert(node).inserted else { continue }
+            pending.append(contentsOf:edges[node] ?? [])
+        }
+        return false
+    }
+
+    /// Sample an acyclic chain in topological order. Each target adds its
+    /// drivers to its authored angle, then applies its own angle limit before
+    /// downstream sampling. No recursive Pose, iteration or feedback.
+    /// Legacy cycles and their unresolved dependents retain one-snapshot
+    /// semantics, irrespective of stored bone order.
+    static func rotationInputs(_ bones:[Bone],raw:[UUID:Double])
+        -> (angles:[UUID:Double],deltas:[UUID:Double],unresolved:Set<UUID>) {
+        let active = Set(raw.keys)
+        var byID = [UUID:Bone](), initial = raw
+        for b in bones where active.contains(b.id) {
+            byID[b.id] = b
+            if let value = raw[b.id] { initial[b.id] = b.constraints?.clamp(value) ?? value }
+        }
+        let edges = rotationEdges(bones,active:active)
+        var indegree = [UUID:Int]()
+        for id in active { indegree[id] = 0 }
+        for destinations in edges.values {
+            for id in destinations { indegree[id,default:0] += 1 }
+        }
+        var queue = bones.filter { indegree[$0.id] == 0 }.map(\.id)
+        var angles = initial, deltas = [UUID:Double](), visited = Set<UUID>()
+        func delta(_ id:UUID,_ inputs:[UUID:Double]) -> Double {
+            let tracks = byID[id]?.smartChannels?.filter { $0.property == .boneRotation }
+            return sample(tracks,rotations:inputs)[.boneRotation] ?? 0
+        }
+        var cursor = 0
+        while cursor < queue.count {
+            let id = queue[cursor]; cursor += 1
+            guard visited.insert(id).inserted, let base = raw[id], let b = byID[id] else { continue }
+            let d = delta(id,angles)
+            deltas[id] = d
+            angles[id] = b.constraints?.clamp(base+d) ?? (base+d)
+            for destination in edges[id] ?? [] {
+                indegree[destination,default:0] -= 1
+                if indegree[destination] == 0 { queue.append(destination) }
+            }
+        }
+        let unresolved = active.subtracting(visited)
+        for id in unresolved {
+            guard let base = raw[id], let b = byID[id] else { continue }
+            let d = delta(id,initial)
+            deltas[id] = d
+            angles[id] = b.constraints?.clamp(base+d) ?? (base+d)
+        }
+        return (angles,deltas,unresolved)
     }
 
     static func sample(_ tracks: [Self]?, rotations: [UUID: Double]) -> [SmartProperty: Double] {
