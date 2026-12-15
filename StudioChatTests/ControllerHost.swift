@@ -76,6 +76,7 @@ final class AppModel {
     var fileDeskHost = FileDeskHost()
     var studioRunTestQueue:BatchRenderQueue?, studioRunTestLibrary:DocumentLibrary?
     var studioDispatchTestTransport:AnyClass?, studioToolSessionTestTransport:AnyClass?, detectedModels:[String] = []
+    var animationAgentTestTransport: AnyClass?
     var docID:String?, filmInstallationInProgress = false
     var imported: [URL] = []
     var taskTestPlanner: CloudPlanner?

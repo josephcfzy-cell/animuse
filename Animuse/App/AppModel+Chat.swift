@@ -180,7 +180,6 @@ extension AppModel {
             return
         }
 
-        #if !ANIMUSE_CONTROLLER_HOST
         if let goal = AnimationAgent.goal(text) {
             answered = true
             guard !localOnly else {
@@ -200,7 +199,6 @@ extension AppModel {
             }
             return
         }
-        #endif
 
         // Explicit bounded tool dialogue must be claimed before legacy
         // rendering, file, director or generic context-bearing routes.

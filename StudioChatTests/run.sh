@@ -28,6 +28,7 @@ awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/
   sed -n '/^    func swapPoseSides(/,/^    }/p' Animuse/App/AppModel.swift
   sed -n '/^    func fitView(/,/^    }/p' Animuse/App/AppModel.swift
   sed -n '/^    private func restoreHistoryProject(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    var portableMediaConflict:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   sed -n '/^    var portableMediaBusy:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   sed -n '/^    func clearCanvasInPlace(/,/^    }/p' Animuse/App/AppModel.swift
   sed -n '/^    func clearAnimation(/,/^    }/p' Animuse/App/AppModel.swift
@@ -40,7 +41,7 @@ sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift S
 sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
 sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift)
 sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"
-sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift Animuse/App/StudioToolSession.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift StudioChatTests/ToolSession26.swift
+sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift Animuse/App/StudioToolSession.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift StudioChatTests/ToolSession26.swift StudioChatTests/AnimationAgent33.swift
           Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift)
 if [[ "${ANIMUSE_STUDIO_RUN_MP4:-0}" == 1 ]]; then
   # Optional integration: same production queue and saved-project reader,

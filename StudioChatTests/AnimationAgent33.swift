@@ -1,0 +1,224 @@
+#if ANIMUSE_CONTROLLER_HOST
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Run the real sendChat -> Agent transaction with only URLSession's
+/// wire endpoint replaced. All edit, review, and undo logic is production code.
+private final class Agent33Transport: URLProtocol {
+    typealias Object = [String:Any]
+    @MainActor static var state: State?
+    static let key = "fixture-agent-credential-never-body"
+    static let goal = "在画布坐标64,48放一个静止的黄色星星道具"
+    static let steps = ["inspect_project","describe_tool","apply_edit","inspect_project","finish_task"]
+    struct State {
+        var index = 0
+        var errors = [String]()
+        var results = [Object]()
+        var beforeSend: ((Int)->Void)?
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        Task { @MainActor in
+            guard let state = Self.state else {
+                client?.urlProtocol(self,didFailWithError:URLError(.badURL))
+                return
+            }
+            let step = state.index
+            Self.state?.index += 1
+            state.beforeSend?(step)
+            do {
+                let (response,result,history) = try fixture(at:step)
+                Self.state?.results = history
+                client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+                client?.urlProtocol(self,didLoad:result)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                Self.state?.errors.append(String(describing:error))
+                client?.urlProtocol(self,didFailWithError:URLError(.badServerResponse))
+            }
+        }
+    }
+
+    enum Wrong:Error { case route, request, authorization, system, goal, schema, history, receipt }
+    func fixture(at step:Int) throws -> (HTTPURLResponse,Data,[Object]) {
+        guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
+              Self.steps.indices.contains(step) else { throw Wrong.route }
+        let wire:StudioDispatch.Wire
+        switch url.path {
+        case "/v1/chat/completions": wire = .completions
+        case "/v1/messages": wire = .messages
+        case "/v1/responses": wire = .responses
+        default: throw Wrong.route
+        }
+        guard let body = request.httpBody, let envelope = try JSONSerialization.jsonObject(with:body) as? Object,
+              envelope["model"] as? String == "fixture-agent-33",
+              let messages = envelope[wire == .responses ? "input" : "messages"] as? [Object],
+              let tools = envelope["tools"] as? [Object] else { throw Wrong.request }
+        let token = request.value(forHTTPHeaderField:wire == .messages ? "x-api-key" : "Authorization")
+        guard token == (wire == .messages ? Self.key : "Bearer " + Self.key),
+              !String(decoding:body,as:UTF8.self).contains(Self.key) else { throw Wrong.authorization }
+        let offset = wire == .completions ? 2 : 1
+        let system = wire == .completions ? messages.first?["content"] as? String
+            : envelope[wire == .messages ? "system" : "instructions"] as? String
+        guard system?.contains(AnimationAgent.instructions) == true else { throw Wrong.system }
+        guard messages.count == offset + step*2, messages[offset-1]["content"] as? String == Self.goal,
+              wire != .responses || envelope["store"] as? Bool == false else { throw Wrong.goal }
+        let contracts = tools.map { $0["function"] as? Object ?? $0 }
+        guard contracts.compactMap({ $0["name"] as? String }) ==
+                AnimationAgent.schemas.compactMap({ $0["name"] as? String }) else { throw Wrong.schema }
+
+        var history = [Object]()
+        for i in 0..<step {
+            let call = messages[offset+i*2], result = messages[offset+i*2+1]
+            let id = "agent-fixture-\(i)", name = Self.steps[i]
+            let output:String?
+            switch wire {
+            case .responses:
+                guard call["type"] as? String == "function_call",call["call_id"] as? String == id,
+                      call["name"] as? String == name,result["type"] as? String == "function_call_output",
+                      result["call_id"] as? String == id else { throw Wrong.history }
+                output = result["output"] as? String
+            case .messages:
+                guard let tool = (call["content"] as? [Object])?.first,tool["id"] as? String == id,
+                      tool["name"] as? String == name,let r = (result["content"] as? [Object])?.first,
+                      r["tool_use_id"] as? String == id else { throw Wrong.history }
+                output = r["content"] as? String
+            case .completions:
+                guard let tool = (call["tool_calls"] as? [Object])?.first,tool["id"] as? String == id,
+                      (tool["function"] as? Object)?["name"] as? String == name,
+                      result["tool_call_id"] as? String == id else { throw Wrong.history }
+                output = result["content"] as? String
+            }
+            guard let output,let parsed = try JSONSerialization.jsonObject(with:Data(output.utf8)) as? Object,
+                  parsed["ok"] as? Bool == true else { throw Wrong.receipt }
+            switch i {
+            case 0: guard parsed["layers"] as? Int == 0 else { throw Wrong.receipt }
+            case 1: guard parsed["id"] as? String == "prop",parsed["pages"] as? Int == 1 else { throw Wrong.receipt }
+            case 2: guard parsed["tool"] as? String == "prop",parsed["layers"] as? Int == 1,
+                          parsed["edits"] as? Int == 1 else { throw Wrong.receipt }
+            case 3: guard parsed["layers"] as? Int == 1,parsed["edits"] as? Int == 1 else { throw Wrong.receipt }
+            default: throw Wrong.history
+            }
+            history.append(parsed)
+        }
+
+        let name = Self.steps[step], id = "agent-fixture-\(step)"
+        let args: Object
+        switch step {
+        case 0,3: args = ["kind":"scene","page":1]
+        case 1: args = ["id":"prop","page":1]
+        case 2:
+            args = ["action_json": ##"{"preset":"prop","shape":"star","text":"黄色星星","x":64,"y":48,"size":30,"color":"#FFDD11","hint":"static"}"##]
+        case 4: args = ["outcome":"complete","note":"已核实星星原生图层"]
+        default: throw Wrong.history
+        }
+        let text = String(decoding:try JSONSerialization.data(withJSONObject:args),as:UTF8.self)
+        let response: Object
+        switch wire {
+        case .responses:
+            response = ["status":"completed","output":[["type":"function_call","call_id":id,"name":name,"arguments":text]]]
+        case .messages:
+            response = ["role":"assistant","stop_reason":"tool_use","content":[["type":"tool_use","id":id,"name":name,"input":args]]]
+        case .completions:
+            response = ["choices":[["finish_reason":"tool_calls","message":["role":"assistant","tool_calls":[
+                ["type":"function","id":id,"function":["name":name,"arguments":text]]
+            ]]]]]
+        }
+        guard let http = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:nil) else { throw Wrong.route }
+        return (http,try JSONSerialization.data(withJSONObject:response),history)
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func animationAgent33() async throws {
+        let totalBefore = total, failedBefore = failures.count
+        var baseline = Project(name:"Agent 原生控制")
+        baseline.canvasWidth = 160; baseline.canvasHeight = 120
+        let request = "Agent：" + Agent33Transport.goal
+        func configured(_ wire: StudioDispatch.Wire = .completions) -> AppModel {
+            let vm = AppModel()
+            vm.project = baseline; vm.docID = "agent-33"
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.cloudProvider = wire == .messages ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1" + (wire == .responses ? "/responses" : "")
+            vm.plannerKind = .cloud
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(beforeSend:{ turn in
+                check(vm.project == baseline && vm.pendingStudioReview == nil && !vm.history.canUndo &&
+                      vm.exportRequests.isEmpty,"Agent does not touch live canvas before tool turn \(turn)")
+            })
+            return vm
+        }
+        defer { Agent33Transport.state = nil }
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            let vm = configured(wire)
+            await vm.sendChat(request)
+            check(Agent33Transport.state?.index == 5 && Agent33Transport.state?.errors.isEmpty == true &&
+                  Agent33Transport.state?.results.count == 4, "\(wire) exact AI tool wire: \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))")
+            check(vm.project.layers.count == 1 && vm.project.layers[0].name == "黄色星星" &&
+                  vm.project.layers[0].art?.shapes.first?.fillHex == "#FFDD11","\(wire) committed actual vector art")
+            check(vm.history.undoStack.count == 1 && vm.revision == 1 && !vm.chatBusy &&
+                  vm.pendingStudioReview == nil && vm.exportRequests.isEmpty && vm.lookupCount == 0,
+                  "\(wire) one native undo, no unrelated work")
+            if let vector = vm.project.layers.first {
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+                let pose = Pose(project:reopened,time:0)
+                check(reopened == vm.project && pose.isVisible(vector) && vector.pivot == Vec2(64,48),
+                      "\(wire) actual pose survives open")
+            }
+            vm.undo()
+            check(vm.project == baseline,"\(wire) exact undo")
+        }
+
+        let drawer = configured()
+        await drawer.generateAnimation(request,inChat:false)
+        check(drawer.project.layers.count == 1 && !drawer.isPlanning && !drawer.chatBusy &&
+              Agent33Transport.state?.index == 5,"drawer planning lock is not a competing busy owner")
+
+        let preview = configured()
+        await preview.sendChat("预演：" + request)
+        check(preview.project == baseline && preview.history.undoStack.isEmpty &&
+              preview.pendingStudioReview?.proposed.layers.count == 1,"preview stages without mutating")
+        if let review = preview.pendingStudioReview { preview.finishStudioReview(review,apply:false) }
+        check(preview.project == baseline && preview.pendingStudioReview == nil,"preview can be discarded")
+
+        let blocked: [(String,(AppModel)->Void)] = [
+            ("recording",{ $0.isRecording = true }),
+            ("speech",{ $0.speechTask = Task {} }),
+            ("render queue",{ $0.renderQueue.isRunning = true }),
+            ("export",{ $0.exportTask = UUID() }),
+            ("film installation",{ $0.filmInstallationInProgress = true }),
+            ("film running",{ $0.filmAgent.isRunning = true }),
+            ("gesture",{ $0.inputActive = true }),
+            ("bake",{ $0.baking = true }),
+            ("offline",{ $0.plannerKind = .builtin }),
+            ("missing key",{ $0.cloudAPIKey = "" })
+        ]
+        for (label,change) in blocked {
+            let vm = configured()
+            change(vm)
+            await vm.sendChat(request)
+            check(Agent33Transport.state?.index == 0 && vm.project == baseline && !vm.history.canUndo,
+                  "Agent is blocked by \(label) before contacting model")
+        }
+        let local = configured()
+        await local.sendChat("只用本机，" + request)
+        check(local.project == baseline && Agent33Transport.state?.index == 0,"explicit local-only gets no cloud transport")
+        let stale = configured()
+        Agent33Transport.state?.beforeSend = { turn in
+            if turn == 3 { stale.filmInstallationInProgress = true }
+        }
+        await stale.sendChat(request)
+        check(stale.project == baseline && !stale.history.canUndo && Agent33Transport.state?.index == 4,
+              "an intervening media owner discards an already staged edit")
+        if failures.count == failedBefore {
+            print("PASS explicit Agent: \(total-totalBefore) checks, three intercepted model protocols, native vector commit/readback/undo, preview and busy guards.")
+        }
+    }
+}
+#endif

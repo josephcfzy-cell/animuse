@@ -20,6 +20,7 @@ film="${FILM_DIR:-Animuse/App}"
   echo '}'
   echo 'extension AppModel {'
   sed -n '/^    func mutate(label:/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    var portableMediaConflict:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   sed -n '/^    var portableMediaBusy:/,/^    }/p' Animuse/App/AppModel+PortableMedia.swift
   echo '}'
 } > "$work/Methods.swift"

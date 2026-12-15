@@ -1100,9 +1100,7 @@ enum AnimationAgent {
     }
 }
 
-// Controller-only route. The source is compiled in the iOS target; legacy
-// stand-alone transport hosts keep their existing narrow controller contract.
-#if !ANIMUSE_CONTROLLER_HOST
+// The host exercises this controller without opening a real connection.
 extension AppModel {
     func runAnimationAgent(_ goal:String, inChat:Bool, preview:Bool, settingsMatch:() -> Bool) async throws -> String? {
         guard plannerKind == .cloud, !cloudAPIKey.isEmpty, !goal.isEmpty, goal.utf8.count <= 1800,
@@ -1119,9 +1117,9 @@ extension AppModel {
             guard documentEpoch == epoch,revision == version,activeChatSessionID == task,
                   project == source,currentTime == at,selection.layerID == selected,
                   settingsMatch(), (!manual.isEmpty || CloudWire.pickModel(detectedModels) == model),
-                  (inChat ? chatBusy : isPlanning), !isRecording,!inputActive,!baking,!portableMediaBusy,
-                  !filmAgent.isRunning,!filmInstallationInProgress,exportTask == nil,!renderQueue.isRunning,
-                  fileDeskSession.active == nil,pendingStudioReview == nil,pendingStudioHandoff == nil
+                  (inChat ? chatBusy && !isPlanning : isPlanning && !chatBusy),
+                  !inputActive,!baking,!portableMediaConflict,!filmAgent.isRunning,
+                  fileDeskSession.active == nil,pendingStudioHandoff == nil
             else { throw StudioToolSession.Problem.stale }
         }
         try current()
@@ -1130,6 +1128,11 @@ extension AppModel {
             if wasPlaying,documentEpoch == epoch,revision == version,currentTime == at,
                pendingStudioReview == nil,pendingStudioHandoff == nil,!isPlaying { play() }
         }
+        #if ANIMUSE_CONTROLLER_HOST
+        guard let transport = animationAgentTestTransport else { throw StudioToolSession.Problem.invalid }
+        #else
+        let transport: AnyClass? = nil
+        #endif
         let wire = try StudioToolSession.ToolWire(provider:cloudProvider,baseURL:cloudBaseURL,key:cloudAPIKey,model:model)
         var stage = AnimationAgent.Stage(project:source,goal:goal,at:at,keys:[cloudAPIKey,miMoAPIKey])
         var history = [StudioToolSession.Exchange](), ids = Set<String>()
@@ -1142,7 +1145,7 @@ extension AppModel {
             var request = try wire.toolRequest(goal,system:AnimationAgent.instructions,schemas:AnimationAgent.schemas,
                                                history:history,maxBytes:96*1024,tokens:2048)
             request.timeoutInterval = remaining
-            let data = try await StudioDispatch.send(request,resourceTimeout:remaining)
+            let data = try await StudioDispatch.send(request,protocolClass:transport,resourceTimeout:remaining)
             try current()
             let call = try wire.decode(data)
             guard ids.insert(call.id).inserted else { throw StudioToolSession.Problem.invalid }
@@ -1176,4 +1179,3 @@ extension AppModel {
         return nil // native controller already reported the actual result
     }
 }
-#endif
