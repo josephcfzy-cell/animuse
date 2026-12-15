@@ -1,5 +1,7 @@
 # Animuse — 说一句话就动起来的 AI 动画工作室（iOS）
 
+[从剧情生成可编辑短片](docs/STORY-PRODUCTION.md) · [Moho 差距与 36 项验收任务](docs/MOHO-GAP-TRACKER.md)
+
 ## 原生能力与 AI 调用扩展
 
 补强 Moho 原件保护、矢量笔刷、智能骨、电影快门，以及对话中的工具调用与配音审阅。保留画布＋对话的工作区。真实模型、Moho 桌面互通及 Apple 验收的边界分别记录。
