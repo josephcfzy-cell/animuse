@@ -46,7 +46,7 @@ awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/
 } > "$scratch/EditorMethods.swift"
 sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift StudioChatTests/Desk.swift)
 sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
-sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift)
+sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift StudioChatTests/LiveRigAtomic.swift)
 sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"
 sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift Animuse/App/StudioToolSession.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift StudioChatTests/ToolSession26.swift StudioChatTests/AnimationAgent33.swift
           Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift)

@@ -2348,6 +2348,12 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     public var sourceLayerID: UUID?
     public var sourceLayerName: String?
     public var sourceModified: Date?
+    /// Source and instances are stored in this same document. This optional
+    /// discriminator is not an external identifier or a file-read grant.
+    var sameDocumentRig: Bool?
+    var isLiveRig: Bool { sameDocumentRig == true }
+    static let liveRigLimit = 8
+    static let liveRigPrefix = "animuse-local-rig-"
     public var layers: [UUID: UUID] = [:]
     public var bones: [UUID: UUID] = [:]
     public var assets: [UUID: UUID] = [:]
@@ -2436,6 +2442,100 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var baseline: [String: UInt64] = [:]
     static let stackTag = "animuse:visual-stack"
     var ownerTag: String { "animuse:linked:" + id.uuidString }
+
+    enum LiveRigFailure: LocalizedError {
+        case source, conflict, limit, invalid, changed
+        var errorDescription: String? {
+            switch self {
+            case .source: return "请选择含已绑定画稿的顶层角色组。引用组和外部工程不能作为实时角色来源。"
+            case .conflict: return "角色包含组外或未支持的依赖，或修改会破坏实时引用。保留原画面；要独立修改请先解除引用。"
+            case .limit: return "每个工程最多 8 个实时角色引用；单个角色限 128 层、128 根骨骼。"
+            case .invalid: return "实时角色引用的所有权、来源或层级无效，未读取外部工程。"
+            case .changed: return "实时角色引用已改变，请重新选择。"
+            }
+        }
+    }
+
+    /// Cold decode and every scoped edit share a cheap structural gate.
+    /// Allow source topology to change before the transaction refresh, but
+    /// never accept a source owned by an instance, malformed child mapping or
+    /// a same-document value masquerading as permission for file access.
+    static func validateLiveRigMetadata(in p:Project) throws {
+        let all = p.linkedSceneList
+        let local = p.liveRigReferences
+        guard !local.isEmpty || all.contains(where:{ $0.sourceID.hasPrefix(liveRigPrefix) }) else { return }
+        guard local.count <= liveRigLimit, all.count <= 32,
+              Set(all.map(\.id)).count == all.count,
+              Set(all.map(\.groupID)).count == all.count,
+              p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) &&
+                  $0.dependencyList.allSatisfy { !$0.sourceID.hasPrefix(liveRigPrefix) } })
+        else { throw LiveRigFailure.invalid }
+        let owned = Set(all.flatMap { [$0.groupID] + Array($0.layers.values) })
+        let rows = Dictionary(uniqueKeysWithValues:p.layers.map { ($0.id,$0) })
+        let skeleton = Dictionary(uniqueKeysWithValues:p.bones.map { ($0.id,$0) })
+        let assets = Set(p.assets.map(\.id))
+        var takenLayers = Set(p.fileLinkedSceneList.flatMap { Array($0.layers.values) })
+        var takenBones = Set(p.fileLinkedSceneList.flatMap { Array($0.bones.values) })
+        var takenAssets = Set(p.fileLinkedSceneList.flatMap { Array($0.assets.values) })
+        let allCopies = Set(all.flatMap { Array($0.bones.values) })
+        let privateArt = p.liveRigReadOnlyLayers, privateSkeleton = p.liveRigReadOnlyBones
+        let privateControls = Set(local.flatMap { Array($0.smartBones.values) })
+        // Copy-local animation would silently override shared virtual playback
+        // when Pose samples host actions and Smart Bones after the reference.
+        guard p.actionList.allSatisfy({
+            privateArt.isDisjoint(with:$0.layers.keys) && privateSkeleton.isDisjoint(with:$0.bones.keys)
+        }), p.smartBoneList.allSatisfy({ driver in
+            privateControls.contains(driver.id) || driver.targets.allSatisfy { channel in
+                channel.kind == .boneRotation ? !privateSkeleton.contains(channel.targetID) :
+                    !privateArt.contains(channel.targetID)
+            }
+        }) else { throw LiveRigFailure.conflict }
+        for edge in local {
+            guard let root = edge.sourceLayerID, !owned.contains(root),
+                  let source = rows[root], source.kind == .group, source.parentID == nil,
+                  edge.sourceID == liveRigPrefix + root.uuidString,
+                  edge.sourceModified == nil, edge.dependencies == nil, edge.platePairs == nil,
+                  let wrapper = rows[edge.groupID], wrapper.kind == .group, wrapper.parentID == nil,
+                  wrapper.tags.contains(stackTag), wrapper.tags.contains(edge.ownerTag),
+                  let child = edge.layers[root], wrapper.childIDs == [child],
+                  edge.layers.count <= 128, (1...128).contains(edge.bones.count),
+                  Set(edge.layers.values).count == edge.layers.count,
+                  Set(edge.bones.values).count == edge.bones.count,
+                  Set(edge.assets.values).count == edge.assets.count,
+                  Set(edge.assets.values).isSubset(of:assets) else { throw LiveRigFailure.invalid }
+
+            // A cached graph can lag an edit, but only inside its own static
+            // namespace. Validate both parent and child edges before walking.
+            let copies = Set(edge.layers.values), copiesBones = Set(edge.bones.values)
+            let copiesAssets = Set(edge.assets.values)
+            guard !copies.contains(wrapper.id), Set(edge.layers.keys).isDisjoint(with:owned),
+                  Set(edge.bones.keys).isDisjoint(with:allCopies), takenLayers.isDisjoint(with:copies),
+                  takenBones.isDisjoint(with:copiesBones), takenAssets.isDisjoint(with:copiesAssets)
+            else { throw LiveRigFailure.invalid }
+            takenLayers.formUnion(copies); takenBones.formUnion(copiesBones); takenAssets.formUnion(copiesAssets)
+            var todo = [child], seen = Set<UUID>()
+            while let id = todo.popLast() {
+                guard copies.contains(id), seen.insert(id).inserted,
+                      let l = rows[id], l.tags.contains(edge.ownerTag),
+                      id != child || l.parentID == wrapper.id,
+                      l.childIDs.allSatisfy({ rows[$0]?.parentID == id })
+                else { throw LiveRigFailure.invalid }
+                todo += l.childIDs
+            }
+            guard seen == copies else { throw LiveRigFailure.invalid }
+            var resolved = Set<UUID>()
+            for id in copiesBones where !resolved.contains(id) {
+                var path = Set<UUID>(), cursor:UUID? = id
+                while let current = cursor, !resolved.contains(current) {
+                    guard copiesBones.contains(current), path.insert(current).inserted,
+                          let bone = skeleton[current], bone.tags.contains(edge.ownerTag)
+                    else { throw LiveRigFailure.invalid }
+                    cursor = bone.parentID
+                }
+                resolved.formUnion(path)
+            }
+        }
+    }
 }
 
 /// Static "eye" flags, never evaluated opacity, switch choices or keyframes.
@@ -3068,6 +3168,10 @@ public struct Project: Codable, Hashable {
     public var canRestoreLayerComp: Bool { layerCompRestore != nil }
     public var linkedScenes: [LinkedScene]?
     public var linkedSceneList: [LinkedScene] { linkedScenes ?? [] }
+    var liveRigReferences: [LinkedScene] { linkedSceneList.filter(\.isLiveRig) }
+    var liveRigReadOnlyLayers: Set<UUID> { Set(liveRigReferences.flatMap { Array($0.layers.values) }) }
+    var liveRigReadOnlyBones: Set<UUID> { Set(liveRigReferences.flatMap { Array($0.bones.values) }) }
+    var fileLinkedSceneList: [LinkedScene] { linkedSceneList.filter { !$0.isLiveRig } }
     public var assets: [Asset] = []
     public var camera: CameraAnimation = CameraAnimation()
     var traceAppearance:TraceAppearance?
@@ -4059,6 +4163,7 @@ enum ProjectFile {
         try MaskStackEdit.validate(project)
         try project.validatePathFollows()
         try project.validatePaintStyles()
+        try LinkedScene.validateLiveRigMetadata(in:project)
         for link in project.linkedSceneList where link.dependencies != nil { try link.validateDependencies() }
         try LinkedScene.validatePlateMappings(project.linkedSceneList)
         try project.validateActionInstances()

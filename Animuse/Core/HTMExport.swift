@@ -161,6 +161,7 @@ public enum HTMExport {
         let sourceSlots = Dictionary(uniqueKeysWithValues: renderables.enumerated().map { ($1.id, $0) })
         var sourceAlpha = [UUID:[Double]]()
         let sampleGeometry = nodes.map { layer in
+            if samplesPaintedSkin(layer) { return true }
             if layer.kind == .vector, layer.art?.isEmpty == false, switching.contains(layer.id) { return true }
             if layer.art?.hasInk == true && layer.boundBoneIDs.isEmpty && !layer.hasPointKeys && !layer.hasCurvers
                 && !layer.hasSmartShapes && !layer.hasPaintKeys && !layer.hasSmartPaint && layer.art?.hasArtTracks != true {
@@ -288,7 +289,7 @@ public enum HTMExport {
                     } else {
                         if ink, composed.shapes.count != liquidArt[l.id]?.shapes.count { return "" }
                         let bytes = pointPaths[i].append(composed, withInk: ink, withPaint: l.hasPaintKeys, order: drawing.order, withDial:l.hasSmartPaint)
-                        if switching.contains(l.id) || ink || l.art?.hasBucketRegions == true || l.hasPointRig ||
+                        if samplesPaintedSkin(l) || switching.contains(l.id) || ink || l.art?.hasBucketRegions == true || l.hasPointRig ||
                             l.hasCurvers || l.hasPaintKeys || l.hasSmartPaint || l.hasSmartShapes || l.art?.hasArtTracks == true {
                             guard bytes <= inkBytesRemaining else { return "" }
                             inkBytesRemaining -= bytes
@@ -1020,6 +1021,14 @@ public enum HTMExport {
         var defs: [String] = []
         var counter = 0
         return staticArt(art, fill: fill, defs: &defs, counter: &counter)
+    }
+
+    /// Plain painted vectors must follow the editor's authored grid. The
+    /// lightweight JS skin below flattens before binding and uses distance
+    /// weights; it cannot represent the triangle-interpolated coefficients
+    /// (or more than four combined influences) of an edited grid.
+    private static func samplesPaintedSkin(_ layer:Layer) -> Bool {
+        layer.kind == .vector && layer.weightOverrides?.isEmpty == false && !layer.boundBoneIDs.isEmpty
     }
 
     /// Vector layer: static paths, or addressable paths plus points / weights when the layer is bound to bones.

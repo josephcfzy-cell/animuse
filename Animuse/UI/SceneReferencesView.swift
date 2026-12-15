@@ -21,6 +21,7 @@ struct SceneReferencesView: View {
 
     @ViewBuilder private var referenceList: some View {
         List {
+            liveRigReferences
             liveReferences
             addSource
             if let preview { sourceSelection(preview) }
@@ -37,18 +38,18 @@ struct SceneReferencesView: View {
                     Button("取消") { stop() }.buttonStyle(.borderless)
                 }
             }
-            if vm.project.linkedSceneList.count > 1 {
+            if vm.project.fileLinkedSceneList.count > 1 {
                 Button { request = .refreshAll } label: {
                     Label("刷新全部引用", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(worker != nil)
                 .accessibilityIdentifier("references.refreshAll")
             }
-            if vm.project.linkedSceneList.count > 1, vm.project.linkedSceneList.contains(where: { !$0.dependencyList.isEmpty }) {
-                Button("逐级刷新所有引用") { request = .refreshDependencies(vm.project.linkedSceneList) }
+            if vm.project.fileLinkedSceneList.count > 1, vm.project.fileLinkedSceneList.contains(where: { !$0.dependencyList.isEmpty }) {
+                Button("逐级刷新所有引用") { request = .refreshDependencies(vm.project.fileLinkedSceneList) }
                     .disabled(worker != nil).accessibilityIdentifier("references.deep.all")
             }
-            ForEach(vm.project.linkedSceneList) { link in
+            ForEach(vm.project.fileLinkedSceneList) { link in
                 instance(link).disabled(worker != nil)
             }
             Section("保留哪些本地编辑？") {
@@ -72,7 +73,7 @@ struct SceneReferencesView: View {
         .sheet(isPresented:$editingLight) { PlateEditingSheet(link:nil).environmentObject(vm) }
         .onDisappear { stop() }
         .refreshable { await MainActor.run { reload() } }
-        .onChange(of: vm.docID) { _, _ in stop(); preview = nil; request = nil; pendingAuto = nil; reload() }
+        .onChange(of: vm.docID) { _, _ in stop(); preview = nil; request = nil; pendingAuto = nil; pendingLocal = nil; reload() }
     }
 
     var body: some View {
@@ -83,7 +84,7 @@ struct SceneReferencesView: View {
             Button("取消", role: .cancel) {}
         } message: { item in
             Text(explanation(item))
-            if vm.project.linkedSceneList.contains(where: { !$0.plateList.isEmpty }) {
+            if vm.project.fileLinkedSceneList.contains(where: { !$0.plateList.isEmpty }) {
                 Text("刷新会一并更新关联的本镜画稿；本地改过的画稿逐层保留。解除工程引用时，这些画面仍保留，但以后不再跟随更新。")
             }
         }
@@ -100,6 +101,39 @@ struct SceneReferencesView: View {
         .alert("引用未更改", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("好") { problem = nil }
         } message: { Text(problem ?? "") }
+    }
+
+    /// A whole-character live reference has one independent placement wrapper.
+    /// Source artwork, bones, switches and actions are not editable on a copy.
+    @ViewBuilder private var liveRigReferences: some View {
+        let sources = vm.project.layers.filter { vm.project.mayReferenceRig($0) }
+        let links = vm.project.liveRigReferences
+        Section {
+            Menu {
+                ForEach(sources) { layer in
+                    Button(layer.name) { localEdit(.createRig(layer.id)) }
+                }
+            } label: {
+                Label("从骨架组新建实时角色引用",systemImage:"figure.stand")
+            }
+            .disabled(sources.isEmpty || links.count >= LinkedScene.liveRigLimit)
+            .accessibilityIdentifier("references.liveRig.add")
+            ForEach(links) { link in
+                let groupName = vm.project.layer(link.groupID)?.name ?? "角色引用"
+                DisclosureGroup(groupName + " ← " + (link.sourceLayerName ?? "角色来源")) {
+                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · 跟随来源时间轴")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("选中角色来源") { vm.selectLayer(link.sourceLayerID) }
+                    Button("选中角色引用位置") { vm.selectLayer(link.groupID) }
+                    Button("为角色位置、旋转、缩放打键") { placing = link }
+                    Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
+                }
+                .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
+            }
+        } header: { Text("本工程 · 实时角色引用") } footer: {
+            Text("支持本工程顶层、自包含的骨架组。源画稿、蒙皮、骨骼、换画和动作实时跟随；每个引用可独立定位。不读取外部文件。先解除引用才可独立编辑角色。")
+        }
+        .disabled(worker != nil)
     }
 
     /// Current-project instances are distinct from file-backed snapshots.
@@ -160,6 +194,9 @@ struct SceneReferencesView: View {
         let epoch: UUID
         let revision: Int
         var explanation: String {
+            if case .releaseRig = request {
+                return "保留当前放置、骨架和动画。已引用的动作成为普通本地动作，之后不再跟随来源。此操作可撤销。"
+            }
             if case .release = request { return "保留图层数据和关键帧，不再跟随来源。不会烘焙动作实例或智能骨骼驱动。此操作可撤销。" }
             return "用来源的当前数据替换所选本地覆盖，重新跟随来源。此操作可撤销。"
         }
@@ -321,7 +358,7 @@ struct SceneReferencesView: View {
 
     private func reload() {
         docs = ProjectStore.listDocuments()
-        automatic = Set(vm.project.linkedSceneList.filter { vm.referenceAutoEnabled($0) }.map(\.id))
+        automatic = Set(vm.project.fileLinkedSceneList.filter { vm.referenceAutoEnabled($0) }.map(\.id))
     }
 
     private func inspect(_ entry: DocumentLibrary.DocSummary) {

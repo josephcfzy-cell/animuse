@@ -647,10 +647,14 @@ extension AppModel {
                 play()
             }
             if let result = prepared.editedProject {
-                history.record(current: base, time: currentTime, label: text, coalesce: 0)
                 if creating == nil {
-                    project = result
+                    guard installChatDraft(result,from:base,label:text) else {
+                        finish("实时角色引用或工程状态已变化，没有应用本次编辑。",error:true)
+                        return
+                    }
                     changed()
+                } else {
+                    history.record(current:base,time:currentTime,label:text,coalesce:0)
                 }
                 lastReport = prepared.report
                 lastPlan = prepared.scene
@@ -681,6 +685,18 @@ extension AppModel {
         }
     }
 
+    /// Record undo only after the exact prepared value survived publication.
+    /// Native observers are not a substitute for preflight; this also catches
+    /// any unexpected invariant mismatch without a success receipt.
+    private func installChatDraft(_ result:Project, from base:Project, label:String) -> Bool {
+        guard project == base else { return false }
+        let start = currentTime
+        project = result
+        guard project == result else { project = base; return false }
+        history.record(current:base,time:start,label:label,coalesce:0)
+        return true
+    }
+
     func finishStudioReview(_ review: StudioReview, apply: Bool) {
         guard pendingStudioReview?.id == review.id else { return }
         pendingStudioReview = nil
@@ -696,12 +712,20 @@ extension AppModel {
             if review.wasPlaying && revision == review.revision { play() }
             return
         }
-        guard let result = review.accept(current: project, time: currentTime, epoch: documentEpoch,
-                                         revision: revision, history: &history) else {
-            tell("工程已更改，请重新预演。", error: true)
+        let base = project
+        var acceptedHistory = history
+        guard let result = review.accept(current:base,time:currentTime,epoch:documentEpoch,
+                                         revision:revision,history:&acceptedHistory) else {
+            tell("工程已更改或实时角色引用有冲突，请重新预演。",error:true)
             return
         }
         project = result
+        guard project == result else {
+            project = base
+            tell("实时角色引用未能保持预演内容，原工程未改动。",error:true)
+            return
+        }
+        history = acceptedHistory
         selectedKeys = TimelineEditing.validSelection(selectedKeys, in: result)
         selectedPoint = nil
         changed()
@@ -883,8 +907,9 @@ extension AppModel {
                         notes.append(repeatEdit.failure ?? "没有可重复的动作。")
                         continue
                     }
-                    history.record(current: project, time: currentTime, label: "再来一次", coalesce: 0)
-                    project = result
+                    guard installChatDraft(result,from:project,label:"再来一次") else {
+                        notes.append("实时角色引用发生冲突，未重复编辑。"); continue
+                    }
                     lastReport = repeatEdit.report
                     lastPlanStart = lastPlanEnd
                     lastPlanEnd = max(lastPlanEnd, repeatEdit.report.end)
@@ -904,9 +929,10 @@ extension AppModel {
                     var one = PlanSpec()
                     one.actions = [a]
                     let edit = PreparedPlan(one, project: project, at: 0)
-                    guard let result = edit.editedProject else { notes.append("变速范围或倍数无效。"); continue }
-                    history.record(current: project, time: currentTime, label: "变速", coalesce: 0)
-                    project = result
+                    guard let result = edit.editedProject else { notes.append(edit.failure ?? "变速范围或倍数无效。"); continue }
+                    guard installChatDraft(result,from:project,label:"变速") else {
+                        notes.append("实时角色引用发生冲突，未应用变速。"); continue
+                    }
                     lastPlanStart = from
                     lastPlanEnd = from + (to - from) / a.value
                     changed()

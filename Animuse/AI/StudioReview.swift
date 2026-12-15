@@ -39,8 +39,10 @@ struct StudioReview: Identifiable {
         guard prepared.effects.isEmpty, prepared.failure == nil, let candidate = prepared.editedProject,
               !prepared.report.items.isEmpty, prepared.report.items.count <= 8, (0...3600).contains(at),
               at <= 600 || (at <= original.duration && prepared.report.items.allSatisfy { StudioRegistry.supportsLongReel($0.action.preset) }),
-              (try? ProjectFile.validate(candidate)) != nil else { return nil }
-        self.original = original; self.proposed = candidate
+              let reconciled = try? candidate.reconcilingLiveRigEdit(from:original,
+                  detaching:PreparedPlan.rigDetachTargets(prepared.scene,in:original)),
+              (try? ProjectFile.validate(reconciled)) != nil else { return nil }
+        self.original = original; self.proposed = reconciled
         self.epoch = epoch; self.revision = revision
         self.request = request; self.at = at
         self.inChat = inChat; self.wasPlaying = wasPlaying
@@ -55,8 +57,11 @@ struct StudioReview: Identifiable {
     /// document is. Refuse stale results *before* touching undo/redo history.
     func accept(current: Project, time: Double, epoch: UUID, revision: Int,
                 history: inout History) -> Project? {
-        guard matches(epoch: epoch, revision: revision), current == original,
-              (try? ProjectFile.validate(proposed)) != nil else { return nil }
+        guard matches(epoch:epoch,revision:revision), current == original,
+              let reconciled = try? proposed.reconcilingLiveRigEdit(from:current,
+                  detaching:PreparedPlan.rigDetachTargets(plan,in:current)),
+              reconciled == proposed, (try? ProjectFile.validate(reconciled)) != nil
+        else { return nil }
         history.record(current: current, time: time, label: request, coalesce: 0)
         return proposed
     }

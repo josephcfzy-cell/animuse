@@ -1,0 +1,21 @@
+# Live rig reference acceptance
+
+Run `RIG_REF_PIXELS=1 RIG_REF_OUTPUT=/tmp/rig-proof bash RigReferenceTests/run.sh`
+with Swift 6.2+, Python 3 with NumPy/Pillow, Node, and librsvg/Cairo available.
+No credentials, online services, or private assets are used.
+For the scoped group-matte cross-feature test, also set `RIG_REF_COMPOSITE=1`.
+
+The 120-fps source puppet combines a local hierarchy, fixed point bindings,
+painted bone weights, an editable Switch, one Smart Bone, embedded artwork,
+and an independently timed reusable Action. Two instances have independently
+placed wrappers. The program exercises source refresh, app transaction,
+undo/redo, byte-preserving archived model re-opening, rejection with no
+history side effect, and single-instance detachment. It leaves synthetic
+artifacts for five states in the requested proof directory.
+
+The pixel checker draws both the native standalone SVG sequence and the
+shipped interactive HTML renderer out of order. It compares discrete Switch
+appearance, analytic bone/weight/Smart motion, new vs old colors, and
+translated offsets; it also checks exact detached-region pixels survive a
+later source change. This test is not Apple Metal, iPhone, Moho desktop, or
+cloud-model validation.

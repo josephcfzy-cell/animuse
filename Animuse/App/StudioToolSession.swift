@@ -402,7 +402,11 @@ extension StudioToolSession {
                 if color != "transparent" { allowed.backgroundHex = color }
             default: throw Problem.inconsistent
             }
-            guard next == allowed else { throw Problem.inconsistent }
+            // Canonical source-derived changes on a live rig are not extra
+            // provider writes. Give the independently allowed draft the
+            // same deterministic reconciliation before exact comparison.
+            let resolved = try allowed.reconcilingLiveRigEdit(from:draft)
+            guard next == resolved else { throw Problem.inconsistent }
             item.action.target = a.target // display locally, never serializing this to cloud
             report.items.append(item); report.end = max(report.end,result.report.end)
             plan.actions.append(step.actions[0]) // frozen report; no re-execution on approval

@@ -13,11 +13,12 @@ function runtime(s) {
 }
 const encoded = html.match(/<script type="application\/json" id="animuse-data">([\s\S]*?)<\/script>/);
 assert(encoded, 'No project data');
-// Only select between the two trusted, repository-owned player variants.
+// Only select between trusted, repository-owned player variants.
 // The supplied page never contributes JavaScript to the VM. A non-expanded
 // movie still needs to match the original player exactly.
 let source = runtime(exporter);
-const expanded = JSON.parse(encoded[1]).layers.some(layer =>
+const dataBox = JSON.parse(encoded[1]);
+const expanded = dataBox.layers.some(layer =>
   (layer.stencils || [layer]).some(step => step.expandPixel === true));
 if (expanded) {
   const patch = exporter.match(/let afterAlpha = "([^"]+)"\s+let adjustment = #"""([\s\S]*?)"""#/);
@@ -25,7 +26,16 @@ if (expanded) {
   const update = patch[2].trim().split('\n').map(line => line.trim()).join('\n');
   source = source.replace(patch[1], () => patch[1] + '\n' + update);
 }
-assert.equal(runtime(html), source, 'Regenerate HTML with this checkout before rendering');
+const embeddedRuntime = runtime(html);
+if (embeddedRuntime !== source) {
+  // Reproduce the app's two fixed substitutions from the trusted Swift
+  // template. The document still cannot supply any executable text.
+  const patch = exporter.match(/player = player\.replacingOccurrences\(of:"([^"]+)",\s*with:"([^"]+)"\)\s*let clamp = "([^"]+)"\s*player = player\.replacingOccurrences\(of:clamp,with:clamp \+\s*"([^"]+)"\)/);
+  assert(patch && source.includes(patch[1]) && source.includes(patch[3]),
+    'Missing reviewed composite-alpha runtime template');
+  source = source.split(patch[1]).join(patch[2]).split(patch[3]).join(patch[3] + patch[4]);
+}
+assert.equal(embeddedRuntime, source, 'Regenerate HTML with this checkout before rendering');
 const attributes = Object.create(null), nodes = new Map();
 // The SVG runtime only moves a sorted slot among its own siblings. Record
 // those moves for the offline XML compositor without evaluating input HTML.

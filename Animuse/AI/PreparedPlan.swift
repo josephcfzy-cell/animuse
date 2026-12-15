@@ -13,6 +13,7 @@ struct PreparedPlan {
     init(paste snapshot:LayerTransfer, title:String, offset:Vec2, mirrored:Bool, project:Project, at start:Double) throws {
         var candidate = project
         try snapshot.paste(into:&candidate,as:title,offset:offset,mirrored:mirrored)
+        candidate = try candidate.reconcilingLiveRigEdit(from:project)
         guard StudioWork.validCelTracks(candidate) else { throw LayerTransfer.Problem.invalid }
         var a = ActionSpec()
         a.preset = "layer_copy"; a.target = snapshot.name; a.switchTo = title
@@ -50,10 +51,28 @@ struct PreparedPlan {
         if let last = scene.actions.last, !StudioWork.validCelTracks(candidate) {
             report.items.append(AppliedAction(action: last, status: "bad cel key", endTime: start))
         }
+        if let last = scene.actions.last, report.items.allSatisfy(\.isOK) {
+            do {
+                candidate = try candidate.reconcilingLiveRigEdit(from:project,
+                    detaching:Self.rigDetachTargets(scene,in:project))
+            } catch {
+                let detail = (error as? LinkedScene.LiveRigFailure)?.localizedDescription ??
+                    LinkedScene.LiveRigFailure.conflict.localizedDescription
+                report.items.append(AppliedAction(action:last,status:"bad live rig: " + detail,endTime:start))
+            }
+        }
         self.report = report
         let accepted = report.items.allSatisfy { $0.isOK }
         editedProject = accepted && !scene.actions.isEmpty ? candidate : nil
         effects = accepted ? plan.actions.filter { ActionApplier.appPresets.contains($0.preset) } : []
+    }
+
+    static func rigDetachTargets(_ plan:PlanSpec,in project:Project) -> Set<UUID> {
+        guard !project.liveRigReferences.isEmpty else { return [] }
+        return Set(plan.actions.compactMap { action in
+            guard action.preset == "link_local" else { return nil }
+            return StudioActions.exactLayer(action.target,in:project)?.id
+        })
     }
 
     var failure: String? {
@@ -62,6 +81,8 @@ struct PreparedPlan {
         let names = failed.prefix(4).map { ChatPlanner.labels[$0.action.preset] ?? $0.action.preset }
         let guidance: String
         switch failed.first?.status {
+        case let failure? where failure.hasPrefix("bad live rig: "):
+            guidance = String(failure.dropFirst("bad live rig: ".count))
         case "cannot split image rig":
             guidance = "请使用未绑定、无动画的独立 PNG，并检查每个角色的轮廓。无法完整拆分，原图未改动。"
         case "unknown character":

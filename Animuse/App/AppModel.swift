@@ -94,10 +94,27 @@ enum PlannerKind: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    private var synchronizingLiveRigs = false
     @Published var project: Project {
         didSet {
             // Also invalidate edits made before an undo transaction increments revision.
             if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
+            guard !synchronizingLiveRigs, !project.liveRigReferences.isEmpty else { return }
+            synchronizingLiveRigs = true
+            defer { synchronizingLiveRigs = false }
+            var resolved = project
+            do {
+                try resolved.refreshRigReferences(previous:oldValue)
+                if resolved != project { project = resolved }
+            } catch {
+                // Keep edits atomic in the active document. On a newly opened
+                // document, never restore another document's contents over it;
+                // the persisted materialized reference remains visible.
+                let prior = Set(oldValue.liveRigReferences.map(\.id))
+                let current = Set(project.liveRigReferences.map(\.id))
+                if !prior.isDisjoint(with:current) { project = oldValue }
+                showToast(error.localizedDescription,error:true)
+            }
         }
     }
     @Published var currentTime: Double = 0
@@ -543,8 +560,17 @@ final class AppModel: ObservableObject {
     // MARK: - Mutation / persistence
 
     func mutate(label: String = "编辑", coalesce: Double = 0.6, _ edit: (inout Project) -> Void) {
-        history.record(current: project, time: currentTime, label: label, coalesce: coalesce)
-        edit(&project)
+        if project.liveRigReferences.isEmpty {
+            history.record(current:project,time:currentTime,label:label,coalesce:coalesce)
+            edit(&project)
+        } else {
+            let before = project, time = currentTime
+            edit(&project)
+            // project.didSet reconciles or rejects the full candidate. A
+            // rejected private-child edit or source deletion is not an edit.
+            guard project != before else { return }
+            history.record(current:before,time:time,label:label,coalesce:coalesce)
+        }
         if !selectedKeys.isEmpty { selectedKeys = TimelineEditing.validSelection(selectedKeys, in: project) }
         changed()
     }

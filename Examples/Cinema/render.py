@@ -31,11 +31,15 @@ DOUBLE = c.c_double
 
 def setup(svg, width, height):
     """One local librsvg/Cairo context per worker. No file or URL base."""
-    global base, lookup, layer_ids, camera, w, h, rsvg, cairo, glib, rank_parents
+    global base, lookup, layer_ids, camera, w, h, rsvg, cairo, glib, rank_parents, matte_sources
     base = ET.fromstring(svg)
     lookup = {el.get('id'): el for el in base.iter() if el.get('id')}
     camera = lookup['cam']
     layer_ids = tuple(camera)
+    # The composed-alpha player reuses inner SVG art via local use/ID.
+    # Hidden on stage does not mean the group's referenced content is dead.
+    matte_sources = {root for root in layer_ids
+                     if any(node.get('id', '').endswith('MatteArt') for node in root.iter())}
     # Resolve a rank node's parent once. Groups can themselves be ranked;
     # a child must never leave the isolated group that owns it.
     rank_parents = {child.get('id'): parent for parent in camera.iter()
@@ -74,7 +78,7 @@ def frame(row):
             if 'data-paint-order' in values:
                 scopes.add(rank_parents[ident])
     # Skip only groups explicitly hidden by the product runtime at this frame.
-    camera[:] = [el for el in layer_ids if el.get('opacity') != '0']
+    camera[:] = [el for el in layer_ids if el.get('opacity') != '0' or el in matte_sources]
     for scope in scopes:
         scope[:] = sorted(scope, key=lambda el: int(el.get('data-paint-order', '0')))
     raw = ET.tostring(base, encoding='utf-8')

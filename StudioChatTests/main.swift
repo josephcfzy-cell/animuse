@@ -200,6 +200,9 @@ enum StudioChatTests {
     }
 
     static func main() async throws {
+        #if ANIMUSE_CONTROLLER_HOST
+        try await liveRigAtomicChat()
+        #endif
         await clearCanvasCommands()
         var rig = SampleProject.character(.robot)
         rig.fps = 24; rig.duration = 5

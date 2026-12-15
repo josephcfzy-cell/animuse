@@ -29,7 +29,8 @@ enum LinkedScenes {
 
     @discardableResult static func attach(source: Project, sourceID: String, sourceLayerID: UUID? = nil,
                                            hostID: String, to host: inout Project, modified: Date? = nil) throws -> UUID {
-        guard host.linkedSceneList.count < 32 else { throw Problem.limits }
+        guard host.linkedSceneList.count < 32, !sourceID.hasPrefix(LinkedScene.liveRigPrefix)
+        else { throw Problem.limits }
         let link = LinkedScene(sourceID: sourceID, sourceName: source.name, sourceLayerID: sourceLayerID)
         try install(link, prior: nil, source: source, hostID: hostID, host: &host, modified: modified, reset: false)
         return link.id
@@ -37,7 +38,8 @@ enum LinkedScenes {
 
     static func refresh(_ id: UUID, source: Project, hostID: String, in host: inout Project,
                         relinkTo sourceID: String? = nil, modified: Date? = nil, reset: Bool = false) throws {
-        guard let old = host.linkedSceneList.first(where: { $0.id == id }) else { throw Problem.changed }
+        guard let old = host.fileLinkedSceneList.first(where: { $0.id == id }),
+              sourceID?.hasPrefix(LinkedScene.liveRigPrefix) != true else { throw Problem.changed }
         try validateOwnership(old, in: host)
         var link = old
         if let sourceID {
@@ -179,10 +181,10 @@ enum LinkedScenes {
         var rigs: [RigSet]
     }
 
-    static func sourceScope(_ source: Project, root: UUID?) throws -> Scope {
+    static func sourceScope(_ source: Project, root: UUID?, validated: Bool = false) throws -> Scope {
         guard source.linkedSceneList.count <= 32 else { throw Problem.limits }
         guard source.layers.count <= 8_192, source.bones.count <= 4_096 else { throw Problem.limits }
-        try ProjectFile.validate(source)
+        if !validated { try ProjectFile.validate(source) }
         try checkTree(source.layers, id: \.id, parent: \.parentID)
         try checkTree(source.bones, id: \.id, parent: \.parentID)
         let layers: Set<UUID>
@@ -280,7 +282,9 @@ enum LinkedScenes {
     /// this never adds unrelated visible artwork to the copied selection.
     private static func manifest(_ source: Project, selected: Set<UUID>, boneIDs: Set<UUID>) throws -> [LinkedScene.Dependency] {
         var result: [LinkedScene.Dependency] = []
-        for child in source.linkedSceneList {
+        // Same-document rigs are already materialized in the saved source;
+        // they never create a nested external document read.
+        for child in source.fileLinkedSceneList {
             guard selected.contains(child.groupID) || !selected.isDisjoint(with:child.layers.values) ||
                   !boneIDs.isDisjoint(with:child.bones.values) else { continue }
             try validateOwnership(child, in:source)
@@ -388,16 +392,17 @@ enum LinkedScenes {
     }
 
     private static func install(_ input: LinkedScene, prior: LinkedScene?, source: Project, hostID: String,
-                                host: inout Project, modified: Date?, reset: Bool) throws {
+                                host: inout Project, modified: Date?, reset: Bool,
+                                validatedScope: Scope? = nil) throws {
         guard input.sourceID != hostID else { throw Problem.selfLink }
         guard ProjectFile.isFileName(input.sourceID), ProjectFile.isFileName(hostID) else { throw Problem.noSource }
-        let scope = try sourceScope(source, root: input.sourceLayerID)
-        try ProjectFile.validate(host)
+        let scope = try validatedScope ?? sourceScope(source, root: input.sourceLayerID)
+        if validatedScope == nil { try ProjectFile.validate(host) }
         guard host.layers.count - input.layers.count + scope.layerIDs.count <= 16_384,
               host.bones.count - input.bones.count + scope.boneIDs.count <= 8_192,
               host.maxOrder < Int.max - 1_000 else { throw Problem.limits }
         var link = input
-        let dependencies = try manifest(source, selected: scope.layerIDs, boneIDs: scope.boneIDs)
+        let dependencies = try input.isLiveRig ? [] : manifest(source, selected:scope.layerIDs,boneIDs:scope.boneIDs)
         link.dependencies = dependencies.isEmpty ? nil : dependencies
         do { try link.validateDependencies(excluding:hostID) }
         catch { throw Problem.nested }
@@ -411,6 +416,10 @@ enum LinkedScenes {
         link.rigs = idMap(scope.rigs.map(\.id), old: input.rigs, owner: input.id, kind: "rigs")
         link.cuts = idMap(scope.rigs.flatMap { $0.switches.map(\.id) }, old: input.cuts, owner: input.id, kind: "cuts")
         link.actionPlayback = LinkedActionPlayback.snapshot(of: source, mappedBy: link)
+        if input.isLiveRig, let animation = link.actionPlayback {
+            guard animation.clips.count <= 64, Set(animation.clips.map(\.id)).count == animation.clips.count
+            else { throw RigFailure.limit }
+        }
         var merged = Merge(old: input.baseline, reset: reset)
         var draft = host
         let existingLayers = Dictionary(uniqueKeysWithValues: host.layers.map { ($0.id, $0) })
@@ -427,7 +436,9 @@ enum LinkedScenes {
             let center = Vec2(source.canvasWidth / 2, source.canvasHeight / 2)
             let dest = Vec2(host.canvasWidth / 2, host.canvasHeight / 2)
             let scale = min(1, min(host.canvasWidth / source.canvasWidth, host.canvasHeight / source.canvasHeight))
-            var group = Layer(id: link.groupID, name: "引用 · " + (link.sourceLayerName ?? link.sourceName),
+            let title = input.isLiveRig ? "实时角色 · " + String((link.sourceLayerName ?? link.sourceName).prefix(48)) :
+                "引用 · " + (link.sourceLayerName ?? link.sourceName)
+            var group = Layer(id: link.groupID, name:title,
                               kind: .group, order: host.maxOrder + 10, childIDs: roots,
                               pivot: center, bounds: Rect(center: center, size: center * 2),
                               tags: [LinkedScene.stackTag, link.ownerTag])
@@ -457,8 +468,10 @@ enum LinkedScenes {
             b.remapParents(link.bones)
             b.tags.removeAll { $0.hasPrefix("animuse:linked:") }
             b.tags.append(link.ownerTag)
-            let local = existingBones[mapped] ?? b
-            try merged.merge(&b, local: local)
+            if !input.isLiveRig {
+                let local = existingBones[mapped] ?? b
+                try merged.merge(&b, local: local)
+            }
             draft.bones.append(b)
         }
         for var l in source.layers {
@@ -498,8 +511,14 @@ enum LinkedScenes {
             }
             l.tags.removeAll { $0.hasPrefix("animuse:linked:") }
             l.tags.append(link.ownerTag)
-            let local = existingLayers[mapped] ?? l
-            try merged.merge(&l, local: local)
+            if input.isLiveRig {
+                // Pixel/rig identity follows the source; file reimport and
+                // PSD merge authority remain with the source object only.
+                l.psdBinding = nil; l.externalMedia = nil; l.portableLeaf = nil
+            } else {
+                let local = existingLayers[mapped] ?? l
+                try merged.merge(&l, local: local)
+            }
             draft.layers.append(l)
         }
         for var sb in scope.drivers {
@@ -551,7 +570,7 @@ enum LinkedScenes {
         if let old = prior, !old.plateList.isEmpty {
             try Continuity.refresh(old: old, new: link, host: host, draft: &draft)
         }
-        try ProjectFile.validate(draft)
+        if validatedScope == nil { try ProjectFile.validate(draft) }
         host = draft
     }
 
@@ -603,6 +622,143 @@ enum LinkedScenes {
     }
 }
 
+extension LinkedScenes {
+    private static let localHost = "animuse-current-document"
+    typealias RigFailure = LinkedScene.LiveRigFailure
+
+    static func isRigCandidate(_ layer:Layer, in p:Project) -> Bool {
+        layer.kind == .group && layer.parentID == nil && !layer.childIDs.isEmpty &&
+        !layer.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) &&
+        (!layer.boundBoneIDs.isEmpty || p.layers.contains { $0.parentID == layer.id &&
+            (!$0.rigDriverIDs.isEmpty || !$0.childIDs.isEmpty) })
+    }
+
+    private static func liveScope(_ root:UUID, in p:Project) throws -> Scope {
+        guard let layer = p.layer(root), isRigCandidate(layer,in:p) else { throw RigFailure.source }
+        let scope = try sourceScope(p,root:root,validated:true)
+        guard !scope.boneIDs.isEmpty else { throw RigFailure.source }
+        guard scope.layerIDs.count <= 128, scope.boneIDs.count <= 128 else { throw RigFailure.limit }
+        for link in p.linkedSceneList {
+            guard !scope.layerIDs.contains(link.groupID),
+                  scope.layerIDs.isDisjoint(with:link.layers.values),
+                  scope.boneIDs.isDisjoint(with:link.bones.values) else { throw RigFailure.conflict }
+        }
+        guard p.layers.filter({ scope.layerIDs.contains($0.id) }).allSatisfy({
+            [.group,.switchLayer,.vector,.image,.text].contains($0.kind) && $0.stageLane == nil &&
+                $0.meshStage == nil && $0.mediaSamples == nil && $0.sourceSample == nil &&
+                $0.psdArchive == nil && !$0.hasCurvers
+        }), p.layerCompRestore == nil else { throw RigFailure.conflict }
+        return scope
+    }
+
+    @discardableResult static func createLiveRig(_ root:UUID, in p:inout Project) throws -> UUID {
+        guard p.linkedSceneList.count < 32, p.liveRigReferences.count < LinkedScene.liveRigLimit else {
+            throw RigFailure.limit
+        }
+        try ProjectFile.validate(p)
+        let scope = try liveScope(root,in:p)
+        var link = LinkedScene(sourceID:LinkedScene.liveRigPrefix + root.uuidString,
+                               sourceName:p.name,sourceLayerID:root)
+        link.sameDocumentRig = true
+        let original = p
+        var draft = p
+        try install(link,prior:nil,source:original,hostID:localHost,host:&draft,
+                    modified:nil,reset:true,validatedScope:scope)
+        try ProjectFile.validate(draft)
+        p = draft
+        return link.groupID
+    }
+
+    /// Source edits and refresh are one value transaction. Never merge a
+    /// private child edit into a shared rig; wrapper channels are independent.
+    /// Fast path ignores playback/camera/UI and project changes that cannot
+    /// affect the source definition.
+    static func refreshLiveRigs(in p:inout Project, previous:Project?) throws {
+        let links = p.liveRigReferences
+        guard !links.isEmpty else { return }
+        if let previous, previous.bones == p.bones,
+           previous.assets == p.assets, previous.actions == p.actions, previous.actionInstances == p.actionInstances,
+           previous.smartBones == p.smartBones, previous.rigSets == p.rigSets,
+           previous.linkedScenes == p.linkedScenes, previous.layers.count == p.layers.count,
+           previous.layerCompRestore == p.layerCompRestore {
+            let wrappers = Set(links.map(\.groupID))
+            var same = true
+            for (old,next) in zip(previous.layers,p.layers) where old != next {
+                guard old.id == next.id, wrappers.contains(old.id), old.kind == next.kind,
+                      old.parentID == next.parentID, old.childIDs == next.childIDs, old.tags == next.tags,
+                      old.maskStencils == next.maskStencils else { same = false; break }
+            }
+            if same { return }
+        }
+        // Temporary named eye preview is neither a source edit nor a reference
+        // override. Restoring it returns to the saved authored values.
+        if p.layerCompRestore != nil { return }
+        try ProjectFile.validate(p)
+        let source = p
+        var byRoot = [UUID:Scope]()
+        var draft = p
+        for link in links {
+            guard let root = link.sourceLayerID else { throw RigFailure.invalid }
+            let scope:Scope
+            if let cached = byRoot[root] { scope = cached }
+            else {
+                scope = try liveScope(root,in:source)
+                byRoot[root] = scope
+            }
+            try validateOwnership(link,in:draft)
+            try install(link,prior:link,source:source,hostID:localHost,host:&draft,
+                        modified:nil,reset:true,validatedScope:scope)
+        }
+        try ProjectFile.validate(draft)
+        p = draft
+    }
+}
+
+extension Project {
+    func mayReferenceRig(_ layer:Layer) -> Bool { LinkedScenes.isRigCandidate(layer,in:self) }
+    @discardableResult mutating func makeRigReference(to root:UUID) throws -> UUID {
+        try LinkedScenes.createLiveRig(root,in:&self)
+    }
+    mutating func refreshRigReferences(previous:Project? = nil) throws {
+        try LinkedScenes.refreshLiveRigs(in:&self,previous:previous)
+    }
+    mutating func unlinkRigReference(_ groupID:UUID) throws {
+        guard let link = liveRigReferences.first(where:{ $0.groupID == groupID }),
+              LinkedScenes.unlink(link.id,in:&self) else { throw LinkedScene.LiveRigFailure.changed }
+    }
+
+    /// A planned edit must already render as its reviewed source and
+    /// instances, not rely on UIKit's project observer to repair it later.
+    /// Whole-project tools can legitimately update both base and copies, but
+    /// a write on a private copy must equal either the old or the exact
+    /// derived new content. Do not silently drop an unauthorized half-edit.
+    func reconcilingLiveRigEdit(from previous:Project, detaching wrappers:Set<UUID> = []) throws -> Project {
+        let old = previous.liveRigReferences, next = liveRigReferences
+        guard !old.isEmpty || !next.isEmpty else { return self }
+        let nextIDs = Set(next.map(\.id))
+        guard old.allSatisfy({ nextIDs.contains($0.id) || wrappers.contains($0.groupID) })
+        else { throw LinkedScene.LiveRigFailure.conflict }
+        var result = self
+        try result.refreshRigReferences(previous:previous)
+
+        let retained = old.filter { nextIDs.contains($0.id) }
+        func consistent<T: Identifiable & Equatable>(_ before:[T],_ draft:[T],_ resolved:[T],_ ids:Set<UUID>) -> Bool where T.ID == UUID {
+            guard !ids.isEmpty else { return true }
+            let a = Dictionary(uniqueKeysWithValues:before.filter { ids.contains($0.id) }.map { ($0.id,$0) })
+            let b = Dictionary(uniqueKeysWithValues:draft.filter { ids.contains($0.id) }.map { ($0.id,$0) })
+            let c = Dictionary(uniqueKeysWithValues:resolved.filter { ids.contains($0.id) }.map { ($0.id,$0) })
+            return ids.allSatisfy { b[$0] == a[$0] || b[$0] == c[$0] }
+        }
+        guard consistent(previous.layers,layers,result.layers,Set(retained.flatMap { Array($0.layers.values) })),
+              consistent(previous.bones,bones,result.bones,Set(retained.flatMap { Array($0.bones.values) })),
+              consistent(previous.assets,assets,result.assets,Set(retained.flatMap { Array($0.assets.values) })),
+              consistent(previous.smartBoneList,smartBoneList,result.smartBoneList,Set(retained.flatMap { Array($0.smartBones.values) })),
+              consistent(previous.rigSetList,rigSetList,result.rigSetList,Set(retained.flatMap { Array($0.rigs.values) }))
+        else { throw LinkedScene.LiveRigFailure.conflict }
+        return result
+    }
+}
+
 private extension LinkedActionPlayback {
     static func snapshot(of source: Project, mappedBy link: LinkedScene) -> LinkedActionPlayback? {
         var clips = [ActionClip](), instances = [ActionInstance](), names = Set<String>()
@@ -610,10 +766,11 @@ private extension LinkedActionPlayback {
         // A duplicated child often has the same source clip and placement
         // UUIDs; namespace them by child instance, then by target mapping.
         func append(_ sources:[ActionClip], _ placements:[ActionInstance], child:UUID?) {
-            guard !placements.isEmpty else { return }
+            let includeLibrary = link.isLiveRig && child == nil
+            guard !placements.isEmpty || includeLibrary else { return }
             let needed = Set(placements.map(\.clipID))
             var remap: [UUID:UUID] = [:]
-            for original in sources where needed.contains(original.id) {
+            for original in sources where includeLibrary || needed.contains(original.id) {
                 var c = original
                 c.layers = [:]; c.bones = [:]
                 for (id, a) in original.layers where !a.isEmpty {
@@ -792,7 +949,8 @@ extension LinkedScenes {
                          offset: Double, in project: inout Project) throws {
             guard Set([set, light, targetSet, targetLight]).count == 4, abs(offset) <= 86400 else { throw Problem.invalid }
             let links = project.linkedSceneList
-            let matches = links.indices.filter { links[$0].layers.values.contains(set) && links[$0].layers.values.contains(light) }
+            let matches = links.indices.filter { !links[$0].isLiveRig &&
+                links[$0].layers.values.contains(set) && links[$0].layers.values.contains(light) }
             guard matches.count == 1, let i = matches.first,
                   let first = links[i].layers.first(where: { $0.value == set })?.key,
                   let second = links[i].layers.first(where: { $0.value == light })?.key else { throw Problem.ownership }

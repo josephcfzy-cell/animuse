@@ -42,7 +42,8 @@ enum ReferenceShelf {
 
     private static func read(_ sourceID: String, hostID: String, documents: [DocumentLibrary.DocSummary],
                              from library: DocumentLibrary) throws -> (Project, Date) {
-        guard sourceID != hostID else { throw LinkedScenes.Problem.selfLink }
+        guard sourceID != hostID, !sourceID.hasPrefix(LinkedScene.liveRigPrefix)
+        else { throw LinkedScenes.Problem.selfLink }
         guard let item = documents.first(where: { $0.id == sourceID }) else { throw LinkedScenes.Problem.noSource }
         let p = try library.open(id: item.id).0
         return (p, item.modified)
@@ -52,7 +53,7 @@ enum ReferenceShelf {
         let (p, _) = try read(sourceID, hostID: hostID, documents: library.list(), from: library)
         guard p.layers.contains(where: \.isRenderable) else { throw LinkedScenes.Problem.noVisuals }
         let roots = p.layers.filter { $0.parentID == nil }.map { Option(id: $0.id, title: $0.name) }
-        return Preview(id: sourceID, name: p.name, roots: roots, count: p.layers.count, nestedCount:p.linkedSceneList.count)
+        return Preview(id: sourceID, name: p.name, roots: roots, count: p.layers.count, nestedCount:p.fileLinkedSceneList.count)
     }
 
     static func perform(_ request: Request, host: Project, hostID: String,
@@ -71,13 +72,14 @@ enum ReferenceShelf {
                                              hostID: hostID, to: &candidate, modified: date)
             focus = candidate.linkedSceneList.first { $0.id == id }?.groupID
         case .unlink(let id):
-            guard LinkedScenes.unlink(id, in: &candidate) else { throw LinkedScenes.Problem.changed }
+            guard host.fileLinkedSceneList.contains(where:{ $0.id == id }),
+                  LinkedScenes.unlink(id, in: &candidate) else { throw LinkedScenes.Problem.changed }
         case .refreshDependencies(let allowed):
             return try refreshDependencies(host:host, hostID:hostID, approved:allowed, library:library)
         case .refreshAll:
             return try refresh(host: host, hostID: hostID, enabled: nil, library: library)
         case .refresh(let id, let reset):
-            guard let link = host.linkedSceneList.first(where: { $0.id == id }) else { throw LinkedScenes.Problem.changed }
+            guard let link = host.fileLinkedSceneList.first(where: { $0.id == id }) else { throw LinkedScenes.Problem.changed }
             let (source, date) = try read(link.sourceID, hostID: hostID, documents: documents, from: library)
             try LinkedScenes.refresh(id, source: source, hostID: hostID, in: &candidate, modified: date, reset: reset)
             focus = link.groupID
@@ -98,7 +100,7 @@ enum ReferenceShelf {
                                     library:DocumentLibrary) throws -> Result {
         guard !approved.isEmpty, approved.count <= 32,
               Set(approved.map(\.id)).count == approved.count,
-              approved.allSatisfy({ host.linkedSceneList.contains($0) }) else { throw LinkedScenes.Problem.stale }
+              approved.allSatisfy({ host.fileLinkedSceneList.contains($0) }) else { throw LinkedScenes.Problem.stale }
         let docs = library.list()
         var loaded = [String:(Project, Date, DocumentLibrary.Handle)]()
         var candidate = host
@@ -152,7 +154,7 @@ enum ReferenceShelf {
         var candidate = host
         let docs = library.list()
         var loaded = [String: (Project, Date)]()
-        for link in host.linkedSceneList {
+        for link in host.fileLinkedSceneList {
             try Task.checkCancellation()
             if let enabled {
                 guard enabled.contains(link.id) else { continue }
@@ -191,12 +193,13 @@ enum ReferenceShelf {
 
 extension AppModel {
     func referenceAutoEnabled(_ link: LinkedScene) -> Bool {
-        guard let id = docID else { return false }
+        guard !link.isLiveRig, let id = docID else { return false }
         return UserDefaults.standard.bool(forKey: ReferenceShelf.preferenceKey(link, hostID: id))
     }
 
     func setReferenceAuto(_ link: LinkedScene, enabled: Bool) {
-        guard let id = docID, project.linkedSceneList.contains(where: { $0.id == link.id && $0.sourceID == link.sourceID })
+        guard !link.isLiveRig, let id = docID,
+              project.fileLinkedSceneList.contains(where: { $0.id == link.id && $0.sourceID == link.sourceID })
         else { return }
         let key = ReferenceShelf.preferenceKey(link, hostID: id)
         if enabled { UserDefaults.standard.set(true, forKey: key) }
@@ -250,8 +253,8 @@ extension AppModel {
     }
 
     func refreshReferencesOnOpen() {
-        guard let id = docID, !project.linkedSceneList.isEmpty else { return }
-        let enabled = Set(project.linkedSceneList.filter { referenceAutoEnabled($0) }.map(\.id))
+        guard let id = docID, !project.fileLinkedSceneList.isEmpty else { return }
+        let enabled = Set(project.fileLinkedSceneList.filter { referenceAutoEnabled($0) }.map(\.id))
         guard !enabled.isEmpty else { return }
         let epoch = documentEpoch, start = revision, snapshot = project
         Task { @MainActor [weak self] in
@@ -260,7 +263,7 @@ extension AppModel {
                     try ReferenceShelf.refresh(host: snapshot, hostID: id, enabled: enabled, library: ProjectStore.library)
                 }.value
                 guard let self, self.documentEpoch == epoch, self.docID == id, result.changed else { return }
-                guard self.revision == start, snapshot.linkedSceneList.allSatisfy({
+                guard self.revision == start, snapshot.fileLinkedSceneList.allSatisfy({
                     !enabled.contains($0.id) || self.referenceAutoEnabled($0)
                 }) else {
                     self.showToast("工作台已改变，保留本地画面。请在「工程引用」中手动刷新。")
@@ -327,12 +330,16 @@ extension AppModel {
         case create(UUID)
         case restore(UUID, LocalLayerReference.Channel?)
         case release(UUID)
+        case createRig(UUID)
+        case releaseRig(UUID)
 
         var label: String {
             switch self {
             case .create: return "新建实时图层引用"
             case .restore(_, let channel): return "恢复来源：" + (channel?.title ?? "全部通道")
             case .release: return "解除本地图层引用"
+            case .createRig: return "新建实时角色引用"
+            case .releaseRig: return "解除实时角色引用"
             }
         }
     }
@@ -349,6 +356,11 @@ extension AppModel {
             focus = id
         case .release(let id):
             try draft.unlinkLayerReference(id)
+            focus = id
+        case .createRig(let id):
+            focus = try draft.makeRigReference(to:id)
+        case .releaseRig(let id):
+            try draft.unlinkRigReference(id)
             focus = id
         }
         try ProjectFile.validate(draft)

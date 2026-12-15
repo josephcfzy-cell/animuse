@@ -911,10 +911,15 @@ public enum ActionLibrary {
             r.opacity = slice(a.opacity); r.switchIndex = slice(a.switchIndex)
             return r
         }
+        let readonlyBones = project.liveRigReadOnlyBones, readonlyLayers = project.liveRigReadOnlyLayers
         var bones: [UUID: BoneAnimation] = [:]
-        for b in project.bones where !b.anim.isEmpty { bones[b.id] = sliceBone(b.anim) }
+        for b in project.bones where !b.anim.isEmpty && !readonlyBones.contains(b.id) {
+            bones[b.id] = sliceBone(b.anim)
+        }
         var layers: [UUID: LayerAnimation] = [:]
-        for l in project.layers where !l.anim.isEmpty { layers[l.id] = sliceLayer(l.anim) }
+        for l in project.layers where !l.anim.isEmpty && !readonlyLayers.contains(l.id) {
+            layers[l.id] = sliceLayer(l.anim)
+        }
         return ActionClip(name: name, duration: max(0.1, f1 - f0), bones: bones, layers: layers)
     }
 
@@ -934,11 +939,12 @@ public enum ActionLibrary {
                 if !kept.isEmpty && kept.count != track.keys.count { throw ActionInstanceError.modifierConflict }
             }
         }
-        for b in project.bones {
+        let readonlyBones = project.liveRigReadOnlyBones, readonlyLayers = project.liveRigReadOnlyLayers
+        for b in project.bones where !readonlyBones.contains(b.id) {
             let a = b.anim
             try check([a.rotation, a.x, a.y, a.scaleX, a.scaleY])
         }
-        for l in project.layers {
+        for l in project.layers where !readonlyLayers.contains(l.id) {
             let a = l.anim
             try check([a.rotation, a.x, a.y, a.scaleX, a.scaleY, a.opacity, a.switchIndex])
         }

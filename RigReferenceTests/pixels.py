@@ -1,0 +1,154 @@
+"""Independent librsvg pixels and Node playback of the reviewed exported HTML player."""
+import json
+import math
+import random
+import sys
+from pathlib import Path
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "Examples" / "Cinema"))
+import render
+
+root = Path(sys.argv[1]).resolve()
+source_only = "--source-only" in sys.argv[2:]
+legacy_html = "--legacy-html-skin" in sys.argv[2:]
+frames = [0,29,30,59,60,72,89,90,119,120,149,150,179,180,210]
+placements = [(0,0), (205,17), (410,-18)]
+phases = {
+    "source": [0],
+    "initial": [0,0,0],
+    "updated": [1,1,1],
+    "detachedBefore": [1,1,1],
+    "detachedAfter": [2,2,1],
+}
+arm = [(231,47,112),(246,131,57),(53,185,131)]
+crest = [(27,200,220),(249,241,216),(27,200,220)]
+gold, green = (240,182,37),(118,231,71)
+cuff = (59,112,232)
+ribbon = (181,146,234)
+worst = count = 0
+html_weighted_source = {}
+html_weighted_error = 0.
+
+def x_motion(frame, revision):
+    advance = frame - [30,60,15][revision]
+    if not 0 <= advance < 120:
+        return 0
+    return [18,32,9][revision] * min(advance,120-advance) / 60
+
+def rgb(raw):
+    return np.asarray(Image.frombytes("RGBA",(620,224),raw,"raw","BGRA").convert("RGB"))
+
+def standalone(path):
+    # setup needs a camera node for runtime mutation. The standalone SVG
+    # already contains its complete camera geometry, so append an empty node.
+    svg = path.read_text(encoding="utf-8")
+    assert svg.count("</svg>") == 1
+    render.setup(svg.replace("</svg>",'<g id="cam"/></svg>'),620,224)
+    _, raw = render.frame(json.dumps([0,{}]))
+    return rgb(raw)
+
+def measure(image, color, ox, target, caption):
+    global worst, count
+    band = image[:, ox:ox+201]
+    mask = np.all(band == np.array(color), axis=-1)
+    ys, xs = np.nonzero(mask)
+    assert len(xs) >= 60, (caption, color, len(xs))
+    measured = (xs.mean()+ox+.5,ys.mean()+.5)
+    if target is None:
+        return measured
+    error = math.dist(measured,target)
+    worst = max(worst,error)
+    count += 1
+    assert error <= .85, (caption, color, measured, target, error)
+
+def inspect(image, frame, revisions, caption, html=False):
+    global html_weighted_error
+    assert image.shape == (224,620,3), image.shape
+    for (ox,oy), revision in zip(placements,revisions):
+        travel = x_motion(frame,revision)
+        expected = [
+            (arm[revision], (116.5+travel/2,126)),
+            (gold if frame < [72,54,99][revision] else green,(142,65.5)),
+            (ribbon,(110.5,93.5+([12,18,6][revision] if frame >= 120 else 0))),
+            (crest[revision], (73,64)),
+        ]
+        for c,(x,y) in expected:
+            measure(image,c,ox,(x+ox,y+oy), (caption,frame,(ox,oy)))
+        goal = (113+.75*travel+ox,158+oy)
+        if not html or not legacy_html:
+            measure(image,cuff,ox,goal,(caption,frame,"painted weights"))
+        else:
+            # The old HTML backend uses automatic weights for ordinary
+            # skinned vector layers. Measure live remap against the *source
+            # HTML* without advertising this path as painted-weight parity.
+            measured = measure(image,cuff,ox,None,(caption,frame,"legacy HTML skin"))
+            html_weighted_error = max(html_weighted_error,math.dist(measured,goal))
+            if ox == 0:
+                html_weighted_source[revision,frame] = measured
+            else:
+                x,y = html_weighted_source[revision,frame]
+                measure(image,cuff,ox,(x+ox,y+oy),(caption,frame,"copied HTML skin"))
+
+order = list(frames)
+random.Random(630).shuffle(order)
+snapshots = {}
+checked = 0
+for name,revisions in phases.items():
+    if source_only and name != "source":
+        continue
+    folder = root / name
+    html = folder / "puppet.html"
+    _, svg, data = render.extract(html)
+    assert data["fps"] == 120 and len(order) == 15
+    actual = 0
+    for frame, raw in render.frames(html,svg,620,224,1,order):
+        first = rgb(raw)
+        inspect(first,frame,revisions,name + " HTML",html=True)
+        inspect(standalone(folder / f"{frame}.svg"),frame,revisions,name + " SVG")
+        if name == "updated":
+            snapshots[frame] = first
+        elif name == "detachedBefore":
+            assert np.array_equal(first,snapshots[frame]),("unlink changed the picture",frame)
+        elif name == "detachedAfter":
+            assert np.array_equal(first[:,410:],snapshots[frame][:,410:]),("detached puppet changed",frame)
+        actual += 1
+    assert actual == len(order)
+    checked += actual
+print(f"Native puppet: {checked} HTML + {checked} SVG frames, {count} independent color centers, peak error {worst:.4f}px.")
+if legacy_html: print(f"Legacy HTML painted cuff differs from native painted-weight oracle by up to {html_weighted_error:.4f}px; same-path source/instance consistency checked.")
+
+
+# Optional composition cross-feature test. Each instance's painted sleeve
+# sees only its two local masks. Moving the source aperture must update the
+# attached instance, while detachment freezes B's actual rendered pixels.
+if (root / "compositeBefore").exists():
+    matte_phases = [
+        ("compositeBefore", [0,0,0]),
+        ("compositeDetached", [0,0,0]),
+        ("compositeAfter", [10,10,0]),
+    ]
+    matte_before = {}
+    sampled = 0
+    for state, shifts in matte_phases:
+        folder = root / state
+        html = folder / "puppet.html"
+        _, svg, _ = render.extract(html)
+        _, raw = next(iter(render.frames(html,svg,620,224,1,[0])))
+        for kind, picture in [("HTML",rgb(raw)),("SVG",standalone(folder / "0.svg"))]:
+            for (ox,oy), dx in zip(placements,shifts):
+                for row in range(124+oy,129+oy):
+                    for x in range(107+dx+ox,110+dx+ox):
+                        assert tuple(picture[row,x]) == arm[0], (state,kind,x,row,picture[row,x])
+                        sampled += 1
+                    for x in range(117-dx+ox,120-dx+ox):
+                        assert tuple(picture[row,x]) != arm[0], (state,kind,x,row,picture[row,x])
+                        sampled += 1
+            if state == "compositeBefore":
+                matte_before[kind] = picture
+            elif state == "compositeDetached":
+                assert np.array_equal(picture,matte_before[kind]),("matte detachment changed picture",kind)
+            else:
+                assert np.array_equal(picture[:,410:],matte_before[kind][:,410:]),("detached matte changed",kind)
+    print(f"Composited live rig: {sampled} independent native/HTML pixels; both detached regions exact.")

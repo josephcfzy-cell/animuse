@@ -18,7 +18,10 @@ cat >> "$scratch/Shell.swift" <<'SWIFT'
     var docID: String?
     var documentEpoch = UUID()
     var revision = 0
-    var project = Project()
+SWIFT
+sed -n '/^    private var synchronizingLiveRigs /,/^    @Published var currentTime:/p' Animuse/App/AppModel.swift |
+  sed '/currentTime:/d; /if filmAgent.hasDrawingHold/d; s/@Published var project: Project {/var project: Project = Project() {/' >> "$scratch/Shell.swift"
+cat >> "$scratch/Shell.swift" <<'SWIFT'
     var selection = Selection.none
     var currentTime = 0.0
     var history = History()
@@ -42,7 +45,7 @@ echo '}' >> "$scratch/Shell.swift"
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-2}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,PropFactory,HTMExport,LayerComps}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
-    LinkedSceneTests/Astrarium.swift Animuse/App/{AppModel+References,SavedReferenceRefresh}.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/{Checks,SavedReferenceChecks}.swift -o "$scratch/check"
+    LinkedSceneTests/Astrarium.swift Animuse/App/{AppModel+References,SavedReferenceRefresh}.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/{Checks,SavedReferenceChecks,LiveRigChecks}.swift -o "$scratch/check"
 if [[ ${LINKED_SCENE_PIXELS:-0} == 1 ]]; then
     export LINKED_SCENE_OUTPUT="${LINKED_SCENE_OUTPUT:-$scratch/evidence}"
 fi
