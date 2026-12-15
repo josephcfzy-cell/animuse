@@ -37,6 +37,9 @@ struct StudioToolScope: Equatable {
         if let path = lines.first(where: { $0.hasPrefix("- liquid_path:") || $0.hasPrefix("    - liquid_path:") }) {
             table["liquid_path"] = path
         }
+        if let pin = lines.first(where:{ $0.hasPrefix("- local_pin:") || $0.hasPrefix("    - local_pin:") }) {
+            table["local_pin"] = pin
+        }
         return table
     }()
 

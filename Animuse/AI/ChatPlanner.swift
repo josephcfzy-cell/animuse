@@ -12,7 +12,7 @@ public enum ChatPlanner {
         "ik_retarget": "IK 切换手柄", "ik_remove": "删除 IK 关键帧", "point_group": "点群变换", "point_perspective": "点群透视", "point_restore": "点群还原",
         "ink_stop": "锚点笔触", "ink_key": "动态描边", "ink_brush": "笔刷噪声", "ink_edge": "线段显示",
         "ink_delete": "删除笔触键", "ink_clear": "清除笔触", "vector_bucket": "矢量填色", "vector_trim": "裁尾与焊接", "shape_stack": "形状排序",
-        "bone_parent": "动态父骨", "ik_lock": "IK 关节锁", "layer_transform_group": "多层变换", "layer_visible_group": "多层显隐",
+        "local_pin": "局部针骨", "bone_parent": "动态父骨", "ik_lock": "IK 关节锁", "layer_transform_group": "多层变换", "layer_visible_group": "多层显隐",
         "mesh_create": "三维投影", "mesh_adjust": "调整三维投影", "cast_demo": "合成多人排练",
         "render_plan": "本机渲染预检", "file_desk": "工程与交付", "media_pick": "本机素材预演",
         "video_face": "视频面捕", "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",

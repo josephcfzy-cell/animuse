@@ -4,6 +4,33 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testLocalPinRecenteringPreservesDisplacementKeys() throws {
+        var p = Project(name:"Pin center")
+        p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:20,minY:20,maxX:180,maxY:180)))])
+        let layer = Layer(name:"Art",kind:.vector,art:art,bounds:art.bounds)
+        p.layers = [layer]
+        var edit = ActionSpec()
+        edit.preset = "local_pin"; edit.target = "Art"; edit.shape = "create"
+        edit.switchTo = "Pin"; edit.x = 20; edit.y = 20; edit.value = 120; edit.hint = "overlay"
+        XCTAssertTrue(StudioSuite.valid(edit))
+        _ = StudioSuite.apply(edit,at:0,in:&p)
+        let pin = try XCTUnwrap(p.bones.first(where:{ $0.name == "Pin" }))
+        XCTAssertEqual(p.layers[0].overlayPins,[pin.id])
+        try LocalRigTools.apply(.movePin(id:pin.id,time:1,position:Vec2(40,50)),in:&p)
+        let anim = try XCTUnwrap(p.bone(pin.id)).anim
+        try LocalRigTools.apply(.recenterPin(layer:layer.id,id:pin.id,center:Vec2(180,20),radius:100),in:&p)
+        let moved = try XCTUnwrap(p.bone(pin.id))
+        XCTAssertEqual(moved.anim,anim)
+        XCTAssertEqual(moved.head,Vec2(180,20))
+        XCTAssertEqual(moved.localPinRadius,100)
+        XCTAssertEqual(Pose(project:p,time:1).boneHead(moved),Vec2(200,50))
+        let saved = p
+        XCTAssertThrowsError(try LocalRigTools.apply(.recenterPin(layer:layer.id,id:pin.id,center:Vec2(-999,-999),radius:100),in:&p))
+        XCTAssertEqual(p,saved)
+        XCTAssertEqual(try ProjectFile.decode(JSONEncoder().encode(p)),p)
+    }
+
     func testAtomicParentExchangeAvoidsIntermediateCycle() throws {
         var p = Project(name:"Parent exchange")
         p.duration = 2
