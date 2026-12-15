@@ -152,3 +152,36 @@ if (root / "compositeBefore").exists():
             else:
                 assert np.array_equal(picture[:,410:],matte_before[kind][:,410:]),("detached matte changed",kind)
     print(f"Composited live rig: {sampled} independent native/HTML pixels; both detached regions exact.")
+
+
+if (root / "overrideBefore").exists():
+    # The expected native paint geometry is independent of the saved
+    # override metadata. A's X is local, but its action-defined Y follows
+    # source revisions until A detaches. A second instance never overrides.
+    def action_y(frame, revision):
+        q = frame - [30,60,15][revision]
+        return [8,15,10][revision] * min(q,120-q)/60 if 0 <= q < 120 else 0
+    anchors = {}
+    start_count = count
+    override_frames = [90,89,120]
+    for state in ("overrideBefore","overrideDetached","overrideLater"):
+        location = root / state
+        page = location / "puppet.html"
+        _, svg, _ = render.extract(page)
+        for frame, raw in render.frames(page,svg,620,224,1,override_frames):
+            for mode, picture in [("HTML",rgb(raw)),("SVG",standalone(location / f"{frame}.svg"))]:
+                for slot, (ox,oy) in enumerate(placements):
+                    revision = 2 if (state == "overrideLater" and slot != 1) else 1
+                    dx = (-14 if frame == 89 else -20) if slot == 1 else x_motion(frame,revision)
+                    dy = action_y(frame,revision)
+                    measure(picture,cuff,ox,(113+.75*dx+ox,158+.75*dy+oy),
+                            (mode,state,frame,"painted local vs inherited motion"))
+                key = (mode,frame)
+                if state == "overrideBefore":
+                    anchors[key] = picture
+                elif state == "overrideDetached":
+                    assert np.array_equal(picture,anchors[key]),("local override detach changed picture",key)
+                else:
+                    assert np.array_equal(picture[:,205:405],anchors[key][:,205:405]),(
+                        "later source edits changed detached override pixels",key)
+    print(f"Instance channels: {count-start_count} independent local-X/inherited-Y centers; detached pictures and later A region exact.")

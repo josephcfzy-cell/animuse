@@ -107,3 +107,82 @@ extension NestedReferencesAcceptanceTests {
         try verify(ProjectFile.decode(JSONEncoder().encode(scene)),green:true)
     }
 }
+
+extension NestedReferencesAcceptanceTests {
+    /// A rendered character must read its own hidden two-stage mask, not the
+    /// original puppet or the neighboring instance's atlas tile.
+    func testWholeRigMatteTracksSourceAndFreezesOnDetachInMetal() throws {
+        var project = Project(name:"Puppet matte atlas")
+        project.canvasWidth = 240
+        project.canvasHeight = 80
+        project.fps = 24
+        project.duration = 1
+        project.transparentBackground = true
+        let bone = Bone(name:"Main",head:Vec2(44,36),length:16)
+        project.bones = [bone]
+
+        func rect(_ name:String,_ color:String,_ box:Rect,_ order:Int,_ parent:UUID) -> Layer {
+            let art = VectorArt(shapes:[VectorShape(fillHex:color,commands:Shapes.rect(box))])
+            return Layer(name:name,kind:.vector,parentID:parent,order:order,art:art,pivot:box.center,bounds:box)
+        }
+
+        var source = Layer(name:"Source puppet",kind:.group,order:10)
+        var inner = Layer(name:"Hidden aperture",kind:.group,parentID:source.id,order:1,visible:false)
+        inner.isolatedGroup = true
+        let slit = rect("Slit","#FFFFFF",Rect(minX:36,minY:26,maxX:46,maxY:50),0,inner.id)
+        inner.childIDs = [slit.id]
+        var outer = Layer(name:"Hidden combined matte",kind:.group,parentID:source.id,order:2,visible:false)
+        outer.isolatedGroup = true
+        var silhouette = rect("Half alpha","#FFFFFF",Rect(minX:27,minY:20,maxX:67,maxY:57),0,outer.id)
+        silhouette.anim.opacity.setKey(time:0,value:0.5)
+        silhouette.installMaskStack([MaskStencil(source:inner.id,composited:true)])
+        outer.childIDs = [silhouette.id]
+        var body = rect("Body","#FF0000",Rect(minX:20,minY:16,maxX:70,maxY:65),3,source.id)
+        body.boundBoneIDs = [bone.id]
+        body.bindingMode = .rigid
+        body.installMaskStack([MaskStencil(source:outer.id,composited:true)])
+        source.childIDs = [inner.id,outer.id,body.id]
+        project.layers = [source,inner,slit,outer,silhouette,body]
+        try ProjectFile.validate(project)
+        let a = try project.makeRigReference(to:source.id)
+        let b = try project.makeRigReference(to:source.id)
+        for (id,x) in [(a,76.0),(b,152.0)] {
+            let index = try XCTUnwrap(project.layerIndex(id))
+            project.layers[index].anim.x.setKey(time:0,value:x)
+        }
+        try project.refreshRigReferences()
+        project = try ProjectFile.decode(JSONEncoder().encode(project))
+
+        let renderer = try XCTUnwrap(Renderer.make())
+        func frame(_ p:Project) throws -> [UInt8] {
+            renderer.prepare(project:p,streamingShotAssets:true)
+            return try XCTUnwrap(renderer.renderBGRA(project:p,time:0,width:240,height:80))
+        }
+        func check(_ pixels:[UInt8],_ x:Int,_ alpha:Double) {
+            let i = 4*(36*240+x)
+            XCTAssertEqual(pixels[i],0)
+            XCTAssertEqual(pixels[i+1],0)
+            XCTAssertEqual(Double(pixels[i+2]),alpha,accuracy:3,"red at \(x)")
+            XCTAssertEqual(Double(pixels[i+3]),alpha,accuracy:3,"alpha at \(x)")
+        }
+
+        let before = try frame(project)
+        for shift in [0,76,152] {
+            check(before,41+shift,127.5)
+            check(before,55+shift,0)
+        }
+        try project.unlinkRigReference(b)
+        XCTAssertEqual(try frame(project),before,"Detaching a live rig preserves its evaluated matte")
+        let i = try XCTUnwrap(project.layerIndex(slit.id))
+        project.layers[i].anim.x.setKey(time:0,value:14)
+        try project.refreshRigReferences()
+        let after = try frame(project)
+        for shift in [0,76] {
+            check(after,41+shift,0)
+            check(after,55+shift,127.5)
+        }
+        check(after,193,127.5)
+        check(after,207,0)
+        XCTAssertEqual(try frame(ProjectFile.decode(JSONEncoder().encode(project))),after)
+    }
+}

@@ -23,12 +23,15 @@ extension StudioRenderPlan {
         let timeline = "帧钟 \(p.frameClock.label) · 总帧 \(frames) · 当前帧 \(at)"
         let policy = "离屏纹理：固定 \(pinned) · 按需 \(renderable - pinned) · 蒙版源 \(maskSources.count)"
         var particles = 0
+        let scoped = try CompositeMaskGraph.plan(p).particleLayers
         for layer in p.layers where layer.kind == .particle {
-            guard let ps = layer.particle, (0...65_535).contains(ps.count),
-                  (ps.scatterPoints?.count ?? 0) <= 65_535 else {
+            guard let ps = layer.particle else { throw FrameDeliveryProblem.unsupported("该粒子设置") }
+            let fixed = ps.scatterPoints?.count ?? 0
+            let burst = scoped.contains(layer.id) && fixed > 0 ? fixed : ps.count
+            guard (0...65_535).contains(burst), fixed <= 65_535 else {
                 throw FrameDeliveryProblem.unsupported("该粒子设置")
             }
-            particles += max(ps.count,ps.scatterPoints?.count ?? 0)
+            particles += max(burst,fixed)
             guard particles <= 100_000 else { throw FrameDeliveryProblem.unsupported("超过十万个粒子") }
         }
         // The inspection runs on the local editor actor. Bound aggregate work,

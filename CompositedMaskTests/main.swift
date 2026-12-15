@@ -121,4 +121,51 @@ for (label,op,invert,grow) in [("plain",MaskStencil.Operation.add,false,false),
         expect(HTMExport.encode(project:draft,audio:nil).isEmpty,"unsupported depth never silently draws an unmasked picture")
     }
 }
+
+func particleFanout() throws {
+    var p = Project(name:"Portable mask fanout")
+    p.fps = 24; p.duration = 1; p.canvasWidth = 160; p.canvasHeight = 96
+    let paint = VectorArt(shapes:[VectorShape(fillHex:"#CC5500",commands:Shapes.circle(center:.zero,r:3))])
+    func layer(_ name:String,_ order:Int) -> Layer {
+        Layer(name:name,kind:.vector,order:order,art:paint,bounds:paint.bounds)
+    }
+    var settings = ParticleSettings()
+    settings.count = 128; settings.twinkle = false; settings.areaW = 160; settings.areaH = 96
+    let particle = Layer(name:"Ordinary authored emitter",kind:.particle,order:0,art:paint,bounds:paint.bounds,particle:settings)
+    let helper = layer("Other child",1)
+    p.layers = [particle,helper]
+    let native = try GroupCompositeEdit.create(name:"Isolated particle source",members:[particle.id,helper.id],in:&p)
+    var source = native
+    for index in 1...3 {
+        let first = p.maxOrder + 1
+        let siblings = (0..<8).map { layer("Receiver \(index):\($0)",first+$0) }
+        p.layers += siblings
+        let parent = try GroupCompositeEdit.create(name:"Repeated matte \(index)",members:siblings.map(\.id),in:&p)
+        for row in siblings {
+            try MaskStackEdit.apply(.set(target:row.id,entries:[.init(source:source,composited:true)]),in:&p)
+        }
+        source = parent
+    }
+    let result = layer("Final receiver",p.maxOrder+1)
+    p.layers.append(result)
+    try MaskStackEdit.apply(.set(target:result.id,entries:[.init(source:source,composited:true)]),in:&p)
+    let plan = try CompositeMaskGraph.plan(p)
+    expect(plan.order.count == 4 && plan.order.first == native &&
+           plan.particleLayers == [particle.id],"native DAG work stays bounded, independently scheduled by four unique sources")
+    do {
+        try CompositeMaskGraph.checkPortableParticleWork(plan)
+        fatalError("expanded repeated web/SVG particle sources were not bounded")
+    } catch CompositeMaskGraph.Problem.portableParticleBudget {
+        expect(true,"mobile portable path checks actual expanded references")
+    }
+    expect(HTMExport.encode(project:p,audio:nil,options:.init(everySourceFrame:true)).isEmpty,
+           "HTML never emits an unmasked or unbounded fallback")
+    do {
+        _ = try StandaloneSVG.encode(p,time:0)
+        fatalError("standalone SVG ignored expanded reference bound")
+    } catch CompositeMaskGraph.Problem.portableParticleBudget {
+        expect(true,"standalone SVG refuses pathological expansion before frame sampling")
+    }
+}
+try particleFanout()
 print("PASS \(checks) composed-mask host checks: scope-local opacity, ordered live DAG, variance, cycle/unsafe-space refusal, archive, SVG and HTML made")

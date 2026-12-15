@@ -13,12 +13,14 @@ struct MaskStackMenu: View {
                     Label("组合蒙版…", systemImage:"square.3.layers.3d")
                 }.accessibilityIdentifier("mask.stack.open")
                 if layer.maskLayerID != nil { Button("清除全部蒙版", role:.destructive) { vm.setMask(nil) } }
-                Menu("替换为单层蒙版") {
-                    ForEach(vm.project.sortedLayers.filter {
-                        $0.isRenderable && $0.kind != .particle && $0.maskLayerID == nil &&
-                        (layer.isolatedGroup != true || ($0.kind != .text && !$0.effectSettings.isActive)) &&
-                        $0.id != layer.id && $0.jointPatch == nil && !(($0.kind == .image || $0.kind == .text) && $0.hasCurvers)
-                    }) { m in Button(m.name) { vm.setMask(m.id) } }
+                if layer.kind != .particle {
+                    Menu("替换为单层蒙版") {
+                        ForEach(vm.project.sortedLayers.filter {
+                            $0.isRenderable && $0.kind != .particle && $0.maskLayerID == nil &&
+                            (layer.isolatedGroup != true || ($0.kind != .text && !$0.effectSettings.isActive)) &&
+                            $0.id != layer.id && $0.jointPatch == nil && !(($0.kind == .image || $0.kind == .text) && $0.hasCurvers)
+                        }) { m in Button(m.name) { vm.setMask(m.id) } }
+                    }
                 }
             }
         } label: {
@@ -45,13 +47,16 @@ private struct MaskStackEditor: View {
     private var available: [Layer] {
         let used = Set(entries.map(\.source))
         let linked = Set(vm.project.linkedSceneList.flatMap { $0.layers.values })
-        return vm.project.sortedLayers.filter { candidate in
+        let project = vm.project
+        let rawForParticle = layer.kind != .particle || entries.contains(where:{ $0.composited == true }) ||
+            CompositeMaskGraph.hasSourceAncestor(of:layer,sources:CompositeMaskGraph.sources(in:project.layers),layer:{ project.layer($0) })
+        return project.sortedLayers.filter { candidate in
             guard candidate.id != layer.id, !used.contains(candidate.id), !linked.contains(candidate.id),
                   candidate.jointPatch == nil else { return false }
             if CompositeMaskGraph.eligibleGroup(candidate) {
                 return vm.project.camera.multiplane?.enabled != true
             }
-            guard !candidate.effectSettings.isActive, candidate.maskLayerID == nil else { return false }
+            guard rawForParticle, !candidate.effectSettings.isActive, candidate.maskLayerID == nil else { return false }
             return (candidate.kind == .vector && candidate.art?.isEmpty == false) ||
                    (candidate.kind == .image && !candidate.hasCurvers && candidate.boundBoneIDs.count <= 1)
         }
@@ -64,7 +69,11 @@ private struct MaskStackEditor: View {
                     LabeledContent("内容", value:layer.name)
                     Toggle("同时隐藏蒙版源", isOn:$hide).disabled(entries.isEmpty)
                 } footer: {
-                    Text("按从上到下的顺序合成。首项「添加」从全透明开始，首项「减去」或「相交」从完全显示开始。关闭源图层的眼睛仍可保留蒙版。")
+                    if layer.kind == .particle {
+                        Text("粒子先合成所有实例，再对整体应用蒙版和透明度。先选一个隔离组作为组合成来源；组内粒子可以保留自身的普通蒙版。")
+                    } else {
+                        Text("按从上到下的顺序合成。首项「添加」从全透明开始，首项「减去」或「相交」从完全显示开始。关闭源图层的眼睛仍可保留蒙版。")
+                    }
                 }
                 ForEach(entries, id:\.source) { row in
                     if let i = entries.firstIndex(where: { $0.source == row.source }) {

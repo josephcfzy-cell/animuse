@@ -22,12 +22,23 @@ enum SavedReferenceRefresh {
 
     static func apply(_ receipt:DocumentLibrary.SavedRevision,links:[LinkedScene],
                       host:Project,hostID:String,library:DocumentLibrary) throws -> Project? {
-        guard !links.isEmpty, links.count <= 128, receipt.id != hostID,
+        guard !links.isEmpty, links.count <= 128, receipt.id != hostID, !receipt.id.hasPrefix("animuse-local-rig-"),
               Set(links.map(\.id)).count == links.count,
-              !receipt.id.hasPrefix("animuse-local-rig-"),
-              links.allSatisfy({ $0.sourceID == receipt.id && host.linkedSceneList.contains($0) })
+              links.allSatisfy({ $0.sourceID == receipt.id && host.fileLinkedSceneList.contains($0) })
         else { throw Problem.ownership }
         guard let source = try library.openSavedRevision(receipt) else { return nil }
+        let updated = try merge(source:source,sourceID:receipt.id,links:links,host:host,hostID:hostID,savedDate:receipt.modified)
+        return library.stillSaved(receipt) ? updated : nil
+    }
+
+    /// The same safe, override-preserving operation for a volatile source
+    /// value. A nil savedDate retains the previous on-disk source stamp.
+    static func merge(source:Project,sourceID:String,links:[LinkedScene],host:Project,
+                      hostID:String,savedDate:Date? = nil) throws -> Project? {
+        guard !links.isEmpty, links.count <= 128, sourceID != hostID, !sourceID.hasPrefix("animuse-local-rig-"),
+              Set(links.map(\.id)).count == links.count,
+              links.allSatisfy({ $0.sourceID == sourceID && host.fileLinkedSceneList.contains($0) })
+        else { throw Problem.ownership }
         var draft = host
         for old in links {
             try Task.checkCancellation()
@@ -44,7 +55,7 @@ enum SavedReferenceRefresh {
                       guard let time = before.modified else { return true }
                       return (saved.modified ?? .distantPast) >= time
                   }) else { throw Problem.dependency }
-            try LinkedScenes.refresh(old.id,source:source,hostID:hostID,in:&draft,modified:receipt.modified)
+            try LinkedScenes.refresh(old.id,source:source,hostID:hostID,in:&draft,modified:savedDate ?? old.sourceModified)
             guard let after = draft.linkedSceneList.first(where:{ $0.id == old.id }), after.groupID == old.groupID,
                   old.layers.allSatisfy({ after.layers[$0.key] == $0.value }),
                   old.bones.allSatisfy({ after.bones[$0.key] == $0.value }),
@@ -61,7 +72,7 @@ enum SavedReferenceRefresh {
                 comparison.linkedScenes?[i].sourceModified = old.sourceModified
             }
         }
-        return comparison == host || !library.stillSaved(receipt) ? nil : draft
+        return comparison == host ? nil : draft
     }
 }
 

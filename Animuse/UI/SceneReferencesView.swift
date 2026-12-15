@@ -13,6 +13,7 @@ struct SceneReferencesView: View {
     @State private var problem: String?
     @State private var pendingAuto: LinkedScene?
     @State private var placing: LinkedScene?
+    @State private var rigTrackEditor: LinkedScene?
     @State private var shots: LinkedScene?
     @State private var editingLight = false
     @State private var pendingLocal: LocalChange?
@@ -24,6 +25,7 @@ struct SceneReferencesView: View {
             liveRigReferences
             liveReferences
             addSource
+            LiveDraftOfferView()
             if let preview { sourceSelection(preview) }
             Button { editingLight = true } label: {
                 Label("为本镜画稿打照明键", systemImage:"light.max")
@@ -69,6 +71,7 @@ struct SceneReferencesView: View {
         .background(Theme.background)
         .onAppear { reload() }
         .sheet(item:$placing) { link in ReferencePlacementSheet(link:link).environmentObject(vm) }
+        .sheet(item:$rigTrackEditor) { link in LiveRigTracksSheet(wrapper:link.groupID).environmentObject(vm) }
         .sheet(item:$shots) { link in PlateEditingSheet(link:link).environmentObject(vm) }
         .sheet(isPresented:$editingLight) { PlateEditingSheet(link:nil).environmentObject(vm) }
         .onDisappear { stop() }
@@ -104,7 +107,7 @@ struct SceneReferencesView: View {
     }
 
     /// A whole-character live reference has one independent placement wrapper.
-    /// Source artwork, bones, switches and actions are not editable on a copy.
+    /// Only deliberately chosen instance tracks are editable on a copy.
     @ViewBuilder private var liveRigReferences: some View {
         let sources = vm.project.layers.filter { vm.project.mayReferenceRig($0) }
         let links = vm.project.liveRigReferences
@@ -121,17 +124,19 @@ struct SceneReferencesView: View {
             ForEach(links) { link in
                 let groupName = vm.project.layer(link.groupID)?.name ?? "角色引用"
                 DisclosureGroup(groupName + " ← " + (link.sourceLayerName ?? "角色来源")) {
-                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · 跟随来源时间轴")
+                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(link.rigBoneChannelList.count) 条本地轨")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("选中角色来源") { vm.selectLayer(link.sourceLayerID) }
                     Button("选中角色引用位置") { vm.selectLayer(link.groupID) }
                     Button("为角色位置、旋转、缩放打键") { placing = link }
+                    Button("编辑实例骨骼轨") { rigTrackEditor = link }
+                        .accessibilityIdentifier("references.liveRig.tracks")
                     Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
                 }
                 .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
             }
         } header: { Text("本工程 · 实时角色引用") } footer: {
-            Text("支持本工程顶层、自包含的骨架组。源画稿、蒙皮、骨骼、换画和动作实时跟随；每个引用可独立定位。不读取外部文件。先解除引用才可独立编辑角色。")
+            Text("本工程自包含角色可单独定位。未覆盖的轴、画稿、蒙皮、换画及动作实时跟随；也可让单个骨骼轴按实例打键。")
         }
         .disabled(worker != nil)
     }
@@ -307,6 +312,7 @@ struct SceneReferencesView: View {
             }))
             .disabled((source == nil || group == nil) && !automatic.contains(link.id))
             SavedReferenceToggle(link:link,available:source != nil && group != nil)
+            LiveDraftReferenceButton(link:link).disabled(group == nil)
             Menu("更多") {
                 if group != nil {
                     Button("选中本地引用组") {
@@ -444,6 +450,131 @@ private struct ReferencePlacementSheet: View {
             try vm.placeReference(link.id, at:t, x:dx, y:dy, scale:zoom, rotation:a, opacity:o)
             dismiss()
         } catch { failure = error.localizedDescription }
+    }
+}
+
+/// Focused editor: no direct writes to owned child IDs or source tracks.
+private struct LiveRigTracksSheet: View {
+    @EnvironmentObject private var vm:AppModel
+    @Environment(\.dismiss) private var dismiss
+    let wrapper:UUID
+    @State private var source:UUID?
+    @State private var channel:BoneProperty = .rotation
+    @State private var frame = ""
+    @State private var value = ""
+    @State private var problem = ""
+    @State private var epoch:UUID?
+    @State private var start = 0
+    @State private var confirmFollow = false
+
+    private var link:LinkedScene? { vm.project.liveRigReferences.first { $0.groupID == wrapper } }
+    private var bones:[Bone] {
+        guard let link else { return [] }
+        return vm.project.bones.filter { link.bones[$0.id] != nil }
+    }
+    private var local:LinkedScene.RigBoneChannel? {
+        link?.rigBoneChannelList.first { $0.source == source && $0.channel == channel }
+    }
+    private func nearestFrame(_ seconds:Double) -> Int {
+        Int(exactly:(seconds * vm.project.frameClock.rate).rounded()) ?? 0
+    }
+    private var maxFrame:Int {
+        max(0,(vm.project.frameClock.count(seconds:vm.project.duration) ?? 1)-1)
+    }
+
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("来源骨骼",selection:$source) {
+                        ForEach(bones) { bone in Text(bone.name).tag(Optional(bone.id)) }
+                    }
+                    Picker("覆盖轴",selection:$channel) {
+                        ForEach(BoneProperty.allCases) { p in Text(p.title).tag(p) }
+                    }
+                    LabeledContent("帧号（0–\(maxFrame)）") {
+                        TextField("帧号",text:$frame).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("数值") {
+                        TextField("数值",text:$value).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
+                    }
+                    Button("使用播放头帧") {
+                        frame = String(min(maxFrame,max(0,nearestFrame(vm.currentTime))))
+                        readValue()
+                    }
+                    Button("打实例关键帧") {
+                        guard let index = Int(frame.trimmingCharacters(in:.whitespacesAndNewlines)),
+                              let amount = Double(value.replacingOccurrences(of:",",with:"."))
+                        else { problem = "请输入整数帧号和有效数值。"; return }
+                        if apply(.key(frame:index,value:amount)) { vm.scrub(to:vm.project.frameClock.seconds(index)) }
+                    }
+                    .accessibilityIdentifier("references.liveRig.trackKey")
+                    .disabled(source == nil)
+                } header: {
+                    Text(vm.project.layer(wrapper)?.name ?? "实例骨骼轨")
+                } footer: {
+                    Text("局部曲线只替代本实例所选骨骼轴的动画与来源动作；其他轴和画稿继续跟随。首次在非零帧打键会以来源第零帧的姿势为起点。IK、智能骨骼和约束仍参与解算。")
+                }
+                Section(local == nil ? "跟随来源" : "本地覆盖 · 线性关键帧") {
+                    if let local {
+                        ForEach(local.track.keys) { key in
+                            HStack {
+                                Button {
+                                    frame = String(nearestFrame(key.time)); value = String(key.value)
+                                } label: {
+                                    Text("第 \(nearestFrame(key.time)) 帧 · \(key.value.formatted())")
+                                }
+                                .buttonStyle(.borderless)
+                                Spacer()
+                                Button(role:.destructive) { _ = apply(.deleteKey(key.id)) } label: {
+                                    Image(systemName:"trash").accessibilityLabel("删除第 \(nearestFrame(key.time)) 帧的键")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        Button("恢复此轴跟随来源",role:.destructive) { confirmFollow = true }
+                            .accessibilityIdentifier("references.liveRig.trackFollow")
+                    } else {
+                        Text("未覆盖此轴。")
+                    }
+                }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
+            }
+            .navigationTitle("实例骨骼轨")
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .onAppear {
+                epoch = vm.documentEpoch; start = vm.revision
+                source = bones.first?.id
+                frame = String(min(maxFrame,max(0,nearestFrame(vm.currentTime))))
+                readValue()
+            }
+            .onChange(of:source) { _,_ in readValue() }
+            .onChange(of:channel) { _,_ in readValue() }
+            .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
+            .confirmationDialog("移除该轴全部本地关键帧？",isPresented:$confirmFollow) {
+                Button("恢复跟随",role:.destructive) { if apply(.followSource) { readValue() } }
+                Button("取消",role:.cancel) {}
+            }
+        }
+    }
+
+    private func readValue() {
+        guard let source, let id = link?.bones[source],
+              let bone = vm.project.evaluatingActions(at:vm.project.frameClock.seconds(Int(frame) ?? 0)).bone(id)
+        else { return }
+        value = String(bone.anim[channel].value(at:vm.project.frameClock.seconds(Int(frame) ?? 0)))
+    }
+
+    @discardableResult private func apply(_ edit:LinkedScenes.LiveRigChannelEdit) -> Bool {
+        guard let epoch, let source else { return false }
+        do {
+            try vm.editLocalReference(.rigChannel(wrapper,sourceBone:source,channel:channel,edit:edit),
+                                      epoch:epoch,revision:start)
+            start = vm.revision; problem = ""
+            return true
+        } catch { problem = error.localizedDescription; return false }
     }
 }
 

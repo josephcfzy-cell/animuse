@@ -50,6 +50,7 @@ private func fixture() throws -> Project {
 @main enum Tests {
     @MainActor static func main() async throws {
         try await savedReferenceChecks()
+        try await liveDraftReferenceChecks()
         try runLiveRigChecks()
         let library = ProjectStore.library
         var source = try fixture()

@@ -130,7 +130,18 @@ extension AppModel {
     func setParticleCount(_ n: Int) {
         guard case .layer(let id) = selection, var ps = project.layer(id)?.particle, ps.curve == nil else { return }
         ps.count = max(1, min(160, n))
-        mutate { p in if let i = p.layerIndex(id) { p.layers[i].particle = ps } }
+        updateOrdinaryParticle(ps,layer:id)
+    }
+
+    func updateOrdinaryParticle(_ settings:ParticleSettings,layer id:UUID) {
+        guard let i = project.layerIndex(id) else { return }
+        var draft = project
+        draft.layers[i].particle = settings
+        if !CompositeMaskGraph.sources(in:draft.layers).isEmpty {
+            do { try GroupCompositeEdit.validate(draft) }
+            catch { showToast(error.localizedDescription,error:true); return }
+        }
+        mutate { $0 = draft }
     }
 
     func setBackgroundGradient(_ g: Gradient?) {

@@ -375,6 +375,33 @@ let headX = (0...48).map { frame -> Double in
     return (pose.boneHead(slider).x - 200) / 200
 }
 try JSONEncoder().encode(headX).write(to: folder.appendingPathComponent("fractional.json"))
+do {
+    var masked = p
+    let art = VectorArt(shapes:[VectorShape(fillHex:"#117755",commands:Shapes.rect(.init(minX:1,minY:1,maxX:12,maxY:12)))])
+    var settings = ParticleSettings()
+    settings.areaW = masked.canvasWidth; settings.areaH = masked.canvasHeight
+    let emission = Layer(name:"遮罩粒子",kind:.particle,order:masked.maxOrder+1,art:art,bounds:art.bounds,particle:settings)
+    let base = Layer(name:"辅助画层",kind:.vector,order:masked.maxOrder+2,visible:false,art:art,bounds:art.bounds)
+    let content = Layer(name:"遮罩内容",kind:.vector,order:masked.maxOrder+3,art:art,bounds:art.bounds)
+    masked.layers += [emission,base,content]
+    let source = try GroupCompositeEdit.create(name:"引擎交付拒绝测试",members:[emission.id,base.id],in:&masked)
+    try MaskStackEdit.apply(.set(target:content.id,entries:[.init(source:source,composited:true)]),in:&masked)
+    for fbx in [false,true] {
+        var called = false
+        let raster: (Layer) throws -> GLBExport.Texture = { row in called = true; return try texture(row) }
+        do {
+            if fbx { _ = try FBXExport.encode(masked,raster:raster) }
+            else { _ = try GLBExport.encode(masked,raster:raster) }
+            fatalError("engine artwork silently dropped a composed particle mask")
+        } catch GLBExport.Problem.compositedParticles {
+            precondition(!called,"unsupported output should fail before requesting raster data")
+        }
+        if fbx { let rig = try FBXExport.encode(masked); precondition(!rig.data.isEmpty) }
+        else { let rig = try GLBExport.encode(masked); precondition(!rig.data.isEmpty) }
+    }
+    print("PASS GLB/FBX authored particle-mask artwork refused; rig-only survives")
+}
+
 reject("FBX no bones") { try FBXExport.encode(flat) }
 reject("FBX invalid raster") { try FBXExport.encode(flat) { _ in .init(png: Data(), bounds: area) } }
 reject("FBX timing") { var copy = p; copy.duration = 400; return try FBXExport.encode(copy) }

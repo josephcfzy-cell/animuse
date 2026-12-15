@@ -398,9 +398,12 @@ public struct Pose {
                 var rng = SeededRandom(seed: ps.seed)
                 var out: [ParticleInstance] = []
                 let fixed = ps.scatterPoints ?? []
-                out.reserveCapacity(max(1, max(ps.count, fixed.count)))
+                // Painted scatter replaces the procedural count; never
+                // allocate for the dormant value stored by an older preset.
+                let instances = fixed.isEmpty ? max(1, ps.count) : fixed.count
+                out.reserveCapacity(instances)
                 let wander: Double = (ps.drift.x == 0 && ps.drift.y == 0) ? (ps.kind == "fireflies" ? 70 : 0) : 0
-                for idx in 0..<(fixed.isEmpty ? max(1, ps.count) : fixed.count) {
+                for idx in 0..<instances {
                     let bx = fixed.isEmpty ? rng.next() * ps.areaW : fixed[idx].x
                     let by = fixed.isEmpty ? rng.next() * ps.areaH : fixed[idx].y
                     let sz = rng.range(ps.sizeMin, ps.sizeMax)

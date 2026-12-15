@@ -69,6 +69,7 @@ public enum HTMExport {
         guard project.layers.count <= 2_048, project.bones.count <= 2_048 else { throw ExactProblem.complexity }
         let switching = VectorSwitchInterpolation.sampledIDs(in: project)
         let mattePlan = try CompositeMaskGraph.plan(project)
+        try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         var cost = 1 + project.bones.count * 6 + mattePlan.members.values.reduce(0) { $0 + $1.count * 2 }
         let limit = 12_000_000 / (count + 1)
         for layer in project.layers {
@@ -83,8 +84,15 @@ public enum HTMExport {
                 }
             }
             if let particle = layer.particle {
-                guard (0...4_096).contains(particle.count) else { throw ExactProblem.complexity }
-                cost += max(1, particle.count) * 7
+                let fixed = particle.scatterPoints?.count ?? 0
+                if mattePlan.particleLayers.contains(layer.id) {
+                    // Scoped stamps were checked before this preflight; a
+                    // fixed painted count is the actual animation memory.
+                    cost += (fixed > 0 ? fixed : max(1,particle.count)) * 7
+                } else {
+                    guard (0...4_096).contains(particle.count) else { throw ExactProblem.complexity }
+                    cost += max(1,particle.count) * 7
+                }
             }
             if let art = layer.art {
                 let hasBrushing = art.hasInk || art.hasLiquidShapes
@@ -126,7 +134,14 @@ public enum HTMExport {
         guard let spans = try? GroupCompositeEdit.spans(project, order:renderables) else { return "" }
         let groups = Array(spans.reversed())
         let nodes = renderables + groups.map(\.layer)
-        guard let mattePlan = try? CompositeMaskGraph.plan(project) else { return "" }
+        guard let mattePlan = try? CompositeMaskGraph.plan(project),
+              (try? CompositeMaskGraph.checkPortableParticleWork(mattePlan)) != nil else { return "" }
+        let scopedParticleCount = renderables.reduce(0) { total,layer in
+            guard mattePlan.particleLayers.contains(layer.id), let particle = layer.particle else { return total }
+            let fixed = particle.scatterPoints?.count ?? 0
+            return total + (fixed > 0 ? fixed : max(1,particle.count))
+        }
+        guard scopedParticleCount == 0 || frames <= 12_000_000 / (scopedParticleCount*7) else { return "" }
         let nodeSlots = Dictionary(uniqueKeysWithValues:nodes.enumerated().map { ($1.id,$0) })
         var matteIDs: [UUID:String] = [:], matteSlots: [UUID:[UUID:Int]] = [:]
         var matteRows: [(id:String,root:UUID,layer:Layer,values:[Double])] = []
@@ -466,9 +481,12 @@ public enum HTMExport {
                 if let ps = l.particle {
                     let fixed = ps.scatterPoints?.count ?? 0
                     let count = fixed > 0 ? fixed : max(1, ps.count)
-                    if ps.curve != nil {
+                    if ps.curve != nil || mattePlan.particleLayers.contains(l.id) {
+                        // The same authored sprite as Metal. Group opacity
+                        // and stencil apply once to all overlapping stamps.
                         guard let art = l.art else { return "" }
-                        let content = staticArt(art,fill:nil,defs:&defs,counter:&counter)
+                        let content = mattePlan.particleLayers.contains(l.id)
+                            ? staticParticleStamp(art) : staticArt(art,fill:nil,defs:&defs,counter:&counter)
                         defs.append("<g id=\"\(id)Sprite\">\(content)</g>")
                         for idx in 0..<count { inner += "<use id=\"\(id)i\(idx)\" href=\"#\(id)Sprite\"/>" }
                     } else {
@@ -528,7 +546,10 @@ public enum HTMExport {
 
             let all = affines[i]
             if l.kind == .particle {
-                if !all.isEmpty { json.append("\"pf\":[" + all.map(n).joined(separator: ",") + "]") }
+                if !all.isEmpty {
+                    let format = mattePlan.particleLayers.contains(l.id) ? matrixNumber : n
+                    json.append("\"pf\":[" + all.map(format).joined(separator: ",") + "]")
+                }
                 if !particleAlpha[i].isEmpty { json.append("\"po\":[" + particleAlpha[i].map(n).joined(separator: ",") + "]") }
             } else if !all.enumerated().allSatisfy({ $0.element == identity[$0.offset % 6] }) {
                 json.append("\"m\":[" + all.map(matrixNumber).joined(separator: ",") + "]")
@@ -838,7 +859,11 @@ public enum HTMExport {
     /// Animated curves remain M/L/Q/C/Z vectors in the player, not sampled
     /// bitmaps. Only numeric coordinates and command letters enter the JSON.
     static func pointPath(_ commands: [PathCommand]) -> String {
-        func xy(_ v: Vec2) -> String { n(v.x) + " " + n(v.y) }
+        pointPath(commands,format:n)
+    }
+
+    private static func pointPath(_ commands:[PathCommand],format:(Double) -> String) -> String {
+        func xy(_ v: Vec2) -> String { format(v.x) + " " + format(v.y) }
         return commands.map { command in
             switch command {
             case .move(let p): return "M" + xy(p)
@@ -976,6 +1001,32 @@ public enum HTMExport {
             }
             return shape
         }, bounds: art.bounds)
+    }
+
+    /// Scoped emitters use the same authored winding and exact curve paths
+    /// as the native texture. Core Graphics paints fill, then stroke, with
+    /// the shape alpha on each separate operation; grouping both under an
+    /// opacity would lose the extra coverage where they overlap.
+    static func staticParticleStamp(_ art:VectorArt) -> String {
+        var result = ""
+        for shape in art.shapes where !shape.commands.isEmpty && shape.opacity > 0 {
+            let d = pointPath(shape.commands,format:matrixNumber)
+            func color(_ value:HexColor.RGBA) -> String { HexColor.rgb(value.r,value.g,value.b) }
+            let fill = HexColor.parse(shape.fillHex)
+            if fill.a > 0.001 {
+                let alpha = matrixNumber(fill.a*shape.opacity)
+                result += "<path d=\"\(d)\" fill=\"\(color(fill))\" fill-opacity=\"\(alpha)\" fill-rule=\"nonzero\"/>"
+            }
+            if let value = shape.strokeHex, shape.strokeWidth > 0 {
+                let stroke = HexColor.parse(value)
+                if stroke.a > 0 {
+                    let alpha = matrixNumber(stroke.a*shape.opacity)
+                    let width = matrixNumber(shape.strokeWidth)
+                    result += "<path d=\"\(d)\" fill=\"none\" stroke=\"\(color(stroke))\" stroke-opacity=\"\(alpha)\" stroke-width=\"\(width)\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>"
+                }
+            }
+        }
+        return result
     }
 
     /// Static art (masks, particle sprites) and individually addressable keyed paths.

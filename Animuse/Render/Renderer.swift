@@ -307,6 +307,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     // for subsequent preview, onion-skin, eye and export passes.
     private var compositeMaskPool = [MTLTexture]()
     private var compositeMasks = [UUID:MTLTexture]()
+    private var compositeParticleIDs = Set<UUID>()
+    private var particleSurface: MTLTexture?
     private struct MatteScope {
         let root: UUID
         let layers: [UUID:Layer]
@@ -346,6 +348,111 @@ final class Renderer: NSObject, MTKViewDelegate {
                            boneIDs:[], meshBounds:.zero, pixelSize:.zero)
     }
 
+    /// Raw stencils placed on a precomposited NDC quad need the inverse
+    /// camera/projection; already-screen-space stencils must stay untouched.
+    private func screenMasks(_ masks: inout PreparedMasks, for layer:Layer, pose:Pose, view:ViewTransform) {
+        for (j,entry) in layer.maskStencils.enumerated() {
+            if entry.expandPixel == true || entry.composited == true { continue }
+            let pin = pose.depthPlanes?[entry.source]?.pinhole
+            if pin?.edgeOn == true { masks.uniforms[j].settings.w = 0; continue }
+            let camera = view.matrix
+            let projection = pin.map { camera * simd_float4x4(columns:$0.columns) } ?? camera
+            masks.uniforms[j].matrix = masks.uniforms[j].matrix * simd_inverse(projection)
+        }
+    }
+
+    /// Keep ordinary contiguous leaf runs on their existing fast path. A
+    /// matte participant's emitter is one logical layer, not N copies of
+    /// its layer opacity or mask. Preserve the exact painter position.
+    private func drawLeaves(pose:Pose, transform:ViewTransform, range:Range<Int>,
+                            into first:MTLRenderCommandEncoder, destination:MTLRenderPassDescriptor,
+                            command:MTLCommandBuffer, tint:SIMD4<Float>, isolated:Bool,
+                            matte:MatteScope?) -> MTLRenderCommandEncoder? {
+        var enc = first, cursor = range.lowerBound
+        if !compositeParticleIDs.isEmpty {
+            for i in range where compositeParticleIDs.contains(drawOrder[i].id) {
+                if cursor < i {
+                    encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<i,
+                           isolated:isolated,matte:matte)
+                }
+                cursor = i+1
+                let layer = drawOrder[i]
+                let effective = drawOpacity(layer,pose:pose,isolated:isolated,matte:matte)
+                if effective <= 0.001 { continue }
+                guard let next = drawParticleSurface(layer,pose:pose,view:transform,initial:enc,
+                                  destination:destination,command:command,alpha:Float(effective),tint:tint) else {
+                    return nil
+                }
+                enc = next
+            }
+        }
+        if cursor < range.upperBound {
+            encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<range.upperBound,
+                   isolated:isolated,matte:matte)
+        }
+        return enc
+    }
+
+    /// Draw and combine sprite alpha first, then mask/fade the emitter
+    /// exactly once. Applying a half-mask to two overlapping opaque stamps
+    /// separately gives .75, which is not the correct half-covered emitter.
+    private func drawParticleSurface(_ layer:Layer,pose:Pose,view:ViewTransform,initial:MTLRenderCommandEncoder,
+                                     destination:MTLRenderPassDescriptor,command:MTLCommandBuffer,
+                                     alpha:Float,tint:SIMD4<Float>) -> MTLRenderCommandEncoder? {
+        guard soloPlate == nil, pose.depthPlanes == nil, layer.kind == .particle,
+              let instances = pose.particleTransforms[layer.id] else {
+            initial.endEncoding(); failedComposite = true; return nil
+        }
+        if !instances.contains(where:{ $0.opacity > 0 }) { return initial }
+        guard let attachment = destination.colorAttachments[0], let target = attachment.texture,
+              let sampler, let sprite = frameAsset(layer,pose:pose), sprite.boneIDs.isEmpty,
+              var masks = prepareMasks(for:layer,pose:pose,view:view) else {
+            initial.endEncoding(); failedComposite = true; return nil
+        }
+        if particleSurface?.width != target.width || particleSurface?.height != target.height {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                width:target.width,height:target.height,mipmapped:false)
+            d.storageMode = .private
+            d.usage = [.shaderRead,.renderTarget]
+            particleSurface = device.makeTexture(descriptor:d)
+            particleSurface?.label = "Animuse · isolated particle emitter"
+        }
+        guard let surface = particleSurface, let plate = groupAsset(surface) else {
+            initial.endEncoding(); failedComposite = true; return nil
+        }
+        screenMasks(&masks,for:layer,pose:pose,view:view)
+        initial.endEncoding()
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = surface
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:0)
+        pass.colorAttachments[0].storeAction = .store
+        guard let emit = command.makeRenderCommandEncoder(descriptor:pass) else {
+            failedComposite = true; return nil
+        }
+        emit.label = "Particle emitter · transparent instances"
+        emit.setCullMode(.none); emit.setFragmentSamplerState(sampler,index:0)
+        let base = (pose.layerTransform[layer.id] ?? .identity).simd4
+        var camera = view.matrix
+        var identity = matrix_identity_float4x4
+        var palette = [identity]
+        let unmasked = PreparedMasks()
+        for instance in instances where instance.opacity > 0 {
+            var u = LayerUniforms(layerMatrix:base*instance.transform.simd4,
+                                  tint:SIMD4(1,1,1,Float(instance.opacity)))
+            drawAsset(sprite,mode:.normal,proj:&camera,palette:&palette,uniforms:&u,masks:unmasked,into:emit)
+        }
+        emit.endEncoding()
+        attachment.loadAction = .load
+        guard let resume = command.makeRenderCommandEncoder(descriptor:destination) else {
+            failedComposite = true; return nil
+        }
+        resume.setCullMode(.none); resume.setFragmentSamplerState(sampler,index:0)
+        var u = LayerUniforms(layerMatrix:identity,tint:SIMD4(tint.x,tint.y,tint.z,alpha*tint.w))
+        drawAsset(plate,mode:layer.blendMode ?? .normal,proj:&identity,palette:&palette,uniforms:&u,masks:masks,into:resume)
+        return resume
+    }
+
     /// Takes ownership of its input encoder; on success the returned encoder
     /// is active on the same attachment. Failure always ends the active pass.
     private func drawStack(pose: Pose, transform: ViewTransform, range: Range<Int>,
@@ -357,8 +464,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         var cursor = range.lowerBound
         for (index,item) in spans.enumerated() where item.level == level && range.contains(item.range.lowerBound) {
             if cursor < item.range.lowerBound {
-                encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<item.range.lowerBound,
-                       isolated:level>0,matte:matte)
+                guard let leaves = drawLeaves(pose:pose,transform:transform,range:cursor..<item.range.lowerBound,
+                    into:enc,destination:destination,command:command,tint:tint,isolated:level>0,matte:matte) else { return nil }
+                enc = leaves
             }
             guard item.range.upperBound <= range.upperBound, level < GroupCompositeEdit.maxDepth else {
                 enc.endEncoding(); failedComposite = true; return nil
@@ -379,18 +487,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                   var masks = prepareMasks(for:folder,pose:pose,view:transform) else {
                 failedComposite = true; return nil
             }
-            // The resolved surface is in NDC. Each matte samples its own
-            // projected plane, not the virtual depth used to sort the group.
-            // This also handles an eye crossing the group's anchor in orbit.
-            for (j,entry) in folder.maskStencils.enumerated() {
-                // Expanded entries already unproject individual fragment positions.
-                if entry.expandPixel == true || entry.composited == true { continue }
-                let pin = pose.depthPlanes?[entry.source]?.pinhole
-                if pin?.edgeOn == true { masks.uniforms[j].settings.w = 0; continue }
-                let view = transform.matrix
-                let projection = pin.map { view * simd_float4x4(columns:$0.columns) } ?? view
-                masks.uniforms[j].matrix = masks.uniforms[j].matrix * simd_inverse(projection)
-            }
+            screenMasks(&masks,for:folder,pose:pose,view:transform)
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = texture
             pass.colorAttachments[0].loadAction = .clear
@@ -427,8 +524,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                       uniforms:&uniforms,masks:masks,into:enc)
         }
         if cursor < range.upperBound {
-            encode(pose:pose,transform:transform,into:enc,tint:tint,range:cursor..<range.upperBound,
-                   isolated:level>0,matte:matte)
+            return drawLeaves(pose:pose,transform:transform,range:cursor..<range.upperBound,
+                              into:enc,destination:destination,command:command,tint:tint,isolated:level>0,matte:matte)
         }
         return enc
     }
@@ -489,6 +586,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                        initial:MTLRenderCommandEncoder, destination:MTLRenderPassDescriptor,
                                        command:MTLCommandBuffer, spans:[GroupCompositeEdit.Span]) -> MTLRenderCommandEncoder? {
         compositeMasks.removeAll(keepingCapacity:true)
+        compositeParticleIDs.removeAll(keepingCapacity:true)
         let plan: CompositeMaskGraph.Plan
         do {
             plan = try CompositeMaskGraph.plan(pose.project)
@@ -499,8 +597,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         if plan.order.isEmpty {
             compositeMaskPool.removeAll(keepingCapacity:true)
+            particleSurface = nil
             return initial
         }
+        compositeParticleIDs = plan.particleLayers
+        if compositeParticleIDs.isEmpty { particleSurface = nil }
         // Editable PSD cannot pull one leaf without changing what other
         // leaf-based matte surfaces contain. A depth band may also sample
         // beyond the edge of this cropped 2D matte. Refuse both, not flatten.
@@ -512,7 +613,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let width = target.width, height = target.height
         let budget = 192 * 1024 * 1024
-        guard width > 0, height > 0, width <= budget / 4 / height / plan.order.count else {
+        let surfaceCount = plan.order.count + (compositeParticleIDs.isEmpty ? 0 : 1)
+        guard width > 0, height > 0, width <= budget / 4 / height / surfaceCount else {
             initial.endEncoding()
             setupError = "合成蒙版表面超过 192 MiB。请降低导出分辨率或减少来源。"
             return nil
@@ -679,6 +781,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         return result
     }
 
+    private func drawOpacity(_ layer:Layer, pose:Pose, isolated:Bool, matte:MatteScope?) -> Double {
+        matte.map { pose.compositeMatteOpacity(layer,within:$0.root,resolvedLayers:$0.layers) }
+            ?? (isolated ? pose.compositeOpacity(layer) : pose.effectiveOpacity(layer))
+    }
+
     private func encode(pose: Pose, transform: ViewTransform, into enc: MTLRenderCommandEncoder,
                         tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), range: Range<Int>? = nil,
                         isolated: Bool = false, matte: MatteScope? = nil) {
@@ -689,11 +796,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         var proj = viewMatrix
         for i in range ?? drawOrder.indices {
             let layer = drawOrder[i]
+            // An unexpected alternate leaf path should fail closed rather
+            // than re-introduce the per-stamp mask math for an emitter.
+            if compositeParticleIDs.contains(layer.id) { failedComposite = true; continue }
             if let soloPlate, soloPlate != layer.id { continue }
             // drawOrder is already renderable-only. Match Pose.isVisible's threshold
             // without walking the parent/switch chain twice for each visible layer.
-            let effective = matte.map { pose.compositeMatteOpacity(layer,within:$0.root,resolvedLayers:$0.layers) }
-                ?? (isolated ? pose.compositeOpacity(layer) : pose.effectiveOpacity(layer))
+            let effective = drawOpacity(layer,pose:pose,isolated:isolated,matte:matte)
             guard effective > 0.001 else { continue }
             guard let asset = frameAsset(layer, pose: pose) else {
                 // Unready or missing source assets must not convert a

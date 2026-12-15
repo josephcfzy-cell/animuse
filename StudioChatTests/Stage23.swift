@@ -53,6 +53,7 @@ extension StudioChatTests {
         try await maskOpacity28()
         try await maskExpand28()
         try await compositedMask39()
+        try await particleMatte42()
         try await imageStamp25(base)
         try await inkKnots25(base)
         for kind in StudioBatchEdit.allCases {
@@ -586,5 +587,50 @@ extension StudioChatTests {
         check(readback.contains("组合成隐加") && readback.contains("组合成 Alpha"),"L09 inspection names both stencil forms")
         vm.undo()
         check(vm.project == base && !vm.history.canUndo,"L09 one undo restores both original authoring scopes")
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func particleMatte42() async throws {
+        var base = Project(name:"动态粒子蒙版")
+        base.canvasWidth = 160; base.canvasHeight = 96; base.duration = 1; base.fps = 24
+        let ink = VectorArt(shapes:[VectorShape(fillHex:"#FF9944",commands:Shapes.circle(center:.zero,r:16),opacity:0.65)])
+        var settings = ParticleSettings()
+        settings.kind = "confetti"; settings.count = 2; settings.twinkle = false
+        settings.areaW = 160; settings.areaH = 96; settings.spin = 0
+        settings.sizeMin = 1; settings.sizeMax = 1; settings.drift = Vec2(48,0)
+        settings.scatterPoints = [Vec2(38,46),Vec2(49,46)]
+        var mist = Layer(name:"雾粒",kind:.particle,order:1,art:ink,bounds:ink.bounds,particle:settings)
+        mist.anim.opacity.setKey(time:0,value:0.45)
+        let rain = Layer(name:"雨粒",kind:.particle,order:3,art:ink,bounds:ink.bounds,particle:settings)
+        let box = VectorArt(shapes:[VectorShape(fillHex:"#164189",commands:Shapes.rect(.init(minX:10,minY:10,maxX:70,maxY:70)))])
+        let cut = Layer(name:"窗",kind:.vector,order:0,visible:false,art:box,bounds:box.bounds)
+        let leaf = Layer(name:"陪衬",kind:.vector,order:2,visible:false,art:box,bounds:box.bounds)
+        base.layers = [cut,mist,leaf,rain]
+        let source = try GroupCompositeEdit.create(name:"雾源",members:[mist.id,leaf.id],in:&base)
+        let prompt = "蒙版堆栈 雨粒 雾源 添加:反相:0.7:组合成；蒙版堆栈 雾粒 窗 添加:正常:1"
+        let vm = AppModel(); vm.project = base
+        await vm.sendChat(prompt)
+        guard let review = vm.pendingStudioReview else { check(false,"particle composed target/source chat must review"); return }
+        check(vm.project == base && review.proposed != base,"particle matte not committed before review")
+        vm.finishStudioReview(review,apply:true)
+        let copy = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let plan = try CompositeMaskGraph.plan(copy)
+        check(plan.order == [source] && plan.particleLayers == Set([mist.id,rain.id]),"chat scoped both authored particle layers")
+        check(copy.layer(rain.id)?.maskStencils == [.init(source:source,inverted:true,opacity:0.7,composited:true)] &&
+              copy.layer(mist.id)?.maskStencils == [.init(source:cut.id)] &&
+              copy.layer(mist.id)?.art == ink,"preserve authored sprite and exact group/raw alpha chain")
+        var shouldStay = copy
+        do {
+            try MaskStackEdit.apply(.clear(target:rain.id),in:&shouldStay)
+            check(false,"don't strand a sub-layer's dependent particle mask by unlinking its only consumer")
+        } catch CompositeMaskGraph.Problem.particle {
+            check(shouldStay == copy,"dependent particle scope abort is atomic")
+        }
+        try MaskStackEdit.apply(.clear(target:mist.id),in:&shouldStay)
+        try MaskStackEdit.apply(.clear(target:rain.id),in:&shouldStay)
+        check(shouldStay == base,"clearing inner mask first successfully returns to ordinary particles")
+        vm.undo()
+        check(vm.project == base && !vm.history.canUndo,"both alpha edits undo as one reviewed operation")
     }
 }

@@ -21,6 +21,7 @@ struct WindowRoot: View {
     @StateObject private var model: AppModel
     @AppStorage(PhoneLiveConfig.storageKey) private var liveConfig = Data()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.supportsMultipleWindows) private var supportsWindows
 
     init(docID: String?) {
         _model = StateObject(wrappedValue: AppModel(openDocID: docID))
@@ -41,12 +42,15 @@ struct WindowRoot: View {
                 model.receivedSavedReference(receipt)
             }
             .onChange(of: model.documentEpoch) { _, _ in
+                updateDraftWindow(scenePhase)
                 if scenePhase == .active { model.resumeSavedReferenceRefresh() }
             }
             .onChange(of: model.docID) { _, _ in
+                updateDraftWindow(scenePhase)
                 if scenePhase == .active { model.resumeSavedReferenceRefresh() }
             }
             .onAppear {
+                updateDraftWindow(scenePhase)
                 if scenePhase == .active { model.resumeSavedReferenceRefresh() }
                 PhoneCrashReporter.shared.start()
                 if let config = try? PhoneLiveConfig.decode(liveConfig) { config.apply(to: model) }
@@ -60,6 +64,7 @@ struct WindowRoot: View {
                 if let config = try? PhoneLiveConfig.decode(data) { config.apply(to: model) }
             }
             .onDisappear {
+                model.unregisterDraftReferenceWindow()
                 model.suspendSavedReferenceRefresh()
                 model.endMediaWatch()
                 model.pause()
@@ -70,6 +75,7 @@ struct WindowRoot: View {
                 model.openProject(from: url)
             }
             .onChange(of: scenePhase) { _, phase in
+                updateDraftWindow(phase)
                 if phase == .active { model.resumeSavedReferenceRefresh() }
                 else { model.suspendSavedReferenceRefresh() }
                 if phase == .background {
@@ -79,4 +85,10 @@ struct WindowRoot: View {
                 }
             }
     }
+
+    private func updateDraftWindow(_ phase:ScenePhase) {
+        guard supportsWindows else { model.unregisterDraftReferenceWindow(); return }
+        model.registerDraftReferenceWindow(visible:phase != .background,active:phase == .active)
+    }
+
 }

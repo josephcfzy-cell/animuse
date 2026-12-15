@@ -1011,6 +1011,7 @@ struct MemberMask: Codable, Hashable {
         }
         var output = sorted
         var clips = [UUID:Clip]()
+        let compositeSources = CompositeMaskGraph.sources(in:sorted)
         for (f,folder) in sorted.enumerated() {
             guard let policy = folder.memberMask else { continue }
             guard folder.kind == .group, folder.isolatedGroup == true,
@@ -1096,8 +1097,14 @@ struct MemberMask: Codable, Hashable {
             }
             guard let clip = clips[cursor.id] else { continue }
             if clip.black { output[i].visible = false; continue }
-            guard output[i].kind != .particle, output[i].jointPatch == nil,
+            guard output[i].jointPatch == nil,
                   !clip.stack.contains(where:{ $0.source == output[i].id }) else { throw Problem.overlap }
+            if output[i].kind == .particle {
+                guard CompositeMaskGraph.eligibleParticle(output[i]),
+                      clip.stack.contains(where:{ $0.composited == true }) ||
+                      CompositeMaskGraph.hasSourceAncestor(of:output[i],sources:compositeSources,layer:{ index[$0].map { sorted[$0] } })
+                else { throw CompositeMaskGraph.Problem.particle }
+            }
             let result = try product(clip.stack,output[i].maskStencils)
             output[i].installMaskStack(result)
         }
@@ -2438,13 +2445,25 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         }
     }
 
+    /// Explicit instance-owned channels, addressed by original bone ID.
+    /// Nil preserves the saved shape and wire format for older references.
+    struct RigBoneChannel: Codable, Hashable {
+        var source: UUID
+        var channel: BoneProperty
+        var track: Track
+    }
+    var rigBoneChannels: [RigBoneChannel]?
+    var rigBoneChannelList: [RigBoneChannel] { rigBoneChannels ?? [] }
+    static let rigChannelLimit = 128
+    static let rigChannelKeyLimit = 1024
+
     /// Fingerprints of the *source*, not of local overrides, per editable channel.
     var baseline: [String: UInt64] = [:]
     static let stackTag = "animuse:visual-stack"
     var ownerTag: String { "animuse:linked:" + id.uuidString }
 
     enum LiveRigFailure: LocalizedError {
-        case source, conflict, limit, invalid, changed
+        case source, conflict, limit, invalid, changed, channelValue, channelRemoved
         var errorDescription: String? {
             switch self {
             case .source: return "请选择含已绑定画稿的顶层角色组。引用组和外部工程不能作为实时角色来源。"
@@ -2452,6 +2471,8 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .limit: return "每个工程最多 8 个实时角色引用；单个角色限 128 层、128 根骨骼。"
             case .invalid: return "实时角色引用的所有权、来源或层级无效，未读取外部工程。"
             case .changed: return "实时角色引用已改变，请重新选择。"
+            case .channelValue: return "请选择片长内的帧号、有效骨骼和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
+            case .channelRemoved: return "这次编辑会删除含本地轨道的来源骨骼。请先恢复该轨跟随，或解除角色引用。"
             }
         }
     }
@@ -2463,11 +2484,13 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     static func validateLiveRigMetadata(in p:Project) throws {
         let all = p.linkedSceneList
         let local = p.liveRigReferences
-        guard !local.isEmpty || all.contains(where:{ $0.sourceID.hasPrefix(liveRigPrefix) }) else { return }
+        guard !local.isEmpty || all.contains(where:{
+            $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil
+        }) else { return }
         guard local.count <= liveRigLimit, all.count <= 32,
               Set(all.map(\.id)).count == all.count,
               Set(all.map(\.groupID)).count == all.count,
-              p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) &&
+              p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) && $0.rigBoneChannels == nil &&
                   $0.dependencyList.allSatisfy { !$0.sourceID.hasPrefix(liveRigPrefix) } })
         else { throw LiveRigFailure.invalid }
         let owned = Set(all.flatMap { [$0.groupID] + Array($0.layers.values) })
@@ -2503,6 +2526,27 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
                   Set(edge.bones.values).count == edge.bones.count,
                   Set(edge.assets.values).count == edge.assets.count,
                   Set(edge.assets.values).isSubset(of:assets) else { throw LiveRigFailure.invalid }
+
+            let overrides = edge.rigBoneChannelList
+            guard overrides.count <= rigChannelLimit,
+                  overrides.reduce(0,{ $0 + $1.track.keys.count }) <= 8192 else { throw LiveRigFailure.channelValue }
+            var authored: [UUID:Set<BoneProperty>] = [:]
+            for row in overrides {
+                let track = row.track
+                guard edge.bones[row.source] != nil, authored[row.source,default:[]].insert(row.channel).inserted,
+                      !track.isEmpty, track.keys.count <= rigChannelKeyLimit,
+                      !track.isDiscrete, track.modifier == nil, !track.isMuted,
+                      track.defaultValue.isFinite, track.noiseClockOffset == nil,
+                      Set(track.keys.map(\.id)).count == track.keys.count else { throw LiveRigFailure.channelValue }
+                var previous = -1.0
+                for key in track.keys {
+                    guard key.time.isFinite, key.time >= 0, key.time < 1_000_000, key.time > previous + 1e-8,
+                          row.channel.range.contains(key.value), key.easing == .linear,
+                          key.motion == nil, key.cp1 == nil, key.cp2 == nil, key.curveWindow == nil
+                    else { throw LiveRigFailure.channelValue }
+                    previous = key.time
+                }
+            }
 
             // A cached graph can lag an edit, but only inside its own static
             // namespace. Validate both parent and child edges before walking.
@@ -3590,7 +3634,7 @@ enum GroupCompositeEdit {
         else { throw MemberMask.Problem.receiver }
         let child = p.layers[i]
         guard child.parentID == nil, child.childIDs.isEmpty, child.isRenderable,
-              child.kind != .particle, child.jointPatch == nil, child.stageLane == nil,
+              (child.kind != .particle || CompositeMaskGraph.eligibleParticle(child)), child.jointPatch == nil, child.stageLane == nil,
               !p.layers.contains(where:{ $0.maskStencils.contains(where:{ $0.source == id }) })
         else { throw MemberMask.Problem.receiver }
         guard !p.linkedSceneList.contains(where:{
@@ -3801,16 +3845,22 @@ enum CompositeMaskGraph {
         let order: [UUID]
         let layers: [UUID:Layer]
         let members: [UUID:Set<UUID>]
+        /// These emitters resolve all authored stamps before applying the
+        /// emitter's own opacity and mask. Legacy, unrelated emitters stay unchanged.
+        let particleLayers: Set<UUID>
 
-        static let empty = Plan(order:[],layers:[:],members:[:])
+        static let empty = Plan(order:[],layers:[:],members:[:],particleLayers:[])
     }
 
     enum Problem: LocalizedError {
-        case source, child, cycle, budget, depth
+        case source, child, cycle, budget, depth, particle, particleBudget, portableParticleBudget
         var errorDescription: String? {
             switch self {
             case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
-            case .child: return "组合成蒙版的子树需要普通矢量或未变形 PNG，可包含嵌套组、矢量切换和逐层效果；暂不支持特殊轨。"
+            case .child: return "组合成蒙版的子树可含普通矢量、未变形 PNG、普通粒子、嵌套组或矢量切换；暂不支持特殊轨。"
+            case .particle: return "粒子蒙版需使用组合成来源或处于其组内；仅支持无绑定、无特效、正常混合且使用静态矢量图稿的普通粒子。"
+            case .particleBudget: return "组合成蒙版中每个粒子层最多 256 个实例，画面与来源组累计最多 2,048 个实例。"
+            case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
             case .depth: return "组合成蒙版当前仅支持平面摄影机；请关闭多平面后再启用。"
@@ -3821,6 +3871,64 @@ enum CompositeMaskGraph {
     static let maxSources = 8
     static let maxMembers = 128
     static let maxAccumulatedMembers = 384
+    static let maxParticleInstances = 256
+    static let maxParticleWork = 2048
+
+    static func eligibleParticle(_ l:Layer) -> Bool {
+        guard l.kind == .particle, let s = l.particle, s.curve == nil,
+              l.jointPatch == nil, l.stageLane == nil, l.childIDs.isEmpty, l.boundBoneIDs.isEmpty,
+              !l.hasVisualEffects, !l.samplesVectorGeometry, !l.hasCurvers,
+              l.blendMode == nil || l.blendMode == .normal,
+              let art = l.art, !art.isEmpty, art.shapes.count <= 32,
+              // The native vector texture builder refuses either side ≤ 0.5.
+              art.bounds.width > 0.5, art.bounds.height > 0.5,
+              !art.hasInk, !art.hasLiquidShapes, !art.hasBucketRegions,
+              (1...32768).contains(s.areaW), (1...32768).contains(s.areaH),
+              (0.001...32).contains(s.sizeMin), (s.sizeMin...32).contains(s.sizeMax),
+              abs(s.drift.x) <= 32768, abs(s.drift.y) <= 32768, abs(s.spin) <= 3600,
+              [art.bounds.minX,art.bounds.minY,art.bounds.maxX,art.bounds.maxY].allSatisfy({ abs($0) <= 32768 })
+        else { return false }
+        var commandCount = 0
+        func validPoint(_ p:Vec2) -> Bool { abs(p.x) <= 32768 && abs(p.y) <= 32768 }
+        for shape in art.shapes {
+            guard shape.styleLinks == nil, shape.gradient == nil, shape.paintStyle == nil,
+                  (0...1).contains(shape.opacity), (0...1024).contains(shape.strokeWidth),
+                  shape.commands.count <= 512-commandCount else { return false }
+            commandCount += shape.commands.count
+            var open = false
+            for c in shape.commands {
+                switch c {
+                case .move(let p): guard validPoint(p) else { return false }; open = true
+                case .line(let p): guard open, validPoint(p) else { return false }
+                case .quad(let c,let p): guard open, validPoint(c), validPoint(p) else { return false }
+                case .cubic(let a,let b,let p):
+                    guard open, validPoint(a), validPoint(b), validPoint(p) else { return false }
+                case .close: guard open else { return false }; open = false
+                }
+            }
+        }
+        if let points = s.scatterPoints {
+            guard points.count <= maxParticleInstances, points.allSatisfy(validPoint) else { return false }
+        }
+        return true
+    }
+
+    private static func checkedParticleCount(_ layer:Layer) throws -> Int {
+        guard eligibleParticle(layer), let settings = layer.particle else { throw Problem.particle }
+        let fixed = settings.scatterPoints?.count ?? 0
+        let count = fixed > 0 ? fixed : settings.count
+        guard (1...maxParticleInstances).contains(count) else { throw Problem.particleBudget }
+        return count
+    }
+
+    static func hasSourceAncestor(of l:Layer,sources:Set<UUID>,layer:(UUID) -> Layer?) -> Bool {
+        var id = l.parentID, seen = Set([l.id])
+        while let next = id, seen.count <= maxMembers, seen.insert(next).inserted {
+            if sources.contains(next) { return true }
+            id = layer(next)?.parentID
+        }
+        return false
+    }
 
     static func eligibleGroup(_ l:Layer) -> Bool {
         l.kind == .group && l.isolatedGroup == true && l.stageLane == nil && l.jointPatch == nil && !l.hasVisualEffects
@@ -3833,6 +3941,41 @@ enum CompositeMaskGraph {
             for r in l.memberMask?.rules ?? [] where r.role.composited { ids.insert(r.child) }
         }
         return ids
+    }
+
+    /// Unlike Metal, portable SVG clips can replay the same authored
+    /// source for every <use>. Count the expanded dependency work without
+    /// expanding the DAG or trusting serialized SVG/markup size alone.
+    static func checkPortableParticleWork(_ plan:Plan) throws {
+        guard !plan.particleLayers.isEmpty else { return }
+        let limit = 32_768
+        var sourceCosts = [UUID:Int]()
+        func add(_ amount:Int,to total:inout Int) throws {
+            guard amount <= limit-total else { throw Problem.portableParticleBudget }
+            total += amount
+        }
+        func references(of l:Layer,in total:inout Int) throws {
+            for entry in l.maskStencils where entry.composited == true {
+                guard let dependency = sourceCosts[entry.source] else { throw Problem.source }
+                try add(dependency,to:&total)
+            }
+        }
+        for source in plan.order {
+            var cost = 0
+            for id in plan.members[source] ?? [] {
+                guard let l = plan.layers[id] else { throw Problem.source }
+                guard l.isRenderable || l.isolatedGroup == true else { continue }
+                let extra = l.kind == .particle
+                    ? try checkedParticleCount(l) * 2 * max(1,l.art?.shapes.count ?? 0) : 1
+                try add(extra,to:&cost)
+                try references(of:l,in:&cost)
+            }
+            sourceCosts[source] = cost
+        }
+        var main = 0
+        for l in plan.layers.values where l.isRenderable || l.isolatedGroup == true {
+            try references(of:l,in:&main)
+        }
     }
 
     static func order(_ project:Project) throws -> [UUID] { try plan(project).order }
@@ -3854,7 +3997,15 @@ enum CompositeMaskGraph {
         }
         var members: [UUID:Set<UUID>] = [:], dependencies: [UUID:[UUID]] = [:]
         let assets = Set(project.assets.map(\.id))
-        var accumulated = 0
+        var accumulated = 0, particleWork = 0
+        var particleLayers = Set<UUID>(), particleCounts = [UUID:Int]()
+        func addParticle(_ row:Layer) throws {
+            let count = try particleCounts[row.id] ?? checkedParticleCount(row)
+            particleCounts[row.id] = count
+            particleWork += count
+            guard particleWork <= maxParticleWork else { throw Problem.particleBudget }
+            particleLayers.insert(row.id)
+        }
         for l in rows where required.contains(l.id) {
             guard eligibleGroup(l) else { throw Problem.source }
             var tree = Set<UUID>(), used = Set<UUID>(), frontier = [(l.id,0)], renderables = 0
@@ -3875,6 +4026,10 @@ enum CompositeMaskGraph {
                     guard !row.samplesTextureMesh, row.boundBoneIDs.count <= 1,
                           let media = row.assetID, assets.contains(media), !row.bounds.isEmpty,
                           children[id]?.isEmpty != false else { throw Problem.child }
+                    renderables += 1
+                case .particle:
+                    guard children[id]?.isEmpty != false else { throw Problem.particle }
+                    try addParticle(row)
                     renderables += 1
                 default: throw Problem.child
                 }
@@ -3900,7 +4055,13 @@ enum CompositeMaskGraph {
             active.remove(id); done.insert(id); sorted.append(id)
         }
         for l in rows where required.contains(l.id) { try visit(l.id) }
-        return Plan(order:sorted,layers:index,members:members)
+        let scopedSources = particleLayers
+        for row in rows where row.kind == .particle &&
+            (scopedSources.contains(row.id) || row.maskStencils.contains(where:{ $0.composited == true })) {
+            guard children[row.id]?.isEmpty != false else { throw Problem.particle }
+            try addParticle(row)
+        }
+        return Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers)
     }
 }
 
@@ -3915,7 +4076,7 @@ enum MaskStackEdit {
         case target, owner, settings, source, nested, png, fillOnly
         var errorDescription: String? {
             switch self {
-            case .target: return "选择图像、矢量、文字或隔离合成组作为受蒙版影响的内容；缝补层和粒子不支持组合蒙版。"
+            case .target: return "选择图像、矢量、文字、隔离合成组或支持组合成的普通粒子作为受蒙版影响的内容。缝补层不支持。"
             case .owner: return "请在来源工程编辑引用图层。"
             case .settings: return "请选择 1 至 8 个不重复的蒙版源，强度为 0 至 100%。"
             case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"
@@ -3936,7 +4097,15 @@ enum MaskStackEdit {
         switch edit {
         case .clear:
             guard p.layers[i].memberMask?.seed != .stack else { throw MemberMask.Problem.seed }
-            p.layers[i].installMaskStack([])
+            var draft = p
+            draft.layers[i].installMaskStack([])
+            if !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+                // Clearing the last external use of a source cannot strand
+                // authored particle masks in a now-unsupported standalone project.
+                try validate(draft)
+                try GroupCompositeEdit.validate(draft)
+            }
+            p = draft
         case .set(_, let entries):
             guard !entries.isEmpty, entries.count <= MaskStencil.limit else { throw Problem.settings }
             guard !entries.contains(where: { linked.contains($0.source) }) else { throw Problem.owner }
@@ -3977,13 +4146,20 @@ enum MaskStackEdit {
             guard layers.updateValue(l, forKey:l.id) == nil else { throw Problem.source }
         }
         let assets = Set(p.assets.map(\.id))
+        let compositeSources = CompositeMaskGraph.sources(in:p.layers)
         for l in p.layers {
             guard let entries = l.maskStack else {
                 // A legacy mask must not be able to silently nest a v2 stack.
                 if let source = l.maskLayerID, layers[source]?.maskStack != nil { throw Problem.nested }
                 continue
             }
-            guard (l.isRenderable || (l.kind == .group && l.isolatedGroup == true)), l.kind != .particle, l.jointPatch == nil else { throw Problem.target }
+            guard (l.isRenderable || (l.kind == .group && l.isolatedGroup == true)), l.jointPatch == nil else { throw Problem.target }
+            if l.kind == .particle {
+                guard CompositeMaskGraph.eligibleParticle(l),
+                      entries.contains(where:{ $0.composited == true }) ||
+                      CompositeMaskGraph.hasSourceAncestor(of:l,sources:compositeSources,layer:{ layers[$0] })
+                else { throw CompositeMaskGraph.Problem.particle }
+            }
             guard !entries.isEmpty, entries.count <= MaskStencil.limit, entries.first?.source == l.maskLayerID,
                   Set(entries.map(\.source)).count == entries.count, entries.allSatisfy({ (0...1).contains($0.opacity) })
             else { throw Problem.settings }

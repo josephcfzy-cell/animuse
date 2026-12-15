@@ -227,6 +227,7 @@ import Foundation
         rejects("refresh a missing source") { try broken.refreshRigReferences() }
         check(broken == missing,"refresh failure is all-or-nothing")
         try controllerChecks()
+        try rigOverrideChecks(to:dir)
         #if RIG_REF_COMPOSITE
         try compositeChecks(to:dir)
         #endif

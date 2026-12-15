@@ -1,7 +1,7 @@
 import Foundation
 
 // A shared channel vocabulary for the touch editor, the planner and headless tests.
-enum BoneProperty: String, CaseIterable, Identifiable {
+enum BoneProperty: String, CaseIterable, Identifiable, Codable {
     case rotation, x, y, scaleX, scaleY
     var id: String { rawValue }
     var title: String {

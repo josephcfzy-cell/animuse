@@ -130,7 +130,9 @@ private struct MemberMaskSheet: View {
                             Picker("移入组内顶层",selection:$addition) {
                                 Text("不移动").tag(UUID?.none)
                                 ForEach(vm.project.sortedLayers.filter { row in
-                                    row.parentID == nil && row.isRenderable && row.kind != .particle &&
+                                    row.parentID == nil && row.isRenderable &&
+                                        (row.kind != .particle || (CompositeMaskGraph.eligibleParticle(row) &&
+                                            roles.values.contains(where:{ $0.composited }))) &&
                                         row.jointPatch == nil && row.stageLane == nil
                                 }) { child in Text(child.name).tag(Optional(child.id)) }
                             }.accessibilityIdentifier("composite.addReceiver")

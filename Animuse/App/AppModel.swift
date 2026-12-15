@@ -334,11 +334,17 @@ final class AppModel: ObservableObject {
     @Published var fileDeskSession = StudioFileDesk.Session()
     @Published var exportMessage: String?
     @Published var documentName: String
-    @Published var docID: String?
+    @Published var docID: String? {
+        didSet {
+            if docID != oldValue { unregisterDraftReferenceWindow() }
+        }
+    }
     var documentHandle: DocumentLibrary.Handle?
     // Lifetimes of asynchronous work are tied to the document that started it.
     var documentEpoch = UUID() {
         didSet {
+            // Revoke immediately, including before SwiftUI's next onChange pass.
+            if documentEpoch != oldValue { unregisterDraftReferenceWindow() }
             // Do not present the previous film's output as this project's result.
             if !filmAgent.isRunning { filmAgent = FilmAgentState() }
         }
@@ -372,6 +378,7 @@ final class AppModel: ObservableObject {
     private var lastTick: CFTimeInterval = 0
     var autosaveWork: DispatchWorkItem?
     let savedReferenceWatcher = SavedReferenceWatcher()
+    let liveReferenceWindowID = UUID()
     private var toastTask: Task<Void, Never>?
 
     struct DragState {
@@ -753,6 +760,7 @@ final class AppModel: ObservableObject {
     }
     func changed() {
         revision += 1
+        advanceDraftReferenceVersion()
         if currentTime > project.duration { currentTime = project.duration }
         renderer?.prewarm(project: project)
         scheduleAutosave()

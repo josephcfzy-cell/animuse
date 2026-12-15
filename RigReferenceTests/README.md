@@ -13,6 +13,8 @@ undo/redo, byte-preserving archived model re-opening, rejection with no
 history side effect, and single-instance detachment. It leaves synthetic
 artifacts for five states in the requested proof directory.
 
+The instance-track fixture also verifies independently keyed X while the inherited Action Y remains live, adjacent 120-fps keys, undo/redo/reset, and lossless detach.
+
 The pixel checker draws both the native standalone SVG sequence and the
 shipped interactive HTML renderer out of order. It compares discrete Switch
 appearance, analytic bone/weight/Smart motion, new vs old colors, and

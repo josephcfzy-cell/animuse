@@ -242,7 +242,7 @@ extension AppModel {
         let ang = rng.next() * 2 * .pi, r = sqrt(rng.next()) * scatterRadius
         ps.scatterPoints = pts + [world + Vec2(cos(ang) * r, sin(ang) * r)]
         ps.count = ps.scatterPoints?.count ?? 0
-        mutate { p in p.layers[i].particle = ps }
+        updateOrdinaryParticle(ps,layer:layer.id)
     }
 
     // MARK: - Point editing

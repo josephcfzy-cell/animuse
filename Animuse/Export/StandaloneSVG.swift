@@ -9,6 +9,7 @@ struct StandaloneSVG {
     private let viewport: String
     private var definitions: [String] = []
     private var compositeIDs: [UUID:String] = [:]
+    private let mattePlan: CompositeMaskGraph.Plan
     private var sequence = 0
     private var stencilBytesRemaining = 64 * 1024 * 1024
 
@@ -32,17 +33,23 @@ struct StandaloneSVG {
 
     static func check(_ p: Project) throws {
         if p.isPerspectiveCamera { try p.camera.multiplane?.camera3D?.validate() }
+        let mattePlan = try CompositeMaskGraph.plan(p)
+        try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         // Projection eligibility is evaluated on each *visible sampled* drawing.
         // Inactive switch children and unused assets must not block delivery.
         // Prevent an unchecked imported particle count from triggering an
         // excessive allocation before any SVG bytes are produced.
         var total = 0
         for l in p.layers where l.kind == .particle {
-            guard let s = l.particle, (0...65_535).contains(s.count),
-                  (s.scatterPoints?.count ?? 0) <= 65_535, s.areaW > 0, s.areaH > 0 else {
+            guard let s = l.particle, s.areaW > 0, s.areaH > 0 else {
                 throw FrameDeliveryProblem.unsupported("该粒子设置")
             }
-            total += max(s.count, s.scatterPoints?.count ?? 0)
+            let fixed = s.scatterPoints?.count ?? 0
+            let burst = mattePlan.particleLayers.contains(l.id) && fixed > 0 ? fixed : s.count
+            guard (0...65_535).contains(burst), fixed <= 65_535 else {
+                throw FrameDeliveryProblem.unsupported("该粒子设置")
+            }
+            total += max(burst,fixed)
             guard total <= 100_000 else { throw FrameDeliveryProblem.unsupported("超过十万个粒子") }
         }
     }
@@ -50,12 +57,15 @@ struct StandaloneSVG {
     static func encode(_ p: Project, time: Double, projectedRasters: [UUID:ProjectedRaster] = [:]) throws -> Data {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
+        // Validate source/recipient scope before Pose can allocate instances.
+        let mattePlan = try CompositeMaskGraph.plan(p)
+        try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         let pose = Pose(project: p, time: time)
         let z = max(0.01, pose.camera.zoom)
         let camera = AffineTransform.translation(Vec2(p.canvasWidth/2, p.canvasHeight/2))
             * AffineTransform.scale(z, z) * AffineTransform.translation(-pose.camera.center)
         let size = "\(HTMExport.n(p.canvasWidth)) \(HTMExport.n(p.canvasHeight))"
-        var writer = Self(pose:pose,camera:camera,viewport:size,projectedRasters:projectedRasters)
+        var writer = Self(pose:pose,camera:camera,viewport:size,mattePlan:mattePlan,projectedRasters:projectedRasters)
         return try writer.document()
     }
 
@@ -102,7 +112,6 @@ struct StandaloneSVG {
                 spans = try GroupCompositeEdit.spans(p, order:order)
             }
         }
-        let mattePlan = try CompositeMaskGraph.plan(p)
         for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
         for id in mattePlan.order {
             let value = try compositeSource(id,plan:mattePlan,order:order,spans:spans)
@@ -362,9 +371,11 @@ struct StandaloneSVG {
             } else { inner = HTMExport.textMarkup(clean) }
         case .particle:
             guard let particle = layer.particle else { throw FrameDeliveryProblem.unsupported("缺少设置的粒子层") }
-            if particle.curve != nil {
-                guard let art = layer.art else { throw FrameDeliveryProblem.unsupported("缺少曲线粒子图稿") }
-                let sprite = HTMExport.staticArt(art,fill:nil,defs:&definitions,counter:&sequence)
+            if particle.curve != nil || mattePlan.particleLayers.contains(layer.id) {
+                guard let art = layer.art else { throw FrameDeliveryProblem.unsupported("缺少粒子图稿") }
+                let sprite = mattePlan.particleLayers.contains(layer.id)
+                    ? HTMExport.staticParticleStamp(art)
+                    : HTMExport.staticArt(art,fill:nil,defs:&definitions,counter:&sequence)
                 definitions.append("<g id=\"\(id)Sprite\">\(sprite)</g>")
             } else {
                 let art = PropFactory.particleSprite(kind: particle.kind, colorHex: nil)

@@ -332,6 +332,7 @@ extension AppModel {
         case release(UUID)
         case createRig(UUID)
         case releaseRig(UUID)
+        case rigChannel(UUID, sourceBone: UUID, channel: BoneProperty, edit: LinkedScenes.LiveRigChannelEdit)
 
         var label: String {
             switch self {
@@ -340,6 +341,12 @@ extension AppModel {
             case .release: return "解除本地图层引用"
             case .createRig: return "新建实时角色引用"
             case .releaseRig: return "解除实时角色引用"
+            case .rigChannel(_, _, let channel, let edit):
+                switch edit {
+                case .key: return "引用实例打键：" + channel.title
+                case .deleteKey: return "删除引用关键帧：" + channel.title
+                case .followSource: return "引用通道恢复跟随：" + channel.title
+                }
             }
         }
     }
@@ -362,6 +369,9 @@ extension AppModel {
         case .releaseRig(let id):
             try draft.unlinkRigReference(id)
             focus = id
+        case .rigChannel(let wrapper, let sourceBone, let channel, let edit):
+            try draft.editRigReferenceChannel(wrapper,sourceBone:sourceBone,channel:channel,edit:edit)
+            focus = wrapper
         }
         try ProjectFile.validate(draft)
         pause()
