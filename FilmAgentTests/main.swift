@@ -127,6 +127,20 @@ enum FilmAgentTests {
             check(FilmShotPictureAudit.solid(solid(255,255,255)) == .white &&
                   FilmShotPictureAudit.solid([UInt8](repeating:0,count:FilmShotPictureAudit.byteCount)) == .clear,
                   "white and alpha signals")
+            let longAudit = try FilmDeliveryAudit(duration:2)
+            let longFrames = try longAudit.samples(starts:[0,48])
+            check(longFrames == [0,11,23,35,47],"long shot quartile coverage")
+            var longPictures = Dictionary(uniqueKeysWithValues:longFrames.map { ($0,detailed) })
+            longPictures[11] = solid(0,0,0); longPictures[35] = solid(255,255,255)
+            let outliers = try FilmShotPictureAudit.review(audit:longAudit,starts:[0,48],pictures:longPictures)
+            check(outliers.map(\.first) == [11,35] && outliers.map(\.last) == [11,35] &&
+                  outliers.map(\.kind) == [.black,.white],"interior solid sample outliers, no claim about unsampled frames")
+            longPictures[11] = moving; longPictures[35] = detailed
+            let excursion = try FilmShotPictureAudit.review(audit:longAudit,starts:[0,48],pictures:longPictures)
+            check(excursion.isEmpty,"quartile motion avoids false static-shot finding")
+            longPictures[11] = detailed
+            let held = try FilmShotPictureAudit.review(audit:longAudit,starts:[0,48],pictures:longPictures)
+            check(held.count == 1 && held[0].kind == .still,"five matching detailed samples indicate a hold")
             pictures[0] = nil
             do {
                 _ = try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures)

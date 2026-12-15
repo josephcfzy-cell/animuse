@@ -689,8 +689,9 @@ extension AppModel {
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket,
                   exportResult == url else { throw CancellationError() }
             filmAgent.outputURL = url
+            let reviewShots = Set(pictureFindings.map(\.shot)).count
             let pictureNote = pictureFindings.isEmpty ? "镜头抽样未发现规定的近单色或静止信号。" :
-                "镜头抽样有 \(pictureFindings.count) 镜待复核（可能是有意停格、淡入淡出等）。"
+                "镜头抽样有 \(reviewShots) 镜、\(pictureFindings.count) 处待复核（可能是有意停格、淡入淡出等）。"
             filmAgent.steps.append(contentsOf:pictureFindings.map(\.label))
             update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound) · \(pictureNote)")
             assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(pictureNote)" +
@@ -905,14 +906,25 @@ struct FilmDeliveryAudit {
         }
     }
 
+    /// Deterministic sample positions shared by the native decoder, host
+    /// decoder and reviewer. Long shots get extra interior coverage without
+    /// unbounded decoding or retaining full-resolution pictures.
+    static func shotSamples(first:Int,end:Int) -> [Int] {
+        let span = end-first-1
+        var frames = Set([first,first+span/2,end-1])
+        if end-first >= 48 {
+            frames.insert(first+span/4)
+            frames.insert(first+3*span/4)
+        }
+        return frames.sorted()
+    }
+
     func samples(starts:[Int]) throws -> [Int] {
         guard (2...25).contains(starts.count), starts.first == 0, starts.last == frameCount,
               zip(starts,starts.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Problem.shots }
         var frames = Set<Int>()
         for (first,end) in zip(starts,starts.dropFirst()) {
-            frames.insert(first)
-            frames.insert(first+(end-first-1)/2)
-            frames.insert(end-1)
+            frames.formUnion(Self.shotSamples(first:first,end:end))
         }
         return frames.sorted()
     }
@@ -920,7 +932,7 @@ struct FilmDeliveryAudit {
 
 /// Bounded analysis of the same independently decoded shot samples used by
 /// delivery validation. Findings are review candidates, never artistic
-/// judgements. Do not infer full-shot coverage from three images.
+/// judgements. Do not infer full-shot coverage from sparse image samples.
 enum FilmShotPictureAudit {
     static let width = 64, height = 36
     static let byteCount = width*height*4
@@ -941,7 +953,10 @@ enum FilmShotPictureAudit {
         let first: Int
         let last: Int
         let kind: Kind
-        var label: String { "镜 \(shot) · F\(first)–\(last) · \(kind.title)（待复核）" }
+        var label: String {
+            let frames = first == last ? "F\(first)" : "F\(first)–\(last)"
+            return "镜 \(shot) · \(frames) · \(kind.title)（待复核）"
+        }
     }
 
     /// RGBA8 premultiplied sRGB/opaque decoded video. Use area thresholds,
@@ -994,14 +1009,33 @@ enum FilmShotPictureAudit {
         for (i,span) in zip(starts,starts.dropFirst()).enumerated() {
             try Task.checkCancellation()
             let (first,end) = span
-            let indices = Set([first,first+(end-first-1)/2,end-1]).sorted()
+            let indices = FilmDeliveryAudit.shotSamples(first:first,end:end)
             let images = indices.compactMap { pictures[$0] }
-            if let kind = solid(images[0]), images.allSatisfy({ solid($0) == kind }) {
+            let kinds = images.map { solid($0) }
+            if let kind = kinds[0], kinds.allSatisfy({ $0 == kind }) {
                 findings.append(.init(shot:i+1,first:first,last:end-1,kind:kind))
-            } else if end-first >= 12 && images.count == 3 &&
-                        nearStill(images[0],images[1]) && nearStill(images[1],images[2]) &&
-                        nearStill(images[0],images[2]) {
-                findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still))
+            } else {
+                // Interior sampled solids bracketed by detailed pictures
+                // are distinct candidates from a uniformly solid shot.
+                // Neither claim an isolated one-frame flash nor infer
+                // unsampled duration, and do not flag intentional cut edges.
+                if images.count >= 3 {
+                    for j in 1..<(images.count-1) {
+                        if let kind = kinds[j], kinds[j-1] == nil, kinds[j+1] == nil {
+                            findings.append(.init(shot:i+1,first:indices[j],last:indices[j],kind:kind))
+                        }
+                    }
+                }
+                if end-first >= 12 && images.count >= 3 && kinds.allSatisfy({ $0 == nil }) {
+                    var still = true
+                    for j in images.indices {
+                        for k in images.indices where k > j {
+                            if !nearStill(images[j],images[k]) { still = false; break }
+                        }
+                        if !still { break }
+                    }
+                    if still { findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still)) }
+                }
             }
         }
         return findings
@@ -1109,7 +1143,7 @@ private final class FilmAgentMedia {
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? DirectionFailure("视频帧读取未完整结束。") }
         try audit.finish()
-        // Independently decode actual start/mid/end pictures from each
+        // Independently decode actual boundary and interior pictures from each
         // shot, with no nearest-keyframe substitution. This is technical
         // delivery validation, not a claim about the artistic performance.
         let generator = AVAssetImageGenerator(asset:item)
