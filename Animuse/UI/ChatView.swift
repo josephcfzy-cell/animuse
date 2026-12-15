@@ -67,7 +67,14 @@ struct ChatView: View {
         return true
     }
 
-    private var workspace: some View {
+    private var workspaceAccent: Color {
+        guard let config = try? PhoneLiveConfig.decode(phoneConfig),
+              let hex = config.accentHex else { return Theme.accent }
+        return Color(hexString: hex)
+    }
+
+    // Keep the large SwiftUI modifier chain in separately type-checked views.
+    private var workspaceLayout: some View {
         GeometryReader { window in
             VStack(spacing: 0) {
                 ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false }) {
@@ -77,8 +84,12 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .tint((try? PhoneLiveConfig.decode(phoneConfig))?.accentHex.map { Color(hexString: $0) } ?? Theme.accent)
+        .tint(workspaceAccent)
         .background(Theme.background.ignoresSafeArea())
+    }
+
+    private var workspaceLifecycle: some View {
+        workspaceLayout
         .onAppear {
             vm.logLaunchOnce()
             if !vm.isPlaying && !vm.filmAgent.isRunning && !ProcessInfo.processInfo.arguments.contains("-ui-test-paused") {
@@ -101,6 +112,10 @@ struct ChatView: View {
             resumeMoviePlayback = nil
             receiptVisible = vm.filmAgent.isRunning
         }
+    }
+
+    private var workspaceFilmEvents: some View {
+        workspaceLifecycle
         .onChange(of: vm.filmAgent.isRunning) { _, running in
             if running {
                 inputFocused = false
@@ -115,6 +130,10 @@ struct ChatView: View {
         .onChange(of: vm.filmAgent.outputURL) { _, output in
             if output != nil { receiptVisible = true }
         }
+    }
+
+    private var workspace: some View {
+        workspaceFilmEvents
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 cancelVoice()
