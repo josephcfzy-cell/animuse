@@ -19,8 +19,8 @@ enum StudioInventory {
         let rules: [[String:Any]] = StudioRegistry.operations.map { op in
             var rule: [String:Any] = ["id":op.rawValue, "requiredNumbers":op.requiredNumbers.map(\.rawValue),
              "gate":op.prerequisite(in:project) ?? "validate_arguments_and_preview", "contract":op.spec]
-            if op.rawValue == StudioDirector.shutter.rawValue {
-                rule["requiredNumbersByShape"] = ["layer": StudioSuite.requiredNumbers(op.rawValue,mode:"layer").map(\.rawValue)]
+            if let overrides = StudioSuite.requiredNumbersByShape(op.rawValue) {
+                rule["requiredNumbersByShape"] = overrides
             }
             return rule
         }
@@ -191,13 +191,13 @@ extension StudioDirector {
     func prerequisite(in p: Project) -> String? {
         switch self {
         case .pin:
-            if p.bones.count >= 512 { return "bone_limit" }
-            let pins = Set(p.bones.lazy.filter { $0.tags.contains("local-rig:pin") }.map(\.id))
-            return p.layers.contains { l in
-                guard l.kind == .vector || l.kind == .image else { return false }
-                if l.boundBoneIDs.isEmpty { return p.bones.count <= (l.kind == .image ? 511 : 510) }
-                return pins.intersection(l.boundBoneIDs).count < 3
-            } ? nil : "needs_vector_or_bitmap"
+            // Existing pins remain editable at capacity. LocalRigTools enforces
+            // the exact classic/overlay creation limit against the chosen owner.
+            if p.bones.count >= 512 {
+                let pins = Set(p.bones.lazy.filter { $0.tags.contains("local-rig:pin") }.map(\.id))
+                guard p.layers.contains(where: { !pins.isDisjoint(with:$0.boundBoneIDs) }) else { return "bone_limit" }
+            }
+            return p.layers.contains { $0.kind == .vector || $0.kind == .image } ? nil : "needs_vector_or_bitmap"
         case .perspective, .initial, .discard: return p.rigSetList.isEmpty ? "needs_rig_set" : nil
         case .moveCut, .deleteCut: return p.rigSetList.contains { !$0.switches.isEmpty } ? nil : "needs_rig_cut"
         case .controls, .boneLane: return p.bones.isEmpty ? "needs_bone" : nil

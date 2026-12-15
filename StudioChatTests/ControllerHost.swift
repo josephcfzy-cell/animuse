@@ -105,10 +105,6 @@ final class AppModel {
     var watchedMediaTargets = Set<PortableMedia.Target>()
     var drag:Bool?
     var strokePoints = [Vec2]()
-    var portableMediaBusy:Bool {
-        isRecording || speechTask != nil || filmInstallationInProgress || renderQueue.isRunning ||
-        exportTask != nil || isPlanning || chatBusy || pendingStudioReview != nil
-    }
     func endMediaWatch() {
         mediaWatchTask?.cancel(); mediaWatchTask = nil; watchedMedium = nil; watchedMediaTargets = []
     }

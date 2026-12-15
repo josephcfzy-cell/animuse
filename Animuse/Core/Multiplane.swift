@@ -301,6 +301,24 @@ extension SmartProperty {
     }
 }
 
+/// Controls only the direct contents of an isolated stacking context.
+/// Nested isolated groups remain atomic; nil follows the project preference.
+enum ChildPlaneOrder: String, Codable, CaseIterable {
+    case authored, depth, distance
+    var title: String {
+        switch self {
+        case .authored: return "图层顺序"
+        case .depth: return "深度"
+        case .distance: return "真实距离"
+        }
+    }
+
+    static func editable(_ group: Layer, in p: Project) -> Bool {
+        group.kind == .group && group.isolatedGroup == true &&
+            !p.linkedSceneList.contains { $0.groupID == group.id || $0.layers.values.contains(group.id) }
+    }
+}
+
 /// Resolved for one pose, shared by the editor, Metal export and SVG playback.
 public struct DepthPlanes {
     public struct Plane {
@@ -314,13 +332,22 @@ public struct DepthPlanes {
     private let byID: [UUID: Double]
     private let planes: [Double: Plane]
     private let originDistances: [UUID: Double]?
-    var sortsByOrigin: Bool { originDistances != nil }
-    var sortsPerPose: Bool { frame != nil || sortsByOrigin }
+    private let overrides: [UUID: ChildPlaneOrder]
+    var customOrder: Bool { resolvedLens.trueDistanceSort == true || !overrides.isEmpty }
+    var sortsPerPose: Bool { frame != nil || customOrder }
+
+    func originDistance(_ id: UUID) -> Double? { originDistances?[id] }
 
     /// This key is only for painter order. Projection, near clipping, stereo
     /// registration and defocus must continue to use physical plane depth.
-    func orderDistance(_ id: UUID) -> Double {
-        originDistances?[id] ?? abs((byID[id] ?? MultiplaneCamera.reference) - (frame?.eyeZ ?? 0))
+    func orderDistance(_ id: UUID, within group: UUID? = nil) -> Double {
+        let mode = group.flatMap { overrides[$0] } ?? (resolvedLens.trueDistanceSort == true ? .distance : .depth)
+        switch mode {
+        case .authored: return 0 // Every sibling ties, preserving authored order.
+        case .distance: if let metres = originDistances?[id] { return metres }
+            fallthrough
+        case .depth: return abs((byID[id] ?? MultiplaneCamera.reference) - (frame?.eyeZ ?? 0))
+        }
     }
     /// Pre-integrated mesh sheets keep geometric depth for ordering and
     /// perspective, but cannot share a second blur pass with flat neighbors.
@@ -342,7 +369,12 @@ public struct DepthPlanes {
         iris = lens.photoDefocus.flatMap { $0.valid ? $0.iris : nil }
         let distances = project.planeDistances()
         byID = distances
-        if lens.trueDistanceSort == true {
+        var modes = [UUID:ChildPlaneOrder]()
+        for layer in project.layers where layer.isolatedGroup == true {
+            modes[layer.id] = layer.childPlaneOrder
+        }
+        overrides = modes
+        if lens.trueDistanceSort == true || modes.values.contains(.distance) {
             // Match the camera registration, not the current focal length or
             // screen zoom. A pan, orbit or stereo eye shift really moves the
             // eye; turning the camera in place does not.
@@ -407,7 +439,7 @@ public struct DepthPlanes {
     private func samePass(_ lhs: UUID,_ rhs: UUID) -> Bool {
         // Even coplanar siblings can exchange places during a pan. Keep
         // their identities stable across sampled frames and random seeks.
-        if sortsByOrigin { return lhs == rhs }
+        if customOrder { return lhs == rhs }
         return byID[lhs] == byID[rhs] && integrated.contains(lhs) == integrated.contains(rhs)
     }
 
@@ -435,6 +467,7 @@ public struct DepthPlanes {
         }
         let parts: [Part]
         let mixed: Set<Int>
+        private let owners: [UUID]
         var sheets: [Part] { parts.filter { $0.group == nil } }
 
         init(depth:DepthPlanes, order:[Layer], spans:[GroupCompositeEdit.Span]) {
@@ -475,17 +508,26 @@ public struct DepthPlanes {
                 append(pos..<range.upperBound, to:owner)
             }
             collect(order.indices, level:0, owner:nil)
+            owners = spans.map { $0.layer.id }
             self.mixed = mixed; self.parts = parts
         }
 
-        func ordered(in depth:DepthPlanes, parent:Int?) -> [Part] {
-            let local = parts.filter { $0.parent == parent }
-            guard depth.sortsPerPose else { return local }
-            return local.sorted {
-                let a = depth.orderDistance($0.id)
-                let b = depth.orderDistance($1.id)
-                return a == b ? $0.range.lowerBound < $1.range.lowerBound : a > b
+        /// Per-part ranks can be shared by native scopes and the HTML
+        /// compositor. The player applies them only among actual siblings.
+        func ranked(_ indices: [Int], in depth: DepthPlanes) -> [Int] {
+            guard depth.sortsPerPose else { return indices }
+            func key(_ part: Part) -> Double {
+                depth.orderDistance(part.id, within:part.parent.map { owners[$0] })
             }
+            return indices.sorted {
+                let a = key(parts[$0]), b = key(parts[$1])
+                return a == b ? $0 < $1 : a > b
+            }
+        }
+
+        func ordered(in depth:DepthPlanes, parent:Int?) -> [Part] {
+            let local = parts.indices.filter { parts[$0].parent == parent }
+            return ranked(local,in:depth).map { parts[$0] }
         }
 
         func flattened(in depth:DepthPlanes, parent:Int? = nil) -> [Range<Int>] {
@@ -571,7 +613,8 @@ extension Project {
         guard let sorted = try? MemberMask.resolve(sortedLayers) else { return [] }
         // Per-pose sorting starts with authored order, so ties between
         // origins at different Z coordinates never acquire a Z tiebreaker.
-        guard let lens = camera.multiplane, lens.enabled, lens.trueDistanceSort != true else {
+        guard let lens = camera.multiplane, lens.enabled, lens.trueDistanceSort != true,
+              !sorted.contains(where: { $0.isolatedGroup == true && $0.childPlaneOrder != nil }) else {
             return GroupCompositeEdit.arranged(sorted)
         }
         let z = planeDistances()
@@ -592,6 +635,7 @@ extension Project {
 enum MultiplaneEdit {
     case enable(Bool)
     case sortByDistance(Bool)
+    case sortChildren(UUID, ChildPlaneOrder?)
     case place(UUID, Double?)
     case aperture(Double)
     case perspective(Double)
@@ -654,6 +698,10 @@ enum MultiplaneEdit {
             lens.enabled = on
         case .sortByDistance(let on):
             lens.trueDistanceSort = on ? true : nil
+        case let .sortChildren(id, mode):
+            guard let index = project.layerIndex(id),
+                  ChildPlaneOrder.editable(project.layers[index], in:project) else { return }
+            project.layers[index].childPlaneOrder = mode
         case .place(let id, let value):
             guard let i = project.layerIndex(id) else { return }
             project.layers[i].planeDistance = value.map(MultiplaneCamera.distance)

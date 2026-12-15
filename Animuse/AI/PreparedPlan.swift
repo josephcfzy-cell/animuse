@@ -258,6 +258,8 @@ struct PreparedPlan {
             guidance = "请核对组名及成员骨骼，并将切换时间设在片段内。"
         case "bad static setting":
             guidance = "图层距离和多平面设置是全片属性，请去掉起始时间。"
+        case "bad child order":
+            guidance = "请指定唯一的本机隔离合成组，例如「合成组 布景 按真实距离排序」。不能修改引用内的组。"
         case "bad plane depth", "bad lens":
             guidance = "距离应为 2–100 米，景深强度 0–36，透视强度 0–1。"
         case "bad smart focus":

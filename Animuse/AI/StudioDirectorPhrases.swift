@@ -12,6 +12,10 @@ extension StudioPhrases {
             a.preset = "local_pin"; a.target = m[1]; a.switchTo = m[2]
             a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan; a.size = Double(m[5]) ?? .nan; return a
         }
+        if let m = match(#"重设针骨中心\s*"# + name + #"\s+源\s*"# + name + #"\s+位置\s*"# + xy + #"\s+半径\s*"# + n,t) {
+            a.preset = "local_pin"; a.shape = "center"; a.target = m[2]; a.switchTo = m[1]
+            a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan; a.value = Double(m[5]) ?? .nan; return a
+        }
         if let m = match(time + #"移动针骨\s*"# + name + #"\s+到\s*"# + xy,t) {
             a.preset = "local_pin_move"; a.start = Double(m[1]) ?? 0; a.target = m[2]
             a.x = Double(m[3]) ?? .nan; a.y = Double(m[4]) ?? .nan; return a

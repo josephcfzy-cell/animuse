@@ -35,7 +35,8 @@ func snapshot(_ p: Project, _ name: String, frames: [Int] = [0, 12, 13, 24]) thr
     check(p == opened, "reopened \(name)")
     let html = HTMExport.encode(project:opened, audio:nil, options:.init(fps:p.fps))
     check(!html.isEmpty, "HTML \(name)")
-    check(html.contains("\"sortRows\":") == (p.camera.multiplane?.trueDistanceSort == true), "player mode")
+    let expectedMode = p.camera.multiplane?.trueDistanceSort == true || p.layers.contains { $0.childPlaneOrder != nil }
+    check(html.contains("\"sortRows\":") == expectedMode, "player mode")
     try Data(html.utf8).write(to:folder.appendingPathComponent(name + ".html"))
     for frame in frames {
         let svg = try StandaloneSVG.encode(opened,time:Double(frame) / Double(p.fps))
@@ -92,6 +93,10 @@ for (prompt, start, expected) in [("按真实距离排序",base,test), ("图层�
     let stage = PreparedPlan(plan,project:start,at:0)
     check(stage.failure == nil && stage.editedProject == expected && stage.effects.isEmpty, "apply \(prompt)")
 }
+let context = PlannerContext(project:test)
+let localBrief = StudioDeviceBrief.make(prompt:"按真实距离排序",context:context)?.instructions ?? ""
+check(localBrief.contains("multiplane:") && localBrief.contains("distance|depth|authored|inherit"), "device contract")
+check(CloudPlanner.systemPrompt(context:context).contains("distance|depth|authored|inherit"), "cloud contract")
 for invalid in ["unknown","distance","depth"] {
     var spec = ActionSpec()
     spec.preset = "multiplane"; spec.shape = invalid; spec.value = invalid == "unknown" ? 0 : 1
@@ -157,6 +162,31 @@ for pinhole in [false,true] {
     check(painted(Pose(project:grouped,time:0)) == ["绿","红","蓝"], "isolated start")
     check(painted(Pose(project:grouped,time:1)) == ["绿","蓝","红"], "isolated end")
     try snapshot(grouped,pinhole ? "group3D" : "group")
+    // Per-folder settings never pull a child out of its stacking context.
+    var local = grouped
+    MultiplaneEdit.sortByDistance(false).apply(to:&local,at:0)
+    let original = local
+    func command(_ phrase:String, in scene:Project) -> Project? {
+        guard let plan = StudioPhrases.plan(phrase), plan.actions.count == 1 else { return nil }
+        return PreparedPlan(plan,project:scene,at:0).editedProject
+    }
+    check(command("合成组 红 按真实距离排序",in:local) == nil, "not a folder")
+    MultiplaneEdit.sortChildren(group.id,.distance).apply(to:&local,at:0)
+    check(command("合成组 组 按真实距离排序",in:original) == local, "group chat")
+    check(command("合成组 组 跟随工程排序",in:local) == original, "group inherit")
+    check(painted(Pose(project:local,time:0)) == ["绿","红","蓝"], "local distance only")
+    check(painted(Pose(project:local,time:1)) == ["绿","蓝","红"], "local distance animated")
+    try snapshot(local,pinhole ? "local3D" : "local")
+    let inZ = command("合成组 组 按深度排序",in:grouped)!
+    check(painted(Pose(project:inZ,time:0)) == ["绿","蓝","红"], "folder Z beats project distance")
+    try snapshot(inZ,pinhole ? "byZ3D" : "byZ")
+    let inOrder = command("合成组 组 按图层顺序排序",in:grouped)!
+    check(painted(Pose(project:inOrder,time:1)) == ["绿","红","蓝"], "authored beats animated")
+    try snapshot(inOrder,pinhole ? "authored3D" : "authored")
+    try GroupCompositeEdit.apply(target:group.id,isolate:false,blend:.normal,opacity:nil,at:0,in:&local)
+    check(local.layers[2].childPlaneOrder == nil, "release removes override")
+    check(command("合成组 组 按真实距离排序",in:local) == nil, "pass-through can't own a slot")
+
     grouped.layers[2].anim.y.setKey(time:0,value:150)
     let moved = Pose(project:grouped,time:0)
     check(abs(moved.depthPlanes!.orderDistance(blue.id)-hypot(10,150*metres)) < 1e-8, "parent affects child")

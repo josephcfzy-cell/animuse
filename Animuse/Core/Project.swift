@@ -1312,6 +1312,8 @@ public struct Layer: Codable, Hashable, Identifiable {
     public var blendMode: BlendMode?
     /// Absent on v1 documents: opacity is inherited per child unless explicitly isolated.
     var isolatedGroup: Bool?
+    /// Optional child-only ordering, never a change to the group's own slot.
+    var childPlaneOrder: ChildPlaneOrder?
     var memberMask: MemberMask?
     /// Another renderable layer used as an alpha stencil for this one.
     public var maskLayerID: UUID? {
@@ -3350,6 +3352,7 @@ enum GroupCompositeEdit {
         guard isolate || (project.layers[i].maskLayerID == nil && project.layers[i].memberMask == nil) else { throw Problem.mask }
         var draft = project
         draft.layers[i].isolatedGroup = isolate ? true : nil
+        if !isolate { draft.layers[i].childPlaneOrder = nil }
         draft.layers[i].blendMode = blend == .normal ? nil : blend
         if let opacity {
             guard (0...1).contains(opacity) else { throw Problem.settings }

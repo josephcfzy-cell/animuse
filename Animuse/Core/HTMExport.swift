@@ -207,14 +207,10 @@ public enum HTMExport {
                     if depth.frame != nil { optics = Array(repeating: [], count: ranges.count) }
                 }
                 if !mixed.isEmpty, let eye = depth.frame?.eyeZ { eyeZ.append(String(eye)) }
-                if depth.sortsByOrigin, let stack = layout, !stack.parts.isEmpty {
+                if depth.customOrder, let stack = layout, !stack.parts.isEmpty {
                     // Ranking every part together is safe: the player applies
                     // the order only amongst siblings in each isolated group.
-                    let order = stack.parts.indices.sorted {
-                        let lhs = depth.orderDistance(stack.parts[$0].id)
-                        let rhs = depth.orderDistance(stack.parts[$1].id)
-                        return lhs == rhs ? $0 < $1 : lhs > rhs
-                    }
+                    let order = stack.ranked(Array(stack.parts.indices),in:depth)
                     if order != previousOrder {
                         let row = "[" + order.map(String.init).joined(separator:",") + "]"
                         inkBytesRemaining -= row.utf8.count + 1

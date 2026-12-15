@@ -151,7 +151,56 @@ enum StudioChatTests {
               "\(text) → \(plan.actions.map { $0.preset + ":" + $0.target }) / \(prepared.report.items.map { $0.status })")
         return prepared.editedProject ?? p
     }
+    @MainActor static func clearCanvasCommands() async {
+        let original = SampleProject.character(.robot)
+        for chat in [true,false] {
+            let vm = AppModel()
+            vm.project = original
+            vm.currentTime = 1
+            vm.selection = .layer(original.layers[0].id)
+            vm.weightBoneID = original.bones.first?.id
+            vm.docID = "existing"
+            let epoch = vm.documentEpoch
+            if chat { await vm.sendChat("清空画布。") }
+            else { await vm.generateAnimation("清空画布",inChat:false) }
+            check(vm.project.layers.isEmpty && vm.project.bones.isEmpty && vm.history.canUndo &&
+                  vm.docID == "existing" && vm.documentEpoch == epoch && vm.currentTime == 0 &&
+                  vm.weightBoneID == nil && vm.project.duration == original.duration &&
+                  vm.project.canvasWidth == original.canvasWidth && vm.project.assets == original.assets,
+                  "immediate clear in place (chat=\(chat))")
+            if chat {
+                check(vm.chatMessages.count == 2 && vm.chatMessages.last?.text.contains("已清空画布") == true,
+                      "clear reports success in the original conversation")
+            }
+            check(!vm.chatBusy && !vm.isPlanning && vm.lookupCount == 0 && vm.conversationFilmRequests.isEmpty,
+                  "clear uses a synchronous local edit, not a cloud request")
+            vm.undo()
+            check(vm.project == original && vm.currentTime == 1 && !vm.history.canUndo && vm.history.canRedo,
+                  "clear has one undo record")
+        }
+        for busy in ["film","hold","bake","input","queue","speech","install","export","record","chat","plan"] {
+            let vm = AppModel()
+            vm.project = original
+            switch busy {
+            case "film": vm.filmAgent.isRunning = true
+            case "hold": vm.filmAgent.hasDrawingHold = true
+            case "bake": vm.baking = true
+            case "input": vm.inputActive = true
+            case "queue": vm.renderQueue.isRunning = true
+            case "speech": vm.speechTask = Task { }
+            case "install": vm.filmInstallationInProgress = true
+            case "export": vm.exportTask = UUID()
+            case "record": vm.isRecording = true
+            case "chat": vm.chatBusy = true
+            default: vm.isPlanning = true
+            }
+            await vm.sendChat("清空画布")
+            check(vm.project == original && !vm.history.canUndo, "clear respects concurrent \(busy)")
+        }
+    }
+
     static func main() async throws {
+        await clearCanvasCommands()
         var rig = SampleProject.character(.robot)
         rig.fps = 24; rig.duration = 5
         let src = rig.bones.firstIndex { $0.name == "spine" }!

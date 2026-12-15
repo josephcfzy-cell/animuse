@@ -115,7 +115,13 @@ struct StudioReview: Identifiable {
     var summary: [String] {
         report.items.map { item in
             let a = item.action
-            let label = ChatPlanner.labels[a.preset] ?? a.preset
+            let label: String
+            switch (a.preset, a.shape) {
+            case (StudioDirector.pin.rawValue, "move"): label = "移动针骨"
+            case (StudioDirector.pin.rawValue, "radius"): label = "调整针骨范围"
+            case (StudioDirector.pin.rawValue, "center"): label = "重设针骨中心"
+            default: label = ChatPlanner.labels[a.preset] ?? a.preset
+            }
             let target = a.target.isEmpty ? "" : " · " + String(a.target.prefix(80))
             let global = StudioProduction.edits + ["audio_clip", "comp_save", "comp_apply", "comp_restore", "cel_layer", "cel_move"]
             let timing = global.contains(a.preset) && !StudioProfessional.timed(a) && !(a.preset == "liquid_move" && ["key","radius","removeRadius"].contains(a.shape)) ? "" : String(format: " · %.3f 秒", at + a.start)

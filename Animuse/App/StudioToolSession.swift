@@ -1029,9 +1029,14 @@ enum AnimationAgent {
                 contractPagesRead[id,default:[]].insert(p)
                 if contractPagesRead[id]?.count == parts.count { discovered.insert(id) }
                 let op = StudioRegistry.byID[id]
-                return ["ok":true,"id":id,"page":p,"pages":parts.count,"contract":parts[p-1],
-                        "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
-                        "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
+                var description: [String:Any] = [
+                    "ok":true,"id":id,"page":p,"pages":parts.count,"contract":parts[p-1],
+                    "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
+                    "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
+                if let overrides = StudioSuite.requiredNumbersByShape(id) {
+                    description["required_numbers_by_shape"] = overrides
+                }
+                return description
             case "finish_task":
                 guard Set(a.keys) == Set(["outcome","note"]),let outcome = a["outcome"] as? String,
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,

@@ -288,11 +288,13 @@ extension StudioChatTests {
         original.layers.append(Layer(name:"印模",kind:.image,order:1,assetID:asset.id,
                                      bounds:Rect(minX:10,minY:10,maxX:42,maxY:26)))
         let guide = StudioDeviceBrief.make(prompt:"用印模做原色印章",context:PlannerContext(project:original))
-        check(guide?.instructions.contains("stamp_image:") == true && guide?.instructions.contains("color32") == true,
+        check(guide?.instructions.contains("stamp_image:") == true && guide?.instructions.contains("color32") == true &&
+              guide?.instructions.contains("alpha64") == true,
               "D10 device planner can request the full-color brush")
         let samples = ["印模 color32 96,90,1.5 原色 220,122,1",
                        "印模 alpha16 48,0,1 #1133CC 168,140,1 222.24,140,0.5",
-                       "印模 dark8 48 #2266FF 168,140"]
+                       "印模 dark8 48 #2266FF 168,140",
+                       "印模 alpha64 96 #AABBCC 32,40"]
         for (i,text) in samples.enumerated() {
             let phrase = "图像印章 星 " + text
             let json = "工具调用 {\"request\":\"\(phrase)\",\"actions\":[{\"preset\":\"stamp_image\",\"target\":\"星\",\"text\":\"\(text)\"}]}"
@@ -321,6 +323,11 @@ extension StudioChatTests {
                         let second = Rect.bounding(points:marks.suffix(2).flatMap { $0.commands.compactMap(\.endPoint) })
                         check(marks.allSatisfy { $0.fillHex == "#1133CC" } && abs(second.width-27.84) < 1e-6 &&
                               second.center.distance(to:Vec2(222.24,140)) < 1e-6,"D10 pressure and spacing")
+                    } else if i == 3 {
+                        check(review.report.items.first?.status.contains("64×32") == true &&
+                              marks.allSatisfy { $0.fillHex == "#AABBCC" } &&
+                              abs(marks[0].opacity-1) < 1e-8 && abs(marks[1].opacity-128.0/255) < 1e-8,
+                              "D10 alpha64 preserves aspect, requested tint and source transparency")
                     } else {
                         check(abs(marks[0].opacity - 201.0/255) < 1e-8 && abs(marks[1].opacity - 119.0/255) < 1e-8,
                               "D10 alpha-weighted darkness")
@@ -334,7 +341,7 @@ extension StudioChatTests {
                 check(vm.project == original,"D10 one-step undo")
             }
         }
-        for invalid in ["color32 96 #AABBCC 32,40","alpha32 96 原色 32,40","alpha64 96 #AABBCC 32,40",
+        for invalid in ["color32 96 #AABBCC 32,40","alpha32 96 原色 32,40","alpha128 96 #AABBCC 32,40",
                         "color16 96 原色 1,2,0.2 3,4","alpha8 96,361,1 #AABBCC 2,2",
                         "dark16 96,10,0 #AABBCC 2,2","dark32 96 #AABBCC 3,4,nan"] {
             check(StudioBatchEdit.command("图像印章 星 印模 " + invalid) == nil,"D10 reject " + invalid)

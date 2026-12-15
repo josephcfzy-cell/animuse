@@ -172,8 +172,20 @@ struct MultiplaneControls: View {
                 Text("当前智能骨偏移使对焦距离超出镜头范围，请先减小拨杆偏移。")
                     .font(.caption).foregroundStyle(.orange)
             }
-            if let depth = vm.pose.depthPlanes, depth.sortsByOrigin {
-                Text("相机至原点 · " + metres(depth.orderDistance(layer.id)))
+            if ChildPlaneOrder.editable(layer,in:vm.project) {
+                Picker("组内排序", selection: Binding<ChildPlaneOrder?>(
+                    get:{ layer.childPlaneOrder },
+                    set:{ apply(.sortChildren(layer.id,$0), "组内排序 · " + layer.name) }
+                )) {
+                    Text("跟随工程").tag(nil as ChildPlaneOrder?)
+                    ForEach(ChildPlaneOrder.allCases, id: \.rawValue) { mode in
+                        Text(mode.title).tag(Optional(mode))
+                    }
+                }
+                .accessibilityIdentifier("depth.childPlaneOrder")
+            }
+            if let metresToEye = vm.pose.depthPlanes?.originDistance(layer.id) {
+                Text("相机至原点 · " + metres(metresToEye))
                     .monospacedDigit().foregroundStyle(Theme.secondary)
             }
             if let plane = vm.pose.depthPlanes?[layer.id] {

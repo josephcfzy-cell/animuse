@@ -140,6 +140,9 @@ extension AppModel {
         let text = qcFollowUp ?? prompt
         guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
         let immediate = ImmediateEditorCommand.parse(text, previous: inChat ? chatMessages : [])
+        // The synchronous clear checks portableMediaBusy, which includes both
+        // flags below. An existing operation was already refused at entry.
+        let clearingNow = immediate == .clearCanvas && !input.preview
         let epoch = documentEpoch, version = revision, playhead = currentTime, taskID = activeChatSessionID
         var answered = false
         if inChat {
@@ -147,10 +150,10 @@ extension AppModel {
             chatDraft = ""
             chatMessages.append(ChatMessage(role: .user, text: raw))
             if chatMessages.count > 60 { chatMessages.removeFirst(chatMessages.count - 60) }
-            chatBusy = true
+            chatBusy = !clearingNow
             showReplyCard = false
         } else {
-            isPlanning = true
+            isPlanning = !clearingNow
             savePlannerSettings()
         }
         defer {

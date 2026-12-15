@@ -88,7 +88,7 @@ enum StudioDirector: String, CaseIterable {
         case .laneText: return "target note lane, text replacement single line (1..1024 chars), explicit 改写注释 required."
         case .laneDetach: return "target exact lane, only on explicit 解除专用层. Removes controller settings or note, preserves underlying source."
         case .review: return "target timeline, from zero-based integer frame, text single line 1..512 UTF8 bytes. Local marker only, no submission, message, approval or credentials."
-        case .pin: return "target unique NEW pin (1–40 chars), switchTo local vector or static PNG, x,y rest coordinates ±100000, size radius 8..2048 must cover a point or grid. Max 8 overlay pins on PNG or skinned art, 3 on classic unbound vector skin. Use pin_field to start an overlay field on unbound art. Preserve painted and offset skin."
+        case .pin: return "Exact local vector/static PNG. No shape: legacy create, target NEW pin, switchTo layer, x,y rest pixels, size radius. Explicit shape: target layer, switchTo NEW pin for create or existing pin name/UUID on that layer. create x,y rest + value radius; optional hint overlay. move x,y absolute world at relative start seconds. radius value only. center x,y rest + value radius, keeps displacement keys. Static except move. Unique names 1–40 chars, coordinates ±100000, radius 8..2048 covering art. Up to 8 overlay pins or 3 classic. No deletion."
         case .movePin: return "target existing pin, x,y absolute position ±100000, timed strictly before clip end. Write initial and destination keys for motion."
         case .chain: return "target new chain prefix (1–40 chars), text='20,20 40,25 65,40' 2–17 world points, segment lengths 3..4096, coordinates ±100000. Creates one bone per segment, not a binding or IK constraint."
         case .brush: return "target layer, hint new (unique name) or append (local vector/active cel). Timed. shape freehand|blob|chisel|chalk|bristle|leaf|star|stamp|eraser (freehand creates an editable pressure centreline, 2+ samples, no angle/spacing/texture), text='x,y x,y' or all x,y,pressure triples (world px, 1–512 pts, pressure 0..1). size width 1..256, color #RRGGBB except eraser. Optional scaleX spacing 0.25..4, rotate ±360°, to integer seed 0..1e6. stamp only switchTo=64 digits 0..3 alpha mask. Eraser: append only; require user's exact layer/width/path."
@@ -133,7 +133,8 @@ enum StudioDirector: String, CaseIterable {
     }
 
     func timed(_ mode: String) -> Bool {
-        self == .bindOffset || self == .movePin || self == .brush || self == .bend || self == .curverAxis || (self == .unbend && mode == "key")
+        self == .bindOffset || self == .movePin || (self == .pin && mode == "move") ||
+            self == .brush || self == .bend || self == .curverAxis || (self == .unbend && mode == "key")
     }
 
     private struct Samples {
@@ -237,6 +238,22 @@ enum StudioDirector: String, CaseIterable {
             guard a.target == "timeline", StudioSuite.integer(a.from,0...20_735_999),
                   (try? ReviewDraftNote.clean(a.text)) == a.text else { return false }
             c.from = a.from; c.text = a.text
+        case .pin where !a.shape.isEmpty:
+            guard StudioSuite.numberOverrides[rawValue]?[a.shape] != nil,
+                  StudioSuite.validName(a.switchTo) else { return false }
+            c.shape = a.shape; c.switchTo = a.switchTo
+            if a.shape != "radius" {
+                guard abs(a.x) <= 100_000, abs(a.y) <= 100_000 else { return false }
+                c.x = a.x; c.y = a.y
+            }
+            if a.shape != "move" {
+                guard (8...2048).contains(a.value) else { return false }
+                c.value = a.value
+            }
+            if a.shape == "create" {
+                guard a.switchTo.count <= 40, a.hint.isEmpty || a.hint == "overlay" else { return false }
+                c.hint = a.hint
+            }
         case .pin, .movePin:
             guard abs(a.x) <= 100000, abs(a.y) <= 100000 else { return false }
             if self == .pin {
@@ -463,7 +480,23 @@ enum StudioDirector: String, CaseIterable {
                 _ = try ReviewDraftNote.add(to:&draft,frame:Int(a.from),text:a.text)
             case .pin, .movePin, .chain:
                 let edit: LocalRigTools.Edit
-                if self == .pin {
+                if self == .pin, !a.shape.isEmpty {
+                    // Explicit shapes address the owner first. Never infer that a
+                    // malformed legacy request meant the opposite addressing.
+                    guard let layer = existing else { return (t,"no unique layer") }
+                    if a.shape == "create" {
+                        edit = .pin(layer:layer.id,name:a.switchTo,center:Vec2(a.x,a.y),radius:a.value)
+                    } else {
+                        guard let pin = StudioActions.exactBone(a.switchTo,in:p),
+                              layer.boundBoneIDs.contains(pin.id) else { return (t,"bad pin owner") }
+                        switch a.shape {
+                        case "move": edit = .movePin(id:pin.id,time:t,position:Vec2(a.x,a.y))
+                        case "radius": edit = .resizePin(layer:layer.id,id:pin.id,radius:a.value)
+                        case "center": edit = .recenterPin(layer:layer.id,id:pin.id,center:Vec2(a.x,a.y),radius:a.value)
+                        default: return (t,"bad local_pin")
+                        }
+                    }
+                } else if self == .pin {
                     guard let art = StudioActions.exactLayer(a.switchTo,in:p) else { return (t,"no unique layer") }
                     edit = .pin(layer:art.id,name:a.target,center:Vec2(a.x,a.y),radius:a.size)
                 } else if self == .movePin {
@@ -473,8 +506,9 @@ enum StudioDirector: String, CaseIterable {
                     guard let sample = Samples(a.text,curve:false) else { return (t,"bad local_chain") }
                     edit = .chain(name:a.target,points:sample.points)
                 }
-                let ids = try LocalRigTools.apply(edit,in:&draft)
-                if self != .movePin {
+                let ids = try LocalRigTools.apply(edit,in:&draft,overlay:a.hint == "overlay")
+                if self == .pin, !a.shape.isEmpty { try ProjectFile.validate(draft) }
+                if self == .chain || (self == .pin && (a.shape.isEmpty || a.shape == "create")) {
                     let names = Set(p.bones.map { TargetResolver.normalize($0.name) })
                     guard !ids.isEmpty, ids.allSatisfy({ id in
                         guard let b = draft.bone(id) else { return false }
@@ -634,6 +668,14 @@ enum StudioDirector: String, CaseIterable {
         case .laneText: return "替换注释全文为：\n" + a.text
         case .laneDetach: return result == "note" ? "删除该注释和控制层" : "解除专用层控制，保留底层素材"
         case .review: return "第 \(index) 帧 · 仅添加工程标记，不会发送、审批或发布\n" + a.text
+        case .pin where !a.shape.isEmpty:
+            let pin = "图层 \(a.target) · 针骨 \(a.switchTo)"
+            switch a.shape {
+            case "move": return "\(pin) · 世界坐标 (\(a.x),\(a.y))"
+            case "radius": return "\(pin) · 调整半径为 \(a.value) px"
+            case "center": return "\(pin) · 重设中心 (\(a.x),\(a.y)) · 半径 \(a.value) px · 保留位移键，轨迹随中心平移"
+            default: return "\(pin) · 新建\(a.hint == "overlay" ? "叠加" : "")针骨 (\(a.x),\(a.y)) · 半径 \(a.value) px"
+            }
         case .pin: return "图层 \(a.switchTo) · 静止坐标 (\(a.x),\(a.y)) · 半径 \(a.size) px · 保留底层蒙皮与原稿"
         case .movePin: return "绝对位置 (\(a.x),\(a.y)) · 写入横纵两个关键帧"
         case .chain: return "生成 \(result) 节可编辑骨链，尚未绑稿或接入 IK\n" + a.text

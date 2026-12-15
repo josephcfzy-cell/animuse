@@ -13,12 +13,15 @@ import render  # noqa: E402
 
 root = Path(sys.argv[1]).resolve()
 red, blue = (255, 0, 0), (0, 0, 255)
-names = ("legacy", "parallel", "perspective", "pan", "pan3D", "group", "group3D")
+names = ("legacy", "parallel", "perspective", "pan", "pan3D", "group", "group3D",
+         "local", "local3D", "byZ", "byZ3D", "authored", "authored3D")
 errors = []
 
 
 def expected(name, frame):
-    if name == "legacy":
+    if name.startswith("authored"):
+        return blue
+    if name == "legacy" or name.startswith("byZ"):
         return red
     if name.startswith("pan"):
         return red if frame < 12 else blue
@@ -55,7 +58,7 @@ with sync_playwright() as pw:
             page.goto((root / f"{name}-{frame}.svg").as_uri())
             check(shot(), name, frame)
             browser_count += 1
-        if name not in ("perspective", "pan3D", "group3D"):
+        if name != "perspective" and not name.endswith("3D"):
             _, svg, _ = render.extract(path)
             for frame, raw in render.frames(path, svg, 384, 216, 1, [24,0,13,12,11,14,0]):
                 check(Image.frombytes("RGBA", (384,216), raw, "raw", "BGRA").convert("RGB"), name, frame)

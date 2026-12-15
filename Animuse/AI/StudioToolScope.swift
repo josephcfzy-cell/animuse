@@ -37,9 +37,6 @@ struct StudioToolScope: Equatable {
         if let path = lines.first(where: { $0.hasPrefix("- liquid_path:") || $0.hasPrefix("    - liquid_path:") }) {
             table["liquid_path"] = path
         }
-        if let pin = lines.first(where:{ $0.hasPrefix("- local_pin:") || $0.hasPrefix("    - local_pin:") }) {
-            table["local_pin"] = pin
-        }
         if let cage = lines.first(where:{ $0.hasPrefix("- cage_topology:") || $0.hasPrefix("    - cage_topology:") }) {
             table["cage_topology"] = cage
         }
@@ -134,8 +131,8 @@ struct StudioToolScope: Equatable {
             "scope": "ordered_document_edits_only", "requiresReview": true,
             "example": "仅用工具 " + id + "：说明编辑目标和参数"
         ]
-        if id == StudioDirector.shutter.rawValue {
-            fields["requiredNumbersByShape"] = ["layer": StudioSuite.requiredNumbers(id,mode:"layer").map(\.rawValue)]
+        if let overrides = StudioSuite.requiredNumbersByShape(id) {
+            fields["requiredNumbersByShape"] = overrides
         }
         return StudioInventory.json(fields)
     }
