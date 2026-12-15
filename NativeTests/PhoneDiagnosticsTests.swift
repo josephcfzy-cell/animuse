@@ -4,6 +4,35 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testCustomCageAndAgentReadback() throws {
+        var p = Project(name:"Custom cage")
+        p.duration = 2
+        let bounds = Rect(minX:20,minY:20,maxX:220,maxY:220)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))])
+        let layer = Layer(name:"Art",kind:.vector,art:art,bounds:bounds)
+        p.layers = [layer]
+        let text = "0.25,0.5 | 0,2,4 2,3,4 3,1,4 1,0,4"
+        var edit = ActionSpec()
+        edit.preset = "cage_topology"; edit.target = "Art"; edit.shape = "create"; edit.text = text
+        XCTAssertTrue(StudioSuite.valid(edit))
+        _ = StudioSuite.apply(edit,at:0,in:&p)
+        let mesh = try XCTUnwrap(p.layers[0].warpCage)
+        XCTAssertEqual(mesh.rest[4],Vec2(70,120))
+        XCTAssertEqual(mesh.triangles.count,12)
+        try p.setWarpCage(layerID:layer.id,columns:1,rows:1,vertex:4,offset:Vec2(15,10),time:1)
+        var stage = AnimationAgent.Stage(project:p,goal:"检查网格",at:0)
+        let call = try StudioToolCall(id:"cage",name:"inspect_cage",arguments:["target":"Art","time":1,"kind":"vertices","page":2])
+        let result = stage.read(call)
+        let rows = try XCTUnwrap(result["rows"] as? [[String:Any]])
+        XCTAssertEqual(rows.first?["evaluated"] as? [Double],[85,130])
+        XCTAssertEqual(stage.draft,p)
+        let saved = p
+        XCTAssertThrowsError(try p.createCustomWarpCage(layerID:layer.id,text:text))
+        XCTAssertEqual(p,saved)
+        XCTAssertThrowsError(try WarpCage.custom(bounds:bounds,text:"0.5,0.5 | 0,2,4 0,2,4"))
+        XCTAssertEqual(try ProjectFile.decode(JSONEncoder().encode(p)),p)
+    }
+
     func testLocalPinRecenteringPreservesDisplacementKeys() throws {
         var p = Project(name:"Pin center")
         p.duration = 2

@@ -40,6 +40,9 @@ struct StudioToolScope: Equatable {
         if let pin = lines.first(where:{ $0.hasPrefix("- local_pin:") || $0.hasPrefix("    - local_pin:") }) {
             table["local_pin"] = pin
         }
+        if let cage = lines.first(where:{ $0.hasPrefix("- cage_topology:") || $0.hasPrefix("    - cage_topology:") }) {
+            table["cage_topology"] = cage
+        }
         return table
     }()
 

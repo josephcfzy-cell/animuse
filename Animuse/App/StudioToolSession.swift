@@ -688,6 +688,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
+               ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_tool","Read a native action contract and prerequisites. Request page 1, then each remaining page before applying.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("apply_edit","Apply ONE described native action on the private project copy. JSON string must be a single ActionSpec with preset and all required fields. Return is the actual native receipt, not a prediction.",["action_json":["type":"string"]]),
@@ -701,6 +703,7 @@ enum AnimationAgent {
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
+    Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify with inspect_project after the final edit. Native receipt and structural validity are not artistic or pixel verification.
     Do not request file access, delete documents, publish, run scripts, activate hardware, buy anything, export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently. 
     """
@@ -971,6 +974,37 @@ enum AnimationAgent {
                 }
                 observed = true
                 return result
+            case "inspect_cage":
+                guard Set(a.keys) == Set(["target","time","kind","page"]),let p = page(a),
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(target,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                      let mesh = layer.warpCage,let kind = a["kind"] as? String,["vertices","faces"].contains(kind),
+                      let t = a["time"],let data = try? JSONSerialization.data(withJSONObject:[t]),
+                      let times = try? JSONDecoder().decode([Double].self,from:data),
+                      let time = times.first,time.isFinite,(0...draft.duration).contains(time),
+                      let key = mesh.sample(at:time),
+                      let field = try? WarpCageField(mesh,pose:Pose(project:draft,time:time))
+                else { return error("Specify a valid cage, clip time and page; the evaluated cage must not be folded.") }
+                let total = kind == "faces" ? mesh.triangles.count/3 : mesh.rest.count
+                let size = kind == "faces" ? 8 : 4
+                let indices = (0..<total).dropFirst((p-1)*size).prefix(size)
+                guard !indices.isEmpty || p == 1 else { return error("Cage page out of range.") }
+                let rows:[Object] = indices.map { i in
+                    if kind == "faces" {
+                        return ["index":i,"vertices":Array(mesh.triangles[(i*3)..<(i*3+3)])]
+                    }
+                    let rest = mesh.rest[i],control = key.controls[i],actual = field.positions[i]
+                    let bone = mesh.bones[i].flatMap { draft.bone($0) }
+                    let safe = bone.flatMap { AnimationAgent.safeLabel($0.name,keys:keys) }
+                    return ["index":i,"rest":[rest.x,rest.y],"control":[control.x,control.y],
+                            "evaluated":[actual.x,actual.y],"bound":bone != nil,
+                            "bone":safe ?? "", "bone_id":safe == nil ? "" : (bone?.id.uuidString ?? "")]
+                }
+                observed = true
+                return ["ok":true,"layer":layer.id.uuidString,"time":time,"kind":kind,"page":p,"page_size":size,
+                        "total":total,"vertices":mesh.rest.count,"faces":mesh.triangles.count/3,
+                        "rows":rows]
             case "find_tools":
                 guard Set(a.keys) == Set(["query","page"]),let p = page(a),let q = a["query"] as? String,
                       q.utf8.count <= 96 else { return error("Invalid search.") }

@@ -5,7 +5,7 @@ import Foundation
 enum StudioSuite {
     static let edits = StudioRegistry.operations.map(\.rawValue) + ["ink_stop", "ink_key", "ink_brush", "ink_edge", "ink_delete", "ink_clear",
                         "bone_parent", "ik_lock", "layer_transform_group", "layer_visible_group",
-                        "mesh_create", "mesh_adjust", "cast_demo", "vector_bucket", "vector_trim", "shape_stack", "local_pin"]
+                        "mesh_create", "mesh_adjust", "cast_demo", "vector_bucket", "vector_trim", "shape_stack", "local_pin", "cage_topology"]
     static let instructions = """
     Exact native edits, previewed before commit. Use target=exact document name (or explicit #ordinal), switchTo=other exact names; no aliases. All static unless marked timed; never assume a missing shape/anchor is zero. Unused fields stay at their defaults.
     \(StudioRegistry.instructions)
@@ -14,6 +14,7 @@ enum StudioSuite {
     - shape_stack: target vector layer, switchTo comma-separated distinct zero-based shape indices OR a comma list of distinct shapeIndex:anchorCommandIndex pairs covering every logical anchor of each chosen shape (closing seam repeats first; no handles). Never mix forms or infer partial paths. shape forward|backward (one step)|front|back|neighbors (stable grouping at rear selected slot). Include entire liquid clusters, never partial. Static changes source indices. hint key with start seconds creates a held painter-order key without changing source indices. shape removeKey with start and no selection only deletes that exact depth key.
     - vector_bucket: target vector layer, x,y explicitly given target-local seed, color #RRGGBB, value gap 0..16 px. shape omitted = local trace, vector = snapshot exact curves, linked = live fill on one side of a directed straight divider (including consecutive collinear segments) crossing a stroked unfilled convex curve or simple straight-sided concave contour exactly twice (联动填色 线稿 40,70 #FBAA32), bake = explicitly freeze the selected linked fill on unanimated art (固定填色 线稿 40,70, omit color). linked and bake require value=0. Never substitute static trace for linked. visible = trace all visible vector outlines, canvas = trace the current rendered frame on device, recolor = top solid fill only, swatch = all matching solids IN THIS LAYER; recolor/swatch require value 0. Always match requested scope, seed and color; only use canvas when explicitly asked.
     - vector_trim: target vector line layer, shape tail (remove a dangling end), cut (remove span between two junctions), weld (join an open end or split a crossing). Only at explicit local x,y and value tolerance 0.5..16 px. Static, changes topology. Never guess or retry a different position.
+    - cage_topology: create a new custom triangle cage on exact vector/static PNG layer with no existing cage. shape=create, text="0.5,0.5 | 0,2,4 2,3,4 3,1,4 1,0,4" (normalized interior u,v pairs strictly inside (0,1); then oriented triangle indices; 0 top-left,1 top-right,2 bottom-left,3 bottom-right, added points from 4). Complete rectangular disc, no holes, no external files. Static. Existing cage must not be replaced. Inspect before editing. 
     - local_pin: target exact vector/static bitmap layer, shape create|move|radius|center. switchTo new unique pin name for create, exact existing pin name/UUID otherwise. create uses x,y rest-space design pixels and value radius 8..2048, hint overlay optional to preserve ordinary skin (recommended). move uses x,y absolute world position at relative start seconds. radius uses value only. center uses x,y rest-space design pixels and value radius; keeps original displacement keys, shifts absolute pin trajectory. All except move static. No deletion. Inspect target and pin before editing.
     - bone_parent: timed, target bone, shape switch with switchTo=new parent bone, world to detach or remove to delete an exact switch. shape batch for atomic simultaneous switches: target=first child UUID, switchTo=comma-separated childUUID=parentUUID or childUUID=world pairs (2..16 distinct children; first child must equal target). All use the same time, final graph must be acyclic, no internal IK chain split. ik_lock: target bone, shape lock|unlock rotation in IK (not FK).
     - layer_transform_group: timed, target primary pivot layer, switchTo comma-separated 1..63 OTHER distinct layers. moveX,moveY world px, rotate ±360 degrees, scaleX uniform 0.05..20. Do not repeat primary. For an explicitly requested marquee instead: shape crossing (相交框选图层) or inside (全含框选图层), required x,y and from,to as opposite design-stage corners in px, target must be hit, omit switchTo. Use only the user’s rectangle and transformation; no guessed coordinates. layer_visible_group: same selection, static hint show|hide.
@@ -67,6 +68,7 @@ enum StudioSuite {
         case "ink_clear": return [.from]
         case "mesh_create": return [.from, .to, .x, .y, .rotate, .size, .value]
         case "mesh_adjust": return [.value]
+        case "cage_topology": return "创建自定义三角拓扑 · \(fallback) 个控制点"
         case "local_pin":
             return mode == "move" ? [.x,.y] : mode == "radius" ? [.value] : [.x,.y,.value]
         case "vector_bucket", "vector_trim": return [.x, .y, .value]
@@ -175,6 +177,10 @@ enum StudioSuite {
             guard VectorTrim.Mode(rawValue:a.shape) != nil, abs(a.x) <= 1e6, abs(a.y) <= 1e6,
                   (0.5...16).contains(a.value) else { return false }
             c.x = a.x; c.y = a.y; c.value = a.value; c.shape = a.shape
+        case "cage_topology":
+            guard a.shape == "create",a.text.utf8.count <= 1600,
+                  (try? WarpCage.custom(bounds:Rect(minX:0,minY:0,maxX:1000,maxY:1000),text:a.text)) != nil else { return false }
+            c.shape = a.shape; c.text = a.text
         case "local_pin":
             guard ["create","move","radius","center"].contains(a.shape),validName(a.switchTo) else { return false }
             c.shape = a.shape; c.switchTo = a.switchTo
@@ -322,6 +328,11 @@ enum StudioSuite {
                 guard let l = StudioActions.exactLayer(a.target,in:p), let mode = VectorTrim.Mode(rawValue:a.shape)
                 else { return (t,failure) }
                 detail = String(try VectorTrim.apply(layerID:l.id,seed:Vec2(a.x,a.y),tolerance:a.value,mode:mode,in:&draft))
+            case "cage_topology":
+                failure = "bad custom cage"
+                guard let layer = StudioActions.exactLayer(a.target,in:p) else { return (t,"no unique layer") }
+                try draft.createCustomWarpCage(layerID:layer.id,text:a.text,time:t)
+                detail = String(draft.layer(layer.id)?.warpCage?.rest.count ?? 0)
             case "local_pin":
                 failure = "bad local pin"
                 guard let layer = StudioActions.exactLayer(a.target,in:p) else { return (t,"no unique layer") }

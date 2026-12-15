@@ -304,6 +304,17 @@ extension Project {
         layers[slot] = layer
     }
 
+    mutating func createCustomWarpCage(layerID:UUID, text:String, time:Double = 0) throws {
+        let slot = try curverLayerIndex(layerID)
+        // Never discard an existing cage's keys, pins or bindings.
+        guard layers[slot].warpCage == nil else { throw WarpCageError.owned }
+        let mesh = try WarpCage.custom(bounds:layers[slot].bounds,text:text)
+        var draft = self
+        try draft.installWarpCage(layerID:layerID,mesh:mesh,at:time)
+        try ProjectFile.validate(draft)
+        self = draft
+    }
+
     mutating func splitWarpCage(layerID:UUID, face:Int, u:Double, v:Double, time:Double = 0) throws {
         let slot = try curverLayerIndex(layerID)
         guard var mesh = layers[slot].warpCage else { throw WarpCageError.topology }

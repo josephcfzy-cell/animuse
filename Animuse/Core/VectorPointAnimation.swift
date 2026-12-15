@@ -2829,6 +2829,37 @@ struct WarpCage: Codable, Hashable {
         keys = [.init(time:0,controls:rest,easing:.easeInOut,hold:false)]
     }
 
+    /// Explicit custom interior topology, anchored by the four existing
+    /// rectangular perimeter corners in row-major order. Input vertices
+    /// are normalized (0,1) coordinates; no files or arbitrary SVG parsing.
+    static func custom(bounds:Rect,text:String) throws -> WarpCage {
+        guard text.utf8.count <= 32_768 else { throw WarpCageError.complex }
+        let parts = text.split(separator:"|",omittingEmptySubsequences:false)
+        guard parts.count == 2 else { throw WarpCageError.topology }
+        let vertices = parts[0].split(whereSeparator:{ $0.isWhitespace })
+        let faces = parts[1].split(whereSeparator:{ $0.isWhitespace })
+        guard (1...508).contains(vertices.count), (1...1024).contains(faces.count) else { throw WarpCageError.complex }
+        var mesh = try WarpCage(bounds:bounds,columns:1,rows:1)
+        for token in vertices {
+            let pair = token.split(separator:",",omittingEmptySubsequences:false)
+            guard pair.count == 2,let u = Double(pair[0]),let v = Double(pair[1]),
+                  u.isFinite,v.isFinite,u > 0,u < 1,v > 0,v < 1 else { throw WarpCageError.vertex }
+            mesh.rest.append(Vec2(bounds.minX+u*bounds.width,bounds.minY+v*bounds.height))
+            mesh.bones.append(nil)
+        }
+        mesh.triangles = []
+        for token in faces {
+            let triple = token.split(separator:",",omittingEmptySubsequences:false)
+            guard triple.count == 3 else { throw WarpCageError.topology }
+            let ids = triple.compactMap { Int($0) }
+            guard ids.count == 3,Set(ids).count == 3,ids.allSatisfy(mesh.rest.indices.contains) else { throw WarpCageError.topology }
+            mesh.triangles += ids
+        }
+        mesh.keys = [.init(time:0,controls:mesh.rest,easing:.easeInOut,hold:false)]
+        try mesh.validate(boneIDs:[])
+        return mesh
+    }
+
     private static func valid(_ b:Rect, _ c:Int, _ r:Int) -> Bool {
         (1...16).contains(c) && (1...16).contains(r) && b.width > 0.001 && b.height > 0.001 &&
             VectorPointAnimation.valid(Vec2(b.minX,b.minY)) && VectorPointAnimation.valid(Vec2(b.maxX,b.maxY))
