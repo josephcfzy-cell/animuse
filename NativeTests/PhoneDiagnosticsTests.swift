@@ -4,6 +4,36 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentInspectsLinkedFillAtRequestedTime() throws {
+        var project = Project(name:"Live fill inspection")
+        project.duration = 2
+        let rim = VectorShape(fillHex:"#00000000",strokeHex:"#000000",strokeWidth:2,
+                              commands:Shapes.rect(Rect(minX:20,minY:20,maxX:120,maxY:120)))
+        let divider = VectorShape(fillHex:"#00000000",strokeHex:"#000000",strokeWidth:2,
+                                  commands:[.move(Vec2(70,0)),.line(Vec2(70,70)),.line(Vec2(70,140))])
+        let art = VectorArt(shapes:[rim,divider])
+        let layer = Layer(name:"Contour",kind:.vector,art:art,bounds:art.bounds)
+        project.layers = [layer]
+        _ = try VectorBucket.apply(layerID:layer.id,seed:Vec2(40,70),gap:0,color:"#FF8800",mode:.linked,in:&project)
+        let slot = try XCTUnwrap(project.layers[0].art?.shapes.firstIndex { $0.bucketRole == .divider })
+        try project.layers[0].keyPoint(PointRef(shape:slot,command:1,role:.anchor),to:Vec2(90,70),at:1)
+        var stage = AnimationAgent.Stage(project:project,goal:"检查联动色块",at:0)
+        let first = try StudioToolCall(id:"bucket0",name:"inspect_bucket",
+              arguments:["target":"Contour","time":0,"page":1,"x":40,"y":70])
+        let firstResult = stage.read(first)
+        let hit = try XCTUnwrap(firstResult["seed"] as? [String:Any])
+        XCTAssertEqual(hit["solid_hit"] as? Bool,true)
+        XCTAssertEqual(hit["color"] as? String,"#FF8800")
+        let later = try StudioToolCall(id:"bucket1",name:"inspect_bucket",
+              arguments:["target":"Contour","time":1,"page":1,"x":40,"y":70])
+        let laterResult = stage.read(later)
+        let slots = try XCTUnwrap(laterResult["slots"] as? [[String:Any]])
+        let paint = try XCTUnwrap(slots.first(where: { ($0["generated"] as? Bool) == true }))
+        XCTAssertEqual(paint["active"] as? Bool,false)
+        XCTAssertEqual(paint["commands"] as? Int,0)
+        XCTAssertEqual(stage.draft,project)
+    }
+
     func testAgentBrushUsesNativePressureGeometry() throws {
         var p = Project(name:"Pressure stroke")
         p.duration = 2
