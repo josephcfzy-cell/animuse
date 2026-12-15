@@ -68,7 +68,7 @@ struct RigSetsSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .tint(Theme.accent)
     }
 

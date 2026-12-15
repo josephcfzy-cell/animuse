@@ -20,15 +20,26 @@ final class PhoneDiagnosticsTests: XCTestCase {
         XCTAssertNil(ImmediateEditorCommand.parse("3", previous: previous))
     }
 
+    func testAppearanceModes() {
+        XCTAssertEqual(AnimuseAppearance.dark.colorScheme, .dark)
+        XCTAssertEqual(AnimuseAppearance.light.colorScheme, .light)
+        XCTAssertNil(AnimuseAppearance.system.colorScheme)
+        XCTAssertEqual(AnimuseAppearance.allCases.count, 3)
+    }
+
     func testMonochromeInterfaceAccent() throws {
         for hex in ["#5AC8FA", "#FF9F0A", "#000000", "#FFFFFF"] {
             let color = UIColor(Theme.monochromeAccent(hex))
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            XCTAssertTrue(color.getRed(&r, green: &g, blue: &b, alpha: &a))
-            XCTAssertEqual(r, g, accuracy: 0.002)
-            XCTAssertEqual(g, b, accuracy: 0.002)
-            XCTAssertGreaterThanOrEqual(r, 0.719)
-            XCTAssertEqual(a, 1, accuracy: 0.002)
+            for style in [UIUserInterfaceStyle.dark, .light] {
+                let resolved = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                XCTAssertTrue(resolved.getRed(&r, green: &g, blue: &b, alpha: &a))
+                XCTAssertEqual(r, g, accuracy: 0.002)
+                XCTAssertEqual(g, b, accuracy: 0.002)
+                if style == .dark { XCTAssertGreaterThanOrEqual(r, 0.718) }
+                else { XCTAssertLessThanOrEqual(r, 0.282) }
+                XCTAssertEqual(a, 1, accuracy: 0.002)
+            }
         }
     }
 

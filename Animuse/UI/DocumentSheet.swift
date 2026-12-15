@@ -185,7 +185,7 @@ struct DocumentSheet: View {
                 Button("取消", role: .cancel) { renameTarget = nil }
             }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 
     @State private var renameText = ""

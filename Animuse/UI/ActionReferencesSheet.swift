@@ -100,7 +100,7 @@ struct ActionReferencesSheet: View {
                 Button("好", role: .cancel) {}
             } message: { Text(message) }
         }
-        .preferredColorScheme(.dark).tint(Theme.accent)
+        .animuseAppearance().tint(Theme.accent)
         .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         .sheet(isPresented:Binding(get:{cycleID != nil},set:{if !$0 {cycleID=nil}})) {
             if let cycleID { ActionCycleSheet(actionID:cycleID).environmentObject(vm) }

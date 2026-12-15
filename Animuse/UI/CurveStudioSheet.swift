@@ -125,7 +125,7 @@ struct CurveStudioSheet: View {
             }
         }
         .interactiveDismissDisabled(draft.state.project != draft.baseline)
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .presentationDetents([.large])
     }
 

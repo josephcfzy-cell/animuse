@@ -1,40 +1,100 @@
 import SwiftUI
 
+/// A device-local appearance choice, independent of document colors.
+enum AnimuseAppearance: String, CaseIterable, Identifiable {
+    static let storageKey = "animuse.appearance"
+    case dark, light, system
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .dark: return "深色"
+        case .light: return "浅色"
+        case .system: return "跟随系统"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .dark: return "moon.fill"
+        case .light: return "sun.max"
+        case .system: return "circle.lefthalf.filled"
+        }
+    }
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return nil
+        }
+    }
+}
+
+/// Each presentation boundary reads the same preference. System mode leaves
+/// the appearance unset, so live iOS appearance changes propagate normally.
+private struct AnimuseAppearanceModifier: ViewModifier {
+    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
+
+    func body(content: Content) -> some View {
+        content.preferredColorScheme(appearance.colorScheme)
+    }
+}
+
 enum Theme {
-    // Neutral chrome only. Project artwork, swatches, editorial labels and
-    // technical color overlays remain true to their original colors.
-    static let background = Color(hex: 0x090909)
-    static let panel = Color(hex: 0x141414)
-    static let card = Color(hex: 0x202020)
-    static let cardHighlight = Color(hex: 0x303030)
-    static let accent = Color(hex: 0xF4F4F4)
-    static let blue = Color(hex: 0xD2D2D2)
-    static let green = Color(hex: 0xE5E5E5)
-    static let red = Color(hex: 0xFF6961) // explicit destructive/error cue
-    static let purple = Color(hex: 0xC4C4C4)
-    static let text = Color(hex: 0xF5F5F5)
-    static let secondary = Color(hex: 0xB3B3B3)
-    static let stroke = Color.white.opacity(0.13)
-    static let playhead = Color.white
+    // Dynamic UIColor providers resolve against each window's own traits.
+    // Never gray out project artwork, swatches or technical color overlays.
+    private static func uiRGB(_ hex: UInt32) -> UIColor {
+        UIColor(red: CGFloat((hex >> 16) & 255) / 255,
+                green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    static func adaptive(dark: UInt32, light: UInt32) -> Color {
+        let darkColor = uiRGB(dark), lightColor = uiRGB(light)
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? darkColor : lightColor
+        })
+    }
+
+    static let background = adaptive(dark: 0x090909, light: 0xF4F4F4)
+    static let panel = adaptive(dark: 0x141414, light: 0xEAEAEA)
+    static let card = adaptive(dark: 0x202020, light: 0xFFFFFF)
+    static let cardHighlight = adaptive(dark: 0x303030, light: 0xDCDCDC)
+    static let accent = adaptive(dark: 0xF4F4F4, light: 0x171717)
+    static let onAccent = adaptive(dark: 0x111111, light: 0xFFFFFF)
+    static let blue = adaptive(dark: 0xD2D2D2, light: 0x3F3F3F)
+    static let green = adaptive(dark: 0xE5E5E5, light: 0x303030)
+    static let red = adaptive(dark: 0xFF6961, light: 0xB42318)
+    static let purple = adaptive(dark: 0xC4C4C4, light: 0x525252)
+    static let text = adaptive(dark: 0xF5F5F5, light: 0x141414)
+    static let secondary = adaptive(dark: 0xB3B3B3, light: 0x626262)
+    static let stroke = text.opacity(0.15)
+    static let playhead = accent
+    static let checkerBase = adaptive(dark: 0x333333, light: 0xDADADA)
+    static let checkerHighlight = adaptive(dark: 0x424242, light: 0xEEEEEE)
 
     static let workspaceBackdrop = LinearGradient(
-        colors: [Color(hex: 0x1C1C1C), background, Color(hex: 0x101010)],
+        colors: [adaptive(dark: 0x1C1C1C, light: 0xFFFFFF), background,
+                 adaptive(dark: 0x101010, light: 0xEAEAEA)],
         startPoint: .topLeading, endPoint: .bottomTrailing)
 
     static let panelBackdrop = LinearGradient(
-        colors: [Color(hex: 0x1E1E1E), panel],
+        colors: [adaptive(dark: 0x1E1E1E, light: 0xFFFFFF), panel],
         startPoint: .topLeading, endPoint: .bottomTrailing)
 
     static let glassRim = LinearGradient(
-        colors: [.white.opacity(0.30), .white.opacity(0.07), .white.opacity(0.17)],
+        colors: [adaptive(dark: 0xFFFFFF, light: 0xFFFFFF).opacity(0.72),
+                 text.opacity(0.07), text.opacity(0.17)],
         startPoint: .topLeading, endPoint: .bottomTrailing)
 
-    // Existing Live Config files are still valid. Convert only the interface
-    // accent to neutral luminance; never transform colors in the project.
+    // Data-only live tint remains neutral and legible in both modes.
     static func monochromeAccent(_ hex: String) -> Color {
         let c = HexColor.parse(hex)
-        let level = max(0.72, min(1.0, 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b))
-        return Color(red: level, green: level, blue: level)
+        let luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+        let darkLevel = max(0.72, min(1.0, luminance))
+        let lightLevel = max(0.06, min(0.28, 1 - luminance))
+        let darkRGB = UInt32((darkLevel * 255).rounded()) * 0x010101
+        let lightRGB = UInt32((lightLevel * 255).rounded()) * 0x010101
+        return adaptive(dark: darkRGB, light: lightRGB)
     }
 
     static func bone(_ hex: String) -> Color {
@@ -57,7 +117,7 @@ private struct AnimuseGlassSurface: ViewModifier {
 
     private var solidBackground: some View {
         shape.fill(Theme.card)
-            .overlay(shape.strokeBorder(Color.white.opacity(contrast == .increased ? 0.52 : 0.18)))
+            .overlay(shape.strokeBorder(Theme.text.opacity(contrast == .increased ? 0.52 : 0.18)))
             .allowsHitTesting(false)
     }
 
@@ -99,6 +159,8 @@ private struct AnimuseGlassSurface: ViewModifier {
 }
 
 extension View {
+    func animuseAppearance() -> some View { modifier(AnimuseAppearanceModifier()) }
+
     /// Apply after sizing and padding. Use on control groups, not on the artwork.
     func animuseGlass(cornerRadius: CGFloat = 22) -> some View {
         modifier(AnimuseGlassSurface(cornerRadius: cornerRadius))
@@ -211,7 +273,7 @@ struct Chip: View {
                 Text(text).font(.caption)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .foregroundStyle(selected ? Color.black : Theme.text)
+            .foregroundStyle(selected ? Theme.onAccent : Theme.text)
             .background(Capsule().fill(selected ? Theme.accent : Theme.card))
             .overlay(Capsule().strokeBorder(selected ? Theme.accent : Theme.stroke, lineWidth: 1))
         }
@@ -236,7 +298,7 @@ struct Checkerboard: View {
         Canvas { ctx, size in
             // Two fills instead of a separate drawing operation per square.
             let tile: CGFloat = 12
-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.20)))
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Theme.checkerBase))
             var highlights = Path()
             var offset: CGFloat = 0
             for y in stride(from: CGFloat.zero, to: size.height, by: tile) {
@@ -245,7 +307,7 @@ struct Checkerboard: View {
                 }
                 offset = tile - offset
             }
-            ctx.fill(highlights, with: .color(Color(white: 0.26)))
+            ctx.fill(highlights, with: .color(Theme.checkerHighlight))
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

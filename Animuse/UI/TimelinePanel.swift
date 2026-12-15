@@ -497,7 +497,7 @@ struct TimelinePanel: View {
                     }
                     Button("完成") { showCurve = false }
                 }
-                .padding().preferredColorScheme(.dark).presentationDetents([.height(420)])
+                .padding().animuseAppearance().presentationDetents([.height(420)])
             }
     }
 

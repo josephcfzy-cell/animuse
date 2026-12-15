@@ -46,6 +46,6 @@ struct OnboardingSheet: View {
             .padding(.bottom, 30)
         }
         .background(Theme.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 }

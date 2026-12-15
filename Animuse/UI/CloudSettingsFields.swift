@@ -39,7 +39,7 @@ struct SelectedChipStyle: PrimitiveButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         if selected {
-            BorderedProminentButtonStyle().makeBody(configuration: configuration).foregroundStyle(Color.black)
+            BorderedProminentButtonStyle().makeBody(configuration: configuration).foregroundStyle(Theme.onAccent)
         } else {
             BorderedButtonStyle().makeBody(configuration: configuration).foregroundStyle(Theme.text)
         }

@@ -106,7 +106,7 @@ struct MiMoVoiceSettings: View {
     @ViewBuilder private var observedSettings: some View {
         settingsScreen
         .tint(Theme.accent)
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .interactiveDismissDisabled(dirty || running)
         .onAppear {
             voice = vm.miMoVoice

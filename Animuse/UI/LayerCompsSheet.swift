@@ -61,7 +61,7 @@ struct LayerCompsSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .tint(Theme.accent)
         .onChange(of: vm.documentEpoch) { _, _ in dismiss() }
     }

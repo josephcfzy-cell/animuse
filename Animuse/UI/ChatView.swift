@@ -556,7 +556,7 @@ struct ChatView: View {
             Button { sendFromComposer(vm.chatDraft) } label: {
                 Image(systemName: "arrow.up")
                     .font(.body.bold())
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Theme.onAccent)
                     .frame(width: 44, height: 44)
                     .background(Theme.accent, in: Circle())
             }
@@ -840,19 +840,34 @@ private struct AgentMoviePlayer: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { player?.pause() } }
         .onDisappear { player?.pause(); player = nil }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 }
 
 /// Settings and project history are secondary to the shared conversation.
 struct ChatSettingsSheet: View {
     @State private var miMoSettings = false
+    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("主题", selection: $appearance) {
+                        ForEach(AnimuseAppearance.allCases) { choice in
+                            Label(choice.title, systemImage: choice.symbol).tag(choice)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("settings.appearance")
+                } header: {
+                    Text("外观")
+                } footer: {
+                    Text("跟随系统时，自动使用 iPhone 或 iPad 的当前外观。主题不会改变动画作品的颜色。")
+                }
+                .listRowBackground(Theme.card)
                 Section {
                     Picker("大脑", selection: $vm.plannerKind) {
                         if OnDevicePlannerSupport.available { Text("端侧模型（离线、免费）").tag(PlannerKind.onDevice) }
@@ -918,7 +933,7 @@ struct ChatSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 }
 
@@ -947,7 +962,7 @@ private struct ChatTaskSheet: View {
                     }
                 }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .alert("重命名任务", isPresented: showing($renaming), presenting: renaming) { id in
             TextField("任务名称", text: $name).accessibilityIdentifier("chat.task.name")
             Button("保存") {
@@ -1230,7 +1245,7 @@ private struct SplitChatTranscript<Controls: View>: View {
                 }
                 Text(message.text)
                     .font(.body)
-                    .foregroundStyle(user ? Color.black : Theme.text)
+                    .foregroundStyle(user ? Theme.onAccent : Theme.text)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -1282,7 +1297,7 @@ struct ChatLogSheet: View {
                         HStack {
                             if message.role == .user { Spacer(minLength: 40) }
                             Text(message.text).font(.subheadline)
-                                .foregroundStyle(message.role == .user ? .black : Theme.text)
+                                .foregroundStyle(message.role == .user ? Theme.onAccent : Theme.text)
                                 .padding(.horizontal, 13).padding(.vertical, 9)
                                 .background(message.role == .user ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.card),
                                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1314,6 +1329,6 @@ struct ChatLogSheet: View {
                 Text("将重置任务名称，删除本任务的对话、草稿和上下文。画布和其他任务不受影响。")
             }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 }

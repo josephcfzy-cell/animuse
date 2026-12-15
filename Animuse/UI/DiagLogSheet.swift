@@ -18,7 +18,7 @@ struct DiagLogSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { actions }
         }
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
     }
 
     private var list: some View {

@@ -29,7 +29,7 @@ struct WindowRoot: View {
     var body: some View {
         ChatView()
             .environmentObject(model)
-            .preferredColorScheme(.dark)
+            .animuseAppearance()
             .onReceive(NotificationCenter.default.publisher(for: AppModel.miMoSettingsDidChange)) { _ in
                 model.objectWillChange.send()
             }

@@ -108,7 +108,7 @@ struct ShortFilmSheet: View {
             .toolbar { controls }
         }
         .tint(Theme.accent)
-        .preferredColorScheme(.dark)
+        .animuseAppearance()
         .interactiveDismissDisabled(busy || unsaved)
     }
 
@@ -253,7 +253,7 @@ struct ShortFilmSheet: View {
         Button(action: action) {
             Label(text, systemImage: icon)
                 .font(.headline)
-                .foregroundStyle(Color.black)
+                .foregroundStyle(Theme.onAccent)
                 .frame(maxWidth: .infinity, minHeight: 36)
         }
         .buttonStyle(.borderedProminent)

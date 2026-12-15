@@ -79,7 +79,7 @@ struct DirectorSheet:View {
                 Button("继续制作",role:.cancel) {}
             }
         }
-        .preferredColorScheme(.dark).tint(Theme.accent)
+        .animuseAppearance().tint(Theme.accent)
         .interactiveDismissDisabled(busy || board != nil || brief != request.brief)
         .onAppear {
             guard !started else { return }
