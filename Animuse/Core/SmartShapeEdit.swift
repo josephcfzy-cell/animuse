@@ -130,7 +130,7 @@ extension Project {
             guard let l = layer(target), property.canRecord(on:l,scope:scope) else { throw SmartDialError.paintAddress }
         }
         if let problem = property.optic?.issue(camera.multiplane) { throw problem }
-        if property.isPaint && scope == nil {
+        if (property.isPaint || property.isEffect) && scope == nil {
             guard let layer = layer(target), property.canRecord(on:layer) else { throw SmartDialError.channel }
         }
         if property == .boneRotation, let target,

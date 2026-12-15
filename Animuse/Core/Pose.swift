@@ -50,6 +50,16 @@ public struct Pose {
     private(set) var pathSamples = [UUID: PathSample]()
     private(set) var pathBends = [UUID: PathBend]()
 
+    /// Same evaluated effect values for Metal, standalone SVG and HTML.
+    /// The timeline's base effect keys remain editable, as do the dial stops.
+    func evaluatedEffects(_ layer:Layer) -> LayerEffects {
+        let source = layerAt(layer.id) ?? layer
+        let time = source.holdLocalShutter == true ? (project.camera.exposureFrameTime ?? self.time) : self.time
+        let base = source.effectSettings.sampled(at:time)
+        guard source.hasSmartEffects else { return base }
+        return base.applyingSmartEffects(SmartChannelTrack.sample(source.smartChannels,rotations:dialRotations))
+    }
+
     public init(project source:Project,time t:Double) {
         self.init(project:source,time:t,applySubjectCamera:true)
     }

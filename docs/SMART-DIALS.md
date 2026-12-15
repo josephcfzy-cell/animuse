@@ -116,3 +116,7 @@ Swift 5 兼容模式；像素检查还需要 Python、NumPy、Pillow、Node 和 
     python3 -B SmartShapeTests/paint_pixels.py "$PWD/out-craft/R13"
 
 控制器测试使用生产对话方法和本地语法，另以预设 JSON 检查带类型的模型输入。未发出网络请求，不表示在线模型判断准确率。
+
+## 实时图层效果拨杆（对齐 R13，本轮待验）
+
+新增 `effectBlur`、`effectGlowRadius`、`effectOutlineWidth`、`effectShadowBlur`、`effectShadowX`、`effectShadowY`。独立未绑骨矢量、位图和文字层可用智能骨角度叠加控制，保留基础效果、原关键帧和所有正负拨杆，实时采样，Metal 与独立 SVG、HTML 共用求值。发光、描边及阴影需先启用；模糊可从零开始。效果半径、偏移有界，保留固定纹理预留空间。不支持带蒙皮网格、关节补片、三维投影网格及任意其他效果属性。例：`智能骨通道 主角 驱动 表情 角度60 效果模糊 增量12`。Agent 使用既有 smart_channel 契约。NativeTests/SmartShapeAcceptanceTests.swift 新增实际像素变化及回读用例，尚未运行 Apple 验收。

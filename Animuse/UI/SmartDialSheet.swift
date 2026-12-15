@@ -21,6 +21,7 @@ private extension SmartProperty {
         case .cameraZoom: return "相机 · 变焦"
         default:
             if let optic { return "相机 · " + optic.title }
+            if let effectTitle { return "图层效果 · " + effectTitle }
             return "画稿 · " + (paintTitle ?? rawValue)
         }
     }

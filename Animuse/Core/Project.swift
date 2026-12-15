@@ -1368,7 +1368,7 @@ public struct Layer: Codable, Hashable, Identifiable {
 
     public var isRenderable: Bool { kind == .image || kind == .vector || kind == .text || kind == .particle }
     public var isContainer: Bool { (kind == .group && stageLane == nil) || kind == .switchLayer }
-    public var effectSettings: LayerEffects { effects ?? LayerEffects() }
+    public var effectSettings: LayerEffects { (effects ?? LayerEffects()).reservingSmartEffects(smartChannels) }
 
     /// Identity of the *visual content* (ignores animation, visibility and names) so the GPU cache
     /// is not rebuilt while the user is only keyframing.

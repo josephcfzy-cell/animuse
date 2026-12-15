@@ -4,6 +4,44 @@ import XCTest
 /// Must run against a Metal-capable Apple destination. This is intentionally
 /// separate from the CPU/HTML and standalone SVG evidence.
 final class SmartShapeAcceptanceTests: XCTestCase {
+    func testLiveSmartEffectsPreserveAuthoredKeys() throws {
+        var p = Project(name:"Live effect dials")
+        p.duration = 2; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 192
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:80,minY:60,maxX:180,maxY:120)))])
+        var layer = Layer(name:"Tile",kind:.vector,art:art,bounds:art.bounds)
+        var fx = LayerEffects(); fx.glow = true; fx.glowRadius = 4
+        fx.shadow = true; fx.shadowOffset = Vec2(2,3); fx.outline = true; fx.outlineWidth = 2
+        layer.effects = fx
+        let driver = Bone(name:"FX dial"), second = Bone(name:"FX trim")
+        p.layers = [layer]; p.bones = [driver,second]
+        for (property,delta) in [(SmartProperty.effectBlur,12.0),(.effectGlowRadius,20),(.effectOutlineWidth,8),(.effectShadowBlur,16),(.effectShadowX,30),(.effectShadowY,-20)] {
+            try p.setSmartChannel(target:layer.id,driver:driver.id,property:property,angle:60,delta:delta)
+        }
+        try p.setSmartChannel(target:layer.id,driver:second.id,property:.effectBlur,angle:60,delta:4)
+        try p.keySmartDriver(driver:driver.id,angle:0,time:0)
+        try p.keySmartDriver(driver:driver.id,angle:60,time:2)
+        try p.keySmartDriver(driver:second.id,angle:60,time:2)
+        let decoded = try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(decoded,p)
+        XCTAssertEqual(decoded.layer(layer.id)?.effects,fx)
+        let neutral = Pose(project:decoded,time:0).evaluatedEffects(layer)
+        let peak = Pose(project:decoded,time:2).evaluatedEffects(layer)
+        XCTAssertEqual(neutral.blur,0,accuracy:0.001)
+        XCTAssertEqual(peak.blur,16,accuracy:0.001)
+        XCTAssertEqual(peak.glowRadius,24,accuracy:0.001)
+        XCTAssertEqual(peak.outlineWidth,10,accuracy:0.001)
+        XCTAssertEqual(peak.shadowBlur,28,accuracy:0.001)
+        XCTAssertEqual(peak.shadowOffset.x,32,accuracy:0.001)
+        XCTAssertEqual(peak.shadowOffset.y,-17,accuracy:0.001)
+        XCTAssertEqual(neutral.padding,peak.padding,accuracy:0.001)
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:decoded)
+        let first = try XCTUnwrap(renderer.renderBGRA(project:decoded,time:0,width:320,height:192))
+        let last = try XCTUnwrap(renderer.renderBGRA(project:decoded,time:2,width:320,height:192))
+        XCTAssertNotEqual(first,last)
+        XCTAssertEqual(first,try XCTUnwrap(renderer.renderBGRA(project:decoded,time:0,width:320,height:192)))
+    }
+
     func testSignedCorrectivesInMetal() throws {
         var p = Project(name: "Signed shapes")
         p.duration = 2; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 192

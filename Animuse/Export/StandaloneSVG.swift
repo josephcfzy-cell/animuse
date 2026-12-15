@@ -252,8 +252,8 @@ struct StandaloneSVG {
                     art = HTMExport.textMarkup(copy)
                 default: throw MaskStackEdit.Problem.source
                 }
-                if let fx = source.effects, fx.isActive {
-                    definitions.append(HTMExport.filterDef(name + "FX", fx.sampled(at:pose.time),bounds:source.bounds))
+                if source.effectSettings.isActive {
+                    definitions.append(HTMExport.filterDef(name + "FX", pose.evaluatedEffects(source),bounds:source.bounds))
                     art = "<g filter=\"url(#\(name)FX)\">\(art)</g>"
                 }
                 let transform = " transform=\"\(try matrix(m))\" opacity=\"\(HTMExport.n(pose.stencilOpacity[mid] ?? 1))\""
@@ -276,8 +276,8 @@ struct StandaloneSVG {
             transform = transform * pose.skinMatrix(forBone: bone) * (layer.rigidBindOffset ?? .identity)
         }
         var fx = ""
-        if let e = layer.effects, e.isActive {
-            definitions.append(HTMExport.filterDef("\(id)FX", e.sampled(at:pose.time),bounds:layer.bounds))
+        if layer.effectSettings.isActive {
+            definitions.append(HTMExport.filterDef("\(id)FX", pose.evaluatedEffects(layer),bounds:layer.bounds))
             fx = " filter=\"url(#\(id)FX)\""
         }
         let inner: String

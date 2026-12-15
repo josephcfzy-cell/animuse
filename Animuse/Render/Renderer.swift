@@ -24,7 +24,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var failedComposite = false
 
     private func frameAsset(_ layer: Layer, pose: Pose) -> RenderAsset? {
-        if layer.effectSettings.animated {
+        if layer.hasDynamicEffects {
             let source = pose.layerAt(layer.id) ?? layer
             guard let base = cache.effectAsset(layer:source,pose:pose,device:device,loader:textureLoader) else {
                 failedPointFrame = true; return nil

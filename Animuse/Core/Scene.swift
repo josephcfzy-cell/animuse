@@ -455,7 +455,7 @@ public struct LayerEffects: Codable, Hashable {
     private var sampledPadding:Double? = nil
     public private(set) var keys:[Key]?
     public var animated:Bool { keys?.isEmpty == false }
-    public var isActive: Bool { animated || shadow || glow || outline || blur > 0 }
+    public var isActive: Bool { sampledPadding != nil || animated || shadow || glow || outline || blur > 0 }
     static let epsilon = 1e-7
     enum Failure:LocalizedError {
         case invalid, unavailable, absent
@@ -543,6 +543,42 @@ public struct LayerEffects: Codable, Hashable {
         }
         return result
     }
+    /// Reserve stable padding for every signed driver pose. Runtime values
+    /// are clamped once after summing drivers; authored effects are untouched.
+    func reservingSmartEffects(_ tracks:[SmartChannelTrack]?) -> LayerEffects {
+        let channels = (tracks ?? []).filter { $0.property.isEffect }
+        guard !channels.isEmpty else { return self }
+        var result = self
+        var extra = 0.0
+        for track in channels {
+            let peak = track.stops.map { abs($0.delta) }.max() ?? 0
+            let factor:Double = [.effectBlur,.effectGlowRadius,.effectShadowBlur].contains(track.property) ? 2 : 1
+            // Bezier control handles may overshoot; the final evaluated
+            // radius/offset is always clamped to the documented channel range.
+            let span:Double = [.effectShadowX,.effectShadowY].contains(track.property) ? 256 :
+                (track.property == .effectOutlineWidth ? 32 : 64)
+            let overshoot = track.stops.contains { $0.easing == .bezier || $0.incoming != nil }
+            extra += min(span,overshoot ? span : peak) * factor
+        }
+        result.sampledPadding = max(4,padding) + extra + 4
+        return result
+    }
+
+    func applyingSmartEffects(_ values:[SmartProperty:Double]) -> LayerEffects {
+        var result = self
+        func apply(_ key:SmartProperty,_ base:Double,_ low:Double,_ high:Double) -> Double {
+            guard let delta = values[key], delta != 0 else { return base }
+            return min(high,max(low,base+delta))
+        }
+        result.blur = apply(.effectBlur,blur,0,64)
+        result.glowRadius = apply(.effectGlowRadius,glowRadius,0.1,64)
+        result.outlineWidth = apply(.effectOutlineWidth,outlineWidth,0.1,32)
+        result.shadowBlur = apply(.effectShadowBlur,shadowBlur,0,64)
+        result.shadowOffset.x = apply(.effectShadowX,shadowOffset.x,-128,128)
+        result.shadowOffset.y = apply(.effectShadowY,shadowOffset.y,-128,128)
+        return result
+    }
+
     mutating func put(_ k:Key, remove:Bool = false) throws {
         var next = keys ?? []
         if let i = next.firstIndex(where:{ $0.slot == k.slot && abs($0.time - k.time) <= Self.epsilon }) { next.remove(at:i) }
@@ -1371,6 +1407,27 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     case cameraFocus, cameraBlur, cameraPerspective, cameraIris, cameraFocalMM, cameraSensorMM
     case fillR, fillG, fillB, fillGain, strokeR, strokeG, strokeB, strokeGain, strokeWidth
     case rampX, rampY, rampRotation, rampScale
+    case effectBlur, effectGlowRadius, effectOutlineWidth, effectShadowBlur, effectShadowX, effectShadowY
+
+    var effectTitle: String? {
+        switch self {
+        case .effectBlur: return "效果模糊"
+        case .effectGlowRadius: return "发光半径"
+        case .effectOutlineWidth: return "描边宽度"
+        case .effectShadowBlur: return "阴影模糊"
+        case .effectShadowX: return "阴影横移"
+        case .effectShadowY: return "阴影纵移"
+        default: return nil
+        }
+    }
+    var isEffect: Bool { effectTitle != nil }
+
+    /// Independent raster/point-art layers only: do not silently change
+    /// painted mesh indexing or use an unsupported effect as a joint patch.
+    func acceptsEffectLayer(_ layer: Layer) -> Bool {
+        [.vector,.image,.text].contains(layer.kind) && layer.boundBoneIDs.isEmpty &&
+            layer.jointPatch == nil && !layer.samplesTextureMesh
+    }
 
     var paintTitle: String? {
         switch self {
@@ -1396,6 +1453,17 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     /// Removed paint may be reinstalled later. Its tracks remain addressable
     /// for deletion, but a new recording requires a real authored destination.
     func canRecord(on layer: Layer, scope: SmartPaintScope? = nil) -> Bool {
+        if isEffect {
+            guard scope == nil, acceptsEffectLayer(layer) else { return false }
+            let e = layer.effects ?? LayerEffects()
+            switch self {
+            case .effectGlowRadius: return e.glow || e.keys?.contains(where: { $0.slot == .glow && $0.enabled }) == true
+            case .effectOutlineWidth: return e.outline || e.keys?.contains(where: { $0.slot == .outline && $0.enabled }) == true
+            case .effectShadowBlur, .effectShadowX, .effectShadowY:
+                return e.shadow || e.keys?.contains(where: { $0.slot == .shadow && $0.enabled }) == true
+            default: return true
+            }
+        }
         guard isPaint else { return scope == nil && accepts(0,layer:layer) }
         guard layer.kind == .vector, let art = layer.art, layer.jointPatch == nil else { return false }
         func eligible(_ s: VectorShape) -> Bool {
@@ -1422,6 +1490,12 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
     func accepts(_ delta: Double, layer: Layer?) -> Bool {
         guard delta.isFinite else { return false }
         switch self {
+        case .effectBlur, .effectGlowRadius, .effectShadowBlur:
+            return abs(delta) <= 64 && (layer.map(acceptsEffectLayer) ?? true)
+        case .effectOutlineWidth:
+            return abs(delta) <= 32 && (layer.map(acceptsEffectLayer) ?? true)
+        case .effectShadowX, .effectShadowY:
+            return abs(delta) <= 128 && (layer.map(acceptsEffectLayer) ?? true)
         case .layerOpacity, .fillGain, .strokeGain: return abs(delta) <= 1
         case .fillR, .fillG, .fillB, .strokeR, .strokeG, .strokeB: return abs(delta) <= 255
         case .strokeWidth: return abs(delta) <= 512
@@ -1463,6 +1537,8 @@ extension VectorShape {
 
 extension Layer {
     var hasSmartPaint: Bool { smartChannels?.contains(where:{ $0.property.isPaint }) == true }
+    var hasSmartEffects: Bool { smartChannels?.contains(where:{ $0.property.isEffect }) == true }
+    var hasDynamicEffects: Bool { effects?.animated == true || hasSmartEffects }
 
     /// Never inherit a removed slot's controller on its former neighbour.
     /// A caller that would have to destroy a target must ask for removal first.
@@ -1661,6 +1737,9 @@ struct SmartChannelTrack: Codable, Hashable {
             if track.property.isPaint {
                 guard let layer, layer.kind == .vector, layer.art != nil, layer.jointPatch == nil
                 else { throw SmartDialError.channel }
+            }
+            if track.property.isEffect {
+                guard let layer, track.scope == nil, track.property.acceptsEffectLayer(layer) else { throw SmartDialError.channel }
             }
             try track.stops.validateDial()
             guard track.stops.allSatisfy({ track.property.accepts($0.delta, layer: layer) && $0.validSegment(for: track.property) }) else { throw SmartDialError.channel }

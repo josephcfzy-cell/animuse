@@ -175,12 +175,23 @@ public enum HTMExport {
         /// Per frame one matrix (6 numbers), or for particles one matrix per instance.
         var affines: [[Double]] = Array(repeating: [], count: nodes.count)
         var particleAlpha: [[Double]] = Array(repeating: [], count: nodes.count)
+        let smartEffectLayers = renderables.filter { $0.hasSmartEffects }
+        var smartEffectRows = [UUID:[String]]()
+        var smartEffectInitial = [UUID:LayerEffects]()
         for f in 0..<frames {
             if Task.isCancelled { return "" }
             // Use the same division as frame-aligned editorial cuts and the native export.
             // Multiplying by 1/fps can land one ULP before a step key at 24 fps.
             let time = f == frames - 1 ? duration : (capped ? Double(f) * step : clock.seconds(f))
             let pose = Pose(project: project, time: time)
+            for layer in smartEffectLayers {
+                let evaluated = pose.evaluatedEffects(layer)
+                if f == 0 { smartEffectInitial[layer.id] = evaluated }
+                let row = effectRow(evaluated)
+                inkBytesRemaining -= row.utf8.count + 1
+                guard inkBytesRemaining >= 0 else { return "" }
+                smartEffectRows[layer.id,default:[]].append(row)
+            }
             if let depth = pose.depthPlanes {
                 if f == 0 {
                     let stack = DepthPlanes.Stack(depth:depth,order:renderables,spans:spans)
@@ -341,11 +352,15 @@ public enum HTMExport {
                 }
             } else { attrs += blending }
             var json: [String] = ["\"id\":\"\(id)\"", "\"k\":\"\(kindKey(l))\""]
-            if let e = l.effects, e.isActive {
+            let e = l.effectSettings
+            if e.isActive {
                 let name = id + "FX"
-                defs.append(filterDef(name,e.sampled(at:0),bounds:l.bounds,dynamic:e.animated))
+                defs.append(filterDef(name,smartEffectInitial[l.id] ?? e.sampled(at:0),bounds:l.bounds,dynamic:l.hasDynamicEffects))
                 attrs += " filter=\"url(#\(name))\""
-                if e.animated {
+                if let rows = smartEffectRows[l.id] {
+                    guard rows.count == frames else { return "" }
+                    json.append("\"fx\":[" + rows.joined(separator:",") + "]")
+                } else if e.animated {
                     guard (try? e.validateKeys()) != nil else { return "" }
                     var rows:[String] = []
                     for f in 0..<frames {

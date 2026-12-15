@@ -126,7 +126,7 @@ extension StudioPhrases {
         let channel = "智能骨通道" + dial + scope + #"\s+([a-z\p{Han}]{1,20})"#
         let remove = t.hasPrefix("删除")
         if let m = match(remove ? "删除" + channel : channel + #"\s+增量\s*"# + n + ease,t),
-           let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[6]) == .orderedSame || $0.paintTitle == m[6] || $0.optic?.title == m[6] }) {
+           let prop = SmartProperty.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(m[6]) == .orderedSame || $0.paintTitle == m[6] || $0.effectTitle == m[6] || $0.optic?.title == m[6] }) {
             a.preset = remove ? "smart_channel_remove" : "smart_channel"; a.target = m[1]; a.switchTo = m[2]; a.rotate = number(m[3])
             if prop.isCamera && ["相机","镜头"].contains(m[1]) { a.target = "camera" }
             a.shape = prop.rawValue

@@ -64,9 +64,13 @@ struct RenderInputs: Equatable {
     /// Resolve the exact pose, including point animation, before caching.
     /// A held sample reuses a texture, but the clip time itself is not a key.
     static func effectFrame(layer:Layer, pose:Pose) -> RenderInputs? {
-        guard let effects = layer.effects, effects.animated else { return nil }
+        guard layer.hasDynamicEffects else { return nil }
         var frame = layer
-        frame.effects = effects.sampled(at:pose.time)
+        frame.effects = pose.evaluatedEffects(layer)
+        // The frame now owns the evaluated effects and reserved padding.
+        // Preserve other smart controls without adding the effect reserve twice.
+        let remaining = (frame.smartChannels ?? []).filter { !$0.property.isEffect }
+        frame.smartChannels = remaining.isEmpty ? nil : remaining
         if frame.samplesVectorGeometry { return pointFrame(layer:frame,pose:pose) }
         var images:[UUID:String] = [:], lengths:[UUID:Double] = [:]
         if let id = frame.assetID { images[id] = pose.project.assets.first(where:{ $0.id == id })?.pngBase64 }

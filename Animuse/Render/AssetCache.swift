@@ -448,7 +448,7 @@ final class AssetCache {
         }
         store.retainOnly(Set(layers.map { $0.id }))
         pointStore.retainOnly(Set(layers.lazy.filter { $0.samplesVectorGeometry }.map { $0.id }))
-        effectStore.retainOnly(Set(layers.lazy.filter { $0.effectSettings.animated }.map { $0.id }))
+        effectStore.retainOnly(Set(layers.lazy.filter { $0.hasDynamicEffects }.map { $0.id }))
         var fillIDs = Set<UUID>()
         for item in project.layers {
             for entry in item.maskStencils where entry.excludeStrokes == true { fillIDs.insert(entry.source) }
