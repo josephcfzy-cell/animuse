@@ -179,11 +179,51 @@ enum TimelineRipple {
             if merged != chain.cuts { report.curves += 1; chain.cuts = merged }
         }
 
+        /// Absolute held events share the same project-time splice as scalar
+        /// keys. On insertion, a cut exactly at the boundary already belongs
+        /// to the held pose; keep it there. On deletion, the final source
+        /// event in the removed range becomes the state at the join, unless
+        /// the first surviving frame has its own event. Preserve its ID and
+        /// full payload (in particular a parent cut's affine compensation).
+        private func heldEvents<T:Equatable>(_ events:[T],time:WritableKeyPath<T,Double>,
+                                              report:inout Report) -> [T] {
+            var output = [T]()
+            for var event in events {
+                let t = canonical(event[keyPath:time])
+                if t >= cut {
+                    if t < right {
+                        event[keyPath:time] = cut
+                        report.removed += 1
+                    } else if delta > 0 && t == cut {
+                        event[keyPath:time] = cut
+                    } else {
+                        event[keyPath:time] = shifted(event[keyPath:time])
+                    }
+                }
+                if output.last?[keyPath:time] == event[keyPath:time] {
+                    output.removeLast()
+                }
+                output.append(event)
+            }
+            if output != events { report.curves += 1 }
+            return output
+        }
+
         func project(_ p: inout Project, report: inout Report) throws {
             let copiedBones = p.liveRigReadOnlyBones, copiedLayers = p.liveRigReadOnlyLayers
+            if var sets = p.rigSets {
+                let copiedRigs = Set(p.liveRigReferences.flatMap { Array($0.rigs.values) })
+                for i in sets.indices where !copiedRigs.contains(sets[i].id) {
+                    sets[i].switches = heldEvents(sets[i].switches,time:\.time,report:&report)
+                }
+                p.rigSets = sets
+            }
             for i in p.bones.indices where !copiedBones.contains(p.bones[i].id) {
                 var bone = p.bones[i]
                 if bone.fkFollow != nil { throw Problem.procedural(bone.name) }
+                if let cuts = bone.parentCuts {
+                    bone.parentCuts = heldEvents(cuts,time:\.time,report:&report)
+                }
                 if var chain = bone.ikChain {
                     try spliceIK(&chain,name:bone.name,report:&report)
                     bone.ikChain = chain
