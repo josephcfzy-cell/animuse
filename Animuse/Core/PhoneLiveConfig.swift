@@ -8,7 +8,7 @@ struct PhoneLiveConfig: Codable, Equatable {
     static let sample = """
     {
       "schemaVersion": 1,
-      "accentHex": "#5AC8FA",
+      "accentHex": "#F4F4F4",
       "brushColor": "#FF9F0A",
       "brushWidth": 16,
       "onionFrames": 2,

@@ -79,7 +79,7 @@ struct ContentView<ChatActions: View>: View {
             let side = edge != .bottom
             let dock = side ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             dock {
-                stage.environment(\.layoutDirection, readingDirection)
+                framedStage.environment(\.layoutDirection, readingDirection)
                 if inspecting && vm.deskLayout.showPanel {
                     PanelContainer(side: side, left: edge == .left, available: size,
                                    readingDirection: readingDirection)
@@ -89,6 +89,20 @@ struct ContentView<ChatActions: View>: View {
             .environment(\.layoutDirection, edge == .left ? .rightToLeft : .leftToRight)
             .frame(width: size.width, height: size.height)
         }
+    }
+
+    // Frame the viewport, not the project or exported pixels.
+    // Geometry and gestures still use the actual content rectangle.
+    private var framedStage: some View {
+        stage
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Theme.glassRim, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
     }
 
     private var stage: some View {
@@ -180,7 +194,7 @@ struct ToastView: View {
                 .foregroundStyle(Theme.text)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animuseGlass(cornerRadius: 16)
         .accessibilityElement(children: .combine)
         .allowsHitTesting(false)
     }
@@ -458,7 +472,11 @@ struct PanelContainer: View {
             .environment(\.layoutDirection,readingDirection)
         }
         .frame(width: side ? size : nil, height: side ? nil : size)
-        .background(Theme.panel)
+        .background(Theme.panelBackdrop)
+        .overlay {
+            Rectangle().strokeBorder(Theme.stroke, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .clipped()
     }
 

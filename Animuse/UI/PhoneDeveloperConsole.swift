@@ -39,6 +39,8 @@ struct PhoneDeveloperConsole: View {
             else if tab == 1 { configuration }
             else { crashReports }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.workspaceBackdrop.ignoresSafeArea())
         .navigationTitle("开发调试")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

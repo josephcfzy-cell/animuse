@@ -70,7 +70,7 @@ struct ChatView: View {
     private var workspaceAccent: Color {
         guard let config = try? PhoneLiveConfig.decode(phoneConfig),
               let hex = config.accentHex else { return Theme.accent }
-        return Color(hexString: hex)
+        return Theme.monochromeAccent(hex)
     }
 
     // Keep the large SwiftUI modifier chain in separately type-checked views.
@@ -85,7 +85,7 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .tint(workspaceAccent)
-        .background(Theme.background.ignoresSafeArea())
+        .background(Theme.workspaceBackdrop.ignoresSafeArea())
     }
 
     private var workspaceLifecycle: some View {
@@ -830,6 +830,7 @@ struct ChatSettingsSheet: View {
                         Label2(text: "云端短片会向你配置的服务发送故事文字和角色描述。含重试最多 8 次请求，可能计费。")
                     }
                 } header: { Text("AI") }
+                .listRowBackground(Theme.card)
                 Section {
                     Button { vm.pendingAfterSettings = "projects"; dismiss() } label: { Label("我的工程", systemImage: "folder") }
                     Button { vm.saveCurrentDocument() } label: { Label("保存", systemImage: "tray.and.arrow.down") }
@@ -853,6 +854,7 @@ struct ChatSettingsSheet: View {
                 } footer: {
                     Text("Animuse " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))
                 }
+                .listRowBackground(Theme.card)
                 Section {
                     Button { miMoSettings = true } label: {
                         HStack {
@@ -864,9 +866,10 @@ struct ChatSettingsSheet: View {
                     }
                     .accessibilityIdentifier("mimo.settings")
                 } header: { Text("短片声音") }
+                .listRowBackground(Theme.card)
             }
             .scrollContentBackground(.hidden)
-            .background(Theme.background)
+            .background(Theme.workspaceBackdrop.ignoresSafeArea())
             .navigationTitle("设置")
             .sheet(isPresented: $miMoSettings) { MiMoVoiceSettings().environmentObject(vm) }
             .navigationBarTitleDisplayMode(.inline)

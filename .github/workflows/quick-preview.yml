@@ -1,6 +1,14 @@
 name: Quick Preview
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'Animuse/Assets.xcassets/AppIcon.appiconset/**'
+      - 'Animuse/Assets.xcassets/AccentColor.colorset/**'
+      - 'Animuse/UI/Theme.swift'
+      - 'Animuse/UI/ContentView.swift'
+      - 'Animuse/UI/ChatView.swift'
   workflow_dispatch:
     inputs:
       scenario:
@@ -98,7 +106,7 @@ jobs:
       - name: Run selected scenario and capture output
         env:
           UDID: ${{ steps.sim.outputs.udid }}
-          SCENARIO: ${{ inputs.scenario }}
+          SCENARIO: ${{ inputs.scenario || 'advanced' }}
           RECORD: ${{ inputs.record }}
         run: |
           set -e
@@ -137,7 +145,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quick-preview-${{ inputs.scenario }}
+          name: quick-preview-${{ inputs.scenario || 'advanced' }}
           path: |
             build/preview/
             build/preview-build.log

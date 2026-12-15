@@ -1,7 +1,21 @@
 import XCTest
+import UIKit
+import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testMonochromeInterfaceAccent() throws {
+        for hex in ["#5AC8FA", "#FF9F0A", "#000000", "#FFFFFF"] {
+            let color = UIColor(Theme.monochromeAccent(hex))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            XCTAssertTrue(color.getRed(&r, green: &g, blue: &b, alpha: &a))
+            XCTAssertEqual(r, g, accuracy: 0.002)
+            XCTAssertEqual(g, b, accuracy: 0.002)
+            XCTAssertGreaterThanOrEqual(r, 0.719)
+            XCTAssertEqual(a, 1, accuracy: 0.002)
+        }
+    }
+
     func testConfigValidation() throws {
         let sample = try PhoneLiveConfig.decode(Data(PhoneLiveConfig.sample.utf8))
         XCTAssertEqual(sample.brushWidth, 16)

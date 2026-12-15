@@ -592,7 +592,7 @@ struct TimelinePanel: View {
             let px = vm.currentTime * pps
             var ph = Path()
             ph.move(to: CGPoint(x: px, y: 0)); ph.addLine(to: CGPoint(x: px, y: size.height))
-            ctx.stroke(ph, with: .color(Theme.red), lineWidth: 1.5)
+            ctx.stroke(ph, with: .color(Theme.playhead), lineWidth: 1.5)
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
@@ -669,7 +669,7 @@ struct TimelinePanel: View {
             let px = vm.currentTime * pps
             var ph = Path()
             ph.move(to: CGPoint(x: px, y: 0)); ph.addLine(to: CGPoint(x: px, y: size.height))
-            ctx.stroke(ph, with: .color(Theme.red.opacity(0.8)), lineWidth: 1)
+            ctx.stroke(ph, with: .color(Theme.playhead.opacity(0.9)), lineWidth: 1)
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
@@ -711,7 +711,7 @@ struct WaveformStrip: View {
                 ctx.fill(Path(CGRect(x: x, y: (size.height - h) / 2, width: max(1, barW * 0.7), height: h)), with: .color(Theme.green.opacity(0.85)))
             }
             let px = CGFloat(max(0, min(1, playhead))) * size.width
-            ctx.fill(Path(CGRect(x: px, y: 0, width: 1.5, height: size.height)), with: .color(Theme.red.opacity(0.8)))
+            ctx.fill(Path(CGRect(x: px, y: 0, width: 1.5, height: size.height)), with: .color(Theme.playhead.opacity(0.9)))
         }
     }
 }

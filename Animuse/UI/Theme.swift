@@ -1,18 +1,41 @@
 import SwiftUI
 
 enum Theme {
-    static let background = Color(hex: 0x0E0E10)
-    static let panel = Color(hex: 0x17171A)
-    static let card = Color(hex: 0x222226)
-    static let cardHighlight = Color(hex: 0x2C2C31)
-    static let accent = Color(hex: 0xFF9F0A)
-    static let blue = Color(hex: 0x5AC8FA)
-    static let green = Color(hex: 0x30D158)
-    static let red = Color(hex: 0xFF453A)
-    static let purple = Color(hex: 0xBF5AF2)
-    static let text = Color.white.opacity(0.92)
-    static let secondary = Color.white.opacity(0.68)
-    static let stroke = Color.white.opacity(0.08)
+    // Neutral chrome only. Project artwork, swatches, editorial labels and
+    // technical color overlays remain true to their original colors.
+    static let background = Color(hex: 0x090909)
+    static let panel = Color(hex: 0x141414)
+    static let card = Color(hex: 0x202020)
+    static let cardHighlight = Color(hex: 0x303030)
+    static let accent = Color(hex: 0xF4F4F4)
+    static let blue = Color(hex: 0xD2D2D2)
+    static let green = Color(hex: 0xE5E5E5)
+    static let red = Color(hex: 0xFF6961) // explicit destructive/error cue
+    static let purple = Color(hex: 0xC4C4C4)
+    static let text = Color(hex: 0xF5F5F5)
+    static let secondary = Color(hex: 0xB3B3B3)
+    static let stroke = Color.white.opacity(0.13)
+    static let playhead = Color.white
+
+    static let workspaceBackdrop = LinearGradient(
+        colors: [Color(hex: 0x1C1C1C), background, Color(hex: 0x101010)],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+
+    static let panelBackdrop = LinearGradient(
+        colors: [Color(hex: 0x1E1E1E), panel],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+
+    static let glassRim = LinearGradient(
+        colors: [.white.opacity(0.30), .white.opacity(0.07), .white.opacity(0.17)],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+
+    // Existing Live Config files are still valid. Convert only the interface
+    // accent to neutral luminance; never transform colors in the project.
+    static func monochromeAccent(_ hex: String) -> Color {
+        let c = HexColor.parse(hex)
+        let level = max(0.72, min(1.0, 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b))
+        return Color(red: level, green: level, blue: level)
+    }
 
     static func bone(_ hex: String) -> Color {
         let c = HexColor.parse(hex)
@@ -44,7 +67,10 @@ private struct AnimuseGlassSurface: ViewModifier {
                 solidBackground
             } else {
                 shape.fill(Material.regular)
-                    .overlay(shape.strokeBorder(Color.white.opacity(0.14)))
+                    .overlay(shape.fill(LinearGradient(
+                        colors: [.white.opacity(0.065), .black.opacity(0.12)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)))
+                    .overlay(shape.strokeBorder(Theme.glassRim, lineWidth: 1))
                     .allowsHitTesting(false)
             }
         }
@@ -57,6 +83,12 @@ private struct AnimuseGlassSurface: ViewModifier {
             content
                 .background { if opaque { solidBackground } }
                 .glassEffect(opaque ? .identity : .regular, in: shape)
+                .overlay {
+                    if !opaque {
+                        shape.strokeBorder(Theme.glassRim, lineWidth: 0.75)
+                            .allowsHitTesting(false)
+                    }
+                }
         } else {
             legacy(content)
         }
@@ -155,7 +187,15 @@ struct Card<Content: View>: View {
     var body: some View {
         content
             .padding(padding)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Theme.panelBackdrop)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Theme.stroke, lineWidth: 1)
+                    }
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -171,9 +211,9 @@ struct Chip: View {
                 Text(text).font(.caption)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Capsule().fill(selected ? Theme.accent.opacity(0.25) : Theme.card))
-            .overlay(Capsule().stroke(selected ? Theme.accent : Theme.stroke, lineWidth: 1))
-            .foregroundStyle(selected ? Theme.accent : Theme.text)
+            .foregroundStyle(selected ? Color.black : Theme.text)
+            .background(Capsule().fill(selected ? Theme.accent : Theme.card))
+            .overlay(Capsule().strokeBorder(selected ? Theme.accent : Theme.stroke, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
