@@ -445,6 +445,70 @@ extension Layer {
                                operation: operation, rounding: rounding)
     }
 
+    /// Strict native compound path grammar. Every command is explicit,
+    /// absolute and consumes exactly its own coordinate pairs. Unlike an
+    /// SVG document, this grammar has no resources, styles or partial parse.
+    static func liquidPathCommands(_ text:String, allowOpen:Bool = false) -> [PathCommand]? {
+        guard text.utf8.count <= 4096 else { return nil }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace })
+        guard (2...256).contains(tokens.count) else { return nil }
+        var result = [PathCommand](), open = false, segments = 0, controls = 0
+        for token in tokens {
+            guard let op = token.first else { return nil }
+            let values = token.dropFirst().split(separator:",",omittingEmptySubsequences:false)
+            if op == "Z" {
+                guard token.count == 1, open, controls >= 2 else { return nil }
+                result.append(.close); open = false; continue
+            }
+            let arity:Int
+            switch op {
+            case "M","L": arity = 2
+            case "Q": arity = 4
+            case "C": arity = 6
+            default: return nil
+            }
+            guard values.count == arity else { return nil }
+            let nums = values.compactMap { Double($0) }
+            guard nums.count == arity else { return nil }
+            let points = stride(from:0,to:arity,by:2).map { Vec2(nums[$0],nums[$0+1]) }
+            guard points.allSatisfy(VectorPointAnimation.valid) else { return nil }
+            if op == "M" {
+                guard !open || (allowOpen && segments > 0) else { return nil }
+                result.append(.move(points[0])); open = true; segments = 0; controls = 0
+            } else {
+                guard open else { return nil }
+                switch op {
+                case "L": result.append(.line(points[0]))
+                case "Q": result.append(.quad(control:points[0],to:points[1]))
+                case "C": result.append(.cubic(c1:points[0],c2:points[1],to:points[2]))
+                default: return nil
+                }
+                segments += 1; controls += points.count
+            }
+        }
+        guard !open || (allowOpen && segments > 0) else { return nil }
+        return result
+    }
+
+    /// Create an editable operand, including oppositely wound holes and
+    /// multiple contours. Open paths are allowed only as retained-ink clips.
+    mutating func appendLiquidPath(_ text:String, fill:String, stroke:String? = nil,
+                                   width:Double = 0, operation:LiquidOperation, rounding:Double = 0) throws {
+        func color(_ s:String) -> Bool {
+            [7,9].contains(s.utf8.count) && s.hasPrefix("#") && s.utf8.dropFirst().allSatisfy {
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }
+        }
+        guard operation != .normal,color(fill),
+              stroke.map(color) ?? true,
+              stroke == nil ? width == 0 : (0.0001...512).contains(width),
+              stroke == nil || operation == .clipInk else { throw LiquidShapeError.parameter }
+        let open = operation == .clipInk && stroke != nil && HexColor.parse(fill).a == 0
+        guard let commands = Self.liquidPathCommands(text,allowOpen:open) else { throw LiquidShapeError.closed }
+        try appendLiquidSource(VectorShape(fillHex:fill,strokeHex:stroke,strokeWidth:width,commands:commands),
+                               operation:operation,rounding:rounding)
+    }
+
     mutating func appendLiquidSource(_ source: VectorShape, operation: LiquidOperation, rounding: Double = 0) throws {
         guard kind == .vector else { throw LiquidShapeError.layer }
         guard !hasSmartShapes, !hasPointKeys, weightOverrides?.isEmpty != false else { throw LiquidShapeError.topology }

@@ -34,6 +34,9 @@ struct StudioToolScope: Equatable {
         if let brush = lines.first(where: { $0.hasPrefix("- brush_stroke:") || $0.hasPrefix("    - brush_stroke:") }) {
             table["brush_stroke"] = brush
         }
+        if let path = lines.first(where: { $0.hasPrefix("- liquid_path:") || $0.hasPrefix("    - liquid_path:") }) {
+            table["liquid_path"] = path
+        }
         return table
     }()
 

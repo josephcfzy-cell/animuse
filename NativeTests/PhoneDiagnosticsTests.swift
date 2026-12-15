@@ -4,6 +4,26 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentCreatesCompoundLiquidPath() throws {
+        var project = Project(name:"Compound clip")
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFF00",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:160,maxY:160)))])
+        project.layers = [Layer(name:"Base",kind:.vector,art:art,bounds:art.bounds)]
+        var a = ActionSpec()
+        a.preset = "liquid_path"; a.target = "Base"; a.shape = "clip"
+        a.color = "#FF0000"; a.text = "M10,10 L140,10 Q150,10,150,20 L150,140 L10,140 Z M40,40 L40,100 L100,100 L100,40 Z"
+        XCTAssertTrue(StudioProduction.valid(a))
+        XCTAssertNotNil(StudioToolScope.contracts[a.preset])
+        _ = StudioProduction.apply(a,at:0,in:&project)
+        XCTAssertEqual(project.layers[0].art?.shapes.count,2)
+        XCTAssertEqual(project.layers[0].art?.shapes[1].liquidMode,.clip)
+        let saved = project
+        a.text = "M10,10 L20,30"
+        XCTAssertFalse(StudioProduction.valid(a))
+        _ = StudioProduction.apply(a,at:0,in:&project)
+        XCTAssertEqual(project,saved)
+        XCTAssertEqual(try ProjectFile.decode(JSONEncoder().encode(saved)),saved)
+    }
+
     func testAgentInspectsLinkedFillAtRequestedTime() throws {
         var project = Project(name:"Live fill inspection")
         project.duration = 2

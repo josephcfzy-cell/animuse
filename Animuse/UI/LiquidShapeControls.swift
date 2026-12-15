@@ -73,6 +73,7 @@ struct LiquidShapeControls: View {
             Menu {
                 Button("添加圆形") { add(circle: true) }
                 Button("添加矩形") { add(circle: false) }
+                Button("添加复合圆环") { add(circle: true, ring: true) }
             } label: { Label("加形状", systemImage: "plus") }
                 .disabled(layer.hasPointKeys || layer.weightOverrides?.isEmpty == false)
                 .accessibilityIdentifier("liquid.add")
@@ -182,12 +183,18 @@ struct LiquidShapeControls: View {
         } catch { vm.showToast(error.localizedDescription, error: true) }
     }
 
-    private func add(circle: Bool) {
+    private func add(circle: Bool, ring:Bool = false) {
         let rect = VectorArt.computeBounds([shapes[index]])
         let center = rect.center + Vec2(rect.width * 0.23, 0)
         let radius = max(4, min(rect.width, rect.height) * 0.32)
-        let commands = circle ? Shapes.circle(center: center, r: radius)
+        var commands = circle ? Shapes.circle(center: center, r: radius)
                               : Shapes.rect(Rect(center: center, size: Vec2(radius * 2, radius * 2)))
+        if ring {
+            // Reflection reverses the inner winding, leaving a real hole
+            // in the same editable compound operand (nonzero fill rule).
+            let mirror = AffineTransform.translation(center) * .scale(-1,1) * .translation(-center)
+            commands += VectorArt.transformed(Shapes.circle(center:center,r:radius*0.55),by:mirror)
+        }
         let source = VectorShape(fillHex: "#FFAA54", commands: commands)
         let next = shapes.count
         if edit("添加形状", { try $0.appendLiquidSource(source, operation: .normal) }) { selected = next }

@@ -119,7 +119,7 @@ extension ActionSpec: Codable {
             _ = try c.decode(Double.self,forKey:.x)
             _ = try c.decode(Double.self,forKey:.y)
         }
-        if StudioSuite.edits.contains(kind) || StudioLocalEffect.ids.contains(kind) || kind == "channel_mute" || kind == "key_label" || kind == "track_motion" || kind == "editor_desk" || kind == "studio_tool" || kind == "inspect_stage" {
+        if kind == "liquid_path" || StudioSuite.edits.contains(kind) || StudioLocalEffect.ids.contains(kind) || kind == "channel_mute" || kind == "key_label" || kind == "track_motion" || kind == "editor_desk" || kind == "studio_tool" || kind == "inspect_stage" {
             let fields = try decoder.container(keyedBy: StudioField.self).allKeys
             guard fields.allSatisfy({ CodingKeys(rawValue:$0.stringValue) != nil }) else {
                 throw DecodingError.dataCorruptedError(forKey:.preset, in:c, debugDescription:"Unrecognized studio field")

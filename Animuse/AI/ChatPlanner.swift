@@ -17,7 +17,7 @@ public enum ChatPlanner {
         "render_plan": "本机渲染预检", "file_desk": "工程与交付", "media_pick": "本机素材预演",
         "video_face": "视频面捕", "face_demo": "合成面捕校准", "editor_desk": "工作区与快捷键", "studio_tool": "打开本机工具",
         "x_sheet": "编辑曝光表", "expose_drawing": "复用画稿", "copy_sheet": "复制曝光区间",
-        "liquid_shape": "液态形状", "liquid_polygon": "添加液态形状", "track_motion": "运动跟踪",
+        "liquid_shape": "液态形状", "liquid_polygon": "添加液态形状", "liquid_path": "添加复合液态路径", "track_motion": "运动跟踪",
         "inspect_stage": "检查工程", "liquid_move": "移动液态形状", "channel_mute": "调整通道静音", "key_label": "标记关键帧",
         "point_key": "矢量点关键帧", "comp_save": "保存图层组合", "comp_apply": "应用图层组合",
         "comp_restore": "还原图层组合", "link_action": "引用动作", "refresh_action": "更新动作源",

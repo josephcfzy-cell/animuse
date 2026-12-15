@@ -3,7 +3,7 @@ import Foundation
 /// These editor operations work on the project value, never on a URL, a live
 /// editor object or a model-generated track. All enter the normal StudioReview.
 enum StudioProduction {
-    static let edits = StudioProfessional.edits + ["x_sheet", "copy_sheet", "expose_drawing", "liquid_shape", "liquid_polygon", "track_motion", "liquid_move", "channel_mute", "key_label"]
+    static let edits = StudioProfessional.edits + ["x_sheet", "copy_sheet", "expose_drawing", "liquid_shape", "liquid_polygon", "liquid_path", "track_motion", "liquid_move", "channel_mute", "key_label"]
     static let instructions = """
     \(StudioProfessional.instructions)
     \(StudioDesk.instructions)
@@ -16,6 +16,7 @@ enum StudioProduction {
     - expose_drawing: target ONE drawing track, switchTo=its existing zero-based drawing index as a string; from and to as in x_sheet. Never guess drawing/shape indices.
     - liquid_shape: target vector layer, from=zero-based shape index (required), shape normal|add|subtract|intersect|blend|clip|clip_ink; clip_ink keeps authored pressure, stroke, and fill inside the base without drawing the cut edge. Use only for explicit 裁剪保留笔触 or 保留笔触裁剪. value optional seam radius 0..128px for add/subtract/intersect/blend only. hint hollow only on normal base.
     - liquid_polygon: append a closed operand on a target vector without point keys. shape add|subtract|intersect|blend|clip, color #RRGGBB, text="10,10 20,10 15,20" (3..128 local x,y pairs), value radius as above. Clip paints the operand inside the base.
+    - liquid_path: append a compound Bezier operand to an existing vector layer without point keys. shape add|subtract|intersect|blend|clip|clip_ink. text uses explicit absolute local commands separated by spaces: M10,10 L80,10 Q90,10,90,20 C90,40,30,60,10,30 Z; multiple closed contours, reverse inner winding for holes. 2..256 commands. color #RRGGBB or #RRGGBBAA, value seam radius as above. Only clip_ink accepts color2 pen color and size 0.0001..512; for open pen paths set color=#00000000. No external resources or SVG markup. start=0. Reinspect shape indices afterward.
     - liquid_move: target vector layer, from=shape index, moveX/moveY in local pixels, scaleX=uniform scale. shape key and start=relative seconds to key the whole operand; shape source edits unkeyed source geometry at start 0. For existing blend/add/subtract/intersect only: shape radius with value (blend 1..128, others 0..128) at start, ease linear|easeIn|easeOut|easeInOut. Explicit deletion only: removeRadius at start deletes one key; clearRadius at 0 removes all radius keys. Reinspect indices after a mode change: clip and intersect move above constructive operands.
     - channel_mute: shape bone|layer|camera, target exact name (camera for camera), switchTo scalar channel rotation|x|y|scaleX|scaleY|opacity|zoom|focus, layer switchIndex (drawing switch or cel; mute holds setup child including referenced animation), or active 3D camera channels yaw|pitch|roll|orbitYaw|orbitPitch|dolly|fov, hint mute|unmute. Requires authored keys or placed switch animation.
     - key_label: same shape/target/switchTo, from=absolute seconds of an existing key, hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear. Color metadata only. Never round to a nearby key.
@@ -33,6 +34,18 @@ enum StudioProduction {
 
     static func valid(_ a: ActionSpec) -> Bool {
         if StudioProfessional.edits.contains(a.preset) { return StudioProfessional.valid(a) }
+        if a.preset == "liquid_path" {
+            guard let op = LiquidOperation(rawValue:a.shape),op != .normal,
+                  StudioSuite.validName(a.target), (0...128).contains(a.value),
+                  a.value == 0 || [.add,.subtract,.intersect,.blend].contains(op),
+                  VectorBucket.srgb(a.color,alpha:true),
+                  a.color2.isEmpty ? a.size == 0 : (op == .clipInk && VectorBucket.srgb(a.color2,alpha:true) && (0.0001...512).contains(a.size)),
+                  Layer.liquidPathCommands(a.text,allowOpen:op == .clipInk && !a.color2.isEmpty && HexColor.parse(a.color).a == 0) != nil else { return false }
+            var only = ActionSpec()
+            only.preset = a.preset; only.target = a.target; only.shape = a.shape
+            only.text = a.text; only.color = a.color; only.color2 = a.color2; only.size = a.size; only.value = a.value
+            return a == only
+        }
         let timed = a.preset == "liquid_move" && ["key","radius","removeRadius"].contains(a.shape)
         guard (timed ? (0...600).contains(a.start) : a.start == 0), a.repeatCount == 1, !a.target.isEmpty, a.svg.isEmpty,
               a.target.utf8.count <= (["x_sheet", "copy_sheet"].contains(a.preset) ? 4096 : 512),
@@ -173,7 +186,7 @@ enum StudioProduction {
                 return (min(p.duration, Double(start + count - 1) / p.frameRate), "sheet \(roots.count) × \(count)")
             } catch { return (t, "bad sheet edit") }
 
-        case "liquid_shape", "liquid_polygon":
+        case "liquid_shape", "liquid_polygon", "liquid_path":
             guard let l = StudioActions.exactLayer(a.target, in: p), l.kind == .vector, let i = p.layerIndex(l.id),
                   !l.tags.contains(where: { $0.hasPrefix("animuse:linked:") }),
                   !p.linkedSceneList.contains(where: { $0.layers.values.contains(l.id) }), p.layer(l.parentID)?.meshStage == nil,
@@ -186,6 +199,12 @@ enum StudioProduction {
                     let newIndex = try ShapeStackEdit.configure(layerID: l.id, at: index, operation: mode,
                                                                 rounding: a.value, hollow: a.hint == "hollow", in: &p)
                     if newIndex != index { return (t, "新编号 " + String(newIndex)) }
+                } else if a.preset == "liquid_path" {
+                    var draft = p
+                    try draft.layers[i].appendLiquidPath(a.text,fill:a.color,stroke:a.color2.isEmpty ? nil : a.color2,
+                                                          width:a.size,operation:mode,rounding:a.value)
+                    try ProjectFile.validate(draft)
+                    p = draft
                 } else {
                     guard let points = points(a.text), !l.hasPointKeys else { return (t, "bad liquid polygon") }
                     try p.layers[i].appendLiquidShape(points: points, fillHex: a.color, operation: mode, rounding: a.value)
@@ -336,6 +355,8 @@ enum StudioProduction {
             let op = ["hold":"保持", "blank":"空白", "duplicate":"独立复制", "insert":"插入", "delete":"删除",
                       "reverse":"倒序", "twos":"拍二", "threes":"拍三"][a.shape] ?? "复用稿号 \(a.switchTo)"
             return "第 \(Int(exactly: a.from) ?? 0) 帧起，共 \(Int(exactly: a.to) ?? 0) 帧 · \(op)"
+        case "liquid_path":
+            return "复合路径 · \(a.shape) · \(a.color) · \(a.text.split(whereSeparator: { $0.isWhitespace }).count) 条命令"
         case "liquid_shape", "liquid_polygon":
             let mode = ["normal":"正常", "add":"合并", "subtract":"相减", "intersect":"相交", "blend":"融合", "clip":"裁剪", "clip_ink":"裁剪保留笔触"][a.shape] ?? ""
             let target = a.preset == "liquid_shape" ? "形状 \(Int(exactly: a.from) ?? 0)" : "\(a.color) · \(points(a.text)?.count ?? 0) 个顶点"
