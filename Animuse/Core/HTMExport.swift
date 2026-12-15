@@ -155,6 +155,10 @@ public enum HTMExport {
         var mixed = Set<UUID>()
         var groupMarkup = [(start:Int,end:Int,text:String)]()
         var eyeZ = [String]()
+        // Authoritative per-pose ranks. Serialise only a changed ordering,
+        // not every layer's world-space origin and camera for each frame.
+        var sortRows = [String](), sortFrame = [String]()
+        var previousOrder: [Int]?
         var sigmas: [[Double]] = []
         let pupil = project.camera.multiplane.flatMap { lens -> CineIris.Footprint? in
             guard lens.enabled, let optics = lens.photoDefocus, optics.valid else { return nil }
@@ -203,6 +207,25 @@ public enum HTMExport {
                     if depth.frame != nil { optics = Array(repeating: [], count: ranges.count) }
                 }
                 if !mixed.isEmpty, let eye = depth.frame?.eyeZ { eyeZ.append(String(eye)) }
+                if depth.sortsByOrigin, let stack = layout, !stack.parts.isEmpty {
+                    // Ranking every part together is safe: the player applies
+                    // the order only amongst siblings in each isolated group.
+                    let order = stack.parts.indices.sorted {
+                        let lhs = depth.orderDistance(stack.parts[$0].id)
+                        let rhs = depth.orderDistance(stack.parts[$1].id)
+                        return lhs == rhs ? $0 < $1 : lhs > rhs
+                    }
+                    if order != previousOrder {
+                        let row = "[" + order.map(String.init).joined(separator:",") + "]"
+                        inkBytesRemaining -= row.utf8.count + 1
+                        sortRows.append(row)
+                        previousOrder = order
+                    }
+                    let sample = String(sortRows.count - 1)
+                    inkBytesRemaining -= sample.utf8.count + 1
+                    guard inkBytesRemaining >= 0 else { return "" }
+                    sortFrame.append(sample)
+                }
                 for (band, range) in ranges.enumerated() {
                     let plane = depth[renderables[range.lowerBound].id]
                     sigmas[band].append(plane?.sigma ?? 0)
@@ -274,7 +297,7 @@ public enum HTMExport {
                     for inst in pose.particleTransforms[l.id] ?? [] {
                         let m = base * inst.transform
                         affines[i].append(contentsOf: [m.a, m.b, m.c, m.d, m.tx, m.ty])
-                        if l.particle?.twinkle == true { particleAlpha[i].append(inst.opacity) }
+                        if l.particle?.twinkle == true || l.particle?.curve != nil { particleAlpha[i].append(inst.opacity) }
                     }
                 } else {
                     affines[i].append(contentsOf: [base.a, base.b, base.c, base.d, base.tx, base.ty])
@@ -410,17 +433,24 @@ public enum HTMExport {
                 if let ps = l.particle {
                     let fixed = ps.scatterPoints?.count ?? 0
                     let count = fixed > 0 ? fixed : max(1, ps.count)
-                    let sprite = PropFactory.particleSprite(kind: ps.kind, colorHex: nil)
-                    let base = ps.kind == "rain" ? 70.0 : ps.kind == "snow" ? 60 : ps.kind == "bubbles" ? 90 : ps.kind == "leaves" ? 72 : ps.kind == "petals" ? 56 : 64
-                    let k = base / max(1, max(sprite.bounds.width, sprite.bounds.height))
-                    let art = VectorArt(shapes: sprite.shapes.map { sh in
-                        var c = sh
-                        c.commands = VectorArt.transformed(sh.commands, by: AffineTransform.scale(k, k))
-                        c.strokeWidth *= k
-                        return c
-                    })
-                    let content = staticArt(art, fill: nil, defs: &defs, counter: &counter)
-                    for idx in 0..<count { inner += "<g id=\"\(id)i\(idx)\">\(content)</g>" }
+                    if ps.curve != nil {
+                        guard let art = l.art else { return "" }
+                        let content = staticArt(art,fill:nil,defs:&defs,counter:&counter)
+                        defs.append("<g id=\"\(id)Sprite\">\(content)</g>")
+                        for idx in 0..<count { inner += "<use id=\"\(id)i\(idx)\" href=\"#\(id)Sprite\"/>" }
+                    } else {
+                        let sprite = PropFactory.particleSprite(kind: ps.kind, colorHex: nil)
+                        let base = ps.kind == "rain" ? 70.0 : ps.kind == "snow" ? 60 : ps.kind == "bubbles" ? 90 : ps.kind == "leaves" ? 72 : ps.kind == "petals" ? 56 : 64
+                        let k = base / max(1, max(sprite.bounds.width, sprite.bounds.height))
+                        let art = VectorArt(shapes: sprite.shapes.map { sh in
+                            var c = sh
+                            c.commands = VectorArt.transformed(sh.commands, by: AffineTransform.scale(k, k))
+                            c.strokeWidth *= k
+                            return c
+                        })
+                        let content = staticArt(art, fill: nil, defs: &defs, counter: &counter)
+                        for idx in 0..<count { inner += "<g id=\"\(id)i\(idx)\">\(content)</g>" }
+                    }
                     json.append("\"pi\":\(count)")
                 }
             case .group:
@@ -499,6 +529,22 @@ public enum HTMExport {
             depthJSON.append("{\"id\":\"\(id)\",\"s\":[" + sigmas[band].map(n).joined(separator: ",") + "]" + irisMeta + "}")
         }
 
+        // A whole leaf travels with its mask and DOF wrapper. A group's
+        // own node moves as a unit and is never split across outside leaves.
+        var sortNodes = [String]()
+        if let stack = layout, !sortFrame.isEmpty, optics.isEmpty {
+            for (index, part) in stack.parts.enumerated() {
+                if let group = part.group {
+                    sortNodes.append("L\(nodes.count - 1 - group)")
+                } else {
+                    let id = "rank\(index)"
+                    let slot = baseIndex + part.range.lowerBound
+                    body[slot] = "<g id=\"\(id)\">" + body[slot] + "</g>"
+                    sortNodes.append(id)
+                }
+            }
+        }
+
         for entry in groupMarkup {
             body[entry.start] = entry.text + body[entry.start]
             body[entry.end] += "</g>"
@@ -512,6 +558,13 @@ public enum HTMExport {
         if let pupil, !depthJSON.isEmpty || !opticsJSON.isEmpty {
             let coords = pupil.taps.flatMap { [matrixNumber($0.x),matrixNumber($0.y)] }.joined(separator:",")
             data += ",\"iris\":{\"soft\":\(matrixNumber(pupil.prefilter)),\"support\":\(matrixNumber(pupil.support)),\"taps\":[\(coords)]}"
+        }
+        if !sortFrame.isEmpty {
+            guard sortFrame.count == frames else { return "" }
+            data += ",\"sortFrame\":[" + sortFrame.joined(separator:",") + "],\"sortRows\":[" + sortRows.joined(separator:",") + "]"
+            if !sortNodes.isEmpty {
+                data += ",\"sortNodes\":[\"" + sortNodes.joined(separator:"\",\"") + "\"]"
+            }
         }
         if let stack = layout, !eyeZ.isEmpty {
             let z = project.planeDistances()
@@ -1280,8 +1333,13 @@ public enum HTMExport {
         projectedMattes.forEach(function (m) {
           projectMatte(m, o, z, tx, ty, scale);
         });
-        (data.contexts ? orderedParts : optics).slice().sort(function (a,b) { return b.distance - a.distance || a.index - b.index; })
-          .forEach(function (band,i) { band.filter.style.zIndex = i; });
+        var parts = data.contexts ? orderedParts : optics;
+        if (data.sortFrame) {
+          data.sortRows[data.sortFrame[f]].forEach(function (index,i) { parts[index].filter.style.zIndex = i; });
+        } else {
+          parts.slice().sort(function (a,b) { return b.distance - a.distance || a.index - b.index; })
+            .forEach(function (band,i) { band.filter.style.zIndex = i; });
+        }
       }
       function updateFX(id, row) {
         function put(part, attr, value) {
@@ -1298,8 +1356,16 @@ public enum HTMExport {
         put('Edge','radius',row[8]); ink('outline',9);
         put('Soft','stdDeviation',row[11]);
       }
+      var lastSort = -1;
       function render(f) {
         f = Math.max(0, Math.min(nf - 1, f));
+        if (data.sortNodes && data.sortFrame[f] !== lastSort) {
+          lastSort = data.sortFrame[f];
+          data.sortRows[lastSort].forEach(function (index) {
+            var node = byId(data.sortNodes[index]);
+            node.parentNode.appendChild(node);
+          });
+        }
         if (optics) projectSheets(f);
         else if (data.cam) camEl.setAttribute('transform', 'matrix(' + data.cam[f * 3] + ',0,0,' + data.cam[f * 3] + ',' + data.cam[f * 3 + 1] + ',' + data.cam[f * 3 + 2] + ')');
         if (data.planes) for (var jz = 0; jz < data.planes.length; jz++) {

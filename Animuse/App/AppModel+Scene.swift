@@ -96,8 +96,29 @@ extension AppModel {
         }
     }
 
+    func createCurveBank(guide:UUID, artwork:[UUID], recipe:CurveParticles.Recipe) {
+        do {
+            var draft = project
+            let name = try CurveParticles.create(guide:guide,artwork:artwork,recipe:recipe,in:&draft)
+            try ProjectFile.validate(draft)
+            guard let first = draft.layers.last, first.particle?.curve != nil else { return }
+            mutate(label:"曲线粒子",coalesce:0) { $0 = draft }
+            selection = .layer(first.id)
+            showToast("已创建 \(name) · 原图层未改变")
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
+    func setCurveRecipe(_ id:UUID, recipe:CurveParticles.Recipe) {
+        do {
+            var draft = project
+            try CurveParticles.update(group:id,recipe:recipe,in:&draft)
+            try ProjectFile.validate(draft)
+            mutate(label:"粒子节拍",coalesce:0) { $0 = draft }
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
     func setParticleCount(_ n: Int) {
-        guard case .layer(let id) = selection, var ps = project.layer(id)?.particle else { return }
+        guard case .layer(let id) = selection, var ps = project.layer(id)?.particle, ps.curve == nil else { return }
         ps.count = max(1, min(160, n))
         mutate { p in if let i = p.layerIndex(id) { p.layers[i].particle = ps } }
     }

@@ -27,6 +27,9 @@ awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/
   sed -n '/^    func copySelected(/,/^    func swapPoseSides(/{ /^    func swapPoseSides(/!p; }' Animuse/App/AppModel.swift
   sed -n '/^    func swapPoseSides(/,/^    }/p' Animuse/App/AppModel.swift
   sed -n '/^    func fitView(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    private func restoreHistoryProject(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    func clearCanvasInPlace(/,/^    }/p' Animuse/App/AppModel.swift
+  sed -n '/^    func clearAnimation(/,/^    }/p' Animuse/App/AppModel.swift
   sed -n '/^    func stepFrames(/,/^    }/p' Animuse/App/AppModel.swift
   sed -n '/^    func jumpTimeline(/,/^    }/p' Animuse/App/AppModel+Timeline.swift
   sed -n '/^    func addMarkerAtPlayhead(/,/^    }/p' Animuse/App/AppModel+Tools.swift

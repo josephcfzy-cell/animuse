@@ -892,3 +892,126 @@ private enum BucketSlice {
         return result
     }
 }
+
+// MARK: - Live particle banks
+
+extension CurveParticles {
+    /// Evaluate the guide after its animated non-uniform scale, before the
+    /// bank/ancestor transform. Arc-length spacing belongs to the local bank.
+    static func path(_ guide: Layer, time t: Double) -> GuidePath? {
+        guard guide.kind == .vector, let art = guide.vectorArt(at:t,samplingPaint:false),
+              art.shapes.count == 1, let stroke = art.shapes.first,
+              stroke.gradient == nil, stroke.paintStyle == nil,
+              (stroke.fillHex.isEmpty || stroke.fillHex == "none" ||
+               (stroke.fillHex.count == 9 && stroke.fillHex.hasSuffix("00"))),
+              (2...2048).contains(stroke.commands.count) else { return nil }
+        let a = guide.anim
+        let centre = guide.pivot + Vec2(a.x.value(at:t),a.y.value(at:t))
+        let m = AffineTransform.translation(centre)
+              * AffineTransform.rotation(radians:a.rotation.value(at:t)*Angle.deg2rad)
+              * AffineTransform.scale(a.scaleX.value(at:t),a.scaleY.value(at:t))
+              * AffineTransform.translation(-guide.pivot)
+        return GuidePath(commands:VectorArt.transformed(stroke.commands,by:m))
+    }
+
+    private static func independent(_ ids:Set<UUID>, in p:Project) -> Bool {
+        !p.linkedSceneList.contains { link in
+            ids.contains(link.groupID) || link.layers.values.contains(where:ids.contains)
+        } && !p.layers.contains { layer in
+            ids.contains(layer.id) && layer.tags.contains { $0.hasPrefix("animuse:linked:") }
+        }
+    }
+
+    static func simple(_ l:Layer) -> Bool {
+        guard l.kind == .vector, let art = l.art, !art.isEmpty, l.parentID == nil,
+              l.boundBoneIDs.isEmpty, l.pathFollow == nil, !l.hasPointRig, !l.hasCurvers,
+              !l.hasSmartShapes, l.smartChannels == nil, l.warpCage == nil, l.jointPatch == nil,
+              l.maskStencils.isEmpty, l.effects == nil, !l.hasPaintKeys, !art.hasArtTracks,
+              !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasInk, l.planeDistance == nil,
+              l.stageLane == nil, l.timelineBlock == nil, (l.blendMode ?? .normal) == .normal,
+              l.pointAnimation?.clothLayout == nil else { return false }
+        return art.shapes.allSatisfy { $0.styleLinks == nil }
+    }
+
+    private static func copyTracks(_ input:LayerAnimation) -> LayerAnimation {
+        var output = input
+        for path in [\LayerAnimation.x,\.y,\.rotation,\.scaleX,\.scaleY,\.opacity,\.switchIndex] {
+            for j in output[keyPath:path].keys.indices { output[keyPath:path].keys[j].id = UUID() }
+        }
+        return output
+    }
+
+    /// The originals are read only. The new hidden guide has real point keys
+    /// and the sprites have real layer tracks: editing these inside the new
+    /// group updates every copy without regenerating or deleting source art.
+    @discardableResult
+    static func create(guide:UUID, artwork:[UUID], recipe:Recipe, in p:inout Project) throws -> String {
+        let ids = Set(artwork + [guide])
+        guard ids.count == artwork.count+1, independent(ids,in:p) else { throw Issue.artwork }
+        guard let rail = p.layer(guide), simple(rail), path(rail,time:0) != nil else { throw Issue.guide }
+        let sources = p.sortedLayers.filter { ids.contains($0.id) && $0.id != guide }
+        guard (1...8).contains(sources.count), sources.count == artwork.count,
+              sources.allSatisfy({ simple($0) && !$0.hasPointKeys }),
+              !p.smartBoneList.contains(where:{ controller in
+                  controller.enabled && controller.targets.contains { ids.contains($0.targetID) }
+              }) else { throw Issue.artwork }
+        guard p.layers.count + artwork.count + 2 <= 4096, abs(Double(p.maxOrder)) < 1e9,
+              sources.allSatisfy({ ($0.art?.shapes.count ?? 0) <= 256 && ($0.art?.shapes.reduce(0) { $0 + $1.commands.count } ?? 0) <= 4096 }) else {
+            throw Issue.budget
+        }
+        let partitions = try recipe.partitions(sources.count)
+        let occupied = Set(p.layers.map { $0.name.lowercased() })
+        let prefix = String(rail.name.prefix(32)) + "·粒子"
+        var suffix = 1, title = prefix
+        while occupied.contains(title.lowercased()) ||
+                (0...sources.count).contains(where:{ occupied.contains((title+"·"+String($0)).lowercased()) }) {
+            suffix += 1; title = prefix + String(suffix)
+        }
+        var group = Layer(name:title,kind:.group,order:p.maxOrder+10,tags:[groupTag])
+        var guideCopy = Layer(name:title+"·0",kind:.vector,parentID:group.id,order:0,visible:false,
+                              art:rail.art,pivot:rail.pivot,bounds:rail.bounds,tags:[guideTag],anim:copyTracks(rail.anim))
+        if var points = rail.pointAnimation {
+            points.keys = points.keys.map { k in
+                var copy = VectorPointKey(time:k.time,positions:k.positions,easing:k.easing,hold:k.hold)
+                copy.curveWindow = k.curveWindow
+                return copy
+            }
+            guideCopy.pointAnimation = points
+        }
+        var children = [guideCopy]
+        for (i,source) in sources.enumerated() {
+            var ps = ParticleSettings()
+            ps.seed = recipe.seed; ps.count = partitions[i].count; ps.kind = "curve"
+            ps.areaW = p.canvasWidth; ps.areaH = p.canvasHeight
+            ps.drift = .zero; ps.twinkle = false; ps.sizeMin = 1; ps.sizeMax = 1
+            ps.curve = CurveParticles(recipe:recipe,slots:partitions[i])
+            children.append(Layer(name:title+"·"+String(i+1),kind:.particle,parentID:group.id,order:i+1,
+                                  art:source.art,pivot:source.pivot,bounds:source.bounds,bindingMode:.rigid,
+                                  tags:["particles","curve"],anim:copyTracks(source.anim),particle:ps))
+        }
+        group.childIDs = children.map(\.id)
+        p.layers.append(group)
+        p.layers.append(contentsOf:children)
+        return title
+    }
+
+    static func update(group id:UUID, recipe:Recipe, in p:inout Project) throws {
+        guard let group = p.layer(id), group.kind == .group, group.tags.contains(groupTag) else { throw Issue.group }
+        let children = p.sortedLayers.filter { $0.parentID == id }
+        let assets = children.filter { $0.kind == .particle && $0.particle?.curve != nil }
+        let guides = children.filter { $0.kind == .vector && $0.tags.contains(guideTag) }
+        guard guides.count == 1, children.count == assets.count+1,
+              Set(children.map(\.id)) == Set(group.childIDs),
+              independent(Set(group.childIDs + [id]),in:p) else { throw Issue.group }
+        let partitions = try recipe.partitions(assets.count)
+        var edits = [(Int,ParticleSettings)]()
+        for (i,child) in assets.enumerated() {
+            guard let slot = p.layerIndex(child.id), var ps = child.particle else { throw Issue.group }
+            ps.curve = CurveParticles(recipe:recipe,slots:partitions[i])
+            ps.count = partitions[i].count; ps.seed = recipe.seed
+            if child.particle != ps { edits.append((slot,ps)) }
+        }
+        guard !edits.isEmpty else { throw Issue.recipe }
+        for (slot,ps) in edits { p.layers[slot].particle = ps }
+    }
+}

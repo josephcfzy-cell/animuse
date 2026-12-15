@@ -693,6 +693,7 @@ public struct ParticleSettings: Codable, Hashable {
     public var kind: String = "stars"
     /// Fixed positions painted with the scatter brush (world units); nil = procedural field.
     public var scatterPoints: [Vec2]?
+    var curve: CurveParticles?
     public init() {}
 
     public static func named(_ name: String, canvas: Vec2) -> ParticleSettings {
@@ -1981,5 +1982,72 @@ struct SwatchBook: Hashable, Codable {
         guard (1...24).contains(palettes.count), Self.nameOK(selected),
               palettes.allSatisfy({ Self.nameOK($0.name) && Self.validColors($0.colors) }),
               Set(palettes.map(\.name)).count == palettes.count, current != nil else { throw Problem.invalid }
+    }
+}
+
+/// One editable group owns a local guide and ordinary particle children. No
+/// UUID points outside the group: cloning or pasting it keeps its own guide.
+/// The per-art slot list is stable across random seeks, reloads and exports.
+struct CurveParticles: Codable, Hashable {
+    static let guideTag = "animuse:particle-guide"
+    static let groupTag = "animuse:particle-bank"
+
+    struct Recipe: Codable, Hashable {
+        var total: Int
+        var ordered: Bool
+        var shift: Int                 // signed source-frame delay per slot
+        var interval: Int              // hold N frames at the document clock
+        var tangent: Bool
+        var seed: Int = 7
+        var velocity = Vec2.zero       // px/s, in bank coordinates
+        var gravity = Vec2.zero        // px/s²
+        var spin: Double = 0           // degrees/s
+        var lifetime: Int = 0          // zero: no recycling
+
+        var valid: Bool {
+            (1...160).contains(total) && (1...Int(Int32.max)).contains(interval) &&
+            (-432_000...432_000).contains(shift) && (0...432_000).contains(lifetime) &&
+            (0...Int(Int32.max)).contains(seed) && abs(spin) <= 3600 &&
+            [velocity.x,velocity.y,gravity.x,gravity.y].allSatisfy { abs($0) <= 8192 }
+        }
+        /// Shuffle complete or partial bags rather than choosing a fresh random
+        /// source each frame. Every selected layer gets at least one copy.
+        func partitions(_ sources: Int) throws -> [[Int]] {
+            guard valid, (1...8).contains(sources), total >= sources else { throw Issue.recipe }
+            var slots = Array(repeating:[Int](),count:sources)
+            var rng = SeededRandom(seed:seed)
+            for start in stride(from:0,to:total,by:sources) {
+                var bag = Array(0..<sources)
+                if !ordered {
+                    for i in bag.indices.dropFirst().reversed() {
+                        bag.swapAt(i,Int(rng.next() * Double(i + 1)))
+                    }
+                }
+                for i in bag.indices where start+i < total { slots[bag[i]].append(start+i) }
+            }
+            return slots
+        }
+    }
+
+    var recipe: Recipe
+    var slots: [Int]
+
+    func valid(for ps:ParticleSettings) -> Bool {
+        recipe.valid && ps.scatterPoints == nil && (1...recipe.total).contains(ps.count) &&
+        slots.count == ps.count && slots.allSatisfy { (0..<recipe.total).contains($0) } &&
+        zip(slots,slots.dropFirst()).allSatisfy { $0 < $1 }
+    }
+
+    enum Issue: LocalizedError {
+        case recipe, guide, artwork, group, budget
+        var errorDescription:String? {
+            switch self {
+            case .recipe: return "请检查粒子总数、错帧、间隔和运动参数；粒子数不能少于素材数。"
+            case .guide: return "请用单条无填充的矢量线作引导，不能是退化路径。支持曲线和路径点动画。"
+            case .artwork: return "需要 1–8 个独立的普通矢量素材。支持图层变换和透明度键，不支持蒙版、骨骼、点动画或引用。"
+            case .group: return "请选择含一条引导线和完整粒子素材的本地粒子组。"
+            case .budget: return "素材或图层过于复杂，请先精简画稿。"
+            }
+        }
     }
 }

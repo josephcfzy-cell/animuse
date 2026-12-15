@@ -28,6 +28,35 @@ final class MultiplaneUITests: XCTestCase {
         XCTAssertTrue(app.sliders["depth.perspective"].exists)
     }
 
+    func testTrueDistanceIsRetainedWhileMultiplaneIsDisabled() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-open", "advanced-props"]
+        app.launch()
+        let inspector = app.buttons["depth.inspector"]
+        XCTAssertTrue(inspector.waitForExistence(timeout: 15))
+        inspector.tap()
+        let depth = app.switches["depth.enable"].firstMatch
+        XCTAssertTrue(depth.waitForExistence(timeout: 5))
+        if depth.value as? String != "1" { depth.tap() }
+        let panel = app.scrollViews.containing(.button, identifier: "depth.inspector").firstMatch
+        let order = app.switches["depth.trueDistanceSort"].firstMatch
+        XCTAssertTrue(order.waitForExistence(timeout: 5))
+        for _ in 0..<3 where !order.isHittable { panel.swipeUp() }
+        let original = order.value as? String
+        order.tap()
+        XCTAssertNotEqual(order.value as? String, original)
+        for _ in 0..<3 where !depth.isHittable { panel.swipeDown() }
+        depth.tap()
+        XCTAssertFalse(order.exists)
+        depth.tap()
+        XCTAssertTrue(order.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(order.value as? String, original)
+        for _ in 0..<3 where !order.isHittable { panel.swipeUp() }
+        order.tap()
+        XCTAssertEqual(order.value as? String, original)
+    }
+
     func testPerspectiveFrameSurvivesDisablingLens() {
         continueAfterFailure = false
         let app = XCUIApplication()

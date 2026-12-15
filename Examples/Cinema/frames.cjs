@@ -27,11 +27,15 @@ if (expanded) {
 }
 assert.equal(runtime(html), source, 'Regenerate HTML with this checkout before rendering');
 const attributes = Object.create(null), nodes = new Map();
+// The SVG runtime only moves a sorted slot among its own siblings. Record
+// those moves for the offline XML compositor without evaluating input HTML.
+let paintOrder = 0;
 function byId(id) {
   if (id === 'voice') return null; // Video stepping is off-line; WAV is muxed exactly once.
   if (!nodes.has(id)) {
     const state = attributes[id] = Object.create(null);
     nodes.set(id, {
+      parentNode: {appendChild(node) { node.setAttribute('data-paint-order', ++paintOrder); }},
       style: {}, textContent: '', hidden: false, addEventListener() {},
       setAttribute(k, v) { state[k] = String(v); }
     });

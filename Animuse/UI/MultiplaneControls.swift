@@ -89,6 +89,14 @@ struct MultiplaneControls: View {
                         .foregroundStyle(Theme.secondary)
                 }
                 Divider2()
+                Toggle("按真实距离排序", isOn: Binding(get: { lens.trueDistanceSort == true }, set: {
+                    apply(.sortByDistance($0), "多平面排序方式")
+                }))
+                .accessibilityIdentifier("depth.trueDistanceSort")
+                if lens.trueDistanceSort == true {
+                    Text("按相机到图层原点的三维距离从远到近绘制。合成组在组内排序，不改变对焦距离。")
+                        .foregroundStyle(Theme.secondary)
+                }
                 lensMeter
                 PerspectiveControls()
                 PhotographicDepthControl()
@@ -163,6 +171,10 @@ struct MultiplaneControls: View {
             if base == nil {
                 Text("当前智能骨偏移使对焦距离超出镜头范围，请先减小拨杆偏移。")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            if let depth = vm.pose.depthPlanes, depth.sortsByOrigin {
+                Text("相机至原点 · " + metres(depth.orderDistance(layer.id)))
+                    .monospacedDigit().foregroundStyle(Theme.secondary)
             }
             if let plane = vm.pose.depthPlanes?[layer.id] {
                 Text(plane.pinhole != nil

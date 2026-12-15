@@ -12,6 +12,9 @@ public struct MultiplaneCamera: Hashable, Codable {
     /// 0 preserves flat registration, 1 uses the full pinhole projection.
     public var perspective: Double
     public var focus: Track
+    /// Opt in to Euclidean eye-to-origin sorting. Nil is the original Z-sort
+    /// mode; legacy projects neither decode nor encode an extra preference.
+    public var trueDistanceSort: Bool?
     /// Nil preserves exact legacy flat or multiplane behavior.
     var camera3D: Camera3D?
     /// Master settings, not a permanently shifted camera. Only render snapshots select a side.
@@ -310,6 +313,15 @@ public struct DepthPlanes {
     }
     private let byID: [UUID: Double]
     private let planes: [Double: Plane]
+    private let originDistances: [UUID: Double]?
+    var sortsByOrigin: Bool { originDistances != nil }
+    var sortsPerPose: Bool { frame != nil || sortsByOrigin }
+
+    /// This key is only for painter order. Projection, near clipping, stereo
+    /// registration and defocus must continue to use physical plane depth.
+    func orderDistance(_ id: UUID) -> Double {
+        originDistances?[id] ?? abs((byID[id] ?? MultiplaneCamera.reference) - (frame?.eyeZ ?? 0))
+    }
     /// Pre-integrated mesh sheets keep geometric depth for ordering and
     /// perspective, but cannot share a second blur pass with flat neighbors.
     private let integrated: Set<UUID>
@@ -320,7 +332,8 @@ public struct DepthPlanes {
     /// Pose-local lens. Mesh resampling must see the same iris as 2D sheets.
     let resolvedLens: MultiplaneCamera
 
-    init?(project: Project, center: Vec2, time: Double, smart: [SmartProperty:Double] = [:]) {
+    init?(project: Project, center: Vec2, time: Double, smart: [SmartProperty:Double] = [:],
+          worldTransforms: [UUID:AffineTransform] = [:]) {
         guard var lens = project.camera.multiplane, lens.enabled else { return nil }
         for (property,delta) in smart { property.optic?.resolve(delta,at:time,into:&lens) }
         resolvedLens = lens
@@ -329,6 +342,25 @@ public struct DepthPlanes {
         iris = lens.photoDefocus.flatMap { $0.valid ? $0.iris : nil }
         let distances = project.planeDistances()
         byID = distances
+        if lens.trueDistanceSort == true {
+            // Match the camera registration, not the current focal length or
+            // screen zoom. A pan, orbit or stereo eye shift really moves the
+            // eye; turning the camera in place does not.
+            let units = camera?.metresPerPixel ?? Camera3DFrame.registration(width:project.canvasWidth)
+            let eye = camera?.eyeXY ?? (center + Vec2((lens.stereo?.offsetM ?? 0) / units, 0))
+            var origins = [UUID:Double]()
+            origins.reserveCapacity(project.layers.count)
+            for layer in project.layers {
+                let origin = (worldTransforms[layer.id] ?? .identity).apply(layer.pivot)
+                let delta = (origin - eye) * units
+                let dz = (distances[layer.id] ?? MultiplaneCamera.reference) - (camera?.eyeZ ?? 0)
+                let distance = hypot(hypot(delta.x,delta.y),dz)
+                origins[layer.id] = distance.isFinite ? distance : abs(dz)
+            }
+            originDistances = origins
+        } else {
+            originDistances = nil
+        }
         var baked = Set<UUID>()
         for layer in project.layers where layer.kind == .switchLayer && layer.meshStage?.projectPupil == true {
             baked.insert(layer.id)
@@ -373,7 +405,10 @@ public struct DepthPlanes {
     }
 
     private func samePass(_ lhs: UUID,_ rhs: UUID) -> Bool {
-        byID[lhs] == byID[rhs] && integrated.contains(lhs) == integrated.contains(rhs)
+        // Even coplanar siblings can exchange places during a pan. Keep
+        // their identities stable across sampled frames and random seeks.
+        if sortsByOrigin { return lhs == rhs }
+        return byID[lhs] == byID[rhs] && integrated.contains(lhs) == integrated.contains(rhs)
     }
 
     struct Band {
@@ -445,10 +480,10 @@ public struct DepthPlanes {
 
         func ordered(in depth:DepthPlanes, parent:Int?) -> [Part] {
             let local = parts.filter { $0.parent == parent }
-            guard let frame = depth.frame else { return local }
+            guard depth.sortsPerPose else { return local }
             return local.sorted {
-                let a = abs((depth.byID[$0.id] ?? 10) - frame.eyeZ)
-                let b = abs((depth.byID[$1.id] ?? 10) - frame.eyeZ)
+                let a = depth.orderDistance($0.id)
+                let b = depth.orderDistance($1.id)
                 return a == b ? $0.range.lowerBound < $1.range.lowerBound : a > b
             }
         }
@@ -474,10 +509,10 @@ public struct DepthPlanes {
         var spans = ranges(in: ordered)
         // When the orbit crosses a sheet the back-facing rays see reverse Z
         // order. Opposite half-spaces cannot overlap along any positive ray.
-        if let frame {
+        if sortsPerPose {
             spans.sort {
-                let a = abs((byID[ordered[$0.lowerBound].id] ?? 10) - frame.eyeZ)
-                let b = abs((byID[ordered[$1.lowerBound].id] ?? 10) - frame.eyeZ)
+                let a = orderDistance(ordered[$0.lowerBound].id)
+                let b = orderDistance(ordered[$1.lowerBound].id)
                 return a == b ? $0.lowerBound < $1.lowerBound : a > b
             }
         }
@@ -534,7 +569,11 @@ extension Project {
     /// The default path does not even allocate a depth table.
     public var renderOrder: [Layer] {
         guard let sorted = try? MemberMask.resolve(sortedLayers) else { return [] }
-        guard camera.multiplane?.enabled == true else { return GroupCompositeEdit.arranged(sorted) }
+        // Per-pose sorting starts with authored order, so ties between
+        // origins at different Z coordinates never acquire a Z tiebreaker.
+        guard let lens = camera.multiplane, lens.enabled, lens.trueDistanceSort != true else {
+            return GroupCompositeEdit.arranged(sorted)
+        }
         let z = planeDistances()
         // Sort containers and leaves before expanding the hierarchy. A
         // folder competes with its own siblings at its anchor distance;
@@ -552,6 +591,7 @@ extension Project {
 /// a static adjustment; once the first diamond is set, later adjustments auto-key.
 enum MultiplaneEdit {
     case enable(Bool)
+    case sortByDistance(Bool)
     case place(UUID, Double?)
     case aperture(Double)
     case perspective(Double)
@@ -612,6 +652,8 @@ enum MultiplaneEdit {
         switch self {
         case .enable(let on):
             lens.enabled = on
+        case .sortByDistance(let on):
+            lens.trueDistanceSort = on ? true : nil
         case .place(let id, let value):
             guard let i = project.layerIndex(id) else { return }
             project.layers[i].planeDistance = value.map(MultiplaneCamera.distance)
@@ -837,11 +879,15 @@ struct Camera3DFrame {
     private let right, down, forward: SIMD3<Double>
     private let principalShift: Double
 
+    static func registration(width: Double) -> Double {
+        2 * MultiplaneCamera.reference * tan(Double.pi / 6) / max(1, width)
+    }
+
     init(rig: Camera3D, center: Vec2, width: Double, time: Double, stereo: StereoSettings? = nil) {
         let orbitX = rig.sample(.orbitYaw, at: time) * Angle.deg2rad
         let orbitY = rig.sample(.orbitPitch, at: time) * Angle.deg2rad
         let radius = MultiplaneCamera.reference - rig.sample(.dolly, at: time)
-        let metres = 2 * MultiplaneCamera.reference * tan(Double.pi / 6) / max(1, width)
+        let metres = Self.registration(width:width)
         self.metresPerPixel = metres
         self.center = center
         self.focalPixels = max(1, width) * 0.5 / tan(rig.sample(.fov, at: time) * Double.pi / 360)

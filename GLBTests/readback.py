@@ -56,13 +56,21 @@ def read(name):
     return doc, access
 
 
-for name in ("rig", "art", "switch", "static", "robot-rig"):
-    doc, acc = read(name)
+for file in ("rig", "art", "switch", "static", "robot-rig", "action-rig", "action-art"):
+    doc, acc = read(file)
+    name = file.removeprefix("action-")
     nodes = doc["nodes"]
     if name == "static":
         assert "animations" not in doc and "skins" not in doc
         continue
-    anim = doc["animations"][0]
+    if file.startswith("action-"):
+        assert [a["name"] for a in doc["animations"]] == ["Mainline Action", "Reach"]
+        main, anim = doc["animations"]
+        assert all(len(acc[s["input"]]) == 13 for s in main["samplers"])
+        assert all(len(set(acc[s["output"]])) == 1 for s in main["samplers"])
+        assert all(len(acc[s["input"]]) == 49 for s in anim["samplers"])
+    else:
+        anim = doc["animations"][0]
     inputs = {s["input"] for s in anim["samplers"]}
     assert len(inputs) == 1
     times = [x[0] for x in acc[inputs.pop()]]

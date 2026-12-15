@@ -90,7 +90,7 @@ struct StandaloneSVG {
         }
         var order = p.renderOrder
         var spans = try GroupCompositeEdit.spans(p, order: order)
-        if let depth = pose.depthPlanes, depth.frame != nil {
+        if let depth = pose.depthPlanes, depth.sortsPerPose {
             // A dolly/orbit may cross a sheet. Keep isolated folders intact,
             // ordering their contents within their own stacking context.
             let layout = DepthPlanes.Stack(depth:depth, order:order, spans:spans)
@@ -314,11 +314,17 @@ struct StandaloneSVG {
             } else { inner = HTMExport.textMarkup(clean) }
         case .particle:
             guard let particle = layer.particle else { throw FrameDeliveryProblem.unsupported("缺少设置的粒子层") }
-            let art = PropFactory.particleSprite(kind: particle.kind, colorHex: nil)
-            let size: Double = ["rain":70.0, "snow":60, "bubbles":90, "leaves":72, "petals":56][particle.kind] ?? 64
-            let k = size / max(1, max(art.bounds.width, art.bounds.height))
-            let sprite = HTMExport.staticArt(art, fill: nil, defs: &definitions, counter: &sequence, animatedID: id)
-            definitions.append("<g id=\"\(id)Sprite\" transform=\"scale(\(k))\">\(sprite)</g>")
+            if particle.curve != nil {
+                guard let art = layer.art else { throw FrameDeliveryProblem.unsupported("缺少曲线粒子图稿") }
+                let sprite = HTMExport.staticArt(art,fill:nil,defs:&definitions,counter:&sequence)
+                definitions.append("<g id=\"\(id)Sprite\">\(sprite)</g>")
+            } else {
+                let art = PropFactory.particleSprite(kind: particle.kind, colorHex: nil)
+                let size: Double = ["rain":70.0, "snow":60, "bubbles":90, "leaves":72, "petals":56][particle.kind] ?? 64
+                let k = size / max(1, max(art.bounds.width, art.bounds.height))
+                let sprite = HTMExport.staticArt(art, fill: nil, defs: &definitions, counter: &sequence, animatedID: id)
+                definitions.append("<g id=\"\(id)Sprite\" transform=\"scale(\(k))\">\(sprite)</g>")
+            }
             var copies = ""
             for instance in pose.particleTransforms[layer.id] ?? [] {
                 copies += "<use xlink:href=\"#\(id)Sprite\" transform=\"\(try matrix(instance.transform))\" opacity=\"\(HTMExport.n(instance.opacity))\"/>"

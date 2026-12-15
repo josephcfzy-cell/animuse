@@ -150,3 +150,39 @@ if not fbx:
                         take_peak = max(take_peak, delta)
         print("PASS Blender named clip activation", file, durations)
     print("PASS Blender independent takes", take_samples, "vertex samples; max error", take_peak*200, "px")
+
+    # A static, shortened mainline must not clamp an unplaced native action.
+    # Restore the imported Reach tracks on all objects, including the free flag.
+    reach_count = 0
+    reach_peak = 0.0
+    for file in ("action-rig", "action-art"):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        scene = bpy.context.scene
+        scene.render.fps = 24
+        assert bpy.ops.import_scene.gltf(filepath=str(root / (file + ".glb"))) == {'FINISHED'}
+        meshes = [o for o in scene.objects if o.type == "MESH" and not o.name.startswith("Icosphere")]
+        assert len(meshes) == (1 if file == "action-rig" else 3)
+        for obj in scene.objects:
+            ad = obj.animation_data
+            if ad is None:
+                continue
+            assert set(t.name for t in ad.nla_tracks) == {"Mainline Action", "Reach"}
+            assert math.dist(ad.nla_tracks["Mainline Action"].strips[0].action.frame_range, (0, 12)) < .0001
+            ad.use_nla = False
+            ad.action = ad.nla_tracks["Reach"].strips[0].action
+            assert math.dist(ad.action.frame_range, (0, 48)) < .0001
+        for frame in range(49):
+            scene.frame_set(frame)
+            deps = bpy.context.evaluated_depsgraph_get()
+            for obj in meshes:
+                result = obj.evaluated_get(deps)
+                pts = [result.matrix_world @ v.co for v in result.data.vertices]
+                if file == "action-rig":
+                    pts = pts[::2]
+                want = expected[frame][obj.name]
+                assert len(pts) == len(want)
+                delta = max(math.dist((p.x,p.z), q) for p,q in zip(pts,want))
+                assert delta < .0001, (file, frame, obj.name, delta)
+                reach_peak = max(reach_peak, delta)
+                reach_count += len(pts)
+    print("PASS Blender independent Reach IK/Smart Bone", reach_count, "vertex samples; max error", reach_peak*200, "px")

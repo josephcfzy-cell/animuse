@@ -80,6 +80,7 @@ final class MohoWriter {
             notes.insert("使用纯色背景、平面镜头；不带多平面、深度与镜头特效。")
         }
         if !p.linkedSceneList.isEmpty { notes.insert("工程引用按当前展开图层导出，不保留外部链接。") }
+        if !p.localLayerReferences.isEmpty { notes.insert("本工程实时图层引用按各图层当前内容导出，不保留来源关系和通道同步。") }
         boneIndices = Dictionary(uniqueKeysWithValues: p.bones.enumerated().map { ($1.id, $0) })
         groups = Dictionary(grouping: p.layers, by: \.parentID)
         var layers = try children(nil, depth: 0)

@@ -43,7 +43,7 @@ extension StudioActions {
             "面捕校准","面捕测试","合成面捕","辅助线"].contains(where: { normalized.contains($0) }) { return true }
         return ["曝光表", "摄影表", "液态形状", "液体形状", "运动跟踪", "运动追踪", "跟踪贴附", "追踪贴附", "稳像", "检查曝光表", "检查跟踪源", "检查动作库", "检查矢量层", "标记关键帧", "标记骨骼", "标记图层", "标记相机", "通道静音", "静音骨骼", "静音图层", "静音相机", "检查工程", "检查图层", "工具清单",
                 "x-sheet", "x sheet", "exposure sheet", "liquid shape", "motion tracking", "track motion",
-                "骨架组", "复制骨架", "多平面", "景深", "透视强度", "移焦", "对焦", "沿路径", "沿着路径",
+                "骨架组", "复制骨架", "多平面", "按真实距离排序", "按深度排序", "景深", "透视强度", "移焦", "对焦", "沿路径", "沿着路径",
                 "图层组合", "画格轨", "画格层", "节点关键帧", "矢量点", "记录形状", "引用动作", "更新动作源", "动作源键", "动作源轨", "动作引用", "重定向动作", "录制动作", "复制动作",
                 "混音片段", "声音片段", "音频片段", "layer comp", "point key", "audio clip", "drawing track",
                 "rig set", "duplicate rig", "multiplane", "rack focus", "follow path"].contains { s.contains($0) }
@@ -320,7 +320,7 @@ extension StudioActions {
     static func stageHints(_ p: Project) -> [String] {
         var result = [String]()
         if let m = p.camera.multiplane {
-            result.append("multiplane enabled=\(m.enabled), aperture=\(m.aperture), perspective=\(m.perspective), focus keys=\(m.focus.keys.count)")
+            result.append("multiplane enabled=\(m.enabled), aperture=\(m.aperture), perspective=\(m.perspective), focus keys=\(m.focus.keys.count), order=\(m.trueDistanceSort == true ? "distance" : "depth")")
         }
         if !p.rigSetList.isEmpty {
             var totals = [String: Int](), order = [String: Int](), labels = [UUID: String]()
@@ -406,6 +406,8 @@ extension StudioActions {
             switch a.shape {
             case "on" where a.value == 0: break
             case "off" where a.value == 0: lens.enabled = false
+            case "distance" where a.value == 0: lens.trueDistanceSort = true
+            case "depth" where a.value == 0: lens.trueDistanceSort = nil
             case "aperture" where MultiplaneCamera.apertureRange.contains(a.value): lens.aperture = a.value
             case "perspective" where (0...1).contains(a.value): lens.perspective = a.value
             default: return "bad lens"

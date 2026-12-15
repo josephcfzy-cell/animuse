@@ -3753,6 +3753,13 @@ enum ProjectFile {
     }
 
     static func validate(_ project: Project) throws {
+        for layer in project.layers {
+            if let ps = layer.particle, let curve = ps.curve {
+                guard layer.kind == .particle, layer.art?.isEmpty == false, curve.valid(for:ps) else {
+                    throw CurveParticles.Issue.recipe
+                }
+            }
+        }
         var effectBudget = 65_536
         for layer in project.layers where layer.effects?.keys != nil {
             effectBudget -= layer.effects?.keys?.count ?? 0

@@ -58,6 +58,28 @@ extension StudioChatTests {
             let prompt = kind.example
             var p = base
             switch kind {
+            case .rail,.railEdit:
+                let guide = VectorShape(fillHex:"#00000000",strokeHex:"#23557A",strokeWidth:2,
+                    commands:[.move(Vec2(20,160)),.quad(control:Vec2(180,60),to:Vec2(340,160))])
+                p.layers = [layer("轨迹",0,[guide]),layer("花",1,[shape(rect)]),layer("叶",2,[shape(rect)])]
+                if kind == .railEdit {
+                    try CurveParticles.create(guide:p.layers[0].id,artwork:p.layers.dropFirst().map(\.id),
+                        recipe:.init(total:10,ordered:true,shift:1,interval:3,tangent:true),in:&p)
+                }
+                let vm = AppModel()
+                vm.project = p
+                await vm.sendChat(prompt)
+                guard let first = vm.pendingStudioReview else { check(false,"L14 no review: "+prompt); continue }
+                check(vm.project == p,"L14 proposal is not a mutation")
+                vm.finishStudioReview(first,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"L14 cancel is side-effect free")
+                await vm.sendChat(prompt)
+                guard let second = vm.pendingStudioReview else { check(false,"L14 lost second review"); continue }
+                vm.finishStudioReview(second,apply:true)
+                let copies = Pose(project:vm.project,time:0.5).particleTransforms.values.reduce(0) { $0 + $1.count }
+                check(copies == 12 && vm.lastStudioReceipt?.tools == [kind.rawValue],"L14 reviewed live bank")
+                vm.undo()
+                check(vm.project == p,"L14 one-step undo")
             case .stagger:
                 for name in ["提示","提示二","提示三"] {
                     try StageLanes.apply(.note(name:name,text:"字幕",start:0,end:1),in:&p)
@@ -152,6 +174,11 @@ extension StudioChatTests {
             let reopened = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(next))
             check(next != p && reopened == next && history.undo(current:next,time:0)?.0 == p,"23 reopen + undo " + prompt)
             switch kind {
+            case .rail,.railEdit:
+                let bank = next.layers.compactMap { $0.particle?.curve }
+                check(bank.count == 2 && bank.allSatisfy { $0.recipe.interval == (kind == .rail ? 3 : 5) &&
+                       $0.recipe.shift == (kind == .rail ? 2 : -2) && $0.recipe.ordered == (kind == .rail) },
+                       "L14 both artwork tracks inherit signed delay, interval, order")
             case .reuse:
                 check(next.layers.dropFirst().allSatisfy { $0.portableLeaf == p.layers[1].portableLeaf } &&
                       next.assets == p.assets,"23 fill leaves only")
@@ -186,7 +213,9 @@ extension StudioChatTests {
             }
             proven.insert(kind.rawValue)
         }
-        for bad in ["沿线笔压 星 0 1,nan #000000 #121212","网格多钉 星 2 2 2 1,1,1 1,2,3","分段变速 星 0,0 4,0 8,8","区间审片 timeline 0 45 0 空"] {
+        for bad in ["曲线粒子 轨迹 花,花 8 顺序 1 2 随向","曲线粒子 轨迹 花,叶 1 顺序 1 2 随向",
+                    "粒子节拍 轨迹·粒子 12 随机 -1 0 固定","粒子节拍 轨迹·粒子 12 顺序 0 1 固定 2 0,0,nan,0,0,0",
+                    "沿线笔压 星 0 1,nan #000000 #121212","网格多钉 星 2 2 2 1,1,1 1,2,3","分段变速 星 0,0 4,0 8,8","区间审片 timeline 0 45 0 空"] {
             check(StudioBatchEdit.command(bad) == nil,"23 reject " + bad)
         }
         var unchanged = base

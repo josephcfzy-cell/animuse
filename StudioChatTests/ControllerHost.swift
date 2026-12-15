@@ -52,6 +52,10 @@ final class AppModel {
     var miMoAPIKey = "", chatCloudScope = UUID(), filmAgent = FilmAgentState(), filmAgentTask: Task<Void,Never>?
     var project = SampleProject.blank(), revision = 0, documentEpoch = UUID()
     var trackBrowser: TimelineFinder.Window?
+    var weightBoneID: UUID?, audioRequestID = UUID()
+    var documentName: String { project.name }
+    func attachAudioPlayer() {}
+    func startAudioPlayback() {}
     var selection = Selection.none, selectedPoint: PointRef?, selectedKeys: Set<TimelineKey> = []
     var currentTime = 0.0, lastPlanEnd = 0.0, lastPlanStart = 0.0
     var isPlaying = false, chatBusy = false, isPlanning = false, showReplyCard = false, showChatProjects = false
@@ -102,7 +106,8 @@ final class AppModel {
     var drag:Bool?
     var strokePoints = [Vec2]()
     var portableMediaBusy:Bool {
-        isRecording || renderQueue.isRunning || exportTask != nil || isPlanning || chatBusy || pendingStudioReview != nil
+        isRecording || speechTask != nil || filmInstallationInProgress || renderQueue.isRunning ||
+        exportTask != nil || isPlanning || chatBusy || pendingStudioReview != nil
     }
     func endMediaWatch() {
         mediaWatchTask?.cancel(); mediaWatchTask = nil; watchedMedium = nil; watchedMediaTargets = []

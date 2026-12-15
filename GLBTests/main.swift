@@ -191,6 +191,11 @@ func actionLibraryCases() throws {
         var edit = stage; edit.layers = [fixed]
         return try GLBExport.encode(edit, includeActions:true, raster:texture)
     }
+    reject("no skinned or driven artwork") {
+        var edit = withoutExtra
+        for i in edit.layers.indices { edit.layers[i].boundBoneIDs.removeAll() }
+        return try GLBExport.encode(edit, includeActions:true, raster:texture)
+    }
     reject("duplicate action names") {
         var edit = stage; edit.actions?[1].name = " 横移 "
         return try GLBExport.encode(edit, includeActions:true)
@@ -219,6 +224,20 @@ func actionLibraryCases() throws {
         }
         return try GLBExport.encode(edit, includeActions:true)
     }
+    // A captured two-second reach now lives only in the library on a shorter
+    // static stage. It must still match the original native IK + Smart Bone
+    // solve and every skinned vertex at all 49 ticks, including its end.
+    var setup = p
+    setup.duration = 0.5
+    for i in setup.bones.indices { setup.bones[i].anim = BoneAnimation() }
+    for i in setup.layers.indices { setup.layers[i].anim = LayerAnimation() }
+    let reach = try ActionLibrary.capture(p, name:"Reach", from:0, to:2)
+    try setup.storeAction(reach)
+    let rigReach = try GLBExport.encode(setup, includeActions:true)
+    let artReach = try GLBExport.encode(setup, includeActions:true, raster:texture)
+    precondition(rigReach.samples == 13+49 && artReach.samples == rigReach.samples)
+    try save(rigReach, "action-rig"); try save(artReach, "action-art")
+
     // Unplaced sources must not change the original FBX delivery.
     let fbx1 = try FBXExport.encode(stage, raster:texture)
     let fbx2 = try FBXExport.encode(withoutExtra, raster:texture)

@@ -223,6 +223,21 @@ func nativeLossWarning() throws {
     var p = try paperFlight()
     let baseline = try MohoExchange.encode(p)
     check(!baseline.preview.notes.contains(where: { $0.contains("可编辑设置") }))
+    var referenced = p
+    let original = referenced.layers[0].id
+    let instance = try referenced.makeLayerReference(to:original)
+    let i = referenced.layerIndex(instance)!
+    referenced.layers[i].anim.x = track([(0,35),(24,68)])
+    referenced.layers[0].anim.y = track([(0,2),(24,20)])
+    let exported = try MohoExchange.encode(referenced)
+    check(exported.preview.notes.contains { $0.contains("实时图层引用") })
+    check(exported.preview.project.localLayerReferences.isEmpty)
+    check(exported.preview.project.layers.count == p.layers.count + 1)
+    guard let replica = exported.preview.project.layer(instance) else { fatalError("missing independent reference") }
+    near(replica.anim.x.value(at:1),68)
+    near(replica.anim.y.value(at:1),20)
+    check(referenced.localLayerReferences[instance]?.source == original)
+    print("PASS local reference exported as an independent Moho layer with loss notice and both axes intact")
     var risk = p
     var order = Track(defaultValue:0, isDiscrete:true)
     try order.putArtKey(time:0.5,value:2,ease:.linear)

@@ -31,11 +31,15 @@ DOUBLE = c.c_double
 
 def setup(svg, width, height):
     """One local librsvg/Cairo context per worker. No file or URL base."""
-    global base, lookup, layer_ids, camera, w, h, rsvg, cairo, glib
+    global base, lookup, layer_ids, camera, w, h, rsvg, cairo, glib, rank_parents
     base = ET.fromstring(svg)
     lookup = {el.get('id'): el for el in base.iter() if el.get('id')}
     camera = lookup['cam']
     layer_ids = tuple(camera)
+    # Resolve a rank node's parent once. Groups can themselves be ranked;
+    # a child must never leave the isolated group that owns it.
+    rank_parents = {child.get('id'): parent for parent in camera.iter()
+                    for child in parent if child.get('id', '').startswith(('rank', 'L'))}
     w, h = width, height
     if sys.byteorder != 'little':
         raise RuntimeError('Native Cairo BGRA packing requires a little-endian host.')
@@ -63,11 +67,16 @@ def setup(svg, width, height):
 
 def frame(row):
     index, attrs = json.loads(row)
+    scopes = set()
     for ident, values in attrs.items():
         if values:
             lookup[ident].attrib.update(values)
+            if 'data-paint-order' in values:
+                scopes.add(rank_parents[ident])
     # Skip only groups explicitly hidden by the product runtime at this frame.
     camera[:] = [el for el in layer_ids if el.get('opacity') != '0']
+    for scope in scopes:
+        scope[:] = sorted(scope, key=lambda el: int(el.get('data-paint-order', '0')))
     raw = ET.tostring(base, encoding='utf-8')
     handle = rsvg.rsvg_handle_new_from_data(raw, len(raw), None)
     if not handle:

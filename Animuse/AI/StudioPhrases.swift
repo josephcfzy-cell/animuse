@@ -246,6 +246,9 @@ enum StudioPhrases {
         if let m = match(#"(?:让)?图层\s*"# + name + #"\s*继承(?:景深距离|深度)"#, t) {
             a.preset = "plane_depth"; a.target = m[1]; a.shape = "inherit"; return a
         }
+        if let m = match(#"(?:多平面|图层)?按(真实距离|深度)排序"#, t) {
+            a.preset = "multiplane"; a.shape = m[1] == "真实距离" ? "distance" : "depth"; return a
+        }
         if let m = match(#"(开启|打开|关闭)多平面(?:镜头|相机)?"#, t) {
             a.preset = "multiplane"; a.shape = m[1] == "关闭" ? "off" : "on"; return a
         }

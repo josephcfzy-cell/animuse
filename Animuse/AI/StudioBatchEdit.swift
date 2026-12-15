@@ -3,6 +3,7 @@ import Foundation
 /// Local typed operations shared by the parameter form, canonical phrases,
 /// reviewed JSON and model contracts. No nested commands or evaluated scripts.
 enum StudioBatchEdit: String, CaseIterable, StudioOperation {
+    case rail = "curve_particles", railEdit = "curve_particles_edit"
     case bend = "bend_subdivide"
     case ink = "ink_profile"
     case stamp = "stamp_image"
@@ -26,6 +27,8 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
 
     var info:(title:String,example:String,fields:String) {
         switch self {
+        case .rail: return ("曲线粒子","轨迹 花,叶 12 顺序 2 3 随向","target 是独立无填充单曲线。素材名列表(1–8个独立矢量层) 总数(素材数–160) 顺序或随机 每粒错帧±432000 更新间隔正整数帧 随向或固定 [种子0–2147483647 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。速度、加速度单位为像素/秒与像素/秒²，限±8192；角速度±3600度/秒；寿命0–432000，0不循环。新建独立组，按图层顺序而非名称输入顺序。保留原图，隐藏组内引导副本；编辑副本节点或素材变换键可实时更新。")
+        case .railEdit: return ("粒子节拍","轨迹·粒子 12 随机 -2 5 固定 42 0,40,0,100,30,24","target 为已有曲线粒子组。总数(素材数–160) 顺序或随机 每粒错帧±432000 间隔正整数帧 随向或固定 [种子 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。整组替换，未给运动参数即归零，默认种子7，保留组内图稿和动画。")
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
         case .ink: return ("沿线笔压","星 0 1,8,3 #1565C0 #EF476F","形状编号 宽度序列(2–32值，0–512) 起色 终色。按贝塞尔弧长写基准笔触，保留基准路径及关键帧。或：形状编号 布点[@帧号] 2–32个位置,笔宽,#RRGGBB[AA]，位置从0递增到1，每条子路径按弧长补点，闭合首尾同色同宽。例：沿线笔压 星 0 布点@12 0,2,#1554AA 0.4,18,#FF5500 1,2,#1554AA")
         case .stamp: return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加8/16/32后缀保比例、256级。color8/16/32原色模式须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
@@ -54,7 +57,8 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     var requiredNumbers:[ActionSpec.CodingKeys] { [] }
     func missing(in p:Project) -> String? {
         guard let id = prerequisite(in:p) else { return nil }
-        return ["needs_leaf_pair":"先登记同内容的一个副本，其他副本需要保留相同内容指纹且无名称登记。","needs_plates":"请先导入有独立来源记录的分层 PSD。",
+        return ["needs_particle_pair":"需要独立曲线和普通矢量素材。","needs_particle_bank":"请先建立曲线粒子组。",
+                "needs_leaf_pair":"先登记同内容的一个副本，其他副本需要保留相同内容指纹且无名称登记。","needs_plates":"请先导入有独立来源记录的分层 PSD。",
                 "needs_ik_chain":"请先为末端骨设置长链 IK。","needs_bones":"至少需要两根骨骼。",
                 "needs_driver_and_art":"缺少驱动骨或可写效果的画稿。","needs_source_and_targets":"需要一个源和至少两个目标层。",
                 "needs_transform_keys":"请先写入图层变换键。","needs_image_and_vector":"需要嵌入 PNG 和矢量目标层。",
@@ -73,6 +77,8 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     }
     func prerequisite(in p:Project) -> String? {
         switch self {
+        case .rail: return p.layers.lazy.filter { $0.kind == .vector && $0.parentID == nil }.prefix(2).count == 2 ? nil : "needs_particle_pair"
+        case .railEdit: return p.layers.contains { $0.kind == .group && $0.tags.contains(CurveParticles.groupTag) } ? nil : "needs_particle_bank"
         case .reuse: return StudioSourceAudit.pairs(in:p).isEmpty ? "needs_leaf_pair" : nil
         case .plates: return p.layers.contains(where:StudioSourceAudit.selectable) ? nil : "needs_plates"
         case .ensemble: return p.duration >= 0.25 ? nil : "needs_longer_shot"
@@ -112,6 +118,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     }
 
     private enum Operation {
+        case rail([String],CurveParticles.Recipe)
         case bend(Int,Bool,Double,Int)
         case ink(Int,[Double],[String])
         case profile(Int,Int?,[ContourTools.Knot])
@@ -173,6 +180,31 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             return (f,l)
         }
         switch self {
+        case .rail,.railEdit:
+            let skip = self == .rail ? 1 : 0
+            try need(w.count == skip+5 || w.count == skip+6 || w.count == skip+7)
+            var names = [String]()
+            if skip > 0 {
+                names = w[0].components(separatedBy:",")
+                try need((1...8).contains(names.count) && Set(names).count == names.count &&
+                         names.allSatisfy { StudioSuite.validName($0) && $0 != a.target })
+            }
+            let args = Array(w.dropFirst(skip))
+            try need(["顺序","随机","ordered","random"].contains(args[1]) &&
+                     ["随向","固定","tangent","fixed"].contains(args[4]))
+            var recipe = CurveParticles.Recipe(total:try int(args[0],max(1,names.count)...160),
+                ordered:["顺序","ordered"].contains(args[1]),shift:try int(args[2],-432_000...432_000),
+                interval:try int(args[3],1...Int(Int32.max)),tangent:["随向","tangent"].contains(args[4]))
+            if args.count > 5 { recipe.seed = try int(args[5],0...Int(Int32.max)) }
+            if args.count > 6 {
+                let v = try csv(args[6],6)
+                recipe.velocity = try Vec2(num(v[0]),num(v[1]))
+                recipe.gravity = try Vec2(num(v[2]),num(v[3]))
+                recipe.spin = try num(v[4])
+                recipe.lifetime = try int(v[5],0...432_000)
+            }
+            try need(recipe.valid)
+            return .rail(names,recipe)
         case .bend:
             try need(w.count == 4 && ["横","纵"].contains(w[1]))
             let angle = try num(w[2],-300...300)
@@ -383,6 +415,19 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             guard t.isFinite, t >= 0, t <= src.duration, prerequisite(in:src) == nil else { throw Problem.missing }
             let report:String
             switch try decode(a) {
+            case let .rail(names,recipe):
+                let target = try layer(a.target)
+                let title:String
+                if self == .rail {
+                    let ids = try names.map { try layer($0).id }
+                    title = try CurveParticles.create(guide:target.id,artwork:ids,recipe:recipe,in:&draft)
+                } else {
+                    try CurveParticles.update(group:target.id,recipe:recipe,in:&draft)
+                    title = target.name
+                }
+                let order = recipe.ordered ? "按图层顺序" : "随机种子 \(recipe.seed)"
+                let note = self == .rail ? "。独立复制引导与素材轨，原图层显隐不变" : ""
+                report = "\(title) · \(recipe.total) 个粒子 · \(order) · 每粒错开 \(recipe.shift) 帧 · 每 \(recipe.interval) 帧更新" + note
             case let .bend(index,vertical,angle,n):
                 let added = try PointGroupEdit.bendLines(layer(a.target).id,shape:index,vertical:vertical,
                                                         degrees:angle,divisions:n,in:&draft)

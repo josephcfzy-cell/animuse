@@ -365,6 +365,30 @@ public struct Pose {
                 activeChild[layer.id] = layer.childIDs[i]
             }
             if layer.kind == .particle, let ps = layer.particle {
+                if let curve = ps.curve {
+                    // Child channels are the per-slot performance, not a second
+                    // bank transform. Group animation is composed below once.
+                    layerTransform[layer.id] = .identity
+                    layerOpacity[layer.id] = layer.visible && !inactive && onStage ? 1 : 0
+                    stencilOpacity.removeValue(forKey:layer.id)
+                    var guide:Layer?
+                    if let parentID = layer.parentID, let pi = layerIndex[parentID] {
+                        let parent = project.layers[pi]
+                        if parent.kind == .group, parent.tags.contains(CurveParticles.groupTag),
+                           parent.childIDs.count <= 9, parent.childIDs.contains(layer.id) {
+                            for id in parent.childIDs {
+                                guard let gi = layerIndex[id] else { continue }
+                                let candidate = project.layers[gi]
+                                if candidate.kind == .vector && candidate.parentID == parentID &&
+                                   candidate.tags.contains(CurveParticles.guideTag) {
+                                    guide = candidate; break
+                                }
+                            }
+                        }
+                    }
+                    particleTransforms[layer.id] = curve.instances(layer:layer,animation:a,guide:guide,clock:project.frameClock,at:t)
+                    continue
+                }
                 var rng = SeededRandom(seed: ps.seed)
                 var out: [ParticleInstance] = []
                 let fixed = ps.scatterPoints ?? []
@@ -436,7 +460,8 @@ public struct Pose {
            cue.numericOK, let resolved = subjectCamera(cue,baseline:camera) {
             camera = resolved
         }
-        if let depth = DepthPlanes(project: project, center: camera.center, time: t, smart: d) {
+        if let depth = DepthPlanes(project: project, center: camera.center, time: t, smart: d,
+                                   worldTransforms: layerTransform) {
             depthPlanes = depth
             // Apply once, after ancestry and skinning, including stencil sources.
             for l in project.layers {
@@ -1018,5 +1043,38 @@ extension Pose {
             cursor = parent
         }
         return min(1,max(0,value))
+    }
+}
+
+// A rail is sampled in local space. Parent transforms and camera projections
+// still run at the display/shutter clock, as for any other native layer.
+private extension CurveParticles {
+    func instances(layer:Layer, animation a:LayerAnimation, guide:Layer?, clock:FrameClock, at time:Double) -> [ParticleInstance] {
+        guard let ps = layer.particle, valid(for:ps) else { return [] }
+        // Keep the slot count stable even if a keyed guide collapses on a frame.
+        // HTML playback indexes by frame * count; never shift the next frame.
+        let blank = ParticleInstance(transform:.identity,opacity:0)
+        guard let guide, let raw = Int(exactly:floor(max(0,time) * clock.rate + 1e-7)),
+              raw <= Int(Int32.max), clock.numerator > 0 else { return Array(repeating:blank,count:ps.count) }
+        let frame = raw - raw % recipe.interval
+        guard let path = Self.path(guide,time:clock.seconds(frame)) else { return Array(repeating:blank,count:ps.count) }
+        let base = Vec2(a.x.value(at:0),a.y.value(at:0))
+        return slots.map { ordinal -> ParticleInstance in
+            let u = recipe.total == 1 ? 0.5 : Double(ordinal) / Double(path.closed ? recipe.total : recipe.total-1)
+            let origin = path.sample(u)
+            let localFrame = max(0,frame-ordinal*recipe.shift)
+            let age = clock.seconds(recipe.lifetime == 0 ? localFrame : localFrame % recipe.lifetime)
+            let offset = Vec2(a.x.value(at:age),a.y.value(at:age)) - base
+            let world = origin.position + recipe.velocity * age + recipe.gravity * (0.5 * age * age)
+            let angle = (a.rotation.value(at:age) + recipe.spin * age) * Angle.deg2rad
+            let rotation = recipe.tangent ? origin.direction.angle : 0
+            let m = AffineTransform.translation(world) * AffineTransform.rotation(radians:rotation)
+                  * AffineTransform.translation(offset) * AffineTransform.rotation(radians:angle)
+                  * AffineTransform.scale(a.scaleX.value(at:age),a.scaleY.value(at:age))
+                  * AffineTransform.translation(-layer.pivot)
+            let alpha = a.opacity.value(at:age)
+            guard alpha.isFinite, [m.a,m.b,m.c,m.d,m.tx,m.ty].allSatisfy({ abs($0) < 1e12 }) else { return blank }
+            return ParticleInstance(transform:m,opacity:max(0,min(1,alpha)))
+        }
     }
 }

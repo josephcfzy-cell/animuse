@@ -227,6 +227,33 @@ enum GLBExport {
                 }
             }
         }
+        if raster != nil && takes.count > 1 {
+            // Artwork-only scenes need not have a skin. A bone clip on such
+            // a stage must actually drive exported cards (e.g. Smart Bones);
+            // never substitute a motionless placeholder for a missing rig.
+            let cards = art.filter { opacity[$0.id]?.contains(where: { $0 > 0.001 }) == true }
+            let hasRig = cards.contains { !$0.boundBoneIDs.isEmpty }
+            var visible = Set<UUID>()
+            for card in cards {
+                var current: UUID? = card.id
+                while let id = current, visible.insert(id).inserted { current = project.layer(id)?.parentID }
+            }
+            var start = takes[0].seconds.count
+            for take in takes.dropFirst() {
+                let end = start + take.seconds.count
+                guard let clip = take.clip else { throw Problem.graph }
+                let hasBone = hasRig && clip.bones.values.contains { !$0.isEmpty }
+                let hasLayer = clip.layers.contains { visible.contains($0.key) && !$0.value.isEmpty }
+                let drivesCards = hasBone || hasLayer || cards.contains { card in
+                    guard let m = layerMotion[card.id] else { return false }
+                    return m[start..<end].contains { $0 != m[start] }
+                }
+                guard drivesCards else {
+                    throw Problem.action("「\(clip.name)」没有可见目标或可输出的蒙皮，请检查绑定或改用骨架模式。")
+                }
+                start = end
+            }
+        }
         try writer.start(seconds:takes[0].seconds, fps:project.frameRate)
         for take in takes.dropFirst() {
             if let clip = take.clip { try builder?.appendTake(clip.name, seconds: take.seconds) }
