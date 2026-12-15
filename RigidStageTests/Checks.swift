@@ -98,6 +98,32 @@ do {
     check(abs(center(b,0,24).y-170) < 1.2,"wall restitution")
 }
 do {
+    // Rotation without translation is also a real change. Check signed
+    // angular units, exact fractional clock and preserved pre-roll.
+    for spin in [-180.0,180.0] {
+        var p = base
+        try p.setFrameRate(numerator:30_000,denominator:1001)
+        p.layers[0].anim.rotation.setKey(time:0,value:17)
+        let before = p
+        let s = RigidStage.Settings(first:3,last:33,wind:0,gravity:0,restitution:1,friction:0,
+            bodies:[.init(id:red.id,spin:spin)],rolling:true)
+        let report = try RigidStage.bake(s,in:&p)
+        check(report.rotationKeys == 31 && report.impacts == 0,"pure spin records rotation")
+        for f in 0...33 {
+            let t = p.frameClock.seconds(f)
+            let expected = 17 + spin*p.frameClock.seconds(max(0,f-3))
+            check(close(p.layers[0].anim.rotation.value(at:t),expected),"exact signed angular speed")
+            check(center(p,0,f).distance(to:center(before,0,f)) < 1e-6,"center stays fixed")
+        }
+        check(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"spin keys reopen")
+        var invalid = s
+        invalid.rolling = false; rejected(before,invalid,"spin without rolling")
+        invalid = s; invalid.bodies[0].proxy = .box; rejected(before,invalid,"box spin")
+        invalid = s; invalid.bodies[0].spin = 3601; rejected(before,invalid,"spin bound")
+        invalid = s; invalid.bodies[0].mass = 0; rejected(before,invalid,"fixed spin")
+    }
+}
+do {
     var p = base
     try p.setFrameRate(numerator:30_000,denominator:1001)
     var firstKey = Keyframe(time:p.frameClock.seconds(9),value:3,easing:.easeOut)

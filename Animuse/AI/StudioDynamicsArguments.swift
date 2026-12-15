@@ -19,10 +19,12 @@ extension StudioDynamics {
             let proxy: RigidStage.Proxy
             let mass: Double
             let velocity: Vec2
+            let spin: Double
+            let explicitSpin: Bool
 
             init?(_ token: Substring) {
                 let fields = token.split(separator:":",omittingEmptySubsequences:false)
-                guard fields.count == 4, let proxy = RigidStage.Proxy(rawValue:String(fields[0])) else { return nil }
+                guard (4...5).contains(fields.count), let proxy = RigidStage.Proxy(rawValue:String(fields[0])) else { return nil }
                 var values = [Double]()
                 for f in fields.dropFirst() {
                     guard f.utf8.count <= 20, f.utf8.allSatisfy({ $0 == 45 || $0 == 46 || (48...57).contains($0) }),
@@ -30,7 +32,11 @@ extension StudioDynamics {
                     values.append(v)
                 }
                 self.proxy = proxy; mass = values[0]; velocity = Vec2(values[1],values[2])
-                guard (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)) else { return nil }
+                explicitSpin = values.count == 4
+                spin = explicitSpin ? values[3] : 0
+                guard (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)),
+                      abs(spin) <= 3600,
+                      !explicitSpin || (mass > 0 && proxy == .circle) else { return nil }
             }
         }
         var colliders = [Collider]()
@@ -114,7 +120,7 @@ extension StudioDynamics {
                       a.to > a.from, a.to-a.from <= 600, abs(a.x) <= 4096, abs(a.y) <= 4096,
                       (0...1).contains(a.value), (0...1).contains(a.moveX) else { return nil }
                 for part in parts {
-                    guard let item = Collider(part) else { return nil }
+                    guard let item = Collider(part), !item.explicitSpin || a.hint == "roll" else { return nil }
                     colliders.append(item)
                 }
                 guard colliders.contains(where:{ $0.mass > 0 }) else { return nil }

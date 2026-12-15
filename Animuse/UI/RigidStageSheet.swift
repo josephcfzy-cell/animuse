@@ -33,7 +33,7 @@ struct RigidStageSheet: View {
                                 .accessibilityIdentifier("rigidStage.preview")
                         }
                     } footer: {
-                        Text("只写入可动层的 XY 键，不会覆盖已有后续变换。起始包围框不能重叠，且必须在画布内。")
+                        Text("写入可动层的 XY 键；圆体滚动同时写入旋转键。不覆盖已有后续变换。起始包围框不能重叠，且必须在画布内。")
                     }
                 }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
@@ -61,8 +61,13 @@ struct RigidStageSheet: View {
             PhysicsNumber("重力 ↓",value:$settings.gravity)
             PhysicsNumber("反弹",value:$settings.restitution)
             PhysicsNumber("摩擦",value:$settings.friction)
-            Toggle("圆形摩擦滚动 · 写入旋转键",isOn:$settings.rolling)
-            if settings.rolling { Text("移动圆体的轴心需在包围盒中心。方形仍只平移。").font(.caption) }
+            Toggle("圆形摩擦滚动 · 写入旋转键",isOn:Binding(get:{ settings.rolling },set:{ enabled in
+                settings.rolling = enabled
+                if !enabled {
+                    for i in settings.bodies.indices { settings.bodies[i].spin = 0 }
+                }
+            }))
+            if settings.rolling { Text("移动圆体的轴心需在包围盒中心，可设置正负初始角速度。方形仍只平移。").font(.caption) }
         } header: {
             Text("画布四边封闭")
         } footer: {
@@ -75,7 +80,7 @@ struct RigidStageSheet: View {
         let choices = vm.project.layers.filter { !picked.contains($0.id) && RigidStage.candidate($0) }
         return Section {
             ForEach($settings.bodies) { $item in
-                PhysicsBodyRow(layer:vm.project.layer(item.id),item:$item) {
+                PhysicsBodyRow(layer:vm.project.layer(item.id),item:$item,rolling:settings.rolling) {
                     let id = item.id
                     settings.bodies.removeAll { $0.id == id }
                 }
@@ -118,6 +123,7 @@ struct RigidStageSheet: View {
 private struct PhysicsBodyRow: View {
     let layer: Layer?
     @Binding var item: RigidStage.Body
+    let rolling: Bool
     let remove: () -> Void
 
     var body: some View {
@@ -131,16 +137,23 @@ private struct PhysicsBodyRow: View {
             Picker("碰撞体",selection:$item.proxy) {
                 ForEach(RigidStage.Proxy.allCases,id:\.self) { shape in Text(shape.title).tag(shape) }
             }.pickerStyle(.segmented)
+            .onChange(of:item.proxy) { _, proxy in
+                if proxy != .circle { item.spin = 0 }
+            }
             Toggle("固定为障碍",isOn:Binding(get:{ item.mass == 0 },set:{ pinned in
                 item.mass = pinned ? 0 : 1
-                if pinned { item.velocity = .zero }
+                if pinned { item.velocity = .zero; item.spin = 0 }
             }))
             if item.mass != 0 {
                 PhysicsNumber("质量",value:$item.mass)
                 PhysicsNumber("初速 →",value:$item.velocity.x)
                 PhysicsNumber("初速 ↓",value:$item.velocity.y)
+                if rolling && item.proxy == .circle {
+                    PhysicsNumber("初始角速度 °/s",value:$item.spin)
+                    Text("−3600…3600°/s，正值顺时针。").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            if !item.valid { Text("请核对质量和速度。").font(.caption).foregroundStyle(.orange) }
+            if !item.valid { Text("请核对质量、速度和角速度。").font(.caption).foregroundStyle(.orange) }
         }
     }
 }

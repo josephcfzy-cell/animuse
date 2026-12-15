@@ -58,7 +58,8 @@ extension StudioDynamics {
             guard let args = Arguments(self,a) else { return result }
             let rows = zip(args.names,args.colliders).map { name, body in
                 let motion = body.mass == 0 ? "固定" : "质量 \(body.mass) · 初速 \(body.velocity.x),\(body.velocity.y)"
-                return "\(name) · \(body.proxy.title) · \(motion)"
+                return "\(name) · \(body.proxy.title) · \(motion)" +
+                    (body.explicitSpin ? " · 初始角速度 \(body.spin)°/s" : "")
             }
             return (["\(i)–\(Int(exactly:a.to) ?? 0) 帧 · \(result)",
                      "风 \(a.x) · 重力 \(a.y) · 反弹 \(a.value) · 摩擦 \(a.moveX) · \(a.hint == "roll" ? "圆体滚动" : "仅平移") · 结束后保持末帧"] + rows).joined(separator:"\n")

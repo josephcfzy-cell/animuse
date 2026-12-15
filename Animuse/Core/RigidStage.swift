@@ -58,9 +58,13 @@ enum RigidStage {
         var proxy: Proxy = .circle
         var mass: Double = 1
         var velocity: Vec2 = .zero
+        /// Signed initial angular velocity in degrees/sec (clockwise in Y-down).
+        /// Only a movable disk can have an angular degree of freedom.
+        var spin: Double = 0
         var valid:Bool {
-            (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)) &&
-            abs(velocity.x) <= 4096 && abs(velocity.y) <= 4096
+            (mass == 0 ? velocity == .zero && spin == 0 : (0.1...100).contains(mass)) &&
+            abs(velocity.x) <= 4096 && abs(velocity.y) <= 4096 &&
+            abs(spin) <= 3600 && (proxy == .circle || spin == 0)
         }
     }
     struct Settings: Equatable {
@@ -77,7 +81,8 @@ enum RigidStage {
             abs(wind) <= 4096 && abs(gravity) <= 4096 &&
             (0...1).contains(restitution) && (0...1).contains(friction) &&
             (1...12).contains(bodies.count) && bodies.allSatisfy(\.valid) &&
-            bodies.contains(where: { $0.mass > 0 }) && Set(bodies.map(\.id)).count == bodies.count
+            bodies.contains(where: { $0.mass > 0 }) && Set(bodies.map(\.id)).count == bodies.count &&
+            (rolling || bodies.allSatisfy { $0.spin == 0 })
         }
     }
     enum Problem: LocalizedError {
@@ -97,8 +102,11 @@ enum RigidStage {
         let impacts: Int
         let firstImpact: Int?
         let steps: Int
+        let rotationKeys: Int
         var summary: String {
-            "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键 · \(impacts) 次碰撞冲量"
+            "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键" +
+            (rotationKeys > 0 ? " · \(rotationKeys) 个旋转键" : "") +
+            " · \(impacts) 次碰撞冲量"
         }
     }
     private struct Item {
@@ -150,7 +158,8 @@ enum RigidStage {
               center.x >= half.x-1e-7, center.x <= p.canvasWidth-half.x+1e-7,
               center.y >= half.y-1e-7, center.y <= p.canvasHeight-half.y+1e-7 else { throw Problem.extent }
         return Item(index:i,circle:b.proxy == .circle,invMass:b.mass == 0 ? 0 : 1/b.mass,
-                    half:half,center:center,velocity:b.velocity,origin:origin,angle:angle)
+                    half:half,center:center,velocity:b.velocity,origin:origin,
+                    omega:b.spin*Angle.deg2rad,angle:angle)
     }
 
     /// Normal points from a towards b. Coincident centres use a deterministic
@@ -285,15 +294,17 @@ enum RigidStage {
                 items[i].x.append(offset.x); items[i].y.append(offset.y)
             }
         }
-        var draft = p, changed = false
+        var draft = p, changed = false, rotationKeys = 0
         for i in moving {
             let body = items[i]
             let j = body.index
             if body.x.contains(where:{ abs($0-body.x[0]) > 1e-7 }) || body.y.contains(where:{ abs($0-body.y[0]) > 1e-7 }) {
                 changed = true
             }
-            if !body.angles.isEmpty {
+            if let angle = body.angles.first {
+                if body.angles.contains(where:{ abs($0-angle) > 1e-7 }) { changed = true }
                 PhysicsKeys.append(body.angles,to:&draft.layers[j].anim.rotation,first:settings.first,clock:clock)
+                rotationKeys += body.angles.count
             }
             PhysicsKeys.append(body.x,to:&draft.layers[j].anim.x,first:settings.first,clock:clock)
             PhysicsKeys.append(body.y,to:&draft.layers[j].anim.y,first:settings.first,clock:clock)
@@ -301,6 +312,6 @@ enum RigidStage {
         guard changed else { throw PhysicsKeys.Problem.unchanged }
         try ProjectFile.validate(draft)
         p = draft
-        return Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps)
+        return Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps,rotationKeys:rotationKeys)
     }
 }
