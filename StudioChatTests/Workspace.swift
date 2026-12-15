@@ -40,6 +40,15 @@ extension StudioChatTests {
         """#),
         ("snap","吸附节点 云 1秒 形状0 命令0 锚点 grid16",#"""
         {"actions":[{"preset":"point_snap","target":"云","from":1,"to":0,"value":0,"shape":"anchor","switchTo":"grid16"}]}
+        """#),
+        ("rig-make","新建实时角色引用 《狐狸骨架》 命名《狐影》 1秒 位移42,3 缩放1 旋转0 不透明度1",#"""
+        {"actions":[{"preset":"link_live_rig","target":"狐狸骨架","text":"狐影","shape":"place","from":1,"x":42,"y":3,"scaleX":1,"rotate":0,"opacity":1}]}
+        """#),
+        ("rig-key","角色引用骨骼键 《狐影》 原骨《前腿》 第24帧 旋转 38",#"""
+        {"actions":[{"preset":"link_rig_bone_key","target":"狐影","switchTo":"前腿","shape":"rotation","from":24,"value":38}]}
+        """#),
+        ("rig-follow","角色引用骨骼恢复跟随 《狐影》 原骨《前腿》 旋转",#"""
+        {"actions":[{"preset":"link_rig_bone_follow","target":"狐影","switchTo":"前腿","shape":"rotation"}]}
         """#)
     ]
     static func workspaceReply(_ request:URLRequest) -> String {
@@ -86,6 +95,13 @@ extension StudioChatTests {
         p.layers = [circle("云",37,34,"#7FDAFF",0),circle("星",75,54,"#FCCC60",1),
                     circle("暖光",115,62,"#B5485A",2),circle("辉光",133,71,"#6EC7E0",3)]
         p.bones = [Bone(name:"头",head:Vec2(123,88),length:21)]
+        var leg = Bone(name:"前腿",head:Vec2(206,128),length:18)
+        leg.anim.rotation.setKey(time:0,value:11)
+        var fox = Layer(name:"狐狸骨架",kind:.group,order:4)
+        var paw = circle("狐爪",212,137,"#EF9748",5)
+        paw.parentID = fox.id; paw.boundBoneIDs = [leg.id]
+        fox.childIDs = [paw.id]
+        p.layers += [fox,paw]; p.bones.append(leg)
         p.layers[3].production = LayerProduction(tags:["LOCAL_NOTE"],note:"LOCAL_NOTE",color:nil)
         try LinkedScenes.attach(source:hero,sourceID:"SECRETSHOT-Hero",hostID:"SECRETSHOT-Host",to:&p)
         try ProjectFile.validate(p)
@@ -95,7 +111,8 @@ extension StudioChatTests {
     static func workspaceProof(session:URLSession) async throws -> Set<String> {
         let originalFailCount = failures.count
         let base = try workspaceFixture()
-        var proven = Set(StudioWorkspace.allCases.map(\.rawValue))
+        let required = Set(StudioWorkspace.allCases.map(\.rawValue))
+        var proven = required
         let out = ProcessInfo.processInfo.environment["ANIMUSE_WORKSPACE_EVIDENCE"].map { URL(fileURLWithPath:$0) }
         if let out {
             try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
@@ -105,15 +122,20 @@ extension StudioChatTests {
             var p = base, history = History(), done = Set<String>(), snapshots = [base]
             let epoch = UUID()
             for (i,script) in workspaceScripts.enumerated() {
+                let proofStart = failures.count
                 let endpoint = CloudPlanner(baseURL:"https://example.invalid/workspace-\(script.id)/v1",apiKey:"fixture",model:"fixture",provider:wire,session:session)
                 let label = "\(wire) \(script.id)"
                 if script.id == "reel" {
                     let stale = try await endpoint.plan(prompt:script.prompt,context:PlannerContext(project:base))
                     check(stale.actions.isEmpty && stale.reply == "missing committed stage",label + " refuses stale input")
                 }
-                let plan = try await endpoint.plan(prompt:script.prompt,context:PlannerContext(project:p))
-                let local = try await builtin(script.prompt,p)
                 let expected = try PlanParser.parse(script.wire)
+                let liveRig = expected.actions.first.flatMap { StudioWorkspace(rawValue:$0.preset) }?.alwaysReviewsLiveRig == true
+                // Exercise real HTTP adapters for exact local commands by explicitly
+                // selecting their contract; the normal composer keeps these local.
+                let request = liveRig ? "仅用工具 " + expected.actions[0].preset + "：" + script.prompt : script.prompt
+                let plan = try await endpoint.plan(prompt:request,context:PlannerContext(project:p))
+                let local = try await builtin(script.prompt,p)
                 check(local.actions == expected.actions,label + " exact grammar \(local.actions.map(\.preset)) \(local.reply)")
                 check(plan.actions == expected.actions,label + " transport \(plan.actions.map(\.preset)) \(plan.reply)")
                 let tx = await PreparedPlan.prepareForEditor(plan,project:p,at:0)
@@ -121,20 +143,28 @@ extension StudioChatTests {
                     check(false,label + " review unavailable \(tx.failure ?? "") \(tx.report.items.map(\.status))"); break
                 }
                 check(review.summary.count == expected.actions.count && tx.effects.isEmpty && StudioReview.required(plan,explicit:false),label + " preview all edits")
-                check(review.accept(current:p,time:0,epoch:epoch,revision:i+1,history:&history) == nil && history.undoStack.count == i,label + " stale epoch blocked")
+                check(review.accept(current:p,time:0,epoch:epoch,revision:i+1,history:&history) == nil &&
+                      history.undoStack.count == i && StudioReceipt(review,result:p,revision:i) == nil,
+                      label + " stale review blocked and original cannot issue receipt")
                 guard let accepted = review.accept(current:p,time:0,epoch:epoch,revision:i,history:&history),
-                      let receipt = StudioReceipt(review,result:accepted,revision:i+1) else { check(false,label + " commit"); break }
+                      let receipt = StudioReceipt(review,result:accepted,revision:i+1),
+                      receipt.tools == expected.actions.map(\.preset), receipt.matches(epoch,i+1),
+                      !receipt.matches(epoch,i), !receipt.matches(UUID(),i+1) else { check(false,label + " exact revision-bound committed receipt"); break }
                 let previous = p
                 p = try ProjectFile.decode(JSONEncoder().encode(accepted))
                 check(p == accepted && p == review.proposed && receipt.tools == expected.actions.map(\.preset),label + " exact round trip and receipt")
                 try workspaceVerify(script.id,p,previous)
-                snapshots.append(p); done.formUnion(receipt.tools)
+                snapshots.append(p)
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("workspace-\(UUID().uuidString).animuse-pack")
                 defer { try? FileManager.default.removeItem(at:file) }
                 try ProjectPack.save(p,audioURL:nil,to:file)
                 let data = try Data(contentsOf:file)
                 let restored = try ProjectPack.load(data)
                 check(restored.0 == p,label + " pack reopened")
+                if failures.count == proofStart {
+                    done.formUnion(receipt.tools)
+                    if liveRig { print("PASS live-rig aggregate \(wire): \(receipt.tools.joined()) committed at revision \(receipt.revision) and reopened") }
+                }
                 if script.id == "snap", failures.count == originalFailCount, restored.0 == p,
                    receipt.tools == ["point_snap"] {
                     print("PASS D07 point_snap mock \(wire) + local parser · typed review, stale refusal, receipt, pack reopen and projected grid")
@@ -152,7 +182,7 @@ extension StudioChatTests {
                 check(history.undo(current:p,time:0)?.0 == prior,"\(wire) one undo for batch")
                 p = prior
             }
-            check(p == base && !history.canUndo && proven.isSubset(of:done),"\(wire) missing workspace edits \(proven.subtracting(done))")
+            check(p == base && !history.canUndo && required.isSubset(of:done),"\(wire) missing workspace edits \(required.subtracting(done))")
             proven.formIntersection(done)
         }
         try workspaceRefusal(base)
@@ -164,6 +194,33 @@ extension StudioChatTests {
     static func workspaceVerify(_ id:String,_ p:Project,_ prior:Project) throws {
         let g = StudioActions.exactLayer("灯光",in:p), cloud = StudioActions.exactLayer("云",in:p)
         switch id {
+        case "rig-make","rig-key","rig-follow":
+            guard p.liveRigReferences.count == 1, let link = p.liveRigReferences.first,
+                  let wrapper = p.layer(link.groupID), let source = prior.layer(link.sourceLayerID),
+                  let origin = link.bones.keys.first, let copy = link.bones[origin],
+                  let before = prior.bone(origin), let original = p.bone(origin), let replica = p.bone(copy)
+            else { check(false,"missing committed live reference or bone identity"); return }
+            let frameTime = p.frameClock.seconds(24)
+            check(wrapper.name == "狐影" && wrapper.anim.x.value(at:1) == 42 && wrapper.anim.y.value(at:1) == 3 &&
+                  source.name == "狐狸骨架" && p.layer(source.id) == source &&
+                  origin != copy && before.name == "前腿" && original == before &&
+                  original.anim.rotation.value(at:frameTime) == 11,
+                  "committed rig retains its separate placement and original source")
+            if id == "rig-make" {
+                check(prior.liveRigReferences.isEmpty && link.layers.count == 2 && link.bones.count == 1 &&
+                      link.rigBoneChannelList.isEmpty && replica.anim.rotation.value(at:frameTime) == 11,
+                      "creation materializes an inherited skeleton, not just a label")
+            } else {
+                let keyed = id == "rig-key"
+                let previous = prior.liveRigReferences.first
+                check(previous?.bones == link.bones && previous?.layers == link.layers && previous?.groupID == wrapper.id &&
+                      previous?.rigBoneChannelList.count == (keyed ? 0 : 1) &&
+                      link.rigBoneChannelList.count == (keyed ? 1 : 0) &&
+                      (!keyed || (link.rigBoneChannelList.first?.source == origin &&
+                                  link.rigBoneChannelList.first?.channel == .rotation)) &&
+                      replica.anim.rotation.value(at:frameTime) == (keyed ? 38 : 11),
+                      "same referenced bone changes just the private axis and then resumes inheritance")
+            }
         case "snap":
             guard let l = cloud, let old = prior.layer(l.id) else { check(false,"missing snapped cloud"); return }
             let ref = PointRef(shape:0,command:0,role:.anchor)
