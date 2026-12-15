@@ -401,6 +401,43 @@ extension StudioChatTests {
             check(inspect.read(try call("inspect_mask_stack",["target":"Receiver","page":2,"time":0]))["ok"] as? Bool == false,"mask page bound")
             check(inspect.draft == matte,"mask inspection is read-only")
         }
+        do {
+            var stage = Project(name:"Layer pose inspection")
+            stage.canvasWidth = 480; stage.canvasHeight = 270
+            stage.camera.x.setKey(time:0,value:200)
+            stage.camera.y.setKey(time:0,value:100)
+            stage.camera.zoom.setKey(time:0,value:2)
+            let bounds = Rect(minX:20,minY:20,maxX:100,maxY:60)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))])
+            var group = Layer(name:"Private/Parent",kind:.group,order:0)
+            group.anim.x.setKey(time:0,value:100)
+            group.anim.opacity.setKey(time:0,value:0.5)
+            var child = Layer(name:"Moving title",kind:.vector,parentID:group.id,order:0,art:art,pivot:bounds.center,bounds:bounds)
+            child.anim.y.setKey(time:0,value:20)
+            child.anim.opacity.setKey(time:0,value:0.8)
+            group.childIDs = [child.id]
+            stage.layers = [group,child]
+            let pose = Pose(project:stage,time:0)
+            var reader = AnimationAgent.Stage(project:stage,goal:"检查图层与运镜",at:0)
+            let request = try call("inspect_layer_pose",["target":"Moving title","time":0])
+            let receipt = reader.read(request)
+            let exchange = try StudioToolSession.Exchange(call:request,output:receipt)
+            check(receipt["ok"] as? Bool == true &&
+                  receipt["matrix"] as? [Double] == pose.layerTransform[child.id]?.array &&
+                  receipt["pivot"] as? [Double] == [160,60] &&
+                  receipt["proxy_bounds"] as? [Double] == [120,40,200,80] &&
+                  receipt["canvas_proxy_bounds"] as? [Double] == [80,15,240,95] &&
+                  abs((receipt["opacity_gate"] as? Double ?? -1)-0.4) < 1e-9,
+                  "evaluated group transform, camera and opacity")
+            check(receipt["has_parent"] as? Bool == true && receipt["parent_id"] == nil &&
+                  !exchange.result.contains("Private/Parent"),"private parent label and ID stay local")
+            check(reader.read(try call("inspect_layer_pose",["target":"Moving title","time":true]))["ok"] as? Bool == false,"reject boolean time")
+            check(reader.draft == stage,"layer pose is read-only")
+            var hidden = stage
+            hidden.layers[0].visible = false
+            var hiddenReader = AnimationAgent.Stage(project:hidden,goal:"检查隐藏父级",at:0)
+            check(hiddenReader.read(request)["display_gate"] as? Bool == false,"hidden ancestor affects display gate")
+        }
         var reel = testProject
         try reel.editFilmMaster { m in m.cuts = Array(repeating:.init(source:0,start:0,count:1,scene:"PrivateScene"),count:2048) }
         var masterReader = AnimationAgent.Stage(project:reel,goal:"检查母片",at:0)
