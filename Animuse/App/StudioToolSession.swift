@@ -707,6 +707,7 @@ enum AnimationAgent {
         private(set) var report = ApplyReport()
         private(set) var discovered = Set<String>()
         private(set) var rejectedID:String?
+        private(set) var unresolvedRejection = false
         private(set) var observed = false
         private(set) var checkedAfterEdit = false
         private(set) var ended = false
@@ -772,7 +773,7 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
-                    guard observed, checkedAfterEdit, rejectedID == nil, !report.items.isEmpty,
+                    guard observed, checkedAfterEdit, rejectedID == nil, !unresolvedRejection, !report.items.isEmpty,
                           draft != original else { return error("No verified completed edit, or outstanding failure. Inspect/fix or finish blocked.") }
                 }
                 ended = true; completed = outcome == "complete"; self.note = compact(note)
@@ -784,6 +785,7 @@ enum AnimationAgent {
         /// Decode with the existing strict parser and request-bound policy.
         /// One edit per tool call, with no implicit clear or privileged effects.
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
+            unresolvedRejection = true
             guard !ended, observed, call.name == "apply_edit", report.items.count < AnimationAgent.maximumEdits,
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -812,7 +814,7 @@ enum AnimationAgent {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
             }
-            draft = result; rejectedID = nil
+            draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
             report.items += prepared.report.items
             report.end = max(report.end,prepared.report.end)
@@ -822,7 +824,7 @@ enum AnimationAgent {
         }
 
         func sealed() -> PreparedPlan? {
-            guard ended, completed, rejectedID == nil, checkedAfterEdit, draft != original,
+            guard ended, completed, rejectedID == nil, !unresolvedRejection, checkedAfterEdit, draft != original,
                   !report.items.isEmpty, (try? ProjectFile.validate(draft)) != nil else { return nil }
             return PreparedPlan(scene:plan,report:report,verifiedProject:draft)
         }
@@ -847,7 +849,8 @@ extension AppModel {
             try Task.checkCancellation()
             guard documentEpoch == epoch,revision == version,activeChatSessionID == task,
                   project == source,currentTime == at,selection.layerID == selected,
-                  settingsMatch(), !isRecording,!inputActive,!baking,!portableMediaBusy,
+                  settingsMatch(), (!manual.isEmpty || CloudWire.pickModel(detectedModels) == model),
+                  (inChat ? chatBusy : isPlanning), !isRecording,!inputActive,!baking,!portableMediaBusy,
                   !filmAgent.isRunning,!filmInstallationInProgress,exportTask == nil,!renderQueue.isRunning,
                   fileDeskSession.active == nil,pendingStudioReview == nil,pendingStudioHandoff == nil
             else { throw StudioToolSession.Problem.stale }
@@ -899,7 +902,7 @@ extension AppModel {
         if preview { return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。" }
         // Explicit Agent goal authorizes reversible current-document edits.
         // Review's existing revision check and single undo remain in force.
-        if inChat { chatTaskReview = (review.id,taskDestination(.cloud) ?? .cloud(chatCloudScope)) }
+        if inChat, let destination = taskDestination(.cloud) { chatTaskReview = (review.id,destination) }
         finishStudioReview(review,apply:true)
         return nil // native controller already reported the actual result
     }
