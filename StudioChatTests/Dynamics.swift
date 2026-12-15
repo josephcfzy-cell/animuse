@@ -350,6 +350,12 @@ extension StudioChatTests {
             check(args.colliders.last?.proxy == .orientedBox && action.text.hasSuffix("orientedBox:0:0:0"),
                   "oriented collision proxy available in exact local/Agent grammar")
         } else { check(false,"missing oriented collision grammar") }
+        let boxSpinCommand = "刚体碰撞 挡板 0到24帧 风0 重力0 反弹1 摩擦0 转:1:0:0:90 滚动"
+        if let parsed = StudioPhrases.plan(boxSpinCommand), let action = parsed.actions.first,
+           let args = StudioDynamics.Arguments(.rigid,action) {
+            check(args.colliders.first?.proxy == .rotatingBox && args.colliders.first?.spin == 90,
+                  "rotating rectangle signed angular parameters reach native parser")
+        } else { check(false,"missing rotating rectangle grammar") }
         let spinCommand = "刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:-180 滚动"
         let spinWire = #"[{"preset":"rigid_bake","target":"赤球","hint":"roll","text":"circle:1:0:0:-180","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}]"#
         let spinPlan = try PlanParser.parse(spinWire)

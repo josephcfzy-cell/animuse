@@ -33,7 +33,7 @@ struct RigidStageSheet: View {
                                 .accessibilityIdentifier("rigidStage.preview")
                         }
                     } footer: {
-                        Text("写入可动层的 XY 键；圆体滚动同时写入旋转键。不覆盖已有后续变换。起始包围框不能重叠，且必须在画布内。")
+                        Text("写入可动层的 XY 键；圆体与旋转矩形的角动力学同时写入旋转键。不覆盖已有后续变换。起始包围框不能重叠，且必须在画布内。")
                     }
                 }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
@@ -61,13 +61,13 @@ struct RigidStageSheet: View {
             PhysicsNumber("重力 ↓",value:$settings.gravity)
             PhysicsNumber("反弹",value:$settings.restitution)
             PhysicsNumber("摩擦",value:$settings.friction)
-            Toggle("圆形摩擦滚动 · 写入旋转键",isOn:Binding(get:{ settings.rolling },set:{ enabled in
+            Toggle("圆体滚动与矩形角动力学 · 写入旋转键",isOn:Binding(get:{ settings.rolling },set:{ enabled in
                 settings.rolling = enabled
                 if !enabled {
                     for i in settings.bodies.indices { settings.bodies[i].spin = 0 }
                 }
             }))
-            if settings.rolling { Text("移动圆体的轴心需在包围盒中心，可设置正负初始角速度。方形仍只平移。").font(.caption) }
+            if settings.rolling { Text("移动圆体和旋转矩形的轴心需在包围盒中心。可设置初始角速度；原方形和定向矩形仍只平移。").font(.caption) }
         } header: {
             Text("画布四边封闭")
         } footer: {
@@ -98,7 +98,7 @@ struct RigidStageSheet: View {
         } header: {
             Text("碰撞物体 · \(picked.count)/12")
         } footer: {
-            Text("选择无绑定的根级矢量、图片或文字。可用轴对齐矩形、跟随初始旋转的定向矩形或圆形代理。不按透明轮廓碰撞；矩形保持初始角度。质量 0.1…100，初速 ±4096 px/s。至少一个可动物体。")
+            Text("选择无绑定的根级矢量、图片或文字。可用轴对齐矩形、定向矩形、旋转矩形或圆形代理。不按透明轮廓碰撞；开启角动力学时旋转矩形才改变角度。质量 0.1…100，初速 ±4096 px/s。至少一个可动物体。")
         }
     }
 
@@ -138,7 +138,7 @@ private struct PhysicsBodyRow: View {
                 ForEach(RigidStage.Proxy.allCases,id:\.self) { shape in Text(shape.title).tag(shape) }
             }.pickerStyle(.segmented)
             .onChange(of:item.proxy) { _, proxy in
-                if proxy != .circle { item.spin = 0 }
+                if !proxy.allowsSpin { item.spin = 0 }
             }
             Toggle("固定为障碍",isOn:Binding(get:{ item.mass == 0 },set:{ pinned in
                 item.mass = pinned ? 0 : 1
@@ -148,7 +148,7 @@ private struct PhysicsBodyRow: View {
                 PhysicsNumber("质量",value:$item.mass)
                 PhysicsNumber("初速 →",value:$item.velocity.x)
                 PhysicsNumber("初速 ↓",value:$item.velocity.y)
-                if rolling && item.proxy == .circle {
+                if rolling && item.proxy.allowsSpin {
                     PhysicsNumber("初始角速度 °/s",value:$item.spin)
                     Text("−3600…3600°/s，正值顺时针。").font(.caption).foregroundStyle(.secondary)
                 }

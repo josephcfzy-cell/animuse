@@ -114,6 +114,35 @@ do {
     check(try ProjectFile.decode(JSONEncoder().encode(oriented)) == oriented,"oriented collision keys reopen")
 }
 do {
+    let block = art("旋转块",Vec2(240,135),Vec2(30,12),"#FF8844",circle:false)
+    var p = stage([block])
+    let s = RigidStage.Settings(first:0,last:24,wind:0,gravity:0,restitution:1,friction:0,
+        bodies:[.init(id:block.id,proxy:.rotatingBox,spin:180)],rolling:true)
+    let report = try RigidStage.bake(s,in:&p)
+    check(report.rotationKeys == 25 && report.impacts == 0,"free rectangular spin produces editable rotation")
+    for f in 0...24 {
+        check(close(p.layers[0].anim.rotation.value(at:p.frameClock.seconds(f)),Double(f)*7.5),"rectangular free spin")
+        check(center(p,0,f).distance(to:Vec2(240,135)) < 1e-6,"center remains fixed during spin")
+    }
+    // A disk hits an off-centre face: transfer angular momentum to the box.
+    let disk = art("撞球",Vec2(150,127),Vec2(8,8),"#FFFFFF")
+    let base = stage([disk,block])
+    var impact = base
+    let hit = RigidStage.Settings(first:0,last:24,wind:0,gravity:0,restitution:0.6,friction:0,
+        bodies:[.init(id:disk.id,velocity:Vec2(120,0)),.init(id:block.id,proxy:.rotatingBox,mass:2)],rolling:true)
+    let contact = try RigidStage.bake(hit,in:&impact)
+    check(contact.impacts >= 1 && abs(impact.layers[1].anim.rotation.value(at:1)) > 0.1,"off-centre normal impulse rotates block")
+    var old = base, legacy = hit
+    legacy.bodies[1].proxy = .orientedBox
+    _ = try RigidStage.bake(legacy,in:&old)
+    check(old.layers[1].anim.rotation == base.layers[1].anim.rotation,"fixed-angle proxy remains compatible")
+    var reversed = base, reversedSettings = hit
+    reversedSettings.bodies.reverse()
+    _ = try RigidStage.bake(reversedSettings,in:&reversed)
+    check(reversed.layers[1].anim.rotation.keys.map(\.value) == impact.layers[1].anim.rotation.keys.map(\.value),"selection-independent angular bake")
+    check(try ProjectFile.decode(JSONEncoder().encode(impact)) == impact,"angular collision keys reopen")
+}
+do {
     let tiny = art("快球",Vec2(40,120),Vec2(2,2),"#FFC752")
     let block = art("薄墙",Vec2(164,120),Vec2(2,40),"#45CACB",circle:false)
     var p = stage([tiny,block])

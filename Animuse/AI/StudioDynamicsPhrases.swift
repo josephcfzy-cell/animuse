@@ -40,8 +40,8 @@ extension StudioDynamics {
     布面烘焙 红绸 0到47帧 6x4 钉0,6 缝3 应变0.001 断3 风0 重力240 外拉380 刚度0.5 阻尼3 地面0 圆障 石柱
     无描边矩形底布，钉点从左上 0 开始逐行数。断点从下沿数，地面 0 关闭。检查布面
     刚体碰撞 赤球,金球,悬台 0到47帧 风0 重力160 反弹0.8 摩擦0.1 圆:1:90:0 圆:2:-40:0 方:0:0:0
-    刚体可在末尾加「滚动」，可动圆体可附加初始角速度：刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:180 滚动。角速度单位度/秒，正值顺时针。布面设置断裂后可在末尾加「逐针2帧」。
-    刚体按图层顺序写「圆/方/斜:质量:横向初速:纵向初速」，方是原轴对齐矩形，斜是按图层初始角度的定向矩形，例如斜:0:0:0。固定物体写 0:0:0。定向矩形仅平移，不产生角速度；仅根级图层，区间后保持末帧。
+    刚体可在末尾加「滚动」，可动圆体和旋转矩形（转）可附加初始角速度：刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:180 滚动。角速度单位度/秒，正值顺时针。布面设置断裂后可在末尾加「逐针2帧」。
+    刚体按图层顺序写「圆/方/斜/转:质量:横向初速:纵向初速」，方是原轴对齐矩形，斜是按图层初始角度的定向矩形，例如斜:0:0:0。固定物体写 0:0:0。定向矩形仅平移；转为旋转矩形，配合滚动允许碰撞力矩和角速度；仅根级图层，区间后保持末帧。
     骨骼弹性 跟随 源 主动 全部 0到47帧 错帧2 增益1 质量1 刚度144 阻尼0.6 风0 重力120
     骨骼弹性 跟随 源 主动 旋转 0到47帧 错帧-2 增益1 质量1 刚度0 阻尼1 风0 重力0
     洋葱皮着色 过去 #FF703D 0.35；重置洋葱皮着色 过去
@@ -104,7 +104,7 @@ extension StudioPhrases {
         if t.hasPrefix("刚体碰撞") {
             let window = #"\s+([0-9]{1,8})\s*帧?\s*(?:到|至)\s*([0-9]{1,8})\s*帧"#
             let forces = #"\s+风\s*"# + n + #"\s+重力\s*"# + n + #"\s+反弹\s*"# + n + #"\s+摩擦\s*"# + n
-            let bodies = #"\s+([圆方斜0-9.:： -]{7,512})"#
+            let bodies = #"\s+([圆方斜转0-9.:： -]{7,512})"#
             guard let m = match("刚体碰撞" + list + window + forces + bodies + #"(?:\s+(滚动))?"#,t) else { return nil }
             let names = StudioSuite.names(m[1])
             guard let first = names.first, names.count == 1 || names.last?.isEmpty == false else { return nil }
@@ -113,7 +113,7 @@ extension StudioPhrases {
             a.value = number(m[6]); a.moveX = number(m[7])
             if m[9] == "滚动" { a.hint = "roll" }
             a.text = m[8].split(separator:" ").map { String($0).replacingOccurrences(of:"：",with:":")
-                .replacingOccurrences(of:"圆",with:"circle").replacingOccurrences(of:"方",with:"box").replacingOccurrences(of:"斜",with:"orientedBox") }.joined(separator:" ")
+                .replacingOccurrences(of:"圆",with:"circle").replacingOccurrences(of:"方",with:"box").replacingOccurrences(of:"斜",with:"orientedBox").replacingOccurrences(of:"转",with:"rotatingBox") }.joined(separator:" ")
             return a
         }
         let remove: [StudioDynamics] = [.unfollow,.unmask,.removeCage,.removeGroup,.stopCycle]

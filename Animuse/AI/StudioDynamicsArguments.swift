@@ -36,7 +36,7 @@ extension StudioDynamics {
                 spin = explicitSpin ? values[3] : 0
                 guard (mass == 0 ? velocity == .zero : (0.1...100).contains(mass)),
                       abs(spin) <= 3600,
-                      !explicitSpin || (mass > 0 && proxy == .circle) else { return nil }
+                      !explicitSpin || (mass > 0 && proxy.allowsSpin) else { return nil }
             }
         }
         var colliders = [Collider]()

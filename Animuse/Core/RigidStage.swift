@@ -46,16 +46,18 @@ enum PhysicsKeys {
 
 /// Closed 2D stage. Shapes are explicit collision proxies of the transformed
 /// artwork bounds, not alpha contours or polygons. Contacts transfer normal
-/// momentum with Coulomb friction and optional disk angular impulses. All lengths are
+/// momentum with Coulomb friction and optional disk/rectangular angular impulses. All lengths are
 /// stage pixels, all velocities px/s, positive Y is down.
 enum RigidStage {
     enum Proxy: String, CaseIterable {
-        case circle, box, orientedBox
+        case circle, box, orientedBox, rotatingBox
+        var allowsSpin:Bool { self == .circle || self == .rotatingBox }
         var title:String {
             switch self {
             case .circle: return "圆形"
             case .box: return "轴对齐矩形"
             case .orientedBox: return "定向矩形"
+            case .rotatingBox: return "旋转矩形"
             }
         }
     }
@@ -65,12 +67,12 @@ enum RigidStage {
         var mass: Double = 1
         var velocity: Vec2 = .zero
         /// Signed initial angular velocity in degrees/sec (clockwise in Y-down).
-        /// Only a movable disk can have an angular degree of freedom.
+        /// Only a movable disk or explicit rotating rectangle has angular freedom.
         var spin: Double = 0
         var valid:Bool {
             (mass == 0 ? velocity == .zero && spin == 0 : (0.1...100).contains(mass)) &&
             abs(velocity.x) <= 4096 && abs(velocity.y) <= 4096 &&
-            abs(spin) <= 3600 && (proxy == .circle || spin == 0)
+            abs(spin) <= 3600 && (proxy.allowsSpin || spin == 0)
         }
     }
     struct Settings: Equatable {
@@ -120,9 +122,32 @@ enum RigidStage {
         var circle: Bool
         var invMass: Double
         var half: Vec2
-        // Fixed collision orientation. The original axis-aligned proxy is
-        // retained for existing recipes; oriented boxes do not acquire spin.
+        // Preserve the fixed-angle and legacy AABB modes. Only an explicit
+        // rotatingBox with angular solving enabled updates its basis.
         var axis: Vec2 = .unitX
+        var rotatingBox = false
+        var angular = false
+        var invInertia:Double {
+            guard angular, invMass > 0 else { return 0 }
+            // Uniform disk or rectangle, around the artwork bounds centre.
+            return circle ? 2*invMass/(half.x*half.x) :
+                3*invMass/(half.x*half.x+half.y*half.y)
+        }
+        // Range of tangential coordinates on the support face (one
+        // corner for a general direction, an interval for a face).
+        func support(_ normal:Vec2,_ tangent:Vec2) -> (Double,Double) {
+            if circle {
+                let v = (center+normal*half.x).dot(tangent)
+                return (v,v)
+            }
+            let x = normal.dot(axis), y = normal.dot(side)
+            let fixedX = abs(x) > 1e-9 ? (x < 0 ? -half.x : half.x) : 0
+            let fixedY = abs(y) > 1e-9 ? (y < 0 ? -half.y : half.y) : 0
+            let middle = (center+axis*fixedX+side*fixedY).dot(tangent)
+            let span = (abs(x) <= 1e-9 ? half.x*abs(axis.dot(tangent)) : 0) +
+                       (abs(y) <= 1e-9 ? half.y*abs(side.dot(tangent)) : 0)
+            return (middle-span,middle+span)
+        }
         var side: Vec2 { axis.perpendicular }
         func radius(on n:Vec2) -> Double {
             circle ? half.x : half.x*abs(axis.dot(n))+half.y*abs(side.dot(n))
@@ -131,7 +156,7 @@ enum RigidStage {
         var center: Vec2
         var velocity: Vec2
         var origin: Vec2
-        // Solid disks, I = m r²/2. Static colliders have no rotational DOF.
+        // Static colliders have no rotational DOF.
         var omega = 0.0
         var angle = 0.0
         var angles = [Double]()
@@ -167,10 +192,12 @@ enum RigidStage {
         let c = abs(cos(angle)), s = abs(sin(angle))
         var half = Vec2(w*c + h*s,w*s + h*c) / 2
         if b.proxy == .circle { let r = max(half.x,half.y); half = Vec2(r,r) }
-        let axis = b.proxy == .orientedBox ? Vec2.unitX.rotated(by:angle) : .unitX
-        if b.proxy == .orientedBox { half = Vec2(w,h)/2 }
+        let oriented = b.proxy == .orientedBox || b.proxy == .rotatingBox
+        let axis = oriented ? Vec2.unitX.rotated(by:angle) : .unitX
+        if oriented { half = Vec2(w,h)/2 }
         let item = Item(index:i,circle:b.proxy == .circle,invMass:b.mass == 0 ? 0 : 1/b.mass,
-                        half:half,axis:axis,center:center,velocity:b.velocity,origin:origin,
+                        half:half,axis:axis,rotatingBox:b.proxy == .rotatingBox,
+                        center:center,velocity:b.velocity,origin:origin,
                         omega:b.spin*Angle.deg2rad,angle:angle)
         let extent = item.wallExtent
         guard w > 0, h > 0, half.x >= 2, half.y >= 2,
@@ -228,9 +255,49 @@ enum RigidStage {
         return (normal,best)
     }
 
+    /// Single contact approximation for rotating rectangles. Use the
+    /// overlap of opposing support faces along the tangent, not the box
+    /// centre. Disk normal lever arms remain radial. This is not a persistent
+    /// multi-point manifold or a general polygon solver.
+    private static func angularResolve(_ a:inout Item,_ b:inout Item,_ normal:Vec2,
+                                       _ overlap:Double,_ settings:Settings,wall:Bool) -> Bool {
+        let inverse = a.invMass+b.invMass
+        let tangent = normal.perpendicular
+        let left = a.support(normal,tangent)
+        let right = wall ? left : b.support(-normal,tangent)
+        // For disjoint support intervals use the midpoint of closest ends.
+        let coordinate = (max(left.0,right.0)+min(left.1,right.1))/2
+        let ra = normal*a.radius(on:normal) + tangent*(a.circle ? 0 : coordinate-a.center.dot(tangent))
+        let rb = wall ? .zero : -normal*b.radius(on:normal) + tangent*(b.circle ? 0 : coordinate-b.center.dot(tangent))
+        let ia = a.invInertia, ib = b.invInertia
+        func cross(_ v:Vec2,_ w:Vec2) -> Double { v.x*w.y-v.y*w.x }
+        let shift = normal*(overlap/inverse)
+        a.center -= shift*a.invMass
+        b.center += shift*b.invMass
+        let relative = b.velocity+rb.perpendicular*b.omega-a.velocity-ra.perpendicular*a.omega
+        let speed = -relative.dot(normal)
+        guard speed > 0 else { return false }
+        let an = cross(ra,normal), bn = cross(rb,normal)
+        let impulse = (1+(speed > 6 ? settings.restitution : 0))*speed/(inverse+ia*an*an+ib*bn*bn)
+        let change = normal*impulse
+        a.velocity -= change*a.invMass; b.velocity += change*b.invMass
+        a.omega -= ia*cross(ra,change); b.omega += ib*cross(rb,change)
+        let slip = (b.velocity+rb.perpendicular*b.omega-a.velocity-ra.perpendicular*a.omega).dot(tangent)
+        let at = cross(ra,tangent), bt = cross(rb,tangent)
+        let limit = settings.friction*impulse
+        let slide = min(limit,max(-limit,-slip/(inverse+ia*at*at+ib*bt*bt)))
+        let friction = tangent*slide
+        a.velocity -= friction*a.invMass; b.velocity += friction*b.invMass
+        a.omega -= ia*cross(ra,friction); b.omega += ib*cross(rb,friction)
+        return speed > 6
+    }
+
     /// Sequential impulses and position projection. Static surfaces use zero
     /// inverse mass. Suppress micro-bounces under gravity at resting contacts.
-    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings) -> Bool {
+    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings, wall:Bool = false) -> Bool {
+        if (a.rotatingBox && a.angular) || (b.rotatingBox && b.angular) {
+            return angularResolve(&a,&b,normal,overlap,settings,wall:wall)
+        }
         let inverse = a.invMass + b.invMass
         let shift = normal*(overlap/inverse)
         a.center -= shift*a.invMass
@@ -263,10 +330,15 @@ enum RigidStage {
         var items = try settings.bodies.map { try item($0,in:p,start:start) }.sorted { $0.index < $1.index }
         let moving = items.indices.filter { items[$0].invMass > 0 }
         if settings.rolling {
-            guard moving.contains(where:{ items[$0].circle }) else { throw Problem.settings }
-            for i in moving where items[i].circle {
+            guard moving.contains(where:{ items[$0].circle || items[$0].rotatingBox }) else { throw Problem.settings }
+            for i in moving where items[i].circle || items[i].rotatingBox {
                 let l = p.layers[items[i].index]
                 guard l.bounds.center.distance(to:l.pivot) <= 1e-6 else { throw Problem.layer }
+                if items[i].rotatingBox {
+                    // Every possible orientation must fit within the stage.
+                    guard items[i].half.length*2 <= min(p.canvasWidth,p.canvasHeight) else { throw Problem.extent }
+                }
+                items[i].angular = true
             }
         }
         var pairs = [(Int,Int)]()
@@ -289,7 +361,10 @@ enum RigidStage {
                 }
                 // Re-evaluate speed after every impact. Even two approaching
                 // bodies move under one minimum half-extent per substep.
-                let speed = moving.reduce(0.0) { max($0,items[$1].velocity.length) }
+                let speed = moving.reduce(0.0) { peak,i in
+                    let item = items[i]
+                    return max(peak,item.velocity.length+(item.rotatingBox && item.angular ? abs(item.omega)*item.half.length : 0))
+                }
                 let dt = min(remaining,1.0/120.0,maxTravel/max(1,speed+acceleration.length/120))
                 guard dt > 1e-12, speed < 1e6 else { throw PhysicsKeys.Problem.unstable }
                 remaining -= dt
@@ -298,6 +373,9 @@ enum RigidStage {
                     items[i].center += (v + acceleration*(0.5*dt))*dt
                     items[i].velocity += acceleration*dt
                     items[i].angle += items[i].omega*dt
+                    if items[i].rotatingBox && items[i].angular {
+                        items[i].axis = Vec2.unitX.rotated(by:items[i].angle)
+                    }
                 }
                 for iteration in 0..<16 {
                     var penetration = 0.0
@@ -318,8 +396,8 @@ enum RigidStage {
                                      (Vec2(0,-1),minPos.y-c.y),(Vec2(0,1),c.y-maxPos.y)]
                         for (normal,depth) in faces where depth >= 0 {
                             penetration = max(penetration,depth)
-                            var wall = items[i]; wall.invMass = 0; wall.velocity = .zero; wall.omega = 0
-                            if resolve(&items[i],&wall,normal,depth,settings) {
+                            var wall = items[i]; wall.invMass = 0; wall.velocity = .zero; wall.omega = 0; wall.angular = false
+                            if resolve(&items[i],&wall,normal,depth,settings,wall:true) {
                                 impacts += 1; if firstImpact == nil { firstImpact = f }
                             }
                         }
@@ -331,7 +409,7 @@ enum RigidStage {
             for i in moving {
                 let offset = items[i].center - items[i].origin
                 guard abs(offset.x) <= 1e6, abs(offset.y) <= 1e6 else { throw PhysicsKeys.Problem.unstable }
-                if settings.rolling && items[i].circle {
+                if items[i].angular {
                     let degrees = items[i].angle / Angle.deg2rad
                     guard abs(degrees) <= 1e6 else { throw PhysicsKeys.Problem.unstable }
                     items[i].angles.append(degrees)
