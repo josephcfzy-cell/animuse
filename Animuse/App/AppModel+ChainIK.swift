@@ -31,6 +31,15 @@ enum ChainEdit {
 }
 
 extension AppModel {
+    func applyParentBatch(_ changes:[IK.ParentChange]) throws {
+        var next = project
+        try IK.parentCuts(changes,at:currentTime,in:&next)
+        try ProjectFile.validate(next)
+        pause()
+        if next != project { mutate(label:"同步切换骨骼父级",coalesce:0) { $0 = next } }
+        if let first = changes.first { selectBone(first.boneID) }
+    }
+
     func applyChainEdit(_ edit: ChainEdit) throws {
         var next = project
         let id: UUID

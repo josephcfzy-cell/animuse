@@ -14,7 +14,7 @@ enum StudioSuite {
     - shape_stack: target vector layer, switchTo comma-separated distinct zero-based shape indices OR a comma list of distinct shapeIndex:anchorCommandIndex pairs covering every logical anchor of each chosen shape (closing seam repeats first; no handles). Never mix forms or infer partial paths. shape forward|backward (one step)|front|back|neighbors (stable grouping at rear selected slot). Include entire liquid clusters, never partial. Static changes source indices. hint key with start seconds creates a held painter-order key without changing source indices. shape removeKey with start and no selection only deletes that exact depth key.
     - vector_bucket: target vector layer, x,y explicitly given target-local seed, color #RRGGBB, value gap 0..16 px. shape omitted = local trace, vector = snapshot exact curves, linked = live fill on one side of a directed straight divider (including consecutive collinear segments) crossing a stroked unfilled convex curve or simple straight-sided concave contour exactly twice (联动填色 线稿 40,70 #FBAA32), bake = explicitly freeze the selected linked fill on unanimated art (固定填色 线稿 40,70, omit color). linked and bake require value=0. Never substitute static trace for linked. visible = trace all visible vector outlines, canvas = trace the current rendered frame on device, recolor = top solid fill only, swatch = all matching solids IN THIS LAYER; recolor/swatch require value 0. Always match requested scope, seed and color; only use canvas when explicitly asked.
     - vector_trim: target vector line layer, shape tail (remove a dangling end), cut (remove span between two junctions), weld (join an open end or split a crossing). Only at explicit local x,y and value tolerance 0.5..16 px. Static, changes topology. Never guess or retry a different position.
-    - bone_parent: timed, target bone, shape switch with switchTo=new parent bone, world to detach or remove to delete an exact switch. ik_lock: target bone, shape lock|unlock rotation in IK (not FK).
+    - bone_parent: timed, target bone, shape switch with switchTo=new parent bone, world to detach or remove to delete an exact switch. shape batch for atomic simultaneous switches: target=first child UUID, switchTo=comma-separated childUUID=parentUUID or childUUID=world pairs (2..16 distinct children; first child must equal target). All use the same time, final graph must be acyclic, no internal IK chain split. ik_lock: target bone, shape lock|unlock rotation in IK (not FK).
     - layer_transform_group: timed, target primary pivot layer, switchTo comma-separated 1..63 OTHER distinct layers. moveX,moveY world px, rotate ±360 degrees, scaleX uniform 0.05..20. Do not repeat primary. For an explicitly requested marquee instead: shape crossing (相交框选图层) or inside (全含框选图层), required x,y and from,to as opposite design-stage corners in px, target must be hit, omit switchTo. Use only the user’s rectangle and transformation; no guessed coordinates. layer_visible_group: same selection, static hint show|hide.
     - mesh_create: target NEW layer name, shape cube|prism|quad|extrude|lathe|inflate (quad for texture: prefer yaw,pitch 0 and white tint; last three require switchTo closed vector layer; inflate needs a star-shaped outline). Give from=depth 0.01..3, to=integer frames 1..48 from clip start, value Y spin ±1440 degrees (if nonzero require 2+ frames), x=yaw,y=pitch,rotate=roll each ±360, size=distance 1.5..10,color #RRGGBB. Example: {"preset":"mesh_create","target":"盒","shape":"cube","from":1,"to":12,"value":90,"x":30,"y":-20,"rotate":0,"size":3,"color":"#42BEEB"}.
     - mesh_adjust: target existing projection, shape yaw|pitch|roll|spin|frames|distance|light|depth (depth not for OBJ), value in ranges above (light ±180). Regenerates projections, never opens a model file. Also shape projectcamera ONLY for explicit 三维投影 NAME 工程镜头 VALUE: value 0.01..0.48 is world radius/track width, or 0 restores independent lens. Enable camera3d and set keys and mesh frames first, then resample the track (frame 0 through frames-1; repeat after camera edits for the ordinary canvas). Stereo output reprojects linked full geometry for each eye. Shape projectdof ONLY for explicit 三维投影 NAME 网格景深 开启|关闭. 1 integrates finite iris and mesh depth, 0 restores whole-sheet blur. Requires projectcamera and depth_lens. Set rack_focus/camera keys first, then resample.
@@ -89,6 +89,21 @@ enum StudioSuite {
 
     /// Canonical projection: reject any unrelated non-default fields, including
     /// conflicting transforms and attempts to sneak a payload into an edit.
+    static func parentBatch(_ text:String) -> [IK.ParentChange]? {
+        let items = text.split(separator:",",omittingEmptySubsequences:false)
+        guard (2...16).contains(items.count) else { return nil }
+        var changes = [IK.ParentChange](), seen = Set<UUID>()
+        for item in items {
+            let pair = item.split(separator:"=",omittingEmptySubsequences:false)
+            guard pair.count == 2,let child = UUID(uuidString:String(pair[0])),
+                  seen.insert(child).inserted else { return nil }
+            let parent = UUID(uuidString:String(pair[1]))
+            guard pair[1] == "world" || (parent != nil && parent != child) else { return nil }
+            changes.append(.init(boneID:child,parentID:parent))
+        }
+        return changes
+    }
+
     static func valid(_ a: ActionSpec) -> Bool {
         if let op = StudioRegistry.byID[a.preset] { return op.valid(a) }
         guard validName(a.target), a.switchTo.utf8.count <= 4096,
@@ -157,8 +172,11 @@ enum StudioSuite {
                   (0.5...16).contains(a.value) else { return false }
             c.x = a.x; c.y = a.y; c.value = a.value; c.shape = a.shape
         case "bone_parent":
-            guard ["switch","world","remove"].contains(a.shape) else { return false }
-            if a.shape == "switch" {
+            guard ["switch","world","remove","batch"].contains(a.shape) else { return false }
+            if a.shape == "batch" {
+                guard let changes = parentBatch(a.switchTo),changes.first?.boneID == UUID(uuidString:a.target) else { return false }
+                c.switchTo = a.switchTo
+            } else if a.shape == "switch" {
                 guard validName(a.switchTo), a.switchTo != a.target else { return false }
                 c.switchTo = a.switchTo
             }
@@ -288,7 +306,11 @@ enum StudioSuite {
             case "bone_parent", "ik_lock":
                 failure = "bad parenting"
                 guard let b = StudioActions.exactBone(a.target,in:p) else { return (t,"no unique bone") }
-                if a.preset == "ik_lock" {
+                if a.preset == "bone_parent",a.shape == "batch" {
+                    guard let changes = parentBatch(a.switchTo) else { return (t,"bad parenting") }
+                    try IK.parentCuts(changes,at:t,in:&draft)
+                    detail = String(changes.count)
+                } else if a.preset == "ik_lock" {
                     try IK.lockJoint(boneID:b.id, locked:a.shape == "lock", in:&draft)
                 } else if a.shape == "remove" {
                     try IK.removeParentCut(boneID:b.id, at:t, in:&draft)
@@ -374,6 +396,7 @@ enum StudioSuite {
         case "ink_edge": return "形状 \(i) · \(a.hint == "hide" ? "隐藏" : "显示")线段 \(j)，保留填色"
         case "ink_delete": return "形状 \(i) · 删除" + (a.shape == "reveal" ? "描边进度键" : "锚点 \(j) " + (a.shape == "base" ? "基准笔触" : "笔触键"))
         case "ink_clear": return "清除形状 \(i) 全部笔触设置、藏边及相关关键帧"
+        case "bone_parent" where a.shape == "batch": return "同步切换 \(parentBatch(a.switchTo)?.count ?? 0) 根骨骼父级，保持交接姿态"
         case "bone_parent": return a.shape == "switch" ? "切到父骨 \(a.switchTo)，保持切换瞬间的世界姿态" : a.shape == "world" ? "脱离父骨，切到世界坐标" : "移除此时刻的父骨切换"
         case "ik_lock": return (a.shape == "lock" ? "锁定" : "解锁") + " IK 关节，保留 FK"
         case "layer_transform_group" where !a.shape.isEmpty:

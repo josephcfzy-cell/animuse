@@ -4,6 +4,35 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAtomicParentExchangeAvoidsIntermediateCycle() throws {
+        var p = Project(name:"Parent exchange")
+        p.duration = 2
+        let a = Bone(name:"A",head:Vec2(100,100),length:50)
+        let b = Bone(name:"B",parentID:a.id,head:Vec2(50,0),length:40)
+        p.bones = [a,b]
+        let original = p
+        XCTAssertThrowsError(try IK.parentCut(boneID:a.id,parentID:b.id,at:1,in:&p))
+        XCTAssertEqual(p,original)
+        let before = Pose(project:p,time:1)
+        var edit = ActionSpec()
+        edit.preset = "bone_parent"; edit.shape = "batch"; edit.target = a.id.uuidString
+        edit.switchTo = "\(a.id.uuidString)=\(b.id.uuidString),\(b.id.uuidString)=world"
+        XCTAssertTrue(StudioSuite.valid(edit))
+        _ = StudioSuite.apply(edit,at:1,in:&p)
+        XCTAssertEqual(p.bone(a.id)?.activeParentID(at:1),b.id)
+        XCTAssertNil(p.bone(b.id)?.activeParentID(at:1))
+        let after = Pose(project:p,time:1)
+        for bone in [a,b] {
+            XCTAssertLessThan(before.boneHead(bone).distance(to:after.boneHead(bone)),1e-6)
+            XCTAssertLessThan(before.boneTail(bone).distance(to:after.boneTail(bone)),1e-6)
+        }
+        let saved = p
+        XCTAssertThrowsError(try IK.parentCuts([.init(boneID:a.id,parentID:b.id),
+                                                .init(boneID:b.id,parentID:a.id)],at:1.5,in:&p))
+        XCTAssertEqual(p,saved)
+        XCTAssertEqual(try ProjectFile.decode(JSONEncoder().encode(p)),p)
+    }
+
     func testTwoLinkWeightedIKAndAgentReadback() throws {
         var p = Project(name:"Two link weighted IK")
         p.duration = 2
