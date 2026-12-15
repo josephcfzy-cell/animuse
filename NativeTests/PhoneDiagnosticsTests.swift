@@ -4,6 +4,35 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testTwoLinkWeightedIKAndAgentReadback() throws {
+        var p = Project(name:"Two link weighted IK")
+        p.duration = 2
+        let root = Bone(name:"Upper arm",head:Vec2(100,100),length:50)
+        let tip = Bone(name:"Forearm",parentID:root.id,head:Vec2(50,0),length:50)
+        let left = Bone(name:"Grip A",head:Vec2(170,90),isIKTarget:true)
+        let right = Bone(name:"Grip B",head:Vec2(160,130),isIKTarget:true)
+        p.bones = [root,tip,left,right]
+        var configure = ActionSpec()
+        configure.preset = "ik_chain"; configure.target = tip.name; configure.value = 2
+        XCTAssertTrue(StudioProfessional.valid(configure))
+        try IK.configureChain(tipID:tip.id,count:2,targetID:left.id,in:&p)
+        try IK.retargetChain(tipID:tip.id,at:0.5,targets:[.init(id:left.id,weight:1),.init(id:right.id,weight:3)],
+                             fade:.init(duration:0.5,curve:.linear),in:&p)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        XCTAssertEqual(saved,p)
+        let goal = left.head*0.25 + right.head*0.75
+        let pose = Pose(project:p,time:1)
+        XCTAssertLessThan(pose.boneTail(tip).distance(to:goal),0.001)
+        var stage = AnimationAgent.Stage(project:p,goal:"检查双骨多目标",at:0)
+        let call = try StudioToolCall(id:"ik",name:"inspect_ik",arguments:["target":tip.id.uuidString,"time":1,"page":1])
+        let readback = stage.read(call)
+        XCTAssertEqual(readback["links"] as? Int,2)
+        XCTAssertEqual(readback["total_handles"] as? Int,2)
+        XCTAssertEqual(readback["goal"] as? [Double],[goal.x,goal.y])
+        XCTAssertLessThan(try XCTUnwrap(readback["error_px"] as? Double),0.001)
+        XCTAssertEqual(stage.draft,p)
+    }
+
     func testAgentInspectsLiquidBlock() throws {
         let base = VectorShape(fillHex:"#FFFF00",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:100,maxY:100)))
         let art = VectorArt(shapes:[base])

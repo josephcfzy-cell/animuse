@@ -21,7 +21,7 @@ struct ChainIKSheet: View {
 
     private var tips: [Bone] {
         vm.project.orderedBones.filter { tip in
-            !tip.isIKTarget && vm.project.ikJoints(for: tip, length: 3).count == 3
+            !tip.isIKTarget && vm.project.ikJoints(for: tip, length: 2).count == 2
         }
     }
     private var tip: Bone? { vm.project.bone(selected) }
@@ -35,7 +35,7 @@ struct ChainIKSheet: View {
             }
             .accessibilityIdentifier("chainIK.tip")
             if let tip {
-                Stepper("向上包含 \(count) 段", value: $count, in: 3...maxCount(tip))
+                Stepper("向上包含 \(count) 段", value: $count, in: 2...maxCount(tip))
                 let chain = vm.project.ikJoints(for: tip, length: count)
                 Text(chain.reversed().map(\.name).joined(separator: " → "))
                     .font(.footnote).foregroundStyle(.secondary)
@@ -92,7 +92,7 @@ struct ChainIKSheet: View {
         NavigationStack {
             Form {
                 if tips.isEmpty {
-                    Text("在骨骼面板选择一根根骨骼，连续添加至少两根子骨骼，再选择末端。")
+                    Text("在骨骼面板选择一根根骨骼，添加至少一根子骨骼，再选择末端。")
                         .foregroundStyle(.secondary)
                 } else {
                     chainConfiguration
@@ -138,12 +138,12 @@ struct ChainIKSheet: View {
     }
 
     private func maxCount(_ bone: Bone) -> Int {
-        (3...16).reversed().first { vm.project.ikJoints(for: bone, length: $0).count == $0 } ?? 3
+        (2...16).reversed().first { vm.project.ikJoints(for: bone, length: $0).count == $0 } ?? 2
     }
 
     private func load() {
         guard let tip else { return }
-        count = tip.ikChain?.count ?? 3
+        count = tip.ikChain?.count ?? min(3,maxCount(tip))
         influence = tip.ikChain?.influence.value(at: vm.currentTime) ?? 1
         let active = tip.ikTargets(at:vm.currentTime)
         if !active.contains(where:{ $0.id == editingHandle }) { editingHandle = active.first?.id }

@@ -686,6 +686,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"],"x":["type":"number"],"y":["type":"number"]]),
         schema("inspect_liquid","Inspect one liquid painter block at absolute clip time, chosen by any source shape index in that block. Reports sampled radius and actual resolved local vector bounds; not final pixels or skinned geometry.",
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
+        schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
+               ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_tool","Read a native action contract and prerequisites. Request page 1, then each remaining page before applying.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("apply_edit","Apply ONE described native action on the private project copy. JSON string must be a single ActionSpec with preset and all required fields. Return is the actual native receipt, not a prediction.",["action_json":["type":"string"]]),
@@ -698,6 +700,7 @@ enum AnimationAgent {
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
+    Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify with inspect_project after the final edit. Native receipt and structural validity are not artistic or pixel verification.
     Do not request file access, delete documents, publish, run scripts, activate hardware, buy anything, export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently. 
     """
@@ -919,6 +922,55 @@ enum AnimationAgent {
                         "resolved_commands":contours.reduce(0){ $0+$1.commands.count },
                         "bounds":[bounds.minX,bounds.minY,bounds.maxX,bounds.maxY],
                         "space":"authored_local_before_skinning"]
+            case "inspect_ik":
+                guard Set(a.keys) == Set(["target","time","page"]),let p = page(a),
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let t = a["time"], let data = try? JSONSerialization.data(withJSONObject:[t]),
+                      let times = try? JSONDecoder().decode([Double].self,from:data),
+                      let time = times.first,time.isFinite,(0...draft.duration).contains(time),
+                      bone.ikTargetID != nil
+                else { return error("Specify a unique IK-controlled tip and an absolute clip time.") }
+                let pose = Pose(project:draft,time:time)
+                let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+                let handles = evaluated.ikTargets(at:time)
+                let window = handles.dropFirst((p-1)*4).prefix(4)
+                guard !window.isEmpty || p == 1 else { return error("Handle page out of range.") }
+                let rows:[Object] = window.map { item in
+                    let safe = draft.bone(item.id).flatMap { AnimationAgent.safeLabel($0.name,keys:keys) }
+                    var row:Object = ["name":safe ?? "[private label]","id":safe == nil ? "" : item.id.uuidString,
+                                      "weight":item.weight,"active":false]
+                    if let transform = pose.boneWorld[item.id],!pose.inactiveBoneIDs.contains(item.id) {
+                        let pt = transform.apply(.zero)
+                        if pt.x.isFinite,pt.y.isFinite {
+                            row["active"] = true; row["position"] = [pt.x,pt.y]
+                        }
+                    }
+                    return row
+                }
+                var result:Object = ["ok":true,"tip":bone.id.uuidString,"time":time,"page":p,"page_size":4,
+                                     "total_handles":handles.count,"handles":rows,
+                                     "links":evaluated.ikChain?.count ?? 2,
+                                     "influence":evaluated.ikChain?.influence.value(at:time) ?? 1,
+                                     "active":false,"goal_available":false]
+                if !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil {
+                    let end = pose.boneTail(evaluated)
+                    if end.x.isFinite,end.y.isFinite {
+                        result["active"] = true; result["endpoint"] = [end.x,end.y]
+                        if let goal = evaluated.ikGoal(at:time,resolve:{ id in
+                            pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
+                        }) {
+                            let residual = end.distance(to:goal)
+                            if residual.isFinite {
+                                result["goal_available"] = true; result["goal"] = [goal.x,goal.y]
+                                result["error_px"] = residual
+                            }
+                        }
+                    }
+                }
+                observed = true
+                return result
             case "find_tools":
                 guard Set(a.keys) == Set(["query","page"]),let p = page(a),let q = a["query"] as? String,
                       q.utf8.count <= 96 else { return error("Invalid search.") }

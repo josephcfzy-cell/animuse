@@ -192,7 +192,7 @@ enum IKChainError: LocalizedError {
     case chooseHandle, fadeOverlap
     var errorDescription: String? {
         switch self {
-        case .invalidChain: return "请选择连续、无循环的 3–16 根骨骼，末端先选。"
+        case .invalidChain: return "请选择连续、无循环的 2–16 根骨骼，末端先选。"
         case .length: return "骨段必须有有限的长度与静止姿势，链内每个关节必须与上级有间距。"
         case .chooseHandle: return "多目标牵引时请选择一个有权重的手柄。合成目标不是可移动的骨骼。"
         case .fadeOverlap: return "目标过渡需在下一次切换之前结束，且不能超过片长。请缩短过渡。"
@@ -246,7 +246,7 @@ extension Project {
         for b in bones { guard index.updateValue(b, forKey: b.id) == nil else { throw IKChainError.invalidChain } }
         var keyCount = 0
         for tip in controlled {
-            guard let chain = tip.ikChain, (3...16).contains(chain.count), tip.ikTargetID != nil else {
+            guard let chain = tip.ikChain, (2...16).contains(chain.count), tip.ikTargetID != nil else {
                 throw IKChainError.invalidChain
             }
             var current: Bone? = tip
@@ -327,7 +327,7 @@ extension IK {
     static func configureChain(tipID: UUID, count: Int, targetID: UUID? = nil,
                                at time: Double = 0, in p: inout Project) throws -> UUID {
         try requireTime(time, in: p)
-        guard (3...16).contains(count), let i = p.boneIndex(tipID) else { throw IKChainError.invalidChain }
+        guard (2...16).contains(count), let i = p.boneIndex(tipID) else { throw IKChainError.invalidChain }
         let tip = p.bones[i]
         let joints = p.ikJoints(for: tip, length: count)
         guard joints.count == count, !joints.contains(where: \.isIKTarget) else { throw IKChainError.invalidChain }
