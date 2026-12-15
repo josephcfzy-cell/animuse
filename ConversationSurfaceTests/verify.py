@@ -26,8 +26,24 @@ import Foundation
 final class Controller {
     var chatBusy = false, isPlanning = false, isRecording = false, inputActive = false
     var pendingStudioReview: UUID?, pendingStudioHandoff: UUID?
-    var documentEpoch = UUID()
-    var chatDraft = ""
+    var documentEpoch = UUID(), activeChatSessionID = UUID()
+    var chatDraft = "", chatImportKind = ""
+    var canChangeChatSession = true, sessionCapacityAvailable = true, showChatLog = false
+    var toast: String?
+    var chatBookUnavailable = false
+    func showToast(_ text: String) { toast = text }
+    var chatSessions: [UUID] { sessionCapacityAvailable ? [activeChatSessionID] : [activeChatSessionID, UUID()] }
+    var chatSessionLimit = 2
+    func newChatSession() -> Bool {
+        guard sessionCapacityAvailable else { return false }
+        activeChatSessionID = UUID()
+        chatDraft = ""
+        return true
+    }
+    enum Planner { case builtin, cloud }
+    var effectivePlannerKind = Planner.builtin
+    var isPlaying = false, showsToolDrawer = false
+    func pause() { isPlaying = false }
     var didSend: [String] = []
     struct Offer { let id:UUID }
     var approvedID:UUID?, approvedBasket:UUID?, retries:[UUID] = []
@@ -40,7 +56,7 @@ final class Controller {
     var filmAgent = FilmState()
     var deskLayout = Desk()
     var panelHeight:Double = 300
-    struct FilmState {var isRunning = false}
+    struct FilmState {var isRunning = false, hasDrawingHold = false}
     struct Desk {var width=345}
     func sendChat(_ text: String) async {
         chatDraft=""; didStart=true
@@ -59,6 +75,7 @@ final class Attachments {
         set {items = newValue ? [] : [Item()]}
     }
     var isBusy=false,isPresenting=false, stopSubmission=false
+    var pendingSoundConsent: UUID?
     var staged: [String] = []
     var interrupt: ((Controller, Attachments) -> Void)?
     func submit(_ raw:String,to vm: Controller,continuing: UUID? = nil) async -> Bool {
@@ -75,8 +92,22 @@ final class Attachments {
     }
 }
 @MainActor
+final class Voice {
+    var isPreparing = false, isListening = false, isFinishing = false
+    var partial: ((String) -> Void)?, final: ((String) -> Void)?
+    func start(_ partial: @escaping (String) -> Void, onFinal: @escaping (String) -> Void) {
+        self.partial = partial; final = onFinal; isListening = true
+    }
+    func stop() {}
+    func cancel() {}
+}
+@MainActor
 struct SurfaceProbe {
-    let vm = Controller(), attachments = Attachments()
+    let vm = Controller(), attachments = Attachments(), voice = Voice()
+    @Box var showTasks = false
+    @Box var voiceObscured = false
+    @Box var resumeVoicePlayback: UUID? = nil
+    func resumeVoiceIfNeeded() {}
     @Box var submitting = false
     @Box var submission: Task<Void, Never>? = nil
     @Box var inputFocused = true
@@ -86,9 +117,12 @@ struct SurfaceProbe {
     func cancelVoice() {}
 '''
 probe+=p[p.index('    private var sending: Bool'):p.index('    private var workspace:')]
-probe+=p[p.index('    private func sendFromComposer'):p.index('    private func toggleVoice()')]
+probe+=p[p.index('    private func sendFromComposer'):p.index('\n}\n\n/// Only completed steps')]
 probe+=r'''
     func invoke(_ text:String){sendFromComposer(text)}
+    func start(){startTask()}
+    func dictate(){toggleVoice()}
+    var blocked: Bool {taskChangeBlock != nil}
     func retry(_ id:UUID){sendFromComposer(vm.chatDraft,continuing:id)}
     func cancel(){cancelSubmission()}
     func settle() async {
@@ -129,6 +163,84 @@ probe+=r'''
             }
         }
         print("PASS extracted PanelContainer.extent on 33415 layouts/drags")
+        for i in 0..<19 {
+            let view = SurfaceProbe(), vm = view.vm
+            let initial = vm.activeChatSessionID
+            vm.chatDraft = "preserve"
+            let newAction = { view.start() } // Sheet opened before a competing operation.
+            switch i {
+            case 0: vm.chatBusy = true
+            case 1: vm.isPlanning = true
+            case 2: vm.isRecording = true
+            case 3: vm.inputActive = true
+            case 4: vm.filmAgent.isRunning = true
+            case 5: vm.pendingStudioReview = UUID()
+            case 6: vm.pendingStudioHandoff = UUID()
+            case 7: vm.filmAgent.hasDrawingHold = true
+            case 8: view.submitting = true
+            case 9: view.attachments.isBusy = true
+            case 10: view.attachments.isPresenting = true
+            case 11: view.attachments.pendingSoundConsent = UUID()
+            case 12: view.attachments.isEmpty = false
+            case 13: vm.chatImportKind = "document"
+            case 14: view.voice.isPreparing = true
+            case 15: view.voice.isListening = true
+            case 16: view.voice.isFinishing = true
+            case 17: view.scenePhase = .background
+            default: vm.canChangeChatSession = false
+            }
+            newAction()
+            precondition(view.blocked && vm.activeChatSessionID == initial && vm.chatDraft == "preserve")
+        }
+        let start = SurfaceProbe(), old = start.vm.activeChatSessionID
+        start.vm.chatDraft = "old"
+        start.start()
+        precondition(start.vm.activeChatSessionID != old && start.vm.chatDraft.isEmpty && !start.inputFocused)
+        precondition(start.vm.toast?.contains("画布") == true)
+        let ephemeral = SurfaceProbe()
+        ephemeral.vm.chatBookUnavailable = true
+        ephemeral.start()
+        precondition(ephemeral.vm.toast?.contains("临时") == true)
+        start.vm.sessionCapacityAvailable = false
+        start.vm.chatDraft = "don't evict"
+        start.start()
+        precondition(start.showTasks && start.vm.chatDraft == "don't evict")
+        print("PASS extracted task entry: 19 late blockers, new blank task, temporary warning, full-list fallback")
+        for i in 0..<7 {
+            let view = SurfaceProbe()
+            view.vm.chatDraft = "same"
+            if i == 1 {
+                view.attachments.interrupt = { vm, _ in vm.activeChatSessionID = UUID() }
+            }
+            if i == 2 { view.vm.slowReply = true }
+            if i == 3 { view.showTasks = true }
+            if i == 4 { view.vm.showChatLog = true }
+            view.invoke("same")
+            if i == 0 { view.vm.activeChatSessionID = UUID() }
+            if i == 2 {
+                while !view.vm.didStart { await Task.yield() }
+                view.vm.activeChatSessionID = UUID()
+                view.cancel()
+            }
+            if i == 5 { view.showTasks = true }
+            if i == 6 { view.vm.showChatLog = true }
+            await view.settle()
+            precondition(view.vm.didSend.isEmpty && view.attachments.staged.isEmpty)
+            precondition(view.vm.chatDraft == (i == 2 ? "" : "same"))
+        }
+        for i in 0..<4 {
+            let v = SurfaceProbe()
+            v.dictate()
+            if i == 0 { v.vm.activeChatSessionID = UUID() }
+            v.voice.partial?("draft")
+            v.voice.final?("dictated")
+            if i == 1 { v.vm.activeChatSessionID = UUID() }
+            if i == 2 { v.voiceObscured = true }
+            await v.settle()
+            if i == 0 { precondition(v.vm.chatDraft.isEmpty) }
+            precondition(v.vm.didSend == (i == 3 ? ["dictated"] : []))
+        }
+        print("PASS 7 stale/session/modal submits, 4 dictation cases including late callbacks")
         for i in 0..<12 {
             let view = SurfaceProbe()
             let vm = view.vm, a = view.attachments
@@ -213,7 +325,7 @@ probe+=r'''
         await inFlight.settle()
         precondition(inFlight.vm.didSend.isEmpty && inFlight.vm.chatDraft == "draft again")
         print("PASS cancel before and during planning, restore draft and keep single-flight lock (27 sender cases total)")
-        for i in 0..<11 {
+        for i in 0..<12 {
             let v=SurfaceProbe(), id=UUID()
             v.vm.approvedID=id
             v.vm.chatDraft="same text"
@@ -230,6 +342,7 @@ probe+=r'''
             case 8: v.attachments.isEmpty=true
             case 9: v.vm.approvedBasket=UUID()
             case 10: v.cancel()
+            case 11: v.vm.activeChatSessionID = UUID()
             default: break
             }
             await v.settle()
@@ -238,7 +351,7 @@ probe+=r'''
             precondition(v.attachments.retries == (i == 1 ? [id] : []))
             precondition(v.receiptVisible)
         }
-        print("PASS 11 explicit continuation cases: text, attachment, double tap, stale token, background, edit and cancellation")
+        print("PASS 12 explicit continuation cases: text, attachment, double tap, stale token, background, edit and cancellation")
     }
 }
 '''

@@ -314,11 +314,17 @@ extension AppModel {
             return
         }
         let d = UserDefaults.standard
+        // A second window may still hold the previous credential. Never let
+        // it bind a historical catalog to a different saved account.
+        d.removeObject(forKey:"chat.cloud.scope")
         d.set(cloudBaseURL, forKey: "cloud.baseURL")
         d.set(cloudModel, forKey: "cloud.model")
         d.set(cloudProvider.rawValue, forKey: "cloud.provider")
         d.set(detectedModels, forKey: "cloud.models")
         d.set(plannerKind.rawValue, forKey: "planner.kind")
+        if !cloudAPIKey.isEmpty, Keychain.load(key:"cloud.apiKey") == cloudAPIKey {
+            d.set(chatCloudScope.uuidString,forKey:"chat.cloud.scope")
+        }
     }
 
     func runPlanner(prompt: String) async {

@@ -47,6 +47,14 @@ import Foundation
         check(draft.items.count == 1 && vm.project == initial,"removal doesn't edit")
         vm.documentEpoch = UUID()
         check(await send(film) && draft.isEmpty && vm.briefs.isEmpty && vm.project == initial,"stale epoch refused")
+        draft.files([url(first)],sequence:false,epoch:vm.documentEpoch,vm:vm)
+        vm.activeChatSessionID = UUID()  // same project, new conversation before selection returns
+        while draft.isBusy { await Task.yield() }
+        check(draft.isEmpty && vm.project == initial,"late picker cannot populate another conversation")
+        await load([picture])
+        vm.activeChatSessionID = UUID()
+        check(await send(film) && draft.isEmpty && vm.briefs.isEmpty && vm.project == initial,
+              "staged image cannot enter another conversation, even with the same caption")
         await load([audio,"bad.png"])
         check(await send(film) && !draft.isEmpty && vm.briefs.isEmpty && vm.project == initial,"partial decode rolls back")
         check(try files().isEmpty,"no abandoned audio after decode failure")
@@ -136,6 +144,13 @@ import Foundation
         check(await send("打开") && vm.project == initial && draft.isEmpty,"bare local document")
         await load(["Chat.json"])
         check(await send("") && vm.project == initial && draft.pendingSoundConsent != nil,"bare local audio requires confirmation")
+        let staleConsent = draft.pendingSoundConsent
+        vm.activeChatSessionID = UUID()
+        check(await draft.submit("",to:vm,allowExternalAudio:staleConsent) && vm.project == initial &&
+              draft.isEmpty && draft.pendingSoundConsent == nil, "audio consent cannot move to another task")
+        await load(["Chat.json"])
+        check(await send("") && vm.project == initial && draft.pendingSoundConsent != nil &&
+              draft.pendingSoundConsent != staleConsent,"new task needs its own confirmation")
         let consent = draft.pendingSoundConsent
         check(await draft.submit("",to:vm,allowExternalAudio:UUID()) && vm.project == initial,"reject stale confirmation")
         check(await draft.submit("",to:vm,allowExternalAudio:consent) && vm.project == p && draft.isEmpty,"confirmed bare JSON project")
@@ -197,6 +212,15 @@ import Foundation
         check(draft.isBusy,"asynchronous stage publishes progress")
         vm.revision += 1
         check(await pending.value && vm.project == initial && !draft.isEmpty,"late commit rejected after canvas edit")
+        draft.reset()
+        await load([video])
+        let late = Task { @MainActor in await draft.submit("",to:vm) }
+        for _ in 0..<200 where !draft.isBusy { await Task.yield() }
+        check(draft.isBusy, "same-document import started")
+        vm.activeChatSessionID = UUID()
+        let messages = vm.chatMessages.count
+        check(await late.value && vm.project == initial && vm.chatMessages.count == messages,
+              "switching tasks during import cannot append messages or change the canvas")
         draft.reset()
         struct ProviderIssue: LocalizedError { var errorDescription: String? { "/private/assets/secret-file.mov" } }
         draft.load(epoch:vm.documentEpoch,vm:vm) { throw ProviderIssue() }

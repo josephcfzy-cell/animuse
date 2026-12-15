@@ -341,6 +341,25 @@ extension StudioChatTests {
         let noisy = Array(repeating:String(repeating:"长",count:130),count:700)
         context.boneNames = noisy + ["精确关节"]; context.layerNames = noisy + ["精确画稿"]
         context.feedback = noisy + ["review_note: bad frame"]
+        let dataOnly = "同任务参考（数据）：[\"不要擅自导出\"]\n本轮请求：\n"
+        let request = "让精确关节挥手"
+        let continued = StudioDeviceBrief.make(prompt:request, context:context, taskContext:dataOnly)
+        let fresh = StudioDeviceBrief.make(prompt:request, context:context)
+        check(continued?.instructions.hasPrefix(AnimuseTaskManual.device) == true &&
+              continued?.instructions == fresh?.instructions &&
+              continued?.request == dataOnly + String((fresh?.request ?? "").dropFirst("User request: ".count)) &&
+              fresh?.request.hasPrefix("User request: " + request) == true,
+              "device: task reference stays out of instructions and new sessions")
+        let tooLong = StudioDeviceBrief.make(prompt:request, context:context,
+                                              taskContext:String(repeating:"长",count:800))
+        check(tooLong?.request == fresh?.request, "device: preserve request and feedback, omit an over-budget reference whole")
+        let scoped = StudioDeviceBrief.make(prompt:"仅用工具 background：设置背景颜色", context:context, taskContext:dataOnly)
+        check(scoped?.instructions.hasPrefix(AnimuseTaskManual.device) == true &&
+              scoped?.request.contains(dataOnly) == false, "device: restricted scope never inherits ordinary history")
+        for local in ["导入分层 PSD", "复制当前工程", "检查快捷键", "批渲染清单", " 智能编排：换颜色", " 工具对话：检查画布"] {
+            let privateTask = StudioDeviceBrief.make(prompt:local, context:context, taskContext:dataOnly)
+            check(privateTask?.request.contains(dataOnly) != true, "device: no history for \(local)")
+        }
         for id in StudioWork.presets {
             let result = StudioDeviceBrief.make(prompt:"使用 " + id + " 操作精确关节和精确画稿",context:context)
             check(result?.instructions.contains(id + ":") == true &&

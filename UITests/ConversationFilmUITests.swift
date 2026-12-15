@@ -36,6 +36,65 @@ final class ConversationFilmUITests: XCTestCase {
         XCTAssertTrue(element("chat.agent.player", in: app).waitForExistence(timeout: 15))
     }
 
+    func testTaskSwitchKeepsDraftAndHistory() {
+        let app = launch()
+        let new = app.buttons["chat.task.new"], tasks = app.buttons["chat.tasks"]
+        let input = element("chat.input", in: app)
+        let prompt = "挥挥手，然后跳两下", draft = "再向右走两步"
+        XCTAssertTrue(new.waitForExistence(timeout: 10))
+        XCTAssertTrue(new.isHittable && new.isEnabled, "New task must not be buried in a menu.")
+        new.tap()
+        input.tap()
+        input.typeText(prompt)
+        app.buttons["chat.send"].tap()
+        let undo = app.buttons["chat.arrow.uturn.backward"]
+        let deadline = Date().addingTimeInterval(40)
+        while Date() < deadline && (!undo.exists || !undo.isEnabled || !new.exists || !new.isEnabled) {
+            usleep(200_000)
+        }
+        XCTAssertTrue(undo.isEnabled && new.isEnabled)
+        input.tap()
+        input.typeText(draft)
+        // The compact picker remains reachable with the keyboard up.
+        tasks.tap()
+        XCTAssertTrue(app.navigationBars["任务会话"].waitForExistence(timeout: 5))
+        let row = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'chat.task.select.' AND value CONTAINS '当前任务'"
+        )).firstMatch
+        let list = element("chat.tasks.list", in: app)
+        if !row.waitForExistence(timeout: 2) { list.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let firstID = row.identifier
+        let create = app.buttons["chat.task.create"]
+        if !create.exists || !create.isHittable { list.swipeDown() }
+        create.tap()
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        XCTAssertFalse((input.value as? String ?? "").contains(draft))
+        XCTAssertTrue(undo.isEnabled, "Changing conversations must retain this document's undo stack.")
+        XCTAssertTrue(element("chat.canvas", in: app).exists)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chat.input").count, 1)
+        app.buttons["更多"].tap()
+        app.buttons["chat.history"].tap()
+        XCTAssertTrue(element("chat.history.empty", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts[prompt].exists)
+        app.buttons["关闭"].tap()
+        tasks.tap()
+        let first = app.buttons[firstID]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        if !first.exists || !first.isHittable { list.swipeUp() }
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        XCTAssertTrue((input.value as? String ?? "").contains(draft))
+        app.buttons["更多"].tap()
+        app.buttons["chat.history"].tap()
+        XCTAssertTrue(app.staticTexts[prompt].waitForExistence(timeout: 5))
+        app.buttons["关闭"].tap()
+        // Leave an empty task for any subsequent test in the same installation.
+        new.tap()
+        XCTAssertFalse((input.value as? String ?? "").contains(draft))
+    }
+
     func testManualToolCanOpenWithoutChangingMode() {
         let app = launch()
         let input = element("chat.input", in: app)

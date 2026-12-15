@@ -25,6 +25,7 @@ final class ChatAttachmentDraft: ObservableObject {
     private var loader: Task<Void,Never>?
     private var preparation: Task<ChatAttachmentStage,Error>?
     private var boundEpoch: UUID?
+    private var boundSession: UUID?
     private let importer: ChatAttachmentImporter
     init(importer: ChatAttachmentImporter = .apple) { self.importer = importer }
 
@@ -33,6 +34,7 @@ final class ChatAttachmentDraft: ObservableObject {
         pendingSoundConsent = nil
         items = []
         boundEpoch = nil
+        boundSession = nil
         isPresenting = false
     }
     func stop() {
@@ -45,7 +47,7 @@ final class ChatAttachmentDraft: ObservableObject {
         guard !isBusy else { return }
         pendingSoundConsent = nil
         items.removeAll { $0.id == id }
-        if isEmpty { boundEpoch = nil }
+        if isEmpty { boundEpoch = nil; boundSession = nil }
     }
     func setRole(_ role: ChatAttachment.Role, for id: UUID) {
         guard !isBusy, let index = items.firstIndex(where:{ $0.id == id }) else { return }
@@ -61,7 +63,8 @@ final class ChatAttachmentDraft: ObservableObject {
 
     func load(epoch: UUID, vm: AppModel, _ fetch: @escaping () async throws -> [ChatAttachment]) {
         guard !isBusy, !vm.chatBusy, vm.documentEpoch == epoch else { return }
-        if let boundEpoch, boundEpoch != epoch { reset() }
+        let session = vm.activeChatSessionID
+        if !isEmpty && (boundEpoch != epoch || boundSession != session) { reset() }
         let nonce = UUID()
         token = nonce
         activity = "正在读取本机素材"
@@ -72,13 +75,16 @@ final class ChatAttachmentDraft: ObservableObject {
             do {
                 let additions = try await fetch()
                 try Task.checkCancellation()
-                guard let self, self.token == nonce, let vm, vm.documentEpoch == epoch else { return }
+                guard let self, self.token == nonce, let vm, vm.documentEpoch == epoch,
+                      vm.activeChatSessionID == session else { return }
                 let basket = self.items + additions
                 try ChatAttachment.validate(basket)
                 self.boundEpoch = epoch
+                self.boundSession = session
                 self.items = basket
             } catch is CancellationError {} catch {
-                guard self?.token == nonce, let vm, vm.documentEpoch == epoch else { return }
+                guard self?.token == nonce, let vm, vm.documentEpoch == epoch,
+                      vm.activeChatSessionID == session else { return }
                 vm.showToast(Self.message(error),error:true)
             }
         }
@@ -134,7 +140,8 @@ final class ChatAttachmentDraft: ObservableObject {
         if let id = allowExternalAudio, items.first?.id != id { return true }
         guard !isBusy, !isPresenting else { return true }
         guard !items.isEmpty else { return continuing != nil }
-        guard boundEpoch == vm.documentEpoch else { reset(); return true }
+        let session = vm.activeChatSessionID
+        guard boundEpoch == vm.documentEpoch, boundSession == session else { reset(); return true }
         func ready() -> Bool {
             !vm.portableMediaBusy && vm.pendingStudioHandoff == nil && !vm.inputActive &&
             !vm.baking && vm.drag == nil && vm.strokePoints.isEmpty && vm.chatDirector == nil
@@ -171,7 +178,7 @@ final class ChatAttachmentDraft: ObservableObject {
             preparation = job
             let result = try await withTaskCancellationHandler(operation:{ try await job.value },onCancel:{ job.cancel() })
             try Task.checkCancellation()
-            guard token == nonce, vm.documentEpoch == epoch else { return true }
+            guard token == nonce, vm.documentEpoch == epoch, vm.activeChatSessionID == session else { return true }
             guard basketID == filmBasketID, vm.revision == revision, vm.project == source, vm.chatDraft == draft,
                   vm.effectivePlannerKind == planner, ready() else {
                 throw ChatAttachment.Issue.changed
@@ -201,7 +208,7 @@ final class ChatAttachmentDraft: ObservableObject {
                 let request = DirectorRequest(brief:info.prompt,seconds:seconds)
                 request.trace.begin(info.prompt,route:"对话附件")
                 await vm.runConversationFilm(request,assets:assets)
-                if vm.documentEpoch == epoch && vm.chatDraft.isEmpty { vm.chatDraft = text }
+                if vm.documentEpoch == epoch && vm.activeChatSessionID == session && vm.chatDraft.isEmpty { vm.chatDraft = text }
                 return true
             }
             if kind.document {
@@ -246,7 +253,9 @@ final class ChatAttachmentDraft: ObservableObject {
                 }
             }
         } catch is CancellationError {} catch {
-            if token == nonce && vm.documentEpoch == epoch { vm.showToast(Self.message(error),error:true) }
+            if token == nonce && vm.documentEpoch == epoch && vm.activeChatSessionID == session {
+                vm.showToast(Self.message(error),error:true)
+            }
         }
         return true
     }

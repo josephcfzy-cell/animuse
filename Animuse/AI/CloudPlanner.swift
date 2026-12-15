@@ -136,7 +136,7 @@ public final class CloudPlanner: Planner {
             (job == nil ? "" : StudioBridge.hints(context)) + "\n" + StudioBridge.scopedSchema
         } ?? Self.systemPrompt(context:context)
         let input = CloudWire.ChatInput(provider:wire,baseURL:baseURL,apiKey:apiKey,model:model,
-                                        system:system,user:selected?.body ?? prompt,feedback:selected == nil ? context.feedback : [])
+                                        system:system,user:selected?.body ?? (context.taskContext + prompt),feedback:selected == nil ? context.feedback : [])
         let content = try await complete(input)
         if let selected { return selected.checked(try StudioBridge.scopedPlan(content)) }
         let plan = try PlanParser.parse(content)

@@ -5,6 +5,26 @@
 	};
 	objectVersion = 56;
 	objects = {
+		67C8111A7B96FE45F15A3ECF = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "AppModel+ChatTasks.swift";
+			sourceTree = "<group>";
+		};
+		25A2A9822EC09D927AA82BD8 = {
+			isa = PBXBuildFile;
+			fileRef = 67C8111A7B96FE45F15A3ECF;
+		};
+		2330C881D95FB4D972589B3D = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "ChatTaskStore.swift";
+			sourceTree = "<group>";
+		};
+		EA8691EA92B562D704D79D11 = {
+			isa = PBXBuildFile;
+			fileRef = 2330C881D95FB4D972589B3D;
+		};
 		26B9EC1AF806C4190DD6BD15 = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
@@ -1992,6 +2012,8 @@
 				0AFC3617184932C73D48D3B8,
 				C7B07BE81FC25EDB351A312E,
 				0D26776EB0E2EFEDD7E436F2,
+				67C8111A7B96FE45F15A3ECF,
+				2330C881D95FB4D972589B3D,
 			);
 			path = App;
 		};
@@ -5888,6 +5910,8 @@
 				52BAEFC2F94AAA442EE83014,
 				082CFD5E8CF915FDE2AB9FF8,
 				A3C3E1E5E78D45ECAB1B8BD2,
+				25A2A9822EC09D927AA82BD8,
+				EA8691EA92B562D704D79D11,
 				F8A2160608BC2075757FF577,
 				A06EC3B978D83AA57F19D526,
 				984A06B23E204F8E6BC6F868,

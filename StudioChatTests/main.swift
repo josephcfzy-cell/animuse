@@ -345,6 +345,7 @@ enum StudioChatTests {
         try await webController(session:session)
         try await professionalController()
         try await suiteController()
+        try await taskConversation()
         #endif
         print("Studio chat: \(total - failures.count)/\(total) checks passed.")
         if !failures.isEmpty { exit(1) }

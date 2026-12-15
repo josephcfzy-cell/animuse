@@ -13,6 +13,7 @@ enum DiagLog {
     static func note(_ channel: String, _ text: String) {}
     static func error(_ channel: String, _ text: String) {}
 }
+struct FilmAgentState { var isRunning = false, hasDrawingHold = false }
 struct FilmAgentAssets { var previewOnly = false; var draft: String? = nil }
 
 @MainActor
@@ -41,6 +42,14 @@ final class AppModel {
     func mutate(label:String = "编辑",coalesce:Double = 0.6,_ edit:(inout Project)->Void) {
         history.record(current:project,time:currentTime,label:label,coalesce:coalesce); edit(&project); changed()
     }
+    var chatBook = ChatTaskBook(), savedChatBook: ChatTaskBook?
+    var chatTaskStore = ChatTaskStore(folder:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    var chatTaskDirty = false, restoringChatTask = false, chatBookUnavailable = false
+    var chatTaskSaveWork: DispatchWorkItem?, previewScenario: String?
+    var windowChatBooks: [String:(book:ChatTaskBook, original:ChatTaskBook?)] = [:]
+    var chatTaskReview: (id:UUID,destination:ChatTaskDestination)?
+    var chatTaskPlans: [UUID:(revision:Int,plan:PlanSpec)] = [:]
+    var miMoAPIKey = "", chatCloudScope = UUID(), filmAgent = FilmAgentState(), filmAgentTask: Task<Void,Never>?
     var project = SampleProject.blank(), revision = 0, documentEpoch = UUID()
     var trackBrowser: TimelineFinder.Window?
     var selection = Selection.none, selectedPoint: PointRef?, selectedKeys: Set<TimelineKey> = []
@@ -65,10 +74,11 @@ final class AppModel {
     var studioDispatchTestTransport:AnyClass?, studioToolSessionTestTransport:AnyClass?, detectedModels:[String] = []
     var docID:String?, filmInstallationInProgress = false
     var imported: [URL] = []
-    func ensureCloudModel() async -> String? { lookupCount += 1; return nil }
+    var taskTestPlanner: CloudPlanner?
+    func ensureCloudModel() async -> String? { lookupCount += 1; return taskTestPlanner?.model }
     func changed() { revision += 1 }
     func savePlannerSettings() {}
-    func createDocument(_ p: Project) -> Bool { fatalError("unexpected document creation") }
+    func createDocument(_ p: Project, carryingChat: Bool = false) -> Bool { fatalError("unexpected document creation") }
     func saveCurrentDocument() -> Bool { fatalError("unexpected save") }
     func cutoutSelected() { fatalError("unexpected cutout") }
     func showToast(_ text: String, error: Bool = false) { notices.append(text) }

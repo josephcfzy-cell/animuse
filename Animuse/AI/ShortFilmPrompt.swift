@@ -96,7 +96,7 @@ enum ShortFilmPrompt {
                                      continuity: String? = nil) -> String {
         do {
             let validated = try validateBrief(brief, seconds: requestedSeconds)
-            return system(seconds: requestedSeconds, format: format, continuity: continuity) + "\n\n" + user(brief: validated)
+            return AnimuseTaskManual.cloud + system(seconds: requestedSeconds, format: format, continuity: continuity) + "\n\n" + user(brief: validated)
         } catch {
             return error.localizedDescription
         }

@@ -15,7 +15,7 @@ enum PlannerKind { case builtin, cloud }
 @MainActor final class AppModel {
     enum Selection { case none, layer(UUID) }
     struct Queue { var isRunning = false }
-    var project = Project(), documentEpoch = UUID(), currentTime = 0.0, revision = 0
+    var project = Project(), documentEpoch = UUID(), activeChatSessionID = UUID(), currentTime = 0.0, revision = 0
     var isRecording = false, filmInstallationInProgress = false, isPlanning = false
     var pendingStudioReview: Int?, speechTask: Int?, exportTask: Int?
     var renderQueue = Queue(), inputActive = false, baking = false, drag: Int?, strokePoints = [Vec2]()

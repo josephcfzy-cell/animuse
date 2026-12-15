@@ -602,6 +602,9 @@ public struct PlannerContext: Hashable {
     /// Plain-text description of what is currently on stage (characters, layers, clip settings).
     public var scene: String = ""
     var studioHints: [String] = []
+    /// Bounded user-role reference only; not part of the system prompt,
+    /// routing input, local commands, retries or scope/permission checks.
+    var taskContext: String = ""
     /// Results of the previous attempt ("wave: ok", "raw: target not found"), so the model can correct itself.
     public var feedback: [String] = []
     public init(duration: Double, boneNames: [String], layerNames: [String], fps: Int) {

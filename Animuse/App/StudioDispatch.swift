@@ -246,7 +246,7 @@ extension StudioDispatch {
         } else if let responses = Self.responsesURL(address) {
             protocolKind = .responses
             req.url = responses
-            object = ["model":model,"instructions":instructions,"input":sanitized,"store":false,
+            object = ["model":model,"instructions":AnimuseTaskManual.instructions(instructions),"input":sanitized,"store":false,
                       "max_output_tokens":2048,"parallel_tool_calls":false,"tool_choice":"auto",
                       "tools":[["type":"function","name":tool,"description":description,"parameters":schema,"strict":true] as [String:Any]]]
         } else {

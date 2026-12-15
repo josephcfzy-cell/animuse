@@ -15,6 +15,7 @@ struct ChatView: View {
     @State private var showShortFilm = false
     @State private var resumeFilmPlayback: UUID?
     @State private var showDirectory = false
+    @State private var showTasks = false
     @State private var receiptVisible = true
     @State private var movie: AgentMovie?
     @State private var resumeMoviePlayback: UUID?
@@ -29,6 +30,40 @@ struct ChatView: View {
     private var canSubmit: Bool {
         !sending && !vm.isRecording && !vm.inputActive && !attachments.isPresenting &&
             vm.pendingStudioReview == nil && vm.pendingStudioHandoff == nil
+    }
+
+    // The model also guards its mutations. Keep these window-local checks
+    // beside the submission lock, not in a snapshot taken when a sheet opens.
+    private var canBrowseTasks: Bool {
+        scenePhase == .active && !submitting && canSubmit && vm.chatImportKind.isEmpty &&
+            attachments.pendingSoundConsent == nil &&
+            !voice.isPreparing && !voice.isListening && !voice.isFinishing
+    }
+
+    private var taskChangeBlock: String? {
+        guard canBrowseTasks else { return "请先完成当前操作。" }
+        if vm.filmAgent.hasDrawingHold { return "有未完成的续画，请先返回继续，或放弃续画进度。" }
+        if !attachments.isEmpty { return "请先发送或移除当前任务的附件。" }
+        if !vm.canChangeChatSession { return "请先完成或取消当前操作。" }
+        return nil
+    }
+
+    @discardableResult
+    private func startTask() -> Bool {
+        guard taskChangeBlock == nil else { return false }
+        inputFocused = false
+        let previous = vm.toast
+        guard vm.newChatSession() else {
+            // At the limit, show the task list so the user can choose what to keep.
+            if vm.chatSessions.count >= vm.chatSessionLimit { showTasks = true }
+            return false
+        }
+        // Two empty tasks look the same. Acknowledge creation without
+        // hiding a conflict warning emitted by the storage layer.
+        if vm.toast == previous {
+            vm.showToast(vm.chatBookUnavailable ? "已新建临时任务，仅保留在当前窗口。" : "已新建任务，画布保持不变。")
+        }
+        return true
     }
 
     private var workspace: some View {
@@ -51,7 +86,14 @@ struct ChatView: View {
             // The optional tour is available in Settings; first launch goes directly to the canvas.
         }
         .onChange(of: vm.keyboardDismissRequest) { _, _ in inputFocused = false }
+        .onChange(of: vm.activeChatSessionID) { _, _ in
+            inputFocused = false
+            cancelVoice()
+            attachments.reset()
+        }
         .onChange(of: vm.documentEpoch) { _, _ in
+            showTasks = false
+            vm.showChatLog = false
             cancelVoice()
             attachments.reset()
             movie = nil
@@ -102,7 +144,9 @@ struct ChatView: View {
             }
             .modifier(StudioReviewPresenter())
             .sheet(isPresented: $vm.showChatSettings, onDismiss: settingsClosed) { ChatSettingsSheet().environmentObject(vm) }
-            .sheet(isPresented: $vm.showChatLog) { ChatLogSheet().environmentObject(vm) }
+            .sheet(isPresented: $vm.showChatLog) {
+                ChatLogSheet(block: { taskChangeBlock }).environmentObject(vm)
+            }
             .sheet(isPresented: $vm.showChatProjects, onDismiss: projectsClosed) {
                 DocumentSheet { packRequestEpoch = vm.documentEpoch }.environmentObject(vm)
             }
@@ -112,6 +156,12 @@ struct ChatView: View {
 
     var body: some View {
         presentationHost
+            .sheet(isPresented: $showTasks) {
+                ChatTaskSheet(block: { taskChangeBlock }, canDiscard: { canBrowseTasks }, create: startTask)
+                    .environmentObject(vm)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
             .sheet(isPresented: $showShortFilm, onDismiss: shortFilmClosed) {
                 ShortFilmSheet().environmentObject(vm)
             }
@@ -247,23 +297,72 @@ struct ChatView: View {
 
     // MARK: Persistent conversation
 
+    private func taskPicker(compact: Bool) -> some View {
+        Button {
+            guard canBrowseTasks else { return }
+            inputFocused = false
+            showTasks = true
+        } label: {
+            if compact {
+                chatIcon("bubble.left.and.bubble.right").foregroundStyle(Theme.text)
+            } else {
+                HStack(spacing: 7) {
+                    Image(systemName: vm.chatBookUnavailable ? "exclamationmark.triangle" : "bubble.left.and.bubble.right")
+                    Text(vm.activeChatSessionTitle).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(Theme.text)
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!canBrowseTasks)
+        .opacity(canBrowseTasks ? 1 : 0.45)
+        .accessibilityIdentifier("chat.tasks")
+        .accessibilityLabel("任务会话")
+        .accessibilityValue(vm.activeChatSessionTitle)
+        .accessibilityHint(vm.chatBookUnavailable ? "本机记录无法读写，临时任务仅保留在当前窗口" : "切换任务，查看对话记录或管理任务")
+    }
+
+    private var taskStrip: some View {
+        HStack(spacing: 14) {
+            taskPicker(compact: false)
+            Button { startTask() } label: {
+                Label("新建任务", systemImage: "square.and.pencil")
+                    .lineLimit(1).frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(Theme.accent)
+            .layoutPriority(1)
+            .disabled(taskChangeBlock != nil)
+            .opacity(taskChangeBlock == nil ? 1 : 0.45)
+            .accessibilityIdentifier("chat.task.new")
+            .accessibilityHint(taskChangeBlock ?? "新建独立对话，保留当前工程画布")
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 8)
+    }
+
     private func bottomBar(height: CGFloat) -> some View {
         let compact = height < 500 || inputFocused || vm.showsToolDrawer
         let compressed = height < 225
         return VStack(spacing: compact ? 4 : 8) {
+            if !compact && !sending { taskStrip }
             feedback(compact: compact, compressed: compressed)
             if !attachments.isEmpty || attachments.isBusy {
                 ChatAttachmentStrip(draft: attachments)
                     .disabled(vm.filmAgent.isRunning)
             }
-            if !compressed, !sending, inputFocused, vm.effectivePlannerKind == .cloud,
-               DirectorRequest.routes(vm.chatDraft) {
-                Text("云端将收到故事文字和角色描述，最多 8 次请求，可能计费。")
+            if !compressed, !sending, inputFocused, vm.effectivePlannerKind == .cloud {
+                Text(DirectorRequest.routes(vm.chatDraft)
+                     ? "云端将收到故事文字和角色描述，可参考本任务近期创作请求。最多 8 次请求，可能计费。"
+                     : "同一云端可参考本任务近期创作请求，不会发送完整对话记录。")
                     .font(.caption2).foregroundStyle(Theme.secondary).padding(.horizontal, 8)
                     .accessibilityIdentifier("chat.agent.cloudNotice")
             }
             if !vm.filmAgent.isRunning || !compressed {
-                composer(lineLimit: compressed ? 1 : compact ? 2 : 5)
+                composer(lineLimit: compressed ? 1 : compact ? 2 : 5, compact: compact || sending)
                     .disabled(vm.filmAgent.isRunning)
             }
         }
@@ -337,22 +436,33 @@ struct ChatView: View {
             .contentShape(Rectangle())
     }
 
-    private func composer(lineLimit: Int) -> some View {
+    private func composer(lineLimit: Int, compact: Bool) -> some View {
+        // A late input-method callback must not overwrite the next task's draft.
+        let session = vm.activeChatSessionID, epoch = vm.documentEpoch
+        let draft = Binding<String>(
+            get: { vm.activeChatSessionID == session && vm.documentEpoch == epoch ? vm.chatDraft : "" },
+            set: { if vm.activeChatSessionID == session && vm.documentEpoch == epoch { vm.chatDraft = $0 } }
+        )
         let empty = vm.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let disabled = submitting || !canSubmit || (empty && attachments.isEmpty)
         return HStack(alignment: .bottom, spacing: 2) {
+            if compact { taskPicker(compact: true) }
             ChatAttachmentButton(draft: attachments) {
                 inputFocused = false
                 cancelVoice()
             }
             .disabled(submitting || sending || vm.isRecording)
-            TextField(attachments.isEmpty ? "说说你想拍的故事…" : "想怎么用这些素材？", text: $vm.chatDraft, axis: .vertical)
+            TextField(attachments.isEmpty ? "说说你想拍的故事…" : "想怎么用这些素材？", text: draft, axis: .vertical)
                 .accessibilityIdentifier("chat.input")
                 .lineLimit(1...lineLimit).font(.body).foregroundStyle(Theme.text)
                 .focused($inputFocused).submitLabel(.send)
                 .padding(.vertical, 9)
                 .frame(minHeight: 44)
-                .onSubmit { sendFromComposer(vm.chatDraft) }
+                .onSubmit {
+                    guard vm.activeChatSessionID == session, vm.documentEpoch == epoch else { return }
+                    sendFromComposer(vm.chatDraft)
+                }
+                .id(session)
             Button { toggleVoice() } label: {
                 chatIcon(voice.isListening ? "waveform" : (voice.isPreparing || voice.isFinishing ? "hourglass" : "mic.fill"))
                     .foregroundStyle(voice.isListening ? Theme.red : Theme.text)
@@ -401,7 +511,7 @@ struct ChatView: View {
 
     private var voiceObscured: Bool {
         vm.pendingStudioReview != nil || vm.pendingStudioHandoff != nil || vm.showChatSettings ||
-        vm.showChatLog || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
+        vm.showChatLog || showTasks || vm.showChatProjects || vm.showDiagLog || vm.showOnboarding ||
         vm.chatDirector != nil || vm.editorDirector != nil || vm.deskOpen || vm.filmAgent.isRunning ||
         attachments.isPresenting || showShortFilm || showDirectory || movie != nil || vm.showsToolDrawer
     }
@@ -420,7 +530,7 @@ struct ChatView: View {
     }
 
     private func sendFromComposer(_ text: String, continuing: UUID? = nil) {
-        guard !submitting, canSubmit,
+        guard !submitting, !showTasks, !vm.showChatLog, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         // A return key and a tap can arrive before the async importer enters
         // its busy state. Reserve this exact draft now, not inside the Task.
@@ -428,17 +538,19 @@ struct ChatView: View {
         inputFocused = false
         cancelVoice()
         if continuing == nil { receiptVisible = false }
-        let epoch = vm.documentEpoch, draft = vm.chatDraft
+        let epoch = vm.documentEpoch, session = vm.activeChatSessionID, draft = vm.chatDraft
         let media = attachments.items.map(\.id)
         submission = Task { @MainActor in
             defer {
-                if Task.isCancelled, media.isEmpty, vm.documentEpoch == epoch, vm.chatDraft.isEmpty {
+                if Task.isCancelled, media.isEmpty, vm.documentEpoch == epoch,
+                   vm.activeChatSessionID == session, vm.chatDraft.isEmpty {
                     vm.chatDraft = draft
                 }
                 submission = nil
                 submitting = false
             }
-            guard !Task.isCancelled, vm.documentEpoch == epoch, vm.chatDraft == draft, canSubmit,
+            guard !Task.isCancelled, vm.documentEpoch == epoch, vm.activeChatSessionID == session,
+                  !showTasks, !vm.showChatLog, vm.chatDraft == draft, canSubmit,
                   attachments.items.map(\.id) == media else { return }
             if let id = continuing {
                 // Never fall through to a fresh board or a text-only run if a
@@ -453,6 +565,7 @@ struct ChatView: View {
             // A caption is never a standalone instruction, even if the picker
             // was cleared by a document change or cancellation.
             guard !Task.isCancelled, media.isEmpty, attachments.isEmpty, vm.documentEpoch == epoch,
+                  vm.activeChatSessionID == session, !showTasks, !vm.showChatLog,
                   vm.chatDraft == draft, canSubmit else { return }
             await vm.sendChat(text)
         }
@@ -470,23 +583,26 @@ struct ChatView: View {
         inputFocused = false
         vm.showsToolDrawer = false
         let maySend = attachments.isEmpty && !attachments.isBusy && vm.effectivePlannerKind != .cloud
-        let epoch = vm.documentEpoch
+        let epoch = vm.documentEpoch, session = vm.activeChatSessionID
         let draft = vm.chatDraft
         let hasDraft = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var lastDraft = draft
         resumeVoicePlayback = vm.isPlaying ? epoch : nil
         vm.pause()
         voice.start { [weak vm] partial in
-            guard let vm, vm.documentEpoch == epoch, vm.chatDraft == lastDraft else { return }
+            guard let vm, vm.documentEpoch == epoch, vm.activeChatSessionID == session,
+                  vm.chatDraft == lastDraft else { return }
             lastDraft = hasDraft ? draft + " " + partial : partial
             vm.chatDraft = lastDraft
         } onFinal: { [weak vm] final in
-            guard let vm, vm.documentEpoch == epoch, vm.chatDraft == lastDraft else { return }
+            guard let vm, vm.documentEpoch == epoch, vm.activeChatSessionID == session,
+                  vm.chatDraft == lastDraft else { return }
             vm.chatDraft = hasDraft ? draft + " " + final : final
             // Never auto-send text that was already in the editor before dictation.
             guard maySend, !hasDraft, !vm.chatBusy else { return }
             Task { @MainActor in
-                guard vm.documentEpoch == epoch, vm.chatDraft == final else { return }
+                guard scenePhase == .active, !voiceObscured, vm.documentEpoch == epoch,
+                      vm.activeChatSessionID == session, vm.chatDraft == final else { return }
                 guard attachments.isEmpty, !attachments.isBusy, vm.effectivePlannerKind != .cloud else { return }
                 sendFromComposer(final)
             }
@@ -734,15 +850,203 @@ struct ChatSettingsSheet: View {
     }
 }
 
+/// The canvas stays in place. Only the active task can own the composer,
+/// the assistant's reply and the history displayed by ChatLogSheet.
+private struct ChatTaskSheet: View {
+    @EnvironmentObject private var vm: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let block: () -> String?
+    let canDiscard: () -> Bool
+    let create: () -> Bool
+    @State private var showHistory = false
+    @State private var renaming: UUID?
+    @State private var name = ""
+    @State private var deleting: ChatTaskSummary?
+    @State private var discarding: UUID?
+    @State private var failure = ""
+
+    var body: some View {
+        NavigationStack {
+            taskList
+                .navigationTitle("任务会话")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }.accessibilityIdentifier("chat.tasks.close")
+                    }
+                }
+        }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showHistory) { ChatLogSheet(block: block).environmentObject(vm) }
+        .alert("重命名任务", isPresented: showing($renaming), presenting: renaming) { id in
+            TextField("任务名称", text: $name).accessibilityIdentifier("chat.task.name")
+            Button("保存") {
+                guard block() == nil, vm.renameChatSession(id, title: name) else {
+                    failed("未能保存名称，请检查任务状态。"); return
+                }
+                failure = ""
+            }
+            .disabled(!(1...48).contains(name.trimmingCharacters(in: .whitespacesAndNewlines).count))
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("请输入 1 至 48 个字符。") }
+        .alert("删除任务？", isPresented: showing($deleting), presenting: deleting) { task in
+            Button("删除任务", role: .destructive) {
+                guard block() == nil, vm.deleteChatSession(task.id) else {
+                    failed("未能删除任务，请先完成当前操作。"); return
+                }
+                failure = ""
+            }
+            Button("取消", role: .cancel) {}
+        } message: { task in
+            Text("将永久删除「\(task.title)」的对话、草稿和上下文。画布和其他任务不受影响。")
+        }
+        .alert("放弃续画进度？", isPresented: showing($discarding), presenting: discarding) { id in
+            Button("放弃续画", role: .destructive) {
+                guard vm.activeChatSessionID == id, canDiscard(), vm.filmAgent.hasDrawingHold else { return }
+                vm.filmAgent = FilmAgentState()
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("未完成的绘制进度将无法恢复。保留对话、草稿、附件和画布。")
+        }
+    }
+
+    private func failed(_ fallback: String) {
+        failure = vm.toastIsError ? vm.toast ?? fallback : fallback
+    }
+
+    private func showing<T>(_ target: Binding<T?>) -> Binding<Bool> {
+        Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } })
+    }
+
+    private var taskList: some View {
+        let sessions = vm.chatSessions
+        let limit = vm.chatSessionLimit
+        let blocked = block()
+        return List {
+            Section {
+                if vm.chatBookUnavailable {
+                    Label("本机记录无法读写，临时任务仅保留在当前窗口。", systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(Theme.accent)
+                        .accessibilityIdentifier("chat.tasks.temporary")
+                }
+                if let blocked {
+                    Text(blocked).font(.footnote).foregroundStyle(.secondary)
+                    if vm.filmAgent.hasDrawingHold {
+                        Button("放弃续画进度", role: .destructive) { discarding = vm.activeChatSessionID }
+                            .disabled(!canDiscard())
+                            .accessibilityIdentifier("chat.task.discardHold")
+                    }
+                }
+                if sessions.count >= limit {
+                    Text("每个工程最多 \(limit) 个任务。请先删除不需要的任务。").font(.footnote)
+                }
+                if !failure.isEmpty { Text(failure).font(.footnote).foregroundStyle(Theme.red) }
+                Button {
+                    guard create() else {
+                        failed("未能新建，请检查任务数量和当前操作。"); return
+                    }
+                    dismiss()
+                } label: {
+                    Label("新建任务", systemImage: "square.and.pencil")
+                }
+                .disabled(blocked != nil || sessions.count >= limit)
+                .accessibilityIdentifier("chat.task.create")
+                Button { showHistory = true } label: {
+                    Label("当前对话记录", systemImage: "bubble.left.and.bubble.right")
+                }
+                .accessibilityIdentifier("chat.task.history")
+            } footer: {
+                Text(vm.chatBookUnavailable
+                     ? "同一工程共用画布，临时任务的对话与草稿不会存档。"
+                     : "同一工程共用画布。每个任务在本机单独保存草稿和最多 60 条消息。制片另建工程时只带入当前任务。")
+            }
+            Section {
+                ForEach(sessions, id: \.id) { task in
+                    taskRow(task, blocked: blocked != nil)
+                }
+            } header: {
+                Text("本工程 · \(sessions.count) 个任务")
+            } footer: {
+                Text("同一云端可参考本任务此前发给它的近期创作请求。不会把完整对话、草稿、附件或台词作为历史发送。")
+            }
+        }
+        .accessibilityIdentifier("chat.tasks.list")
+    }
+
+    private func taskRow(_ task: ChatTaskSummary, blocked: Bool) -> some View {
+        let current = task.id == vm.activeChatSessionID
+        let stamp = task.updatedAt.formatted(date: .abbreviated, time: .shortened)
+        let detail = "\(task.count) 条消息" + (task.hasDraft ? " · 草稿" : "") + " · " + stamp
+        return HStack(spacing: 6) {
+            Button {
+                if current { dismiss(); return }
+                guard block() == nil, vm.selectChatSession(task.id) else {
+                    failed("未能切换，请检查任务状态。"); return
+                }
+                dismiss()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: current ? "checkmark.circle.fill" : "bubble.left")
+                        .foregroundStyle(current ? Theme.accent : Theme.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.title).font(.body.weight(.medium)).lineLimit(2)
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.leading)
+                }
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!current && blocked)
+            .accessibilityLabel(task.title)
+            .accessibilityValue((current ? "当前任务，" : "") + detail)
+            .accessibilityHint(current ? "返回当前任务" : "切换到这个任务")
+            .accessibilityIdentifier("chat.task.select." + task.id.uuidString)
+            Menu {
+                Button {
+                    name = task.title
+                    renaming = task.id
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
+                Button(role: .destructive) { deleting = task } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .disabled(blocked)
+            .accessibilityLabel("管理任务：\(task.title)")
+            .accessibilityIdentifier("chat.task.actions." + task.id.uuidString)
+        }
+    }
+}
+
 /// The conversation so far.
 struct ChatLogSheet: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
+    let block: () -> String?
+    @State private var clearing: UUID?
+    @State private var clearFailure: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    Text("任务：\(vm.activeChatSessionTitle)").font(.headline)
+                        .accessibilityIdentifier("chat.history.title")
+                    if vm.chatMessages.isEmpty {
+                        Text("这个任务还没有对话。").foregroundStyle(Theme.secondary)
+                            .accessibilityIdentifier("chat.history.empty")
+                    }
+                    if let clearFailure { Text(clearFailure).font(.footnote).foregroundStyle(Theme.red) }
+                    if let reason = block() {
+                        Text(reason).font(.footnote).foregroundStyle(Theme.secondary)
+                    }
                     if !vm.chatMessages.isEmpty && (!vm.filmAgent.steps.isEmpty || vm.filmAgent.outputURL != nil) {
                         DisclosureGroup("最近一次制作流程") {
                             AgentMilestones(steps: vm.filmAgent.steps)
@@ -770,11 +1074,21 @@ struct ChatLogSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { Button("清空") {
-                    vm.chatMessages = []
-                    vm.showReplyCard = false
-                    if vm.filmAgent.hasDrawingHold { vm.filmAgent = FilmAgentState() }
-                } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("清空") { clearing = vm.activeChatSessionID }
+                        .disabled(block() != nil || (vm.chatMessages.isEmpty && vm.chatDraft.isEmpty))
+                }
+            }
+            .alert("清空当前任务？", isPresented: Binding(
+                get: { clearing != nil }, set: { if !$0 { clearing = nil } }
+            ), presenting: clearing) { id in
+                Button("清空本任务", role: .destructive) {
+                    guard id == vm.activeChatSessionID, block() == nil else { return }
+                    clearFailure = vm.clearCurrentChatSession() ? nil : (vm.toast ?? "未能清空任务。")
+                }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("将重置任务名称，删除本任务的对话、草稿和上下文。画布和其他任务不受影响。")
             }
         }
         .preferredColorScheme(.dark)

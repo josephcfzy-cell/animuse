@@ -23,7 +23,9 @@ private final class RecoveryFixture: URLProtocol {
         guard let url = request.url, let client, url.absoluteString == "https://example.invalid/recovery/v1/messages",
               request.httpMethod == "POST", request.value(forHTTPHeaderField:"x-api-key") == "token-test-only",
               let data = request.httpBody, let payload = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-              let system = payload["system"] as? String, let messages = payload["messages"] as? [[String:String]],
+              let system = payload["system"] as? String, system.hasPrefix(AnimuseTaskManual.cloud),
+              system.components(separatedBy: AnimuseTaskManual.heading).count == 2,
+              let messages = payload["messages"] as? [[String:String]],
               let input = messages.first?["content"], payload["model"] as? String == "glm-5.4" else {
             fatalError("Unexpected recovery request")
         }

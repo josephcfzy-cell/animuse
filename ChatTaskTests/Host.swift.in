@@ -1,0 +1,26 @@
+struct MediaIdentity { let sha256: String; let bytes: Int }
+struct ProductionTrace {}
+enum ActionApplier { static let appPresets: Set<String> = ["project","export","again","speak","speed"] }
+struct DirectionFailure: Error { init(_ text: String) {} }
+enum DirectorBoard { struct Role { var name = "" } }
+struct PlanSpec { var marker = "" }
+enum PlannerKind { case builtin, onDevice, cloud }
+struct FilmAgentState { var isRunning = false, hasDrawingHold = false }
+enum ChatPlanner { static let initialSuggestions = ["initial"] }
+typealias StudioReview = UUID
+typealias StudioHandoff = UUID
+@MainActor final class AppModel {
+    struct Queue { var isRunning = false }
+    struct Project { var duration = 30.0 }
+    var project = Project(), revision = 0
+    var docID: String?, previewScenario: String?
+    var cloudAPIKey = "test-cloud-credential", miMoAPIKey = "test-speech-credential"
+    var cloudBaseURL = "https://example.invalid/v1"
+    var isPlanning = false, isRecording = false, baking = false, inputActive = false
+    var filmInstallationInProgress = false, renderQueue = Queue(), chatImportKind = ""
+    var speechTask: UUID?, exportTask: UUID?, pictureRunID: UUID?
+    var lastReport: UUID?, lastStudioReceipt: UUID?, lastPictureResult: UUID?
+    var lastPlan = PlanSpec(), lastPlanStart = 0.0, lastPlanEnd = 0.0
+    var keyboardDismissRequest = 0, warnings: [String] = []
+    func showToast(_ text: String,error: Bool = false) { warnings.append(text) }
+    func scheduleReplyHide() {}

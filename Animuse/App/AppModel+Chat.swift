@@ -2,9 +2,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One line of the conversation shown under the canvas.
-struct ChatMessage: Identifiable, Hashable {
-    enum Role { case user, assistant }
-    let id = UUID()
+struct ChatMessage: Identifiable, Hashable, Codable {
+    enum Role: String, Codable { case user, assistant }
+    var id = UUID()
     let role: Role
     var text: String
 }
@@ -25,6 +25,9 @@ extension AppModel {
         switch kind {
         case .onDevice: return makeOnDevicePlanner() ?? BuiltInPlannerService()
         case .cloud:
+            #if ANIMUSE_CONTROLLER_HOST
+            if let taskTestPlanner { return taskTestPlanner }
+            #endif
             return CloudPlanner(baseURL: cloudBaseURL, apiKey: cloudAPIKey,
                                 model: resolvedCloudModel, provider: cloudProvider)
         case .builtin: return BuiltInPlannerService()
@@ -72,7 +75,7 @@ extension AppModel {
         let qcFollowUp = StudioPictureQC.followUp(prompt)
         let text = qcFollowUp ?? prompt
         guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
-        let epoch = documentEpoch, version = revision, playhead = currentTime
+        let epoch = documentEpoch, version = revision, playhead = currentTime, taskID = activeChatSessionID
         var answered = false
         if inChat {
             keyboardDismissRequest += 1
@@ -88,7 +91,7 @@ extension AppModel {
         defer {
             if inChat {
                 chatBusy = false
-                if !answered && documentEpoch == epoch && chatDraft.isEmpty { chatDraft = raw }
+                if !answered && documentEpoch == epoch && activeChatSessionID == taskID && chatDraft.isEmpty { chatDraft = raw }
             } else {
                 isPlanning = false
             }
@@ -314,7 +317,7 @@ extension AppModel {
         var kind: PlannerKind = (literalNote || localOnly) ? .builtin : effectivePlannerKind
         var settingsMatch = settingsCheck()
         func current() -> Bool {
-            guard !Task.isCancelled, documentEpoch == epoch else { return false }
+            guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return false }
             guard revision == version, settingsMatch() else {
                 showToast("工程或模型设置已更改，这次结果未应用。", error: true)
                 return false
@@ -361,6 +364,15 @@ extension AppModel {
         let sequential = inChat && !literalNote && ["然后", "接着", "再", "之后", "随后", "最后", "说完", "做完", "then", "after that"].contains { lower.contains($0) }
         let blockStart = inChat && scope == nil && !routed ? (sequential ? lastPlanEnd : lastPlanStart) : playhead
         var context = PlannerContext(project: project, at: blockStart)
+        // Never add a conversation to parsing, capability selection, consent,
+        // explicit studio calls, file requests or local-only instructions.
+        let ordinary = inChat && !localOnly && !literalNote && !routed && !input.preview &&
+            scope == nil && qcFollowUp == nil && !FilmAgentStory.requiresOffline(text) &&
+            !FilmAgentStory.hasVoiceRequest(text) && StudioDirectory.localRequest(text) == nil &&
+            StudioActions.manualWorkflow(text) == nil
+        let destination = ordinary && ChatTaskPrivacy.eligible(text,keys:[cloudAPIKey,miMoAPIKey])
+            ? taskDestination(kind) : nil
+        context.taskContext = taskReference(destination)
         context.studioHints.insert(contentsOf: StudioDiscovery.namedHints(for: text, in: project), at: 0)
         context.addEditorSelection(project, layerID: selection.layerID, point: selectedPoint, at: blockStart)
         context.scene = SceneSummary.describe(project)
@@ -406,6 +418,7 @@ extension AppModel {
                     kind = .builtin
                     trace.step("请求失败，改用内置指令")
                     context.feedback = []
+                    context.taskContext = ""
                     notice = message + "已改用内置指令。"
                     continue
                 }
@@ -414,6 +427,15 @@ extension AppModel {
             }
             guard current() else { return }
             trace.plan(plan,engine:kind.rawValue)
+            // A historic brief is never current permission for destructive
+            // operations, app effects, file access or speech. Explicit control
+            // requests bypass task history and retain the original routing.
+            if !context.taskContext.isEmpty && ChatTaskPrivacy.replaysControl(
+                presets:plan.actions.map(\.preset),clear:plan.clearFirst,current:text
+            ) {
+                finish("历史要求不会自动执行。请单独指出本轮要执行的操作。",error:true)
+                return
+            }
             for a in plan.actions where a.preset == "character" || (a.preset == "project" && a.text.lowercased() == "new") {
                 let shape = a.shape.isEmpty && a.preset == "character" ? a.target : a.shape
                 if DirectorRequest.conflict(shape,with:text) {
@@ -426,6 +448,9 @@ extension AppModel {
             if plan.actions.isEmpty {
                 // A legitimate answer or clarifying question must not trigger another billable request.
                 if !plan.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if kind != .builtin, !plan.clearFirst {
+                        rememberTaskRequest(text,result:.discussed,destination:destination)
+                    }
                     finish(scope == nil ? plan.reply : "未应用工程改动。\n" + plan.reply)
                 } else if retry {
                     context.feedback = ["No actions matched. Return a complete plan, or a clarifying reply."]
@@ -493,6 +518,7 @@ extension AppModel {
                 pause()
                 answered = true
                 pendingStudioReview = staged
+                if let destination, kind != .builtin { chatTaskReview = (staged.id,destination) }
                 trace.step("等待预演确认")
                 if !notice.isEmpty {
                     if inChat { assistantNote(notice) } else { showToast(notice) }
@@ -501,7 +527,7 @@ extension AppModel {
             }
             // There is no suspension between the final validation and the single commit.
             if creating != nil {
-                guard createDocument(prepared.editedProject ?? base) else {
+                guard createDocument(prepared.editedProject ?? base,carryingChat:inChat) else {
                     finish("新建工程失败，后续操作未执行。", error: true)
                     return
                 }
@@ -524,7 +550,11 @@ extension AppModel {
             }
 
             trace.step("提交 · 编辑=\(prepared.editedProject != nil) · 新建=\(creating != nil) · 附加操作=\(prepared.effects.count)")
+            if kind != .builtin, prepared.editedProject != nil, prepared.effects.isEmpty {
+                rememberTaskRequest(text,result:.edited,destination:destination)
+            }
             let notes = performChatEffects(prepared.effects, inChat: inChat)
+            guard !inChat || (activeChatSessionID == taskID && (documentEpoch == epoch || creating != nil)) else { return }
             var reply = plan.reply
             if !inChat && prepared.editedProject != nil {
                 reply = "✓ " + (plan.title.isEmpty ? "已生成动画" : plan.title) + " · " + prepared.report.summary
@@ -542,6 +572,8 @@ extension AppModel {
     func finishStudioReview(_ review: StudioReview, apply: Bool) {
         guard pendingStudioReview?.id == review.id else { return }
         pendingStudioReview = nil
+        let origin = chatTaskReview
+        chatTaskReview = nil
         DiagLog.note("预演",apply ? "请求应用" : "取消")
         guard review.epoch == documentEpoch else { return }
         func tell(_ message: String, error: Bool = false) {
@@ -561,6 +593,9 @@ extension AppModel {
         selectedKeys = TimelineEditing.validSelection(selectedKeys, in: result)
         selectedPoint = nil
         changed()
+        if let origin, origin.id == review.id {
+            rememberTaskRequest(review.request,result:.edited,destination:origin.destination)
+        }
         lastStudioReceipt = StudioReceipt(review,result:result,revision:revision)
         lastReport = review.report
         lastPlan = review.plan

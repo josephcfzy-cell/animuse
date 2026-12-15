@@ -25,6 +25,12 @@ private final class FixtureProtocol: URLProtocol {
     override func startLoading() {
         guard let url = request.url, url.host == "example.invalid",
               request.httpMethod == "POST",
+              let data = request.httpBody,
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+              let messages = body["messages"] as? [[String:String]], messages.count == 2,
+              messages.first?["role"] == "system",
+              messages.first?["content"]?.hasPrefix(AnimuseTaskManual.cloud + "Direct one original ") == true,
+              messages.last?["role"] == "user",
               request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture", let client else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
@@ -94,6 +100,7 @@ enum FilmPlannerRegression {
                                                  format: "cinema", continuity: "linked")
         precondition(relinked.continuity == "linked" && relinked.shots[0].characterView == "profile")
         let guide = ShortFilmPrompt.externalInstructions(brief: brief, requestedSeconds: 20, format: "cinema")
+        precondition(guide.hasPrefix(AnimuseTaskManual.cloud + "Direct one original "))
         precondition(guide.contains("16:9") && guide.contains("24 fps") && guide.contains(brief))
         precondition(guide.contains("actingTiming") && guide.contains("scoreStyle"))
         model.cloudAPIKey = "test-fixture"

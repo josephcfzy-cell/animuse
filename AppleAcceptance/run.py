@@ -42,6 +42,7 @@ EXTRA = (
     "AnimuseNativeTests/VideoFaceAcceptanceTests/testVisionRefusesFeaturelessSource",
     "AnimuseUITests/ConversationFilmUITests/testOneSentenceProducesPlayableMP4WithoutLeavingChat",
     "AnimuseUITests/ConversationFilmUITests/testManualToolCanOpenWithoutChangingMode",
+    "AnimuseUITests/ConversationFilmUITests/testTaskSwitchKeepsDraftAndHistory",
     "AnimuseNativeTests/PortableActionAcceptanceTests/testMappedSwitchRetargetCopyAndSourceEditMetal",
     "AnimuseNativeTests/ClothStageAcceptanceTests/testClothPromptPackAndMetal",
     "AnimuseNativeTests/MohoOverlayAcceptanceTests/testReviewedPointBindingPreservesOriginalAndMetalPixels",

@@ -75,7 +75,8 @@ private final class Tool26Transport:URLProtocol {
         let instructions = wire == .completions ? messages.first?["content"] as? String :
             input[wire == .messages ? "system" : "instructions"] as? String
         let current = fixture.operations[index]
-        guard instructions?.contains("Call only \(current) for step \(index+1)") == true,
+        guard instructions?.hasPrefix(AnimuseTaskManual.cloud + "You are a scoped iOS animation editor.") == true,
+              instructions?.contains("Call only \(current) for step \(index+1)") == true,
               messages.count == offset+index*2,messages[offset-1]["content"] as? String == fixture.task,
               wire != .responses || input["store"] as? Bool == false else { throw Probe.schema }
         let schema = tools.map { $0["function"] as? Object ?? $0 }

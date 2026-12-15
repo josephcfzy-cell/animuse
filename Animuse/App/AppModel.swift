@@ -179,8 +179,23 @@ final class AppModel: ObservableObject {
     @Published var toast: String?
     @Published var toastIsError = false
     // Chat-first UI
-    @Published var chatMessages: [ChatMessage] = []
-    @Published var chatBusy = false
+    @Published var chatBook = ChatTaskBook()
+    var chatTaskStore = ChatTaskStore()
+    var savedChatBook: ChatTaskBook?
+    var restoringChatTask = false
+    var chatTaskDirty = false
+    @Published var chatBookUnavailable = false
+    var windowChatBooks: [String:(book:ChatTaskBook, original:ChatTaskBook?)] = [:]
+    var chatTaskReview: (id:UUID,destination:ChatTaskDestination)?
+    var chatTaskSaveWork: DispatchWorkItem?
+    var chatTaskPlans: [UUID:(revision:Int,plan:PlanSpec)] = [:]
+    var chatCloudScope = UUID()
+    @Published var chatMessages: [ChatMessage] = [] {
+        didSet { chatTaskDidChange() }
+    }
+    @Published var chatBusy = false {
+        didSet { if oldValue && !chatBusy { flushChatTask() } }
+    }
     @Published var filmAgent = FilmAgentState()
     var filmAgentTask: Task<Void,Never>?
     var filmAgentExportID: UUID?
@@ -190,6 +205,7 @@ final class AppModel: ObservableObject {
     @Published var pendingStudioHandoff: StudioHandoff?
     @Published var chatDraft = "" {
         didSet {
+            if oldValue != chatDraft { chatTaskDidChange() }
             // The continue button reserves chatBusy before it clears the field.
             // A user edit (even edit → revert) must not revive an old approval.
             if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
@@ -237,7 +253,7 @@ final class AppModel: ObservableObject {
         didSet { if oldValue != plannerKind { filmConfigurationID = UUID() } }
     }
     @Published var cloudProvider: CloudProvider {
-        didSet { if oldValue != cloudProvider { filmConfigurationID = UUID(); invalidateCloudModels() } }
+        didSet { if oldValue != cloudProvider { chatCloudScope = UUID(); filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
     @Published var detectedModels: [String] = [] {
         didSet {
@@ -250,13 +266,13 @@ final class AppModel: ObservableObject {
     /// Model chosen by auto-detection for the request in flight (empty = use the saved model name).
     var resolvedCloudModel = ""
     @Published var cloudBaseURL: String {
-        didSet { if oldValue != cloudBaseURL { filmConfigurationID = UUID(); invalidateCloudModels() } }
+        didSet { if oldValue != cloudBaseURL { chatCloudScope = UUID(); filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
     @Published var cloudModel: String {
         didSet { if oldValue != cloudModel { filmConfigurationID = UUID(); resolvedCloudModel = "" } }
     }
     @Published var cloudAPIKey: String {
-        didSet { if oldValue != cloudAPIKey { filmConfigurationID = UUID(); invalidateCloudModels() } }
+        didSet { if oldValue != cloudAPIKey { chatCloudScope = UUID(); filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
     // Read live so another iPad window cannot retain a deleted/replaced credential.
     static let miMoSettingsDidChange = Notification.Name("Animuse.MiMoSettingsDidChange")
@@ -389,6 +405,11 @@ final class AppModel: ObservableObject {
         cloudProvider = CloudProvider(rawValue: defaults.string(forKey: "cloud.provider") ?? "") ?? .auto
         detectedModels = defaults.stringArray(forKey: "cloud.models") ?? []
         cloudAPIKey = Keychain.load(key: "cloud.apiKey") ?? ""
+        if let value = defaults.string(forKey:"chat.cloud.scope"), let scope = UUID(uuidString:value) {
+            chatCloudScope = scope
+        } else {
+            defaults.set(chatCloudScope.uuidString,forKey:"chat.cloud.scope")
+        }
         plannerKind = PlannerKind(rawValue: defaults.string(forKey: "planner.kind") ?? "") ?? .onDevice
         tool = Tool(rawValue: defaults.string(forKey: "tool") ?? "") ?? .rotate
         renderer?.viewModel = self

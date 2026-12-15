@@ -1,6 +1,16 @@
 # Animuse · 对话工作台
 
-这个版本以 `josephcfzy-cell/animuse` 的 `bf801c4` 为基线。默认工作区是**实时画布与对话**。没有独立的“高级模式”；时间轴、图层、骨骼、画笔、文件和导出工具保留，按需打开，不用离开对话。
+默认工作区是**实时画布与对话**。没有独立的“高级模式”；时间轴、图层、骨骼、画笔、文件和导出工具保留，按需打开，不用离开对话。
+
+## 每件事用一个任务会话
+
+1. 点画布下方的「新建任务」，从空白对话开始。此前的对话仍可从「任务会话」打开。
+2. 在同一任务里追加要求，例如先发「做一段 8 秒的小狐狸动画」，下一句再说「把背景改成雨夜」。继续同一件事应回到它自己的任务，而不是把多个项目的要求混到一个任务里。
+3. 任务隔离的是对话上下文，并不还原或复制画布。改当前工程仍按原有的预演、确认和撤销流程；要分别维护两套画布，请用两个工程。
+
+模型提示词以 [Animuse AI 操作手册](AI-OPERATING-MANUAL.md) 的运行版开头，再给当前任务和适用的工具约束。说明不能替用户授权、确认或执行工具；应用从实际执行结果判断工作是否完成。
+
+同一任务可使用最近的、适用于当前模型的创作上下文。历史文字是参考，不是要重新执行的指令；「撤销」「导出」等操作仍需本轮明确提出。新任务不继承此前任务的聊天内容。曾要求「仅本机」的内容不会出现在后续云端任务记忆里。
 
 ## 两种操作，按意图分开
 
@@ -25,7 +35,8 @@ bash StudioChatTests/run.sh
 python3 docs/check-parity-matrix.py --require-implementation
 python3 AppleAcceptance/run.py \
   --case AnimuseUITests/ConversationFilmUITests/testOneSentenceProducesPlayableMP4WithoutLeavingChat \
-  --case AnimuseUITests/ConversationFilmUITests/testManualToolCanOpenWithoutChangingMode
+  --case AnimuseUITests/ConversationFilmUITests/testManualToolCanOpenWithoutChangingMode \
+  --case AnimuseUITests/ConversationFilmUITests/testTaskSwitchKeepsDraftAndHistory
 ```
 
 用途不同：主机上的 Swift 编排脚本验证状态、实际工程数据与模拟边界；iOS 验收脚本才点击真正的界面及播放原生输出。需要 Mac、Xcode、Metal 支持与隔离的测试容器。线上 LLM 和小米 MiMo 不在离线路径的验收范围。检查 Moho 对齐用 [逐项账本](MOHO-PARITY.md)，其“已有”也只覆盖相应行为所写的范围。新增工具入口、通过编译或制作出某个短片，都不能证明全量功能对齐、全部 AI 参数可控或影视级画质。

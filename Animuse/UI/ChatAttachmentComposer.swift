@@ -32,6 +32,7 @@ struct ChatAttachmentButton: View {
     @State private var files = false
     @State private var selection = [PhotosPickerItem]()
     @State private var epoch: UUID?
+    @State private var session: UUID?
     @State private var kind = ""
     @State private var types: [UTType] = [.data]
 
@@ -57,7 +58,7 @@ struct ChatAttachmentButton: View {
                       preferredItemEncoding:.current)
         .onChange(of:photos || files) { _,shown in draft.isPresenting = shown }
         .onChange(of:selection) { _,picked in
-            guard !picked.isEmpty, let epoch, epoch == vm.documentEpoch else { return }
+            guard !picked.isEmpty, let epoch, epoch == vm.documentEpoch, session == vm.activeChatSessionID else { return }
             selection = []
             let budget = draft.remaining
             draft.load(epoch:epoch,vm:vm) {
@@ -75,7 +76,7 @@ struct ChatAttachmentButton: View {
             }
         }
         .fileImporter(isPresented:$files,allowedContentTypes:types,allowsMultipleSelection:kind == "files" || kind == "sequence") { result in
-            guard let epoch, epoch == vm.documentEpoch else { return }
+            guard let epoch, epoch == vm.documentEpoch, session == vm.activeChatSessionID else { return }
             switch result {
             case .success(let urls):
                 guard !urls.isEmpty else { return }
@@ -87,15 +88,18 @@ struct ChatAttachmentButton: View {
                 }
             }
         }
-        .onChange(of:vm.documentEpoch) { _,_ in
-            epoch = nil; selection = []; photos = false; files = false
-        }
+        .onChange(of:vm.documentEpoch) { _,_ in dismissPicker() }
+        .onChange(of:vm.activeChatSessionID) { _,_ in dismissPicker() }
         .onChange(of:vm.chatImportKind) { _,request in
             guard !request.isEmpty else { return }
             vm.chatImportKind = ""
             guard ["image","video","audio","sequence","psd","svg","document","exr"].contains(request) else { return }
             choose(request)
         }
+    }
+
+    private func dismissPicker() {
+        epoch = nil; session = nil; selection = []; photos = false; files = false
     }
 
     private func choose(_ request: String) {
@@ -106,7 +110,7 @@ struct ChatAttachmentButton: View {
             vm.showToast(ChatAttachment.Issue.document.localizedDescription,error:true); return
         }
         onOpen()
-        kind = request; epoch = vm.documentEpoch
+        kind = request; epoch = vm.documentEpoch; session = vm.activeChatSessionID
         switch request {
         case "image", "photos": selection = []; photos = true; return
         case "video": types = [.movie,.video]

@@ -176,7 +176,7 @@ extension AppModel {
         let raw = request.brief.trimmingCharacters(in:.whitespacesAndNewlines)
         let trace = request.trace
         let original = project
-        let start = documentEpoch, version = revision
+        let start = documentEpoch, version = revision, taskID = activeChatSessionID
         let priorPlayback = isPlaying
         let selection = plannerKind, provider = cloudProvider, address = cloudBaseURL
         let key = cloudAPIKey, configured = cloudModel
@@ -199,7 +199,7 @@ extension AppModel {
 
         func check() throws {
             try Task.checkCancellation()
-            guard documentEpoch == start, revision == version, project == original else {
+            guard documentEpoch == start, activeChatSessionID == taskID, revision == version, project == original else {
                 throw DirectionFailure("工程已变化，已停止旧任务。")
             }
             guard !renderQueue.isRunning, exportTask == nil, !isRecording, !baking,
@@ -238,6 +238,10 @@ extension AppModel {
             let offline = request.localOnly || FilmAgentStory.requiresOffline(brief)
             let localOnly = offline || (assets.actorIDs.isEmpty && FilmAgentStory.requestsEmptyStage(brief))
             usesCloud = !localOnly && effectivePlannerKind == .cloud
+            // File/attachment turns never inherit or contribute remote context.
+            // Use only the parsed story; voice text and approvals stay separate.
+            let history = usesCloud && assets.basketID == nil && assets.source == nil &&
+                assets.actorIDs.isEmpty && !assets.hasBackdrop ? taskDestination(.cloud) : nil
             let seconds = FilmAgentStory.length(request)
             let slots = try voicePlan.slots(seconds:seconds)
             let hasSpeech = spoken != nil || !slots.isEmpty
@@ -305,7 +309,7 @@ extension AppModel {
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
                 } else {
                     board = try await client.ask(DirectorBoard.self,system:instruction,
-                        input:"\(seconds)秒 · " + ShortFilmPrompt.user(brief:brief),validate:validate)
+                        input:taskReference(history) + "\(seconds)秒 · " + ShortFilmPrompt.user(brief:brief),validate:validate)
                 }
                 try check()
                 let spokenRoles = Set(try timedRoles(board.cast).values)
@@ -465,6 +469,7 @@ extension AppModel {
             try check()
             if assets.previewOnly {
                 update("预演完成",1,"已检查 \(count*3) 个画面样本")
+                rememberTaskRequest(brief,result:.previewed,destination:history)
                 assistantNote("\(origin) · 《\(film.name)》已预演 \(count) 镜，未保存、导出或更改原工程。")
                 return
             }
@@ -601,8 +606,9 @@ extension AppModel {
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
             update("保存独立工程",0.66,"预演通过 · \(count*3) 个样本 · \(sound)")
-            guard createDocument(film) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
+            guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
+            rememberTaskRequest(brief,result:.installed,destination:history)
             // Staged media belongs to the saved project from this point on.
             // Do not wait for an optional export, which may outlive the document.
             assets.finish?(true)

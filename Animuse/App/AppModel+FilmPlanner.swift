@@ -209,7 +209,7 @@ private struct LocalFilmStoryboard {
 enum LocalFilmPlanner {
     static func request(_ story: String, seconds: Double, format: String?, continuity: String?) async throws -> ShortFilmDraft {
         try Task.checkCancellation()
-        let instructions = ShortFilmPrompt.system(seconds: seconds, format: format, continuity: continuity)
+        let instructions = AnimuseTaskManual.device + ShortFilmPrompt.system(seconds: seconds, format: format, continuity: continuity)
         let session = LanguageModelSession(instructions: Instructions(instructions))
         let result = try await session.respond(to: ShortFilmPrompt.user(brief: story),
                                                generating: LocalFilmStoryboard.self).content

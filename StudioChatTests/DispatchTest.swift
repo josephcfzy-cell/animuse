@@ -140,7 +140,11 @@ private final class DispatchTransport:URLProtocol {
                 let props = schema?["properties"] as? [String:Any]
                 let user = (body["messages"] as? [[String:Any]])?.last?["content"] as? String ?? body["input"] as? String
                 let secret = request.value(forHTTPHeaderField:wire == .messages ? "x-api-key" : "Authorization")
-                guard user == item.sanitized, fn["name"] as? String == item.tool,
+                let instructions = wire == .completions
+                    ? (body["messages"] as? [[String:Any]])?.first?["content"] as? String
+                    : body[wire == .messages ? "system" : "instructions"] as? String
+                guard instructions?.hasPrefix(AnimuseTaskManual.cloud + "Select one review proposal") == true,
+                      user == item.sanitized, fn["name"] as? String == item.tool,
                       secret == (wire == .messages ? "" : "Bearer ") + DispatchFixture.auth,
                       schema?["additionalProperties"] as? Bool == false, let props,
                       Set(props.keys) == Set(item.arguments.keys),

@@ -116,7 +116,7 @@ public final class FoundationModelsPlanner: Planner {
         if let exact = StudioPhrases.plan(prompt), !exact.actions.isEmpty,
            exact.actions.allSatisfy({ StudioWork.presets.contains($0.preset) }) { return exact }
         guard Self.isAvailable else { throw PlannerError.unavailable }
-        guard let brief = StudioDeviceBrief.make(prompt:prompt,context:context) else {
+        guard let brief = StudioDeviceBrief.make(prompt:prompt,context:context,taskContext:context.taskContext) else {
             var short = PlanSpec()
             short.reply = "请把这条端侧指令拆成更短的步骤。为避免误改，没有截断或执行。"
             return short

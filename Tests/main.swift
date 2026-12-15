@@ -1316,13 +1316,20 @@ do {
     let aMsgs = aBody["messages"] as? [[String: Any]] ?? []
     check(aReq.value(forHTTPHeaderField: "x-api-key") == "sk-ant-1" && aReq.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01"
           && aReq.value(forHTTPHeaderField: "Authorization") == nil, "wire: anthropic headers")
-    check((aBody["model"] as? String) == "claude-sonnet-4-5" && (aBody["max_tokens"] as? Int) == 4096 && (aBody["system"] as? String) == sys
+    check((aBody["model"] as? String) == "claude-sonnet-4-5" && (aBody["max_tokens"] as? Int) == 4096 && (aBody["system"] as? String) == AnimuseTaskManual.cloud + sys
           && aMsgs.count == 1 && ((aMsgs.first?["content"] as? String) ?? "").contains("target not found"), "wire: anthropic body + feedback")
     let oReq = CloudWire.chatRequest(CloudWire.ChatInput(provider: .openAI, baseURL: glm, apiKey: "k", model: "glm-5.3-flash", system: sys, user: "跳两下"))
     let oBody = (try? JSONSerialization.jsonObject(with: oReq.httpBody ?? Data())) as? [String: Any] ?? [:]
     let oMsgs = oBody["messages"] as? [[String: Any]] ?? []
     check(oReq.value(forHTTPHeaderField: "Authorization") == "Bearer k" && oMsgs.count == 2 && (oMsgs.first?["role"] as? String) == "system"
+          && (oMsgs.first?["content"] as? String) == AnimuseTaskManual.cloud + sys
           && (oMsgs.last?["content"] as? String) == "跳两下", "wire: openai body")
+    check(AnimuseTaskManual.cloud.hasPrefix("Animuse AI · 操作手册") &&
+          AnimuseTaskManual.cloud.utf8.count <= 2048 && AnimuseTaskManual.device.utf8.count <= 360 &&
+          AnimuseTaskManual.instructions(AnimuseTaskManual.cloud + sys) == AnimuseTaskManual.cloud + sys,
+          "wire: bounded handbook appears once, before the unchanged task contract")
+    let listing = CloudWire.modelsRequest(provider: .openAI, baseURL: glm, apiKey: "k")
+    check(listing?.httpBody == nil && listing?.httpMethod == "GET", "wire: no handbook sent to model discovery")
     let aReply: [String: Any] = ["content": [["type": "text", "text": "{\"reply\":\"done\",\"actions\":[]}"]]]
     check(try CloudWire.extractText(provider: .anthropic, data: JSONSerialization.data(withJSONObject: aReply)).contains("\"reply\""), "wire: anthropic reply")
     let oReply: [String: Any] = ["choices": [["message": ["content": "hello"]]]]

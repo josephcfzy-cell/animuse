@@ -91,6 +91,7 @@ sources+=(Animuse/App/AppModel+MovieClip.swift StudioChatTests/MovieClip.swift A
 sources+=(StudioChatTests/PSDArchive21.swift)
 sources+=(StudioChatTests/{Timeline,Sound,MediaReview,Continuity,ActionEdit}.swift Animuse/App/AppModel+StudioMedia.swift)
 sources+=(Animuse/App/{AppModel+ActionInstances,AppModel+PortableAction}.swift PortableActionTests/Profile.swift)
+sources+=(Animuse/App/{ChatTaskStore,AppModel+ChatTasks}.swift StudioChatTests/TaskConversation.swift)
 sources+=("$scratch/ChatMethods.swift" "$scratch/Recipe.swift"
   Animuse/App/AppModel+StudioHandoff.swift Animuse/Export/LayerCompArchive.swift
   Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift StudioChatTests/PSDDelivery.swift

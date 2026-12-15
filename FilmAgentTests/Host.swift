@@ -147,6 +147,9 @@ final class AppModel {
     var previews = Set<Data>(), fractions = [Double]()
     var renderQueue = Queue(), exportTask: Task<Void,Never>?, exportEpoch = UUID(), exportResult: URL?
     var exportMessage: String?; var notes:[String] = []
+    var chatBook = ChatTaskBook(), chatCloudScope = UUID(), previewScenario: String?
+    var activeChatSessionID: UUID { chatBook.activeID }
+    func chatTaskDidChange() {}
     var chatDraft = "" {
         didSet {
             if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
@@ -158,7 +161,8 @@ final class AppModel {
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
     func assistantNote(_ text:String) { notes.append(text) }
-    func createDocument(_ p:Project) -> Bool {
+    func createDocument(_ p:Project, carryingChat:Bool = false) -> Bool {
+        precondition(carryingChat)
         guard !failureAtSave else { return false }
         precondition((try? ProjectFile.validate(p)) != nil)
         documentEpoch = UUID(); project = p; revision += 1; commits += 1; exportResult = nil

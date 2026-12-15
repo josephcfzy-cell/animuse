@@ -13,6 +13,7 @@ private final class Router22Transport: URLProtocol {
               let obj = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
               let msgs = obj["messages"] as? [[String:Any]],
               let sys = obj["system"] as? String ?? msgs.first(where: { $0["role"] as? String == "system" })?["content"] as? String,
+              sys.hasPrefix(AnimuseTaskManual.cloud), sys.components(separatedBy: AnimuseTaskManual.heading).count == 2,
               let prompt = msgs.first(where:{ $0["role"] as? String == "user" })?["content"] as? String,
               prompt == "帮我把天空的底色改成深蓝 #123456" else {
             client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return

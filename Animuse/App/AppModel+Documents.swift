@@ -44,7 +44,7 @@ extension AppModel {
 
     /// Commit the UI switch only after the destination is ready. Never call
     /// changed() here: simply opening a project must not rewrite its file.
-    private func activateDocument(_ next: Project, handle: DocumentLibrary.Handle, persisted: Bool = true) {
+    private func activateDocument(_ next: Project, handle: DocumentLibrary.Handle, persisted: Bool = true, carryingChat: ChatTaskRecord? = nil) {
         endMediaWatch()
         cancelPendingAutosave()
         pause()
@@ -88,6 +88,7 @@ extension AppModel {
         waveformAudio = nil
         attachAudioPlayer()
         revision &+= 1
+        activateChatTasks(carrying:carryingChat)
         renderer?.prewarm(project: project)
         if persisted { refreshReferencesOnOpen() }
     }
@@ -101,12 +102,13 @@ extension AppModel {
     }
 
     @discardableResult
-    func createDocument(_ candidate: Project) -> Bool {
+    func createDocument(_ candidate: Project, carryingChat: Bool = false) -> Bool {
         guard canLeaveDocument() else { return false }
+        let conversation = carryingChat ? chatBook.active : nil
         let handle = DocumentLibrary.draft(name: candidate.name)
         do {
             let data = try ProjectStore.library.save(candidate, to: handle)
-            activateDocument(candidate, handle: handle)
+            activateDocument(candidate, handle: handle, carryingChat:conversation)
             if autoSyncCloud { queueCloudCopy(data, id: handle.id) }
             return true
         } catch {
@@ -165,6 +167,7 @@ extension AppModel {
         do {
             guard id == docID else {
                 try library.delete(id: id)
+                removeChatTasks(id)
                 return
             }
             guard !isRecording else {
@@ -189,6 +192,7 @@ extension AppModel {
                 if created { try? library.delete(id: next.1.id, matching: next.1) }
                 throw error
             }
+            removeChatTasks(id)
             activateDocument(next.0, handle: next.1)
         } catch {
             showToast("删除失败：\(error.localizedDescription)", error: true)
@@ -207,6 +211,7 @@ extension AppModel {
 
     func renameCurrentDocument(_ name: String) {
         guard let current = documentHandle else { return }
+        parkChatForDocumentChange()
         do {
             let (p, renamed) = try ProjectStore.library.rename(current, project: project, to: name)
             cancelPendingAutosave()
@@ -214,6 +219,7 @@ extension AppModel {
             documentName = p.name
             documentHandle = renamed
             docID = renamed.id
+            rebindChatTasks(from:current.id,removeOriginal:true)
             lastDocID = renamed.id
             documentSavePending = false
             if autoSyncCloud { _ = saveCurrentDocument() }
@@ -255,7 +261,8 @@ extension AppModel {
 
     @discardableResult
     func flushDocumentIfNeeded() -> Bool {
-        !documentSavePending || saveCurrentDocument()
+        parkChatForDocumentChange()
+        return !documentSavePending || saveCurrentDocument()
     }
 
     @discardableResult
@@ -286,7 +293,9 @@ extension AppModel {
                 try ProjectStore.library.save(fork, to: handle)
                 project = fork
                 documentHandle = handle
+                let previousID = docID
                 docID = handle.id
+                if let previousID { rebindChatTasks(from:previousID,removeOriginal:false) }
                 lastDocID = handle.id
                 documentName = fork.name
                 documentSavePending = false
