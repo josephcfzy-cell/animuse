@@ -552,7 +552,17 @@ enum FilmAgentStory {
 
     /// A fallback director for local actors. Track actor positions across
     /// cuts. Do not let a verb in one sentence move every actor in the film.
-    private static let expressionWords = ["惊讶","惊喜","吃惊","开心","笑","难过","伤心","担心","生气","皱眉","眨眼","闭眼","睁眼","抬眼","垂眼","望向","看向","注视"]
+    private static let expressionWords = ["惊讶","惊喜","吃惊","开心","笑","难过","伤心","担心","生气","皱眉","眨眼","闭眼","睁眼","抬眼","垂眼","望向","看向","注视","看着","望着","向左看","向右看","向左望","向右望"]
+
+    /// A gaze recipient is an object of the verb, not another performer.
+    /// Only explicit, unambiguous cast names are accepted.
+    private static func gazeRecipient(_ phrase:String, names:[String]) -> Int? {
+        let verbs = ["望向","看向","注视","看着","望着"]
+        guard let hit = verbs.compactMap({ phrase.range(of:$0) }).min(by:{ $0.lowerBound < $1.lowerBound }) else { return nil }
+        let suffix = String(phrase[hit.upperBound...])
+        let targets = cast(suffix).compactMap { names.firstIndex(of:$0) }
+        return targets.count == 1 ? targets[0] : nil
+    }
 
     /// Only explicit coordinated subjects are plural. A named object of
     /// “看向/抛给” must not be treated as a second performer.
@@ -579,6 +589,18 @@ enum FilmAgentStory {
     /// parent, including an already installed dialogue switch.
     static func performFaces(_ board:DirectorBoard,seconds:Int,in p:inout Project) throws {
         let cuts = board.cuts(seconds)
+        let names = board.cast.map(\.name)
+        let roots = board.cast.enumerated().map { actor,role in
+            p.layers.firstIndex(where:{ $0.parentID == nil && $0.order == 30+actor*50 && $0.name == role.name })
+        }
+        // The director writes a top-level stage translation for every actor.
+        // Keep its actual animated origin, including nonzero imported pivots,
+        // rather than assuming which way each stock profile is facing.
+        func stageX(_ actor:Int,_ time:Double) -> Double? {
+            guard roots.indices.contains(actor),let index = roots[actor] else { return nil }
+            let layer = p.layers[index]
+            return layer.pivot.x+layer.anim.x.value(at:time)
+        }
         for (actor,role) in board.cast.enumerated() where role.design == "侧面分层原画" {
             let name = role.name
             let robot = name == "机器人"
@@ -629,12 +651,23 @@ enum FilmAgentStory {
                 let cut = cuts[k]
                 let first = cut.lowerBound, last = cut.upperBound-1
                 var cue = ""
+                var recipient:Int?
+                var screenDirection:Double?
                 for phrase in shot.beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
                     if let mentioned = cast(phrase).first, let i = board.cast.firstIndex(where:{ $0.name == mentioned }) { subject = i }
                     let plural = coordinatedSubjects(phrase)
                     let ensemble = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
                     let addressed = !plural.isEmpty ? plural.contains(name) : ensemble || actor == subject
-                    if addressed && !["不要","没有","不再","并未"].contains(where:phrase.contains) { cue += phrase }
+                    if addressed && !["不要","没有","不再","并未"].contains(where:phrase.contains) {
+                        cue += phrase
+                        if let who = gazeRecipient(phrase,names:names),who != actor {
+                            recipient = who; screenDirection = nil
+                        } else if ["向左看","向左望","往左看","朝左看"].contains(where:phrase.contains) {
+                            recipient = nil; screenDirection = -1
+                        } else if ["向右看","向右望","往右看","朝右看"].contains(where:phrase.contains) {
+                            recipient = nil; screenDirection = 1
+                        }
+                    }
                 }
                 let wide = ["惊讶","惊喜","吃惊"].contains(where:cue.contains)
                 let sad = ["难过","伤心","担心"].contains(where:cue.contains)
@@ -658,17 +691,23 @@ enum FilmAgentStory {
                     $0.anim.opacity.value(at:Double(beat)/24) > 0.5 } : nil
                 var samples = Set([first,first+3,beat,last-3,last])
                 if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
-                if tracking { samples.formUnion(stride(from:first,through:last,by:3)) }
+                if tracking || recipient != nil { samples.formUnion(stride(from:first,through:last,by:3)) }
                 for f in samples.sorted() {
                     let time = Double(f)/24
                     let amount = min(1,Double(f-first)/4,Double(last-f)/4)
                     let shut = (f == first ? before : closed) || (blink && (beat...beat+1).contains(f))
                     let squint = shut ? 0.08 : 1+(strength-1)*amount
                     let ease:Easing = f == last ? .segmentStep : .easeInOut
-                    var dx = (cue.contains("望向") || cue.contains("注视") || cue.contains("看向")) ? sign*7*amount : 0
+                    var dx = ["望向","注视","看向","看着","望着"].contains(where:cue.contains) ? sign*7*amount : 0
                     var dy = gaze*amount
-                    if let prop {
-                        dx = min(9,max(-9,(prop.anim.x.value(at:time)-p.layers[root].anim.x.value(at:time))/32))*amount
+                    // If specified, the named recipient or screen direction
+                    // takes precedence over the inferred prop-follow cue.
+                    if let recipient,let targetX = stageX(recipient,time),let origin = stageX(actor,time) {
+                        dx = min(7,max(-7,(targetX-origin)/32))*amount
+                    } else if let screenDirection {
+                        dx = screenDirection*7*amount
+                    } else if let prop {
+                        dx = min(9,max(-9,(prop.anim.x.value(at:time)-(stageX(actor,time) ?? p.layers[root].anim.x.value(at:time)))/32))*amount
                         dy = min(9,max(-9,(prop.anim.y.value(at:time)-486)/24))*amount
                     }
                     eye.anim.x.setKey(time:time,value:dx,easing:ease)

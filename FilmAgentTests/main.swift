@@ -108,6 +108,23 @@ enum FilmAgentTests {
         check(shifted[2] == prior[2] && shifted[0]-prior[0] == shifted[1]-prior[1] &&
               shifted[2]-shifted[1] >= 25 && trio.shots[3].lens == "全景",
               "formation respects stationary actor and ensemble framing")
+        do {
+            let gazeStory = "剧情成片：小狐狸挥手。小兔点头。小猫鞠躬。小兔看向小猫。小兔看向小狐狸。小狐狸和小兔看向小猫。小猫向左看。"
+            let gazeScript = try FilmAgentStory.local(gazeStory,actorIDs:[],hasBackdrop:false)
+            var gazeFilm = try DirectorStage.compile(gazeScript.board,brief:gazeStory,seconds:14,sources:gazeScript.sources,original:Project())
+            try FilmAgentStory.performFaces(gazeScript.board,seconds:14,in:&gazeFilm)
+            let gazeCuts = gazeScript.board.cuts(14)
+            func x(_ name:String,_ shot:Int) -> Double {
+                let cut = gazeCuts[shot], time = Double(cut.lowerBound+cut.count/2)/24
+                return gazeFilm.layers.first{$0.name == name+" · 眼神"}!.anim.x.value(at:time)
+            }
+            check(x("小兔",3) > 5 && x("小兔",4) < -5,"middle actor tracks the named target on either side")
+            check(x("小猫",3) == 0 && x("小狐狸",4) == 0,"gaze recipient is not a second performer")
+            check(x("小狐狸",5) > 5 && x("小兔",5) > 5 && x("小猫",5) == 0,"two named actors share one gaze target")
+            check(x("小猫",6) < -5,"explicit screen direction")
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(gazeFilm))
+            check(reopened == gazeFilm,"named gaze tracks survive reopening")
+        }
         let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
         check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")
         let automatic = "剧情成片：小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"
