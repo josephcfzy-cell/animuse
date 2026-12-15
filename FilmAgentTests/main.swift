@@ -105,6 +105,34 @@ enum FilmAgentTests {
                 catch FilmDeliveryAudit.Problem.shots { check(true,"invalid editorial clock") }
             }
         }
+        do {
+            let audit = try FilmDeliveryAudit(duration:2)
+            let starts = [0,12,24,36,48]
+            let frames = try audit.samples(starts:starts)
+            func solid(_ r:UInt8,_ g:UInt8,_ b:UInt8) -> [UInt8] {
+                Array(repeating:[r,g,b,255],count:FilmShotPictureAudit.byteCount/4).flatMap { $0 }
+            }
+            var detailed = solid(60,80,100)
+            for i in stride(from:0,to:detailed.count/2,by:4) { detailed[i] = 190 }
+            var moving = detailed
+            for i in stride(from:0,to:moving.count/2,by:4) { moving[i] = 10 }
+            var pictures = [Int:[UInt8]]()
+            for frame in frames {
+                pictures[frame] = frame < 12 ? solid(0,0,0) : frame < 24 ? solid(100,80,60) :
+                    frame < 36 ? detailed : frame == 36 ? detailed : moving
+            }
+            let findings = try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures)
+            check(findings.map(\.kind) == [.black,.flat,.still] && findings.map(\.shot) == [1,2,3],
+                  "actual sampled pixel signals distinguish solid, detailed hold and motion")
+            check(FilmShotPictureAudit.solid(solid(255,255,255)) == .white &&
+                  FilmShotPictureAudit.solid([UInt8](repeating:0,count:FilmShotPictureAudit.byteCount)) == .clear,
+                  "white and alpha signals")
+            pictures[0] = nil
+            do {
+                _ = try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures)
+                fatalError("missing decoded image")
+            } catch FilmDeliveryAudit.Problem.shots { check(true,"no skipped image samples") }
+        }
         let story = "剧情成片：8秒，小狐狸跑到海边。小兔挥手。小狐狸说：“当前工程的灯，别熄灭。”。小兔说：“不要导出？这句只是台词。”。小狐狸鞠躬。"
         let visual = try FilmAgentStory.VoicePlan.parse(story)
         check(DirectorRequest.routes(story) && DirectorRequest.routes("Agent：" + story) &&

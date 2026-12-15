@@ -64,7 +64,7 @@ final class FilmAgentMedia {
         return data
     }
 
-    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws {
+    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws -> [FilmShotPictureAudit.Finding] {
         let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-show_frames",
                                 "-show_entries","frame=media_type,best_effort_timestamp_time:stream","-of","json",url.path])
         let json = try JSONSerialization.jsonObject(with:data) as? [String:Any]
@@ -78,7 +78,7 @@ final class FilmAgentMedia {
               !audio || (sounds.first?["sample_rate"] as? String == "48000" && sounds.first?["channels"] as? Int == 2)
         else { throw DirectionFailure("Host ffprobe failed") }
         var audit = try FilmDeliveryAudit(duration:duration)
-        _ = try audit.samples(starts:starts)
+        let samples = try audit.samples(starts:starts)
         guard let frames = json?["frames"] as? [[String:Any]] else { throw FilmDeliveryAudit.Problem.timestamp }
         for frame in frames where frame["media_type"] as? String == "video" {
             guard let text = frame["best_effort_timestamp_time"] as? String, let stamp = Double(text)
@@ -86,6 +86,20 @@ final class FilmAgentMedia {
             try audit.record(stamp)
         }
         try audit.finish()
+        // Decode the selected presentation pictures from the final MP4,
+        // not the SVG source or a hash of its markup.
+        let selection = samples.map { "eq(n\\,\($0))" }.joined(separator:"+")
+        let size = "\(FilmShotPictureAudit.width):\(FilmShotPictureAudit.height)"
+        let pixels = try command(["ffmpeg","-v","error","-threads","2","-i",url.path,
+                                  "-an","-vf","select="+selection+",scale="+size+":flags=area,format=rgba",
+                                  "-vsync","0","-threads","1","-f","rawvideo","-pix_fmt","rgba","-"])
+        let stride = FilmShotPictureAudit.byteCount
+        guard pixels.count == samples.count*stride else { throw FilmDeliveryAudit.Problem.shots }
+        var pictures = [Int:[UInt8]]()
+        for (i,frame) in samples.enumerated() {
+            pictures[frame] = Array(pixels[(i*stride)..<((i+1)*stride)])
+        }
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures)
     }
 
     static func export(_ film:Project, to folder:URL) async throws -> URL {
