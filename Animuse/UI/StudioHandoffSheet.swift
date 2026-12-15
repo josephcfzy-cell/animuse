@@ -149,7 +149,7 @@ private struct StudioHandoffSheet: View {
                         else if tool.focus == .bone, let name = vm.selectedBone?.name { Text("骨骼 · " + name) }
                         else if tool.focus != .none, let name = vm.selectedLayer?.name { Text("图层 · " + name) }
                         if !valid { Text("工程已更改，请取消后重新发送。").foregroundStyle(.red) }
-                        Button((tool == .fbx || tool == .fbxArt ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
+                        Button((tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions ? "确认生成" : "打开") + tool.title) { if valid { opened = true } }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("studioTool.open." + tool.rawValue)
                             .disabled(!valid || unmet(tool) != nil)
@@ -206,8 +206,9 @@ private struct StudioHandoffSheet: View {
         return min(end,max(0,Int(exactly:floor(vm.currentTime*vm.project.frameRate+1e-7)) ?? 0))
     }
     private func unmet(_ tool:StudioTool) -> String? {
-        if tool == .fbx && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
-        if (tool == .fbx || tool == .fbxArt) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
+        if (tool == .glbActions || tool == .glbRigActions) && vm.project.actionList.isEmpty { return "请先保存本地动作，或单独发送「打开 GLB 交付」。" }
+        if (tool == .fbx || tool == .glbRigActions) && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
+        if (tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }
         switch tool.focus {
         case .vector:
             guard let l = vm.selectedLayer, l.kind == .vector, l.art?.isEmpty == false else { return "请先选择有画稿的矢量层。" }
@@ -263,6 +264,8 @@ private struct StudioHandoffSheet: View {
         case .cels: CelExposureSheet()
         case .trace: TraceGuideSheet()
         case .glb: NavigationStack { GLBExportSheet() }
+        case .glbActions,.glbRigActions:
+            NavigationStack { GLBExportSheet(artwork:tool == .glbActions, includeActions:true, prepareOnOpen:true) }
         case .fbx,.fbxArt:
             NavigationStack { GLBExportSheet(fbx:true, artwork:tool == .fbxArt, prepareOnOpen:true) }
         case .film: ShortFilmSheet()

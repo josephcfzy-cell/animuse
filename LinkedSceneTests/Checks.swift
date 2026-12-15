@@ -212,6 +212,7 @@ private func fixture() throws -> Project {
         let corrupt = modified
         fails("edited local topology") { try LinkedScenes.refresh(first.id, source: source, hostID: hostHandle.id, in: &modified) }
         check(modified == corrupt, "invalid topology rollback")
+        try localLayerReferenceChecks()
         try await nestedChecks()
         try await continuityChecks()
         print("PASS LinkedScene: \(count) assertions, production commands, on-open opt-in, shelf/pack, per-channel overrides, conflict and missing-source rollback.")
@@ -654,4 +655,196 @@ private enum BeaconBay {
     cap.keys = (1...512).map { PaintKey(time:Double($0),gradient:cap.base) }
     fails("paint capacity cannot shift before key one") { _ = try LinkedScenes.Continuity.shifted(cap,by:0.5) }
     print("PASS C09 shelf: \(count-start) checks, two files: explicit and opt-in refresh, signed offsets, editable local light, cold open, palette isolation, source rename, detach and rollback.")
+}
+
+/// The editor, on-disk package and exported frames see the same materialized
+/// layers. No command sent to the file shelf, model or remote renderer.
+@MainActor private func localLayerReferenceChecks() throws {
+    let start = count
+    let vm = AppModel()
+    var scene = Orrery.project("本工程 · 双星")
+    let original = Orrery.drawing("星", [Orrery.dot(Orrery.center,12,"#F8467A")], 0)
+    scene.layers = [original]
+    let plainJSON = try JSONEncoder().encode(scene)
+    check(!String(decoding:plainJSON,as:UTF8.self).contains("encodedLayerReference"),"old wire shape")
+    vm.project = try ProjectFile.decode(plainJSON)
+    let a = original.id
+    let b = try vm.editLocalReference(.create(a),epoch:vm.documentEpoch,revision:0)
+    check(vm.selection.layerID == b && vm.history.undoStack.count == 1 && vm.revision == 1,"new instance selected in one transaction")
+    check(vm.project.localLayerReferences[b]?.source == a && vm.project.layers[0] == original,"stable source")
+    let created = vm.project
+    fails("stale local command") { try vm.editLocalReference(.release(b),epoch:vm.documentEpoch,revision:0) }
+    fails("changed document") { try vm.editLocalReference(.release(b),epoch:UUID(),revision:1) }
+    check(vm.project == created && vm.history.undoStack.count == 1,"stale edit leaves history unchanged")
+    let undone = vm.history.undo(current:vm.project,time:0)!.0
+    check(undone == scene,"undo creation restores original")
+    let redone = vm.history.redo(current:undone,time:0)!.0
+    check(redone == created,"redo restores link identity")
+
+    vm.mutate(label:"移动副本") { $0.layers[1].anim.x.setKey(time:0,value:120) }
+    vm.mutate(label:"更新来源") { p in
+        p.layers[0].name = "另一个名字"
+        p.layers[0].anim.x.setKey(time:0,value:-120)
+        p.layers[0].anim.y.setKey(time:0,value:-48,easing:.linear)
+        p.layers[0].anim.y.setKey(time:2,value:48,easing:.linear)
+        p.layers[0].art!.shapes[0].fillHex = "#20EAC9"
+    }
+    let paired = vm.project
+    check(paired.localLayerReferences[b]?.local == [.x],"only the edited axis diverges")
+    check(paired.layers[1].anim.y == paired.layers[0].anim.y && paired.layers[1].art == paired.layers[0].art,"upstream keys and art propagate")
+    check(paired.layers[1].name != paired.layers[0].name && paired.layers[1].anim.x.value(at:0) == 120,"local name and axis stay local")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("local.animuse-pack")
+    try ProjectPack.save(paired,audioURL:nil,to:url)
+    let opened = try ProjectPack.load(Data(contentsOf:url)).0
+    check(opened == paired,"pack reopens exactly, including channel overrides")
+    let handle = DocumentLibrary.draft(name:paired.name)
+    try ProjectStore.library.save(paired,to:handle)
+    let disk = try ProjectStore.library.open(id:handle.id).0
+    check(disk == paired,"shelf readback")
+    let out = ProcessInfo.processInfo.environment["LINKED_SCENE_OUTPUT"].map { URL(fileURLWithPath:$0) }
+    if let out {
+        try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
+        try HTMExport.encode(project:opened,audio:nil,options:.init(fps:opened.fps)).write(to:out.appendingPathComponent("local-paired.html"),atomically:true,encoding:.utf8)
+    }
+    vm.project = opened
+    try vm.editLocalReference(.release(b),epoch:vm.documentEpoch,revision:vm.revision)
+    let released = vm.project
+    check(released.layers == paired.layers && released.localLayerReferences.isEmpty,"release preserves visible data")
+    if let out {
+        try HTMExport.encode(project:released,audio:nil,options:.init(fps:released.fps)).write(to:out.appendingPathComponent("local-released.html"),atomically:true,encoding:.utf8)
+    }
+    var samples = Set<Data>()
+    for f in 0..<48 {
+        let t = Double(f)/24
+        let pose = Pose(project:opened,time:t)
+        let left = pose.layerTransform[a]!.apply(Orrery.center)
+        let right = pose.layerTransform[b]!.apply(Orrery.center)
+        let expected = 87 + Double(f)*2
+        check(abs(left.x-120) < 1e-7 && abs(right.x-360) < 1e-7,"independent X at frame \(f)")
+        check(abs(left.y-expected) < 1e-7 && abs(right.y-expected) < 1e-7,"shared Y at frame \(f)")
+        let linked = try StandaloneSVG.encode(opened,time:t)
+        let free = try StandaloneSVG.encode(released,time:t)
+        check(linked == free,"unlink preserves SVG bytes at frame \(f)")
+        samples.insert(linked)
+    }
+    check(samples.count == 48,"no frozen playback")
+    vm.project.layers[0].anim.y.setKey(time:0,value:81)
+    check(vm.project.layers[1] == released.layers[1],"released instance is independent")
+
+    // Chain plus fan out, then shuffle rows so a single painter-order pass fails.
+    vm.project = opened
+    let c = try vm.editLocalReference(.create(b),epoch:vm.documentEpoch,revision:vm.revision)
+    let d = try vm.editLocalReference(.create(a),epoch:vm.documentEpoch,revision:vm.revision)
+    var p = vm.project
+    p.layers.reverse()
+    let i = p.layerIndex(a)!, j = p.layerIndex(b)!, k = p.layerIndex(c)!
+    p.layers[i].anim.opacity.setKey(time:1,value:0.6)
+    p.layers[i].anim.rotation.setKey(time:0,value:14)
+    p.layers[i].anim.scaleX.setKey(time:1,value:1.2)
+    p.layers[i].anim.scaleY.setKey(time:1,value:0.7)
+    p.layers[i].blendMode = .multiply
+    p.layers[i].planeDistance = 7
+    var fx = LayerEffects(); fx.blur = 4
+    p.layers[i].effects = fx
+    try p.layers[i].capturePointKey(at:0)
+    let node = PointEditing.points(in:original.art!)[0]
+    try p.layers[i].keyPoint(node.ref,to:node.position + Vec2(9,3),at:1)
+    for id in [b,c,d] {
+        let row = p.layer(id)!
+        check(row.pointAnimation == p.layers[i].pointAnimation && row.pointAnimation?.keys.count == 2,"point keys follow the source")
+        check(row.anim.rotation == p.layers[i].anim.rotation && row.anim.opacity == p.layers[i].anim.opacity,"rotation and opacity")
+        check(row.anim.scaleX == p.layers[i].anim.scaleX && row.anim.scaleY == p.layers[i].anim.scaleY,"both scale tracks")
+        check(row.effects == fx && row.planeDistance == 7 && row.blendMode == .multiply,"effects, depth, blend")
+    }
+    p.layers[j].art!.shapes[0].fillHex = "#ABABAB"
+    p.layers[j].anim.rotation.setKey(time:0,value:32)
+    p.layers[i].art!.shapes[0].fillHex = "#CDCDCD"
+    p.layers[i].anim.rotation.setKey(time:0,value:48)
+    check(p.layers[k].art == p.layers[j].art && p.layers[k].art != p.layers[i].art,"downstream copies inherit the intermediate override")
+    check(p.layer(d)?.art == p.layers[i].art,"sibling still follows original")
+    check(Set(p.localLayerReferences[b]!.local) == [.x,.drawing,.rotation],"precise conflict set")
+    vm.project = try ProjectFile.decode(JSONEncoder().encode(p))
+    try vm.editLocalReference(.restore(b,.rotation),epoch:vm.documentEpoch,revision:vm.revision)
+    check(vm.project.layers[k].anim.rotation == vm.project.layers[i].anim.rotation,"specific reset propagates")
+    check(vm.project.layers[j].art == p.layers[j].art && vm.project.layers[j].anim.x == p.layers[j].anim.x,"other channels stay overridden")
+    try vm.editLocalReference(.restore(b,nil),epoch:vm.documentEpoch,revision:vm.revision)
+    check(vm.project.layers[k].anim == vm.project.layers[i].anim && vm.project.layers[k].art == vm.project.layers[i].art,"global reset cascades")
+    check(vm.project.localLayerReferences.values.allSatisfy { $0.local.isEmpty },"fully re-linked")
+    let refreshed = vm.project
+    fails("reset with no local overrides") { try vm.editLocalReference(.restore(b,nil),epoch:vm.documentEpoch,revision:vm.revision) }
+    check(vm.project == refreshed,"rejected reset is atomic")
+    vm.project.removeLayer(a)
+    check(vm.project.localLayerReferences.count == 1 && vm.project.localLayerReferences[c]?.source == b,"source removal retains valid descendants")
+    check(vm.project.layer(b) == refreshed.layer(b) && vm.project.layer(d) == refreshed.layer(d),"lossless source removal")
+    vm.project.layers[vm.project.layerIndex(b)!].anim.rotation.setKey(time:1,value:88)
+    check(vm.project.layer(c)?.anim.rotation == vm.project.layer(b)?.anim.rotation,"surviving chain remains editable")
+    try ProjectFile.validate(vm.project)
+
+    // No implicit linking by name, clipboard copy, or cross-document layer assignment.
+    var snapshot = scene
+    snapshot.layers = opened.layers
+    check(snapshot.localLayerReferences.isEmpty,"raw layers are snapshots")
+    let copied = Clipboard.copyLayer(b,from:opened,includeBones:false)
+    let ids = Clipboard.paste(copied,into:&snapshot)
+    check(!ids.isEmpty && snapshot.localLayerReferences.isEmpty,"ordinary paste is still independent")
+    let foreign = Layer(name:"编组",kind:.group)
+    snapshot.layers.append(foreign)
+    let unchanged = snapshot
+    fails("container disallowed") { try snapshot.makeLayerReference(to:foreign.id) }
+    check(snapshot == unchanged,"unsupported creation is atomic")
+    var grouped = scene
+    grouped.layers[0].parentID = foreign.id
+    grouped.layers.append(foreign)
+    grouped.layers[1].childIDs = [a]
+    let groupMember = try grouped.makeLayerReference(to:a)
+    check(grouped.layer(foreign.id)?.childIDs == [a,groupMember],"parent child index is maintained")
+    grouped.removeLayer(foreign.id)
+    check(grouped.layers.isEmpty && grouped.localLayerReferences.isEmpty,"subtree cleanup")
+    var media = scene
+    let image = Asset(name:"甲",pngBase64:"YQ=="), next = Asset(name:"乙",pngBase64:"Yg==")
+    media.assets = [image,next]
+    var photo = Layer(name:"图",kind:.image,assetID:image.id)
+    photo.externalMedia = MediaIdentity(sha256:String(repeating:"a",count:64),bytes:1)
+    photo.portableLeaf = String(repeating:"b",count:64)
+    let title = Layer(name:"标题",kind:.text,text:TextSpec(text:"一"))
+    media.layers = [photo,title]
+    let portrait = try media.makeLayerReference(to:photo.id)
+    let subtitle = try media.makeLayerReference(to:title.id)
+    media.layers[0].assetID = next.id
+    media.layers[1].text?.text = "二"
+    check(media.layer(portrait)?.assetID == next.id && media.layer(subtitle)?.text?.text == "二","bitmap replacement and text edit")
+
+    check(media.layer(portrait)?.externalMedia == nil && media.layer(portrait)?.portableLeaf == nil,"no external association copied")
+    var cut = media
+    check(cut.forkSharedImage(portrait,replacing:"Yw=="),"local cutout forks asset")
+    check(cut.layer(photo.id)?.assetID == next.id && cut.layer(portrait)?.assetID != next.id,"source bitmap intact")
+    check(cut.localLayerReferences[portrait]?.local == [.drawing],"cutout breaks drawing channel only")
+    cut.layers[0].anim.rotation.setKey(time:1,value:72)
+    check(cut.layer(portrait)?.anim.rotation == cut.layers[0].anim.rotation,"movement still follows")
+    try cut.resetLayerReference(portrait,channel:.drawing)
+    check(cut.layer(portrait)?.assetID == next.id,"rejoin original bitmap")
+    check(cut.forkSharedImage(photo.id,replacing:"ZA=="),"source cutout forks the shared asset")
+    check(cut.layer(portrait)?.assetID == cut.layer(photo.id)?.assetID,"still-linked copy follows new source bitmap")
+    try media.unlinkLayerReference(portrait)
+    check(media.layer(portrait)?.assetID != next.id,"release separates shared bitmap assets")
+    let releasedID = media.layer(portrait)?.assetID
+    media.assets[1].pngBase64 = "Yw=="
+    check(media.assets.first(where:{ $0.id == releasedID })?.pngBase64 == next.pngBase64,"released bitmap survives global replacement")
+    try ProjectFile.validate(media)
+
+    // Untrusted archives cannot inject missing, cyclic, duplicate or stale edges.
+    func tamper(_ change: (inout [[String:Any]]) -> Void) throws -> Data {
+        var payload = try JSONSerialization.jsonObject(with:JSONEncoder().encode(opened)) as! [String:Any]
+        var list = payload["layers"] as! [[String:Any]]
+        change(&list)
+        payload["layers"] = list
+        return try JSONSerialization.data(withJSONObject:payload)
+    }
+    let edgeKey = "encodedLayerReference"
+    let cycle = try tamper { $0[0][edgeKey] = ["source":b.uuidString,"local":[]] }
+    let dangling = try tamper { $0[1][edgeKey] = ["source":UUID().uuidString,"local":[]] }
+    let dup = try tamper { $0[1][edgeKey] = ["source":a.uuidString,"local":["x","x"]] }
+    let stale = try tamper { $0[1][edgeKey] = ["source":a.uuidString,"local":[]] }
+    for invalid in [cycle,dangling,dup,stale] { fails("malformed reference") { _ = try ProjectFile.decode(invalid) } }
+    print("PASS live references: \(count-start) checks; 48 distinct SVG frames, per-axis overrides, DAG, deletion, release, archive and stale-edit rejection.")
 }

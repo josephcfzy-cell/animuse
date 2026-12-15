@@ -121,3 +121,90 @@ for name in ("rig", "art", "switch", "static", "robot-rig"):
                 count += 1
 print(f"PASS GLB readback: {count} world-space positions, worst error {worst*200:.7f}px, rig cut checked at 12/24s")
 
+
+# Independent take decoder. Verify three local clocks and every reconstructed
+# weighted vertex against closed-form motion, not Swift-exported expectations.
+def sample_takes(name, names):
+    doc, acc = read(name)
+    assert [a["name"] for a in doc["animations"]] == list(names)
+    nodes = doc["nodes"]
+    parents = {child: i for i, n in enumerate(nodes) for child in n.get("children", [])}
+    bindings = None
+    for take in doc["animations"]:
+        label = take["name"]
+        inputs = {s["input"] for s in take["samplers"]}
+        assert len(inputs) == 1
+        clock = inputs.pop()
+        times = [x[0] for x in acc[clock]]
+        length = names[label]
+        assert len(times) == math.ceil(length * 24) + 1
+        assert abs(times[-1] - length) < 1e-6 and times[0] == 0
+        assert doc["accessors"][clock]["min"] == [0]
+        assert abs(doc["accessors"][clock]["max"][0] - length) < 1e-6
+        assert all(a < b for a, b in zip(times, times[1:]))
+        channels = {}
+        for channel in take["channels"]:
+            target = channel["target"]
+            binding = (target["node"], target["path"])
+            assert binding not in channels
+            sampler = take["samplers"][channel["sampler"]]
+            values = acc[sampler["output"]]
+            assert len(values) == len(times) and sampler["interpolation"] == "STEP"
+            channels[binding] = values
+        assert channels and (bindings is None or channels.keys() == bindings)
+        bindings = set(channels)
+        for frame, t in enumerate(times):
+            assert abs(t - min(frame / 24, length)) < 1e-6
+            for (i, path), values in channels.items():
+                nodes[i][path] = values[frame]
+            world = {}
+            for i, node in enumerate(nodes):
+                if "skin" in node:
+                    continue
+                m = trs(node)
+                world[i] = matmul(world[parents[i]], m) if i in parents else m
+            yield label, frame, t, nodes, world, doc, acc
+
+
+sample_count = 0
+library_peak = 0
+for source in ("library", "library-rig", "main-only"):
+    takes = {"Animuse": 1} if source == "main-only" else {"Mainline Action": 1, "横移": .5, "Jump": .75}
+    for label, frame, t, nodes, world, doc, acc in sample_takes(source, takes):
+        assert len(doc["skins"]) == (2 if source == "library" else 1)
+        assert len(doc.get("images", [])) == (0 if source == "library-rig" else 2)
+        if label == "横移":
+            x, y = -20 + 120*t, 3
+        elif label == "Jump":
+            x, y = 4, -10 - 32*t
+        else:
+            x, y = (4 + 24*t if frame < 12 else -20 + 120*(t - .5)), 3 + 12*t
+        for node in nodes:
+            if "mesh" not in node:
+                continue
+            layer_move = 48*t if label == "Jump" and node["name"] == "Drift" else 0
+            skin = doc["skins"][node["skin"]]
+            assert len(skin["joints"]) == 1
+            ibm, = acc[skin["inverseBindMatrices"]]
+            deform = matmul(world[skin["joints"][0]], [ibm[j::4] for j in range(4)])
+            primitive, = doc["meshes"][node["mesh"]]["primitives"]
+            if source != "library-rig":
+                pbr = doc["materials"][primitive["material"]]["pbrMetallicRoughness"]
+                assert pbr["baseColorFactor"][3] == (.5 if node["name"] == "Drift" else 1)
+            attr = {key: acc[aid] for key, aid in primitive["attributes"].items()}
+            for v, ids, weights in zip(attr["POSITION"], attr["JOINTS_0"], attr["WEIGHTS_0"]):
+                assert ids[0] == 0 and weights == (1, 0, 0, 0)
+                want = (v[0] - 1 + (x + layer_move) / 200, v[1] + .6 - y / 200)
+                got = apply(deform, v)[:2]
+                error = math.dist(got, want) * 200
+                assert error < .0001, (source, label, frame, node["name"], got, want)
+                library_peak = max(error, library_peak)
+                sample_count += 1
+
+for label, frame, t, nodes, world, doc, acc in sample_takes("library-cels", {"Mainline Action":1, "Smile":.54}):
+    assert len(doc["images"]) == 2
+    visible = [n["name"] for n in nodes if "mesh" in n and n["scale"][0] > 0]
+    assert visible == (["Second"] if label == "Smile" and frame >= 6 else ["First"]), (label, frame, visible)
+
+print(f"PASS GLB independent takes: {sample_count} vertex samples, max error {library_peak:.7f}px; "
+      "mainline + 2 sources, layer-only held switch and fractional endpoint")

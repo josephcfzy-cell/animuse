@@ -15,11 +15,13 @@ struct SceneReferencesView: View {
     @State private var placing: LinkedScene?
     @State private var shots: LinkedScene?
     @State private var editingLight = false
+    @State private var pendingLocal: LocalChange?
 
     private var candidates: [DocumentLibrary.DocSummary] { docs.filter { $0.id != vm.docID } }
 
     @ViewBuilder private var referenceList: some View {
         List {
+            liveReferences
             addSource
             if let preview { sourceSelection(preview) }
             Button { editingLight = true } label: {
@@ -100,6 +102,81 @@ struct SceneReferencesView: View {
         } message: { Text(problem ?? "") }
     }
 
+    /// Current-project instances are distinct from file-backed snapshots.
+    /// Keep all controls in this drawer; the canvas needs no new mode.
+    @ViewBuilder private var liveReferences: some View {
+        let layers = vm.project.layers
+        let candidates = layers.filter { vm.project.mayReferenceLayer($0) }
+        let links = vm.project.localLayerReferences
+        Section {
+            Menu {
+                ForEach(candidates) { layer in
+                    Button(layer.name) { localEdit(.create(layer.id)) }
+                }
+            } label: {
+                Label("从图层新建实时引用",systemImage:"square.on.square")
+            }
+            .disabled(candidates.isEmpty || links.count >= LocalLayerReference.limit)
+            .accessibilityIdentifier("references.live.add")
+            ForEach(layers.filter { links[$0.id] != nil }) { row in
+                if let link = links[row.id], let source = vm.project.layer(link.source) {
+                    DisclosureGroup(row.name + " ← " + source.name) {
+                        Text(link.local.isEmpty ? "全部通道跟随来源" :
+                             "本地覆盖：" + link.local.map(\.title).joined(separator:"、"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("选中来源") { vm.selectLayer(source.id) }
+                        Button("选中引用") { vm.selectLayer(row.id) }
+                        if !link.local.isEmpty {
+                            Menu("从来源恢复…") {
+                                ForEach(link.local,id:\.self) { channel in
+                                    Button(channel.title) { askLocal(.restore(row.id,channel)) }
+                                }
+                                Button("全部通道",role:.destructive) { askLocal(.restore(row.id,nil)) }
+                            }
+                        }
+                        Button("解除引用，保留画面") { askLocal(.release(row.id)) }
+                    }
+                    .accessibilityIdentifier("references.live." + row.id.uuidString)
+                }
+            }
+        } header: { Text("本工程 · 实时图层引用") } footer: {
+            Text("普通矢量、图片和文字层可引用。画稿与逐点变形一起跟随；编辑引用的某个通道后，只有该通道独立。名称、显隐、遮罩和层序各自独立。删除来源或转成不支持的类型时保留图层数据，解除失效引用。")
+        }
+        .disabled(worker != nil)
+        .confirmationDialog("确认修改图层引用？",
+                            isPresented:Binding(get:{ pendingLocal != nil },set:{ if !$0 { pendingLocal = nil } }),
+                            titleVisibility:.visible,presenting:pendingLocal) { change in
+            Button(change.request.label,role:.destructive) {
+                localEdit(change.request,change:change)
+            }
+            Button("取消",role:.cancel) {}
+        } message: { change in
+            Text(change.explanation)
+        }
+    }
+
+    private struct LocalChange {
+        let request: AppModel.LocalReferenceEdit
+        let epoch: UUID
+        let revision: Int
+        var explanation: String {
+            if case .release = request { return "保留图层数据和关键帧，不再跟随来源。不会烘焙动作实例或智能骨骼驱动。此操作可撤销。" }
+            return "用来源的当前数据替换所选本地覆盖，重新跟随来源。此操作可撤销。"
+        }
+    }
+
+    private func askLocal(_ request: AppModel.LocalReferenceEdit) {
+        pendingLocal = LocalChange(request:request,epoch:vm.documentEpoch,revision:vm.revision)
+    }
+
+    private func localEdit(_ request: AppModel.LocalReferenceEdit, change: LocalChange? = nil) {
+        do {
+            try vm.editLocalReference(request,epoch:change?.epoch ?? vm.documentEpoch,
+                                      revision:change?.revision ?? vm.revision)
+            vm.showToast(request.label)
+        } catch { problem = error.localizedDescription }
+    }
+
     private var addSource: some View {
         Section {
             Menu {
@@ -112,7 +189,7 @@ struct SceneReferencesView: View {
             .accessibilityIdentifier("references.source")
             .disabled(candidates.isEmpty || worker != nil)
             if candidates.isEmpty {
-                Text("先新建或导入另一个本机工程。").foregroundStyle(.secondary).font(.footnote)
+                Text("跨工程引用需要另一个本机工程。").foregroundStyle(.secondary).font(.footnote)
             }
         } header: { Text(vm.documentName) } footer: {
             Text("导入画面、关联骨骼和贴图。当前工程的相机、片长、帧率、声音和标记不变。支持嵌套引用，加入时只读取直接来源里保存的快照。逐级读取其他来源需要单独确认。")

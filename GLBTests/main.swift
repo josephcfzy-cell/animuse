@@ -119,6 +119,114 @@ if CommandLine.arguments.count > 2 {
 print("PASS GLB Swift writer, editor poses, invalid input and saved project")
 
 
+// A real stored + reloaded library. Only the first clip is placed, and only on
+// the second half of the mainline. The two weighted layers are identical on
+// that timeline; the unplaced second clip moves only one of them.
+func actionLibraryCases() throws {
+    func line(_ start: Double, _ end: Double, _ seconds: Double) -> Track {
+        Track(keys:[.init(time:0, value:start, easing:.linear), .init(time:seconds, value:end, easing:.linear)])
+    }
+    var stage = Project(name: "Private title must not escape")
+    stage.canvasWidth = 400; stage.canvasHeight = 240; stage.duration = 1; stage.fps = 24
+    var joint = Bone(name: "Mover", head: .init(200,120), length: 40)
+    joint.anim.x = line(4,28,1); joint.anim.y = line(3,15,1)
+    stage.bones = [joint]
+    let bounds = Rect(center: .init(220, 120), size: .init(40,20))
+    let fixed = Layer(name: "Fixed", kind: .image, order: 1, bounds: bounds, boundBoneIDs: [joint.id])
+    var drift = Layer(name: "Drift", kind: .image, order: 2, bounds: bounds, boundBoneIDs: [joint.id])
+    drift.anim.opacity = line(0.5,0.5,1)
+    stage.layers = [fixed, drift]
+    var draft = stage
+    draft.layers[1].anim = LayerAnimation()
+    draft.bones[0].anim = BoneAnimation()
+    draft.bones[0].anim.x = line(-20,40,0.5)
+    let stride = try ActionLibrary.capture(draft, name: "横移", from: 0, to: 0.5)
+    try stage.storeAction(stride)
+    try stage.linkAction(clipID: stride.id, name: "Private placement", start: 0.5, duration: 0.5)
+    draft.bones[0].anim = BoneAnimation()
+    draft.bones[0].anim.y = line(-10,-34,0.75)
+    draft.layers[1].anim.x = line(0,36,0.75)
+    draft.layers[1].anim.opacity = line(0.5,1,0.75)
+    let jump = try ActionLibrary.capture(draft, name: "Jump", from: 0, to: 0.75)
+    try stage.storeAction(jump)
+    let saved = try JSONEncoder().encode(stage)
+    try saved.write(to: folder.appendingPathComponent("library.animuse"))
+    let reopened = try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent("library.animuse")))
+    precondition(reopened == stage && reopened.actionList.count == 2 && reopened.actionInstanceList.count == 1)
+    let legacy = try GLBExport.encode(reopened, raster:texture)
+    var withoutExtra = reopened; withoutExtra.actions = [stride]
+    let usedOnly = try GLBExport.encode(withoutExtra, raster:texture)
+    precondition(legacy.data == usedOnly.data && legacy.actionCount == 0 && legacy.skeletons == 1)
+    precondition(!legacy.data.contains(Data("Jump".utf8)))
+    try save(legacy, "main-only")
+    let withArt = try GLBExport.encode(reopened, includeActions:true, raster:texture)
+    let bare = try GLBExport.encode(reopened, includeActions:true)
+    let repeatExport = try GLBExport.encode(reopened, includeActions:true, raster:texture)
+    precondition(withArt.data == repeatExport.data && !withArt.data.contains(Data("Private placement".utf8)))
+    precondition(withArt.approximatedLayers == 1)
+    precondition(withArt.actionCount == 2 && withArt.samples == 25+13+19 && withArt.skeletons == 2 && withArt.meshes == 2)
+    precondition(bare.actionCount == 2 && bare.samples == withArt.samples && bare.skeletons == 1)
+    precondition(reopened == stage)
+    try save(withArt, "library"); try save(bare, "library-rig")
+
+    // Static mainline; the second cel only appears inside a standalone action.
+    var cels = Project()
+    cels.duration = 1; cels.fps = 24; cels.bones = [joint]
+    cels.bones[0].anim = BoneAnimation()
+    var selector = Layer(name: "Choose", kind: .switchLayer)
+    let a = Layer(name: "First", kind: .image, parentID: selector.id, order: 1, bounds: bounds)
+    let b = Layer(name: "Second", kind: .image, parentID: selector.id, order: 2, bounds: bounds)
+    selector.childIDs = [a.id,b.id]; cels.layers = [selector,a,b]
+    var pick = LayerAnimation()
+    pick.switchIndex.keys = [.init(time:0.25, value:1)]
+    let smile = ActionClip(name:"Smile", duration:0.54, bones:[:], layers:[selector.id: pick])
+    try cels.storeAction(smile)
+    let plain = try GLBExport.encode(cels, raster:texture)
+    let included = try GLBExport.encode(cels, includeActions:true, raster:texture)
+    precondition(plain.meshes == 1 && included.meshes == 2 && included.samples == 25 + 13 + 1)
+    try save(included, "library-cels")
+    reject("layer-only action in bone mode") { try GLBExport.encode(cels, includeActions:true) }
+    reject("no local clips") { try GLBExport.encode(p, includeActions:true) }
+    reject("missing action target") {
+        var edit = stage; edit.layers = [fixed]
+        return try GLBExport.encode(edit, includeActions:true, raster:texture)
+    }
+    reject("duplicate action names") {
+        var edit = stage; edit.actions?[1].name = " 横移 "
+        return try GLBExport.encode(edit, includeActions:true)
+    }
+    reject("reserved name") {
+        var edit = stage; edit.actions?[1].name = "Mainline Action"
+        return try GLBExport.encode(edit, includeActions:true)
+    }
+    reject("muted bone action") {
+        var edit = stage; edit.actions?[1].bones[joint.id]?.y.muted = true
+        return try GLBExport.encode(edit, includeActions:true)
+    }
+    reject("invalid local key") {
+        var edit = stage; edit.actions?[1].bones[joint.id]?.y.keys[1].time = 0.9
+        return try GLBExport.encode(edit, includeActions:true)
+    }
+    reject("non-finite local time") {
+        var edit = stage; edit.actions?[1].duration = .nan
+        return try GLBExport.encode(edit, includeActions:true)
+    }
+    reject("library limit") {
+        var edit = stage
+        for i in 0..<63 {
+            var temp = jump; temp.id = UUID(); temp.name = "take \(i)"
+            try edit.storeAction(temp)
+        }
+        return try GLBExport.encode(edit, includeActions:true)
+    }
+    // Unplaced sources must not change the original FBX delivery.
+    let fbx1 = try FBXExport.encode(stage, raster:texture)
+    let fbx2 = try FBXExport.encode(withoutExtra, raster:texture)
+    precondition(fbx1.data == fbx2.data && fbx1.actionCount == 0)
+    print("PASS GLB library: native save/reopen, source isolation, privacy, counts, invalid input and unchanged FBX")
+}
+try actionLibraryCases()
+
 // Binary FBX uses the identical editable project and animation fixtures.
 // Check real imported armatures, clusters and textures in blender.py.
 func saveFBX(_ value: GLBExport.Output, _ file: String) throws {

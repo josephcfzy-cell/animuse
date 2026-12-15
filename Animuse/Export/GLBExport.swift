@@ -14,9 +14,10 @@ enum GLBExport {
         let skeletons: Int
         let skippedParticles: Int
         let approximatedLayers: Int
+        var actionCount = 0
     }
     enum Problem: LocalizedError {
-        case empty, limits, graph, transform, texture(String), timing, weights
+        case empty, limits, graph, transform, texture(String), timing, weights, action(String)
         var errorDescription: String? {
             switch self {
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
@@ -25,6 +26,7 @@ enum GLBExport {
             case .transform: return "变换包含无效值、奇异父骨或无法按 TRS 表示的斜切。请先简化非均匀缩放。"
             case .texture(let name): return "无法生成「\(name)」的贴图，请检查素材及图层尺寸。"
             case .timing: return "引擎交付支持 1–120 帧/秒、最多 7200 帧。请检查时长和帧率。"
+            case .action(let reason): return "无法附带动作库：" + reason
             case .weights: return "权重或蒙皮索引不合法，无法安全导出。"
             }
         }
@@ -33,8 +35,99 @@ enum GLBExport {
     /// Passing nil makes a skinned guide rig without any artwork. Supplying a rasterizer
     /// makes a cutout stage, with the same weights and grid as the editor. Synchronous;
     /// callers should run on a worker. No project changes, file I/O or networking.
-    static func encode(_ source: Project, raster: ((Layer) throws -> Texture)? = nil) throws -> Output {
-        try write(source, raster:raster, to:Builder())
+    static func encode(_ source: Project, includeActions: Bool = false,
+                       raster: ((Layer) throws -> Texture)? = nil) throws -> Output {
+        try write(source, raster:raster, to:Builder(includeActions: includeActions))
+    }
+
+    /// A clip's own clock never borrows the position, duration or repetitions
+    /// of an instance on the mainline. Even unplaced local sources are eligible.
+    private struct Take {
+        let clip: ActionClip?
+        let seconds: [Double]
+
+        init(project: Project, clip: ActionClip? = nil) throws {
+            self.clip = clip
+            let duration = clip?.duration ?? project.duration
+            guard duration.isFinite, duration >= 0.0001,
+                  duration * project.frameRate <= 7200 else { throw Problem.timing }
+            let count = max(1, Int(ceil(duration * project.frameRate - 1e-8)))
+            var times = (0..<count).map { project.frameClock.seconds($0) }
+            // An endpoint may round to the last tick in glTF's Float accessor.
+            // Sample the true endpoint, without emitting two identical timestamps.
+            if Float(times[count-1]) < Float(duration) { times.append(duration) }
+            else { times[count-1] = duration }
+            guard times.count >= 2 else { throw Problem.timing }
+            seconds = times
+        }
+
+        func staging(_ project: Project) -> Project {
+            guard let clip else { return project }
+            var stage = project
+            stage.linkedScenes = nil
+            stage.actions = [clip]
+            stage.actionInstances = [ActionInstance(clipID: clip.id, name: clip.name, start: 0,
+                                                      duration: clip.duration, weight: 1, repeats: 1)]
+            return stage
+        }
+
+        func pose(_ stage: Project, at time: Double) -> Pose {
+            guard clip != nil else { return Pose(project: stage, time: time) }
+            // The native mixer samples only owned channels and produces constant
+            // tracks. Run constraints/IK/Smart Bones on the authored frame-zero
+            // setup: no unrelated mainline motion, rig cuts or other placements.
+            var sampled = stage.evaluatingActions(at: time)
+            sampled.actionInstances = nil
+            return Pose(project: sampled, time: 0)
+        }
+    }
+
+    private static func takes(_ project: Project, includeActions: Bool, artwork: Bool) throws -> [Take] {
+        var result = [try Take(project: project)]
+        guard includeActions else { return result }
+        let clips = project.actionList
+        guard !clips.isEmpty else { throw Problem.action("当前工程没有本地动作。") }
+        guard clips.count <= 64 else { throw Problem.action("一次最多附带 64 个本地动作。") }
+        var names: Set<String> = ["mainline action"], ids = Set<UUID>()
+        for clip in clips {
+            try Task.checkCancellation()
+            let name = clip.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, clip.name.utf8.count <= 512,
+                  clip.name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  names.insert(name.lowercased()).inserted, ids.insert(clip.id).inserted else {
+                throw Problem.action("请检查动作名称和标识是否重复、为空或与 Mainline Action 冲突。")
+            }
+            var usable = false
+            func check(_ tracks: [(Track,Track)], exported: Bool) throws {
+                for (track, base) in tracks where !track.isEmpty {
+                    var last = -Double.infinity
+                    for key in track.keys {
+                        guard key.time > last, key.time >= 0, key.time.isFinite,
+                              key.time <= clip.duration + 1e-7, key.value.isFinite else {
+                            throw Problem.action("「\(name)」关键帧无效，请检查动作源。")
+                        }
+                        last = key.time
+                    }
+                    if exported && !track.isMuted && !base.isMuted { usable = true }
+                }
+            }
+            for (id,a) in clip.bones where !a.isEmpty {
+                guard let b = project.bone(id)?.anim else { throw Problem.action("「\(name)」缺少目标骨骼。") }
+                try check([(a.x,b.x), (a.y,b.y), (a.rotation,b.rotation),
+                           (a.scaleX,b.scaleX), (a.scaleY,b.scaleY)], exported: true)
+            }
+            for (id,a) in clip.layers where !a.isEmpty {
+                guard let layer = project.layer(id) else { throw Problem.action("「\(name)」缺少目标图层。") }
+                let b = layer.anim
+                try check([(a.x,b.x), (a.y,b.y), (a.rotation,b.rotation),
+                           (a.scaleX,b.scaleX), (a.scaleY,b.scaleY), (a.opacity,b.opacity)],
+                          exported: artwork && layer.kind != .particle)
+                try check([(a.switchIndex,b.switchIndex)], exported: artwork && layer.kind == .switchLayer)
+            }
+            guard usable else { throw Problem.action("「\(name)」没有适用于当前导出模式的活动通道，请检查静音或改用贴图模式。") }
+            result.append(try Take(project: project, clip: clip))
+        }
+        return result
     }
 
     /// Both interchange formats must evaluate exactly the same poses, frame
@@ -96,51 +189,56 @@ enum GLBExport {
         var project = source
         for i in project.layers.indices where project.layers[i].kind == .particle { project.layers[i].particle = nil }
         let art = raster == nil ? [] : project.renderOrder.filter { $0.kind != .particle }
+        let builder = writer as? Builder
+        let takes = try takes(project, includeActions: builder?.includeActions == true, artwork: raster != nil)
         if raster == nil { project.layers.removeAll() }
-        let frameCount = max(1,Int(ceil(project.duration * project.frameRate - 1e-8)))
-        guard art.count <= 256, (frameCount + 1) * (art.count + bones.count) <= 500_000 else { throw Problem.limits }
-        var times = (0..<frameCount).map { Float(project.frameClock.seconds($0)) }
-        if let last = times.last, last < Float(project.duration) { times.append(Float(project.duration)) }
-        guard times.count >= 2 else { throw Problem.timing }
+        let samples = takes.reduce(0) { $0 + $1.seconds.count }
+        guard art.count <= 256, samples * (art.count + bones.count) <= 500_000 else { throw Problem.limits }
         let centre = AffineTransform.translation(Vec2(-project.canvasWidth / 2, -project.canvasHeight / 2))
         var motion = [UUID: [AffineTransform]]()
         var layerMotion = [UUID: [AffineTransform]](), opacity = [UUID: [Double]]()
         var rest = [UUID: AffineTransform]()
-        for frame in times.indices {
-            try Task.checkCancellation()
-            let time = frame == times.count - 1 ? project.duration : project.frameClock.seconds(frame)
-            let pose = Pose(project: project, time: time)
-            if frame == 0 { rest = pose.boneRest }
-            for b in bones {
-                let local: AffineTransform
-                if let world = pose.boneWorld[b.id] {
-                    let parent = b.parentID.flatMap { pose.boneWorld[$0] } ?? .identity
-                    guard abs(parent.a * parent.d - parent.b * parent.c) > 1e-12 else { throw Problem.transform }
-                    local = parent.inverted * world
-                } else {
-                    // Inactive rig variants retain their rest axes. In guide mode
-                    // collapse only their own branch, not the active sibling.
-                    let base = AffineTransform.translation(b.head) * AffineTransform.rotation(radians: b.restAngle * Angle.deg2rad)
-                    local = raster == nil ? base * .scale(0, 0) : base
+        for take in takes {
+            let stage = take.staging(project)
+            for (frame, time) in take.seconds.enumerated() {
+                try Task.checkCancellation()
+                let pose = take.pose(stage, at: time)
+                if frame == 0 && take.clip == nil { rest = pose.boneRest }
+                for b in bones {
+                    let local: AffineTransform
+                    if let world = pose.boneWorld[b.id] {
+                        let parent = b.parentID.flatMap { pose.boneWorld[$0] } ?? .identity
+                        guard abs(parent.a * parent.d - parent.b * parent.c) > 1e-12 else { throw Problem.transform }
+                        local = parent.inverted * world
+                    } else {
+                        // Inactive rig variants retain their rest axes. In guide mode
+                        // collapse only their own branch, not the active sibling.
+                        let base = AffineTransform.translation(b.head) * AffineTransform.rotation(radians: b.restAngle * Angle.deg2rad)
+                        local = raster == nil ? base * .scale(0, 0) : base
+                    }
+                    motion[b.id, default: []].append(local)
                 }
-                motion[b.id, default: []].append(local)
-            }
-            for layer in art {
-                let alpha = pose.effectiveOpacity(layer)
-                guard alpha.isFinite else { throw Problem.transform }
-                opacity[layer.id, default: []].append(min(1, max(0, alpha)))
-                let m = alpha > 0.001 ? (pose.layerTransform[layer.id] ?? .identity) : .scale(0, 0)
-                layerMotion[layer.id, default: []].append(centre * m)
+                for layer in art {
+                    let alpha = pose.effectiveOpacity(layer)
+                    guard alpha.isFinite else { throw Problem.transform }
+                    opacity[layer.id, default: []].append(min(1, max(0, alpha)))
+                    let m = alpha > 0.001 ? (pose.layerTransform[layer.id] ?? .identity) : .scale(0, 0)
+                    layerMotion[layer.id, default: []].append(centre * m)
+                }
             }
         }
-        let seconds = times.indices.map { $0 == times.count-1 ? project.duration : project.frameClock.seconds($0) }
-        try writer.start(seconds:seconds,fps:project.frameRate)
+        try writer.start(seconds:takes[0].seconds, fps:project.frameRate)
+        for take in takes.dropFirst() {
+            if let clip = take.clip { try builder?.appendTake(clip.name, seconds: take.seconds) }
+        }
+        // Group skins by their full motion across every take, not just the
+        // mainline: two cards in sync there may diverge in an unplaced clip.
         let lengths = Dictionary(uniqueKeysWithValues: bones.map { ($0.id, $0.length) })
         var groups = [[AffineTransform]: Int](), approximated = 0
         func skin(for matrices: [AffineTransform]) throws -> Int {
             if let old = groups[matrices] { return old }
             guard groups.count < 128, (groups.count + 1) * bones.count <= 4096,
-                  (groups.count + 1) * bones.count * times.count <= 3_000_000 else { throw Problem.limits }
+                  (groups.count + 1) * bones.count * samples <= 3_000_000 else { throw Problem.limits }
             let index = groups.count
             try writer.rig(index:index,root:matrices,bones:bones,motion:motion,rest:rest)
             groups[matrices] = index
@@ -151,8 +249,12 @@ enum GLBExport {
             let map = Dictionary(uniqueKeysWithValues: bones.enumerated().map { ($0.element.id, $0.offset) })
             for (order, layer) in art.enumerated() {
                 try Task.checkCancellation()
-                guard let alphas = opacity[layer.id], let peak = alphas.max(), peak > 0.001,
+                guard let alphas = opacity[layer.id], let maximum = alphas.max(), maximum > 0.001,
                       let matrices = layerMotion[layer.id] else { continue }
+                // Materials are shared between takes. Preserve the original
+                // mainline's nonzero peak; never brighten it for an unused clip.
+                let mainPeak = alphas.prefix(takes[0].seconds.count).max() ?? 0
+                let peak = mainPeak > 0.001 ? mainPeak : maximum
                 if alphas.contains(where: { $0 > 0.001 && abs($0 - peak) > 0.001 }) ||
                     layer.effectSettings.animated || layer.hasPointKeys || layer.hasSmartShapes || layer.hasSmartPaint || layer.hasCurvers || layer.maskLayerID != nil || (layer.blendMode != nil && layer.blendMode != .normal) {
                     approximated += 1
@@ -176,7 +278,7 @@ enum GLBExport {
                 meshCount += 1
             }
         } else {
-            let skinID = try skin(for: Array(repeating: centre, count: times.count))
+            let skinID = try skin(for: Array(repeating: centre, count: samples))
             var guide = SkinMesh(vertices: [], indices: [])
             for (i, b) in bones.enumerated() {
                 guard let transform = rest[b.id] else { throw Problem.graph }
@@ -193,9 +295,9 @@ enum GLBExport {
         }
         guard meshCount > 0 else { throw Problem.empty }
         let data = try writer.finish(fps: project.frameRate, seconds: project.duration)
-        return Output(data: data, samples: times.count, meshes: meshCount, skeletons: groups.count,
+        return Output(data: data, samples: samples, meshes: meshCount, skeletons: groups.count,
                       skippedParticles: raster == nil ? 0 : source.layers.filter { $0.kind == .particle }.count,
-                      approximatedLayers: approximated)
+                      approximatedLayers: approximated, actionCount: takes.count - 1)
     }
 }
 
@@ -205,19 +307,38 @@ private extension Rect {
 
 private extension GLBExport {
     final class Builder: StageWriter {
-        private var clock = 0
+        private struct Animation {
+            let name: String
+            let clock: Int
+            let range: Range<Int>
+            var channels = [Object]()
+            var samplers = [Object]()
+        }
+        let includeActions: Bool
+        private var animations = [Animation]()
+        private var starts = Set<Int>()
+        private var channelCount = 0
+
+        init(includeActions: Bool) { self.includeActions = includeActions }
+
         func start(seconds:[Double],fps:Double) throws {
-            clock = try floats(seconds.map(Float.init),type:"SCALAR",size:1,bounds:true)
+            try appendTake(includeActions ? "Mainline Action" : "Animuse", seconds: seconds)
+        }
+        func appendTake(_ name: String, seconds: [Double]) throws {
+            let clock = try floats(seconds.map(Float.init),type:"SCALAR",size:1,bounds:true)
+            let start = animations.last?.range.upperBound ?? 0
+            starts.insert(start)
+            animations.append(Animation(name: name, clock: clock, range: start..<(start + seconds.count)))
         }
 
         func rig(index:Int,root matrices:[AffineTransform],bones:[Bone],
                  motion:[UUID:[AffineTransform]],rest:[UUID:AffineTransform]) throws {
-            let root = try movingNode("Stage \(index + 1)", matrices, clock)
+            let root = try movingNode("Stage \(index + 1)", matrices)
             roots.append(root)
             var indices = [UUID: Int](), joints = [Int](), inverse = [Float]()
             for b in bones {
                 guard let track = motion[b.id], let bind = rest[b.id] else { throw Problem.graph }
-                let joint = try movingNode(b.name, track, clock)
+                let joint = try movingNode(b.name, track)
                 let parent = b.parentID.flatMap { indices[$0] } ?? root
                 child(joint, of: parent)
                 nodes[joint]["extras"] = ["lengthMetres": b.length / 200, "isHandle": b.isIKTarget]
@@ -240,7 +361,7 @@ private extension GLBExport {
                 roots.append(nodes.count)
                 nodes.append(["name":name,"mesh":token,"skin":rig])
             } else {
-                let node = try movingNode(name,transforms,clock)
+                let node = try movingNode(name,transforms)
                 nodes[node]["mesh"] = token
                 roots.append(node)
             }
@@ -248,7 +369,7 @@ private extension GLBExport {
 
         typealias Object = [String: Any]
         var nodes = [Object](), roots = [Int](), skins = [Object](), meshes = [Object]()
-        private var accessors = [Object](), views = [Object](), channels = [Object](), samplers = [Object]()
+        private var accessors = [Object](), views = [Object]()
         private var images = [Object](), textures = [Object](), materials = [Object]()
         private var bytes = Data()
         private var animatedValues = [Data: Int]()
@@ -299,19 +420,19 @@ private extension GLBExport {
             return accessors.count - 1
         }
 
-        func movingNode(_ name: String, _ frames: [AffineTransform], _ clock: Int) throws -> Int {
+        func movingNode(_ name: String, _ frames: [AffineTransform]) throws -> Int {
             try Task.checkCancellation()
             let index = nodes.count
             var node: Object = ["name": name]
             var position = [Float](), scale = [Float](), rotation = [Float]()
-            for m in frames {
+            for (frame, m) in frames.enumerated() {
                 // Recover proper rotation and signed scale, including reflected axes.
                 let sx = m.scaleX, sy = m.scaleY
                 let angle = sx > 1e-12 ? atan2(m.b, m.a) : atan2(-m.c, m.d)
                 let dot = m.a * m.c + m.b * m.d
                 guard m.array.allSatisfy(\.isFinite), abs(dot) <= 1e-7 * max(1, sx * sy) else { throw Problem.transform }
                 var z = Float(-sin(angle / 2)), w = Float(cos(angle / 2))
-                if let previous = rotation.last, previous * w + rotation[rotation.count - 2] * z < 0 { z = -z; w = -w }
+                if !starts.contains(frame), let previous = rotation.last, previous * w + rotation[rotation.count - 2] * z < 0 { z = -z; w = -w }
                 rotation += [0, 0, z, w]
                 position += [Float(m.tx / 200), -Float(m.ty / 200), 0]
                 scale += [Float(sx), Float(m.a * m.d - m.c * m.b < 0 ? -sy : sy), 1]
@@ -328,12 +449,23 @@ private extension GLBExport {
                    }) {
                     node[key] = Array(values[first..<(first + n)])
                 }
-                guard values.indices.contains(where: { values[$0] != values[$0 % n] }) else { return }
-                let id = try floats(values, type: n == 3 ? "VEC3" : "VEC4", size: n, reuse: true)
-                let sampler = samplers.count
-                samplers.append(["input": clock, "output": id, "interpolation": "STEP"])
+                // All takes address the same animated channels. A constant
+                // channel in take B must reset the last value left by take A.
+                // Keep a clock even for a completely static keyed pose library.
+                guard (includeActions && index == 0 && key == "translation") ||
+                        values.indices.contains(where: { values[$0] != values[$0 % n] }) else { return }
                 let target: Object = ["node": index, "path": key]
-                channels.append(["sampler": sampler, "target": target])
+                for i in animations.indices {
+                    let range = animations[i].range
+                    guard range.upperBound * n <= values.count else { throw Problem.graph }
+                    channelCount += 1
+                    guard channelCount <= 40_000 else { throw Problem.limits }
+                    let data = Array(values[range.lowerBound * n ..< range.upperBound * n])
+                    let id = try floats(data, type: n == 3 ? "VEC3" : "VEC4", size: n, reuse: true)
+                    let sampler = animations[i].samplers.count, clock = animations[i].clock
+                    animations[i].samplers.append(["input": clock, "output": id, "interpolation": "STEP"])
+                    animations[i].channels.append(["sampler": sampler, "target": target])
+                }
             }
             try track("translation", position, 3)
             try track("rotation", rotation, 4)
@@ -399,9 +531,10 @@ private extension GLBExport {
                 root["samplers"] = [["wrapS": 33071, "wrapT": 33071, "magFilter": 9729, "minFilter": 9729]]
             }
             if !skins.isEmpty { root["skins"] = skins }
-            if !channels.isEmpty {
-                let animation: Object = ["name": "Animuse", "samplers": samplers, "channels": channels]
-                root["animations"] = [animation]
+            if channelCount > 0 {
+                root["animations"] = animations.map { a -> Object in
+                    ["name": a.name, "samplers": a.samplers, "channels": a.channels]
+                }
             }
             var json = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
             while json.count % 4 != 0 { json.append(0x20) }

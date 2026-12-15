@@ -319,3 +319,42 @@ extension AppModel {
         showToast("已" + request.label)
     }
 }
+
+/// Pure current-project commands, never a request for access to another
+/// document. A restored/removed override is a single undo transaction.
+extension AppModel {
+    enum LocalReferenceEdit {
+        case create(UUID)
+        case restore(UUID, LocalLayerReference.Channel?)
+        case release(UUID)
+
+        var label: String {
+            switch self {
+            case .create: return "新建实时图层引用"
+            case .restore(_, let channel): return "恢复来源：" + (channel?.title ?? "全部通道")
+            case .release: return "解除本地图层引用"
+            }
+        }
+    }
+
+    @discardableResult func editLocalReference(_ request: LocalReferenceEdit, epoch: UUID,
+                                               revision expected: Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        let focus: UUID
+        switch request {
+        case .create(let source): focus = try draft.makeLayerReference(to:source)
+        case .restore(let id, let channel):
+            try draft.resetLayerReference(id,channel:channel)
+            focus = id
+        case .release(let id):
+            try draft.unlinkLayerReference(id)
+            focus = id
+        }
+        try ProjectFile.validate(draft)
+        pause()
+        mutate(label:request.label,coalesce:0) { $0 = draft }
+        selectLayer(focus)
+        return focus
+    }
+}

@@ -5,7 +5,7 @@ import UIKit
 /// Rasterization is shared with the Metal asset cache. Never embed imported file
 /// bytes verbatim: rebuild the PNG from pixels without EXIF or a source filename.
 private enum GLBArtwork {
-    static func encode(_ p: Project, fbx:Bool) throws -> GLBExport.Output {
+    static func encode(_ p: Project, fbx:Bool, includeActions:Bool) throws -> GLBExport.Output {
         let sources = p.assets.reduce(into: [UUID: String]()) { $0[$1.id] = $1.pngBase64 }
         func texture(_ layer:Layer) throws -> GLBExport.Texture {
             try autoreleasepool {
@@ -30,7 +30,7 @@ private enum GLBArtwork {
             }
         }
         if fbx { return try FBXExport.encode(p,raster:texture) }
-        return try GLBExport.encode(p,raster:texture)
+        return try GLBExport.encode(p,includeActions:includeActions,raster:texture)
     }
 }
 
@@ -53,13 +53,15 @@ struct GLBExportSheet: View {
     @EnvironmentObject private var vm: AppModel
     @State private var artwork:Bool
     @State private var fbx:Bool
+    @State private var includeActions:Bool
     @State private var hasOpened = false
     private let prepareOnOpen:Bool
     private var format:String { fbx ? "FBX" : "GLB" }
 
-    init(fbx:Bool = false,artwork:Bool = true,prepareOnOpen:Bool = false) {
+    init(fbx:Bool = false,artwork:Bool = true,includeActions:Bool = false,prepareOnOpen:Bool = false) {
         _artwork = State(initialValue:artwork)
         _fbx = State(initialValue:fbx)
+        _includeActions = State(initialValue:includeActions && !fbx)
         self.prepareOnOpen = prepareOnOpen
     }
 
@@ -78,7 +80,7 @@ struct GLBExportSheet: View {
                     Text("GLB").tag(false)
                     Text("FBX").tag(true)
                 }.pickerStyle(.segmented).disabled(job != nil)
-                    .onChange(of: fbx) { _, _ in output = nil; status = nil }
+                    .onChange(of: fbx) { _, _ in includeActions = false; output = nil; status = nil }
                 Picker("导出内容", selection: $artwork) {
                     Text("贴图纸片动画").tag(true)
                     Text("骨架与指示网格").tag(false)
@@ -87,6 +89,15 @@ struct GLBExportSheet: View {
             } footer: {
                 Text(artwork ? "导出有可见帧的矢量、文字和图片，包含离散换图及蒙皮。贴图取第 0 秒的画稿和图层效果，不包含后续效果键；不同层变换可能产生多套骨架。" :
                     "仅导出命名骨架、蓝色指示网格和逐帧动作，不包含用户的图片或文字。")
+            }
+            if !fbx && (includeActions || !vm.project.actionList.isEmpty) {
+                Section {
+                    Toggle("附带本地动作库（\(vm.project.actionList.count) 个）", isOn: $includeActions)
+                        .disabled(job != nil).accessibilityIdentifier("glb.actions")
+                        .onChange(of: includeActions) { _, _ in output = nil; status = nil }
+                } footer: {
+                    Text("开启后，主时间线和每个动作分别播放。会包含未使用的动作名、动画和仅在动作中显示的贴图。独立动作以第 0 帧为底，骨架模式不支持仅有图层键的动作。")
+                }
             }
             Section {
                 if job != nil {
@@ -97,6 +108,7 @@ struct GLBExportSheet: View {
                         .accessibilityIdentifier(fbx ? "fbx.generate" : "glb.generate")
                     if let output {
                         Text("\(output.meshes) 个网格 · \(output.skeletons) 套骨架 · \(output.samples) 个采样时刻")
+                        if output.actionCount > 0 { Text("Mainline Action + \(output.actionCount) 个独立动作") }
                         Text(ByteCountFormatter.string(fromByteCount: Int64(output.data.count), countStyle: .file))
                         if output.skippedParticles > 0 || output.approximatedLayers > 0 {
                             Text("略过 \(output.skippedParticles) 个粒子层，\(output.approximatedLayers) 个图层含简化效果。")
@@ -123,9 +135,9 @@ struct GLBExportSheet: View {
         }
         .onDisappear { stop() }
         .onChange(of: vm.revision) { _, _ in
-            stop(); output = nil; status = "工程已变化，请重新生成。"
+            stop(); output = nil; includeActions = false; status = "工程已变化，请重新生成。"
         }
-        .onChange(of: vm.docID) { _, _ in stop(); output = nil; status = nil }
+        .onChange(of: vm.docID) { _, _ in stop(); output = nil; includeActions = false; status = nil }
         .fileExporter(isPresented: $saving, document: output.map { GLBDocument($0.data) },
                       contentType: fbx ? GLBDocument.fbxType : GLBDocument.glbType,
                       defaultFilename: (artwork ? "Animuse-Stage." : "Animuse-Rig.") + format.lowercased()) { result in
@@ -143,15 +155,15 @@ struct GLBExportSheet: View {
         guard !vm.renderQueue.isRunning, vm.exportTask == nil else {
             status = "请先等待当前导出完成。"; return
         }
-        let snapshot = vm.project, withArt = artwork, withFBX = fbx
+        let snapshot = vm.project, withArt = artwork, withFBX = fbx, withActions = includeActions && !fbx
         let revision = vm.revision, epoch = vm.documentEpoch
         output = nil
         status = nil
         job = Task { @MainActor in
             let worker = Task.detached(priority: .userInitiated) { () throws -> GLBExport.Output in
-                if withArt { return try GLBArtwork.encode(snapshot,fbx:withFBX) }
+                if withArt { return try GLBArtwork.encode(snapshot,fbx:withFBX,includeActions:withActions) }
                 if withFBX { return try FBXExport.encode(snapshot) }
-                return try GLBExport.encode(snapshot)
+                return try GLBExport.encode(snapshot,includeActions:withActions)
             }
             do {
                 let value = try await withTaskCancellationHandler {

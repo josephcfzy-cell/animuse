@@ -89,3 +89,64 @@ for file in ["rig", "art", "switch", "static", "robot-rig", "robot-stage"] + (["
 
 
 print("PASS", suffix, coordinates, "vertex samples; max error", peak, "metres")
+# Select the imported named actions through Blender's own NLA tracks and
+# compare actual evaluated vertex displacements. Do not presume the first
+# animation is active, or rely on importer-specific action name suffixes.
+if not fbx:
+    take_samples = 0
+    take_peak = 0.0
+    for file in ("library-rig", "library", "library-cels", "main-only"):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        scene = bpy.context.scene
+        scene.render.fps = 24
+        assert bpy.ops.import_scene.gltf(filepath=str(root / (file + ".glb"))) == {'FINISHED'}
+        meshes = [o for o in scene.objects if o.type == "MESH" and not o.name.startswith("Icosphere")]
+        arms = [o for o in scene.objects if o.type == "ARMATURE"]
+        assert len(meshes) == (1 if file == "library-rig" else 2)
+        assert len(arms) == {"library-rig":1, "library":2, "main-only":1, "library-cels":0}[file]
+        if file != "library-rig":
+            assert bpy.data.images and all(im.size[0] > 0 for im in bpy.data.images)
+            assert all(o.data.uv_layers and o.data.materials for o in meshes)
+        if file == "main-only":
+            assert bpy.data.actions and all("Jump" not in a.name for a in bpy.data.actions)
+            continue
+        actors = meshes if file == "library-cels" else arms
+        durations = {"Mainline Action":24}
+        durations.update({"Smile":12.96} if file == "library-cels" else {"横移":12, "Jump":18})
+        origins = {}
+        for label, last in durations.items():
+            for obj in actors:
+                ad = obj.animation_data
+                assert ad and set(t.name for t in ad.nla_tracks) == set(durations), (file, obj.name)
+                action = ad.nla_tracks[label].strips[0].action
+                assert math.dist(action.frame_range, (0, last)) < .0001, (label, action.frame_range[:])
+                ad.use_nla = False
+                ad.action = action
+            for frame in range(math.ceil(last) + 1):
+                at = min(last, frame)
+                scene.frame_set(int(at), subframe=at-int(at))
+                deps = bpy.context.evaluated_depsgraph_get()
+                for obj in meshes:
+                    result = obj.evaluated_get(deps)
+                    pts = [result.matrix_world @ v.co for v in result.data.vertices]
+                    if file == "library-cels":
+                        visible = "Second" if label == "Smile" and frame >= 6 else "First"
+                        assert ((pts[0] - pts[-1]).length > .01) == (obj.name == visible), (label, frame, obj.name)
+                        continue
+                    if label == "Mainline Action" and frame == 0:
+                        origins[obj.name] = pts
+                    t = frame / 24
+                    if label == "横移":
+                        x, y = -20 + 120*t, 3
+                    elif label == "Jump":
+                        x, y = 4 + (48*t if obj.name == "Drift" else 0), -10 - 32*t
+                    else:
+                        x, y = (4 + 24*t if frame < 12 else -20 + 120*(t - .5)), 3 + 12*t
+                    want = ((x - 4) / 200, (3 - y) / 200)
+                    for v, start in zip(pts, origins[obj.name]):
+                        delta = math.dist((v.x-start.x, v.z-start.z), want)
+                        assert delta < .0001, (file, label, frame, obj.name, delta)
+                        take_samples += 1
+                        take_peak = max(take_peak, delta)
+        print("PASS Blender named clip activation", file, durations)
+    print("PASS Blender independent takes", take_samples, "vertex samples; max error", take_peak*200, "px")

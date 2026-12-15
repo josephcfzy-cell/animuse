@@ -7,6 +7,7 @@ enum StudioTool: String, CaseIterable {
     case meshPack = "mesh_package"
     case pointGroup, palette, order, bucket, editPoints, pointRig, outline, localRig, rigidBind, pathFollow, patch, fkFollow, pinRadius, gait, celTable, tracks, sequenceLayers, columns, ripple, lanes, geometry
     case tracker, mixer, rigs, chain, actions, comps, cloth, rigid, spring, subjects, mouth, dials, poses, cels, trace, glb, fbx, fbxArt = "fbx_art", film
+    case glbActions = "glb_actions", glbRigActions = "glb_rig_actions"
     case styles
     case master = "film_master"
     case batch, review = "review_desk"
@@ -51,6 +52,8 @@ enum StudioTool: String, CaseIterable {
         case .cels: return "曝光表"
         case .trace: return "移位描摹"
         case .glb: return "GLB 交付"
+        case .glbActions: return "GLB 动作库"
+        case .glbRigActions: return "GLB 骨架动作库"
         case .fbx: return "FBX 骨架"
         case .fbxArt: return "FBX 贴图动画"
         case .film: return "AI 短片"
@@ -86,6 +89,9 @@ enum StudioTool: String, CaseIterable {
         case .pointGroup, .palette, .order, .bucket, .editPoints, .pointRig, .outline, .localRig, .rigidBind, .pathFollow, .patch, .fkFollow, .pinRadius, .gait, .celTable, .tracks, .sequenceLayers, .columns, .ripple, .lanes, .geometry,
              .tracker, .mixer, .rigs, .chain, .actions, .comps, .cloth, .rigid, .spring, .subjects, .mouth, .dials, .poses, .cels, .trace, .glb, .film:
             return "进入「" + title + "」后可以选择目标并调整参数。打开面板不会改动工程、启动采集或输出文件。"
+        case .glbActions, .glbRigActions:
+            let detail = self == .glbActions ? "还含图层名和完整贴图，包括遮挡区域及只在动作里出现的画稿。" : "不含贴图，仅图层键的动作不适用。"
+            return "确认后在本机生成 GLB，分开保留主时间线与全部本地动作（含未使用的动作和名称），保留骨骼名。" + detail + "保存位置由你选择。"
         case .fbx: return "确认后在本机生成骨骼和指示网格的 FBX，保留骨骼名，不含原图。保存位置由你选择。"
         case .fbxArt: return "确认后在本机生成 FBX，含图层名、骨骼名和完整贴图（包括遮挡区域）。有遮罩或逐点动画时会简化。保存位置由你选择。"
         case .styles: return "只打开样式库。手动选择样式文件并核对影响范围后才能更新，未自动读取、保存或分享。"
@@ -126,6 +132,9 @@ enum StudioTool: String, CaseIterable {
         "打开立体输出":.stereo, "打开立体导出":.stereo, "打开双眼输出":.stereo, "openstereodelivery":.stereo,
         "打开媒体管理":.media, "重连外部媒体":.media, "重新关联媒体":.media, "openportablemedia":.media,
         "打开单帧与图像序列":.frames, "打开图像序列导出":.frames, "openframedelivery":.frames,
+        "打开glb":.glb, "导出glb":.glb, "打开glb交付":.glb,
+        "导出glb动作库":.glbActions, "导出glb贴图动作库":.glbActions, "exportglbactions":.glbActions,
+        "导出glb骨架动作库":.glbRigActions, "exportglbrigactions":.glbRigActions,
         "打开fbx":.fbx, "导出fbx":.fbx, "打开fbx骨架":.fbx, "导出fbx骨架":.fbx, "导出fbx骨骼动画":.fbx, "exportfbx":.fbx,
         "打开fbx贴图动画":.fbxArt, "导出fbx贴图动画":.fbxArt, "导出带贴图的fbx":.fbxArt, "exporttexturedfbx":.fbxArt,
         "打开obj动画包":.meshPack,"导出obj动画包":.meshPack,
@@ -150,6 +159,10 @@ enum StudioTool: String, CaseIterable {
         var plan = PlanSpec()
         if let tool = names[s] {
             plan.actions = [tool.action]
+            return plan
+        }
+        if s.contains("glb") {
+            plan.reply = "请单独发送「打开 GLB 交付」「导出 GLB 动作库」或「导出 GLB 骨架动作库」，再确认包含的内容。未读取或写入文件。"
             return plan
         }
         if s.contains("fbx") {

@@ -42,3 +42,21 @@ assert max(errs)<0.4,max(errs)
 local=[hashlib.sha256(blob).digest() for _,blob in frames('05-Host-Local')]
 assert local==signatures[-1], 'Unlink changed exported pixels'
 print('PASS nested JS / librsvg: 144 decoded host frames; 192 analytically predicted instance positions, max %.4f px; every refreshed frame changed from old colour; all 48 after unlink byte-identical.'%max(errs))
+
+# The local instance has a keyed X override and uses the original Y clock.
+# No shared state, pose sampling or interpolation code from the Swift runner.
+local_errors = []
+paired = []
+for n, blob in frames("local-paired"):
+    pts = list(points(blob, green))
+    assert not list(points(blob, red)) and len(pts) > 600
+    for x in (120,360):
+        target = (x,87 + n*2)
+        region = [p for p in pts if math.dist(p,target) < 14]
+        assert len(region) > 300
+        centroid = tuple(map(statistics.mean,zip(*region)))
+        local_errors.append(math.dist(target,centroid))
+    paired.append(hashlib.sha256(blob).digest())
+assert len(set(paired)) == 48 and max(local_errors) < 0.4
+assert paired == [hashlib.sha256(blob).digest() for _,blob in frames("local-released")]
+print('PASS local references: 96 independent HTML/JS frames; 96 predicted positions, max %.4f px; 48/48 released frames byte-identical.' % max(local_errors))

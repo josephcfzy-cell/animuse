@@ -1181,6 +1181,8 @@ struct TimelineBlock: Codable, Hashable {
 }
 
 public struct Layer: Codable, Hashable, Identifiable {
+    /// Only populated on the wire; see ReferencedLayers.
+    fileprivate var encodedLayerReference: LocalLayerReference?
     public var id: UUID
     public var name: String
     public var kind: LayerKind
@@ -2555,6 +2557,279 @@ struct MohoSourceCounts: Codable, Hashable {
     }
 }
 
+// MARK: - Live layer references within one document
+
+/// The identity and stacking of a reference belong to the instance. Each
+/// animated channel follows its original until directly edited on the copy.
+/// Drawing data travels as a unit: point keys are only meaningful on the
+/// exact topology they were authored against.
+struct LocalLayerReference: Codable, Hashable {
+    enum Channel: String, Codable, CaseIterable, Hashable {
+        case drawing, x, y, rotation, scaleX, scaleY, opacity, effects, blend, depth
+        var title: String {
+            switch self {
+            case .drawing: return "画稿与变形"
+            case .x: return "横向位置"
+            case .y: return "纵向位置"
+            case .rotation: return "旋转"
+            case .scaleX: return "横向缩放"
+            case .scaleY: return "纵向缩放"
+            case .opacity: return "不透明度"
+            case .effects: return "图层效果"
+            case .blend: return "混合方式"
+            case .depth: return "景深距离"
+            }
+        }
+    }
+    enum Problem: LocalizedError {
+        case invalid, unsupported, limit, changed
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "本工程的图层引用存在环路、来源缺失或同步数据不一致。"
+            case .unsupported: return "请选择本工程的普通矢量、图片或文字图层。编组、换画、外部引用和特殊变形图层不支持此操作。"
+            case .limit: return "本工程最多可创建 128 个实时图层引用。"
+            case .changed: return "图层引用已改变，请重新选择。"
+            }
+        }
+    }
+    static let limit = 128
+    let source: UUID
+    fileprivate(set) var local: [Channel] = []
+
+    fileprivate static func supported(_ row: Layer) -> Bool {
+        guard row.childIDs.isEmpty, row.stageLane == nil, row.psdBinding == nil,
+              row.psdArchive == nil, row.sourceSample == nil, row.mediaSamples == nil,
+              row.meshStage == nil, !row.tags.contains("animuse:mesh-frame"),
+              row.jointPatch == nil, !row.hasPointRig, !row.hasPoseOffsets, row.pinOverlayCount == nil,
+              row.weightOverrides == nil, row.warpCage == nil, row.curvers == nil,
+              row.smartShapes == nil, row.smartChannels == nil, row.pathFollow == nil else { return false }
+        switch row.kind {
+        case .vector: return row.art != nil
+        case .image: return row.assetID != nil
+        case .text: return row.text != nil
+        default: return false
+        }
+    }
+
+    fileprivate mutating func merge(_ source: Layer, into row: inout Layer, previous: Layer?) {
+        func apply<T: Equatable>(_ field: WritableKeyPath<Layer,T>, _ channel: Channel) {
+            guard !local.contains(channel), row[keyPath:field] != source[keyPath:field] else { return }
+            if let previous, previous[keyPath:field] != row[keyPath:field] {
+                local.append(channel)
+            } else {
+                row[keyPath:field] = source[keyPath:field]
+            }
+        }
+        apply(\.referenceDrawing, .drawing)
+        apply(\.anim.x, .x)
+        apply(\.anim.y, .y)
+        apply(\.anim.rotation, .rotation)
+        apply(\.anim.scaleX, .scaleX)
+        apply(\.anim.scaleY, .scaleY)
+        apply(\.anim.opacity, .opacity)
+        apply(\.effects, .effects)
+        apply(\.blendMode, .blend)
+        apply(\.planeDistance, .depth)
+    }
+}
+
+private extension Layer {
+    struct ReferenceDrawing: Equatable {
+        var art: VectorArt?
+        var points: VectorPointAnimation?
+        var asset: UUID?
+        var text: TextSpec?
+        var bounds: Rect
+        var pivot: Vec2
+    }
+    var referenceDrawing: ReferenceDrawing {
+        get { ReferenceDrawing(art:art, points:pointAnimation, asset:assetID, text:text, bounds:bounds, pivot:pivot) }
+        set {
+            if assetID != newValue.asset { externalMedia = nil }
+            art = newValue.art; pointAnimation = newValue.points; assetID = newValue.asset
+            text = newValue.text; bounds = newValue.bounds; pivot = newValue.pivot
+        }
+    }
+}
+
+/// Keep the v1 "layers" array and normal, fully materialized render layers.
+/// Edge metadata is present on the wire only. A clipboard, foreign project or
+/// plain [Layer] copy therefore gets the picture, not a dangling/foreign ID.
+/// _modify avoids copying the array on every brush event in unlinked projects.
+@propertyWrapper public struct ReferencedLayers: Codable, Hashable {
+    private var rows: [Layer]
+    fileprivate var links: [UUID:LocalLayerReference] = [:]
+
+    public init(wrappedValue: [Layer]) { rows = wrappedValue }
+    public var wrappedValue: [Layer] {
+        get { rows }
+        set {
+            if links.isEmpty { rows = newValue; return }
+            let before = instances()
+            rows = newValue
+            refresh(previous:before)
+        }
+        _modify {
+            if links.isEmpty {
+                yield &rows
+            } else {
+                let before = instances()
+                defer { refresh(previous:before) }
+                yield &rows
+            }
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        rows = try [Layer](from:decoder)
+        for i in rows.indices {
+            guard let link = rows[i].encodedLayerReference else { continue }
+            guard links.count < LocalLayerReference.limit, links[rows[i].id] == nil else {
+                throw LocalLayerReference.Problem.invalid
+            }
+            links[rows[i].id] = link
+            rows[i].encodedLayerReference = nil
+        }
+        guard !links.isEmpty else { return }
+        guard let order = orderedLinks() else { throw LocalLayerReference.Problem.invalid }
+        let positions = indices()
+        for id in order {
+            guard var edge = links[id], let src = positions[edge.source], let dest = positions[id],
+                  Set(edge.local).count == edge.local.count, rows[src].kind == rows[dest].kind,
+                  LocalLayerReference.supported(rows[src]), LocalLayerReference.supported(rows[dest]) else {
+                throw LocalLayerReference.Problem.invalid
+            }
+            // Reject divergent supposedly-linked channels before the first
+            // edit, instead of replacing untrusted project content on open.
+            var expected = rows[dest]
+            edge.merge(rows[src], into:&expected, previous:nil)
+            guard expected == rows[dest] else { throw LocalLayerReference.Problem.invalid }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        if links.isEmpty { try rows.encode(to:encoder); return }
+        var container = encoder.unkeyedContainer()
+        for var row in rows {
+            row.encodedLayerReference = links[row.id]
+            try container.encode(row)
+        }
+    }
+
+    private func instances() -> [UUID:Layer] {
+        var result = [UUID:Layer]()
+        for row in rows where links[row.id] != nil { result[row.id] = row }
+        return result
+    }
+    private func indices() -> [UUID:Int] {
+        var positions = [UUID:Int]()
+        for i in rows.indices { positions[rows[i].id] = i }
+        return positions
+    }
+    /// Bounded, acyclic source-first traversal. Painter order is unrelated.
+    private func orderedLinks() -> [UUID]? {
+        var complete = Set<UUID>(), active = Set<UUID>(), result = [UUID]()
+        func visit(_ id: UUID) -> Bool {
+            guard let edge = links[id], !complete.contains(id) else { return true }
+            guard active.insert(id).inserted, visit(edge.source) else { return false }
+            active.remove(id); complete.insert(id); result.append(id)
+            return true
+        }
+        for id in links.keys where !visit(id) { return nil }
+        return result
+    }
+
+    fileprivate mutating func refresh(previous: [UUID:Layer] = [:]) {
+        guard let order = orderedLinks() else { return }
+        let positions = indices()
+        for id in order {
+            guard var edge = links[id], let src = positions[edge.source], let dest = positions[id],
+                  rows[src].kind == rows[dest].kind, LocalLayerReference.supported(rows[src]),
+                  LocalLayerReference.supported(rows[dest]) else {
+                // Loss of a source never destroys a surviving drawing.
+                links[id] = nil
+                continue
+            }
+            let original = rows[src]
+            edge.merge(original, into:&rows[dest], previous:previous[id])
+            if edge != links[id] { links[id] = edge }
+        }
+    }
+}
+
+extension Project {
+    var localLayerReferences: [UUID:LocalLayerReference] { _layers.links }
+
+    func mayReferenceLayer(_ layer: Layer) -> Bool {
+        guard LocalLayerReference.supported(layer),
+              !linkedSceneList.contains(where:{ $0.layers.values.contains(layer.id) }) else { return false }
+        if let id = layer.parentID {
+            guard let parent = self.layer(id), parent.kind == .group, parent.stageLane == nil,
+                  parent.isolatedGroup != true, !parent.tags.contains(LinkedScene.stackTag) else { return false }
+        }
+        if let id = layer.assetID, !assets.contains(where:{ $0.id == id }) { return false }
+        return true
+    }
+
+    /// Append the reference beside the same parent, without renumbering any
+    /// existing painter slots or copying its external project provenance.
+    @discardableResult mutating func makeLayerReference(to id: UUID) throws -> UUID {
+        guard let original = layer(id), mayReferenceLayer(original) else {
+            throw LocalLayerReference.Problem.unsupported
+        }
+        guard _layers.links.count < LocalLayerReference.limit else { throw LocalLayerReference.Problem.limit }
+        let last = layers.filter { $0.parentID == original.parentID }.map(\.order).max() ?? original.order
+        guard last < Int.max else { throw LocalLayerReference.Problem.unsupported }
+        var copy = original
+        copy.id = UUID(); copy.order = last + 1
+        copy.externalMedia = nil; copy.portableLeaf = nil
+        copy.name = String(original.name.prefix(64)) + " · 引用"
+        var draft = self
+        if let parent = original.parentID, let index = draft.layerIndex(parent) {
+            draft.layers[index].childIDs.append(copy.id)
+        }
+        draft.layers.append(copy)
+        draft._layers.links[copy.id] = LocalLayerReference(source:id)
+        try ProjectFile.validate(draft)
+        self = draft
+        return copy.id
+    }
+
+    mutating func resetLayerReference(_ id: UUID, channel: LocalLayerReference.Channel? = nil) throws {
+        guard var link = _layers.links[id], !link.local.isEmpty,
+              channel.map({ link.local.contains($0) }) != false else { throw LocalLayerReference.Problem.changed }
+        var draft = self
+        link.local.removeAll { channel == nil || $0 == channel }
+        draft._layers.links[id] = link
+        draft._layers.refresh()
+        try ProjectFile.validate(draft)
+        self = draft
+    }
+
+    mutating func unlinkLayerReference(_ id: UUID) throws {
+        guard _layers.links[id] != nil else { throw LocalLayerReference.Problem.changed }
+        _layers.links[id] = nil
+        // The material still looks identical, but a later asset-library edit
+        // of the original must no longer alter the released instance.
+        _ = forkSharedImage(id)
+    }
+
+    /// Cutout edits the selected layer, not every user of the same raster.
+    /// Replacing the reference's asset automatically forks only its artwork
+    /// channel; replacing the source also updates still-following instances.
+    @discardableResult mutating func forkSharedImage(_ id: UUID, replacing png: String? = nil) -> Bool {
+        guard let index = layerIndex(id), layers[index].kind == .image,
+              let old = layers[index].assetID, layers.contains(where:{ $0.id != id && $0.assetID == old }),
+              var duplicate = assets.first(where:{ $0.id == old }) else { return false }
+        duplicate.id = UUID()
+        if let png { duplicate.pngBase64 = png }
+        assets.append(duplicate)
+        layers[index].assetID = duplicate.id
+        layers[index].externalMedia = nil
+        return true
+    }
+}
+
 public struct Project: Codable, Hashable {
     /// An editor work area, inclusive at both ends. It is not an export trim,
     /// a master cut or an instruction to start playback on document open.
@@ -2692,7 +2967,7 @@ public struct Project: Codable, Hashable {
     }
     public var transparentBackground: Bool = true
     public var backgroundHex: String = "#1C1C1E"
-    public var layers: [Layer] = []
+    @ReferencedLayers public var layers: [Layer] = []
     public var bones: [Bone] = []
     /// Nil for older files. The return state is separate from named comps:
     /// switching A → B → C still offers one return to the authored shot.
@@ -3508,6 +3783,14 @@ enum ProjectFile {
         guard Set(project.layers.map(\.id)).count == project.layers.count,
               Set(project.bones.map(\.id)).count == project.bones.count,
               Set(project.assets.map(\.id)).count == project.assets.count else { throw ReadError.duplicateIDs }
+        if !project.localLayerReferences.isEmpty {
+            let blocked = Set(project.linkedSceneList.flatMap { $0.layers.values })
+            let assets = Set(project.assets.map(\.id))
+            let ids = Set(project.localLayerReferences.keys).union(project.localLayerReferences.values.map(\.source))
+            guard ids.isDisjoint(with:blocked), project.layers.allSatisfy({ row in
+                !ids.contains(row.id) || row.assetID.map(assets.contains) != false
+            }) else { throw LocalLayerReference.Problem.invalid }
+        }
         for bone in project.bones {
             if let label = bone.controlLabel, !Bone.validControlLabel(label) { throw ReadError.invalidControlLabel }
         }

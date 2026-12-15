@@ -713,8 +713,11 @@ final class AppModel: ObservableObject {
         let b = Rect(minX: ox + rect.minX * scale, minY: oy + (fh - rect.maxY) * scale, maxX: ox + rect.maxX * scale, maxY: oy + (fh - rect.minY) * scale)
         mutate(label: "去背景") { p in
             guard let i = p.layerIndex(id) else { return }
-            if let ai = p.assets.firstIndex(where: { $0.id == aid }) { p.assets[ai].pngBase64 = png.base64EncodedString() }
-            PortableMedia.sourceEdited(aid, in: &p)
+            let pixels = png.base64EncodedString()
+            if !p.forkSharedImage(id,replacing:pixels) {
+                if let ai = p.assets.firstIndex(where: { $0.id == aid }) { p.assets[ai].pngBase64 = pixels }
+                PortableMedia.sourceEdited(aid, in: &p)
+            }
             p.layers[i].bounds = b
             p.layers[i].pivot = b.center
             p.layers[i].weightOverrides = nil

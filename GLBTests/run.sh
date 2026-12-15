@@ -5,7 +5,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/animuse-glb.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 out=${GLB_OUTPUT:-"$work/out"}
 mkdir -p "$out"
-"${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 Animuse/Export/{GLBExport,FBXExport}.swift Animuse/UI/{DocumentSheet,GLBExportSheet}.swift
+"${SWIFTC:-swiftc}" -frontend -parse -target arm64-apple-ios17.0 Animuse/Export/{GLBExport,FBXExport}.swift Animuse/UI/{DocumentSheet,GLBExportSheet,StudioHandoffSheet}.swift Animuse/AI/{StudioTool,StudioWorkflow}.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
     Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,Scene,IK,PropFactory,VectorPointAnimation,PathTools}.swift Animuse/Export/{GLBExport,FBXExport}.swift GLBTests/main.swift -o "$work/tests"
 args=()

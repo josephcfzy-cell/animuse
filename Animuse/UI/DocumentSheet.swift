@@ -28,7 +28,7 @@ struct DocumentSheet: View {
                         HStack {
                             Label("工程引用", systemImage: "link")
                             Spacer()
-                            Text("\(vm.project.linkedSceneList.count)").foregroundStyle(.secondary).monospacedDigit()
+                            Text("\(vm.project.linkedSceneList.count + vm.project.localLayerReferences.count)").foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
                     .accessibilityIdentifier("references.manage")
@@ -41,7 +41,7 @@ struct DocumentSheet: View {
                     }
                     .accessibilityIdentifier("reviewDesk.open")
                 } footer: {
-                    Text("从另一个本机工程复用角色或布景，源工程不会被改写。")
+                    Text("在本工程实时引用图层，或从其他本机工程复用角色和布景。")
                 }
                 Section {
                     NavigationLink {
