@@ -82,6 +82,29 @@ enum FilmAgentTests {
 
     static func main() async throws {
         await directorWireChecks()
+        do {
+            var audit = try FilmDeliveryAudit(duration:1)
+            // B-frame decode ordering is not presentation ordering.
+            for i in (0..<24).reversed() { try audit.record(Double(i)/24) }
+            try audit.finish()
+            let samples = try audit.samples(starts:[0,1,12,24])
+            check(samples == [0,1,6,11,12,17,23],"unique shot boundary samples")
+            do { try audit.record(0); fatalError("accepted duplicate") }
+            catch FilmDeliveryAudit.Problem.duplicate(0) { check(true,"duplicate presentation sample") }
+            var missing = try FilmDeliveryAudit(duration:1)
+            for i in 0..<24 where i != 8 { try missing.record(Double(i)/24) }
+            do { try missing.finish(); fatalError("accepted missing frame") }
+            catch FilmDeliveryAudit.Problem.missing(8) { check(true,"missing presentation sample") }
+            for stamp in [-1.0,0.020,1.0,Double.nan,Double.infinity] {
+                var invalid = try FilmDeliveryAudit(duration:1)
+                do { try invalid.record(stamp); fatalError("accepted invalid PTS") }
+                catch FilmDeliveryAudit.Problem.timestamp { check(true,"invalid presentation sample") }
+            }
+            for cuts in [[0,12,12,24],[1,24],[0,23],[]] {
+                do { _ = try audit.samples(starts:cuts); fatalError("accepted invalid cut range") }
+                catch FilmDeliveryAudit.Problem.shots { check(true,"invalid editorial clock") }
+            }
+        }
         let story = "剧情成片：8秒，小狐狸跑到海边。小兔挥手。小狐狸说：“当前工程的灯，别熄灭。”。小兔说：“不要导出？这句只是台词。”。小狐狸鞠躬。"
         let visual = try FilmAgentStory.VoicePlan.parse(story)
         check(DirectorRequest.routes(story) && DirectorRequest.routes("Agent：" + story) &&
@@ -143,8 +166,8 @@ enum FilmAgentTests {
             let origin = actor.pivot.x+actor.anim.x.value(at:time)
             check(abs(pose.camera.center.x-origin) < 1 && pose.camera.zoom > 2,
                   "actual camera targets middle actor instead of pushing the ensemble")
-            check(try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(selected)) == selected,
-                  "new lens survives storyboard roundtrip")
+            let reopened = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(selected))
+            check(reopened == selected,"new lens survives storyboard roundtrip")
         }
         let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
         check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")

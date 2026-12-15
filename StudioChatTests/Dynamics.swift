@@ -344,6 +344,20 @@ extension StudioChatTests {
             var invalid = plan; invalid.actions[0].intensity = 20.01
             check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject damping before generic coercion")
         }
+        let spinCommand = "刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:-180 滚动"
+        let spinWire = #"[{"preset":"rigid_bake","target":"赤球","hint":"roll","text":"circle:1:0:0:-180","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}]"#
+        let spinPlan = try PlanParser.parse(spinWire)
+        if let parsed = StudioPhrases.plan(spinCommand) {
+            check(parsed.actions == spinPlan.actions,"signed spin local/wire grammar")
+            let tx = PreparedPlan(parsed,project:p,at:0)
+            let before = p.layers.first(where:{ $0.name == "赤球" })!
+            let after = tx.editedProject?.layer(before.id)
+            check(nearly(after?.anim.rotation.value(at:1) ?? 0,-180) &&
+                  after?.anim.rotation.keys.count == 25 && p.layer(before.id) == before,
+                  "native Agent pure-spin bake produces real rotation keys")
+            check(StudioActions.checkedModelPlan(spinPlan,prompt:spinCommand.replacingOccurrences(of:"-180",with:"180")).actions.isEmpty,
+                  "model may not substitute angular velocity")
+        } else { check(false,"missing spin grammar") }
         let live = try PlanParser.parse(dynamicScripts[0].wire)
         let exact = dynamicScripts[0].prompt
         check(StudioActions.checkedModelPlan(live,prompt:exact.replacingOccurrences(of:"0.7",with:"0.6")).actions.isEmpty,"model cannot substitute progress")

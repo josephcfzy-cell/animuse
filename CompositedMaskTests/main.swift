@@ -192,7 +192,8 @@ do {
     let plan = try CompositeMaskGraph.plan(p)
     expect(plan.order == [group] && plan.members[group]?.contains(title.id) == true,"text is a live matte member")
     expect(GroupCompositeEdit.memberSourceIDs(in:p).contains(title.id),"hidden source text stays resident")
-    expect(try ProjectFile.decode(JSONEncoder().encode(p)) == p,"editable title and motion survive save")
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+    expect(reopened == p,"editable title and motion survive save")
     for frame in [0,12] {
         let svg = try StandaloneSVG.encode(p,time:Double(frame)/24)
         let xml = String(decoding:svg,as:UTF8.self)

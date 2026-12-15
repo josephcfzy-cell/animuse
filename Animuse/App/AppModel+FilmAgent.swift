@@ -680,15 +680,15 @@ extension AppModel {
                   values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 0) > 0 else {
                 throw DirectionFailure("未收到完整视频文件。")
             }
-            update("核对画幅、时长和音轨",0.99)
-            try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio)
+            update("核对逐帧时钟、镜头解码与音轨",0.99)
+            try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts)
             try Task.checkCancellation()
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket,
                   exportResult == url else { throw CancellationError() }
             filmAgent.outputURL = url
             update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound)")
             assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。")
-            trace.step("Agent 已验证 MP4 · \(seconds*24) 预期帧 · 音轨=\(options.includeAudio)")
+            trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐镜解码抽查 · 音轨=\(options.includeAudio)")
         } catch {
             guard documentEpoch == (committed ?? start) else {
                 filmAgent = FilmAgentState()
@@ -851,6 +851,66 @@ private enum FilmAgentAudio {
     }
 }
 
+/// Validate the actual encoded presentation clock, not the container's
+/// nominal frame-rate field. Accept decode-order B frames but never missing,
+/// duplicate or off-grid presentation samples. The tolerance is less than
+/// one fortieth of a 24fps frame and accommodates MP4 timescale rounding.
+struct FilmDeliveryAudit {
+    enum Problem: LocalizedError {
+        case clock, timestamp, duplicate(Int), missing(Int), shots, decode(Int)
+        var errorDescription: String? {
+            switch self {
+            case .clock: return "成片交付帧数无效。"
+            case .timestamp: return "视频存在越界或不在 24 fps 时间网格上的帧。"
+            case .duplicate(let frame): return "视频第 \(frame) 帧时间戳重复。"
+            case .missing(let frame): return "视频缺少第 \(frame) 帧。"
+            case .shots: return "成片镜头边界不完整。"
+            case .decode(let frame): return "成片第 \(frame) 帧无法按指定时间解码。"
+            }
+        }
+    }
+
+    let frameCount: Int
+    private var seen = Set<Int>()
+
+    init(duration: Double) throws {
+        guard duration.isFinite, let count = Int(exactly:duration*24),
+              (1...1440).contains(count) else { throw Problem.clock }
+        frameCount = count
+    }
+
+    static func matches(_ time:Double,frame:Int) -> Bool {
+        time.isFinite && abs(time-Double(frame)/24) <= 0.001
+    }
+
+    mutating func record(_ timestamp:Double) throws {
+        guard timestamp.isFinite, timestamp >= -0.001,
+              timestamp <= Double(frameCount)/24,
+              let frame = Int(exactly:(timestamp*24).rounded()),
+              (0..<frameCount).contains(frame),
+              Self.matches(timestamp,frame:frame) else { throw Problem.timestamp }
+        guard seen.insert(frame).inserted else { throw Problem.duplicate(frame) }
+    }
+
+    func finish() throws {
+        if let absent = (0..<frameCount).first(where:{ !seen.contains($0) }) {
+            throw Problem.missing(absent)
+        }
+    }
+
+    func samples(starts:[Int]) throws -> [Int] {
+        guard (2...25).contains(starts.count), starts.first == 0, starts.last == frameCount,
+              zip(starts,starts.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Problem.shots }
+        var frames = Set<Int>()
+        for (first,end) in zip(starts,starts.dropFirst()) {
+            frames.insert(first)
+            frames.insert(first+(end-first-1)/2)
+            frames.insert(end-1)
+        }
+        return frames.sorted()
+    }
+}
+
 #if !ANIMUSE_FILM_HOST
 /// Only Apple rendering / file export boundaries are substituted in the host suite.
 private final class FilmAgentMedia {
@@ -890,20 +950,67 @@ private final class FilmAgentMedia {
         project = nil
     }
 
-    static func verify(_ url:URL,duration:Double,audio:Bool) async throws {
+    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws {
         let item = AVURLAsset(url:url)
         let playable = try await item.load(.isPlayable)
         let time = try await item.load(.duration)
         let videos = try await item.loadTracks(withMediaType:.video)
         let sounds = try await item.loadTracks(withMediaType:.audio)
         guard playable, time.seconds.isFinite, abs(time.seconds-duration) < 0.1,
-              videos.count == 1, let video = videos.first, !sounds.isEmpty == audio else {
+              videos.count == 1, let video = videos.first, sounds.count == (audio ? 1 : 0) else {
             throw DirectionFailure("视频时长或音轨校验未通过。")
         }
         let dimensions = try await video.load(.naturalSize)
         let fps = try await video.load(.nominalFrameRate)
         guard dimensions.width == 1920, dimensions.height == 1080, abs(fps-24) < 0.5 else {
             throw DirectionFailure("输出画幅或帧率不符合 1080p 24 fps。")
+        }
+        if let sound = sounds.first {
+            let span = try await sound.load(.timeRange)
+            let formats = try await sound.load(.formatDescriptions)
+            guard span.start.seconds.isFinite, abs(span.start.seconds) < 0.1,
+                  span.duration.seconds.isFinite, abs(span.duration.seconds-duration) < 0.1,
+                  !formats.isEmpty, formats.allSatisfy({ format in
+                      guard let spec = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return false }
+                      return spec.mSampleRate == 48000 && spec.mChannelsPerFrame == 2
+                  }) else { throw DirectionFailure("成片音轨未满足完整 48 kHz 立体声交付条件。") }
+        }
+        var audit = try FilmDeliveryAudit(duration:duration)
+        let samples = try audit.samples(starts:starts)
+        let reader = try AVAssetReader(asset:item)
+        let stream = AVAssetReaderTrackOutput(track:video,outputSettings:nil)
+        stream.alwaysCopiesSampleData = false
+        guard reader.canAdd(stream) else { throw DirectionFailure("无法读取成片视频帧。") }
+        reader.add(stream)
+        guard reader.startReading() else { throw reader.error ?? DirectionFailure("视频帧读取失败。") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        // No full-resolution frame buffers are accumulated in memory. The
+        // encoded sample stream proves completeness independently of the
+        // writer's expected frame count. B-frame ordering is permitted.
+        while let timestamp = try autoreleasepool(invoking: { () throws -> Double? in
+            try Task.checkCancellation()
+            guard let sample = stream.copyNextSampleBuffer() else { return nil }
+            guard CMSampleBufferGetNumSamples(sample) == 1 else { throw FilmDeliveryAudit.Problem.timestamp }
+            return CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        }) { try audit.record(timestamp) }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw reader.error ?? DirectionFailure("视频帧读取未完整结束。") }
+        try audit.finish()
+        // Independently decode actual start/mid/end pictures from each
+        // shot, with no nearest-keyframe substitution. This is technical
+        // delivery validation, not a claim about the artistic performance.
+        let generator = AVAssetImageGenerator(asset:item)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width:640,height:360)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        for frame in samples {
+            try Task.checkCancellation()
+            let result = try await generator.image(at:CMTime(value:CMTimeValue(frame),timescale:24))
+            guard FilmDeliveryAudit.matches(result.actualTime.seconds,frame:frame),
+                  result.image.width > 0, result.image.height > 0,
+                  abs(Double(result.image.width)/Double(result.image.height)-16.0/9) < 0.01
+            else { throw FilmDeliveryAudit.Problem.decode(frame) }
         }
     }
 }

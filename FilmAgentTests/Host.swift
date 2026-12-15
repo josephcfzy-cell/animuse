@@ -64,8 +64,9 @@ final class FilmAgentMedia {
         return data
     }
 
-    static func verify(_ url:URL,duration:Double,audio:Bool) async throws {
-        let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-of","json",url.path])
+    static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws {
+        let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-show_frames",
+                                "-show_entries","frame=media_type,best_effort_timestamp_time:stream","-of","json",url.path])
         let json = try JSONSerialization.jsonObject(with:data) as? [String:Any]
         let streams = json?["streams"] as? [[String:Any]] ?? []
         let videos = streams.filter { $0["codec_type"] as? String == "video" }
@@ -76,6 +77,15 @@ final class FilmAgentMedia {
               videos.first?["r_frame_rate"] as? String == "24/1",
               !audio || (sounds.first?["sample_rate"] as? String == "48000" && sounds.first?["channels"] as? Int == 2)
         else { throw DirectionFailure("Host ffprobe failed") }
+        var audit = try FilmDeliveryAudit(duration:duration)
+        _ = try audit.samples(starts:starts)
+        guard let frames = json?["frames"] as? [[String:Any]] else { throw FilmDeliveryAudit.Problem.timestamp }
+        for frame in frames where frame["media_type"] as? String == "video" {
+            guard let text = frame["best_effort_timestamp_time"] as? String, let stamp = Double(text)
+            else { throw FilmDeliveryAudit.Problem.timestamp }
+            try audit.record(stamp)
+        }
+        try audit.finish()
     }
 
     static func export(_ film:Project, to folder:URL) async throws -> URL {
