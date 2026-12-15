@@ -549,7 +549,7 @@ public struct LayerEffects: Codable, Hashable {
         let channels = (tracks ?? []).filter { $0.property.isEffect }
         guard !channels.isEmpty else { return self }
         var result = self
-        var extra = 0.0
+        var peaks = [SmartProperty:Double]()
         for track in channels {
             let peak = track.stops.map { abs($0.delta) }.max() ?? 0
             let factor:Double = [.effectBlur,.effectGlowRadius,.effectShadowBlur].contains(track.property) ? 2 : 1
@@ -558,7 +558,19 @@ public struct LayerEffects: Codable, Hashable {
             let span:Double = [.effectShadowX,.effectShadowY].contains(track.property) ? 256 :
                 (track.property == .effectOutlineWidth ? 32 : 64)
             let overshoot = track.stops.contains { $0.easing == .bezier || $0.incoming != nil }
-            extra += min(span,overshoot ? span : peak) * factor
+            peaks[track.property,default:0] += min(span,overshoot ? span : peak) * factor
+        }
+        // Even with many additive controllers, the final clamped property
+        // cannot exceed this per-channel bound. Do not allocate huge textures.
+        var extra = 0.0
+        for (property, peak) in peaks {
+            let maximum:Double
+            switch property {
+            case .effectShadowX,.effectShadowY: maximum = 256
+            case .effectOutlineWidth: maximum = 32
+            default: maximum = 128
+            }
+            extra += min(maximum,peak)
         }
         result.sampledPadding = max(4,padding) + extra + 4
         return result
@@ -1539,6 +1551,7 @@ extension Layer {
     var hasSmartPaint: Bool { smartChannels?.contains(where:{ $0.property.isPaint }) == true }
     var hasSmartEffects: Bool { smartChannels?.contains(where:{ $0.property.isEffect }) == true }
     var hasDynamicEffects: Bool { effects?.animated == true || hasSmartEffects }
+    var hasVisualEffects: Bool { effectSettings.isActive || hasSmartEffects }
 
     /// Never inherit a removed slot's controller on its former neighbour.
     /// A caller that would have to destroy a target must ask for removal first.

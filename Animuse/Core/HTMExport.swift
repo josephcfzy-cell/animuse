@@ -325,12 +325,12 @@ public enum HTMExport {
                     } else if source.kind == .text && !source.hasCurvers {
                         content = textMarkup(source)
                     } else { return "" }
-                    if source.effectSettings.isActive {
+                    if source.hasVisualEffects {
                         // Share the live graph with its source, also for hidden stencils.
                         content = "<g filter=\"url(#L\(slot)FX)\">\(content)</g>"
                     }
                     writer.append(entry, name:prefix, markup:content,
-                                  whitened:source.kind == .vector && !source.effectSettings.isActive,
+                                  whitened:source.kind == .vector && !source.hasVisualEffects,
                                   attributes:"", defs:&defs)
                     var item = "\"stencil\":\"\(prefix)\",\"source\":\(slot)"
                     if entry.excludeStrokes == true { item += ",\"noPen\":true" }
@@ -353,7 +353,7 @@ public enum HTMExport {
             } else { attrs += blending }
             var json: [String] = ["\"id\":\"\(id)\"", "\"k\":\"\(kindKey(l))\""]
             let e = l.effectSettings
-            if e.isActive {
+            if l.hasVisualEffects {
                 let name = id + "FX"
                 defs.append(filterDef(name,smartEffectInitial[l.id] ?? e.sampled(at:0),bounds:l.bounds,dynamic:l.hasDynamicEffects))
                 attrs += " filter=\"url(#\(name))\""

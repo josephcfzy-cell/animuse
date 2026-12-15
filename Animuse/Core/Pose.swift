@@ -54,8 +54,7 @@ public struct Pose {
     /// The timeline's base effect keys remain editable, as do the dial stops.
     func evaluatedEffects(_ layer:Layer) -> LayerEffects {
         let source = layerAt(layer.id) ?? layer
-        let time = source.holdLocalShutter == true ? (project.camera.exposureFrameTime ?? self.time) : self.time
-        let base = source.effectSettings.sampled(at:time)
+        let base = source.effectSettings.reservingSmartEffects(source.smartChannels).sampled(at:time)
         guard source.hasSmartEffects else { return base }
         return base.applyingSmartEffects(SmartChannelTrack.sample(source.smartChannels,rotations:dialRotations))
     }

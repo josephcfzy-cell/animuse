@@ -83,7 +83,7 @@ struct RenderInputs: Equatable {
     /// Frame geometry, including Bézier control points, has already been skinned.
     /// Preserve style and effects; use the new bounds so the raster is not clipped.
     static func pointFrame(layer: Layer, pose: Pose, excludingStrokes: Bool = false) -> RenderInputs? {
-        guard !excludingStrokes || (layer.kind == .vector && !layer.effectSettings.isActive && layer.jointPatch == nil),
+        guard !excludingStrokes || (layer.kind == .vector && !layer.hasVisualEffects && layer.jointPatch == nil),
               let sample = VectorPointPose(layer: layer, pose: pose),
               let composed = try? sample.renderedArt(layer: layer, pose: pose, excludingStrokes:excludingStrokes) else { return nil }
         var frame = layer

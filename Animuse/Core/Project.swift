@@ -1020,7 +1020,7 @@ struct MemberMask: Codable, Hashable {
                 if role.silhouettes {
                     guard layer.kind == .group, layer.isolatedGroup == true,
                           layer.maskLayerID == nil, layer.memberMask == nil,
-                          !layer.effectSettings.isActive, let rows = children[layer.id],
+                          !layer.hasVisualEffects, let rows = children[layer.id],
                           (1...MaskStencil.limit).contains(rows.count) else { throw Problem.silhouettes }
                     sources = rows
                 } else { sources = [slot] }
@@ -1030,7 +1030,7 @@ struct MemberMask: Codable, Hashable {
                 }
                 for index in sources {
                     let source = sorted[index]
-                    guard source.jointPatch == nil, source.stageLane == nil, !source.effectSettings.isActive,
+                    guard source.jointPatch == nil, source.stageLane == nil, !source.hasVisualEffects,
                           source.maskLayerID == nil, source.maskStack == nil,
                           (source.kind == .vector && source.art?.isEmpty == false) ||
                           (source.kind == .image && !source.hasCurvers && !source.bounds.isEmpty &&
@@ -1243,7 +1243,7 @@ public struct Layer: Codable, Hashable, Identifiable {
            parent.mediaSamples != nil || parent.meshStage != nil { return false }
         guard kind == .image, sourceSample == nil, !tags.contains("animuse:mesh-frame"),
               !bounds.isEmpty, bounds.width <= 200_000, bounds.height <= 200_000,
-              !effectSettings.isActive, !hasCurvers, !hasPointRig, jointPatch == nil,
+              !hasVisualEffects, !hasCurvers, !hasPointRig, jointPatch == nil,
               let asset = p.assets.first(where:{ $0.id == assetID }) else { return false }
         return MaskStackEdit.validPNG(asset.pngBase64)
     }
@@ -1368,7 +1368,7 @@ public struct Layer: Codable, Hashable, Identifiable {
 
     public var isRenderable: Bool { kind == .image || kind == .vector || kind == .text || kind == .particle }
     public var isContainer: Bool { (kind == .group && stageLane == nil) || kind == .switchLayer }
-    public var effectSettings: LayerEffects { (effects ?? LayerEffects()).reservingSmartEffects(smartChannels) }
+    public var effectSettings: LayerEffects { effects ?? LayerEffects() }
 
     /// Identity of the *visual content* (ignores animation, visibility and names) so the GPU cache
     /// is not rebuilt while the user is only keyframing.
@@ -3344,7 +3344,7 @@ enum MaskStackEdit {
             if draft.layers.contains(where:{ $0.memberMask != nil }) { try GroupCompositeEdit.validate(draft) }
             try validate(draft)
             for entry in entries {
-                guard let source = draft.layer(entry.source), !source.effectSettings.isActive else { throw Problem.source }
+                guard let source = draft.layer(entry.source), !source.hasVisualEffects else { throw Problem.source }
                 if source.kind == .image {
                     guard !source.deformsBitmap else { throw Problem.source }
                     guard let png = draft.assets.first(where: { $0.id == source.assetID })?.pngBase64,
@@ -3386,7 +3386,7 @@ enum MaskStackEdit {
                 guard let source = layers[entry.source], source.jointPatch == nil else { throw Problem.source }
                 guard source.id != l.id, source.maskLayerID == nil, source.maskStack == nil else { throw Problem.nested }
                 guard !entry.beginsProduct else { throw Problem.settings }
-                if entry.excludeStrokes == true && (source.kind != .vector || source.effectSettings.isActive) {
+                if entry.excludeStrokes == true && (source.kind != .vector || source.hasVisualEffects) {
                     throw Problem.fillOnly
                 }
                 switch source.kind {

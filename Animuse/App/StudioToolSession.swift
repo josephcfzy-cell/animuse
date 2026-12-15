@@ -679,7 +679,7 @@ enum AnimationAgent {
         schema("inspect_project","Read the CURRENT staged canvas, time and paginated layer or bone names. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
-        schema("describe_tool","Read the exact native action contract and current prerequisites before applying.",["id":["type":"string"]]),
+        schema("describe_tool","Read a native action contract and prerequisites. Request page 1, then each remaining page before applying.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("apply_edit","Apply ONE described native action on the private project copy. JSON string must be a single ActionSpec with preset and all required fields. Return is the actual native receipt, not a prediction.",["action_json":["type":"string"]]),
         schema("finish_task","End only when all requested document edits have succeeded and been checked. Use blocked if any requested operation is unavailable. Never assert visual verification or export. A blocked run discards all staged changes.",["outcome":["type":"string","enum":["complete","blocked"]],"note":["type":"string"]])
     ]
@@ -706,6 +706,7 @@ enum AnimationAgent {
         private(set) var plan = PlanSpec()
         private(set) var report = ApplyReport()
         private(set) var discovered = Set<String>()
+        private var contractPagesRead = [String:Set<Int>]()
         private(set) var rejectedID:String?
         private(set) var unresolvedRejection = false
         private(set) var observed = false
@@ -761,11 +762,24 @@ enum AnimationAgent {
                 let entries = items.dropFirst((p-1)*8).prefix(8).map { ["id":$0.id,"title":String($0.title.prefix(48))] }
                 return ["ok":true,"total":items.count,"page":p,"tools":Array(entries)]
             case "describe_tool":
-                guard Set(a.keys) == Set(["id"]),let id = a["id"] as? String,
+                guard Set(a.keys) == Set(["id","page"]), let p = page(a), let id = a["id"] as? String,
                       let contract = StudioToolScope.contracts[id], !ActionApplier.appPresets.contains(id) else { return error("Tool is not a native document edit.") }
-                discovered.insert(id)
+                // Bound by UTF-8, not grapheme count: Chinese and escaping
+                // can otherwise exceed the tool result's transport budget.
+                var parts = [String](), chunk = ""
+                for scalar in contract.unicodeScalars {
+                    let value = String(scalar)
+                    if chunk.utf8.count + value.utf8.count > 620 {
+                        parts.append(chunk); chunk = ""
+                    }
+                    chunk += value
+                }
+                if !chunk.isEmpty { parts.append(chunk) }
+                guard parts.indices.contains(p-1) else { return error("Contract page out of range.") }
+                contractPagesRead[id,default:[]].insert(p)
+                if contractPagesRead[id]?.count == parts.count { discovered.insert(id) }
                 let op = StudioRegistry.byID[id]
-                return ["ok":true,"id":id,"contract":String(contract.prefix(1050)),
+                return ["ok":true,"id":id,"page":p,"pages":parts.count,"contract":parts[p-1],
                         "required_numbers":op?.requiredNumbers.map(\.rawValue) ?? [],
                         "gate":String((op?.prerequisite(in:draft) ?? "validate_native_arguments").prefix(100))]
             case "finish_task":

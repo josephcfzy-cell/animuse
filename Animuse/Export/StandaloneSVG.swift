@@ -160,7 +160,7 @@ struct StandaloneSVG {
         if let pin = pose.depthPlanes?[layer.id]?.pinhole {
             let projection = SVGProjection(pin:pin, stage:pose.layerTransform[layer.id] ?? .identity,
                                            camera:camera, name:layer.name)
-            guard layer.jointPatch?.liveFill != true, !layer.effectSettings.isActive else {
+            guard layer.jointPatch?.liveFill != true, !layer.hasVisualEffects else {
                 throw FrameDeliveryProblem.unsupported("透视下的缝补或图层特效「\(layer.name)」")
             }
             var result = ""
@@ -252,12 +252,12 @@ struct StandaloneSVG {
                     art = HTMExport.textMarkup(copy)
                 default: throw MaskStackEdit.Problem.source
                 }
-                if source.effectSettings.isActive {
+                if source.hasVisualEffects {
                     definitions.append(HTMExport.filterDef(name + "FX", pose.evaluatedEffects(source),bounds:source.bounds))
                     art = "<g filter=\"url(#\(name)FX)\">\(art)</g>"
                 }
                 let transform = " transform=\"\(try matrix(m))\" opacity=\"\(HTMExport.n(pose.stencilOpacity[mid] ?? 1))\""
-                writer.append(entry,name:name,markup:art,whitened:source.kind == .vector && !source.effectSettings.isActive,
+                writer.append(entry,name:name,markup:art,whitened:source.kind == .vector && !source.hasVisualEffects,
                               attributes:transform,defs:&definitions)
             }
             definitions.append(writer.definition)
@@ -276,7 +276,7 @@ struct StandaloneSVG {
             transform = transform * pose.skinMatrix(forBone: bone) * (layer.rigidBindOffset ?? .identity)
         }
         var fx = ""
-        if layer.effectSettings.isActive {
+        if layer.hasVisualEffects {
             definitions.append(HTMExport.filterDef("\(id)FX", pose.evaluatedEffects(layer),bounds:layer.bounds))
             fx = " filter=\"url(#\(id)FX)\""
         }

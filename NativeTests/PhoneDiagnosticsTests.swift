@@ -14,7 +14,7 @@ final class PhoneDiagnosticsTests: XCTestCase {
         let inspect = try StudioToolCall(id:"b",name:"inspect_project",arguments:["kind":"scene","page":1])
         XCTAssertEqual(stage.read(inspect)["ok"] as? Bool,true)
         XCTAssertNil(stage.prepare(action), "Discovery is required before an edit.")
-        let describe = try StudioToolCall(id:"c",name:"describe_tool",arguments:["id":"background"])
+        let describe = try StudioToolCall(id:"c",name:"describe_tool",arguments:["id":"background","page":1])
         XCTAssertEqual(stage.read(describe)["ok"] as? Bool,true)
         let plan = try XCTUnwrap(stage.prepare(action))
         let prepared = PreparedPlan(plan,project:stage.draft,at:0)
