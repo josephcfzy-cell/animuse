@@ -76,7 +76,8 @@ extension StudioDynamics {
                     for item in args.mattes {
                         guard let source = layer(item.name) else { return (t,bad) }
                         entries.append(.init(source:source,operation:item.operation,inverted:item.inverted,opacity:item.opacity,
-                                             excludeStrokes:item.excludeStrokes ? true : nil,expandPixel:item.expandPixel ? true : nil))
+                                             excludeStrokes:item.excludeStrokes ? true : nil,expandPixel:item.expandPixel ? true : nil,
+                                             composited:item.composited ? true : nil))
                     }
                     guard entries != art.maskStencils else { return (t,"bad unchanged edit") }
                     try MaskStackEdit.apply(.set(target:id,entries:entries),in:&draft)
@@ -84,6 +85,8 @@ extension StudioDynamics {
                     let fill = args.mattes.filter(\.excludeStrokes).map(\.name)
                     if !fill.isEmpty { status += "；只采样填充、排除描边：" + fill.joined(separator:"、") }
                     else if art.maskStencils.contains(where:{ $0.excludeStrokes == true }) { status += "；全部计入描边" }
+                    let composite = args.mattes.filter(\.composited).map(\.name)
+                    if !composite.isEmpty { status += "；采样完整组合成 Alpha：" + composite.joined(separator:"、") }
                     let grown = args.mattes.filter(\.expandPixel).map(\.name)
                     if !grown.isEmpty { status += "；外扩一像素：" + grown.joined(separator:"、") }
                     else if art.maskStencils.contains(where:{ $0.expandPixel == true }) { status += "；取消外扩" }

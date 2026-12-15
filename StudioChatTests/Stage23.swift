@@ -52,6 +52,7 @@ extension StudioChatTests {
         }
         try await maskOpacity28()
         try await maskExpand28()
+        try await compositedMask39()
         try await imageStamp25(base)
         try await inkKnots25(base)
         for kind in StudioBatchEdit.allCases {
@@ -524,5 +525,66 @@ extension StudioChatTests {
         }
         vm.undo()
         check(vm.project == p,"L09 distribution rollback")
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func compositedMask39() async throws {
+        var base = Project(name:"组合成蒙版")
+        base.canvasWidth = 160; base.canvasHeight = 96; base.duration = 1; base.fps = 24
+        let box = Rect(minX:16,minY:18,maxX:130,maxY:76)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#114488",commands:Shapes.rect(box))])
+        base.layers = ["左","右","背景","目标"].enumerated().map {
+            Layer(name:$0.element,kind:.vector,order:$0.offset,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        }
+        let ids = base.layers.map(\.id), target = ids[3]
+        let inner = try GroupCompositeEdit.create(name:"内组",members:Array(ids.prefix(2)),in:&base)
+        let outer = try GroupCompositeEdit.create(name:"外组",members:[inner,ids[2]],in:&base)
+        try GroupCompositeEdit.apply(target:inner,isolate:true,blend:.normal,opacity:0.45,at:0,in:&base)
+        let member = "联动组蒙版 外组 隐藏全部 内组:组合成隐加"
+        let direct = "蒙版堆栈 目标 外组 添加:反相:0.6:组合成:外扩一像素"
+        let prompt = member + "；" + direct
+        let expected = try PlanParser.parse(#"""
+        {"actions":[
+            {"preset":"group_mask_members","target":"外组","shape":"hide","switchTo":"内组:compositeAddHidden"},
+            {"preset":"mask_stack","target":"目标","switchTo":"外组","text":"add:invert:0.6:composite:expand"}
+        ]}
+        """#)
+        let offline = try await builtin(prompt,base)
+        check(expected.actions.count == 2 && offline.actions == expected.actions,"L09 both alpha operations have exact JSON/local tool parity")
+        check(StudioActions.checkedModelPlan(expected,prompt:prompt).actions == expected.actions,"L09 strict model admission keeps explicit alpha operations")
+        check(StudioActions.checkedModelPlan(expected,prompt:"帮我把背景弄好看").actions.isEmpty,"L09 provider cannot invent a composed alpha operation")
+        var altered = expected
+        altered.actions[1].text = "add:invert:0.6"
+        check(StudioActions.checkedModelPlan(altered,prompt:prompt).actions.isEmpty,"L09 provider cannot silently replace full alpha by a raw stencil")
+        altered.actions.removeFirst()
+        check(StudioActions.checkedModelPlan(altered,prompt:direct).actions.isEmpty,"L09 provider cannot silently downgrade a standalone request")
+        altered.actions.removeAll()
+        check(StudioActions.checkedModelPlan(altered,prompt:direct).reply.contains("组合成蒙版"),"L09 provider cannot silently omit the request")
+        for invalid in [member+":排除描边",direct+":排除描边",direct+":组合成"] {
+            let plan = try await builtin(invalid,base)
+            check(plan.actions.isEmpty,"L09 unsafe group outline option rejected: " + invalid)
+        }
+        let vm = AppModel(); vm.project = base
+        await vm.sendChat(prompt)
+        guard let first = vm.pendingStudioReview else { check(false,"L09 nested edit must reach review"); return }
+        check(vm.project == base && first.proposed != base,"L09 reviewed snapshot not yet committed")
+        vm.finishStudioReview(first,apply:false)
+        check(vm.project == base && !vm.history.canUndo,"L09 cancel did not change either group")
+        await vm.sendChat(prompt)
+        guard let second = vm.pendingStudioReview else { check(false,"L09 repeat must be reviewable"); return }
+        vm.finishStudioReview(second,apply:true)
+        let opened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let graph = try CompositeMaskGraph.plan(opened)
+        let stencil = opened.layer(target)?.maskStencils.first
+        check(opened == vm.project && graph.order == [inner,outer] &&
+              opened.layer(outer)?.memberMask?.rules.first?.role == .compositeAddHidden &&
+              stencil?.composited == true && stencil?.expandPixel == true &&
+              stencil?.inverted == true && stencil?.opacity == 0.6,
+              "L09 reviewed native result serializes both linked stages, inverted weight and expansion")
+        let readback = try editorialInspection("检查蒙版堆栈",in:opened,at:0)
+        check(readback.contains("组合成隐加") && readback.contains("组合成 Alpha"),"L09 inspection names both stencil forms")
+        vm.undo()
+        check(vm.project == base && !vm.history.canUndo,"L09 one undo restores both original authoring scopes")
     }
 }

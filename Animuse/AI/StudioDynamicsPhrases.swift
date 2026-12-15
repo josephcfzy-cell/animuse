@@ -16,6 +16,7 @@ extension StudioDynamics {
     蒙版堆栈 夜景 月,云 添加:正常:1 减去:反相:0.4
     蒙版堆栈 日光 格一,格二 添加:正常:0.5:排除描边 添加:正常:1
     蒙版堆栈 日光 格一 添加:正常:1:排除描边:外扩一像素
+    蒙版堆栈 画面 叶组 添加:反相:0.8:组合成
     清除蒙版堆栈 夜景
     变形网格键 飘带 1秒 2x2 点4 偏移2,1 缓入 绑定 手
     变形网格键 飘带 2秒 2x2 点4 偏移0,2 保持 解绑
@@ -141,7 +142,7 @@ extension StudioPhrases {
         }
         if let m = match("蒙版堆栈" + target + list + #"\s+([\p{Han}A-Za-z0-9.:： ]{5,512})"#,t) {
             a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
-            let words = ["添加":"add","减去":"subtract","相交":"intersect","正常":"normal","反相":"invert","排除描边":"fill","外扩一像素":"expand"]
+            let words = ["添加":"add","减去":"subtract","相交":"intersect","正常":"normal","反相":"invert","排除描边":"fill","外扩一像素":"expand","组合成":"composite"]
             a.text = m[3].split(separator:" ").map { token in
                 token.split(omittingEmptySubsequences:false) { $0 == ":" || $0 == "：" }.map {
                     words[String($0)] ?? String($0)

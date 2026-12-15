@@ -12,6 +12,7 @@ extension StudioDynamics {
             let opacity: Double
             let excludeStrokes: Bool
             let expandPixel: Bool
+            let composited: Bool
         }
         var mattes: [Matte] = []
         struct Collider {
@@ -146,13 +147,15 @@ extension StudioDynamics {
                 for (name,word) in zip(sources,tokens) {
                     let v = word.split(separator:":",omittingEmptySubsequences:false)
                     let options = v.dropFirst(3).map(String.init)
-                    guard v.count >= 3, options.isEmpty || options == ["fill"] || options == ["expand"] || options == ["fill","expand"],
+                    let validOptions = [[],["fill"],["expand"],["fill","expand"],["composite"],["composite","expand"]]
+                    guard v.count >= 3, validOptions.contains(options),
                           let op = MaskStencil.Operation(rawValue:String(v[0])),
                           v[1] == "normal" || v[1] == "invert", v[2].utf8.count <= 20,
                           v[2].utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
                           let opacity = Double(v[2]), (0...1).contains(opacity) else { return nil }
                     mattes.append(Matte(name:name,operation:op,inverted:v[1] == "invert",opacity:opacity,
-                                        excludeStrokes:options.contains("fill"),expandPixel:options.contains("expand")))
+                                        excludeStrokes:options.contains("fill"),expandPixel:options.contains("expand"),
+                                        composited:options.contains("composite")))
                 }
                 c.switchTo = a.switchTo; c.text = a.text
             case .cage:

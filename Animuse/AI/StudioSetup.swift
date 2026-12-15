@@ -81,6 +81,17 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        let explicitAlpha = (prompt.contains("蒙版堆栈") || prompt.contains("联动组蒙版")) &&
+            [":组合成","：组合成",":composite","：composite"].contains(where:prompt.contains)
+        let plannedAlpha = plan.actions.contains { a in
+            (a.preset == "mask_stack" && a.text.contains(":composite")) ||
+            (a.preset == "group_mask_members" && StudioEditorial.memberRules(a.switchTo)?.contains(where:{ $0.role.composited }) == true)
+        }
+        if explicitAlpha || plannedAlpha {
+            guard plannedAlpha, !plan.clearFirst, let exact = StudioPhrases.plan(prompt), exact.actions == plan.actions else {
+                return StudioToolScope.reply("请明确组合成蒙版的来源组、目标和操作；未修改工程。")
+            }
+        }
         if StudioBoneSquashStretch.mentions(prompt) || plan.actions.contains(where:{ $0.preset == StudioBoneSquashStretch.id }) {
             guard let exact = StudioPhrases.plan(prompt), !plan.clearFirst, exact.actions == plan.actions,
                   exact.actions.contains(where:{ $0.preset == StudioBoneSquashStretch.id }) else {

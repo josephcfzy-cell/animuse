@@ -50,7 +50,7 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
     }
     var spec: String {
         switch self {
-        case .maskMembers: return "Only on exact 联动组蒙版. target isolated folder; shape hide/reveal/stack/off; switchTo comma-separated child:role, role=skip/add/addHidden/subtract/replace/replaceHidden. For a direct isolated collection use groupAdd/groupAddHidden/groupSubtract/groupReplace/groupReplaceHidden: raw member union ignoring eyes and group opacity. Append :fill to any vector source role except skip for 排除描边. For 外扩一像素 append :expand (after :fill if present) to a direct vector or PNG source only; shape=expand|unexpand toggles that one option on switchTo=one existing source. Replace all rules. shape=fill|full toggles this option on switchTo=one existing source only, preserving other roles. Other/future members clip in layer order. off omits switchTo. shape=join moves switchTo=root artwork into an active live root group, preserving rules."
+        case .maskMembers: return "Only on exact 联动组蒙版. target isolated folder; shape hide/reveal/stack/off; switchTo comma-separated child:role, role=skip/add/addHidden/subtract/replace/replaceHidden. For a direct isolated collection use groupAdd/groupAddHidden/groupSubtract/groupReplace/groupReplaceHidden: raw member union ignoring eyes and group opacity. For explicit resolved isolated-group alpha use compositeAdd/compositeAddHidden/compositeSubtract/compositeReplace/compositeReplaceHidden, never :fill with these roles; :expand allowed in flat camera projects. Append :fill to any vector source role except skip for 排除描边. For 外扩一像素 append :expand (after :fill if present) to a direct vector/PNG or explicit composite-alpha source; shape=expand|unexpand toggles that one option on switchTo=one existing source. Replace all rules. shape=fill|full toggles this option on switchTo=one existing source only, preserving other roles. Other/future members clip in layer order. off omits switchTo. shape=join moves switchTo=root artwork into an active live root group, preserving rules."
         case .maskSplit: return "Only on exact 分发组蒙版. target=masked isolated group; switchTo=comma-separated direct children to exempt. Move group mask stack to each remaining child; after compositing can differ from before. Do not replace child masks."
         case .moveScene: return "target master; from=zero-based cut index inside a contiguous same-title scene. shape previous|next. Move the whole scene across one neighboring scene; review the revised order."
         case .insert: return "target master. Editor 镜1 = from 0. from=zero-based insertion slot 0...N; to=source 0 (current) or 1..32 ALREADY staged. x=zero-based first source frame; value=frame COUNT not endpoint. text=scene 1..50 chars. Integer frames throughout. Never open a file."
@@ -145,7 +145,8 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
                   seen.insert(TargetResolver.normalize(pair[0])).inserted,
                   let role = MemberMask.Role.allCases.first(where:{ (localized ? $0.title : $0.rawValue) == pair[1] })
             else { return nil }
-            guard (!role.silhouettes && role != .skip) || pair.count == 2 else { return nil }
+            guard (!role.silhouettes && role != .skip) || pair.count == 2,
+                  !role.composited || !options.contains(fill) else { return nil }
             result.append((pair[0],role,options.contains(fill),options.contains(expand)))
         }
         return result

@@ -23,6 +23,7 @@ enum StudioDynamicsReadback {
             let name = p.layer(e.source).map { StudioDiscovery.label($0.name) } ?? "?"
             return "\(name):\(e.operation.rawValue):\(e.inverted ? "invert" : "normal"):\(e.opacity)"
                 + (e.excludeStrokes == true ? ":fill（排除描边）" : "")
+                + (e.composited == true ? ":composite（组合成 Alpha）" : "")
                 + (e.expandPixel == true ? ":expand（外扩一像素）" : "")
         }
         var summary = names.joined(separator:" → ")
