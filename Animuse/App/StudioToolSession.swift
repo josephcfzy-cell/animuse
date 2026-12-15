@@ -663,13 +663,7 @@ enum AnimationAgent {
     static let maximumSeconds: Double = 240
     static let usage = "例如「Agent：画一只猫，绑定骨骼，制作挥手动作，再调整镜头」。本轮只自动编辑当前工程；可用「预演：Agent：…」先看副本。"
     static let disclosure = "Agent 会将本轮目标、经过筛选的工程标签、数值和工具回执发给当前配置的云模型；可参考同任务近期创作请求，不发送素材原文件、文件路径、密钥或完整聊天记录。最多 24 次调用，可能计费。成功后一次提交，可撤销。"
-    static func goal(_ input: String) -> String? {
-        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        for marker in ["agent:", "agent：", "全自动:", "全自动：", "自动制作:", "自动制作："] where value.lowercased().hasPrefix(marker) {
-            return String(value.dropFirst(marker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return nil
-    }
+    static func goal(_ input: String) -> String? { DirectorRequest.explicitAgentGoal(input) }
 
     typealias Object = [String:Any]
     static func schema(_ name:String,_ description:String,_ properties:Object) -> Object {

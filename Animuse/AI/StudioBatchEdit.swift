@@ -4,6 +4,7 @@ import Foundation
 /// reviewed JSON and model contracts. No nested commands or evaluated scripts.
 enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     case rail = "curve_particles", railEdit = "curve_particles_edit"
+    case switchMorph = "switch_interpolate"
     case bend = "bend_subdivide"
     case ink = "ink_profile"
     case stamp = "stamp_image"
@@ -27,6 +28,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
 
     var info:(title:String,example:String,fields:String) {
         switch self {
+        case .switchMorph: return ("子画稿补间","口型 开启","target 必须是确切的本地普通切换组；text 为开启或关闭（on/off）。只修改同拓扑矢量子层的轮廓补间模式，不新增或改写任何切换键。关闭即旧版逐帧保持；不支持把位图、形变网格、蒙版或特效素材混入补间。")
         case .rail: return ("曲线粒子","轨迹 花,叶 12 顺序 2 3 随向","target 是独立无填充单曲线。素材名列表(1–8个独立矢量层) 总数(素材数–160) 顺序或随机 每粒错帧±432000 更新间隔正整数帧 随向或固定 [种子0–2147483647 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。速度、加速度单位为像素/秒与像素/秒²，限±8192；角速度±3600度/秒；寿命0–432000，0不循环。新建独立组，按图层顺序而非名称输入顺序。保留原图，隐藏组内引导副本；编辑副本节点或素材变换键可实时更新。")
         case .railEdit: return ("粒子节拍","轨迹·粒子 12 随机 -2 5 固定 42 0,40,0,100,30,24","target 为已有曲线粒子组。总数(素材数–160) 顺序或随机 每粒错帧±432000 间隔正整数帧 随向或固定 [种子 [速度X,速度Y,加速度X,加速度Y,角速度,寿命帧]]。整组替换，未给运动参数即归零，默认种子7，保留组内图稿和动画。")
         case .bend: return ("细分弯曲","星 0 横 35 8","形状编号 横或纵 角度±300 每条直线分段数2–32。仅独立基准稿，含闭合边。")
@@ -59,7 +61,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     var requiredNumbers:[ActionSpec.CodingKeys] { [] }
     func missing(in p:Project) -> String? {
         guard let id = prerequisite(in:p) else { return nil }
-        return ["needs_particle_pair":"需要独立曲线和普通矢量素材。","needs_particle_bank":"请先建立曲线粒子组。",
+        return ["needs_vector_switch":"需要本地普通切换组和直接矢量子画稿。","needs_particle_pair":"需要独立曲线和普通矢量素材。","needs_particle_bank":"请先建立曲线粒子组。",
                 "needs_leaf_pair":"先登记同内容的一个副本，其他副本需要保留相同内容指纹且无名称登记。","needs_plates":"请先导入有独立来源记录的分层 PSD。",
                 "needs_ik_chain":"请先为末端骨设置长链 IK。","needs_bones":"至少需要两根骨骼。",
                 "needs_driver_and_art":"缺少驱动骨或可写效果的画稿。","needs_source_and_targets":"需要一个源和至少两个目标层。",
@@ -69,7 +71,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
                 "needs_performances":"至少需要两个本机动作实例。","needs_longer_shot":"请延长镜头后再排练。"][id] ?? id
     }
     func timed(_ mode:String) -> Bool { false }
-    func requiresExactRequest(_ a:ActionSpec) -> Bool { [.bend,.parent,.ramp,.seam,.paint,.reuse,.plates].contains(self) }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { [.switchMorph,.bend,.parent,.ramp,.seam,.paint,.reuse,.plates].contains(self) }
     static func command(_ prompt:String) -> ActionSpec? {
         let parts = prompt.split(separator:" ",maxSplits:2).map(String.init)
         guard parts.count == 3, let op = allCases.first(where:{ $0.title == parts[0] }) else { return nil }
@@ -79,6 +81,8 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     }
     func prerequisite(in p:Project) -> String? {
         switch self {
+        case .switchMorph:
+            return p.layers.contains { $0.switchChildInterpolation == true || VectorSwitchInterpolation.available($0,in:p) } ? nil : "needs_vector_switch"
         case .rail: return p.layers.lazy.filter { $0.kind == .vector && $0.parentID == nil }.prefix(2).count == 2 ? nil : "needs_particle_pair"
         case .railEdit: return p.layers.contains { $0.kind == .group && $0.tags.contains(CurveParticles.groupTag) } ? nil : "needs_particle_bank"
         case .reuse: return StudioSourceAudit.pairs(in:p).isEmpty ? "needs_leaf_pair" : nil
@@ -120,6 +124,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
     }
 
     private enum Operation {
+        case switchMorph(Bool)
         case rail([String],CurveParticles.Recipe)
         case bend(Int,Bool,Double,Int)
         case ink(Int,[Double],[String])
@@ -182,6 +187,9 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             return (f,l)
         }
         switch self {
+        case .switchMorph:
+            try need(w.count == 1 && ["开启","关闭","on","off"].contains(w[0]))
+            return .switchMorph(w[0] == "开启" || w[0] == "on")
         case .rail,.railEdit:
             let skip = self == .rail ? 1 : 0
             try need(w.count == skip+5 || w.count == skip+6 || w.count == skip+7)
@@ -377,6 +385,15 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         guard let op = try? decode(a) else { return nil }
         let frame:Int
         switch op {
+        case .switchMorph:
+            guard let target = StudioActions.exactLayer(a.target,in:p) else { return nil }
+            let track = target.anim.switchIndex
+            var time = 0.0, value = track.defaultValue
+            for key in track.keys.prefix(128) {
+                if key.value != value && key.time > time && key.time <= p.duration { return (time + key.time) / 2 }
+                time = key.time; value = key.value
+            }
+            return nil
         case .profile(_,let value,_):
             guard let value else { return nil }
             frame = value
@@ -417,6 +434,11 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
             guard t.isFinite, t >= 0, t <= src.duration, prerequisite(in:src) == nil else { throw Problem.missing }
             let report:String
             switch try decode(a) {
+            case .switchMorph(let enabled):
+                let target = try layer(a.target)
+                try VectorSwitchInterpolation.set(target.id,enabled:enabled,in:&draft)
+                report = enabled ? "已启用兼容矢量子画稿的轮廓补间；原子层和切换键未改变" :
+                    "已恢复逐帧保持；原子层和切换键未改变"
             case let .rail(names,recipe):
                 let target = try layer(a.target)
                 let title:String

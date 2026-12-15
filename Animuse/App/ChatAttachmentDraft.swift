@@ -123,6 +123,7 @@ final class ChatAttachmentDraft: ObservableObject {
     private static func filmRequest(_ text: String, preview: Bool) -> Bool {
         let s = FilmAgentStory.routingBrief(text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         guard !s.hasPrefix("视频面捕") else { return false }
+        if DirectorRequest.explicitAgentGoal(text) != nil { return DirectorRequest.agentFilmBrief(text) != nil }
         if DirectorRequest.routes(s) { return true }
         guard !["当前","取消","怎么","如何","撤销","删除","导入","不想","别做","别生成","不要做","不要生成","不要制作"].contains(where:s.contains)
         else { return false }
@@ -152,6 +153,7 @@ final class ChatAttachmentDraft: ObservableObject {
         let kind = items[0].kind
         let preview = info.preview || DirectorRequest.requestsPreviewOnly(info.prompt)
         let film = Self.filmRequest(info.prompt,preview:preview)
+        let filmPrompt = DirectorRequest.agentFilmBrief(info.prompt) ?? info.prompt
         let basketID = filmBasketID
         if continuing != nil && (!film || raw != vm.chatDraft) { return true }
         if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(info.prompt)) && items.contains(where:{ $0.kind == .audio }) {
@@ -162,7 +164,7 @@ final class ChatAttachmentDraft: ObservableObject {
             vm.showToast(ChatAttachment.Issue.document.localizedDescription,error:true); return true
         }
         guard !preview || film else { vm.showToast(ChatAttachment.Issue.preview.localizedDescription,error:true); return true }
-        let seconds = FilmAgentStory.length(DirectorRequest(brief:info.prompt))
+        let seconds = FilmAgentStory.length(DirectorRequest(brief:filmPrompt))
         let epoch = vm.documentEpoch, revision = vm.revision, source = vm.project, position = vm.currentTime
         let planner = vm.effectivePlannerKind
         let draft = vm.chatDraft, importer = self.importer, audioDirectory = ProjectStore.audioDirectory
@@ -171,7 +173,7 @@ final class ChatAttachmentDraft: ObservableObject {
         activity = "正在解析素材"
         defer { if token == nonce { preparation = nil; activity = nil } }
         do {
-            let basket = film ? try ChatAttachment.filmInputs(items,prompt:info.prompt) : items
+            let basket = film ? try ChatAttachment.filmInputs(items,prompt:filmPrompt) : items
             let job = Task.detached(priority:.userInitiated) {
                 try await importer.stage(basket,project:source,time:position,filmSeconds:film ? seconds : nil,audioDirectory:audioDirectory)
             }
@@ -205,8 +207,9 @@ final class ChatAttachmentDraft: ObservableObject {
                 // Keep the basket on failure/preview. The agent owns cancel and
                 // progress while the local import spinner is hidden.
                 activity = nil
-                let request = DirectorRequest(brief:info.prompt,seconds:seconds)
-                request.trace.begin(info.prompt,route:"对话附件")
+                let request = DirectorRequest(brief:filmPrompt,seconds:seconds,
+                                              localOnly:DirectorRequest.requestsLocalOnly(info.prompt))
+                request.trace.begin(filmPrompt,route:"对话附件")
                 await vm.runConversationFilm(request,assets:assets)
                 if vm.documentEpoch == epoch && vm.activeChatSessionID == session && vm.chatDraft.isEmpty { vm.chatDraft = text }
                 return true

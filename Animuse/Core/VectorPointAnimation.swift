@@ -255,7 +255,9 @@ struct VectorPointPose {
     fileprivate let field: CurverField
 
     init?(layer: Layer, pose: Pose) {
-        guard layer.kind == .vector, let base = layer.art, let authored = layer.vectorArt(at: pose.time) else { return nil }
+        let tween = pose.switchDrawings[layer.id]
+        guard layer.kind == .vector, let base = layer.art,
+              let authored = tween ?? layer.vectorArt(at: pose.time) else { return nil }
         let offsets = layer.smartOffsets(in: authored, rotations: pose.dialRotations)
         let nib = SmartPaint(layer,pose.dialRotations).widths(authored)
         corrective = offsets
@@ -2757,6 +2759,7 @@ struct CurverImageGrid {
 
 extension Layer {
     func posedDrawingBounds(_ pose: Pose) -> Rect {
+        if let interpolated = pose.switchDrawings[id] { return interpolated.bounds }
         if hasCurvers || deformsBitmap || (kind == .image && hasPoseOffsets) {
             if kind == .image || kind == .text, let mesh = try? CurverImageGrid(layer:self, pose:pose) {
                 return Rect.bounding(points:mesh.vertices)

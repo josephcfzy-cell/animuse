@@ -386,6 +386,7 @@ enum StudioChatTests {
         try await studioRunCases(viaTools:true)
         try await toolSession26()
         try await animationAgent33()
+        try await agentFilmRouting33()
         try await mediaReviewCases(session:session)
         try await deskController(session:session)
         try await psdDelivery(session:session)

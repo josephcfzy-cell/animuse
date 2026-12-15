@@ -25,4 +25,41 @@ final class VectorAuthoringAcceptanceTests:XCTestCase {
             XCTAssertGreaterThan(pixels[(92*192+96)*4+2],180)
         }
     }
+
+    func testSwitchChildMorphAndEndpointsInMetal() throws {
+        var p = Project(name:"Vector Switch")
+        p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24
+        p.backgroundHex = "#FFFFFF"; p.transparentBackground = false
+        var group = Layer(name:"Mouth",kind:.switchLayer,order:0)
+        func put(_ x:Double,_ name:String,_ order:Int,_ color:String) -> Layer {
+            let art = VectorArt(shapes:[VectorShape(fillHex:color,
+                commands:Shapes.circle(center:Vec2(x,60),r:17))])
+            return Layer(name:name,kind:.vector,parentID:group.id,order:order,art:art,bounds:art.bounds)
+        }
+        let left = put(52,"A",1,"#F05461"), right = put(140,"O",2,"#2446F0")
+        group.childIDs = [left.id,right.id]
+        group.anim.switchIndex.keys = [Keyframe(time:1,value:1)]
+        p.layers = [group,left,right]
+        let legacy = p
+        try VectorSwitchInterpolation.set(group.id,enabled:true,in:&p)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+        let oldRenderer = try XCTUnwrap(Renderer.make()), gpu = try XCTUnwrap(Renderer.make())
+        oldRenderer.prepare(project:legacy); gpu.prepare(project:reopened)
+        func capture(_ renderer:Renderer,_ project:Project,_ t:Double) throws -> [UInt8] {
+            try XCTUnwrap(renderer.renderBGRA(project:project,time:t,width:192,height:128))
+        }
+        func color(_ image:[UInt8],_ x:Int) -> [UInt8] {
+            Array(image[(60*192+x)*4..<(60*192+x)*4+3])
+        }
+        let first = try capture(gpu,reopened,0)
+        XCTAssertEqual(first,try capture(oldRenderer,legacy,0))
+        let hold = try capture(oldRenderer,legacy,0.5)
+        let mid = try capture(gpu,reopened,0.5)
+        XCTAssertEqual(color(hold,96),[255,255,255])
+        XCTAssertEqual(color(mid,52),[255,255,255])
+        XCTAssertGreaterThan(Int(color(mid,96)[2])-Int(color(mid,96)[0]),100)
+        XCTAssertEqual(try capture(gpu,reopened,1),try capture(oldRenderer,legacy,1))
+        XCTAssertEqual(try capture(gpu,reopened,0),first)
+        XCTAssertEqual(try capture(gpu,reopened,0.5),mid)
+    }
 }

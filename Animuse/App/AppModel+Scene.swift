@@ -96,6 +96,16 @@ extension AppModel {
         }
     }
 
+    func setSwitchChildInterpolation(_ id:UUID, enabled:Bool) {
+        do {
+            var draft = project
+            try VectorSwitchInterpolation.set(id,enabled:enabled,in:&draft)
+            try ProjectFile.validate(draft)
+            pause()
+            mutate(label: enabled ? "启用子画稿补间" : "使用逐帧保持", coalesce: 0) { $0 = draft }
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
     func createCurveBank(guide:UUID, artwork:[UUID], recipe:CurveParticles.Recipe) {
         do {
             var draft = project

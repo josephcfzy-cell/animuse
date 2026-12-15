@@ -148,6 +148,59 @@ private final class Agent33Transport: URLProtocol {
 }
 
 extension StudioChatTests {
+    @MainActor static func agentFilmRouting33() async throws {
+        let start = total, failed = failures.count
+        let examples: [(String,String,Bool,Bool)] = [
+            ("Agent：生成一段8秒动画，小狐狸走向森林中的星星","生成一段8秒动画，小狐狸走向森林中的星星",false,false),
+            ("全自动：制作一部有声动画短片，小狐狸寻找星星","制作一部有声动画短片，小狐狸寻找星星",false,false),
+            ("预演：自动制作：做一段8秒动画短片","做一段8秒动画短片",true,false),
+            ("只用本机，Agent：生成一段8秒动画，小猫走进街巷","生成一段8秒动画，小猫走进街巷",false,true),
+            ("Agent：做一段8秒动画短片，使用小米配音，旁白：“找到了”",
+             "做一段8秒动画短片，使用小米配音，旁白：“找到了”",false,false)
+        ]
+        for (typed,expected,preview,local) in examples {
+            let vm = AppModel(), original = vm.project
+            await vm.sendChat(typed)
+            check(vm.conversationFilmRequests.count == 1 && vm.conversationFilmRequests[0].brief == expected &&
+                  vm.conversationFilmRequests[0].localOnly == local && vm.conversationFilmPreviews == [preview],
+                  "exact existing film route preserves preview and offline: \(typed)")
+            check(!vm.chatBusy && vm.project == original && !vm.history.canUndo && vm.exportRequests.isEmpty,
+                  "film handoff does not edit or export while routing")
+        }
+        let paid = try FilmAgentStory.VoicePlan.parse(examples[4].1)
+        check(paid.miMo && paid.line == "找到了","routing preserves the voice request for existing paid confirmation")
+        let safe = [
+            "Agent：让现有角色做一段8秒的动画",
+            "Agent：制作一个点头动画",
+            "Agent：给图层添加标题「生成短片」",
+            "Agent：教我如何制作一段动画短片",
+            "Agent：制作短片，但不要生成",
+            "Agent：导出当前工程的视频",
+            "Agent：制作视频并上传到网站",
+            "Agent：制作一个叫「短片」的角色",
+            "Agent：做一个视频图标",
+            "Agent：生成视频层",
+            "Agent：把参考视频做成画布背景",
+            "Agent：做一个电影里的角色",
+            "Agent：制作一个分镜表",
+            "Agent：制作一个动画短片分镜",
+            "Agent：做一段8秒动画的分镜",
+            "Agent：导演：只生成一份分镜",
+            "Agent: create a short film storyboard"
+        ]
+        for typed in safe {
+            let vm = AppModel(), original = vm.project
+            await vm.sendChat(typed)
+            check(vm.conversationFilmRequests.isEmpty && !DirectorRequest.routes(typed) &&
+                  vm.project == original && vm.exportRequests.isEmpty,"no implicit film: \(typed)")
+        }
+        let busy = AppModel()
+        busy.renderQueue.isRunning = true
+        await busy.sendChat(examples[0].0)
+        check(busy.conversationFilmRequests.isEmpty,"active MP4 queue blocks explicit Agent film before any new work")
+        if failures.count == failed { print("PASS agent film routing: \(total-start) checks; same controller; guarded preview, offline, and paid intent.") }
+    }
+
     @MainActor static func animationAgent33() async throws {
         let totalBefore = total, failedBefore = failures.count
         var baseline = Project(name:"Agent 原生控制")

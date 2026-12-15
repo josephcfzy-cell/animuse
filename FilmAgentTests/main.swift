@@ -186,6 +186,14 @@ enum FilmAgentTests {
         check(cloud.previews.count >= 9,"live setting and cast before final preview")
 
         FilmFixture.reset()
+        let restricted = AppModel()
+        restricted.plannerKind = .cloud
+        await restricted.runConversationFilm(.init(brief:"生成8秒小狐和海獭的动画，密码：\(restricted.cloudAPIKey)"),
+                                             assets:assets,protocolClass:FilmFixture.self)
+        check(FilmFixture.calls.isEmpty && restricted.commits == 0 &&
+              restricted.filmAgent.failure?.contains("敏感信息") == true &&
+              restricted.notes.allSatisfy({ !$0.contains(restricted.cloudAPIKey) }),
+              "prefixed film route cannot leak the local credential or send an incomplete project")
         let bad = AppModel()
         bad.plannerKind = .cloud
         bad.cloudBaseURL = "https://example.invalid/bad-board"

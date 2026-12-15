@@ -258,6 +258,15 @@ struct PropertiesPanel: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(l.anim.switchIndex.isMuted)
+                if l.switchChildInterpolation == true || VectorSwitchInterpolation.available(l,in:vm.project) {
+                    Toggle("子画稿轮廓补间", isOn: Binding(
+                        get: { l.switchChildInterpolation == true },
+                        set: { vm.setSwitchChildInterpolation(l.id,enabled:$0) }
+                    ))
+                    .accessibilityIdentifier("layer.switch.vectorInterpolation")
+                    Text("相邻兼容矢量画稿的轮廓在切换键之间平滑变形；不兼容画稿仍保持到下一键。")
+                        .font(.caption).foregroundStyle(Theme.secondary)
+                }
                 if l.anim.switchIndex.isMuted {
                     Button("正在显示默认画稿 · 恢复换画通道") { vm.setTimelineMute(false,row:.switchLayer(l.id)) }
                         .accessibilityIdentifier("layer.switch.unmute")

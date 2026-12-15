@@ -30,7 +30,51 @@ struct DirectorRequest: Identifiable {
             .replacingOccurrences(of:localPrefix,with:"",options:[.regularExpression,.caseInsensitive])
     }
 
+    /// The same explicit prefixes are recognized in the editor, composer and
+    /// preview UI. An offline prefix does not get lost by using an Agent prefix.
+    static func explicitAgentGoal(_ text:String) -> String? {
+        let s = withoutLocalPrefix(text)
+        for marker in ["agent:", "agent：", "全自动:", "全自动：", "自动制作:", "自动制作："] where s.lowercased().hasPrefix(marker) {
+            return String(s.dropFirst(marker.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    /// Only an unmistakable request for a NEW film may leave the edit-only
+    /// Agent route. Until then the prefix never grants automatic export.
+    static func agentFilmBrief(_ text:String) -> String? {
+        guard let goal = explicitAgentGoal(text), routesUnprefixed(goal) else { return nil }
+        let brief = withoutLocalPrefix(FilmAgentStory.routingBrief(goal)).lowercased()
+        guard !["怎么", "如何", "教程", "取消制作", "别做", "别生成", "不要做", "不要生成", "不要制作",
+                "不想做", "不需要制作", "上传到", "分享给", "对外发布", "how to ", "how do i ",
+                "don't make", "do not make", "upload to ", "send it to ", "publish to "].contains(where:brief.contains)
+        else { return nil }
+        // Titles and later story text are not intent. "做一个叫「短片」
+        // 的角色" must remain a document edit, and a storyboard alone is
+        // not permission to render a movie.
+        var deliverable = String(brief.replacingOccurrences(of:#"“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'"#,with:" ",options:.regularExpression)
+            .prefix(while:{ !"，,。；;\n".contains($0) }))
+        // "把参考视频做成背景" describes an input clip, not a film
+        // output. Inspect the output after a source-led phrase.
+        deliverable = deliverable.replacingOccurrences(of:#"^(?:(?:请你?|帮我|麻烦你?))*?(?:用|参考|根据|按照|把).{0,36}?(?:图|照片|素材|附件|视频|文件).{0,15}?(?:做成|生成|创作|制作|做|拍|出一)"#,
+                                                       with:"",options:.regularExpression)
+        let planningOnly = deliverable.range(of:#"(?:动画|短片|电影|视频|成片)\s*(?:的|之)?\s*(?:分镜|镜头清单|剧本|脚本|大纲|简介|封面|海报)|(?:只|仅|先)\s*(?:要|做|生成|写|制作|提供|看)?\s*(?:一份|一版|一个)?\s*(?:分镜|镜头清单|剧本|脚本|大纲)|\b(?:storyboard|script|outline|shot list|thumbnail|poster)\s+(?:for|of)\b|\b(?:animation|video|film|movie)\s+(?:script|storyboard|shot list|outline|thumbnail|poster)\b"#,
+                                             options:.regularExpression) != nil
+        guard !planningOnly else { return nil }
+        let named = deliverable.range(of:#"(?:短片|电影|视频|成片)(?![里中的]|角色|道具|图层|层|图标|名称|标题|封面|教程|背景)|\b(?:short film|animated short|movie|video)\b(?!\s+(?:prop|layer|icon|title|cover|tutorial|character|background|overlay)\b)"#,
+                                      options:.regularExpression) != nil
+        let explicit = ["导演：","导演:","动画制作：","动画制作:","direct:"].contains(where:brief.hasPrefix)
+        let timed = deliverable.range(of:#"(?:[0-9]{1,3}|[零一二两三四五六七八九十]{1,3})\s*秒(?:钟)?\s*的?\s*(?:2d\s*)?动画|\b[0-9]{1,3}\s*(?:-\s*)?(?:s|seconds?)\s+(?:2d\s+)?animation\b"#,
+                                      options:.regularExpression) != nil
+        return (named || explicit || timed) ? goal : nil
+    }
+
     static func routes(_ text: String) -> Bool {
+        if explicitAgentGoal(text) != nil { return agentFilmBrief(text) != nil }
+        return routesUnprefixed(text)
+    }
+
+    private static func routesUnprefixed(_ text: String) -> Bool {
         let s = withoutLocalPrefix(FilmAgentStory.routingBrief(text)).lowercased()
         if ["导演：", "导演:", "动画制作：", "动画制作:", "direct:"].contains(where:s.hasPrefix) { return true }
         // Current-document commands take precedence. A request for a new film

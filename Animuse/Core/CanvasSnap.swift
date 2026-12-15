@@ -72,7 +72,7 @@ extension CanvasSnap {
         var title: String { self == .xy ? "双轴" : (self == .x ? "仅 X" : "仅 Y") }
     }
     enum PointProblem: LocalizedError {
-        case source, hidden, guide, projection, changed
+        case source, hidden, guide, projection, changed, switchTween
         var errorDescription: String? {
             switch self {
             case .source: return "请选择可编辑的本机矢量层，不能重写工程引用、三维面片、关节补片或布面烘焙。"
@@ -80,6 +80,7 @@ extension CanvasSnap {
             case .guide: return "角度吸附需要同一路径的前一锚点，或笔柄所属的可见锚点；单轴只适用于网格。"
             case .projection: return "无法稳定反算到节点，或重新投影不吻合。请检查机位、跟拍、变形与绑定。"
             case .changed: return "工程、选层或时间已变，请重新拖动节点。"
+            case .switchTween: return "这是两份子画稿的补间预览。请移动到实际切换键，再编辑源画稿的节点。"
             }
         }
     }
@@ -109,6 +110,7 @@ extension CanvasSnap {
         let toWorld: AffineTransform
 
         init(_ layer: Layer, pose: Pose) throws {
+            guard pose.switchDrawings[layer.id] == nil else { throw PointProblem.switchTween }
             let p = pose.project
             guard layer.kind == .vector, layer.jointPatch == nil, layer.pointAnimation?.clothLayout == nil,
                   let art = layer.art, !art.isEmpty, art.shapes.count <= 4096,

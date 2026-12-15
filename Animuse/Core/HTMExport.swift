@@ -67,6 +67,7 @@ public enum HTMExport {
             throw ExactProblem.duration
         }
         guard project.layers.count <= 2_048, project.bones.count <= 2_048 else { throw ExactProblem.complexity }
+        let switching = VectorSwitchInterpolation.sampledIDs(in: project)
         var cost = 1 + project.bones.count * 6
         let limit = 12_000_000 / (count + 1)
         for layer in project.layers {
@@ -86,7 +87,8 @@ public enum HTMExport {
             }
             if let art = layer.art {
                 let hasBrushing = art.hasInk || art.hasLiquidShapes
-                if layer.samplesVectorGeometry || hasBrushing || !layer.maskStencils.isEmpty || !layer.boundBoneIDs.isEmpty {
+                if switching.contains(layer.id) || layer.samplesVectorGeometry || hasBrushing ||
+                    !layer.maskStencils.isEmpty || !layer.boundBoneIDs.isEmpty {
                     for shape in art.shapes {
                         guard shape.commands.count <= limit else { throw ExactProblem.complexity }
                         cost += max(1, shape.commands.count) * (hasBrushing ? 6 : 2)
@@ -139,9 +141,11 @@ public enum HTMExport {
             }
         }
         let stencilIDs = Set(nodes.flatMap { $0.maskStencils.map(\.source) })
+        let switching = VectorSwitchInterpolation.sampledIDs(in: project)
         let sourceSlots = Dictionary(uniqueKeysWithValues: renderables.enumerated().map { ($1.id, $0) })
         var sourceAlpha = [UUID:[Double]]()
         let sampleGeometry = nodes.map { layer in
+            if layer.kind == .vector, layer.art?.isEmpty == false, switching.contains(layer.id) { return true }
             if layer.art?.hasInk == true && layer.boundBoneIDs.isEmpty && !layer.hasPointKeys && !layer.hasCurvers
                 && !layer.hasSmartShapes && !layer.hasPaintKeys && !layer.hasSmartPaint && layer.art?.hasArtTracks != true {
                 return layer.art?.hasAnimatedInk == true
@@ -263,7 +267,8 @@ public enum HTMExport {
                     } else {
                         if ink, composed.shapes.count != liquidArt[l.id]?.shapes.count { return "" }
                         let bytes = pointPaths[i].append(composed, withInk: ink, withPaint: l.hasPaintKeys, order: drawing.order, withDial:l.hasSmartPaint)
-                        if ink || l.art?.hasBucketRegions == true || l.hasPointRig || l.hasCurvers || l.hasPaintKeys || l.hasSmartPaint || l.hasSmartShapes || l.art?.hasArtTracks == true {
+                        if switching.contains(l.id) || ink || l.art?.hasBucketRegions == true || l.hasPointRig ||
+                            l.hasCurvers || l.hasPaintKeys || l.hasSmartPaint || l.hasSmartShapes || l.art?.hasArtTracks == true {
                             guard bytes <= inkBytesRemaining else { return "" }
                             inkBytesRemaining -= bytes
                         }

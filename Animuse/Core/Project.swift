@@ -1314,6 +1314,9 @@ public struct Layer: Codable, Hashable, Identifiable {
     var isolatedGroup: Bool?
     /// Optional child-only ordering, never a change to the group's own slot.
     var childPlaneOrder: ChildPlaneOrder?
+    /// Opt-in geometry morph between compatible direct vector choices. The
+    /// selector itself remains a discrete track, including in old documents.
+    var switchChildInterpolation: Bool?
     var memberMask: MemberMask?
     /// Another renderable layer used as an alpha stencil for this one.
     public var maskLayerID: UUID? {
@@ -3898,6 +3901,9 @@ enum ProjectFile {
         }
         var windows = 0
         for layer in project.layers {
+            if layer.switchChildInterpolation == true && !VectorSwitchInterpolation.ordinary(layer) {
+                throw VectorSwitchInterpolation.Problem.owner
+            }
             if let patch = layer.jointPatch, patch.liveFill == true {
                 windows += 1
                 guard windows <= 128 else { throw JointPatchSpec.Invalid() }

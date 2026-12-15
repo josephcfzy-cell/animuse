@@ -450,7 +450,7 @@ struct ChatView: View {
                     .disabled(vm.filmAgent.isRunning)
             }
             if !compressed, !sending, inputFocused, vm.effectivePlannerKind == .cloud {
-                Text(DirectorRequest.routes(vm.chatDraft)
+                Text(DirectorRequest.routes(StudioReview.request(vm.chatDraft).prompt)
                      ? "云端将收到故事文字和角色描述，可参考本任务近期创作请求。最多 8 次请求，可能计费。"
                      : "同一云端可参考本任务近期创作请求，不会发送完整对话记录。")
                     .font(.caption2).foregroundStyle(Theme.secondary).padding(.horizontal, 8)

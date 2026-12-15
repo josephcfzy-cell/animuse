@@ -190,9 +190,6 @@ extension MohoReader {
         if !(obj["switch_data"] as? String ?? "").isEmpty {
             notes.insert("不访问外部切换表或音轨，只读取工程内已记录的切换键。")
         }
-        if obj["switch_interpolation"] as? Bool == true {
-            notes.insert("切换组按帧保持子层；不还原子层之间的形变插值。")
-        }
         var rows = [MohoSwitch.Entry]()
         if let value = obj["switch_keys"] {
             guard let raw = value as? Obj, raw["type"] as? String == "String",
@@ -213,6 +210,14 @@ extension MohoReader {
         keysLeft -= track.keys.count
         guard keysLeft >= 0 else { throw Problem.limit }
         project.layers[index].anim.switchIndex = track
+        if obj["switch_interpolation"] as? Bool == true {
+            let group = project.layers[index]
+            if VectorSwitchInterpolation.compatibleChildren(group, children.map { project.layers[$0] }) {
+                project.layers[index].switchChildInterpolation = true
+            } else {
+                notes.insert("切换组子画稿不能安全补间，只保留原有切换键。")
+            }
+        }
         if obj["frame_by_frame"] as? Bool == true {
             if children.count <= 500, track.keys.count <= MohoSwitch.maxKeys,
                children.allSatisfy({ project.layers[$0].kind == .vector }) {
@@ -267,7 +272,12 @@ extension MohoWriter {
         obj["frame_by_frame"] = CelExposure.isTrack(layer)
         obj["previewAlignment"] = 0
         obj["switch_data"] = ""
-        obj["switch_interpolation"] = false
+        let interpolation = layer.switchChildInterpolation == true && !list.sampled && !layer.anim.switchIndex.isMuted &&
+            VectorSwitchInterpolation.compatibleChildren(layer, layer.childIDs.compactMap { p.layer($0) })
+        obj["switch_interpolation"] = interpolation
+        if layer.switchChildInterpolation == true && !interpolation {
+            notes.insert("切换组含非整帧键、静音或不兼容画稿，Moho 副本只写入可见切换键。")
+        }
         obj["switch_keys"] = channel("String", [0] + list.rows.map(\.frame), [names[rest]] + values)
         obj["skeleton"] = ["type": "Skeleton", "binding_mode": 1, "bones": [], "bones_groups": []] as Obj
     }

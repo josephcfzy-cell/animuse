@@ -34,6 +34,7 @@ public struct Pose {
     private(set) var stencilOpacity: [UUID: Double] = [:]
     public private(set) var layerOpacity: [UUID: Double] = [:]
     public private(set) var activeChild: [UUID: UUID] = [:]
+    private(set) var switchDrawings: [UUID: VectorArt] = [:]
     // Exact local rotations exposed to the offline FK baker. Factoring
     // rotations back out of a sheared or mirrored world matrix is ambiguous.
     private(set) var chainRotations: [UUID: Double] = [:]
@@ -325,6 +326,7 @@ public struct Pose {
         let rayTime = t
         let frameTime = source.camera.exposureFrameTime
         let held = frameTime.map { source.evaluatingActions(at: $0) }
+        var switchPairs = [VectorSwitchInterpolation.Pair]()
         for (index, layer) in project.layers.enumerated() {
             let pin = layer.holdLocalShutter == true && held != nil
             let t = pin ? (frameTime ?? rayTime) : rayTime
@@ -357,7 +359,16 @@ public struct Pose {
                 let raw = a.switchIndex.isMuted ? a.switchIndex.defaultValue :
                     (smartSwitch[layer.id] ?? a.switchIndex.value(at: layer.stageSwitchTime(at: t))) + (d[.layerSwitch] ?? 0)
                 let i = Int(max(0, min(Double(layer.childIDs.count - 1), raw.rounded())))
-                activeChild[layer.id] = layer.childIDs[i]
+                let chosen = layer.childIDs[i]
+                activeChild[layer.id] = chosen
+                // An action- or smart-bone-owned selector stays discrete.
+                // Interpolating its temporary sampled index would invent keys.
+                if layer.switchChildInterpolation == true, smartSwitch[layer.id] == nil,
+                   d[.layerSwitch] == nil, source.layers.indices.contains(index),
+                   source.layers[index].id == layer.id, source.layers[index].anim.switchIndex == a.switchIndex,
+                   let pair = VectorSwitchInterpolation.pair(layer, track:a.switchIndex, time:t, chosen:chosen) {
+                    switchPairs.append(pair)
+                }
             }
             if layer.kind == .particle, let ps = layer.particle {
                 if let curve = ps.curve {
@@ -413,6 +424,15 @@ public struct Pose {
         // Never compose an ancestor whose own parents were already composed.
         // The result must be independent of source/host layer array order.
         let localTransforms = layerTransform
+        for pair in switchPairs {
+            guard let a = layerIndex[pair.from], let b = layerIndex[pair.to],
+                  let ma = localTransforms[pair.from], let mb = localTransforms[pair.to],
+                  !inactiveRigLayers.contains(pair.from), !inactiveRigLayers.contains(pair.to),
+                  abs((layerOpacity[pair.from] ?? 0) - (layerOpacity[pair.to] ?? 0)) <= 1e-9,
+                  let art = VectorSwitchInterpolation.drawing(from:project.layers[a], to:project.layers[b],
+                                relativeA:ma, relativeB:mb, at:rayTime, phase:pair.phase) else { continue }
+            switchDrawings[pair.from] = art
+        }
         for layer in project.layers where layer.parentID != nil {
             var chain: [AffineTransform] = []
             var seen = Set<UUID>()

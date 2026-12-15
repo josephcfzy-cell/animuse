@@ -893,6 +893,160 @@ private enum BucketSlice {
     }
 }
 
+// MARK: - Switch-layer vector interpolation
+
+/// A switch track always chooses one direct child. Opt-in interpolation only
+/// replaces that child's sampled drawing between two compatible key values.
+enum VectorSwitchInterpolation {
+    static let maxChildren = 64
+    private static let maxShapes = 128
+    private static let maxCommands = 4096
+
+    enum Problem: LocalizedError {
+        case owner, artwork, unchanged
+
+        var errorDescription: String? {
+            switch self {
+            case .owner: return "请选择本地普通切换组，不能使用序列、三维缓存或带换画时钟的组。"
+            case .artwork: return "需要 2–64 份拓扑一致的矢量画稿。请选择按相同顺序排列的子层和路径；不支持将绑定、曲线变形、蒙版、特效或动态画笔插入这类补间。"
+            case .unchanged: return "切换组的补间设置没有变化。"
+            }
+        }
+    }
+
+    struct Pair {
+        let from: UUID
+        let to: UUID
+        let phase: Double
+    }
+
+    static func ordinary(_ layer: Layer) -> Bool {
+        layer.kind == .switchLayer && layer.mediaSamples == nil &&
+        layer.meshStage == nil && layer.stageLane == nil
+    }
+
+    static func available(_ layer: Layer, in project: Project) -> Bool {
+        guard ordinary(layer), (2...maxChildren).contains(layer.childIDs.count),
+              !layer.tags.contains(where: { $0.hasPrefix("animuse:linked:") }),
+              !project.linkedSceneList.contains(where: {
+                  $0.groupID == layer.id || $0.layers.values.contains(layer.id)
+              }) else { return false }
+        return true
+    }
+
+    static func compatibleChildren(_ layer: Layer, _ children: [Layer]) -> Bool {
+        guard ordinary(layer), (2...maxChildren).contains(children.count),
+              children.map(\.id) == layer.childIDs, Set(layer.childIDs).count == children.count,
+              children.allSatisfy({ $0.parentID == layer.id }),
+              let first = children.first.flatMap({ drawing($0, at: 0) }) else { return false }
+        return children.dropFirst().allSatisfy { child in
+            guard let art = drawing(child, at: 0) else { return false }
+            return compatible(first, art)
+        }
+    }
+
+    static func set(_ id: UUID, enabled: Bool, in project: inout Project) throws {
+        guard let i = project.layerIndex(id), ordinary(project.layers[i]) else { throw Problem.owner }
+        let group = project.layers[i]
+        guard !project.linkedSceneList.contains(where: { $0.groupID == id || $0.layers.values.contains(id) })
+        else { throw Problem.owner }
+        guard (group.switchChildInterpolation == true) != enabled else { throw Problem.unchanged }
+        if enabled {
+            guard available(group, in: project),
+                  compatibleChildren(group, group.childIDs.compactMap { project.layer($0) })
+            else { throw Problem.artwork }
+        }
+        project.layers[i].switchChildInterpolation = enabled ? true : nil
+    }
+
+    static func sampledIDs(in project: Project) -> Set<UUID> {
+        Set(project.layers.lazy.filter { $0.switchChildInterpolation == true && ordinary($0) }
+            .flatMap(\.childIDs))
+    }
+
+    static func pair(_ layer: Layer, track: Track, time: Double, chosen: UUID) -> Pair? {
+        guard layer.switchChildInterpolation == true, ordinary(layer),
+              (2...maxChildren).contains(layer.childIDs.count), track.isDiscrete,
+              !track.isMuted, track.modifier == nil, !track.keys.isEmpty, time.isFinite, time > 0,
+              let last = track.keys.last, time < last.time else { return nil }
+        // The implicit setup choice is at time zero. Find the adjacent authored
+        // keys, not any previous sampled frame (export may seek in any order).
+        var lo = 0, hi = track.keys.count
+        while lo < hi {
+            let mid = lo + (hi-lo)/2
+            if track.keys[mid].time <= time { lo = mid+1 } else { hi = mid }
+        }
+        guard lo < track.keys.count else { return nil }
+        let left = lo > 0 ? track.keys[lo-1] : nil
+        let right = track.keys[lo]
+        let start = left?.time ?? 0
+        guard start < time, time < right.time, right.time - start > 1e-9,
+              let a = Int(exactly: left?.value ?? track.defaultValue), layer.childIDs.indices.contains(a),
+              let b = Int(exactly: right.value), layer.childIDs.indices.contains(b),
+              a != b, layer.childIDs[a] == chosen else { return nil }
+        let u = (time - start) / (right.time - start)
+        guard u > 0, u < 1 else { return nil }
+        return Pair(from:chosen, to:layer.childIDs[b], phase:u)
+    }
+
+    private static func drawing(_ layer: Layer, at time: Double) -> VectorArt? {
+        guard layer.kind == .vector, layer.visible, layer.childIDs.isEmpty,
+              layer.stageLane == nil, layer.timelineBlock == nil, layer.pathFollow == nil,
+              layer.planeDistance == nil, layer.jointPatch == nil,
+              layer.boundBoneIDs.isEmpty, !layer.hasPointRig, !layer.hasPoseOffsets,
+              !layer.hasCurvers, !layer.hasVisualEffects, !layer.hasSmartShapes,
+              !layer.hasSmartPaint, !layer.hasPaintKeys, layer.hasDynamicEffects == false,
+              layer.maskLayerID == nil, layer.memberMask == nil, (layer.blendMode ?? .normal) == .normal,
+              layer.pointAnimation?.clothLayout == nil,
+              let art = layer.vectorArt(at: time, samplingPaint: false),
+              (1...maxShapes).contains(art.shapes.count), !art.hasBucketRegions, !art.hasLiquidShapes,
+              !art.hasArtTracks, !art.hasInk else { return nil }
+        var remaining = maxCommands
+        for shape in art.shapes {
+            guard shape.gradient == nil, shape.paintStyle == nil, shape.styleLinks == nil,
+                  !shape.commands.isEmpty else { return nil }
+            remaining -= shape.commands.count
+            guard remaining >= 0 else { return nil }
+        }
+        return art
+    }
+
+    private static func compatible(_ a: VectorArt, _ b: VectorArt) -> Bool {
+        guard a.shapes.count == b.shapes.count else { return false }
+        for (left,right) in zip(a.shapes,b.shapes) {
+            guard left.commands.count == right.commands.count else { return false }
+            for (x,y) in zip(left.commands,right.commands) {
+                switch (x,y) {
+                case (.move, .move), (.line, .line), (.quad, .quad), (.cubic, .cubic), (.close, .close): break
+                default: return false
+                }
+            }
+        }
+        return true
+    }
+
+    static func drawing(from: Layer, to: Layer, relativeA: AffineTransform,
+                        relativeB: AffineTransform, at time: Double, phase: Double) -> VectorArt? {
+        guard phase.isFinite, phase > 0, phase < 1, from.id != to.id,
+              from.parentID != nil, from.parentID == to.parentID,
+              let a = drawing(from, at: time), let b = drawing(to, at: time),
+              compatible(a,b), abs(relativeA.a*relativeA.d - relativeA.b*relativeA.c) > 1e-8
+              else { return nil }
+        // Convert the target into the outgoing child's local space. Shared
+        // parent transforms, camera motion and projection stay outside the
+        // morph so they are composed once, even for hidden parents/rewinds.
+        let target = relativeA.inverted * relativeB
+        let end = b.transformed(by:target)
+        let first = PointEditing.points(in:a).map(\.position)
+        let last = PointEditing.points(in:end).map(\.position)
+        guard first.count == last.count else { return nil }
+        let points = zip(first,last).map { $0.lerp($1,phase) }
+        guard points.allSatisfy(VectorPointAnimation.valid) else { return nil }
+        // Fill/stroke stay on the source choice until the authored switch.
+        return a.replacingPositions(points)
+    }
+}
+
 // MARK: - Live particle banks
 
 extension CurveParticles {

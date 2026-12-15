@@ -238,6 +238,13 @@ extension AppModel {
             let offline = request.localOnly || FilmAgentStory.requiresOffline(brief)
             let localOnly = offline || (assets.actorIDs.isEmpty && FilmAgentStory.requestsEmptyStage(brief))
             usesCloud = !localOnly && effectivePlannerKind == .cloud
+            // Local files and dialogue can be used offline without sending
+            // their contents. Reject secrets before either remote path.
+            if usesCloud || (voicePlan.miMo && !assets.previewOnly) {
+                guard !ChatTaskPrivacy.sensitive(raw,keys:[cloudAPIKey,miMoAPIKey]) else {
+                    throw DirectionFailure("故事或台词中疑似含有密钥、验证码或其他敏感信息，未发往云端。请移除后再试。")
+                }
+            }
             // File/attachment turns never inherit or contribute remote context.
             // Use only the parsed story; voice text and approvals stay separate.
             let history = usesCloud && assets.basketID == nil && assets.source == nil &&

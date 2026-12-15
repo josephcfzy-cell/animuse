@@ -180,7 +180,8 @@ extension AppModel {
             return
         }
 
-        if let goal = AnimationAgent.goal(text) {
+        let agentFilm = DirectorRequest.agentFilmBrief(text)
+        if let goal = AnimationAgent.goal(text), agentFilm == nil {
             answered = true
             guard !localOnly else {
                 if inChat { assistantNote("通用 Agent 目前需要云端工具模型；离线时请使用本地原生指令。") }
@@ -299,16 +300,25 @@ extension AppModel {
         if DirectorRequest.routes(text) {
             answered = true
             guard exportTask == nil, !isRecording else { showToast("请先完成录音或导出。"); return }
-            let previewOnly = input.preview || DirectorRequest.requestsPreviewOnly(text)
-            let voice = FilmAgentStory.hasVoiceRequest(text)
-            if inChat && (!previewOnly || voice) {
+            let filmText = agentFilm ?? text
+            if agentFilm != nil {
+                guard !portableMediaConflict, !inputActive, !baking, !filmAgent.isRunning,
+                      fileDeskSession.active == nil else {
+                    if inChat { assistantNote("请先结束其他编辑、录音或导出。") }
+                    else { showToast("请先结束其他编辑、录音或导出。",error:true) }
+                    return
+                }
+            }
+            let previewOnly = input.preview || DirectorRequest.requestsPreviewOnly(filmText)
+            let voice = FilmAgentStory.hasVoiceRequest(filmText)
+            if inChat && (!previewOnly || voice || agentFilm != nil) {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
-                let request = DirectorRequest(brief:text,localOnly:localOnly,trace:trace)
+                let request = DirectorRequest(brief:filmText,localOnly:localOnly,trace:trace)
                 await runConversationFilm(request,assets:.init(previewOnly:previewOnly,draft:raw))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
                 // The older shot-only editor cannot handle spoken clauses.
-                let brief = voice ? FilmAgentStory.routingBrief(text) : text
+                let brief = voice ? FilmAgentStory.routingBrief(filmText) : filmText
                 let request = DirectorRequest(brief:brief,localOnly:localOnly,trace:trace)
                 if inChat {
                     assistantNote("已打开分镜预演，不会自动渲染。")

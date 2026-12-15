@@ -447,7 +447,10 @@ final class AssetCache {
             layer.isRenderable && (assetIDs?.contains(layer.id) ?? true)
         }
         store.retainOnly(Set(layers.map { $0.id }))
-        pointStore.retainOnly(Set(layers.lazy.filter { $0.samplesVectorGeometry }.map { $0.id }))
+        let switchIDs = VectorSwitchInterpolation.sampledIDs(in: project)
+        pointStore.retainOnly(Set(layers.lazy.filter {
+            $0.samplesVectorGeometry || switchIDs.contains($0.id)
+        }.map { $0.id }))
         effectStore.retainOnly(Set(layers.lazy.filter { $0.hasDynamicEffects }.map { $0.id }))
         var fillIDs = Set<UUID>()
         for item in project.layers {

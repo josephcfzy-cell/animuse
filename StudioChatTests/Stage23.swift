@@ -58,6 +58,35 @@ extension StudioChatTests {
             let prompt = kind.example
             var p = base
             switch kind {
+            case .switchMorph:
+                var group = Layer(name:"口型",kind:.switchLayer,order:0)
+                var first = layer("窄口",1,[shape(Rect(center:Vec2(50,55),size:Vec2(30,20)))])
+                var second = layer("宽口",2,[shape(Rect(center:Vec2(130,55),size:Vec2(60,20)))])
+                first.parentID = group.id; second.parentID = group.id
+                group.childIDs = [first.id,second.id]
+                group.anim.switchIndex.keys = [Keyframe(time:1,value:1)]
+                p.layers = [group,first,second]
+                let vm = AppModel()
+                vm.project = p
+                await vm.sendChat(prompt)
+                guard let firstReview = vm.pendingStudioReview else { check(false,"L01 needs chat review"); continue }
+                check(vm.project == p && firstReview.initialTime == 0.5,"L01 previews actual midpoint, leaves project untouched")
+                vm.finishStudioReview(firstReview,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"L01 cancel leaves original")
+                await vm.sendChat(prompt)
+                guard let secondReview = vm.pendingStudioReview else { check(false,"L01 lost review"); continue }
+                vm.finishStudioReview(secondReview,apply:true)
+                let sampled = Pose(project:vm.project,time:0.5)
+                check(sampled.switchDrawings[first.id]?.bounds.center.x == 90 &&
+                      vm.lastStudioReceipt?.tools == [kind.rawValue],"L01 review changes native geometry")
+                do {
+                    _ = try CanvasSnap.PointStage(first,pose:sampled)
+                    check(false,"L01 tween cannot be edited as one child")
+                } catch CanvasSnap.PointProblem.switchTween { check(true,"L01 edit guard") }
+                vm.undo()
+                check(vm.project == p,"L01 restores old hold in one undo")
+                await vm.sendChat("子画稿补间 口型 关闭")
+                check(vm.pendingStudioReview == nil && vm.project == p,"L01 disabling unchanged mode does not create history")
             case .rail,.railEdit:
                 let guide = VectorShape(fillHex:"#00000000",strokeHex:"#23557A",strokeWidth:2,
                     commands:[.move(Vec2(20,160)),.quad(control:Vec2(180,60),to:Vec2(340,160))])
@@ -174,6 +203,10 @@ extension StudioChatTests {
             let reopened = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(next))
             check(next != p && reopened == next && history.undo(current:next,time:0)?.0 == p,"23 reopen + undo " + prompt)
             switch kind {
+            case .switchMorph:
+                check(next.layers[0].switchChildInterpolation == true &&
+                      next.layers[0].anim == p.layers[0].anim && next.layers.dropFirst() == p.layers.dropFirst(),
+                      "L01 reviewed commit only changes mode")
             case .rail,.railEdit:
                 let bank = next.layers.compactMap { $0.particle?.curve }
                 check(bank.count == 2 && bank.allSatisfy { $0.recipe.interval == (kind == .rail ? 3 : 5) &&
@@ -213,7 +246,7 @@ extension StudioChatTests {
             }
             proven.insert(kind.rawValue)
         }
-        for bad in ["曲线粒子 轨迹 花,花 8 顺序 1 2 随向","曲线粒子 轨迹 花,叶 1 顺序 1 2 随向",
+        for bad in ["子画稿补间 口型","子画稿补间 口型 开启 2","子画稿补间 口型 随机","曲线粒子 轨迹 花,花 8 顺序 1 2 随向","曲线粒子 轨迹 花,叶 1 顺序 1 2 随向",
                     "粒子节拍 轨迹·粒子 12 随机 -1 0 固定","粒子节拍 轨迹·粒子 12 顺序 0 1 固定 2 0,0,nan,0,0,0",
                     "沿线笔压 星 0 1,nan #000000 #121212","网格多钉 星 2 2 2 1,1,1 1,2,3","分段变速 星 0,0 4,0 8,8","区间审片 timeline 0 45 0 空"] {
             check(StudioBatchEdit.command(bad) == nil,"23 reject " + bad)

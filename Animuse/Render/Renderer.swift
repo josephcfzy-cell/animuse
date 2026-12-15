@@ -43,7 +43,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             return warped
         }
-        guard layer.samplesVectorGeometry else {
+        guard layer.samplesVectorGeometry || pose.switchDrawings[layer.id] != nil else {
             let asset = cache.asset(for: layer.id)
             if asset == nil && layer.art?.hasLiquidShapes == true { failedPointFrame = true }
             return asset

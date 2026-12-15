@@ -26,6 +26,7 @@ enum PlannerKind { case builtin, cloud }
     var selection: Selection = .none, selectedKeys = Set<TimelineKey>(), selectedPoint: Int?
     var history = History(), note = "", briefs = [String](), films = [Project]()
     var failSave = false
+    var lastFilmWasLocal = false
     func pause() {}
     func fitView() {}
     func attachAudioPlayer() { speakerChanges += 1 }
@@ -45,6 +46,7 @@ enum PlannerKind { case builtin, cloud }
         var committed = false
         defer { assets.finish?(committed) }
         briefs.append(request.brief)
+        lastFilmWasLocal = request.localOnly
         do {
             let story = try FilmAgentStory.local(request.brief,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
             let seconds = FilmAgentStory.length(request)

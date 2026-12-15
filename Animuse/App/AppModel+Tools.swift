@@ -248,7 +248,8 @@ extension AppModel {
     // MARK: - Point editing
 
     var editableArt: VectorArt? {
-        guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art else { return nil }
+        guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art,
+              pose.switchDrawings[id] == nil else { return nil }
         if usePointGuide || l.hasPointRig || l.hasPointKeys || l.hasSmartShapes || l.hasCurvers || art.hasLiquidShapes || art.hasInk || art.hasPointLabels { return VectorPointPose(layer: l, pose: pose)?.canvas }
         return art
     }
@@ -266,6 +267,10 @@ extension AppModel {
         selectedPoint = nil
         pointGrabOffset = .zero
         guard case .layer(let id) = selection, let l = project.layer(id), l.kind == .vector, let art = l.art else { return }
+        guard pose.switchDrawings[id] == nil else {
+            showToast(CanvasSnap.PointProblem.switchTween.localizedDescription,error:true)
+            return
+        }
         if usePointGuide {
             do {
                 let stage = try CanvasSnap.PointStage(l,pose:pose)
@@ -347,6 +352,9 @@ extension AppModel {
     }
 
     private func movePointEdit(to world: Vec2) {
+        if case .layer(let id) = selection, pose.switchDrawings[id] != nil {
+            selectedPoint = nil; pointSnapDrag = nil; return
+        }
         if pointSnapDrag != nil || usePointGuide {
             do { try pointSnapDrag?.move(world) }
             catch { pointSnapDrag = nil; selectedPoint = nil; showToast(error.localizedDescription,error:true) }

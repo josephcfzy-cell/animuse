@@ -67,7 +67,11 @@ import Foundation
         check(await send(film) && vm.briefs.isEmpty && !draft.isEmpty,"blocked while waiting for handoff")
         vm.pendingStudioHandoff = nil
         check(await send("预演：移动角色") && vm.project == initial && vm.briefs.isEmpty,"unsupported preview cannot mutate")
-        check(await send("做一段6秒动画短片，不要导出") && vm.project == initial && !draft.isEmpty && vm.films.count == 1,"scenic preview only")
+        check(await send("预演：只用本机，Agent：做一段6秒动画短片，不要导出") &&
+              vm.project == initial && !draft.isEmpty && vm.films.count == 1 && vm.lastFilmWasLocal &&
+              vm.briefs.last == "做一段6秒动画短片，不要导出" && vm.films[0].layers.contains(where:{
+                  $0.name.hasPrefix("对话背景")
+              }),"prefixed scenic preview uses its attachment offline without mutating the current document")
         draft.reset()
         await load([picture,first,video,audio])
         check(draft.items.count == 4 && vm.project == initial,"mixed basket")

@@ -158,6 +158,7 @@ struct StudioDeviceBrief {
         ("镜头 摄影机 相机 camera","camera_move camera3d rack_focus"),
         ("景深 移焦 焦距 对焦 多平面 按真实距离排序 按深度排序 按图层顺序排序 跟随工程排序 focus","multiplane plane_depth rack_focus"),
         ("曲线粒子 粒子节拍 沿线粒子 粒子错帧 particle emitter","curve_particles curve_particles_edit"),
+        ("子画稿补间 切换组补间 同拓扑口型 子层插值","switch_interpolate"),
         ("辅助线 路径 轨迹 guide path","guide_line follow_path"),
         ("曝光表 摄影表 二拍 拍二 画格 逐帧 sheet cel","cel_layer x_sheet copy_sheet expose_drawing cel_stamp cel_move"),
         ("液态 液体 布尔 裁剪保留笔触 保留笔触裁剪 clip_ink liquid","liquid_shape liquid_move liquid_polygon"),
