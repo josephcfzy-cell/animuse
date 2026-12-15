@@ -1,6 +1,11 @@
 name: Fast Debug IPA
 
 on:
+  workflow_call:
+    inputs:
+      clean:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       clean:

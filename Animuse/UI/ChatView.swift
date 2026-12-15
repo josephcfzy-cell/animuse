@@ -6,6 +6,7 @@ import AVKit
 struct ChatView: View {
     @EnvironmentObject var vm: AppModel
     @StateObject private var voice = VoiceInput()
+    @AppStorage(PhoneLiveConfig.storageKey) private var phoneConfig = Data()
     @StateObject private var attachments = ChatAttachmentDraft()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -76,7 +77,7 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .tint(Theme.accent)
+        .tint((try? PhoneLiveConfig.decode(phoneConfig))?.accentHex.map { Color(hexString: $0) } ?? Theme.accent)
         .background(Theme.background.ignoresSafeArea())
         .onAppear {
             vm.logLaunchOnce()
@@ -819,6 +820,12 @@ struct ChatSettingsSheet: View {
                     Button { vm.pendingAfterSettings = "history"; dismiss() } label: {
                         Label("对话历史", systemImage: "bubble.left.and.bubble.right")
                     }
+                    NavigationLink {
+                        PhoneDeveloperConsole().environmentObject(vm)
+                    } label: {
+                        Label("开发调试", systemImage: "hammer")
+                    }
+                    .accessibilityIdentifier("developer.open")
                     Button { vm.pendingAfterSettings = "log"; dismiss() } label: {
                         Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                     }

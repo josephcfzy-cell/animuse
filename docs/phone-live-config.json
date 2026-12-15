@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "accentHex": "#5AC8FA",
+  "brushColor": "#FF9F0A",
+  "brushWidth": 16,
+  "onionFrames": 2,
+  "onionOpacity": 0.35,
+  "showBones": true,
+  "onionSkin": false,
+  "suggestions": [
+    "让角色挥挥手",
+    "工具清单"
+  ]
+}

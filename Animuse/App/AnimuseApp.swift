@@ -19,6 +19,7 @@ struct AnimuseApp: App {
 /// One AppModel per window so several documents can be open at once (iPad Stage Manager / Split View).
 struct WindowRoot: View {
     @StateObject private var model: AppModel
+    @AppStorage(PhoneLiveConfig.storageKey) private var liveConfig = Data()
     @Environment(\.scenePhase) private var scenePhase
 
     init(docID: String?) {
@@ -36,11 +37,16 @@ struct WindowRoot: View {
                 model.loadDesk(restoreLayout:false)
             }
             .onAppear {
+                PhoneCrashReporter.shared.start()
+                if let config = try? PhoneLiveConfig.decode(liveConfig) { config.apply(to: model) }
                 let session = AVAudioSession.sharedInstance()
                 // Opening another window must not interrupt an active recording.
                 if !AudioCaptureSession.isActive, session.category != .playback, session.category != .record, session.category != .playAndRecord {
                     try? session.setCategory(.playback, mode: .default)
                 }
+            }
+            .onChange(of: liveConfig) { _, data in
+                if let config = try? PhoneLiveConfig.decode(data) { config.apply(to: model) }
             }
             .onDisappear {
                 model.endMediaWatch()
