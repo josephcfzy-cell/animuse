@@ -68,7 +68,7 @@ enum StudioSuite {
         case "ink_clear": return [.from]
         case "mesh_create": return [.from, .to, .x, .y, .rotate, .size, .value]
         case "mesh_adjust": return [.value]
-        case "cage_topology": return "创建自定义三角拓扑 · \(fallback) 个控制点"
+        case "cage_topology": return []
         case "local_pin":
             return mode == "move" ? [.x,.y] : mode == "radius" ? [.value] : [.x,.y,.value]
         case "vector_bucket", "vector_trim": return [.x, .y, .value]
@@ -459,6 +459,7 @@ enum StudioSuite {
         case "mesh_adjust" where a.shape == "projectcamera":
             return a.value == 0 ? "恢复独立模型相机，重新生成投影" : "工程机位逐帧取样 · 半径比 \(a.value) · 改机位后需重采样"
         case "mesh_adjust": return "\(a.shape) → \(a.value) · 重新生成本机投影"
+        case "cage_topology": return "创建自定义三角拓扑 · \(fallback) 个控制点"
         case "cast_demo": return "合成排练：\(a.switchTo) · \(fallback) 个动作键，不采集声音或人脸"
         case "shape_stack":
             if a.shape == "removeKey" { return "删除该时刻的整层形状排序键，其他时间不变" }

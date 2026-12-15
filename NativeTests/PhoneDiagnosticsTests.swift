@@ -299,7 +299,7 @@ final class PhoneDiagnosticsTests: XCTestCase {
         XCTAssertEqual(AnimationAgent.goal("全自动: 跳舞"), "跳舞")
         XCTAssertNil(AnimationAgent.goal("普通对话"))
         var stage = AnimationAgent.Stage(project:Project(name:"Agent"),goal:"设置红色背景",at:0)
-        let action = try StudioToolCall(id:"a",name:"apply_edit",arguments:["action_json":#"{"preset":"background","color":"#FF0000"}"#])
+        let action = try StudioToolCall(id:"a",name:"apply_edit",arguments:["action_json":##"{"preset":"background","color":"#FF0000"}"##])
         XCTAssertNil(stage.prepare(action))
         let inspect = try StudioToolCall(id:"b",name:"inspect_project",arguments:["kind":"scene","page":1])
         XCTAssertEqual(stage.read(inspect)["ok"] as? Bool,true)

@@ -899,7 +899,7 @@ extension VectorAuthoring {
         var bySlot = [Int:[Double]]()
         for cut in cuts {
             guard source.commands.indices.contains(cut.slot),cut.slot > 0,
-                  cut.t.isFinite,cut.t > 0,cut.t < 1,
+                  cut.t.isFinite, (cut.t > 0), (cut.t < 1),
                   cut.t > (bySlot[cut.slot]?.last ?? 0) else { throw Problem.input }
             bySlot[cut.slot,default:[]].append(cut.t)
         }
