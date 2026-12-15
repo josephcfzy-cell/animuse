@@ -679,7 +679,9 @@ extension VectorArt {
             }
             guard case .move? = path.first else { throw VectorPointError.topology }
             if role == .divider {
-                guard path.count == 2, case .line = path[1] else { throw VectorPointError.topology }
+                guard (2...130).contains(path.count), path.dropFirst().allSatisfy({
+                    if case .line = $0 { return true }; return false
+                }) else { throw VectorPointError.topology }
             } else {
                 guard (4...130).contains(path.count), path.last == .close else { throw VectorPointError.topology }
                 for c in path.dropFirst().dropLast() {
@@ -694,6 +696,27 @@ extension VectorArt {
         else { throw VectorPointError.topology }
     }
 
+    /// A segmented straight divider is still one directed finite line.
+    /// Animated folds, reversals or zero-length segments hide the live fill,
+    /// rather than silently replacing the authored line with its chord.
+    static func bucketDividerAxis(_ path:[PathCommand]) -> (Vec2,Vec2)? {
+        guard (2...130).contains(path.count),case .move(let a)? = path.first,
+              case .line(let b)? = path.last,
+              VectorPointAnimation.valid(a),VectorPointAnimation.valid(b) else { return nil }
+        let delta = b-a, length = delta.length
+        guard length > 1e-7 else { return nil }
+        let axis = delta/length, normal = Vec2(-axis.y,axis.x)
+        var previous = 0.0
+        for command in path.dropFirst() {
+            guard case .line(let q) = command,VectorPointAnimation.valid(q) else { return nil }
+            let along = (q-a).dot(axis)
+            guard abs((q-a).dot(normal)) <= 1e-7,along-previous > 1e-7,
+                  along <= length+1e-7 else { return nil }
+            previous = along
+        }
+        return (a,b)
+    }
+
     /// Called *after* sampling point animation/rigging. An open, tangent or
     /// ambiguous region is empty for this pose, never frozen or flood-filled.
     /// Strip the tags in the display copy to avoid applying the operator twice.
@@ -701,10 +724,12 @@ extension VectorArt {
         guard hasBucketRegions else { return self }
         try validateBucketRegions()
         guard let rim = shapes.first(where: { $0.bucketRole == .rim }),
-              let divider = shapes.first(where: { $0.bucketRole == .divider }),
-              case .move(let a) = divider.commands[0], case .line(let b) = divider.commands[1]
+              let divider = shapes.first(where: { $0.bucketRole == .divider })
         else { throw VectorPointError.topology }
-        let paths = BucketSlice.solve(rim.commands, from:a, to:b)
+        let paths: [BucketRole:[PathCommand]]
+        if let (a,b) = Self.bucketDividerAxis(divider.commands) {
+            paths = BucketSlice.solve(rim.commands,from:a,to:b)
+        } else { paths = [:] }
         var result = self
         for i in shapes.indices {
             guard let role = shapes[i].bucketRole else { continue }
@@ -715,8 +740,9 @@ extension VectorArt {
     }
 }
 
-/// Conservative domain: one simple convex Bézier control polygon and a
-/// single directed straight line crossing its perimeter twice. Split only
+/// Conservative domain: one convex Bézier control polygon OR a simple
+/// straight-sided concave polygon, and a directed straight divider crossing
+/// its perimeter twice. Split only
 /// for display, in parameter space, so cubic handles survive every frame.
 private enum BucketSlice {
     private struct Piece {
@@ -765,6 +791,39 @@ private enum BucketSlice {
         return abs(abs(turn) - 2 * Double.pi) < 1e-6
     }
 
+    /// Nonconvex straight-sided rims may be supported without assuming that
+    /// a nonconvex Bezier control polygon certifies a simple curved boundary.
+    /// Reject non-adjacent touching/overlapping edges and adjacent reversals.
+    private static func simplePolygon(_ vertices:[Vec2]) -> Bool {
+        let n = vertices.count, epsilon = 1e-7
+        guard (3...130).contains(n) else { return false }
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        var area = 0.0
+        for i in vertices.indices {
+            let a = vertices[i], b = vertices[(i+1)%n], c = vertices[(i+2)%n]
+            let ab = b-a, bc = c-b
+            guard ab.length > epsilon else { return false }
+            if abs(cross(ab,bc)) <= epsilon*max(ab.length,bc.length), ab.dot(bc) <= 0 {
+                return false
+            }
+            area += cross(a-vertices[0],b-vertices[0])
+        }
+        guard area.isFinite,abs(area) > epsilon else { return false }
+        for i in vertices.indices {
+            let a = vertices[i], b = vertices[(i+1)%n], d = b-a
+            for j in (i+1)..<n {
+                if j == i+1 || (i == 0 && j == n-1) { continue }
+                let c = vertices[j], e = vertices[(j+1)%n], v = e-c
+                if a.distanceToSegment(c,e) <= epsilon || b.distanceToSegment(c,e) <= epsilon ||
+                    c.distanceToSegment(a,b) <= epsilon || e.distanceToSegment(a,b) <= epsilon { return false }
+                let ca = cross(d,c-a), ea = cross(d,e-a)
+                let ac = cross(v,a-c), bc = cross(v,b-c)
+                if (ca > 0) != (ea > 0), (ac > 0) != (bc > 0) { return false }
+            }
+        }
+        return true
+    }
+
     static func solve(_ path:[PathCommand], from a:Vec2, to b:Vec2) -> [BucketRole:[PathCommand]] {
         let delta = b-a, length = delta.length, epsilon = 1e-7
         guard VectorPointAnimation.valid(a), VectorPointAnimation.valid(b), length > epsilon,
@@ -781,7 +840,8 @@ private enum BucketSlice {
             previous = segment.end
         }
         if let last = hull.last, last.distance(to:origin) <= epsilon { hull.removeLast() }
-        guard convex(hull) else { return [:] }
+        let straight = segments.allSatisfy { $0.controls.isEmpty }
+        guard convex(hull) || (straight && simplePolygon(hull)) else { return [:] }
 
         var runs = [(piece:Piece, positive:Bool)]()
         // Subdivide only where the control distances straddle zero. A curve

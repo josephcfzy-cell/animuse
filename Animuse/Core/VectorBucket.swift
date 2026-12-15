@@ -25,7 +25,7 @@ enum VectorBucket {
         case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked
         var errorDescription: String? {
             switch self {
-            case .linked: return "联动填色需要同层一条无填充的凸轮廓和一条穿过它的直线，两者均为普通描边。带节点动画时不能固定填色。"
+            case .linked: return "联动填色需要同层无填充的凸曲线或简单直边凹轮廓，以及恰好两次穿过它的直线（可由共线线段组成）。两者均为普通描边。带节点动画时不能固定填色。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
             case .seed: return "请点选远离边线的区域内部。"
@@ -246,9 +246,7 @@ enum VectorBucket {
             art.shapes[1-rim].bucketRole = .divider
         }
         guard let index = art.shapes.firstIndex(where:{ $0.bucketRole == .divider }),
-              sample.shapes[index].commands.count == 2,
-              case .move(let start) = sample.shapes[index].commands[0],
-              case .line(let end) = sample.shapes[index].commands[1]
+              let (start,end) = VectorArt.bucketDividerAxis(sample.shapes[index].commands)
         else { throw Problem.linked }
         let d = end-start
         let sign = (seed-start).dot(Vec2(-d.y,d.x))

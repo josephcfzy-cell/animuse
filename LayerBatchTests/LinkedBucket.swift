@@ -159,6 +159,31 @@ func linkedBucketTests28() throws {
         try VectorBucket.apply(layerID:uid,seed:Vec2(40,70),gap:0,color:amber,mode:.linked,in:&q)
         check(try VectorBucket.sample(layerID:uid,seed:Vec2(40,70),time:0,in:q).color == amber)
     }
+    // Nonconvex straight-sided L outline and an animated multi-segment
+    // divider. A folded divider must disappear and recover, never leak.
+    let concave = outline([.move(Vec2(20,20)),.line(Vec2(110,20)),.line(Vec2(110,55)),
+                           .line(Vec2(65,55)),.line(Vec2(65,120)),.line(Vec2(20,120)),.close])
+    let segmented = outline([.move(Vec2(45,0)),.line(Vec2(45,65)),.line(Vec2(45,145))])
+    var concaveScene = scene([concave,segmented])
+    let cid = concaveScene.layers[0].id
+    _ = try VectorBucket.apply(layerID:cid,seed:Vec2(30,80),gap:0,color:amber,mode:.linked,in:&concaveScene)
+    _ = try VectorBucket.apply(layerID:cid,seed:Vec2(55,80),gap:0,color:blue,mode:.linked,in:&concaveScene)
+    check(try VectorBucket.sample(layerID:cid,seed:Vec2(30,80),time:0,in:concaveScene).color == amber)
+    check(try VectorBucket.sample(layerID:cid,seed:Vec2(55,80),time:0,in:concaveScene).color == blue)
+    let dividerSlot = concaveScene.layers[0].art!.shapes.firstIndex { $0.bucketRole == .divider }!
+    try PointGroupEdit.apply(layerID:cid,shape:dividerSlot,anchors:[],operation:.affine(scale:Vec2(1,1),rotation:0,
+        shear:.zero,offset:Vec2(8,0)),time:1,keyed:true,in:&concaveScene)
+    check(try VectorBucket.sample(layerID:cid,seed:Vec2(48,80),time:1,in:concaveScene).color == amber)
+    let beforeFold = concaveScene
+    try concaveScene.layers[0].keyPoint(PointRef(shape:dividerSlot,command:1,role:.anchor),to:Vec2(57,65),at:1)
+    let hidden = try concaveScene.layers[0].vectorArt(at:1)!.resolvingBucketRegions()
+    check(hidden.shapes.prefix(2).allSatisfy { $0.commands.isEmpty },"folded divider hides both paint slots")
+    check(try ProjectFile.decode(JSONEncoder().encode(concaveScene)) == concaveScene)
+    check(try beforeFold.layers[0].vectorArt(at:1)!.resolvingBucketRegions().shapes.prefix(2).allSatisfy { !$0.commands.isEmpty })
+    var bow = scene([outline([.move(Vec2(20,20)),.line(Vec2(100,100)),.line(Vec2(20,100)),.line(Vec2(100,20)),.close]),segmented])
+    let oldBow = bow
+    reject { _ = try VectorBucket.apply(layerID:oldBow.layers[0].id,seed:Vec2(30,70),gap:0,color:amber,mode:.linked,in:&bow) }
+    check(bow == oldBow,"self-intersection rejected atomically")
     print("PASS D15 live fills: \(checks-before) checks, 25 native + SVG samples, both sides, static bake, 9 px movement, reorder, archive, undo and atomic refusals")
 }
 try linkedBucketTests28()
