@@ -21,7 +21,8 @@ do {
     var project = Project(name:"Compound clip")
     project.layers = [l]
     try ProjectFile.validate(project)
-    precondition(try ProjectFile.decode(JSONEncoder().encode(project)) == project)
+    let decoded = try ProjectFile.decode(JSONEncoder().encode(project))
+    precondition(decoded == project)
 }
 let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)

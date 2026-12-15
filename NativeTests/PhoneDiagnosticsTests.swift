@@ -4,6 +4,25 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testAgentInspectsLiquidBlock() throws {
+        let base = VectorShape(fillHex:"#FFFF00",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:100,maxY:100)))
+        let art = VectorArt(shapes:[base])
+        var l = Layer(name:"Base",kind:.vector,art:art,bounds:art.bounds)
+        try l.appendLiquidPath("M0,0 L100,0 L100,100 L0,100 Z",fill:"#FF0000",operation:.subtract)
+        var project = Project(name:"Liquid sample"); project.layers = [l]; project.duration = 2
+        try project.layers[0].moveLiquidShape(at:1,by:Vec2(150,0),time:1)
+        var stage = AnimationAgent.Stage(project:project,goal:"检查相减结果",at:0)
+        let first = try StudioToolCall(id:"liquid0",name:"inspect_liquid",
+            arguments:["target":"Base","shape":1,"time":0])
+        let later = try StudioToolCall(id:"liquid1",name:"inspect_liquid",
+            arguments:["target":"Base","shape":1,"time":1])
+        let a = stage.read(first), b = stage.read(later)
+        XCTAssertEqual(a["resolved_nonempty_shapes"] as? Int,0)
+        XCTAssertEqual(b["resolved_nonempty_shapes"] as? Int,1)
+        XCTAssertEqual(b["operation"] as? String,"subtract")
+        XCTAssertEqual(stage.draft,project)
+    }
+
     func testAgentCreatesCompoundLiquidPath() throws {
         var project = Project(name:"Compound clip")
         let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFF00",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:160,maxY:160)))])
