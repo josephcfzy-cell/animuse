@@ -107,6 +107,24 @@ let perspectiveSaved = perspectiveGroup
 reject { _ = try PointGroupEdit.apply(layerID:layerID,shape:-1,anchors:[0,1],operation:.perspective(corners:[groupCorners[0],groupCorners[2],groupCorners[1],groupCorners[3]]),time:1,keyed:true,in:&perspectiveGroup) }
 check(perspectiveGroup == perspectiveSaved)
 check(try ProjectFile.decode(JSONEncoder().encode(perspectiveGroup)) == perspectiveGroup)
+// Partial cross-shape selection: a corner and a cubic seam, with its
+// duplicate closing point and outgoing handle. Other nodes stay fixed.
+var mixedAnchors = project
+let partialIDs = [PointGroupEdit.anchorCode(shape:0,command:1)!,PointGroupEdit.anchorCode(shape:1,command:0)!]
+let partialMove = PointGroupEdit.Operation.affine(scale:Vec2(1,1),rotation:0,shear:.zero,offset:Vec2(12,-8))
+check(try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:partialIDs,operation:partialMove,time:1,keyed:true,in:&mixedAnchors) > 0)
+let mixedArt = mixedAnchors.layer(layer.id)!.vectorArt(at:1)!
+equal(pos(mixedArt,0,1),pos(art,0,1)+Vec2(12,-8))
+equal(pos(mixedArt,0,0),pos(art,0,0))
+equal(pos(mixedArt,1,0),pos(art,1,0)+Vec2(12,-8))
+equal(pos(mixedArt,1,4),pos(mixedArt,1,0))
+equal(pos(mixedArt,1,1,.controlOut),pos(art,1,1,.controlOut)+Vec2(12,-8))
+equal(pos(mixedArt,1,1,.controlIn),pos(art,1,1,.controlIn))
+check(mixedArt.shapes[2] == witness)
+let mixedSaved = mixedAnchors
+reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-2,anchors:[Int.max],operation:partialMove,time:1,keyed:true,in:&mixedAnchors) }
+check(mixedAnchors == mixedSaved)
+check(try ProjectFile.decode(JSONEncoder().encode(mixedAnchors)) == mixedAnchors)
 let out = URL(fileURLWithPath: CommandLine.arguments[1],isDirectory:true)
 try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
 let pack = out.appendingPathComponent("Point-Group.animuse-pack")

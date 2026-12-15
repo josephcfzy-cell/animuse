@@ -26,8 +26,18 @@ enum PointGroupEdit {
     }
 
     static func anchorList(_ art: VectorArt, shape: Int) -> [ArtPoint] {
-        guard shape == -1 || art.shapes.indices.contains(shape) else { return [] }
-        return PointEditing.points(in: art).filter { (shape == -1 || $0.ref.shape == shape) && $0.ref.role == .anchor }
+        guard shape == -2 || shape == -1 || art.shapes.indices.contains(shape) else { return [] }
+        return PointEditing.points(in: art).filter { (shape < 0 || $0.ref.shape == shape) && $0.ref.role == .anchor }
+    }
+
+    // Stable within one topology, never a flattened point-list index.
+    // 16-bit command field and 14-bit shape field fit on all supported hosts.
+    static func anchorCode(_ ref:PointRef) -> Int {
+        ref.shape * 65536 + ref.command
+    }
+    static func anchorCode(shape:Int, command:Int) -> Int? {
+        guard (0...16383).contains(shape),(0...65535).contains(command) else { return nil }
+        return shape * 65536 + command
     }
 
     /// Explicit rectangle, never an empty list: [] in apply means ALL.
@@ -45,8 +55,8 @@ enum PointGroupEdit {
     @discardableResult
     static func apply(layerID: UUID, shape: Int, anchors: [Int], operation: Operation,
                       time: Double, keyed: Bool, in project: inout Project) throws -> Int {
-        if shape == -1 {
-            return try acrossShapes(layerID:layerID, shapes:anchors, operation:operation,
+        if shape == -1 || shape == -2 {
+            return try acrossShapes(layerID:layerID, shapes:anchors, individual:shape == -2, operation:operation,
                                     time:time,keyed:keyed,in:&project)
         }
         guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
@@ -266,7 +276,7 @@ enum PointGroupEdit {
     /// Transform complete selected shapes in one shared coordinate frame.
     /// Perspective uses a single homography and an exact common subdivision
     /// of the setup drawing and historical keys. No intermediate edit commits.
-    private static func acrossShapes(layerID:UUID, shapes:[Int], operation:Operation,
+    private static func acrossShapes(layerID:UUID, shapes:[Int], individual:Bool, operation:Operation,
                                      time:Double, keyed:Bool, in project:inout Project) throws -> Int {
         guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
               let base = project.layers[idx].art, !base.isEmpty else { throw Problem.selection }
@@ -280,10 +290,10 @@ enum PointGroupEdit {
               current.pointTopology == base.pointTopology else { throw VectorPointError.topology }
         guard shapes.count <= 4096, Set(shapes).count == shapes.count else { throw Problem.selection }
         let all = Set(current.shapes.indices)
-        let selected = shapes.isEmpty ? all : Set(shapes)
+        let selected = individual || shapes.isEmpty ? all : Set(shapes)
         guard !selected.isEmpty,selected.isSubset(of:all) else { throw Problem.selection }
-        // A subset may share a welded junction with an unselected shape.
-        guard selected == all || !current.hasPointLabels else { throw Problem.refinement }
+        // Whole-shape subset retains its earlier conservative boundary rule.
+        guard individual || selected == all || !current.hasPointLabels else { throw Problem.refinement }
         var budget = 4096
         for item in current.shapes {
             for command in item.commands {
@@ -297,7 +307,50 @@ enum PointGroupEdit {
             }
         }
         let points = PointEditing.points(in:current)
-        let anchors = points.filter { selected.contains($0.ref.shape) && $0.ref.role == .anchor }
+        let available = points.filter { $0.ref.role == .anchor }
+        let validCodes = Set(available.map { anchorCode($0.ref) })
+        var chosen = individual && !shapes.isEmpty ? Set(shapes) :
+            Set(available.filter { selected.contains($0.ref.shape) }.map { anchorCode($0.ref) })
+        guard !chosen.isEmpty,chosen.isSubset(of:validCodes) else { throw Problem.selection }
+
+        // Expand closed-curve duplicate endpoints and explicit welds as a
+        // single graph. Handles follow their owner. A junction is never
+        // projected twice, even if selected through several linked shapes.
+        if individual {
+            var neighbors = [Int:Set<Int>]()
+            func join(_ a:Int,_ b:Int) {
+                neighbors[a,default:[]].insert(b)
+                neighbors[b,default:[]].insert(a)
+            }
+            var leaders = [Int:Int]()
+            for i in current.shapes.indices {
+                let item = current.shapes[i]
+                var first:Int?
+                for j in item.commands.indices {
+                    if case .move = item.commands[j] { first = j }
+                    if case .close = item.commands[j], let k = first,j > k+1,
+                       let a = item.commands[k].endPoint,let b = item.commands[j-1].endPoint,
+                       a.distance(to:b) < 1e-7 {
+                        join(i*65536+k,i*65536+j-1)
+                    }
+                    if let label = item.pointJunctions?[j] {
+                        let code = i*65536+j
+                        guard validCodes.contains(code) else { throw Problem.refinement }
+                        if let previous = leaders[label] { join(previous,code) }
+                        else { leaders[label] = code }
+                    }
+                }
+            }
+            var queue = Array(chosen)
+            var cursor = 0
+            while cursor < queue.count {
+                let code = queue[cursor]; cursor += 1
+                for next in neighbors[code] ?? [] where chosen.insert(next).inserted {
+                    queue.append(next)
+                }
+            }
+        }
+        let anchors = available.filter { chosen.contains(anchorCode($0.ref)) }
         guard let left = anchors.map(\.position.x).min(), let right = anchors.map(\.position.x).max(),
               let top = anchors.map(\.position.y).min(), let bottom = anchors.map(\.position.y).max()
         else { throw Problem.selection }
@@ -324,10 +377,11 @@ enum PointGroupEdit {
             transform = { try map.project(unit($0)) }
             // Every selected curve uses the SAME source bounds; separate
             // per-shape homographies would destroy their relative position.
-            for i in selected.sorted() {
+            for i in Set(anchors.map { $0.ref.shape }).sorted() {
                 let commands = current.shapes[i].commands
                 var edits = [Int:[Piece]]()
-                for j in commands.indices where j > 0 {
+                for j in commands.indices where j > 0 &&
+                    chosen.contains(i*65536+j-1) && chosen.contains(i*65536+j) {
                     guard let source = cubic(commands,j) else { continue }
                     let uv = source.map(unit)
                     let weights = uv.map { 1 + map.g*$0.x + map.h*$0.y }
@@ -344,11 +398,11 @@ enum PointGroupEdit {
         }
         var changed = Set<PointRef>()
         let positions = try points.map { pt -> Vec2 in
-            guard selected.contains(pt.ref.shape) else { return pt.position }
+            let owner = pt.ref.command - (pt.ref.role == .controlOut ? 1 : 0)
+            guard chosen.contains(pt.ref.shape*65536+owner) else { return pt.position }
             let next = try transform(pt.position)
             guard VectorPointAnimation.valid(next) else { throw Problem.parameters }
             if next != pt.position {
-                let owner = pt.ref.command - (pt.ref.role == .controlOut ? 1 : 0)
                 changed.insert(PointRef(shape:pt.ref.shape,command:owner,role:.anchor))
             }
             return next
