@@ -344,6 +344,12 @@ extension StudioChatTests {
             var invalid = plan; invalid.actions[0].intensity = 20.01
             check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"reject damping before generic coercion")
         }
+        let slopeCommand = "刚体碰撞 赤球,挡板 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:120:0 斜:0:0:0"
+        if let parsed = StudioPhrases.plan(slopeCommand), let action = parsed.actions.first,
+           let args = StudioDynamics.Arguments(.rigid,action) {
+            check(args.colliders.last?.proxy == .orientedBox && action.text.hasSuffix("orientedBox:0:0:0"),
+                  "oriented collision proxy available in exact local/Agent grammar")
+        } else { check(false,"missing oriented collision grammar") }
         let spinCommand = "刚体碰撞 赤球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:0:0:-180 滚动"
         let spinWire = #"[{"preset":"rigid_bake","target":"赤球","hint":"roll","text":"circle:1:0:0:-180","from":0,"to":24,"x":0,"y":0,"value":1,"moveX":0}]"#
         let spinPlan = try PlanParser.parse(spinWire)

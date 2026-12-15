@@ -77,6 +77,43 @@ do {
     check(center(p,0,24).y < 45,"glancing round corner, not a square approximation")
 }
 do {
+    // A 45-degree thin obstacle must reflect on its true face,
+    // not on the top of its large axis-aligned bounding rectangle.
+    let disk = art("圆",Vec2(240,70),Vec2(8,8),"#FFFFFF")
+    var slope = art("斜台",Vec2(240,135),Vec2(70,5),"#44BBCC",circle:false)
+    slope.anim.rotation.setKey(time:0,value:45)
+    let source = stage([disk,slope])
+    var oriented = source
+    var s = RigidStage.Settings(first:0,last:24,wind:0,gravity:0,restitution:1,friction:0,
+        bodies:[.init(id:disk.id,velocity:Vec2(0,100)),.init(id:slope.id,proxy:.orientedBox,mass:0)])
+    let report = try RigidStage.bake(s,in:&oriented)
+    check(report.impacts == 1 && center(oriented,0,24).x > 275,"tilted face redirects incoming vertical velocity horizontally")
+    check(abs(center(oriented,0,24).y-(135-13*sqrt(2))) < 1.1,"correct disk-to-rotated-face contact")
+    check(oriented.layers[1] == source.layers[1],"fixed slope stays unchanged")
+    var legacy = source
+    s.bodies[1].proxy = .box
+    _ = try RigidStage.bake(s,in:&legacy)
+    check(abs(center(legacy,0,24).x-240) < 1e-6,"legacy AABB mode preserved")
+    // Parallel narrow boxes with overlapping AABBs but separated normal
+    // intervals: SAT must accept the initial non-overlapping geometry.
+    var a = art("窄板A",Vec2(180,100),Vec2(50,4),"#FFFFFF",circle:false)
+    var b = art("窄板B",Vec2(165,115),Vec2(50,4),"#FFFFFF",circle:false)
+    a.anim.rotation.setKey(time:0,value:45); b.anim.rotation.setKey(time:0,value:45)
+    var parallel = stage([a,b])
+    let parallelBefore = parallel
+    let travel = Vec2(24,24)
+    s = .init(first:0,last:24,wind:0,gravity:0,restitution:1,friction:0,
+              bodies:[.init(id:a.id,proxy:.orientedBox,velocity:travel),.init(id:b.id,proxy:.orientedBox,mass:0)])
+    let pass = try RigidStage.bake(s,in:&parallel)
+    check(pass.impacts == 0 && center(parallel,0,24).distance(to:Vec2(204,124)) < 1e-6,"parallel tilted plates pass without false collision")
+    check(parallel.layers[0].anim.rotation == parallelBefore.layers[0].anim.rotation,"translation-only oriented proxy keeps authored angle")
+    var overlap = parallelBefore
+    overlap.layers[1].anim.x.setKey(time:0,value:15)
+    overlap.layers[1].anim.y.setKey(time:0,value:-15)
+    rejected(overlap,s,"true oriented-box overlap")
+    check(try ProjectFile.decode(JSONEncoder().encode(oriented)) == oriented,"oriented collision keys reopen")
+}
+do {
     let tiny = art("快球",Vec2(40,120),Vec2(2,2),"#FFC752")
     let block = art("薄墙",Vec2(164,120),Vec2(2,40),"#45CACB",circle:false)
     var p = stage([tiny,block])

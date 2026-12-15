@@ -50,8 +50,14 @@ enum PhysicsKeys {
 /// stage pixels, all velocities px/s, positive Y is down.
 enum RigidStage {
     enum Proxy: String, CaseIterable {
-        case circle, box
-        var title:String { self == .circle ? "圆形" : "轴对齐矩形" }
+        case circle, box, orientedBox
+        var title:String {
+            switch self {
+            case .circle: return "圆形"
+            case .box: return "轴对齐矩形"
+            case .orientedBox: return "定向矩形"
+            }
+        }
     }
     struct Body: Equatable, Identifiable {
         var id: UUID
@@ -114,6 +120,14 @@ enum RigidStage {
         var circle: Bool
         var invMass: Double
         var half: Vec2
+        // Fixed collision orientation. The original axis-aligned proxy is
+        // retained for existing recipes; oriented boxes do not acquire spin.
+        var axis: Vec2 = .unitX
+        var side: Vec2 { axis.perpendicular }
+        func radius(on n:Vec2) -> Double {
+            circle ? half.x : half.x*abs(axis.dot(n))+half.y*abs(side.dot(n))
+        }
+        var wallExtent: Vec2 { Vec2(radius(on:.unitX),radius(on:.unitY)) }
         var center: Vec2
         var velocity: Vec2
         var origin: Vec2
@@ -153,34 +167,65 @@ enum RigidStage {
         let c = abs(cos(angle)), s = abs(sin(angle))
         var half = Vec2(w*c + h*s,w*s + h*c) / 2
         if b.proxy == .circle { let r = max(half.x,half.y); half = Vec2(r,r) }
+        let axis = b.proxy == .orientedBox ? Vec2.unitX.rotated(by:angle) : .unitX
+        if b.proxy == .orientedBox { half = Vec2(w,h)/2 }
+        let item = Item(index:i,circle:b.proxy == .circle,invMass:b.mass == 0 ? 0 : 1/b.mass,
+                        half:half,axis:axis,center:center,velocity:b.velocity,origin:origin,
+                        omega:b.spin*Angle.deg2rad,angle:angle)
+        let extent = item.wallExtent
         guard w > 0, h > 0, half.x >= 2, half.y >= 2,
               abs(dx) <= 1e6, abs(dy) <= 1e6,
-              center.x >= half.x-1e-7, center.x <= p.canvasWidth-half.x+1e-7,
-              center.y >= half.y-1e-7, center.y <= p.canvasHeight-half.y+1e-7 else { throw Problem.extent }
-        return Item(index:i,circle:b.proxy == .circle,invMass:b.mass == 0 ? 0 : 1/b.mass,
-                    half:half,center:center,velocity:b.velocity,origin:origin,
-                    omega:b.spin*Angle.deg2rad,angle:angle)
+              center.x >= extent.x-1e-7, center.x <= p.canvasWidth-extent.x+1e-7,
+              center.y >= extent.y-1e-7, center.y <= p.canvasHeight-extent.y+1e-7 else { throw Problem.extent }
+        return item
     }
 
-    /// Normal points from a towards b. Coincident centres use a deterministic
-    /// axis; a moving circle trapped inside a box exits by its nearest face.
+    /// Normal points from a towards b. Evaluate disk/box in the box
+    /// basis, and box/box with all four separating axes. No AABB-only
+    /// false contacts on tilted platforms or thin rotated obstacles.
     private static func contact(_ a: Item,_ b: Item) -> (Vec2,Double)? {
-        let d = b.center - a.center
-        let px = a.half.x+b.half.x-abs(d.x), py = a.half.y+b.half.y-abs(d.y)
-        guard px >= 0, py >= 0 else { return nil }
+        let d = b.center-a.center
+        let ea = a.wallExtent, eb = b.wallExtent
+        guard abs(d.x) <= ea.x+eb.x, abs(d.y) <= ea.y+eb.y else { return nil }
         if a.circle && b.circle {
             let length = d.length, overlap = a.half.x+b.half.x-length
             return overlap < 0 ? nil : (length < 1e-10 ? .unitX : d/length,overlap)
         }
         if a.circle != b.circle {
-            let box = a.circle ? b : a
-            let r = a.circle ? a.half.x : b.half.x
-            let v = d - Vec2(min(box.half.x,max(-box.half.x,d.x)),min(box.half.y,max(-box.half.y,d.y)))
-            let length = v.length
-            if length > r { return nil }
-            if length > 1e-10 { return (v/length,r-length) }
+            let disk = a.circle ? a : b, box = a.circle ? b : a
+            let offset = disk.center-box.center
+            let x = offset.dot(box.axis), y = offset.dot(box.side)
+            let qx = min(box.half.x,max(-box.half.x,x))
+            let qy = min(box.half.y,max(-box.half.y,y))
+            let toward = box.axis*(qx-x)+box.side*(qy-y)
+            let distance = toward.length, r = disk.half.x
+            guard distance <= r else { return nil }
+            let n:Vec2, depth:Double
+            if distance > 1e-10 {
+                n = toward/distance; depth = r-distance
+            } else {
+                let dx = box.half.x-abs(x), dy = box.half.y-abs(y)
+                // Disk center is inside/on the rectangle. The impulse
+                // pushes the disk out through the nearest face.
+                if dx < dy {
+                    n = box.axis*(x < 0 ? 1 : -1); depth = r+max(0,dx)
+                } else {
+                    n = box.side*(y < 0 ? 1 : -1); depth = r+max(0,dy)
+                }
+            }
+            return (a.circle ? n : -n,depth)
         }
-        return px < py ? (Vec2(d.x < 0 ? -1 : 1,0),px) : (Vec2(0,d.y < 0 ? -1 : 1),py)
+        var best = Double.infinity, normal = Vec2.unitY
+        // Y before X preserves the old axis-aligned tie rule.
+        for axis in [a.side,a.axis,b.side,b.axis] {
+            let projection = d.dot(axis)
+            let depth = a.radius(on:axis)+b.radius(on:axis)-abs(projection)
+            guard depth >= 0 else { return nil }
+            if depth < best {
+                best = depth; normal = axis*(projection < 0 ? -1 : 1)
+            }
+        }
+        return (normal,best)
     }
 
     /// Sequential impulses and position projection. Static surfaces use zero
@@ -266,8 +311,8 @@ enum RigidStage {
                         items[j] = right
                     }
                     for i in moving {
-                        let half = items[i].half
-                        let minPos = half, maxPos = canvas - half
+                        let extent = items[i].wallExtent
+                        let minPos = extent, maxPos = canvas - extent
                         let c = items[i].center
                         let faces = [(Vec2(-1,0),minPos.x-c.x),(Vec2(1,0),c.x-maxPos.x),
                                      (Vec2(0,-1),minPos.y-c.y),(Vec2(0,1),c.y-maxPos.y)]
