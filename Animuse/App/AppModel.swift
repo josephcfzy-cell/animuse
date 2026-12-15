@@ -784,6 +784,60 @@ final class AppModel: ObservableObject {
     func setKeyEasing(_ key: BoneProperty, bone: UUID, keyID: UUID, easing: Easing) {
         mutate { p in guard let i = p.boneIndex(bone) else { return }; p.bones[i].anim[key].update(id: keyID, easing: easing) }
     }
+    /// Clear the active stage as a single undoable edit. Never create/delete
+    /// a document, unlink a physical file or reset the conversation.
+    func clearCanvasInPlace() -> String {
+        guard !filmAgent.isRunning, !filmAgent.hasDrawingHold, !baking, !isRecording,
+              !portableMediaBusy, !inputActive, exportTask == nil, !renderQueue.isRunning else {
+            return "请先结束当前制作、编辑、录音或导出，再清空画布。"
+        }
+        let original = project
+        var blank = Project(name: original.name)
+        blank.canvasWidth = original.canvasWidth
+        blank.canvasHeight = original.canvasHeight
+        blank.duration = original.duration
+        blank.loop = original.loop
+        blank.fps = original.fps
+        if let denominator = original.frameRateDenominator {
+            do { try blank.setFrameRate(numerator: original.fps, denominator: denominator) }
+            catch { return "无法保留当前帧率，画布未改动。" }
+        }
+        // Independent resources and sound remain in the document; the stage,
+        // its animation, camera and background are emptied.
+        blank.assets = original.assets
+        blank.swatchBook = original.swatchBook
+        blank.styleLibrary = original.styleLibrary
+        blank.audio = original.audio
+        blank.audioArrangement = original.audioArrangement
+        blank.voiceCues = original.voiceCues
+        blank.microphoneDial = original.microphoneDial
+        blank.controllerDial = original.controllerDial
+        blank.filmMaster = original.filmMaster
+        blank.markers = original.markers
+        guard (try? ProjectFile.validate(blank)) != nil else {
+            return "无法验证清空后的工程，原画布未改动。"
+        }
+        guard blank != original else { return "画布已经是空白的。" }
+        pause()
+        history.record(current: original, time: currentTime, label: "清空画布", coalesce: 0)
+        restoreHistoryProject(blank, time: 0)
+        selection = .none
+        selectedKeys = []
+        selectedPoint = nil
+        selectedMarker = nil
+        weightBoneID = nil
+        trackBrowser = nil
+        lastPlan = PlanSpec()
+        lastReport = nil
+        lastPlanStart = 0
+        lastPlanEnd = 0
+        lastStudioReceipt = nil
+        lastPictureResult = nil
+        fitView()
+        changed()
+        return "已清空画布。当前工程、素材库和音轨保留，可撤销。"
+    }
+
     func clearAnimation() {
         mutate { p in ActionApplier.clearAnimation(&p) }
         showToast("已清空动画")

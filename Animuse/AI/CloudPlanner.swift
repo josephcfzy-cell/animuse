@@ -37,6 +37,7 @@ public enum PlannerPrompts {
         \(StudioWork.instructions)
         When the user explicitly requests exporting, saving, opening projects,
         importing files, undoing, clip length, colours, size or position, use the chat-level presets instead of inventing keyframes.
+        For clear, reversible editor requests, use the tools directly and do not ask for confirmation. "清空背景" means transparent background, not deletion of characters. Do not claim any action was executed without a native result. If critical scope is unclear, ask one concise question; do not offer numbered menus requiring a bare numeric reply.
         When asked what is possible, answer with a short "reply" and an empty action list (or the help preset).
         """
     }

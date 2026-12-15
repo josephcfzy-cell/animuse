@@ -4,6 +4,22 @@ import SwiftUI
 @testable import Animuse
 
 final class PhoneDiagnosticsTests: XCTestCase {
+    func testImmediateCanvasCommands() {
+        XCTAssertEqual(ImmediateEditorCommand.parse("清空画布。"), .clearCanvas)
+        XCTAssertEqual(ImmediateEditorCommand.parse("清空背景"), .clearBackground)
+        XCTAssertEqual(ImmediateEditorCommand.parse("清空动画"), .clearAnimation)
+        XCTAssertEqual(ImmediateEditorCommand.parse("撤销"), .undo)
+        XCTAssertNil(ImmediateEditorCommand.parse("不要清空画布"))
+        XCTAssertNil(ImmediateEditorCommand.parse("删除工程文件"))
+        XCTAssertNil(ImmediateEditorCommand.parse("2"))
+        let question = ChatMessage(role: .assistant, text: "清空范围：1) 只清空时间轴关键帧（保留角色）；2) 删除舞台上全部角色与图层；3) 指定图层。")
+        let previous = [ChatMessage(role: .user, text: "清空画布"), question]
+        XCTAssertEqual(ImmediateEditorCommand.parse("全部清空啊", previous: previous), .clearCanvas)
+        XCTAssertEqual(ImmediateEditorCommand.parse("2", previous: previous), .clearCanvas)
+        XCTAssertEqual(ImmediateEditorCommand.parse("1", previous: previous), .clearAnimation)
+        XCTAssertNil(ImmediateEditorCommand.parse("3", previous: previous))
+    }
+
     func testMonochromeInterfaceAccent() throws {
         for hex in ["#5AC8FA", "#FF9F0A", "#000000", "#FFFFFF"] {
             let color = UIColor(Theme.monochromeAccent(hex))

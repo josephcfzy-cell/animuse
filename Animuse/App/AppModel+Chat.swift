@@ -9,6 +9,59 @@ struct ChatMessage: Identifiable, Hashable, Codable {
     var text: String
 }
 
+/// Exact, reversible editor operations are not delegated to a model.
+enum ImmediateEditorCommand: Equatable {
+    case clearCanvas, clearBackground, clearAnimation, undo, redo, play, pause
+
+    static func normalized(_ raw: String) -> String {
+        raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "。！？!?，, ."))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func parse(_ raw: String, previous: [ChatMessage] = []) -> Self? {
+        let text = normalized(raw)
+        switch text {
+        case "清空画布", "清除画布", "清空整个画布", "清空画布啊", "把画布清空", "清空画布所有内容", "清空画布上的所有内容",
+             "删除画布上所有角色、图层、骨骼和粒子，保留当前工程，直接执行",
+             "删除所有角色和图层", "clear canvas": return .clearCanvas
+        case "清空背景", "清除背景", "背景透明", "clear background": return .clearBackground
+        case "清空动画", "清空关键帧", "清空时间轴关键帧", "clear animation": return .clearAnimation
+        case "撤销", "撤销上一步", "undo": return .undo
+        case "重做", "恢复上一步", "redo": return .redo
+        case "播放", "开始播放", "继续播放", "play": return .play
+        case "暂停", "暂停播放", "停止播放", "pause": return .pause
+        default: break
+        }
+        // Only interpret legacy clarification choices in the current task,
+        // immediately after a canvas-clear discussion. Never infer file deletion.
+        guard previous.count >= 2, let answer = previous.last, answer.role == .assistant,
+              let request = previous.dropLast().last, request.role == .user else { return nil }
+        let recent = previous.suffix(6)
+        guard recent.contains(where: { $0.role == .user && parse($0.text) == .clearCanvas }),
+              answer.text.contains("清空") else { return nil }
+        if ["全部清空", "全部清空啊", "全清空", "都清空", "全部删除", "都删掉"].contains(text),
+           parse(request.text) == .clearCanvas {
+            return .clearCanvas
+        }
+        let number = text == "第二个" || text == "选2" || text == "选第二个" ? "2" :
+            (text == "第一个" || text == "选1" || text == "选第一个" ? "1" : text)
+        guard ["1", "2", "3"].contains(number) else { return nil }
+        let pieces = answer.text.components(separatedBy: CharacterSet(charactersIn: "；;\n"))
+        guard let option = pieces.first(where: {
+            let s = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return s.hasPrefix(number + ")") || s.hasPrefix(number + "）") || s.hasPrefix(number + "、") ||
+                s.contains("：" + number + ")") || s.contains("：" + number + "）") ||
+                s.contains("：" + " " + number + ")")
+        }) else { return nil }
+        if option.contains("工程文件") || option.contains("永久删除") { return nil }
+        if (option.contains("全部角色") || option.contains("所有角色")) && option.contains("图层") { return .clearCanvas }
+        if option.contains("背景") && (option.contains("透明") || option.contains("保留")) { return .clearBackground }
+        if option.contains("关键帧") && option.contains("保留") { return .clearAnimation }
+        return nil
+    }
+}
+
 // MARK: - Chat-first operation: the user describes, the app does.
 
 extension AppModel {
@@ -75,6 +128,7 @@ extension AppModel {
         let qcFollowUp = StudioPictureQC.followUp(prompt)
         let text = qcFollowUp ?? prompt
         guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
+        let immediate = ImmediateEditorCommand.parse(text, previous: inChat ? chatMessages : [])
         let epoch = documentEpoch, version = revision, playhead = currentTime, taskID = activeChatSessionID
         var answered = false
         if inChat {
@@ -96,6 +150,20 @@ extension AppModel {
                 isPlanning = false
             }
             resolvedCloudModel = ""
+        }
+
+        if let immediate, !input.preview {
+            answered = true
+            let message = executeImmediateEditorCommand(immediate)
+            DiagLog.note("制作", "本地基础指令 · " + String(describing: immediate))
+            if inChat { assistantNote(message) } else { showToast(message) }
+            return
+        }
+        if inChat, !input.preview, ["1", "2", "3", "4", "5", "选1", "选2", "选3", "选4", "选5"].contains(ImmediateEditorCommand.normalized(text)) {
+            // A bare number is never independent permission to change a document.
+            answered = true
+            assistantNote("请直接说要执行的选项内容，我不会猜测或修改画布。")
+            return
         }
 
         // Explicit bounded tool dialogue must be claimed before legacy
@@ -644,6 +712,43 @@ extension AppModel {
         chatMessages.append(ChatMessage(role: .assistant, text: text))
         showReplyCard = true
         scheduleReplyHide()
+    }
+
+    private func executeImmediateEditorCommand(_ command: ImmediateEditorCommand) -> String {
+        switch command {
+        case .clearCanvas:
+            return clearCanvasInPlace()
+        case .clearBackground:
+            guard !filmAgent.isRunning, !baking, !isRecording, exportTask == nil else { return "请先结束正在运行的制作、录音或导出。" }
+            if project.transparentBackground && project.backgroundGradient == nil { return "背景已经透明，角色和图层保持不变。" }
+            mutate(label: "清空背景", coalesce: 0) { p in
+                p.transparentBackground = true
+                p.backgroundGradient = nil
+            }
+            return "已清空背景，角色和图层保持不变。可撤销。"
+        case .clearAnimation:
+            guard !filmAgent.isRunning, !baking, !isRecording, exportTask == nil else { return "请先结束正在运行的制作、录音或导出。" }
+            clearAnimation()
+            return "已清空动画关键帧。可撤销。"
+        case .undo:
+            guard !filmAgent.isRunning, !baking, !isRecording, exportTask == nil else { return "请先结束当前操作。" }
+            guard history.canUndo else { return "没有可以撤销的操作。" }
+            undo()
+            return "已撤销上一步。"
+        case .redo:
+            guard !filmAgent.isRunning, !baking, !isRecording, exportTask == nil else { return "请先结束当前操作。" }
+            guard history.canRedo else { return "没有可以重做的操作。" }
+            redo()
+            return "已重做。"
+        case .play:
+            guard !filmAgent.isRunning, !baking, !isRecording else { return "请先结束当前操作。" }
+            play()
+            return "已开始播放。"
+        case .pause:
+            guard !filmAgent.isRunning, !isRecording else { return "请先结束当前制作或录音。" }
+            pause()
+            return "已暂停播放。"
+        }
     }
 
     func misunderstood() -> String {
