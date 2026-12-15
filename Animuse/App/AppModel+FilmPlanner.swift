@@ -76,7 +76,7 @@ extension AppModel {
     }
 }
 
-private enum FilmRequestError: LocalizedError {
+enum FilmRequestError: LocalizedError {
     case busy, noModel, notConfigured, unavailable, timeout, failed, stale, status(Int)
 
     var errorDescription: String? {
@@ -99,13 +99,20 @@ enum FilmCloudPlanner {
     // The response may also contain the provider's metadata and JSON string escapes.
     static let envelopeLimit = 128 * 1024
 
+    enum Budget {
+        case storyboard, artwork
+        var idle: TimeInterval { self == .artwork ? 90 : 45 }
+        var total: TimeInterval { self == .artwork ? 120 : 60 }
+    }
+
     static func request(_ input: CloudWire.ChatInput, seconds: Double, format: String?,
                         continuity: String?, protocolClass: AnyClass?) async throws -> ShortFilmDraft {
         let content = try await text(input,protocolClass:protocolClass)
         return try ShortFilmPrompt.parse(content, requestedSeconds: seconds, format: format, continuity: continuity)
     }
 
-    static func text(_ input: CloudWire.ChatInput, protocolClass:AnyClass? = nil) async throws -> String {
+    static func text(_ input: CloudWire.ChatInput, budget:Budget = .storyboard,
+                     protocolClass:AnyClass? = nil) async throws -> String {
         try Task.checkCancellation()
         guard !input.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let url = CloudWire.chatURL(provider: input.provider, baseURL: input.baseURL),
@@ -115,14 +122,15 @@ enum FilmCloudPlanner {
         }
         var request = CloudWire.chatRequest(input)
         guard request.url == url, request.httpBody != nil else { throw FilmRequestError.notConfigured }
-        request.timeoutInterval = 45
+        request.timeoutInterval = budget.idle
         let config = URLSessionConfiguration.ephemeral
         // Tests exercise URLSession and the real provider decoder without transmitting a story.
         if let protocolClass { config.protocolClasses = [protocolClass] }
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForRequest = budget.idle
+        config.timeoutIntervalForResource = budget.total
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let data: Data

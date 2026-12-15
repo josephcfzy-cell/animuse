@@ -1,0 +1,151 @@
+import Foundation
+
+extension FilmAgentTests {
+    /// Independent integer oracle. For three actors, fix the middle actor and
+    /// choose each outside actor independently. No pooling or rounding formula.
+    private static func verifyAllPlacements() {
+        var pair = DirectorBoard.legend
+        var triple = pair
+        triple.cast.append(.init(name:"旅人",design:"白衣"))
+        for i in triple.shots.indices {
+            triple.shots[i].moves.append("静候")
+            triple.shots[i].end = [20,50,80]
+        }
+        var count = 0
+        func square(_ x:Int) -> Int { x*x }
+        for a in 12...88 {
+            for b in a...88 {
+                pair.shots[0].end = [a,b]
+                let p = pair.spacingForGeneration().board.shots[0].end
+                var cost = Int.max
+                for left in 12...70 {
+                    cost = min(cost,square(a-left) + square(b-max(b,left+18)))
+                }
+                precondition(p.count == 2 && p[0] >= 12 && p[1] <= 88 && p[1]-p[0] >= 18 &&
+                    cost == square(a-p[0])+square(b-p[1]),"nonoptimal pair \(a),\(b) → \(p)")
+                count += 1
+                for c in b...88 {
+                    triple.shots[0].end = [a,b,c]
+                    let q = triple.spacingForGeneration().board.shots[0].end
+                    var best = Int.max
+                    for middle in 30...70 {
+                        let edge = square(a-min(a,middle-18)) + square(c-max(c,middle+18))
+                        best = min(best,edge+square(b-middle))
+                    }
+                    precondition(q.count == 3 && q[0] >= 12 && q[2] <= 88 && q[1]-q[0] >= 18 &&
+                        q[2]-q[1] >= 18 && best == square(a-q[0])+square(b-q[1])+square(c-q[2]),
+                        "nonoptimal triple \(a),\(b),\(c) → \(q)")
+                    count += 1
+                }
+            }
+        }
+        check(count == 82_082,"all bounded pairs and triples including ties")
+        print("Board spacing · \(count) ordered placements against independent least-movement oracle")
+    }
+
+    static func boardChecks() async throws {
+        verifyAllPlacements()
+        let brief = "生成6秒武松打虎动画"
+        check(DirectorRequest.routes(brief),"film chat route")
+        var crowded = DirectorBoard.legend
+        crowded.shots[0].end = [45,51]
+        crowded.shots[1].end = [12,12]
+        crowded.shots[2].end = [88,88]
+        var expected = DirectorBoard.legend
+        expected.shots[0].end = [39,57]
+        expected.shots[1].end = [12,30]
+        expected.shots[2].end = [70,88]
+        let placed = crowded.spacingForGeneration()
+        check(placed.board == expected && placed.corrected == [1,2,3],"preserve cast, shots, action, framing and timing")
+        check(expected.spacingForGeneration().corrected.isEmpty,"valid shots require no repair")
+        check((try? crowded.checked(brief:brief)) == nil,"manual review is not silently rewritten")
+        _ = try placed.board.checked(brief:brief)
+        for illegal in [[66,30],[11,20],[87,89],[Int.min,Int.max],[20],[],[20,20,40]] {
+            var board = DirectorBoard.legend
+            board.shots[0].end = illegal
+            check(board.spacingForGeneration().board == board && (try? board.checked(brief:brief)) == nil,
+                  "ambiguous/range errors remain errors: \(illegal)")
+        }
+        func rejects(_ field:String, change:(inout DirectorBoard.Shot)->Void) {
+            var draft = crowded
+            change(&draft.shots[0])
+            do {
+                _ = try draft.spacingForGeneration().board.checked(brief:brief)
+                fatalError("accepted invalid \(field)")
+            } catch {
+                let problem = (error as? DirectionFailure)?.message ?? ""
+                check(problem.contains(field) && problem.contains("镜头 1") && !problem.contains("18%") &&
+                      !problem.contains("DO_NOT_ECHO"),"field-specific, redacted failure \(problem)")
+            }
+        }
+        rejects("beat") { $0.beat = "" }
+        rejects("lens") { $0.lens = "DO_NOT_ECHO" }
+        rejects("prop") { $0.prop = "DO_NOT_ECHO" }
+        rejects("weight") { $0.weight = 9 }
+        rejects("moves") { $0.moves = ["静候"] }
+        rejects("moves") { $0.moves[1] = "DO_NOT_ECHO" }
+        var still = crowded
+        for i in still.shots.indices { still.shots[i].moves = ["静候","静候"] }
+        check((try? still.spacingForGeneration().board.checked(brief:brief)) == nil,"no-action guard")
+        var wrong = crowded
+        wrong.cast[0].name = "小猫"
+        check((try? wrong.spacingForGeneration().board.checked(brief:brief)) == nil,"cast substitution guard")
+
+        let endpoint = "https://example.invalid/board-fixture/v1"
+        var reports: [Int] = []
+        let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",
+            trace:ProductionTrace(),protocolClass:FilmFixture.self,boardRepair:{ reports.append($0) })
+        func ask() async throws -> DirectorBoard {
+            try await service.ask(DirectorBoard.self,system:DirectorBoard.instructions,input:brief) {
+                _ = try $0.checked(brief:brief)
+            }
+        }
+        var wrongLens = crowded
+        wrongLens.shots[0].lens = "DO_NOT_ECHO"
+        FilmFixture.reset(boards:[wrongLens,crowded])
+        let result = try await ask()
+        let attempts = FilmFixture.calls
+        check(attempts.count == 2 && attempts[1].contains("镜头 1 的机位 lens") && !attempts[1].contains("DO_NOT_ECHO"),
+              "correction hint points to actual field, no raw output")
+        check(result == expected && reports == [3],"one report, only after valid retry")
+        var reversed = crowded
+        reversed.shots[0].end = [75,25]
+        FilmFixture.reset(boards:[reversed,reversed])
+        do { _ = try await ask(); fatalError("actor crossing accepted") } catch let problem as DirectionFailure {
+            check(problem.message.contains("只修正该镜头的 end") && FilmFixture.calls.count == 2 &&
+                  reports == [3],"no silent actor swap, no third request")
+        }
+
+        // Same URLSession + Anthropic decoding + native film controller as the
+        // app. Only provider bytes, Apple renderer and exporter are substituted.
+        FilmFixture.reset(boards:[crowded])
+        let vm = AppModel()
+        vm.plannerKind = .cloud; vm.cloudProvider = .anthropic
+        vm.cloudModel = "glm-5.4"; vm.cloudBaseURL = endpoint
+        if ProcessInfo.processInfo.environment["ANIMUSE_VERIFY_BOARD_VIDEO"] == "1" {
+            vm.outputFolder = ProjectStore.audioDirectory.appendingPathComponent("board-video")
+        }
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+        let calls = FilmFixture.calls
+        check(calls.count == 3 && calls[0].contains("[20,50,80]") && calls[1].contains("pieces") &&
+              calls[2].contains("pieces"),"one board, two drawings, no chargeable spacing retry")
+        check(vm.commits == 1 && vm.project.markers?.count == 6 && vm.project.audio != nil &&
+              vm.previews.count >= 9 && vm.optionsUsed?.includeAudio == true,"editable film with previews and audio \(vm.notes)")
+        if vm.outputFolder != nil {
+            check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"reopened, encoded, verified \(vm.notes)")
+        }
+        let again = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(vm.project))
+        try ProjectFile.validate(again)
+        for (j,role) in expected.cast.enumerated() {
+            guard let group = again.layers.first(where:{ $0.kind == .group && $0.name == role.name }) else {
+                fatalError("no editable role group")
+            }
+            for (i,cut) in expected.cuts(6).enumerated() {
+                let last = Double(cut.upperBound-1)/24
+                check(abs(group.anim.x.value(at:last) - Double(expected.shots[i].end[j])*19.2) < 0.0001,
+                      "generated actor endpoint \(j) shot \(i) after reopen")
+            }
+        }
+        FilmFixture.reset()
+    }
+}

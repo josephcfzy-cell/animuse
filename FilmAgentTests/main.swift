@@ -8,23 +8,31 @@ import FoundationNetworking
 final class FilmFixture: URLProtocol {
     private static let lock = NSLock()
     private static var recorded:[String] = []
+    private static var boards:[String] = []
     static var calls: [String] {
         lock.lock(); defer { lock.unlock() }
         return recorded
     }
-    static func reset() { lock.lock(); recorded.removeAll(); lock.unlock() }
+    static func reset(boards values:[DirectorBoard] = []) {
+        lock.lock(); defer { lock.unlock() }
+        recorded.removeAll()
+        boards = values.map { String(decoding:try! JSONEncoder().encode($0),as:UTF8.self) }
+    }
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        guard let url = request.url, let client, url.host == "example.invalid", request.httpMethod == "POST",
-              request.value(forHTTPHeaderField:"Authorization") == "Bearer token-test-only" else {
+        let anthropic = request.url?.absoluteString == "https://example.invalid/board-fixture/v1/messages"
+        let validKey = anthropic ? request.value(forHTTPHeaderField:"x-api-key") == "token-test-only"
+            : request.value(forHTTPHeaderField:"Authorization") == "Bearer token-test-only"
+        guard let url = request.url, let client, url.host == "example.invalid", request.httpMethod == "POST", validKey else {
             fatalError("unexpected network access")
         }
         let body = String(decoding:request.httpBody ?? Data(),as:UTF8.self)
         precondition(!body.isEmpty && !body.contains("secret-project") && !body.contains("secret-actor"))
         Self.lock.lock()
         Self.recorded.append(body)
+        let scripted = anthropic && !body.contains("pieces") ? Self.boards.removeFirst() : nil
         Self.lock.unlock()
         let board = """
         {"title":"小河灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"披风和铜铃"},{"name":"海獭","design":"棕色绒毛"}],"shots":[
@@ -48,8 +56,15 @@ final class FilmFixture: URLProtocol {
             }
         }
         let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:art),as:UTF8.self)
-        let content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : board)
-        let data = try! JSONSerialization.data(withJSONObject:["choices":[["message":["content":content]]]])
+        let content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : (scripted ?? board))
+        let payload:[String:Any]
+        if anthropic {
+            precondition(body.contains("glm-5.4"))
+            payload = ["content":[["type":"text","text":content]]]
+        } else {
+            payload = ["choices":[["message":["content":content]]]]
+        }
+        let data = try! JSONSerialization.data(withJSONObject:payload)
         let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Length":String(data.count)])!
         client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client.urlProtocol(self,didLoad:data)
@@ -66,6 +81,7 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        await directorWireChecks()
         let text = "做一段 8 秒动画，小狐狸在森林里侧身走向一颗星星"
         check(DirectorRequest.routes(text),"composer routing")
         check(FilmAgentStory.length(.init(brief:"生成一段八秒小猫动画")) == 8,"Chinese number")
@@ -191,7 +207,9 @@ enum FilmAgentTests {
         missing.plannerKind = .cloud
         await missing.runConversationFilm(.init(brief:"制作六秒小兔动画"),protocolClass:FilmFixture.self)
         check(FilmFixture.calls.count == 4 && missing.commits == 0 && missing.filmAgent.failure != nil,"missing requested cast: one correction then halt")
+        try await recoveryChecks()
         try await voiceChecks()
+        try await boardChecks()
         try await timedVoiceChecks()
         print("PASS FilmAgent: \(checks) checks · controller, staging, motion, real stereo, recovery, uploaded actor, camera-only reference and simulated provider")
     }

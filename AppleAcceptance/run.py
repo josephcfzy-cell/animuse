@@ -35,6 +35,7 @@ EXTRA = (
     "AnimuseNativeTests/AutoRig28AcceptanceTests/testChatCanSplitTwoActorsBeforeAnyInspectorAction",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testArtworkTimeoutCanExplicitlyContinueInSameWindowOnly",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testDraftOwnsPickedMediaBeforeRemovalAndUndo",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testStagedAudioFailureAndCancellationNeverTouchOriginal",
     "AnimuseNativeTests/ChatAttachmentAcceptanceTests/testReferenceFromComposerSurvivesInEditableFilmAndDecodedShots",

@@ -7,7 +7,13 @@ import Combine
 /// mutates a document. Task identity applies even to two picks on one canvas.
 @MainActor
 final class ChatAttachmentDraft: ObservableObject {
-    @Published private(set) var items = [ChatAttachment]()
+    // A changed chip, role, order or re-picked file invalidates a retry even
+    // when the request text is identical. No attachment data enters the ticket.
+    private var basketVersion = UUID()
+    var filmBasketID: UUID? { items.isEmpty ? nil : basketVersion }
+    @Published private(set) var items = [ChatAttachment]() {
+        didSet { basketVersion = UUID() }
+    }
     @Published private(set) var activity: String?
     @Published var isPresenting = false
     @Published var pendingSoundConsent: UUID?
@@ -124,10 +130,10 @@ final class ChatAttachmentDraft: ObservableObject {
 
     /// False is the **only** fallthrough to sendChat. Invalid attachments,
     /// cancellations or failed decodes must never send a brief without media.
-    func submit(_ raw: String, to vm: AppModel, allowExternalAudio: UUID? = nil) async -> Bool {
+    func submit(_ raw: String, to vm: AppModel, allowExternalAudio: UUID? = nil, continuing: UUID? = nil) async -> Bool {
         if let id = allowExternalAudio, items.first?.id != id { return true }
         guard !isBusy, !isPresenting else { return true }
-        guard !items.isEmpty else { return false }
+        guard !items.isEmpty else { return continuing != nil }
         guard boundEpoch == vm.documentEpoch else { reset(); return true }
         func ready() -> Bool {
             !vm.portableMediaBusy && vm.pendingStudioHandoff == nil && !vm.inputActive &&
@@ -139,6 +145,8 @@ final class ChatAttachmentDraft: ObservableObject {
         let kind = items[0].kind
         let preview = info.preview || DirectorRequest.requestsPreviewOnly(info.prompt)
         let film = Self.filmRequest(info.prompt,preview:preview)
+        let basketID = filmBasketID
+        if continuing != nil && (!film || raw != vm.chatDraft) { return true }
         if film && FilmAgentStory.muted(FilmAgentStory.routingBrief(info.prompt)) && items.contains(where:{ $0.kind == .audio }) {
             vm.showToast("已选音频和静音要求冲突。请移除音频或取消静音。",error:true); return true
         }
@@ -164,15 +172,19 @@ final class ChatAttachmentDraft: ObservableObject {
             let result = try await withTaskCancellationHandler(operation:{ try await job.value },onCancel:{ job.cancel() })
             try Task.checkCancellation()
             guard token == nonce, vm.documentEpoch == epoch else { return true }
-            guard vm.revision == revision, vm.project == source, vm.chatDraft == draft, vm.effectivePlannerKind == planner, ready() else {
+            guard basketID == filmBasketID, vm.revision == revision, vm.project == source, vm.chatDraft == draft,
+                  vm.effectivePlannerKind == planner, ready() else {
                 throw ChatAttachment.Issue.changed
             }
             preparation = nil
             if film {
-                enter(vm,text,presenting:basket)
                 vm.chatBusy = true
+                enter(vm,text,presenting:basket)
                 defer { vm.chatBusy = false }
                 var assets = FilmAgentAssets()
+                assets.draft = text
+                assets.basketID = basketID
+                assets.continuing = continuing
                 assets.source = result.project
                 assets.actorIDs = result.actorIDs
                 assets.hasBackdrop = !result.backdrops.isEmpty

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 struct DirectorRequest: Identifiable {
     let id = UUID()
@@ -150,6 +153,48 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    private static let stage = 12...88
+    private static let gap = 18
+
+    /// Place only crowded, left-to-right cloud proposals. A crossing, missing
+    /// actor or out-of-range value is ambiguous; leave it to strict validation.
+    /// Manual edits, imported boards, and stage compilation always stay strict.
+    func spacingForGeneration() -> (board:Self, corrected:[Int]) {
+        guard (2...3).contains(cast.count), (3...8).contains(shots.count) else { return (self,[]) }
+        var board = self
+        var corrected: [Int] = []
+        for (i,shot) in shots.enumerated() {
+            let x = shot.end
+            guard x.count == cast.count, x.allSatisfy(Self.stage.contains),
+                  zip(x,x.dropFirst()).allSatisfy({ $0 <= $1 }),
+                  zip(x,x.dropFirst()).contains(where:{ $1 - $0 < Self.gap }) else { continue }
+
+            // Subtract the minimum gap per actor, then project onto nondecreasing
+            // coordinates (pool adjacent violators). Clipping the rounded block
+            // means to the common stage bounds minimizes total squared movement.
+            var pools: [(sum:Int, size:Int)] = []
+            for (j,value) in x.enumerated() {
+                var sum = value - j * Self.gap, size = 1
+                while let left = pools.last, left.sum * size > sum * left.size {
+                    pools.removeLast()
+                    sum += left.sum
+                    size += left.size
+                }
+                pools.append((sum,size))
+            }
+            let upper = Self.stage.upperBound - (x.count - 1) * Self.gap
+            var end: [Int] = []
+            for pool in pools {
+                let mean = (pool.sum + pool.size / 2) / pool.size
+                let origin = min(upper,max(Self.stage.lowerBound,mean))
+                for _ in 0..<pool.size { end.append(origin + end.count * Self.gap) }
+            }
+            board.shots[i].end = end
+            corrected.append(i+1)
+        }
+        return (board,corrected)
+    }
+
     func checked(brief:String) throws -> Self {
         func valid(_ v:String,_ n:Int) -> Bool {
             !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
@@ -165,12 +210,37 @@ struct DirectorBoard: Codable, Equatable {
             cast.contains(where:{ DirectorRequest.conflict($0.name,with:input) }) {
             throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
         }
+        let sample = cast.count == 1 ? "[50]" : cast.count == 2 ? "[30,70]" : "[20,50,80]"
         for (i,s) in shots.enumerated() {
-            guard valid(s.beat,90), Self.lenses.contains(s.lens), (s.prop.map { PropFactory.names.contains($0) } ?? true), (1...8).contains(s.weight),
-                  s.moves.count == cast.count, s.end.count == cast.count,
-                  s.moves.allSatisfy(Self.moves.contains), s.end.allSatisfy({ (12...88).contains($0) }),
-                  zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= 18 }) else {
-                throw DirectionFailure("镜头 \(i+1) 的动作、机位或站位不合规。相邻角色至少间隔 18%。")
+            // This feedback is also the schema retry hint. Use fixed field names
+            // and indices, never raw provider text, actor names, or the brief.
+            let shot = "镜头 \(i+1)"
+            guard valid(s.beat,90) else {
+                throw DirectionFailure("\(shot) 的描述 beat 需要 1–90 字，不可换行。")
+            }
+            guard Self.lenses.contains(s.lens) else {
+                throw DirectionFailure("\(shot) 的机位 lens 不支持，请选用\(Self.lenses.joined(separator:"、"))。")
+            }
+            if let prop = s.prop, !PropFactory.names.contains(prop) {
+                throw DirectionFailure("\(shot) 的道具 prop 不支持，请省略该字段或从道具列表中选择。")
+            }
+            guard (1...8).contains(s.weight) else {
+                throw DirectionFailure("\(shot) 的时长权重 weight 必须为 1–8 的整数。")
+            }
+            guard s.moves.count == cast.count else {
+                throw DirectionFailure("\(shot) 的 moves 需要按角色顺序提供 \(cast.count) 个动作，未出镜角色可用静候。")
+            }
+            if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
+                throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
+            }
+            guard s.end.count == cast.count else {
+                throw DirectionFailure("\(shot) 的站位 end 需要 \(cast.count) 个整数，特写也须保留全部角色，如 \(sample)。")
+            }
+            guard s.end.allSatisfy(Self.stage.contains) else {
+                throw DirectionFailure("\(shot) 的站位超出范围。只修正该镜头的 end，使用 12–88 的整数百分比，如 \(sample)。")
+            }
+            guard zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= Self.gap }) else {
+                throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 18%，如 \(sample)。")
             }
         }
         guard shots.contains(where:{ $0.moves.contains(where:{ $0 != "静候" }) }) else {
@@ -184,6 +254,7 @@ struct DirectorBoard: Codable, Equatable {
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
     Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
+    Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """
 
@@ -231,11 +302,16 @@ struct DirectorService {
     /// this is still the selected document and provider. Never retry transport errors.
     var authorize: (@MainActor () throws -> Void)? = nil
     var protocolClass: AnyClass? = nil
+    var boardRepair: (@MainActor (Int) -> Void)? = nil
 
-    func ask<T:Decodable>(_ type:T.Type, system:String, input:String, validate:(T)throws -> Void) async throws -> T {
+    func ask<T:Decodable>(_ type:T.Type, system:String, input:String,
+                         validate:@MainActor (T)throws -> Void) async throws -> T {
         let wire = CloudProvider.resolved(provider,baseURL:url)
         guard let endpoint = CloudWire.chatURL(provider:wire,baseURL:url), endpoint.scheme?.lowercased() == "https",
               !key.isEmpty, !model.isEmpty else { throw DirectionFailure("请先配置 HTTPS 模型地址、密钥和模型。") }
+        let artwork = type == DirectorDrawing.self || type == DirectorDrawing.Speaking.self
+        let budget:FilmCloudPlanner.Budget = artwork ? .artwork : .storyboard
+        let stage = artwork ? "角色绘制" : "分镜"
         var hint = ""
         for attempt in 1...2 {
             try Task.checkCancellation()
@@ -244,23 +320,38 @@ struct DirectorService {
             var request = CloudWire.ChatInput(provider:wire,baseURL:url,apiKey:key,model:model,system:system+hint,user:input)
             request.maxTokens = 4096
             let raw:String
-            do { raw = try await FilmCloudPlanner.text(request, protocolClass: protocolClass) }
+            do { raw = try await FilmCloudPlanner.text(request, budget:budget, protocolClass:protocolClass) }
             catch {
-                try Task.checkCancellation()
-                if let safe = error as? LocalizedError, let message = safe.errorDescription, !(error is URLError) {
-                    throw DirectionFailure(message)
-                }
-                throw DirectionFailure("请求失败，请检查网络和云端设置。")
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                // Only fixed classifications reach the trace or interface. Never
+                // forward NSError.userInfo, headers, endpoint or a provider body.
+                let diagnostic = Self.diagnose(error,stage:stage)
+                trace.step("\(stage)请求 · \(diagnostic.code) · 未自动重试",failed:true)
+                throw DirectionFailure(diagnostic.message)
             }
             try Task.checkCancellation()
             do {
                 guard raw.utf8.count <= 48000, let a = raw.firstIndex(of:"{"), let b = raw.lastIndex(of:"}"), a < b else {
                     throw DirectionFailure("模型未返回完整 JSON。")
                 }
-                let value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
-                try validate(value)
+                var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
+                var corrected: [Int] = []
+                if let board = value as? DirectorBoard {
+                    let placement = board.spacingForGeneration()
+                    if let adjusted = placement.board as? T {
+                        value = adjusted
+                        corrected = placement.corrected
+                    }
+                }
+                try await validate(value)
+                try Task.checkCancellation()
+                if !corrected.isEmpty {
+                    trace.step("分镜 · 本机校正站位 · 镜头 \(corrected)")
+                    await boardRepair?(corrected.count)
+                }
                 return value
             } catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 let reason = (error as? DirectionFailure)?.message ?? "返回格式不符合分镜或美术规范。"
                 trace.step("校验失败 · "+reason,failed:true)
                 if attempt == 2 { throw DirectionFailure(reason) }
@@ -268,5 +359,41 @@ struct DirectorService {
             }
         }
         throw DirectionFailure("模型未能生成有效数据。")
+    }
+
+    private static func diagnose(_ error:Error, stage:String) -> (code:String,message:String) {
+        switch (error as? URLError)?.code {
+        case .timedOut:
+            return ("timeout","\(stage)等不到云端响应，已超时，未自动重试。")
+        case .cancelled:
+            // URLSession can cancel independently of a user pressing Stop.
+            return ("request-cancelled","\(stage)的云端连接已中断，未自动重试。")
+        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+            return ("connection","\(stage)未能连接模型服务，请检查网络和模型地址。")
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+            return ("tls","\(stage)未能建立安全连接，请检查模型服务的 HTTPS 配置。")
+        default: break
+        }
+        if let error = error as? FilmRequestError {
+            switch error {
+            case .status(401), .status(403):
+                return ("auth","\(stage)被模型服务拒绝，请核对密钥与模型权限。")
+            case .status(429):
+                return ("HTTP 429","\(stage)遇到模型服务限流或额度限制，未自动重试。")
+            case .status(let code):
+                return ("HTTP \(code)","\(stage)未收到有效响应（HTTP \(code)），未自动重试。")
+            case .notConfigured:
+                return ("configuration","请检查 HTTPS 模型地址、密钥和模型设置。")
+            default: break
+            }
+        }
+        if let issue = error as? ShortFilmPrompt.Problem {
+            if case .tooLarge = issue {
+                return ("response-limit","\(stage)收到的模型响应超过大小上限，未自动重试。")
+            }
+            return ("response-format","\(stage)收到的响应不符合所选模型协议，未自动重试。")
+        }
+        return ("transport","\(stage)请求未完成，未自动重试。")
     }
 }

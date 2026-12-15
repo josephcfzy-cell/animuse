@@ -29,6 +29,13 @@ final class Controller {
     var documentEpoch = UUID()
     var chatDraft = ""
     var didSend: [String] = []
+    struct Offer { let id:UUID }
+    var approvedID:UUID?, approvedBasket:UUID?, retries:[UUID] = []
+    func filmDrawingOffer(basketID:UUID?) -> Offer? {
+        guard let id=approvedID, basketID==approvedBasket else {return nil}
+        return Offer(id:id)
+    }
+    func continueConversationFilm(_ id:UUID) async { retries.append(id) }
     var slowReply=false, didStart=false
     var filmAgent = FilmState()
     var deskLayout = Desk()
@@ -45,6 +52,8 @@ final class Controller {
 final class Attachments {
     struct Item { let id = UUID() }
     var items = [Item]()
+    var filmBasketID:UUID? { items.first?.id }
+    var retries:[UUID] = []
     var isEmpty: Bool {
         get {items.isEmpty}
         set {items = newValue ? [] : [Item()]}
@@ -52,7 +61,8 @@ final class Attachments {
     var isBusy=false,isPresenting=false, stopSubmission=false
     var staged: [String] = []
     var interrupt: ((Controller, Attachments) -> Void)?
-    func submit(_ raw:String,to vm: Controller) async -> Bool {
+    func submit(_ raw:String,to vm: Controller,continuing: UUID? = nil) async -> Bool {
+        if let continuing { retries.append(continuing); return false }
         if let interrupt {
             await Task.yield()
             interrupt(vm, self)
@@ -71,12 +81,15 @@ struct SurfaceProbe {
     @Box var submission: Task<Void, Never>? = nil
     @Box var inputFocused = true
     @Box var receiptVisible = true
+    enum Phase {case active, background}
+    @Box var scenePhase=Phase.active
     func cancelVoice() {}
 '''
 probe+=p[p.index('    private var sending: Bool'):p.index('    private var workspace:')]
 probe+=p[p.index('    private func sendFromComposer'):p.index('    private func toggleVoice()')]
 probe+=r'''
     func invoke(_ text:String){sendFromComposer(text)}
+    func retry(_ id:UUID){sendFromComposer(vm.chatDraft,continuing:id)}
     func cancel(){cancelSubmission()}
     func settle() async {
         await Task.yield()
@@ -200,6 +213,32 @@ probe+=r'''
         await inFlight.settle()
         precondition(inFlight.vm.didSend.isEmpty && inFlight.vm.chatDraft == "draft again")
         print("PASS cancel before and during planning, restore draft and keep single-flight lock (27 sender cases total)")
+        for i in 0..<11 {
+            let v=SurfaceProbe(), id=UUID()
+            v.vm.approvedID=id
+            v.vm.chatDraft="same text"
+            v.attachments.isEmpty=(i != 1 && i != 8 && i != 9)
+            v.vm.approvedBasket=v.attachments.filmBasketID
+            v.retry(id);v.retry(id)
+            switch i {
+            case 2: v.scenePhase = .background
+            case 3: v.vm.approvedID=UUID()
+            case 4: v.vm.documentEpoch=UUID()
+            case 5: v.vm.chatDraft="edited"
+            case 6: v.vm.isRecording=true
+            case 7: v.attachments.isEmpty=false
+            case 8: v.attachments.isEmpty=true
+            case 9: v.vm.approvedBasket=UUID()
+            case 10: v.cancel()
+            default: break
+            }
+            await v.settle()
+            precondition(v.vm.didSend.isEmpty && v.attachments.staged.isEmpty)
+            precondition(v.vm.retries == (i == 0 ? [id] : []))
+            precondition(v.attachments.retries == (i == 1 ? [id] : []))
+            precondition(v.receiptVisible)
+        }
+        print("PASS 11 explicit continuation cases: text, attachment, double tap, stale token, background, edit and cancellation")
     }
 }
 '''

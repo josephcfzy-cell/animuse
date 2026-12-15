@@ -23,7 +23,8 @@ extension AppModel {
         launchLogged = true
         DiagLog.shared.loadFromDisk()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        var detail = "Animuse \(version) · iOS \(UIDevice.current.systemVersion) · \(Self.deviceModel) · 大脑=\(plannerKind.rawValue)"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        var detail = "Animuse \(version) (\(build)) · iOS \(UIDevice.current.systemVersion) · \(Self.deviceModel) · 大脑=\(plannerKind.rawValue)"
         if let e = renderer?.setupError { detail += " · 渲染: \(e)" }
         DiagLog.note("启动", detail)
     }

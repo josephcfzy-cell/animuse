@@ -13,7 +13,7 @@ enum DiagLog {
     static func note(_ channel: String, _ text: String) {}
     static func error(_ channel: String, _ text: String) {}
 }
-struct FilmAgentAssets { var previewOnly = false }
+struct FilmAgentAssets { var previewOnly = false; var draft: String? = nil }
 
 @MainActor
 final class AppModel {

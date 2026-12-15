@@ -199,7 +199,7 @@ extension AppModel {
             if inChat && (!previewOnly || voice) {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
                 let request = DirectorRequest(brief:text,localOnly:localOnly,trace:trace)
-                await runConversationFilm(request,assets:.init(previewOnly:previewOnly))
+                await runConversationFilm(request,assets:.init(previewOnly:previewOnly,draft:raw))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
                 // The older shot-only editor cannot handle spoken clauses.

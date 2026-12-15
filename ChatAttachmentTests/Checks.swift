@@ -26,6 +26,8 @@ import Foundation
         let first = "location-2.png", second = "location-10.png"
         let film = "做一段六秒的动画短片，角色向右走过草地"
         check(await send("hello") == false,"text alone falls through")
+        check(await draft.submit("hello",to:vm,continuing:UUID()) && vm.briefs.isEmpty,
+              "missing basket on resume must not become a text-only request")
         for names in [["bad.txt"],["link.png"],["large.png"],["bad.json",first],Array(repeating:first,count:7)] {
             await load(names)
             check(draft.isEmpty && vm.project == initial && vm.briefs.isEmpty,"bad file, bad mix or oversize")
@@ -72,13 +74,21 @@ import Foundation
             _ = try ChatAttachment.filmInputs(draft.items,prompt:"让图里的人物动起来")
             check(false,"multiple photos need explicit selection")
         } catch ChatAttachment.Issue.ambiguous { check(true,"ambiguous photo rejected") }
+        let beforeRole = draft.filmBasketID
         draft.setRole(.actor,for:draft.items[0].id)
+        let afterRole = draft.filmBasketID
+        check(beforeRole != nil && afterRole != nil && beforeRole != afterRole,"role change expires recovery")
+        vm.chatDraft = "撤销"
+        check(await draft.submit(vm.chatDraft,to:vm,continuing:UUID()) && vm.briefs.count == 1 && vm.project == initial,
+              "attachment continuation cannot run unrelated edits")
+        check(draft.filmBasketID == afterRole,"blocked submit keeps attachment identity")
         check(try ChatAttachment.filmInputs(draft.items,prompt:"第一张图作背景")[0].role == .actor,"picker role takes precedence")
         check(await send(film+"，静音") && vm.briefs.count == 1 && !draft.isEmpty,"mute conflict rejected")
         check(await send("预演：用这张图做一段六秒的动画短片") && vm.project == initial && vm.films.count == 2 && !draft.isEmpty,"preview leaves project untouched")
         check(try files().isEmpty,"no abandoned previews")
         vm.failSave = true
         check(await send(film) && vm.project == initial && !draft.isEmpty,"failed creation keeps inputs")
+        check(draft.filmBasketID == afterRole,"failed creation can re-stage the same basket")
         check(try files().isEmpty,"no abandoned save")
         vm.failSave = false
         check(await send(film) && draft.isEmpty && vm.chatDraft.isEmpty && !vm.chatBusy,"successful creation clears draft")

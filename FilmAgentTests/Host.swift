@@ -114,13 +114,25 @@ final class FilmAgentMedia {
 @MainActor
 final class AppModel {
     struct Queue { var isRunning = false }
-    var project = Project(name:"先前工程 secret-project"), revision = 0, documentEpoch = UUID()
+    var project = Project(name:"先前工程 secret-project") {
+        didSet { if filmAgent.hasDrawingHold { filmConfigurationID = UUID() } }
+    }
+    var revision = 0, documentEpoch = UUID()
     var isPlaying = false, chatBusy = true, isPlanning = false, inputActive = false
     var isRecording = false, baking = false, filmInstallationInProgress = false
     var pendingStudioReview: UUID?, pendingStudioHandoff: UUID?, speechTask:Task<Void,Never>?
-    var plannerKind = PlannerKind.builtin, cloudProvider = CloudProvider.openAI
-    var cloudAPIKey = "token-test-only", cloudModel = "test", cloudBaseURL = "https://example.invalid/v1"
-    var detectedModels: [String] = []
+    private(set) var filmConfigurationID = UUID()
+    var plannerKind = PlannerKind.builtin { didSet { if oldValue != plannerKind { filmConfigurationID = UUID() } } }
+    var cloudProvider = CloudProvider.openAI { didSet { if oldValue != cloudProvider { filmConfigurationID = UUID() } } }
+    var cloudAPIKey = "token-test-only" { didSet { if oldValue != cloudAPIKey { filmConfigurationID = UUID() } } }
+    var cloudModel = "test" { didSet { if oldValue != cloudModel { filmConfigurationID = UUID() } } }
+    var cloudBaseURL = "https://example.invalid/v1" { didSet { if oldValue != cloudBaseURL { filmConfigurationID = UUID() } } }
+    var detectedModels: [String] = [] {
+        didSet {
+            if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+               CloudWire.pickModel(oldValue) != CloudWire.pickModel(detectedModels) { filmConfigurationID = UUID() }
+        }
+    }
     var miMoConfigurationVersion = UUID()
     var miMoVoice = "茉莉"
     var miMoAPIKey = MiMoOfflineProtocol.testKey
@@ -134,7 +146,12 @@ final class AppModel {
     }
     var previews = Set<Data>(), fractions = [Double]()
     var renderQueue = Queue(), exportTask: Task<Void,Never>?, exportEpoch = UUID(), exportResult: URL?
-    var exportMessage: String?; var chatDraft = "", notes:[String] = []
+    var exportMessage: String?; var notes:[String] = []
+    var chatDraft = "" {
+        didSet {
+            if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+        }
+    }
     var failureAtSave = false, outputFolder: URL?, waitForCancel = false
     var commits = 0, optionsUsed:ExportOptions?
     func fitView() {}

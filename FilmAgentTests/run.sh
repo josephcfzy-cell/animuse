@@ -13,6 +13,9 @@ fi
 if [[ -n "${ANIMUSE_FILM_VOICE_EXPORT:-}" && -d "$ANIMUSE_FILM_VOICE_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_VOICE_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_VOICE_EXPORT directory for the editable project and video." >&2; exit 1
 fi
+if [[ -n "${ANIMUSE_FILM_RECOVERY_EXPORT:-}" && -d "$ANIMUSE_FILM_RECOVERY_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_RECOVERY_EXPORT")" ]]; then
+  echo "Use a fresh, empty ANIMUSE_FILM_RECOVERY_EXPORT directory." >&2; exit 1
+fi
 sw="${SWIFTC:-swiftc}"
 sources=()
 if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
@@ -30,12 +33,13 @@ while IFS= read -r -d '' f; do sources+=("$f"); done < <(
   sed -n '/^    static func isBodyColour(/,/^    }/p' Animuse/AI/SceneActions.swift
   echo '}'
 } > "$scratch/Errors.swift"
+sources+=(FilmAgentTests/RecoveryChecks.swift)
 sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
 "$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
     "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
     Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,main}.swift -o "$scratch/tests"
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,main}.swift -o "$scratch/tests"
 "$scratch/tests"
 
 # SVG container metadata includes a serial frame number. Verify actual decoded

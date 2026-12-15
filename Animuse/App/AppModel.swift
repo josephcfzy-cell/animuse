@@ -93,7 +93,12 @@ enum PlannerKind: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var project: Project
+    @Published var project: Project {
+        didSet {
+            // Also invalidate edits made before an undo transaction increments revision.
+            if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
+        }
+    }
     @Published var currentTime: Double = 0
     @Published var isPlaying = false
     @Published var selection: Selection = .none
@@ -183,7 +188,13 @@ final class AppModel: ObservableObject {
     @Published var editorDirector: DirectorRequest?
     @Published var pendingStudioReview: StudioReview?
     @Published var pendingStudioHandoff: StudioHandoff?
-    @Published var chatDraft = ""
+    @Published var chatDraft = "" {
+        didSet {
+            // The continue button reserves chatBusy before it clears the field.
+            // A user edit (even edit → revert) must not revive an old approval.
+            if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+        }
+    }
     @Published var suggestions: [String] = ChatPlanner.initialSuggestions
     @Published var showReplyCard = false
     // A contextual drawer shares the Metal canvas and composer. No separate editor window.
@@ -220,23 +231,32 @@ final class AppModel: ObservableObject {
     var lastPictureResult: StudioPictureQC.Receipt?
     var pictureRunID: UUID?
     @Published var lastReport: ApplyReport?
-    @Published var plannerKind: PlannerKind = .onDevice
-    @Published var cloudProvider: CloudProvider {
-        didSet { if oldValue != cloudProvider { invalidateCloudModels() } }
+    // Invalidate a pending continuation without retaining any credential or URL.
+    private(set) var filmConfigurationID = UUID()
+    @Published var plannerKind: PlannerKind = .onDevice {
+        didSet { if oldValue != plannerKind { filmConfigurationID = UUID() } }
     }
-    @Published var detectedModels: [String] = []
+    @Published var cloudProvider: CloudProvider {
+        didSet { if oldValue != cloudProvider { filmConfigurationID = UUID(); invalidateCloudModels() } }
+    }
+    @Published var detectedModels: [String] = [] {
+        didSet {
+            if cloudModel.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+               CloudWire.pickModel(oldValue) != CloudWire.pickModel(detectedModels) { filmConfigurationID = UUID() }
+        }
+    }
     @Published var cloudStatus = ""
     @Published var detecting = false
     /// Model chosen by auto-detection for the request in flight (empty = use the saved model name).
     var resolvedCloudModel = ""
     @Published var cloudBaseURL: String {
-        didSet { if oldValue != cloudBaseURL { invalidateCloudModels() } }
+        didSet { if oldValue != cloudBaseURL { filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
     @Published var cloudModel: String {
-        didSet { if oldValue != cloudModel { resolvedCloudModel = "" } }
+        didSet { if oldValue != cloudModel { filmConfigurationID = UUID(); resolvedCloudModel = "" } }
     }
     @Published var cloudAPIKey: String {
-        didSet { if oldValue != cloudAPIKey { invalidateCloudModels() } }
+        didSet { if oldValue != cloudAPIKey { filmConfigurationID = UUID(); invalidateCloudModels() } }
     }
     // Read live so another iPad window cannot retain a deleted/replaced credential.
     static let miMoSettingsDidChange = Notification.Name("Animuse.MiMoSettingsDidChange")

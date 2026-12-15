@@ -168,3 +168,77 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         XCTAssertEqual(span.seconds,8,accuracy:0.08)
     }
 }
+
+/// Local protocol only. Never use a live endpoint or a stored credential.
+private final class InterruptedArtworkProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var count = 0
+    static var calls:Int { lock.withLock { count } }
+    static func reset() { lock.withLock { count = 0 } }
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let client, let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
+              request.value(forHTTPHeaderField:"x-api-key") == "local-fixture" else {
+            self.client?.urlProtocol(self,didFailWithError:URLError(.unsupportedURL))
+            return
+        }
+        let n = Self.lock.withLock { Self.count += 1; return Self.count }
+        guard n == 1 else {
+            client.urlProtocol(self,didFailWithError:URLError(.timedOut))
+            return
+        }
+        let board = """
+        {"title":"纸灯","setting":"月夜山谷","cast":[{"name":"小狐","design":"铜铃"}],"shots":[
+        {"beat":"出发","lens":"全景","moves":["前行"],"end":[30],"weight":2},
+        {"beat":"回头","lens":"主角","moves":["回望"],"end":[42],"weight":2},
+        {"beat":"到达","lens":"拉远","moves":["静候"],"end":[58],"weight":2}]}
+        """
+        let bytes = try! JSONSerialization.data(withJSONObject:["content":[["type":"text","text":board]]])
+        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",
+                                       headerFields:["Content-Length":String(bytes.count)])!
+        client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client.urlProtocol(self,didLoad:bytes)
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension FilmAgentAcceptanceTests {
+    @MainActor
+    func testArtworkTimeoutCanExplicitlyContinueInSameWindowOnly() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        defer { vm.pause() }
+        let original = vm.project, priorID = vm.docID
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL = "https://example.invalid/film-recovery"
+        vm.cloudAPIKey = "local-fixture"
+        vm.cloudModel = "glm-5.4"
+        InterruptedArtworkProtocol.reset()
+        let brief = "做一段六秒小狐动画"
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:InterruptedArtworkProtocol.self)
+        XCTAssertEqual(InterruptedArtworkProtocol.calls,2)
+        let offer = try XCTUnwrap(vm.filmDrawingOffer(basketID:nil))
+        XCTAssertEqual(offer.actor,1)
+        XCTAssertEqual(offer.maximumRequests,2)
+        XCTAssertEqual(vm.chatDraft,brief)
+        XCTAssertEqual(vm.docID,priorID)
+        XCTAssertEqual(vm.project,original)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        await vm.continueConversationFilm(offer.id,protocolClass:InterruptedArtworkProtocol.self)
+        XCTAssertEqual(InterruptedArtworkProtocol.calls,3, "Retry one drawing, not the board")
+        let second = try XCTUnwrap(vm.filmDrawingOffer(basketID:nil))
+        XCTAssertNotEqual(second.id,offer.id)
+        await vm.continueConversationFilm(offer.id,protocolClass:InterruptedArtworkProtocol.self)
+        vm.chatDraft += "。"
+        vm.chatDraft = brief
+        await vm.continueConversationFilm(second.id,protocolClass:InterruptedArtworkProtocol.self)
+        XCTAssertEqual(InterruptedArtworkProtocol.calls,3)
+        XCTAssertNil(vm.filmDrawingOffer(basketID:nil))
+        XCTAssertNil(vm.exportTask)
+        XCTAssertEqual(vm.project,original)
+        XCTAssertEqual(vm.docID,priorID)
+    }
+}

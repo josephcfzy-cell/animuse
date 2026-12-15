@@ -75,7 +75,7 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 cancelVoice()
-                if vm.filmAgent.isRunning { vm.cancelFilmAgent() }
+                if vm.filmAgent.isRunning { vm.cancelFilmAgent(.background) }
                 else { cancelSubmission() }
             }
         }
@@ -187,6 +187,15 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var chatActions: some View {
+        if !receiptVisible, vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
+            Button {
+                prepareMenuAction()
+                receiptVisible = true
+            } label: {
+                Label("查看续画进度", systemImage:"arrow.clockwise")
+            }
+            .accessibilityIdentifier("chat.agent.showRetry")
+        }
         Button { prepareMenuAction(); vm.openSettings() } label: {
             Label("设置", systemImage: "gearshape")
         }.accessibilityIdentifier("chat.gearshape")
@@ -267,7 +276,10 @@ struct ChatView: View {
     @ViewBuilder private func feedback(compact: Bool, compressed: Bool) -> some View {
         let film = vm.filmAgent
         if film.isRunning || (receiptVisible && !inputFocused && (film.outputURL != nil || film.failure != nil)) {
-            AgentFilmCard(compact: compact, playMovie: playMovie, dismiss: { receiptVisible = false })
+            let offer = vm.filmDrawingOffer(basketID:attachments.filmBasketID)
+            AgentFilmCard(compact:compact, playMovie:playMovie, dismiss:{ receiptVisible = false },
+                          offer:offer, canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
+                          resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) })
         } else if let progress = vm.exportProgress {
             HStack(spacing: 12) {
                 Text("正在导出").font(.footnote)
@@ -407,7 +419,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil) {
         guard !submitting, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         // A return key and a tap can arrive before the async importer enters
@@ -415,7 +427,7 @@ struct ChatView: View {
         submitting = true
         inputFocused = false
         cancelVoice()
-        receiptVisible = false
+        if continuing == nil { receiptVisible = false }
         let epoch = vm.documentEpoch, draft = vm.chatDraft
         let media = attachments.items.map(\.id)
         submission = Task { @MainActor in
@@ -428,6 +440,15 @@ struct ChatView: View {
             }
             guard !Task.isCancelled, vm.documentEpoch == epoch, vm.chatDraft == draft, canSubmit,
                   attachments.items.map(\.id) == media else { return }
+            if let id = continuing {
+                // Never fall through to a fresh board or a text-only run if a
+                // picker, provider, project or draft changed since the tap.
+                guard scenePhase == .active, text == draft,
+                      vm.filmDrawingOffer(basketID:attachments.filmBasketID)?.id == id else { return }
+                if media.isEmpty { await vm.continueConversationFilm(id) }
+                else { _ = await attachments.submit(text,to:vm,continuing:id) }
+                return
+            }
             if await attachments.submit(text, to: vm) { return }
             // A caption is never a standalone instruction, even if the picker
             // was cleared by a document change or cancellation.
@@ -484,6 +505,9 @@ private struct AgentFilmCard: View {
     let compact: Bool
     let playMovie: (URL) -> Void
     let dismiss: () -> Void
+    let offer: FilmDrawingOffer?
+    let canResume: Bool
+    let resume: (UUID) -> Void
 
     var body: some View {
         let film = vm.filmAgent
@@ -537,6 +561,22 @@ private struct AgentFilmCard: View {
                 Text(failure).font(.footnote).foregroundStyle(Theme.secondary)
                     .lineLimit(expanded ? nil : compact ? 2 : 4)
                     .accessibilityIdentifier("chat.agent.failure")
+                if let offer {
+                    HStack(spacing: 10) {
+                        Button {
+                            guard phase == .active else { return }
+                            resume(offer.id)
+                        } label: {
+                            Label("继续绘制", systemImage:"arrow.clockwise")
+                                .font(.subheadline.weight(.semibold)).frame(minHeight:44)
+                        }
+                        .accessibilityIdentifier("chat.agent.retryDrawing")
+                        .accessibilityHint("从第 \(offer.actor) 位角色继续，最多 \(offer.maximumRequests) 次模型请求，可能计费")
+                        .disabled(!canResume || phase != .active)
+                        Text("从第 \(offer.actor) 位角色继续\n最多 \(offer.maximumRequests) 次请求，可能计费")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                }
             } else if !film.isRunning, let url = film.outputURL {
                 HStack(spacing: 12) {
                     Button { playMovie(url) } label: {
@@ -730,7 +770,11 @@ struct ChatLogSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { Button("清空") { vm.chatMessages = []; vm.showReplyCard = false } }
+                ToolbarItem(placement: .primaryAction) { Button("清空") {
+                    vm.chatMessages = []
+                    vm.showReplyCard = false
+                    if vm.filmAgent.hasDrawingHold { vm.filmAgent = FilmAgentState() }
+                } }
             }
         }
         .preferredColorScheme(.dark)
