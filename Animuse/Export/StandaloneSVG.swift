@@ -34,6 +34,7 @@ struct StandaloneSVG {
     static func check(_ p: Project) throws {
         if p.isPerspectiveCamera { try p.camera.multiplane?.camera3D?.validate() }
         let mattePlan = try CompositeMaskGraph.plan(p)
+        try ProjectedMatteOutput.check(p,plan:mattePlan,format:.svg)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         // Projection eligibility is evaluated on each *visible sampled* drawing.
         // Inactive switch children and unused assets must not block delivery.
@@ -59,6 +60,7 @@ struct StandaloneSVG {
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
         // Validate source/recipient scope before Pose can allocate instances.
         let mattePlan = try CompositeMaskGraph.plan(p)
+        try ProjectedMatteOutput.check(p,plan:mattePlan,format:.svg)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         let pose = Pose(project: p, time: time)
         let z = max(0.01, pose.camera.zoom)

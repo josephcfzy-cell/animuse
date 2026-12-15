@@ -23,7 +23,8 @@ enum StudioCraftReadback {
         let frames = Int(exactly:ceil(p.duration * p.frameRate - 1e-8)) ?? 0
         let cues = p.markersList.prefix(24).compactMap { Int(exactly:($0.time * p.frameRate).rounded()) }.map(String.init)
         var text = "timeline_ripple \(p.duration)s · \(p.frameClock.label) fps · \(frames) 帧 · 标记帧 [\(cues.joined(separator:","))]"
-        if !p.linkedSceneList.isEmpty { text += " · 有只读引用，不可做全片波纹" }
+        if !p.fileLinkedSceneList.isEmpty { text += " · 有跨工程引用，不可做全片波纹" }
+        else if !p.liveRigReferences.isEmpty { text += " · 本工程角色的来源和独立轨随波纹同步；不改外部工程" }
         if p.audio != nil || p.audioArrangement != nil { text += " · 涉及声音，需手动核对混音" }
         return text
     }

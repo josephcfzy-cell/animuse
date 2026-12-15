@@ -49,6 +49,12 @@ extension StudioChatTests {
         """#),
         ("rig-follow","角色引用骨骼恢复跟随 《狐影》 原骨《前腿》 旋转",#"""
         {"actions":[{"preset":"link_rig_bone_follow","target":"狐影","switchTo":"前腿","shape":"rotation"}]}
+        """#),
+        ("rig-layer-key","角色引用图层键 《狐影》 原层《狐爪》 第24帧 不透明度 0.35",#"""
+        {"actions":[{"preset":"link_rig_layer_key","target":"狐影","switchTo":"狐爪","shape":"opacity","from":24,"value":0.35}]}
+        """#),
+        ("rig-layer-follow","角色引用图层恢复跟随 《狐影》 原层《狐爪》 不透明度",#"""
+        {"actions":[{"preset":"link_rig_layer_follow","target":"狐影","switchTo":"狐爪","shape":"opacity"}]}
         """#)
     ]
     static func workspaceReply(_ request:URLRequest) -> String {
@@ -100,6 +106,7 @@ extension StudioChatTests {
         var fox = Layer(name:"狐狸骨架",kind:.group,order:4)
         var paw = circle("狐爪",212,137,"#EF9748",5)
         paw.parentID = fox.id; paw.boundBoneIDs = [leg.id]
+        paw.anim.opacity.setKey(time:0,value:0.8)
         fox.childIDs = [paw.id]
         p.layers += [fox,paw]; p.bones.append(leg)
         p.layers[3].production = LayerProduction(tags:["LOCAL_NOTE"],note:"LOCAL_NOTE",color:nil)
@@ -221,6 +228,25 @@ extension StudioChatTests {
                       replica.anim.rotation.value(at:frameTime) == (keyed ? 38 : 11),
                       "same referenced bone changes just the private axis and then resumes inheritance")
             }
+        case "rig-layer-key","rig-layer-follow":
+            guard p.liveRigReferences.count == 1, let link = p.liveRigReferences.first,
+                  let previous = prior.liveRigReferences.first,
+                  let source = link.layers.keys.first(where:{ p.layer($0)?.name == "狐爪" }),
+                  let copy = link.layers[source], let authored = p.layer(source), let replica = p.layer(copy),
+                  let before = prior.layer(copy) else { check(false,"missing mapped original and reference artwork"); return }
+            let keyed = id == "rig-layer-key"
+            let t = p.frameClock.seconds(24)
+            check(prior.layer(source) == authored && source != copy && previous.layers == link.layers &&
+                  p.layer(link.groupID) == prior.layer(link.groupID) && previous.bones == link.bones && p.bones == prior.bones &&
+                  authored.anim.opacity.value(at:t) == 0.8 && replica.art == before.art &&
+                  replica.anim.x == before.anim.x && replica.anim.y == before.anim.y,
+                  "live rig layer channel doesn't touch source, canvas placement, art, other channels or bones")
+            check(previous.rigLayerChannelList.count == (keyed ? 0 : 1) &&
+                  link.rigLayerChannelList.count == (keyed ? 1 : 0) &&
+                  (!keyed || (link.rigLayerChannelList.first?.source == source &&
+                              link.rigLayerChannelList.first?.channel == .opacity)) &&
+                  replica.anim.opacity.value(at:t) == (keyed ? 0.35 : 0.8),
+                  "only the mapped layer opacity changes and then follows the source again")
         case "snap":
             guard let l = cloud, let old = prior.layer(l.id) else { check(false,"missing snapped cloud"); return }
             let ref = PointRef(shape:0,command:0,role:.anchor)

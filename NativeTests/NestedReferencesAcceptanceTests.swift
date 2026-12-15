@@ -171,6 +171,16 @@ extension NestedReferencesAcceptanceTests {
             check(before,41+shift,127.5)
             check(before,55+shift,0)
         }
+        try project.editRigReferenceLayerChannel(a,sourceLayer:slit.id,channel:.x,edit:.key(frame:0,value:14))
+        let privateCut = try frame(ProjectFile.decode(JSONEncoder().encode(project)))
+        for shift in [0,152] {
+            check(privateCut,41+shift,127.5)
+            check(privateCut,55+shift,0)
+        }
+        check(privateCut,117,0)
+        check(privateCut,131,127.5)
+        try project.editRigReferenceLayerChannel(a,sourceLayer:slit.id,channel:.x,edit:.followSource)
+        XCTAssertEqual(try frame(project),before,"Restoring just the private matte axis reuses the source")
         try project.unlinkRigReference(b)
         XCTAssertEqual(try frame(project),before,"Detaching a live rig preserves its evaluated matte")
         let i = try XCTUnwrap(project.layerIndex(slit.id))

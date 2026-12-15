@@ -416,7 +416,9 @@ enum LinkedScenes {
         link.rigs = idMap(scope.rigs.map(\.id), old: input.rigs, owner: input.id, kind: "rigs")
         link.cuts = idMap(scope.rigs.flatMap { $0.switches.map(\.id) }, old: input.cuts, owner: input.id, kind: "cuts")
         let localChannels = Dictionary(grouping:input.rigBoneChannelList,by:\.source)
-        guard localChannels.keys.allSatisfy({ link.bones[$0] != nil }) else { throw RigFailure.channelRemoved }
+        let privateLayers = Dictionary(grouping:input.rigLayerChannelList,by:\.source)
+        guard localChannels.keys.allSatisfy({ link.bones[$0] != nil }),
+              privateLayers.keys.allSatisfy({ link.layers[$0] != nil }) else { throw RigFailure.channelRemoved }
         link.actionPlayback = LinkedActionPlayback.snapshot(of: source, mappedBy: link)
         if input.isLiveRig, let animation = link.actionPlayback {
             guard animation.clips.count <= 64, Set(animation.clips.map(\.id)).count == animation.clips.count
@@ -480,7 +482,8 @@ enum LinkedScenes {
             draft.bones.append(b)
         }
         for var l in source.layers {
-            guard let mapped = link.layers[l.id] else { continue }
+            let originalID = l.id
+            guard let mapped = link.layers[originalID] else { continue }
             l.id = mapped
             // Linked snapshots carry already-resolved values, not permission
             // to publish edits into the source or the host's palette.
@@ -520,6 +523,7 @@ enum LinkedScenes {
                 // Pixel/rig identity follows the source; file reimport and
                 // PSD merge authority remain with the source object only.
                 l.psdBinding = nil; l.externalMedia = nil; l.portableLeaf = nil
+                for item in privateLayers[originalID] ?? [] { l.anim[item.channel] = item.track }
             } else {
                 let local = existingLayers[mapped] ?? l
                 try merged.merge(&l, local: local)
@@ -680,6 +684,31 @@ extension LinkedScenes {
         case followSource
     }
 
+    private static func editingRigOverride(_ previous:Track?, range:ClosedRange<Double>,
+                                           defaultValue:Double, edit:LiveRigChannelEdit,
+                                           in p:Project, seed:()->Double) throws -> Track? {
+        switch edit {
+        case .key(let frame,let value):
+            guard let count = p.frameClock.count(seconds:p.duration), (0..<count).contains(frame),
+                  range.contains(value) else { throw RigFailure.channelValue }
+            var curve = previous ?? Track(defaultValue:defaultValue)
+            if curve.isEmpty && frame > 0 {
+                // Begin with the currently inherited frame-zero value, not a
+                // baked copy of the whole inherited action.
+                let anchor = seed()
+                guard range.contains(anchor) else { throw RigFailure.channelValue }
+                curve.setKey(time:0,value:anchor,easing:.linear)
+            }
+            curve.setKey(time:p.frameClock.seconds(frame),value:value,easing:.linear)
+            return curve
+        case .deleteKey(let id):
+            guard var previous, previous.keys.contains(where:{ $0.id == id }) else { throw RigFailure.changed }
+            previous.keys.removeAll(where:{ $0.id == id })
+            return previous.isEmpty ? nil : previous
+        case .followSource: return nil
+        }
+    }
+
     /// A private track replaces only this one inherited axis. Edit metadata
     /// rather than writing a child bone: all edit paths continue to treat
     /// materialized geometry as read-only until the entire rig is detached.
@@ -689,36 +718,48 @@ extension LinkedScenes {
               let copy = p.linkedSceneList[index].bones[sourceBone],
               p.bone(sourceBone) != nil, p.bone(copy) != nil, p.layerCompRestore == nil
         else { throw RigFailure.changed }
-        var draft = p
         var link = p.linkedSceneList[index]
         var items = link.rigBoneChannelList
         let slot = items.firstIndex(where:{ $0.source == sourceBone && $0.channel == channel })
-        switch edit {
-        case .key(let frame,let value):
-            guard let count = p.frameClock.count(seconds:p.duration), (0..<count).contains(frame),
-                  channel.range.contains(value) else { throw RigFailure.channelValue }
-            let t = p.frameClock.seconds(frame)
-            let defaultValue = channel == .scaleX || channel == .scaleY ? 1.0 : 0.0
-            var curve = slot.map { items[$0].track } ?? Track(defaultValue:defaultValue)
-            if curve.isEmpty && frame > 0 {
-                // Keep a useful source-backed starting pose while authoring the
-                // new track. We do not silently bake every inherited Action.
-                let anchor = p.evaluatingActions(at:0).bone(copy)!.anim[channel].value(at:0)
-                guard channel.range.contains(anchor) else { throw RigFailure.channelValue }
-                curve.setKey(time:0,value:anchor,easing:.linear)
-            }
-            curve.setKey(time:t,value:value,easing:.linear)
-            if let slot { items[slot].track = curve }
-            else { items.append(.init(source:sourceBone,channel:channel,track:curve)) }
-        case .deleteKey(let id):
-            guard let slot, items[slot].track.keys.contains(where:{ $0.id == id }) else { throw RigFailure.changed }
-            items[slot].track.keys.removeAll(where:{ $0.id == id })
-            if items[slot].track.isEmpty { items.remove(at:slot) }
-        case .followSource:
-            guard let slot else { return }
-            items.remove(at:slot)
+        let defaultValue = channel == .scaleX || channel == .scaleY ? 1.0 : 0.0
+        let curve = try editingRigOverride(slot.map { items[$0].track },range:channel.range,
+                                           defaultValue:defaultValue,edit:edit,in:p) {
+            p.evaluatingActions(at:0).bone(copy)!.anim[channel].value(at:0)
         }
+        if let slot {
+            if let curve { items[slot].track = curve }
+            else { items.remove(at:slot) }
+        } else if let curve { items.append(.init(source:sourceBone,channel:channel,track:curve)) }
+        else { return }
         link.rigBoneChannels = items.isEmpty ? nil : items
+        try installRigOverride(link, at:index,in:&p)
+    }
+
+    static func editLiveRigLayerChannel(_ wrapper:UUID, sourceLayer:UUID, channel:LayerProperty,
+                                        edit:LiveRigChannelEdit, in p:inout Project) throws {
+        guard let index = p.linkedSceneList.firstIndex(where:{ $0.groupID == wrapper && $0.isLiveRig }),
+              let copy = p.linkedSceneList[index].layers[sourceLayer],
+              p.layer(sourceLayer) != nil, p.layer(copy) != nil, p.layerCompRestore == nil
+        else { throw RigFailure.changed }
+        var link = p.linkedSceneList[index]
+        var items = link.rigLayerChannelList
+        let slot = items.firstIndex(where:{ $0.source == sourceLayer && $0.channel == channel })
+        let defaultValue = channel == .scaleX || channel == .scaleY || channel == .opacity ? 1.0 : 0.0
+        let curve = try editingRigOverride(slot.map { items[$0].track },range:channel.rigOverrideRange,
+                                           defaultValue:defaultValue,edit:edit,in:p) {
+            p.evaluatingActions(at:0).layer(copy)!.anim[channel].value(at:0)
+        }
+        if let slot {
+            if let curve { items[slot].track = curve }
+            else { items.remove(at:slot) }
+        } else if let curve { items.append(.init(source:sourceLayer,channel:channel,track:curve)) }
+        else { return }
+        link.rigLayerChannels = items.isEmpty ? nil : items
+        try installRigOverride(link, at:index,in:&p)
+    }
+
+    private static func installRigOverride(_ link:LinkedScene, at index:Int, in p:inout Project) throws {
+        var draft = p
         draft.linkedScenes?[index] = link
         try draft.refreshRigReferences(previous:p)
         p = draft
@@ -778,6 +819,10 @@ extension Project {
                                           edit:LinkedScenes.LiveRigChannelEdit) throws {
         try LinkedScenes.editLiveRigChannel(wrapper,sourceBone:sourceBone,channel:channel,edit:edit,in:&self)
     }
+    mutating func editRigReferenceLayerChannel(_ wrapper:UUID, sourceLayer:UUID, channel:LayerProperty,
+                                               edit:LinkedScenes.LiveRigChannelEdit) throws {
+        try LinkedScenes.editLiveRigLayerChannel(wrapper,sourceLayer:sourceLayer,channel:channel,edit:edit,in:&self)
+    }
     mutating func refreshRigReferences(previous:Project? = nil) throws {
         try LinkedScenes.refreshLiveRigs(in:&self,previous:previous)
     }
@@ -822,6 +867,7 @@ private extension LinkedActionPlayback {
     static func snapshot(of source: Project, mappedBy link: LinkedScene) -> LinkedActionPlayback? {
         var clips = [ActionClip](), instances = [ActionInstance](), names = Set<String>()
         let localChannels = Dictionary(grouping:link.rigBoneChannelList,by:\.source)
+        let privateLayers = Dictionary(grouping:link.rigLayerChannelList,by:\.source)
         // Child actions render before local ones, as in evaluatingActions.
         // A duplicated child often has the same source clip and placement
         // UUIDs; namespace them by child instance, then by target mapping.
@@ -833,8 +879,11 @@ private extension LinkedActionPlayback {
             for original in sources where includeLibrary || needed.contains(original.id) {
                 var c = original
                 c.layers = [:]; c.bones = [:]
-                for (id, a) in original.layers where !a.isEmpty {
-                    if let mapped = link.layers[id] { c.layers[mapped] = a }
+                for (id, source) in original.layers where !source.isEmpty {
+                    guard let mapped = link.layers[id] else { continue }
+                    var a = source
+                    for item in privateLayers[id] ?? [] { a[item.channel] = Track() }
+                    if !a.isEmpty { c.layers[mapped] = a }
                 }
                 for (id, source) in original.bones where !source.isEmpty {
                     guard let mapped = link.bones[id] else { continue }

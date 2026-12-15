@@ -30,11 +30,12 @@ enum TimelineRipple {
 
     enum Problem: LocalizedError {
         case range, linked, procedural(String), curve, media(String), covered(String), audio, stale
-        case ikFade(String)
+        case ikFade(String), liveRigTiming
         var errorDescription: String? {
             switch self {
             case .range: return "请检查起始帧、帧数和片长。至少保留一帧，单次最多增减 144000 帧。"
-            case .linked: return "包含只读工程引用，整片波纹会使其失去同步。请先解除引用。"
+            case .linked: return "包含跨工程引用，整片波纹会使其失去同步。请先解除跨工程引用。"
+            case .liveRigTiming: return "请先结束图层组合预览，或处理定时换父级、切换骨架和弹簧动态后再波纹编辑本工程角色引用。"
             case .procedural(let name): return "「\(name)」含实时修饰、错帧跟随或程序动画，请先烘焙或关闭。"
             case .curve: return "有无效、过密或无法无损分割的曲线。请改用相邻切点。"
             case .media(let name): return "请先把「\(name)」转为专用素材轨，避免改写源帧序列。"
@@ -55,7 +56,15 @@ enum TimelineRipple {
         let end = edit.shifted(project.duration)
         guard edit.right <= project.duration + 1e-10, end >= 1 / edit.rate - 1e-10, end <= 86_400
         else { throw Problem.range }
-        guard project.linkedSceneList.isEmpty else { throw Problem.linked }
+        guard project.fileLinkedSceneList.isEmpty else { throw Problem.linked }
+        if !project.liveRigReferences.isEmpty {
+            // These pose-time lanes do not yet have a lossless splice for
+            // both an authored group and its live instances.
+            guard project.layerCompRestore == nil,
+                  !project.rigSetList.contains(where:{ !$0.switches.isEmpty }),
+                  !project.bones.contains(where:{ $0.parentCuts?.isEmpty == false || $0.dynamics != nil })
+            else { throw Problem.liveRigTiming }
+        }
         try ProjectFile.validate(project)
         var candidate = project
         var report = Report(atFrame: atFrame, frames: frames, duration: end)
@@ -75,6 +84,9 @@ enum TimelineRipple {
             if updated != range { report.windows += 1 }
             if updated == nil { report.removed += 1 }
         }
+        // Source tracks and placements were edited once. Materialize every
+        // inherited copy from that revised source plus its private tracks.
+        try candidate.refreshRigReferences(previous:project)
         try ProjectFile.validate(candidate)
         project = candidate
         return report
@@ -168,7 +180,8 @@ enum TimelineRipple {
         }
 
         func project(_ p: inout Project, report: inout Report) throws {
-            for i in p.bones.indices {
+            let copiedBones = p.liveRigReadOnlyBones, copiedLayers = p.liveRigReadOnlyLayers
+            for i in p.bones.indices where !copiedBones.contains(p.bones[i].id) {
                 var bone = p.bones[i]
                 if bone.fkFollow != nil { throw Problem.procedural(bone.name) }
                 if var chain = bone.ikChain {
@@ -180,7 +193,7 @@ enum TimelineRipple {
                 }
                 p.bones[i] = bone
             }
-            for i in p.layers.indices {
+            for i in p.layers.indices where !copiedLayers.contains(p.layers[i].id) {
                 var layer = p.layers[i]
                 if var block = layer.timelineBlock {
                     // A cut through hidden material retains the gate in force
@@ -233,6 +246,24 @@ enum TimelineRipple {
                     if layer.stageLane != lane { report.windows += 1 }
                 }
                 p.layers[i] = layer
+            }
+            if var links = p.linkedScenes {
+                for i in links.indices where links[i].isLiveRig {
+                    let name = p.layer(links[i].groupID)?.name ?? "实时角色引用"
+                    if var rows = links[i].rigBoneChannels {
+                        for j in rows.indices {
+                            try track(&rows[j].track,name:name,report:&report)
+                        }
+                        links[i].rigBoneChannels = rows
+                    }
+                    if var rows = links[i].rigLayerChannels {
+                        for j in rows.indices {
+                            try track(&rows[j].track,name:name,report:&report)
+                        }
+                        links[i].rigLayerChannels = rows
+                    }
+                }
+                p.linkedScenes = links
             }
             try camera(&p.camera, report: &report)
             if let markers = p.markers {

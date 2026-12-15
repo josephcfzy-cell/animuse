@@ -180,8 +180,9 @@ extension AppModel {
             return
         }
 
-        let agentFilm = DirectorRequest.agentFilmBrief(text)
-        if let goal = AnimationAgent.goal(text), agentFilm == nil {
+        let agentGoal = AnimationAgent.goal(text)
+        let agentFilm = agentGoal.map(StudioWorkspace.reservesRigRouter) == true ? nil : DirectorRequest.agentFilmBrief(text)
+        if let goal = agentGoal, agentFilm == nil {
             answered = true
             guard !localOnly else {
                 if inChat { assistantNote("通用 Agent 目前需要云端工具模型；离线时请使用本地原生指令。") }
@@ -298,7 +299,7 @@ extension AppModel {
         let trace = ProductionTrace()
         trace.begin(text,route:inChat ? "聊天" : "工具面板")
         defer { trace.step(answered ? "本轮已处理" : "已取消或状态已变化") }
-        if DirectorRequest.routes(text) {
+        if !reservedRigEdit, DirectorRequest.routes(text) {
             answered = true
             guard exportTask == nil, !isRecording else { showToast("请先完成录音或导出。"); return }
             let filmText = agentFilm ?? text
@@ -379,13 +380,13 @@ extension AppModel {
             if inChat { assistantNote(message) } else { showToast(message) }
             return
         }
-        // Explicit local rig creation must not send names to a provider,
+        // Explicit local rig edits must not send names to a provider,
         // even when the configured brain is cloud or the options are invalid.
         let rigLiteral: PlanSpec?
         if StudioWorkspace.rigEditCommands.contains(where:text.hasPrefix) {
             guard let proposal = StudioWorkspace.literalRigPlan(text) else {
                 answered = true
-                let help = text.hasPrefix(StudioWorkspace.rigCommand) ? StudioWorkspace.rigCommandHelp : StudioWorkspace.rigBoneHelp
+                let help = StudioWorkspace.rigEditHelp(text)
                 if inChat { assistantNote(help) }
                 else { showToast(help,error:true) }
                 return

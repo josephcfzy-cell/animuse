@@ -26,6 +26,8 @@ extension StudioWorkspace {
     新建实时角色引用 《小狐狸骨架》 命名《小狐狸分身》 1秒 位移90,0 缩放1 旋转0 不透明度1
     角色引用骨骼键 《小狐狸分身》 原骨《前腿》 第24帧 旋转 30
     角色引用骨骼恢复跟随 《小狐狸分身》 原骨《前腿》 旋转
+    角色引用图层键 《小狐狸分身》 原层《围巾》 第24帧 不透明度 0.5
+    角色引用图层恢复跟随 《小狐狸分身》 原层《围巾》 不透明度
     吸附图层 云,星 1秒 grid16
     吸附节点 云 1秒 形状0 命令1 锚点 grid16；吸附节点 云 1秒 形状0 命令1 入柄 angle15
     延长片长 1440帧；分段恢复 10秒；清除分段恢复
@@ -34,7 +36,18 @@ extension StudioWorkspace {
     static let rigCommand = "新建实时角色引用"
     static let rigBoneKeyCommand = "角色引用骨骼键"
     static let rigBoneFollowCommand = "角色引用骨骼恢复跟随"
-    static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand]
+    static let rigLayerKeyCommand = "角色引用图层键"
+    static let rigLayerFollowCommand = "角色引用图层恢复跟随"
+    static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand]
+    static let rigLayerHelp = "例如「角色引用图层键 《分身》 原层《围巾》 第24帧 不透明度 0.5」或「角色引用图层恢复跟随 《分身》 原层《围巾》 不透明度」。支持横移、纵移、旋转、横向缩放、纵向缩放、不透明度。帧号从 0 开始，重名请填实例组和原层 UUID。"
+
+    static func rigEditHelp(_ prompt:String, attempted:PlanSpec? = nil) -> String {
+        let operations = attempted?.actions.compactMap { StudioWorkspace(rawValue:$0.preset) } ?? []
+        if prompt.hasPrefix(rigCommand) || operations.contains(.rig) { return rigCommandHelp }
+        if [rigLayerKeyCommand,rigLayerFollowCommand].contains(where:prompt.hasPrefix) ||
+           operations.contains(.rigLayerKey) || operations.contains(.rigLayerFollow) { return rigLayerHelp }
+        return rigBoneHelp
+    }
     static let rigBoneHelp = "例如「角色引用骨骼键 《分身》 原骨《前腿》 第24帧 旋转 30」或「角色引用骨骼恢复跟随 《分身》 原骨《前腿》 旋转」。通道可用旋转、横移、纵移、横向缩放、纵向缩放；时间是从 0 起的绝对帧。重名请填写 UUID。"
 
     /// These are in-document edits. A quoted name next to “引用” must not
@@ -43,7 +56,7 @@ extension StudioWorkspace {
         if rigEditCommands.contains(where:input.hasPrefix) { return true }
         let wrappers = ["仅用工具", "工具调用", "制作流程", "智能编排"]
         guard wrappers.contains(where:input.hasPrefix) else { return false }
-        let selectors = rigEditCommands + [rig.rawValue,rigBoneKey.rawValue,rigBoneFollow.rawValue]
+        let selectors = rigEditCommands + allCases.filter(\.alwaysReviewsLiveRig).map(\.rawValue)
         return selectors.contains(where:input.contains)
     }
 
@@ -124,25 +137,26 @@ extension StudioPhrases {
         }
         let placement = "定位引用组" + target + at + #"\s+位移\s*"# + pair
         let appearance = #"\s+缩放\s*"# + n + #"\s+旋转\s*"# + n + #"(?:°|度)?\s+不透明度\s*"# + n
-        if source.hasPrefix(StudioWorkspace.rigBoneKeyCommand) ||
-           source.hasPrefix(StudioWorkspace.rigBoneFollowCommand) {
+        let layerOverride = [StudioWorkspace.rigLayerKeyCommand,StudioWorkspace.rigLayerFollowCommand].contains(where:source.hasPrefix)
+        if layerOverride || [StudioWorkspace.rigBoneKeyCommand,StudioWorkspace.rigBoneFollowCommand].contains(where:source.hasPrefix) {
             let wrapper = #"\s+《([^《》/\\;；\n\r]{1,160})》"#
-            let bone = #"\s+原骨\s*《([^《》/\\;；\n\r]{1,160})》"#
-            let axis = #"\s+(旋转|横移|纵移|横向缩放|纵向缩放|rotation|x|y|scaleX|scaleY)"#
+            let original = (layerOverride ? #"\s+原(?:图)?层"# : #"\s+原骨"#) + #"\s*《([^《》/\\;；\n\r]{1,160})》"#
+            let axis = #"\s+(旋转|横移|纵移|横向缩放|纵向缩放|rotation|x|y|scaleX|scaleY"# +
+                (layerOverride ? "|不透明度|opacity)" : ")")
             func code(_ axis:String) -> String {
-                if let raw = ["旋转":"rotation","横移":"x","纵移":"y","横向缩放":"scaleX","纵向缩放":"scaleY"][axis] {
-                    return raw
-                }
-                return BoneProperty.allCases.first { $0.rawValue.lowercased() == axis.lowercased() }?.rawValue ?? ""
+                let labels = ["旋转":"rotation","横移":"x","纵移":"y","横向缩放":"scaleX","纵向缩放":"scaleY","不透明度":"opacity"]
+                if let raw = labels[axis] { return raw }
+                return LayerProperty.allCases.first { $0.rawValue.lowercased() == axis.lowercased() }?.rawValue ?? ""
             }
-            if let m = match(StudioWorkspace.rigBoneKeyCommand + wrapper + bone +
-                             #"\s+第([0-9]{1,7})帧"# + axis + #"\s+"# + n,source) {
-                a.preset = StudioWorkspace.rigBoneKey.rawValue
+            let key:StudioWorkspace = layerOverride ? .rigLayerKey : .rigBoneKey
+            let follow:StudioWorkspace = layerOverride ? .rigLayerFollow : .rigBoneFollow
+            if let m = match(key.title + wrapper + original + #"\s+第([0-9]{1,7})帧"# + axis + #"\s+"# + n,source) {
+                a.preset = key.rawValue
                 a.target = m[1]; a.switchTo = m[2]; a.from = number(m[3])
                 a.shape = code(m[4]); a.value = number(m[5]); return a
             }
-            if let m = match(StudioWorkspace.rigBoneFollowCommand + wrapper + bone + axis,source) {
-                a.preset = StudioWorkspace.rigBoneFollow.rawValue
+            if let m = match(follow.title + wrapper + original + axis,source) {
+                a.preset = follow.rawValue
                 a.target = m[1]; a.switchTo = m[2]; a.shape = code(m[3]); return a
             }
             return nil

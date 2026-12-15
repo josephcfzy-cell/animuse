@@ -1,5 +1,33 @@
 import Foundation
 
+/// The native projected compositor is more general than the portable
+/// backends. The shared portable pass is deliberately exact only for plain
+/// vector sheets. SVG can project their paths into final pixel coordinates;
+/// the HTML CSS camera cannot project a shared composite inside a mask.
+enum ProjectedMatteOutput {
+    enum Format { case svg, web }
+    enum Problem: LocalizedError {
+        case webPinhole, vectorScope
+        var errorDescription: String? {
+            switch self {
+            case .webPinhole: return "网页暂不支持三维透视下的组合成蒙版。可改用单眼原生图片或视频；纯矢量工程也可导出 SVG。"
+            case .vectorScope: return "多平面组合成蒙版的网页与 SVG 目前只支持正常混合、无图层特效、无自定义深度排序的纯矢量。请改用原生图片或视频。"
+            }
+        }
+    }
+
+    static func check(_ project:Project, plan:CompositeMaskGraph.Plan, format:Format) throws {
+        guard plan.usesProjectedMattes else { return }
+        if format == .web && project.isPerspectiveCamera { throw Problem.webPinhole }
+        guard project.camera.multiplane?.trueDistanceSort != true,
+              project.layers.allSatisfy({ row in
+                  (!row.isRenderable || row.kind == .vector) && row.jointPatch == nil &&
+                  !row.hasVisualEffects && row.childPlaneOrder == nil &&
+                  (row.blendMode == nil || row.blendMode == .normal)
+              }) else { throw Problem.vectorScope }
+    }
+}
+
 /// One self-contained HTML file: the picture as SVG, the motion as data sampled from the project's own
 /// evaluation (bones, tracks, switches, particles, camera) and a small runtime that skins it, plus the
 /// voice track. Any browser plays it, and everything in it stays readable and editable as text.
@@ -69,6 +97,7 @@ public enum HTMExport {
         guard project.layers.count <= 2_048, project.bones.count <= 2_048 else { throw ExactProblem.complexity }
         let switching = VectorSwitchInterpolation.sampledIDs(in: project)
         let mattePlan = try CompositeMaskGraph.plan(project)
+        try ProjectedMatteOutput.check(project,plan:mattePlan,format:.web)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         var cost = 1 + project.bones.count * 6 + mattePlan.members.values.reduce(0) { $0 + $1.count * 2 }
         let limit = 12_000_000 / (count + 1)
@@ -115,6 +144,15 @@ public enum HTMExport {
         return count
     }
 
+    // Lightweight export shares the same capability decision as exact
+    // handoff. Perform it before reading any soundtrack or touching files.
+    static func checkMatteOutput(for project:Project) throws {
+        guard project.camera.multiplane?.enabled == true,
+              !CompositeMaskGraph.sources(in:project.layers).isEmpty else { return }
+        let plan = try CompositeMaskGraph.plan(project)
+        try ProjectedMatteOutput.check(project,plan:plan,format:.web)
+    }
+
     public static func encode(project: Project, audio: Data?, audioMime: String = "audio/mp4", options: Options = Options()) -> String {
         let fps = options.everySourceFrame ? project.fps : max(1, min(FrameClock.editingRates.upperBound, options.fps))
         let clock = fps == project.fps ? project.frameClock : FrameClock(nominal: fps)
@@ -135,6 +173,7 @@ public enum HTMExport {
         let groups = Array(spans.reversed())
         let nodes = renderables + groups.map(\.layer)
         guard let mattePlan = try? CompositeMaskGraph.plan(project),
+              (try? ProjectedMatteOutput.check(project,plan:mattePlan,format:.web)) != nil,
               (try? CompositeMaskGraph.checkPortableParticleWork(mattePlan)) != nil else { return "" }
         let scopedParticleCount = renderables.reduce(0) { total,layer in
             guard mattePlan.particleLayers.contains(layer.id), let particle = layer.particle else { return total }

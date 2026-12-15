@@ -333,6 +333,7 @@ extension AppModel {
         case createRig(UUID)
         case releaseRig(UUID)
         case rigChannel(UUID, sourceBone: UUID, channel: BoneProperty, edit: LinkedScenes.LiveRigChannelEdit)
+        case rigLayerChannel(UUID, sourceLayer: UUID, channel: LayerProperty, edit: LinkedScenes.LiveRigChannelEdit)
 
         var label: String {
             switch self {
@@ -346,6 +347,12 @@ extension AppModel {
                 case .key: return "引用实例打键：" + channel.title
                 case .deleteKey: return "删除引用关键帧：" + channel.title
                 case .followSource: return "引用通道恢复跟随：" + channel.title
+                }
+            case .rigLayerChannel(_, _, let channel, let edit):
+                switch edit {
+                case .key: return "引用实例图层打键：" + channel.title
+                case .deleteKey: return "删除引用图层关键帧：" + channel.title
+                case .followSource: return "引用图层通道恢复跟随：" + channel.title
                 }
             }
         }
@@ -371,6 +378,9 @@ extension AppModel {
             focus = id
         case .rigChannel(let wrapper, let sourceBone, let channel, let edit):
             try draft.editRigReferenceChannel(wrapper,sourceBone:sourceBone,channel:channel,edit:edit)
+            focus = wrapper
+        case .rigLayerChannel(let wrapper, let sourceLayer, let channel, let edit):
+            try draft.editRigReferenceLayerChannel(wrapper,sourceLayer:sourceLayer,channel:channel,edit:edit)
             focus = wrapper
         }
         try ProjectFile.validate(draft)

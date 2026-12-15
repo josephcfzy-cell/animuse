@@ -323,6 +323,100 @@ public struct BoneAnimation: Codable, Hashable {
     public var isEmpty: Bool { rotation.isEmpty && x.isEmpty && y.isEmpty && scaleX.isEmpty && scaleY.isEmpty }
 }
 
+// A shared channel vocabulary for the touch editor, the planner and headless tests.
+enum BoneProperty: String, CaseIterable, Identifiable, Codable {
+    case rotation, x, y, scaleX, scaleY
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .rotation: return "旋转 °"
+        case .x: return "X"
+        case .y: return "Y"
+        case .scaleX: return "缩放 X"
+        case .scaleY: return "缩放 Y"
+        }
+    }
+    var range: ClosedRange<Double> {
+        switch self {
+        case .rotation: return -180...180
+        case .x, .y: return -800...800
+        case .scaleX, .scaleY: return 0.1...3
+        }
+    }
+}
+
+extension BoneAnimation {
+    subscript(_ key: BoneProperty) -> Track {
+        get {
+            switch key {
+            case .rotation: return rotation
+            case .x: return x
+            case .y: return y
+            case .scaleX: return scaleX
+            case .scaleY: return scaleY
+            }
+        }
+        set {
+            switch key {
+            case .rotation: rotation = newValue
+            case .x: x = newValue
+            case .y: y = newValue
+            case .scaleX: scaleX = newValue
+            case .scaleY: scaleY = newValue
+            }
+        }
+    }
+}
+
+enum LayerProperty: String, CaseIterable, Identifiable, Codable {
+    case x, y, rotation, scaleX, scaleY, opacity
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .x: return "X"
+        case .y: return "Y"
+        case .rotation: return "旋转 °"
+        case .scaleX: return "缩放 X"
+        case .scaleY: return "缩放 Y"
+        case .opacity: return "不透明度"
+        }
+    }
+    /// Bounds for explicitly authored private live-reference curves.
+    var rigOverrideRange: ClosedRange<Double> {
+        switch self {
+        case .x,.y: return -16_384...16_384
+        case .rotation: return -3_600...3_600
+        case .scaleX,.scaleY: return 0.01...10
+        case .opacity: return 0...1
+        }
+    }
+}
+
+extension LayerAnimation {
+    subscript(_ key: LayerProperty) -> Track {
+        get {
+            switch key {
+            case .x: return x
+            case .y: return y
+            case .rotation: return rotation
+            case .scaleX: return scaleX
+            case .scaleY: return scaleY
+            case .opacity: return opacity
+            }
+        }
+        set {
+            switch key {
+            case .x: x = newValue
+            case .y: y = newValue
+            case .rotation: rotation = newValue
+            case .scaleX: scaleX = newValue
+            case .scaleY: scaleY = newValue
+            case .opacity: opacity = newValue
+            }
+        }
+    }
+}
+
 /// Source of a baked mesh track. No external OBJ/MTL filenames or bookmarks are stored.
 /// Keeping this small value type beside Layer also lets minimal project readers validate
 /// and preserve the source without linking the CPU rasterizer or the editor.
@@ -2454,6 +2548,13 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     }
     var rigBoneChannels: [RigBoneChannel]?
     var rigBoneChannelList: [RigBoneChannel] { rigBoneChannels ?? [] }
+    struct RigLayerChannel: Codable, Hashable {
+        var source: UUID
+        var channel: LayerProperty
+        var track: Track
+    }
+    var rigLayerChannels: [RigLayerChannel]?
+    var rigLayerChannelList: [RigLayerChannel] { rigLayerChannels ?? [] }
     static let rigChannelLimit = 128
     static let rigChannelKeyLimit = 1024
 
@@ -2471,9 +2572,24 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .limit: return "每个工程最多 8 个实时角色引用；单个角色限 128 层、128 根骨骼。"
             case .invalid: return "实时角色引用的所有权、来源或层级无效，未读取外部工程。"
             case .changed: return "实时角色引用已改变，请重新选择。"
-            case .channelValue: return "请选择片长内的帧号、有效骨骼和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
-            case .channelRemoved: return "这次编辑会删除含本地轨道的来源骨骼。请先恢复该轨跟随，或解除角色引用。"
+            case .channelValue: return "请选择片长内的帧号、有效来源和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
+            case .channelRemoved: return "这次编辑会删除含本地轨道的来源骨骼或图层。请先恢复该轨跟随，或解除角色引用。"
             }
+        }
+    }
+
+    private static func validateRigOverride(_ track:Track, range:ClosedRange<Double>) throws {
+        guard !track.isEmpty, track.keys.count <= rigChannelKeyLimit, !track.isDiscrete,
+              track.modifier == nil, !track.isMuted, track.defaultValue.isFinite,
+              track.noiseClockOffset == nil, Set(track.keys.map(\.id)).count == track.keys.count
+        else { throw LiveRigFailure.channelValue }
+        var previous = -1.0
+        for key in track.keys {
+            guard (0..<1_000_000).contains(key.time), key.time > previous + 1e-8,
+                  range.contains(key.value), key.easing == .linear, key.motion == nil,
+                  key.cp1 == nil, key.cp2 == nil, key.curveWindow == nil
+            else { throw LiveRigFailure.channelValue }
+            previous = key.time
         }
     }
 
@@ -2485,12 +2601,12 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         let all = p.linkedSceneList
         let local = p.liveRigReferences
         guard !local.isEmpty || all.contains(where:{
-            $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil
+            $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil || $0.rigLayerChannels != nil
         }) else { return }
         guard local.count <= liveRigLimit, all.count <= 32,
               Set(all.map(\.id)).count == all.count,
               Set(all.map(\.groupID)).count == all.count,
-              p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) && $0.rigBoneChannels == nil &&
+              p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) && $0.rigBoneChannels == nil && $0.rigLayerChannels == nil &&
                   $0.dependencyList.allSatisfy { !$0.sourceID.hasPrefix(liveRigPrefix) } })
         else { throw LiveRigFailure.invalid }
         let owned = Set(all.flatMap { [$0.groupID] + Array($0.layers.values) })
@@ -2527,25 +2643,22 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
                   Set(edge.assets.values).count == edge.assets.count,
                   Set(edge.assets.values).isSubset(of:assets) else { throw LiveRigFailure.invalid }
 
-            let overrides = edge.rigBoneChannelList
-            guard overrides.count <= rigChannelLimit,
-                  overrides.reduce(0,{ $0 + $1.track.keys.count }) <= 8192 else { throw LiveRigFailure.channelValue }
-            var authored: [UUID:Set<BoneProperty>] = [:]
-            for row in overrides {
-                let track = row.track
-                guard edge.bones[row.source] != nil, authored[row.source,default:[]].insert(row.channel).inserted,
-                      !track.isEmpty, track.keys.count <= rigChannelKeyLimit,
-                      !track.isDiscrete, track.modifier == nil, !track.isMuted,
-                      track.defaultValue.isFinite, track.noiseClockOffset == nil,
-                      Set(track.keys.map(\.id)).count == track.keys.count else { throw LiveRigFailure.channelValue }
-                var previous = -1.0
-                for key in track.keys {
-                    guard key.time.isFinite, key.time >= 0, key.time < 1_000_000, key.time > previous + 1e-8,
-                          row.channel.range.contains(key.value), key.easing == .linear,
-                          key.motion == nil, key.cp1 == nil, key.cp2 == nil, key.curveWindow == nil
-                    else { throw LiveRigFailure.channelValue }
-                    previous = key.time
-                }
+            let boneOverrides = edge.rigBoneChannelList, layerOverrides = edge.rigLayerChannelList
+            guard boneOverrides.count + layerOverrides.count <= rigChannelLimit,
+                  boneOverrides.reduce(0,{ $0 + $1.track.keys.count }) +
+                    layerOverrides.reduce(0,{ $0 + $1.track.keys.count }) <= 8192
+            else { throw LiveRigFailure.channelValue }
+            var authoredBones: [UUID:Set<BoneProperty>] = [:]
+            for row in boneOverrides {
+                guard edge.bones[row.source] != nil, authoredBones[row.source,default:[]].insert(row.channel).inserted
+                else { throw LiveRigFailure.channelValue }
+                try validateRigOverride(row.track,range:row.channel.range)
+            }
+            var authoredLayers: [UUID:Set<LayerProperty>] = [:]
+            for row in layerOverrides {
+                guard edge.layers[row.source] != nil, authoredLayers[row.source,default:[]].insert(row.channel).inserted
+                else { throw LiveRigFailure.channelValue }
+                try validateRigOverride(row.track,range:row.channel.rigOverrideRange)
             }
 
             // A cached graph can lag an edit, but only inside its own static
@@ -3444,6 +3557,17 @@ public struct Project: Codable, Hashable {
 
     }
 
+    /// Generic editor deletion must not strand a used curve guide, source
+    /// subtree or particle-only mask after a reference is removed.
+    mutating func removeLayerCheckingMattes(_ id:UUID) throws {
+        guard !CompositeMaskGraph.sources(in:layers).isEmpty else { removeLayer(id); return }
+        var draft = self
+        draft.removeLayer(id)
+        try GroupCompositeEdit.validate(draft)
+        try MaskStackEdit.validate(draft)
+        self = draft
+    }
+
     public mutating func removeLayer(_ id: UUID) {
         var all = Set([id] + descendants(ofLayer: id))
         let dependent = layers.filter { $0.jointPatch.map { all.contains($0.source) } ?? false }
@@ -3848,22 +3972,27 @@ enum CompositeMaskGraph {
         /// These emitters resolve all authored stamps before applying the
         /// emitter's own opacity and mask. Legacy, unrelated emitters stay unchanged.
         let particleLayers: Set<UUID>
+        /// Sharp mono atlases produced after applying the active camera to
+        /// each source sheet, not a planar approximation of their Z.
+        let usesProjectedMattes: Bool
 
-        static let empty = Plan(order:[],layers:[:],members:[:],particleLayers:[])
+        static let empty = Plan(order:[],layers:[:],members:[:],particleLayers:[],usesProjectedMattes:false)
     }
 
     enum Problem: LocalizedError {
-        case source, child, cycle, budget, depth, particle, particleBudget, portableParticleBudget
+        case source, child, cycle, budget, depth, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget
         var errorDescription: String? {
             switch self {
             case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
-            case .child: return "组合成蒙版的子树可含普通矢量、未变形 PNG、普通粒子、嵌套组或矢量切换；暂不支持特殊轨。"
-            case .particle: return "粒子蒙版需使用组合成来源或处于其组内；仅支持无绑定、无特效、正常混合且使用静态矢量图稿的普通粒子。"
-            case .particleBudget: return "组合成蒙版中每个粒子层最多 256 个实例，画面与来源组累计最多 2,048 个实例。"
+            case .child: return "组合成蒙版的子树可含普通矢量、未变形 PNG、普通及曲线粒子、嵌套组或矢量切换；暂不支持特殊轨。"
+            case .particle: return "粒子蒙版需使用组合成来源或处于其组内，并使用无绑定、无特效、正常混合的静态矢量图稿。"
+            case .particleBank: return "曲线粒子蒙版需要完整的本地曲线粒子组、唯一有效引导线及不重复的完整粒子槽位。"
+            case .particleBudget: return "组合成蒙版中每个粒子层最多 256 个实例，画面与来源组累计最多 2,048 个实例；曲线单条最多 512 段、累计最多 2,048 段。"
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "组合成蒙版当前仅支持平面摄影机；请关闭多平面后再启用。"
+            case .depth: return "多平面组合成蒙版仅支持锐利的单眼平面画稿。请关闭景深、快门、立体、粒子蒙版、像素外扩和真三维网格。"
+            case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
         }
     }
@@ -3873,9 +4002,11 @@ enum CompositeMaskGraph {
     static let maxAccumulatedMembers = 384
     static let maxParticleInstances = 256
     static let maxParticleWork = 2048
+    static let maxCurveGuideCommands = 512
+    static let maxCurveGuideWork = 2048
 
     static func eligibleParticle(_ l:Layer) -> Bool {
-        guard l.kind == .particle, let s = l.particle, s.curve == nil,
+        guard l.kind == .particle, let s = l.particle,
               l.jointPatch == nil, l.stageLane == nil, l.childIDs.isEmpty, l.boundBoneIDs.isEmpty,
               !l.hasVisualEffects, !l.samplesVectorGeometry, !l.hasCurvers,
               l.blendMode == nil || l.blendMode == .normal,
@@ -3907,10 +4038,51 @@ enum CompositeMaskGraph {
                 }
             }
         }
+        if let curve = s.curve, !curve.valid(for:s) { return false }
         if let points = s.scatterPoints {
             guard points.count <= maxParticleInstances, points.allSatisfy(validPoint) else { return false }
         }
         return true
+    }
+
+    /// Existing curve emission intentionally uses the bank-owned guide rather
+    /// than the visible path in the canvas. For a matte, a missing or ambiguous
+    /// guide must not quietly turn an otherwise-valid project transparent.
+    private static func checkCurveBank(_ bankID:UUID, layers:[UUID:Layer],
+                                       children:[UUID:[UUID]]) throws -> Int {
+        guard let bank = layers[bankID], bank.kind == .group,
+              bank.tags.contains(CurveParticles.groupTag), bank.stageLane == nil,
+              (2...9).contains(bank.childIDs.count),
+              let actual = children[bankID], actual.count == bank.childIDs.count,
+              Set(actual) == Set(bank.childIDs) else { throw Problem.particleBank }
+        let locals = bank.childIDs.compactMap { layers[$0] }
+        let guides = locals.filter { $0.kind == .vector && $0.tags.contains(CurveParticles.guideTag) }
+        guard guides.count == 1, var guide = guides.first else { throw Problem.particleBank }
+        // Reuse the same authored guide / point-animation eligibility as
+        // Create Curve Particles. Ignore only its required ownership here.
+        guide.parentID = nil
+        guard CurveParticles.simple(guide), let commands = guide.art?.shapes.first?.commands.count else {
+            throw Problem.particleBank
+        }
+        guard commands <= maxCurveGuideCommands else { throw Problem.particleBudget }
+        var rest = guide
+        rest.anim = LayerAnimation()
+        rest.pointAnimation = nil
+        // The bank may intentionally key a closed-to-zero guide at frame 0.
+        // Require a real usable rest or initial guide, not an always-empty rail.
+        guard CurveParticles.path(rest,time:0) != nil || CurveParticles.path(guide,time:0) != nil else {
+            throw Problem.particleBank
+        }
+        var recipe:CurveParticles.Recipe?
+        var occupied = Set<Int>()
+        for row in locals where row.id != guide.id {
+            guard let ps = row.particle, let curve = ps.curve, row.kind == .particle,
+                  curve.valid(for:ps), recipe == nil || recipe == curve.recipe,
+                  curve.slots.allSatisfy({ occupied.insert($0).inserted }) else { throw Problem.particleBank }
+            recipe = curve.recipe
+        }
+        guard let recipe, occupied.count == recipe.total else { throw Problem.particleBank }
+        return commands
     }
 
     private static func checkedParticleCount(_ layer:Layer) throws -> Int {
@@ -3980,11 +4152,28 @@ enum CompositeMaskGraph {
 
     static func order(_ project:Project) throws -> [UUID] { try plan(project).order }
 
+    static func requirePortable(_ plan:Plan) throws {
+        guard !plan.usesProjectedMattes else { throw Problem.projectedPortable }
+    }
+
+    /// Full-canvas sharp mono surfaces cannot replace a padded aperture
+    /// pupil, clip exposure or integrated/external-depth camera assets.
+    private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
+        guard lens.aperture == 0, lens.photoDefocus == nil, lens.stereo == nil,
+              project.camera.exposure?.active != true,
+              project.camera.smartChannels?.contains(where:{ $0.property == .cameraBlur }) != true,
+              !resolved.contains(where:{ l in
+                  l.meshStage != nil || l.tags.contains("animuse:mesh-frame") ||
+                  l.maskStencils.contains(where:{ $0.expandPixel == true })
+              }) else { throw Problem.depth }
+    }
+
     static func plan(_ project:Project,resolved:[Layer]? = nil) throws -> Plan {
         let authored = sources(in:project.layers)
         guard !authored.isEmpty else { return .empty }
-        guard project.camera.multiplane?.enabled != true else { throw Problem.depth }
         let rows = try resolved ?? MemberMask.resolve(project.sortedLayers)
+        let projected = project.camera.multiplane?.enabled == true
+        if let lens = project.camera.multiplane, projected { try validateProjected(project,lens:lens,resolved:rows) }
         let required = authored.union(sources(in:rows))
         guard !project.layers.contains(where:{ l in
             l.maskStencils.contains(where:{ $0.composited == true && $0.source == l.id })
@@ -3997,9 +4186,24 @@ enum CompositeMaskGraph {
         }
         var members: [UUID:Set<UUID>] = [:], dependencies: [UUID:[UUID]] = [:]
         let assets = Set(project.assets.map(\.id))
-        var accumulated = 0, particleWork = 0
-        var particleLayers = Set<UUID>(), particleCounts = [UUID:Int]()
+        var accumulated = 0, particleWork = 0, curveGuideWork = 0
+        var particleLayers = Set<UUID>(), particleCounts = [UUID:Int](), checkedBanks = Set<UUID>()
+        var authoredBankLayers:[UUID:Layer]?
         func addParticle(_ row:Layer) throws {
+            if row.particle?.curve != nil {
+                guard let bank = row.parentID else { throw Problem.particleBank }
+                if checkedBanks.insert(bank).inserted {
+                    // A pass-through bank can inherit a resolved member clip
+                    // on every leaf, including its invisible guide. Pose
+                    // samples the authored guide; mirror that identity here.
+                    if authoredBankLayers == nil {
+                        authoredBankLayers = Dictionary(project.layers.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
+                    }
+                    guard let authoredBankLayers else { throw Problem.particleBank }
+                    curveGuideWork += try checkCurveBank(bank,layers:authoredBankLayers,children:children)
+                    guard curveGuideWork <= maxCurveGuideWork else { throw Problem.particleBudget }
+                }
+            }
             let count = try particleCounts[row.id] ?? checkedParticleCount(row)
             particleCounts[row.id] = count
             particleWork += count
@@ -4061,7 +4265,8 @@ enum CompositeMaskGraph {
             guard children[row.id]?.isEmpty != false else { throw Problem.particle }
             try addParticle(row)
         }
-        return Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers)
+        guard !projected || particleLayers.isEmpty else { throw Problem.depth }
+        return Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers,usesProjectedMattes:projected)
     }
 }
 
@@ -4076,7 +4281,7 @@ enum MaskStackEdit {
         case target, owner, settings, source, nested, png, fillOnly
         var errorDescription: String? {
             switch self {
-            case .target: return "选择图像、矢量、文字、隔离合成组或支持组合成的普通粒子作为受蒙版影响的内容。缝补层不支持。"
+            case .target: return "选择图像、矢量、文字、隔离合成组或支持组合成的粒子作为受蒙版影响的内容。缝补层不支持。"
             case .owner: return "请在来源工程编辑引用图层。"
             case .settings: return "请选择 1 至 8 个不重复的蒙版源，强度为 0 至 100%。"
             case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"

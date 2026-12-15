@@ -9,6 +9,9 @@ extension StudioActions {
     // The editor handles exact user-bound batch/reference commands before
     // planner selection. Never grant a model reply library or queue authority.
     static func manualWorkflow(_ prompt: String) -> PlanSpec? {
+        // A local live-rig edit, including explicitly selected tool syntax,
+        // must reach its own grammar or validated scope, never the file workflow.
+        guard !StudioWorkspace.reservesRigRouter(prompt) else { return nil }
         let s = prompt.lowercased().filter { !$0.isWhitespace }
         let output = ["导出", "输出", "渲染", "export", "render"].contains { s.contains($0) }
         let batch = output && ["批量", "批处理", "分通道", "渲染队列", "导出队列", "渲染通道", "逐层", "分层导出",
@@ -85,8 +88,7 @@ extension StudioActions {
            plan.actions.contains(where:{ StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true }) {
             guard !plan.clearFirst, let exact = StudioWorkspace.literalRigPlan(prompt), plan.actions == exact.actions
             else {
-                let help = prompt.hasPrefix(StudioWorkspace.rigCommand) ? StudioWorkspace.rigCommandHelp : StudioWorkspace.rigBoneHelp
-                return StudioToolScope.reply(help)
+                return StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt,attempted:plan))
             }
             return plan
         }

@@ -45,11 +45,12 @@ struct StereoDelivery {
     var includeAudio = false
 
     enum Problem: LocalizedError {
-        case layout, pixels, budget, damaged, destination, range, fields, encoding, soundtrack
+        case layout, pixels, budget, damaged, destination, range, fields, encoding, soundtrack, compositedMatte
         var errorDescription: String? {
             switch self {
             case .soundtrack: return "有声立体 MOV 需要已应用的 48 kHz 双声道 PCM16 混音，且选区须与声音重叠。请到混音器应用混音后再导出。"
             case .layout: return "MOV 请选择并排、上下或红青。不支持独立眼文件、透明或拆分通道。"
+            case .compositedMatte: return "立体输出尚不支持每只眼分别求值组合成蒙版。请改为单眼原生图片或视频。"
             case .pixels: return "输出或渲染尺寸过大，请降低分辨率。"
             case .budget: return "图像序列将超过 ZIP32 容量，请缩小范围或改用视频。"
             case .damaged: return "立体渲染读回不完整。"
@@ -83,6 +84,9 @@ struct StereoDelivery {
     }
 
     func plan(_ project: Project) throws -> Plan {
+        // Stereo creates a depth lens for both eyes even in a flat source.
+        // Fail at planner/UI admission, not after opening an output or an eye.
+        guard CompositeMaskGraph.sources(in:project.layers).isEmpty else { throw Problem.compositedMatte }
         try settings.validate()
         if includeAudio {
             guard output == .mov, project.audio != nil else { throw Problem.soundtrack }

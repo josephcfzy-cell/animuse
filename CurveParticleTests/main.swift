@@ -119,4 +119,72 @@ let legacy = ParticleSettings.named("snow",canvas:Vec2(320,180))
 let old = try JSONEncoder().encode(legacy)
 let roundTrip = try JSONDecoder().decode(ParticleSettings.self,from:old)
 verify(legacy == roundTrip && !String(decoding:old,as:UTF8.self).contains("curve"),"legacy schema unchanged")
+
+do {
+    var scoped = restored
+    let body = drawing("Mask target",scoped.maxOrder+1,chip("#112299"))
+    scoped.layers.append(body)
+    try GroupCompositeEdit.apply(target:group,isolate:true,blend:.normal,opacity:0.8,at:0,in:&scoped)
+    try MaskStackEdit.apply(.set(target:body.id,entries:[.init(source:group,composited:true)]),in:&scoped)
+    let plan = try CompositeMaskGraph.plan(scoped)
+    verify(plan.order == [group] && plan.particleLayers == Set(scoped.layers.filter { $0.particle?.curve != nil }.map(\.id)),
+           "an actual bank safely participates as a deep alpha source")
+    var duplicate = scoped
+    duplicate.layers[6].particle?.curve?.slots = [0,3]
+    do {
+        try ProjectFile.validate(duplicate)
+        verify(false,"a duplicate *between* valid emitters must not open")
+    } catch CompositeMaskGraph.Problem.particleBank { verify(true,"whole bank partition guard") }
+    var deletion = scoped
+    do {
+        try deletion.removeLayerCheckingMattes(scoped.layers[4].id)
+        verify(false,"layer deletion must not break a referenced rail")
+    } catch CompositeMaskGraph.Problem.particleBank {
+        verify(deletion == scoped,"attempted deletion preserves the referenced bank")
+    }
+    try deletion.removeLayerCheckingMattes(group)
+    verify(deletion.layer(group) == nil && deletion.layer(body.id)?.maskStencils.isEmpty == true,
+           "whole bank deletion explicitly clears surviving references")
+    var noGuide = scoped
+    noGuide.layers[4].tags = []
+    do {
+        try ProjectFile.validate(noGuide)
+        verify(false,"dangling guide must not produce a blank matte")
+    } catch CompositeMaskGraph.Problem.particleBank { verify(true,"missing guide explicitly invalid") }
+    var atStart = scoped
+    atStart.layers[4].anim.scaleX.setKey(time:0,value:0)
+    atStart.layers[4].anim.scaleY.setKey(time:0,value:0)
+    try ProjectFile.validate(atStart)
+    let state = Pose(project:atStart,time:0)
+    verify(state.particleTransforms[atStart.layers[5].id]?.map(\.opacity) == [0,0,0] &&
+           state.particleTransforms[atStart.layers[6].id]?.map(\.opacity) == [0,0],
+           "intentionally collapsed frame keeps transparent slots in both cached emitters")
+    var tooBig = scoped
+    tooBig.layers[4].pointAnimation = nil
+    tooBig.layers[4].art = guide([.move(.zero)] + (1...CompositeMaskGraph.maxCurveGuideCommands).map {
+        .line(Vec2(Double($0),Double($0%2)))
+    })
+    do {
+        try ProjectFile.validate(tooBig)
+        verify(false,"scope should bound authored curve sampling before render")
+    } catch CompositeMaskGraph.Problem.particleBudget { verify(true,"guide complexity rejected explicitly") }
+    let resumed = try ProjectFile.decode(JSONEncoder().encode(scoped))
+    verify(resumed == scoped && point(resumed,13) == point(restored,13),
+           "scoping a real curve bank preserves its exact poses and archive")
+
+    var routed = restored
+    routed.layers[routed.layerIndex(red.id)!].visible = true
+    routed.layers[routed.layerIndex(blue.id)!].visible = true
+    let matte = try GroupCompositeEdit.create(name:"Routed stencil",members:[red.id,blue.id],in:&routed)
+    let host = try GroupCompositeEdit.create(name:"Masked pass-through curve bank",members:[matte,group],in:&routed)
+    try GroupCompositeEdit.routeMask(target:host,policy:.init(seed:.hide,rules:[
+        .init(child:matte,role:.compositeAddHidden)
+    ]),in:&routed)
+    let routedPlan = try CompositeMaskGraph.plan(routed)
+    let originalGuide = routed.layers[4]
+    verify(routedPlan.particleLayers == plan.particleLayers && originalGuide.maskStencils.isEmpty &&
+           routedPlan.layers[originalGuide.id]?.maskStencils.first?.source == matte,
+           "derived routing clips the whole pass-through bank without changing authored rail validation")
+    verify(point(routed,13) == point(restored,13),"routed curve particles retain their original exact pose")
+}
 print("Curve particles: \(checked) checks passed; 24 SVG frames and HTML.")

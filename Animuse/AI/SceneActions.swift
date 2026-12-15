@@ -591,7 +591,12 @@ extension ActionApplier {
 
         case "remove":
             if let b = TargetResolver.bone(a.target, in: project) { project.removeBone(b.id); return (t0, "removed bone") }
-            if let l = TargetResolver.layer(a.target, in: project) { project.removeLayer(l.id); return (t0, "removed layer") }
+            if let l = TargetResolver.layer(a.target, in: project) {
+                do {
+                    try project.removeLayerCheckingMattes(l.id)
+                    return (t0, "removed layer")
+                } catch { return (t0, "bad matte removal: " + error.localizedDescription) }
+            }
             return (t0, "target not found")
 
         default:

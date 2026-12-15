@@ -406,6 +406,12 @@ final class Exporter {
                 videoSpan: Range<Int>? = nil,
                 progress: @escaping @Sendable (Double) -> Void) async throws -> Output {
         try Task.checkCancellation()
+        if options.requiresEXRBackplate || options.exrBackplateURL != nil {
+            let matte = try CompositeMaskGraph.plan(project)
+            guard !matte.usesProjectedMattes else {
+                throw ExportError.setupFailed("多平面组合成蒙版暂不支持浮点 HDR 底片合成。")
+            }
+        }
         if let span = videoSpan {
             guard options.format == .mp4, !options.includeAudio, options.completeLastFrame,
                   !span.isEmpty, span.lowerBound >= 0,

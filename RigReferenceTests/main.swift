@@ -228,6 +228,10 @@ import Foundation
         check(broken == missing,"refresh failure is all-or-nothing")
         try controllerChecks()
         try rigOverrideChecks(to:dir)
+        try layerOverrideChecks(to:dir)
+        #if RIG_REF_RIPPLE
+        try layerOverrideRippleChecks()
+        #endif
         #if RIG_REF_COMPOSITE
         try compositeChecks(to:dir)
         #endif

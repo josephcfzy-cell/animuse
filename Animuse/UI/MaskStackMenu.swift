@@ -54,7 +54,7 @@ private struct MaskStackEditor: View {
             guard candidate.id != layer.id, !used.contains(candidate.id), !linked.contains(candidate.id),
                   candidate.jointPatch == nil else { return false }
             if CompositeMaskGraph.eligibleGroup(candidate) {
-                return vm.project.camera.multiplane?.enabled != true
+                return layer.kind != .particle || project.camera.multiplane?.enabled != true
             }
             guard rawForParticle, !candidate.effectSettings.isActive, candidate.maskLayerID == nil else { return false }
             return (candidate.kind == .vector && candidate.art?.isEmpty == false) ||
@@ -71,6 +71,8 @@ private struct MaskStackEditor: View {
                 } footer: {
                     if layer.kind == .particle {
                         Text("粒子先合成所有实例，再对整体应用蒙版和透明度。先选一个隔离组作为组合成来源；组内粒子可以保留自身的普通蒙版。")
+                    } else if vm.project.camera.multiplane?.enabled == true {
+                        Text("多平面可用清晰单眼镜头（光圈 0）合成隔离组的 Alpha；不支持景深、立体、像素外扩及粒子。")
                     } else {
                         Text("按从上到下的顺序合成。首项「添加」从全透明开始，首项「减去」或「相交」从完全显示开始。关闭源图层的眼睛仍可保留蒙版。")
                     }
@@ -129,6 +131,8 @@ private struct MaskStackEditor: View {
             let expand = binding(row,\.expandPixel)
             Toggle("向外扩一像素",isOn:Binding(get:{ expand.wrappedValue == true },
                                                  set:{ expand.wrappedValue = $0 ? true : nil }))
+                .disabled(expand.wrappedValue != true && vm.project.camera.multiplane?.enabled == true &&
+                          entries.contains(where:{ $0.composited == true }))
                 .accessibilityIdentifier("mask.stack.expandPixel." + row.source.uuidString)
             if row.composited == true {
                 Text("取整组实际合成 Alpha，计入组透明度、子层眼睛、蒙版和子层效果；关闭源组眼睛仅隐藏原画。")

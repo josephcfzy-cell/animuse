@@ -26,6 +26,8 @@ enum ProjectStore {
     var currentTime = 0.0
     var history = History()
     var selectedKeys = Set<TimelineKey>()
+    var selectedMarker: UUID?
+    var portableMediaBusy = false
     var toast = ""
     var isPlaying = false
     var documentName: String { project.name }
@@ -37,6 +39,7 @@ enum ProjectStore {
     func endMediaWatch() {}
     func attachAudioPlayer() {}
     func startAudioPlayback() {}
+    func scrub(to time:Double) { currentTime = min(project.duration,max(0,time)) }
 ''')
 print(clip('    private var synchronizingLiveRigs','    @Published var currentTime').replace('@Published ', ''))
 print(clip('    func mutate(label:', '    // MARK: - Copy / paste'))

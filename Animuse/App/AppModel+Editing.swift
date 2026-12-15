@@ -198,7 +198,10 @@ extension AppModel {
                 showToast("请在曝光表移除切点或置空，不能直接删除画格轨中的画稿。", error: true)
                 return
             }
-            mutate { $0.removeLayer(id) }
+            var draft = project
+            do { try draft.removeLayerCheckingMattes(id) }
+            catch { showToast(error.localizedDescription,error:true); return }
+            mutate { $0 = draft }
         case .none: break
         }
         selection = .none

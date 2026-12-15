@@ -327,6 +327,7 @@ public struct Pose {
         let frameTime = source.camera.exposureFrameTime
         let held = frameTime.map { source.evaluatingActions(at: $0) }
         var switchPairs = [VectorSwitchInterpolation.Pair]()
+        var sampledCurveGuides = [CurveRailFrame:GuidePath?]()
         for (index, layer) in project.layers.enumerated() {
             let pin = layer.holdLocalShutter == true && held != nil
             let t = pin ? (frameTime ?? rayTime) : rayTime
@@ -392,7 +393,8 @@ public struct Pose {
                             }
                         }
                     }
-                    particleTransforms[layer.id] = curve.instances(layer:layer,animation:a,guide:guide,clock:project.frameClock,at:t)
+                    particleTransforms[layer.id] = curve.instances(layer:layer,animation:a,guide:guide,
+                        clock:project.frameClock,at:t,cache:&sampledCurveGuides)
                     continue
                 }
                 var rng = SeededRandom(seed: ps.seed)
@@ -1086,10 +1088,16 @@ extension Pose {
     }
 }
 
+private struct CurveRailFrame: Hashable {
+    let guide:UUID
+    let frame:Int
+}
+
 // A rail is sampled in local space. Parent transforms and camera projections
 // still run at the display/shutter clock, as for any other native layer.
 private extension CurveParticles {
-    func instances(layer:Layer, animation a:LayerAnimation, guide:Layer?, clock:FrameClock, at time:Double) -> [ParticleInstance] {
+    func instances(layer:Layer, animation a:LayerAnimation, guide:Layer?, clock:FrameClock,
+                   at time:Double, cache:inout [CurveRailFrame:GuidePath?]) -> [ParticleInstance] {
         guard let ps = layer.particle, valid(for:ps) else { return [] }
         // Keep the slot count stable even if a keyed guide collapses on a frame.
         // HTML playback indexes by frame * count; never shift the next frame.
@@ -1097,7 +1105,17 @@ private extension CurveParticles {
         guard let guide, let raw = Int(exactly:floor(max(0,time) * clock.rate + 1e-7)),
               raw <= Int(Int32.max), clock.numerator > 0 else { return Array(repeating:blank,count:ps.count) }
         let frame = raw - raw % recipe.interval
-        guard let path = Self.path(guide,time:clock.seconds(frame)) else { return Array(repeating:blank,count:ps.count) }
+        let key = CurveRailFrame(guide:guide.id,frame:frame)
+        let path:GuidePath?
+        if let hit = cache[key] { path = hit }
+        else {
+            path = Self.path(guide,time:clock.seconds(frame))
+            // Keep a sampled nil for collapsed rails. Very large older
+            // projects may hold many full-sized rails, so cap temporary
+            // retention; uncached rails still use the same evaluation.
+            if cache.count < 16 { cache.updateValue(path,forKey:key) }
+        }
+        guard let path else { return Array(repeating:blank,count:ps.count) }
         let base = Vec2(a.x.value(at:0),a.y.value(at:0))
         return slots.map { ordinal -> ParticleInstance in
             let u = recipe.total == 1 ? 0.5 : Double(ordinal) / Double(path.closed ? recipe.total : recipe.total-1)

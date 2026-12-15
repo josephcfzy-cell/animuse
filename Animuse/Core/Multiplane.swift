@@ -833,6 +833,12 @@ enum Camera3DEdit {
         guard time.isFinite, time >= 0, time <= p.duration, time < 1_000_000 else { throw Problem.invalid }
         var lens = p.camera.multiplane ?? MultiplaneCamera(enabled: true, aperture: 0, perspective: 0)
         var rig = lens.camera3D ?? Camera3D()
+        func commit(_ value:MultiplaneCamera) throws {
+            var draft = p
+            draft.camera.multiplane = value
+            try GroupCompositeEdit.validate(draft)
+            p = draft
+        }
         switch self {
         case .enable(let on):
             if !on, lens.camera3D == nil { return }
@@ -859,12 +865,12 @@ enum Camera3DEdit {
         case .reset:
             if lens.camera3D == nil { return }
             lens.camera3D = nil
-            p.camera.multiplane = lens
+            try commit(lens)
             return
         }
         try rig.validate()
         lens.camera3D = rig
-        p.camera.multiplane = lens
+        try commit(lens)
     }
 }
 
@@ -997,6 +1003,10 @@ extension Pose {
                 let outside = masked.contains { item in
                     if !item.visible { return true }
                     guard item.maskLayerID != nil else { return false }
+                    // A live isolated matte does not cover its whole bound.
+                    // Use the Layers panel for such projected recipients
+                    // until alpha-aware canvas picking is available.
+                    if item.maskStencils.contains(where:{ $0.composited == true }) { return true }
                     // This is still bounds-based picking, not a GPU alpha readback.
                     let hit = MaskStencil.coverage(item.maskStencils,at:point,pixelStep:1/max(0.01,camera.zoom)) { id,sample in
                         guard let mask = layerAt(id), let q = depth[id]?.pinhole?.unproject(sample) else { return 0 }

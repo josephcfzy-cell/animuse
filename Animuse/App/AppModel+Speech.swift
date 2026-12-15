@@ -219,9 +219,11 @@ extension AppModel {
     func exportHTML(includeAudio: Bool = true, fps: Int? = nil, everySourceFrame: Bool = false) {
         guard exportTask == nil else { return }
         let snapshot = project
-        if everySourceFrame {
-            do { _ = try HTMExport.exactFrameCount(for:snapshot) }
-            catch { exportMessage = error.localizedDescription; showToast(error.localizedDescription,error:true); return }
+        do {
+            if everySourceFrame { _ = try HTMExport.exactFrameCount(for:snapshot) }
+            else { try HTMExport.checkMatteOutput(for:snapshot) }
+        } catch {
+            exportMessage = error.localizedDescription; showToast(error.localizedDescription,error:true); return
         }
         let options = HTMExport.Options(fps: fps ?? (snapshot.isIntegerFrameRate ? min(30, snapshot.fps) : snapshot.fps),
                                         loops: snapshot.loop, everySourceFrame:everySourceFrame)

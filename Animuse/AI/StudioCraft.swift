@@ -252,7 +252,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
             } ? nil : (self == .map ? "needs_mesh" : "needs_mapped_mesh")
         case .subject: return p.layers.isEmpty ? "needs_art" : nil
         case .removeSubject: return p.camera.subjectCues?.isEmpty == false ? nil : "needs_subject_cue"
-        case .ripple: return p.linkedSceneList.isEmpty ? nil : "has_linked_scene"
+        case .ripple: return p.fileLinkedSceneList.isEmpty ? nil : "has_linked_scene"
         case .addMesh: return p.layers.lazy.filter { $0.meshStage != nil }.prefix(2).count == 2 ? nil : "needs_two_meshes"
         case .changeMesh,.vertex,.tintMesh: return p.layers.contains { $0.meshStage != nil } ? nil : "needs_mesh"
         case .removeMesh: return p.layers.contains { ($0.meshStage?.objectCount ?? 0) > 1 } ? nil : "needs_added_mesh"

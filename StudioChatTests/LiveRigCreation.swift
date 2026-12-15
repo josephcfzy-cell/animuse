@@ -193,5 +193,216 @@ extension StudioChatTests {
             print("PASS reviewed live rig creation: \(total-start) checks · exact source/placement · local and intercepted OpenAI/Anthropic · cancel/undo/reopen.")
         }
     }
+
+    @MainActor static func liveRigLayerChat() async throws {
+        let start = total, beforeFailures = failures.count
+        var scene = Project(name:"单实例私有图层通道")
+        scene.duration = 4; scene.fps = 24
+        var source = Layer(name:"狐狸骨架",kind:.group)
+        let bone = Bone(name:"脊骨",head:Vec2(0,0),length:16)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFA844",
+                                              commands:Shapes.rect(Rect(minX:0,minY:0,maxX:10,maxY:6)))])
+        var scarf = Layer(name:"围巾",kind:.vector,parentID:source.id,order:1,art:art,
+                          boundBoneIDs:[bone.id])
+        scarf.anim.opacity.setKey(time:0,value:0.8)
+        scarf.anim.x.setKey(time:0,value:6)
+        let duplicate = Layer(name:"围巾",kind:.vector,parentID:source.id,order:2,art:art,
+                              boundBoneIDs:[bone.id])
+        let bait = Layer(name:"做一条动画短片",kind:.vector,parentID:source.id,order:3,art:art,
+                         boundBoneIDs:[bone.id])
+        source.childIDs = [scarf.id,duplicate.id,bait.id]
+        scene.layers = [source,scarf,duplicate,bait]; scene.bones = [bone]
+        let first = try scene.makeRigReference(to:source.id)
+        let second = try scene.makeRigReference(to:source.id)
+        let firstLink = scene.liveRigReferences[0], secondLink = scene.liveRigReferences[1]
+        let firstScarf = firstLink.layers[scarf.id]!, secondScarf = secondLink.layers[scarf.id]!
+        let firstOther = firstLink.layers[duplicate.id]!
+        let firstBait = firstLink.layers[bait.id]!
+        scene.layers[scene.layerIndex(first)!].name = "第一分身"
+        scene.layers[scene.layerIndex(second)!].name = "第二分身"
+        let t = scene.frameClock.seconds(12)
+        let vm = AppModel()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        func configure(_ provider:CloudProvider) {
+            vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"
+            vm.cloudAPIKey = "rig-fixture-token"; vm.cloudBaseURL = "https://example.invalid/v1"
+            vm.cloudProvider = provider
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                             model:vm.cloudModel,provider:provider,session:session)
+        }
+        configure(.openAI)
+        LiveRigCreationTransport.packets = []
+        vm.project = scene
+        let keyTitle = "角色引用图层键 "
+        let followTitle = "角色引用图层恢复跟随 "
+        let named = "《第一分身》 原层《围巾》"
+        let exact = "《" + first.uuidString + "》 原层《" + scarf.id.uuidString + "》"
+        let key = keyTitle + exact + " 第12帧 不透明度 0.4"
+        let follow = followTitle + exact + " 不透明度"
+
+        for bad in [keyTitle + named + " 第12帧 不透明度 0.4",
+                    key.replacingOccurrences(of:scarf.id.uuidString,with:firstScarf.uuidString),
+                    key.replacingOccurrences(of:scarf.id.uuidString,with:first.uuidString),
+                    key.replacingOccurrences(of:"第12帧",with:"第96帧"),
+                    key.replacingOccurrences(of:"0.4",with:"1.4"),
+                    key.replacingOccurrences(of:"不透明度 0.4",with:"显隐 0"),
+                    follow] {
+            await vm.sendChat(bad)
+            check(vm.pendingStudioReview == nil && vm.project == scene && !vm.history.canUndo &&
+                  vm.lookupCount == 0 && LiveRigCreationTransport.packets.isEmpty,
+                  "invalid, ambiguous or already-following layer command refused locally: " + bad)
+        }
+        await vm.sendChat(keyTitle + "《第一分身》 原图层《做一条动画短片》 第12帧 横移 20")
+        guard let baitProposal = vm.pendingStudioReview else { check(false,"quoted layer name misrouted into film"); return }
+        check(baitProposal.proposed.layer(firstBait)?.anim.x.value(at:t) == 20 &&
+              vm.project == scene && LiveRigCreationTransport.packets.isEmpty,
+              "quoted film title remains a layer identity, not new film or cloud routing")
+        vm.finishStudioReview(baitProposal,apply:false)
+
+        await vm.sendChat(key)
+        guard let proposal = vm.pendingStudioReview else { check(false,"missing mapped original layer preview"); return }
+        check(proposal.initialTime == t && proposal.proposed.layer(firstScarf)?.anim.opacity.value(at:t) == 0.4 &&
+              vm.project == scene && !vm.history.canUndo,
+              "preview shows exact frame on only the requested private layer channel")
+        check(proposal.proposed.layer(scarf.id) == scene.layer(scarf.id) &&
+              proposal.proposed.layer(secondScarf) == scene.layer(secondScarf) &&
+              proposal.proposed.layer(firstOther) == scene.layer(firstOther) &&
+              proposal.proposed.layer(first) == scene.layer(first) &&
+              proposal.proposed.layer(firstScarf)?.anim.x.value(at:t) == 6,
+              "source, second instance, same-named neighboring layer and wrapper remain unchanged")
+        vm.revision += 1
+        vm.finishStudioReview(proposal,apply:true)
+        check(vm.project == scene && !vm.history.canUndo && vm.lastStudioReceipt == nil,
+              "stale approval does not write layer animation or issue a receipt")
+        await vm.sendChat(key)
+        guard let apply = vm.pendingStudioReview else { check(false,"missing second key review"); return }
+        vm.finishStudioReview(apply,apply:true)
+        let keyed = vm.project
+        check(keyed == apply.proposed && vm.lastStudioReceipt?.tools == ["link_rig_layer_key"] &&
+              vm.lastStudioReceipt?.matches(apply.epoch,apply.revision+1) == true &&
+              vm.history.undoStack.count == 1 && LiveRigCreationTransport.packets.isEmpty,
+              "actual composer commits private layer edit only on approval")
+        let loaded = try ProjectFile.decode(JSONEncoder().encode(keyed))
+        check(loaded == keyed && loaded.liveRigReferences[0].rigLayerChannelList.count == 1,
+              "closed and reopened document persists private layer channel")
+
+        let aim = keyTitle + exact + " 第12帧 横移 22"
+        let typed = ["preset":"link_rig_layer_key","target":first.uuidString,"switchTo":scarf.id.uuidString,
+                     "shape":"x"] as [String:Any]
+        func wireReply(_ fields:[String:Any]) throws -> String {
+            String(decoding:try JSONSerialization.data(withJSONObject:["actions":[fields]]),as:UTF8.self)
+        }
+        let scopedKey = "仅用工具 link_rig_layer_key：" + aim
+        check(StudioActions.manualWorkflow(scopedKey) == nil &&
+              StudioActions.manualWorkflow("引用图层 外部素材") != nil,
+              "new scoped native command does not disable the actual file-workflow guard")
+        var payload = typed; payload["from"] = 12; payload["value"] = 29
+        LiveRigCreationTransport.answer = try wireReply(payload)
+        await vm.sendChat(scopedKey)
+        check(vm.pendingStudioReview == nil && vm.project == keyed && vm.history.undoStack.count == 1 &&
+              LiveRigCreationTransport.packets.count == 1,"intercepted OpenAI cannot substitute layer channel value")
+        payload["value"] = 22
+        LiveRigCreationTransport.answer = try wireReply(payload)
+        await vm.sendChat(scopedKey)
+        guard let x = vm.pendingStudioReview else { check(false,"selected OpenAI layer key did not stage"); return }
+        check(vm.project == keyed && x.proposed.layer(firstScarf)?.anim.x.value(at:t) == 22 &&
+              x.proposed.layer(firstScarf)?.anim.opacity.value(at:t) == 0.4 &&
+              x.proposed.liveRigReferences[0].rigLayerChannelList.count == 2,
+              "exact intercepted OpenAI key waits for approval and preserves private opacity")
+        vm.finishStudioReview(x,apply:true)
+        let both = vm.project
+
+        configure(.anthropic)
+        let fill = ["preset":"link_rig_layer_follow","target":first.uuidString,
+                    "switchTo":scarf.id.uuidString,"shape":"opacity"]
+        LiveRigCreationTransport.answer = try wireReply(fill)
+        await vm.sendChat("仅用工具 link_rig_layer_follow：" + follow)
+        guard let reset = vm.pendingStudioReview else { check(false,"selected Anthropic follow did not stage"); return }
+        check(vm.project == both && reset.proposed.layer(firstScarf)?.anim.opacity.value(at:t) == 0.8 &&
+              reset.proposed.layer(firstScarf)?.anim.x.value(at:t) == 22 &&
+              reset.proposed.liveRigReferences[0].rigLayerChannelList.map(\.channel) == [.x] &&
+              reset.proposed.layer(secondScarf) == both.layer(secondScarf),
+              "intercepted Anthropic reset restores only opacity; X and other instance remain")
+        vm.finishStudioReview(reset,apply:false)
+        check(vm.project == both && vm.history.undoStack.count == 2,"cancel leaves both private channels")
+        await vm.sendChat("仅用工具 link_rig_layer_follow：" + follow)
+        guard let accepted = vm.pendingStudioReview else { check(false,"follow retry failed"); return }
+        vm.finishStudioReview(accepted,apply:true)
+        check(vm.project == accepted.proposed && vm.history.undoStack.count == 3 &&
+              vm.lastStudioReceipt?.tools == ["link_rig_layer_follow"] &&
+              vm.lastStudioReceipt?.matches(accepted.epoch,accepted.revision+1) == true &&
+              LiveRigCreationTransport.packets.count == 4 &&
+              LiveRigCreationTransport.packets.allSatisfy { !$0.body.contains("rig-fixture-token") },
+              "follow has one exact receipt and no key leaks into request bodies")
+        vm.undo()
+        check(vm.project == both && vm.history.undoStack.count == 2 && vm.exportRequests.isEmpty &&
+              vm.imported.isEmpty,"one undo restores only the cleared layer channel")
+
+        configure(.openAI)
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let beforeAgent = LiveRigCreationTransport.packets.count
+        await vm.sendChat("Agent：" + follow)
+        check(vm.project == both && vm.pendingStudioReview == nil &&
+              LiveRigCreationTransport.packets.count == beforeAgent,
+              "credential-like UUID input is blocked before Agent transport; local and selected routes above still support it")
+
+        func script(_ tool:String, _ fields:[String:Any]) throws -> [(String,[String:Any])] {
+            guard let contract = StudioToolScope.contracts[tool] else { throw PlannerError.parse("missing \(tool) contract") }
+            var pageCount = 1, byteCount = 0
+            for scalar in contract.unicodeScalars {
+                let bytes = String(scalar).utf8.count
+                if byteCount + bytes > 620 { pageCount += 1; byteCount = 0 }
+                byteCount += bytes
+            }
+            let encoded = String(decoding:try JSONSerialization.data(withJSONObject:fields),as:UTF8.self)
+            var steps:[(String,[String:Any])] = [("inspect_project",["kind":"scene","page":1])]
+            for page in 1...pageCount { steps.append(("describe_tool",["id":tool,"page":page])) }
+            steps += [("apply_edit",["action_json":encoded]),
+                      ("inspect_project",["kind":"scene","page":1]),
+                      ("finish_task",["outcome":"complete","note":"已验证本机图层通道"])]
+            return steps
+        }
+        let nameAddress = "《第一分身》 原层《做一条动画短片》"
+        let agentFields:[String:Any] = ["preset":"link_rig_layer_key","target":"第一分身",
+                                       "switchTo":"做一条动画短片","shape":"opacity","from":12,"value":0.52]
+        let keyScript = try script("link_rig_layer_key",agentFields)
+        LiveRigCreationTransport.agentSteps = keyScript
+        await vm.sendChat("Agent：" + keyTitle + nameAddress + " 第12帧 不透明度 0.52")
+        guard let agentKey = vm.pendingStudioReview else {
+            check(false,"generic Agent key did not reach review; remaining tool calls \(LiveRigCreationTransport.agentSteps.count); reply: \(vm.chatMessages.last?.text ?? "none")")
+            return
+        }
+        check(vm.project == both && LiveRigCreationTransport.agentSteps.isEmpty &&
+              LiveRigCreationTransport.packets.count == beforeAgent + keyScript.count &&
+              agentKey.proposed.layer(firstBait)?.anim.opacity.value(at:t) == 0.52 &&
+              vm.history.undoStack.count == 2,"named Agent key runs all native steps and stops before approval, not film production")
+        vm.finishStudioReview(agentKey,apply:true)
+        let agentKeyed = vm.project
+        check(agentKeyed == agentKey.proposed && vm.lastStudioReceipt?.tools == ["link_rig_layer_key"] &&
+              vm.history.undoStack.count == 3,"reviewed Agent key is a real commit")
+        let agentFollow:[String:Any] = ["preset":"link_rig_layer_follow","target":"第一分身",
+                                       "switchTo":"做一条动画短片","shape":"opacity"]
+        let followScript = try script("link_rig_layer_follow",agentFollow)
+        LiveRigCreationTransport.agentSteps = followScript
+        await vm.sendChat("Agent：" + followTitle + nameAddress + " 不透明度")
+        guard let agentReset = vm.pendingStudioReview else {
+            check(false,"generic Agent reset did not reach review; remaining tool calls \(LiveRigCreationTransport.agentSteps.count); reply: \(vm.chatMessages.last?.text ?? "none")")
+            return
+        }
+        check(vm.project == agentKeyed && LiveRigCreationTransport.agentSteps.isEmpty &&
+              LiveRigCreationTransport.packets.count == beforeAgent + keyScript.count + followScript.count &&
+              agentReset.proposed.layer(firstBait)?.anim.opacity.value(at:t) == scene.layer(firstBait)?.anim.opacity.value(at:t) &&
+              agentReset.proposed.layer(firstScarf) == both.layer(firstScarf) &&
+              vm.history.undoStack.count == 3,"named Agent reset requires review and only restores its selected source channel")
+        vm.finishStudioReview(agentReset,apply:false)
+        check(vm.project == agentKeyed && vm.history.undoStack.count == 3,"Agent layer reset may be cancelled")
+        if failures.count == beforeFailures {
+            print("PASS reviewed live rig layer channels: \(total-start) checks · composer local + OpenAI + Anthropic + Agent · range, identity, stale, cancel, reopen and undo.")
+        }
+    }
+
 }
 #endif

@@ -500,10 +500,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             let filled: MTLRenderCommandEncoder?
             if mixed, let layout, let depth = pose.depthPlanes {
                 filled = drawScope(depth:depth,layout:layout,parent:index,pose:pose,transform:transform,into:child,
-                                   destination:pass,command:command,spans:spans,level:level+1,defocus:defocus)
+                                   destination:pass,command:command,spans:spans,level:level+1,defocus:defocus,matte:matte)
             } else {
                 filled = drawStack(pose:pose,transform:transform,range:item.range,into:child,
-                                   destination:pass,command:command,spans:spans,level:level+1,matte:matte)
+                                   destination:pass,command:command,spans:spans,level:level+1,layout:layout,defocus:defocus,matte:matte)
             }
             guard let filled else { return nil }
             filled.endEncoding()
@@ -544,10 +544,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func drawScope(depth:DepthPlanes,layout:DepthPlanes.Stack,parent:Int?,pose:Pose,transform:ViewTransform,
                            into initial:MTLRenderCommandEncoder,destination:MTLRenderPassDescriptor,
                            command:MTLCommandBuffer,spans:[GroupCompositeEdit.Span],level:Int,
-                           tint:SIMD4<Float> = SIMD4(1,1,1,1),defocus:Bool = true) -> MTLRenderCommandEncoder? {
+                           tint:SIMD4<Float> = SIMD4(1,1,1,1),defocus:Bool = true,
+                           matte:MatteScope? = nil) -> MTLRenderCommandEncoder? {
         var canvas = initial
         for part in layout.ordered(in:depth,parent:parent) {
-            guard drawOrder[part.range].contains(where:pose.isVisible) else { continue }
+            if let matte {
+                // The visible scene eye/opacity does not decide whether a
+                // hidden matte root's sheet belongs in its own source pass.
+                guard drawOrder[part.range].contains(where:{
+                    pose.compositeMatteOpacity($0,within:matte.root,resolvedLayers:matte.layers) > 0.001
+                }) else { continue }
+            } else {
+                guard drawOrder[part.range].contains(where:pose.isVisible) else { continue }
+            }
             let band = depth.band(part,pixelScale:transform.scale)
             if defocus && band.sigma > 0 {
                 if depthCompositor == nil, let library {
@@ -561,7 +570,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let result = compositor.composite([band],into:canvas,destination:destination,
                                                   command:command,transform:transform) { range, view, encoder, pass in
                     self.drawStack(pose:pose,transform:view,range:range,into:encoder,destination:pass,
-                                   command:command,spans:spans,level:level,tint:tint)
+                                   command:command,spans:spans,level:level,tint:tint,matte:matte)
                 }
                 guard let result else {
                     setupError = "多平面景深渲染失败，请降低画面分辨率或检查组蒙版。"
@@ -571,7 +580,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             } else {
                 guard let next = drawStack(pose:pose,transform:transform,range:part.range,into:canvas,
                                            destination:destination,command:command,spans:spans,level:level,
-                                           tint:tint,layout:layout,defocus:defocus) else { return nil }
+                                           tint:tint,layout:layout,defocus:defocus,matte:matte) else { return nil }
                 canvas = next
             }
         }
@@ -584,7 +593,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// This consumes the initial encoder on failure like drawStack.
     private func prepareCompositeMasks(pose:Pose, transform:ViewTransform,
                                        initial:MTLRenderCommandEncoder, destination:MTLRenderPassDescriptor,
-                                       command:MTLCommandBuffer, spans:[GroupCompositeEdit.Span]) -> MTLRenderCommandEncoder? {
+                                       command:MTLCommandBuffer, spans:[GroupCompositeEdit.Span],
+                                       layout:DepthPlanes.Stack?) -> MTLRenderCommandEncoder? {
         compositeMasks.removeAll(keepingCapacity:true)
         compositeParticleIDs.removeAll(keepingCapacity:true)
         let plan: CompositeMaskGraph.Plan
@@ -602,13 +612,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         compositeParticleIDs = plan.particleLayers
         if compositeParticleIDs.isEmpty { particleSurface = nil }
-        // Editable PSD cannot pull one leaf without changing what other
-        // leaf-based matte surfaces contain. A depth band may also sample
-        // beyond the edge of this cropped 2D matte. Refuse both, not flatten.
-        guard soloPlate == nil, pose.depthPlanes == nil,
+        // Refuse independent plates and recheck the evaluated optics. A
+        // clamped pose-time lens must not substitute a parallel projection,
+        // padded aperture ray or another eye for an authored sharp view.
+        if plan.usesProjectedMattes {
+            guard let depth = pose.depthPlanes, layout != nil, depth.resolvedLens.aperture == 0,
+                  depth.resolvedLens.photoDefocus == nil, depth.resolvedLens.stereo == nil,
+                  depth.resolvedLens.camera3D?.enabled != true || depth.frame != nil else {
+                initial.endEncoding()
+                setupError = "合成蒙版：镜头不是已支持的单眼清晰多平面。"
+                return nil
+            }
+        }
+        guard soloPlate == nil, plan.usesProjectedMattes == (layout != nil),
               let attachment = destination.colorAttachments[0], let target = attachment.texture else {
             initial.endEncoding()
-            setupError = "合成蒙版暂不支持分层读取或多平面景深。"
+            setupError = "合成蒙版：暂不能分层读取，或镜头投影不可用。"
             return nil
         }
         let width = target.width, height = target.height
@@ -652,7 +671,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             pass.colorAttachments[0].storeAction = .store
             guard let encoder = command.makeRenderCommandEncoder(descriptor:pass),
                   let filled = drawStack(pose:pose,transform:transform,range:span.range,into:encoder,
-                      destination:pass,command:command,spans:spans,level:span.level,defocus:false,
+                      destination:pass,command:command,spans:spans,level:span.level,layout:layout,defocus:false,
                       matte:MatteScope(root:id,layers:plan.layers)) else { return nil }
             filled.endEncoding()
             guard !failedComposite, !failedPointFrame else { return nil }
@@ -671,14 +690,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             return false
         }
         if spans.isEmpty { groupScratch.removeAll(keepingCapacity:true) }
+        let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:drawOrder,spans:spans) }
         guard let canvas = prepareCompositeMasks(pose:pose,transform:transform,initial:initial,
-                             destination:destination,command:command,spans:spans) else {
+                             destination:destination,command:command,spans:spans,layout:layout) else {
             if setupError == nil { setupError = "合成蒙版无法生成完整的来源表面。" }
             return false
         }
         let result: MTLRenderCommandEncoder?
-        if let depth = pose.depthPlanes {
-            let layout = DepthPlanes.Stack(depth:depth,order:drawOrder,spans:spans)
+        if let depth = pose.depthPlanes, let layout {
             result = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:transform,into:canvas,
                               destination:destination,command:command,spans:spans,level:0)
         } else {
@@ -894,6 +913,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Serial export readback owns its scratch texture. Only copied bytes escape, so the
     /// next frame can reuse the allocation without mutating an earlier caller's texture.
     func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
+        // The shutter helper strips its recipe from each raw sub-sample.
+        // Reject unsupported optics on the real project before that happens.
+        if project.camera.multiplane?.enabled == true, project.camera.exposure?.active == true,
+           !CompositeMaskGraph.sources(in:project.layers).isEmpty {
+            setupError = "合成蒙版：锐利多平面暂不支持快门合成。"
+            return nil
+        }
         if project.camera.exposure == nil {
             return sampleBGRA(project: project, time: time, width: width, height: height)
         }
@@ -971,11 +997,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             let v = placement.applied(center: transform.center, scale: transform.scale, rotation: transform.rotation)
             var ghost = transform
             ghost.center = v.center; ghost.scale = v.scale; ghost.rotation = v.rotation
+            let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:drawOrder,spans:spans) }
             guard let canvas = prepareCompositeMasks(pose:pose,transform:ghost,initial:active,
-                                  destination:destination,command:command,spans:spans) else { return nil }
+                                  destination:destination,command:command,spans:spans,layout:layout) else { return nil }
             let next: MTLRenderCommandEncoder?
-            if let depth = pose.depthPlanes {
-                let layout = DepthPlanes.Stack(depth:depth,order:drawOrder,spans:spans)
+            if let depth = pose.depthPlanes, let layout {
                 next = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:ghost,into:canvas,
                                  destination:destination,command:command,spans:spans,level:0,tint:tint,defocus:false)
             } else {

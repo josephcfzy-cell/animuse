@@ -54,6 +54,7 @@ extension StudioChatTests {
         try await maskExpand28()
         try await compositedMask39()
         try await particleMatte42()
+        try await curveParticleMatte420()
         try await imageStamp25(base)
         try await inkKnots25(base)
         for kind in StudioBatchEdit.allCases {
@@ -587,6 +588,37 @@ extension StudioChatTests {
         check(readback.contains("组合成隐加") && readback.contains("组合成 Alpha"),"L09 inspection names both stencil forms")
         vm.undo()
         check(vm.project == base && !vm.history.canUndo,"L09 one undo restores both original authoring scopes")
+
+        var sharp = base
+        sharp.camera.multiplane = MultiplaneCamera(aperture:0,perspective:1)
+        for (id,metres) in [(ids[0],6.0),(ids[1],15.0),(ids[2],9.0),(target,12.0)] {
+            sharp.layers[sharp.layerIndex(id)!].planeDistance = metres
+        }
+        let sharpPrompt = member + "；" + "蒙版堆栈 目标 外组 添加:反相:0.6:组合成"
+        vm.project = sharp
+        await vm.sendChat(sharpPrompt)
+        guard let projected = vm.pendingStudioReview else { check(false,"sharp projected masks should be reviewable from chat"); return }
+        let projectedGraph = try CompositeMaskGraph.plan(projected.proposed)
+        let projectedPose = Pose(project:projected.proposed,time:0)
+        check(vm.project == sharp && projectedGraph.usesProjectedMattes &&
+              projectedGraph.order == [inner,outer] &&
+              projectedPose.depthPlanes?[ids[0]]?.distance == 6 &&
+              projectedPose.depthPlanes?[target]?.distance == 12,
+              "review uses separate physical source and target planes")
+        vm.finishStudioReview(projected,apply:true)
+        check(vm.project == projected.proposed && vm.history.undoStack.count == 1 &&
+              vm.lastStudioReceipt?.tools == ["group_mask_members","mask_stack"],"projected nested mask commits exactly one change")
+        vm.undo()
+        check(vm.project == sharp && !vm.history.canUndo,"projected mask undo keeps the original camera")
+        await vm.sendChat(prompt)
+        check(vm.project == sharp && vm.pendingStudioReview == nil && !vm.history.canUndo,
+              "pixel expansion fails closed on projected composite")
+        var blur = sharp
+        blur.camera.multiplane?.aperture = 8
+        vm.project = blur
+        await vm.sendChat(sharpPrompt)
+        check(vm.project == blur && vm.pendingStudioReview == nil && !vm.history.canUndo,
+              "out-of-scope aperture fails closed before review")
     }
 }
 
@@ -632,5 +664,72 @@ extension StudioChatTests {
         check(shouldStay == base,"clearing inner mask first successfully returns to ordinary particles")
         vm.undo()
         check(vm.project == base && !vm.history.canUndo,"both alpha edits undo as one reviewed operation")
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func curveParticleMatte420() async throws {
+        var base = Project(name:"曲线粒子深层蒙版")
+        base.canvasWidth = 160; base.canvasHeight = 96; base.duration = 1; base.fps = 24
+        func layer(_ name:String, _ order:Int, _ art:VectorArt) -> Layer {
+            Layer(name:name,kind:.vector,order:order,visible:false,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        }
+        let rail = layer("轨迹",0,VectorArt(shapes:[VectorShape(fillHex:"#00000000",strokeHex:"#A0A0A0",strokeWidth:1,
+            commands:[.move(Vec2(30,64)),.quad(control:Vec2(75,10),to:Vec2(120,64))])]))
+        let flower = layer("花",1,VectorArt(shapes:[VectorShape(fillHex:"#DDAA33",commands:Shapes.circle(center:.zero,r:9),opacity:0.6)]))
+        let leaf = layer("叶",2,VectorArt(shapes:[VectorShape(fillHex:"#DD3300",commands:Shapes.circle(center:.zero,r:7),opacity:0.8)]))
+        let block = VectorArt(shapes:[VectorShape(fillHex:"#2277CC",commands:Shapes.rect(.init(minX:12,minY:12,maxX:148,maxY:84)))])
+        let raw = layer("窗",3,block)
+        var target = layer("目标",4,block); target.visible = true
+        base.layers = [rail,flower,leaf,raw,target]
+        let vm = AppModel(); vm.project = base
+        await vm.sendChat("曲线粒子 轨迹 花,叶 4 顺序 -2 3 随向 7 24,0,0,0,0,12")
+        guard let creation = vm.pendingStudioReview else { check(false,"curve bank creation must review"); return }
+        vm.finishStudioReview(creation,apply:true)
+        let bankProject = vm.project
+        guard let bank = bankProject.layers.first(where:{ $0.tags.contains(CurveParticles.groupTag) }) else {
+            check(false,"created an actual editable bank"); return
+        }
+        let emitters = bankProject.layers.filter { $0.parentID == bank.id && $0.particle?.curve != nil }
+        check(emitters.count == 2 && vm.lastStudioReceipt?.tools == ["curve_particles"],"real chat created two scheduled emitters")
+        guard let first = emitters.first else { return }
+        let prompt = "隔离合成 \(bank.name) 正常 0秒 不透明度0.65；蒙版堆栈 目标 \(bank.name) 添加:正常:0.8:组合成；蒙版堆栈 \(first.name) 窗 添加:正常:0.9"
+        await vm.sendChat(prompt)
+        guard let preview = vm.pendingStudioReview else { check(false,"bank alpha workflow must review"); return }
+        check(vm.project == bankProject && preview.proposed != bankProject,"bank/outer/raw clip proposal waits for confirmation")
+        vm.finishStudioReview(preview,apply:false)
+        check(vm.project == bankProject,"cancel left the full bank unchanged")
+        await vm.sendChat(prompt)
+        guard let accepted = vm.pendingStudioReview else { check(false,"repeat bank alpha workflow must review"); return }
+        vm.finishStudioReview(accepted,apply:true)
+        let masked = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let plan = try CompositeMaskGraph.plan(masked)
+        check(masked == vm.project && plan.order == [bank.id] && plan.particleLayers == Set(emitters.map(\.id)) &&
+              masked.layer(target.id)?.maskStencils.first?.source == bank.id &&
+              masked.layer(first.id)?.maskStencils.first?.source == raw.id,
+              "single confirmed native edit resolves both curve emitters and their nested clips after reload")
+        if let guide = masked.layers.first(where:{ $0.parentID == bank.id && $0.tags.contains(CurveParticles.guideTag) }) {
+            var impossible = masked, remove = ActionSpec()
+            remove.preset = "remove"; remove.target = guide.name
+            let result = ActionApplier.applyScene(remove,project:&impossible,at:0)
+            check(impossible == masked && result?.status.hasPrefix("bad matte removal: ") == true,
+                  "AI cannot remove a guide a scoped bank still needs")
+        }
+        let before = Pose(project:masked,time:masked.frameClock.seconds(5)).particleTransforms
+        await vm.sendChat("粒子节拍 \(bank.name) 6 随机 1 2 固定 42 0,24,0,0,0,6")
+        guard let timing = vm.pendingStudioReview else { check(false,"scoped bank can still be edited using chat"); return }
+        vm.finishStudioReview(timing,apply:true)
+        let after = Pose(project:vm.project,time:masked.frameClock.seconds(5)).particleTransforms
+        check(after.values.reduce(0){ $0+$1.count } == 6 && after != before &&
+              vm.project.layer(bank.id)?.childIDs == bank.childIDs &&
+              vm.project.layer(target.id)?.maskStencils == masked.layer(target.id)?.maskStencils &&
+              vm.lastStudioReceipt?.tools == ["curve_particles_edit"],
+              "changing held cadence and lifetime keeps the masked bank's identity and references")
+        vm.undo()
+        check(vm.project == masked,"one undo restores exact masked motion")
+        vm.undo()
+        check(vm.project == bankProject,"second undo restores original unmasked bank")
+        vm.undo()
+        check(vm.project == base && !vm.history.canUndo,"final undo restores original authored inputs")
     }
 }

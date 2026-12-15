@@ -18,7 +18,7 @@ enum GLBExport {
         var morphTargets = 0
     }
     enum Problem: LocalizedError {
-        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles
+        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes
         var errorDescription: String? {
             switch self {
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
@@ -31,6 +31,7 @@ enum GLBExport {
             case .action(let reason): return "无法附带动作库：" + reason
             case .weights: return "权重或蒙皮索引不合法，无法安全导出。"
             case .compositedParticles: return "GLB/FBX 画稿无法保留粒子组合成蒙版，未生成文件。请改用视频导出，或只交付骨架。"
+            case .projectedMattes: return "GLB/FBX 画稿无法保留跨深度的组合成蒙版，未生成文件。请选择原生图片、视频或纯骨架。"
             }
         }
     }
@@ -277,10 +278,12 @@ enum GLBExport {
                       to writer:StageWriter) throws -> Output {
         try Task.checkCancellation()
         try ProjectFile.validate(source)
-        if raster != nil, !(try CompositeMaskGraph.plan(source)).particleLayers.isEmpty {
+        if raster != nil {
+            let mattePlan = try CompositeMaskGraph.plan(source)
+            guard !mattePlan.usesProjectedMattes else { throw Problem.projectedMattes }
             // The cutout writer omits ordinary particle artwork entirely.
             // A missing scoped emitter would also change other layers' alpha.
-            throw Problem.compositedParticles
+            guard mattePlan.particleLayers.isEmpty else { throw Problem.compositedParticles }
         }
         guard (1...120).contains(source.fps), source.duration.isFinite, source.duration >= 0.0001,
               source.duration * source.frameRate <= 7200 else { throw Problem.timing }

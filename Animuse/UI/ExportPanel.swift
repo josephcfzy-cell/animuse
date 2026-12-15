@@ -151,6 +151,11 @@ struct ExportPanel: View {
         } catch { vm.showToast(error.localizedDescription,error:true) }
     }
 
+    private var projectedWebRefusal: String? {
+        do { try HTMExport.checkMatteOutput(for:vm.project); return nil }
+        catch { return error.localizedDescription }
+    }
+
     @ViewBuilder private var outputSettings: some View {
         if options.format != .psd {
             if options.format != .html {
@@ -190,7 +195,9 @@ struct ExportPanel: View {
                     Text("请检查帧范围或交付文件大小").foregroundStyle(.orange)
                 }
             } else if options.format == .html {
-                if options.htmlEverySourceFrame {
+                if let why = projectedWebRefusal {
+                    Text(why).foregroundStyle(.orange)
+                } else if options.htmlEverySourceFrame {
                     if let count = try? HTMExport.exactFrameCount(for:vm.project) {
                         Text("逐帧网页 · \(vm.project.frameClock.display) fps · \(count) 帧 · 不抽帧")
                     } else {
@@ -323,7 +330,8 @@ struct ExportPanel: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("export.start")
                     .disabled(vm.exportTask != nil ||
-                        (options.format == .html && options.htmlEverySourceFrame && (try? HTMExport.exactFrameCount(for:vm.project)) == nil))
+                        (options.format == .html && (projectedWebRefusal != nil ||
+                            (options.htmlEverySourceFrame && (try? HTMExport.exactFrameCount(for:vm.project)) == nil))))
                 }
                 if let url = vm.exportResult {
                     HStack(spacing: 10) {

@@ -90,6 +90,12 @@ enum StudioActions {
         let matches = link.bones.keys.filter { p.bone($0)?.name == literal }
         return matches.count == 1 ? matches.first : nil
     }
+    static func exactLiveRigSourceLayer(_ target:String, of link:LinkedScene, in p:Project) -> UUID? {
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let id = UUID(uuidString:literal) { return link.layers[id] != nil && p.layer(id) != nil ? id : nil }
+        let matches = link.layers.keys.filter { p.layer($0)?.name == literal }
+        return matches.count == 1 ? matches.first : nil
+    }
     static func bone(_ name: String, in p: Project) -> Bone? {
         resolve(name, in: p.bones, id: \.id, label: \.name, aliases: boneNames)
     }

@@ -168,4 +168,5 @@ func particleFanout() throws {
     }
 }
 try particleFanout()
+try Projected.run(output:output) { expect($0,$1) }
 print("PASS \(checks) composed-mask host checks: scope-local opacity, ordered live DAG, variance, cycle/unsafe-space refusal, archive, SVG and HTML made")

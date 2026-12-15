@@ -83,6 +83,8 @@ struct PreparedPlan {
         switch failed.first?.status {
         case let failure? where failure.hasPrefix("bad live rig: "):
             guidance = String(failure.dropFirst("bad live rig: ".count))
+        case let failure? where failure.hasPrefix("bad matte removal: "):
+            guidance = String(failure.dropFirst("bad matte removal: ".count))
         case "cannot split image rig":
             guidance = "请使用未绑定、无动画的独立 PNG，并检查每个角色的轮廓。无法完整拆分，原图未改动。"
         case "unknown character":
@@ -125,6 +127,8 @@ struct PreparedPlan {
             guidance = "请输入「检查制作标注」。一次可选 1–64 个明确、不重复的本机图层；不能改引用内部。"
         case "bad link_rig_bone_key","bad link_rig_bone_follow":
             guidance = "请选择唯一的实例组和其原骨，指定实际已有的通道。 " + StudioWorkspace.rigBoneHelp
+        case "bad link_rig_layer_key","bad link_rig_layer_follow":
+            guidance = "请选择唯一实例及其原层，不能用复制子层或摆放组代替原层。 " + StudioWorkspace.rigLayerHelp
         case "bad link_live_rig":
             guidance = "请指定唯一的顶层角色组或它的 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个实例。 " + StudioWorkspace.rigCommandHelp
         case "bad link_place","bad link_local":

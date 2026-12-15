@@ -182,12 +182,12 @@ struct PropertiesPanel: View {
                         Spacer()
                         Label2(text: "速度 \(Int(ps.drift.y))/s")
                     }
-                    if CompositeMaskGraph.eligibleParticle(l), vm.project.camera.multiplane?.enabled != true {
-                        HStack {
-                            Label2(text:"组合成蒙版")
-                            Spacer()
-                            MaskStackMenu(layer:l).id(l.id)
-                        }
+                }
+                if CompositeMaskGraph.eligibleParticle(l), vm.project.camera.multiplane?.enabled != true {
+                    HStack {
+                        Label2(text:"组合成蒙版")
+                        Spacer()
+                        MaskStackMenu(layer:l).id(l.id)
                     }
                 }
             }

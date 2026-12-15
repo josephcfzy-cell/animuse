@@ -13,9 +13,10 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     case metadata = "layer_metadata", erase = "layer_metadata_clear"
     case place = "link_place", local = "link_local", rig = "link_live_rig"
     case rigBoneKey = "link_rig_bone_key", rigBoneFollow = "link_rig_bone_follow"
-
-    var alwaysReviewsLiveRig: Bool { [.rig,.rigBoneKey,.rigBoneFollow].contains(self) }
+    case rigLayerKey = "link_rig_layer_key", rigLayerFollow = "link_rig_layer_follow"
     case segment = "render_checkpoint", whole = "render_checkpoint_clear"
+
+    var alwaysReviewsLiveRig: Bool { [.rig,.rigBoneKey,.rigBoneFollow,.rigLayerKey,.rigLayerFollow].contains(self) }
 
     var title: String {
         switch self {
@@ -37,6 +38,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rig: return "新建实时角色引用"
         case .rigBoneKey: return "角色引用骨骼键"
         case .rigBoneFollow: return "角色引用骨骼恢复跟随"
+        case .rigLayerKey: return "角色引用图层键"
+        case .rigLayerFollow: return "角色引用图层恢复跟随"
         case .segment: return "分段恢复"
         case .whole: return "清除分段恢复"
         }
@@ -62,6 +65,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rig: return "Explicit 新建实时角色引用 only. target is the exact unique top-level source name or UUID. Create one live same-document rig with independent placement. Optional text is the exact requested new wrapper name. Leave shape empty if no position is requested. shape=place requires from (absolute seconds), x and y (local offsets), scaleX (uniform scale), rotate (degrees), opacity. Exact request only, no invented settings, no file access or export."
         case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review."
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
+        case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review."
+        case .rigLayerFollow: return "Explicit 角色引用图层恢复跟随 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact mapped original layer name or UUID. shape=x|y|rotation|scaleX|scaleY|opacity. Clear one existing private channel and restore its inherited animation. Never edit the original, other instances or other axes. Always requires review."
         case .segment: return "target project, value integer checkpoint duration in seconds 1..600. Save a recovery recipe only. Does not queue, render, overwrite or export."
         case .whole: return "target project, only on 清除分段恢复. Clear checkpoint recipe only, not queue files, media or completed frames."
         }
@@ -70,7 +75,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     var requiredNumbers: [ActionSpec.CodingKeys] {
         switch self {
         case .group: return [.from,.opacity]
-        case .rigBoneKey: return [.from,.value]
+        case .rigBoneKey,.rigLayerKey: return [.from,.value]
         case .iris: return [.value,.rotate,.scaleX]
         case .place: return [.from,.x,.y,.scaleX,.rotate,.opacity]
         case .segment,.reel: return [.value]
@@ -83,8 +88,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     func timed(_ mode: String) -> Bool { false }
     func requiresExactRequest(_ a: ActionSpec) -> Bool {
         switch self {
-        case .bone,.pass,.gaussian,.metadata,.erase,.local,.rig,.rigBoneKey,.rigBoneFollow,.whole,.removeAperture,.pointSnap: return true
-        default: return false
+        case .bone,.pass,.gaussian,.metadata,.erase,.local,.whole,.removeAperture,.pointSnap: return true
+        default: return alwaysReviewsLiveRig
         }
     }
     func prerequisite(in p: Project) -> String? {
@@ -103,7 +108,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .metadata,.snap: return p.layers.isEmpty ? "needs_local_layers" : nil
         case .erase: return p.layers.contains { $0.production != nil } ? nil : "needs_artist_metadata"
         case .place,.local: return p.linkedSceneList.isEmpty ? "needs_existing_local_reference" : nil
-        case .rigBoneKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
+        case .rigBoneKey,.rigLayerKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
+        case .rigLayerFollow: return p.liveRigReferences.contains { !$0.rigLayerChannelList.isEmpty } ?
+            nil : "needs_existing_live_rig_layer_channel_override"
         case .rigBoneFollow: return p.liveRigReferences.contains { !$0.rigBoneChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_channel_override"
         case .rig: return p.liveRigReferences.count < LinkedScene.liveRigLimit &&
@@ -149,6 +156,15 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             if self == .rigBoneKey {
                 guard StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames), channel.range.contains(a.value)
                 else { return false }
+                c.from = a.from; c.value = a.value
+            }
+        case .rigLayerKey,.rigLayerFollow:
+            guard StudioSuite.validName(a.switchTo), let channel = LayerProperty(rawValue:a.shape)
+            else { return false }
+            c.switchTo = a.switchTo; c.shape = channel.rawValue
+            if self == .rigLayerKey {
+                guard StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames),
+                      channel.rigOverrideRange.contains(a.value) else { return false }
                 c.from = a.from; c.value = a.value
             }
         case .pass,.local: break
@@ -274,6 +290,23 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                     else { return (t,bad) }
                     try draft.editRigReferenceChannel(link.groupID,sourceBone:bone,channel:channel,edit:.followSource)
                     result = "移除「\(wrapper)」中「\(original.name)」的 \(channel.rawValue) 本地键，恢复该通道跟随来源"
+                }
+            case .rigLayerKey,.rigLayerFollow:
+                guard let link = StudioActions.exactLiveRig(a.target,in:p),
+                      let layerID = StudioActions.exactLiveRigSourceLayer(a.switchTo,of:link,in:p),
+                      let original = p.layer(layerID),
+                      let channel = LayerProperty(rawValue:a.shape) else { return (t,bad) }
+                let wrapper = p.layer(link.groupID)?.name ?? a.target
+                if self == .rigLayerKey {
+                    guard let frame = Int(exactly:a.from) else { return (t,bad) }
+                    try draft.editRigReferenceLayerChannel(link.groupID,sourceLayer:layerID,channel:channel,
+                                                           edit:.key(frame:frame,value:a.value))
+                    result = "仅「\(wrapper)」的源层「\(original.name)」 · \(channel.title) · 第 \(frame) 帧 = \(a.value)；保留原件、其他实例和通道"
+                } else {
+                    guard link.rigLayerChannelList.contains(where:{ $0.source == layerID && $0.channel == channel })
+                    else { return (t,bad) }
+                    try draft.editRigReferenceLayerChannel(link.groupID,sourceLayer:layerID,channel:channel,edit:.followSource)
+                    result = "移除「\(wrapper)」中「\(original.name)」的 \(channel.title) 本地键，恢复该通道跟随来源"
                 }
             case .rig:
                 guard let source = StudioActions.exactRigSource(a.target,in:p),

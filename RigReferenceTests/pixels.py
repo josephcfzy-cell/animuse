@@ -185,3 +185,30 @@ if (root / "overrideBefore").exists():
                     assert np.array_equal(picture[:,205:405],anchors[key][:,205:405]),(
                         "later source edits changed detached override pixels",key)
     print(f"Instance channels: {count-start_count} independent local-X/inherited-Y centers; detached pictures and later A region exact.")
+
+
+if (root / "layerOverrideBefore").exists():
+    start_count = count
+    saved = {}
+    for state in ("layerOverrideBefore","layerOverrideDetached","layerOverrideLater"):
+        folder = root / state
+        page = folder / "puppet.html"
+        _, svg, _ = render.extract(page)
+        for f, raw in render.frames(page,svg,620,224,1,[90,89,120]):
+            for kind, picture in [("HTML",rgb(raw)),("SVG",standalone(folder / f"{f}.svg"))]:
+                for i,(ox,oy) in enumerate(placements):
+                    rev = 2 if (state == "layerOverrideLater" and i != 1) else 1
+                    q = f - [30,60,15][rev]
+                    action = min(q,120-q)/60 if 0 <= q < 120 else 0
+                    x = ((-7 if f == 89 else -13) if i == 1 else [14,22,6][rev]*action)
+                    y = [7,13,3][rev]*action
+                    measure(picture,crest[rev],ox,(73+x+ox,64+y+oy),(state,kind,f,"private layer/action code"))
+                key = (kind,f)
+                if state == "layerOverrideBefore":
+                    saved[key] = picture
+                elif state == "layerOverrideDetached":
+                    assert np.array_equal(picture,saved[key]),("image changes at layer override detach",key)
+                else:
+                    assert np.array_equal(picture[:,205:405],saved[key][:,205:405]),(
+                        "changed source image leaks into detached region",key)
+    print(f"Instance layer tracks: {count-start_count} decoded PNG centers; detached frame and later A region exact.")

@@ -76,6 +76,7 @@ EXTRA = (
     "AnimuseNativeTests/CineIrisAcceptanceTests/testShapedIrisDecodesAndRacksThroughMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testNestedGroupsMaskAndOpacityInMetal",
     "AnimuseNativeTests/CompositedMatteAcceptanceTests/testHiddenNestedMatteUsesChildEffectsAndIndependentAlpha",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSharpNestedProjectedAlphaInMetalAndReview",
     "AnimuseNativeTests/ParticleMatteAcceptanceTests/testParticleSourcesAndReceiversCompositeOnceInMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testCrossPlaneIsolationOcclusionAndRackInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testNestedRefreshRoundTripAndPixels",

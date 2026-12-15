@@ -204,6 +204,7 @@ enum StudioChatTests {
         try await liveRigAtomicChat()
         try await liveRigCreationChat()
         try await liveRigBoneChat()
+        try await liveRigLayerChat()
         #endif
         await clearCanvasCommands()
         var rig = SampleProject.character(.robot)
