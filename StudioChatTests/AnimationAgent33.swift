@@ -150,6 +150,66 @@ private final class Agent33Transport: URLProtocol {
 extension StudioChatTests {
     @MainActor static func agentFilmRouting33() async throws {
         let start = total, failed = failures.count
+        let batch = AppModel()
+        let originalBatch = batch.project
+        let recipe = ##"Agent：工具调用 {"request":"新建色板 夜景 #102030","actions":[{"preset":"swatch_new","target":"夜景","text":"#102030"}]}"##
+        await batch.sendChat("仅本机，"+recipe)
+        check(batch.pendingStudioReview?.proposed.swatchBook?.current?.colors == ["#102030"] &&
+              batch.project == originalBatch && batch.lookupCount == 0,"local Agent literal stays in review")
+        if let review = batch.pendingStudioReview { batch.finishStudioReview(review,apply:true) }
+        check(batch.history.canUndo && batch.project.swatchBook?.current?.colors == ["#102030"],"apply reviewed local tool")
+        batch.undo()
+        check(batch.project == originalBatch,"one-step rollback of reviewed tool")
+        await batch.sendChat(recipe.replacingOccurrences(of:"swatch_new",with:"export"))
+        check(batch.pendingStudioReview == nil && batch.exportRequests.isEmpty && batch.lookupCount == 0,"invalid Agent batch stays local")
+        let native = AppModel()
+        for (instruction,on) in [("合并显示通道",true),("展开显示通道",false)] {
+            await native.sendChat("仅本机，Agent："+instruction)
+            if let pending = native.pendingStudioHandoff { native.finishStudioHandoff(pending,confirm:true) }
+            check(native.mergedTimeline == on && !native.history.canUndo,"only change the display for "+instruction)
+        }
+        native.currentTime = 0.425
+        await native.sendChat("仅本机，Agent：切换零帧")
+        if let pending = native.pendingStudioHandoff {
+            check(native.currentTime == 0.425,"Agent awaits confirmation on the original subframe")
+            native.finishStudioHandoff(pending,confirm:true)
+            check(native.currentTime == 0,"Agent switches to zero")
+            native.toggleZeroFrame()
+            check(native.currentTime == 0.425,"exact return")
+            native.toggleZeroFrame()
+            native.documentEpoch = UUID()
+            native.toggleZeroFrame()
+            check(native.currentTime == 0,"do not return to another project")
+        } else { check(false,"missing local zero handoff") }
+        await native.sendChat("仅本机，Agent：导出 MP4")
+        if let pending = native.pendingStudioHandoff, case .sequence(let o,_) = pending.kind {
+            check(o.format == .mp4 && o.highQualityMP4 && o.fps == native.project.fps && native.exportRequests.isEmpty,"review MP4")
+            native.finishStudioHandoff(pending,confirm:false)
+            check(native.exportRequests.isEmpty,"no export on cancellation")
+        } else { check(false,"missing local MP4 handoff") }
+        await native.sendChat("预演：仅本机，Agent：导出 MP4")
+        check(native.pendingStudioHandoff == nil && native.exportRequests.isEmpty,"native preview never delivers")
+        var stage = AnimationAgent.Stage(project:native.project,goal:"工具",at:0)
+        func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall { try .init(id:"test",name:name,arguments:args) }
+        let query = try call("inspect_track",["kind":"camera","target":"","channel":"zoom","time":0,"page":1])
+        let sample = stage.read(query)
+        check(sample["ok"] as? Bool == true && sample["sample"] as? Double == native.project.camera.zoom.value(at:0),"sample staged camera track")
+        var invalid = query.arguments
+        invalid["time"] = true
+        let rejected = stage.read(try call("inspect_track",invalid))
+        check(rejected["ok"] as? Bool == false,"boolean is not time")
+        let panel = StudioDirectory.single.keys.sorted().first { $0.hasPrefix("panel.") } ?? ""
+        let ask = try call("request_native_review",["id":panel])
+        let before = stage.read(ask)
+        check(before["ok"] as? Bool == false,"cannot review unseen ID")
+        let directory = try call("find_capabilities",["query":panel,"page":1])
+        let result = stage.read(directory)
+        _ = try StudioToolSession.Exchange(call:directory,output:result)
+        let restricted = stage.read(try call("request_native_review",["id":"output.mp4"]))
+        check(restricted["ok"] as? Bool == false && !stage.ended,"cloud cannot export")
+        let after = stage.read(ask)
+        check(after["ok"] as? Bool == true && stage.ended && !stage.completed && stage.nativeReview != nil,"review request is not completion")
+        print("Directory \(StudioDirectory.items.count) entries, \(StudioDirectory.single.count) standalone reviews, \(StudioToolFinder.entries.count) edit entries")
         let examples: [(String,String,Bool,Bool)] = [
             ("Agent：生成一段8秒动画，小狐狸走向森林中的星星","生成一段8秒动画，小狐狸走向森林中的星星",false,false),
             ("全自动：制作一部有声动画短片，小狐狸寻找星星","制作一部有声动画短片，小狐狸寻找星星",false,false),

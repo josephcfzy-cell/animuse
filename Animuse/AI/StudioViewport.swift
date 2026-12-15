@@ -3,9 +3,9 @@ import Foundation
 /// Local transport and editor camera, not the animated camera. Preserve
 /// subframes on read; discrete jumps use one exact frame clock.
 enum StudioViewport {
-    static let modes = ["view_read","view_seek","view_step","view_play","view_pause","view_frame","view_fit","view_column","view_track_find","view_track_show","view_track_seek","view_track_close"]
+    static let modes = ["view_merge","view_expand","view_zero","view_read","view_seek","view_step","view_play","view_pause","view_frame","view_fit","view_column","view_track_find","view_track_show","view_track_seek","view_track_close"]
     static let instructions = """
-    - editor_desk viewport, standalone: shape view_read for local snapshot, view_seek with value zero-based displayed frame, view_step with signed integer frame delta; view_play or view_pause for playback; view_frame with x,y absolute canvas centre px, size zoom 0.15..10 rotate degrees -180..180, view_fit to follow preview camera again. view_column with value frame selects existing scalar key column. Reviewed; never edits camera or document.
+    - editor_desk viewport, standalone: shape view_merge or view_expand to collapse or expand the filtered key lanes without merging their data, view_zero to toggle between the current time and frame zero, view_read for local snapshot, view_seek with value zero-based displayed frame, view_step with signed integer frame delta; view_play or view_pause for playback; view_frame with x,y absolute canvas centre px, size zoom 0.15..10 rotate degrees -180..180, view_fit to follow preview camera again. view_column with value frame selects existing scalar key column. Reviewed; never edits camera or document.
     - editor_desk view_track_find|view_track_show: hint 轨类(全部|骨骼|图层|相机|曝光|音频|视频|三维|注记|标记|节点|绘制|动作|视角|显隐), target keywords, value page (1-based); view_track_seek same hint/target, value row and from event (both 1-based); view_track_close. Exact standalone track commands only.
     """
     static let examples = """
@@ -15,7 +15,7 @@ enum StudioViewport {
     检索轨道 全部 第1页、筛选轨道 音频 雨、定位轨道 曝光 眼神 第1轨 第2处、关闭轨道筛选
     """
     static let trackWords = ["检索轨道","筛选轨道","定位轨道","关闭轨道筛选","view_track_"]
-    static let words = trackWords + ["检查播放头","跳到第","播放头步进","预览播放","画布观察","画布回正","选中键列","view_seek","view_step","view_column","view_frame"]
+    static let words = trackWords + ["合并显示通道","展开显示通道","切换零帧","检查播放头","跳到第","播放头步进","预览播放","画布观察","画布回正","选中键列","view_seek","view_step","view_column","view_frame"]
     static func mentions(_ text:String) -> Bool {
         words.contains(where:text.contains) || text.contains("playhead")
     }
@@ -23,7 +23,7 @@ enum StudioViewport {
         case tracks(TimelineFinder.Query, page:Int, inspect:Bool)
         case locate(TimelineFinder.Query, row:Int, event:Int)
         case closeTracks
-        case inspect, seek(Int), step(Int), playback(Bool), frame(Vec2, Double, Double), fit, column(Int)
+        case merged(Bool), zero, inspect, seek(Int), step(Int), playback(Bool), frame(Vec2, Double, Double), fit, column(Int)
     }
     struct Proposal {
         let request: Request
@@ -60,6 +60,8 @@ enum StudioViewport {
             } else {
                 result = .tracks(query,page:n,inspect:a.shape == "view_track_find")
             }
+        case "view_merge","view_expand": result = .merged(a.shape == "view_merge")
+        case "view_zero": result = .zero
         case "view_read": result = .inspect
         case "view_play","view_pause": result = .playback(a.shape == "view_play")
         case "view_fit": result = .fit
@@ -94,7 +96,7 @@ enum StudioViewport {
             a.value = Double(m[3]) ?? .nan; a.from = Double(m[4]) ?? .nan
             return a
         }
-        let exact = ["检查播放头":"view_read","画布回正":"view_fit","开始预览播放":"view_play","暂停预览播放":"view_pause"]
+        let exact = ["合并显示通道":"view_merge","展开显示通道":"view_expand","切换零帧":"view_zero","检查播放头":"view_read","画布回正":"view_fit","开始预览播放":"view_play","暂停预览播放":"view_pause"]
         if let key = exact[text] { return StudioDesk.action(key) }
         if let m = StudioPhrases.match(#"(跳到第|选中键列)\s*([0-9]{1,6})\s*帧"#,text) {
             var a = StudioDesk.action(m[1] == "跳到第" ? "view_seek" : "view_column")

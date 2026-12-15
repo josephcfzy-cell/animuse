@@ -34,6 +34,18 @@ struct StudioHandoff: Identifiable {
     }
 
     static func resolve(_ action: ActionSpec, project: Project, playhead: Double = 0) throws -> Kind {
+        if action == StudioDirectory.reviewedMP4 {
+            if let mix = project.audioArrangement, !mix.isPublished(in:project) {
+                throw ExportError.setupFailed("混音尚未发布或已过期，请先发布混音。")
+            }
+            var options = ExportOptions()
+            options.format = .mp4
+            options.fps = project.fps
+            options.highQualityMP4 = true
+            options.includeAudio = project.audio != nil
+            _ = try Exporter.dimensions(project:project,options:options)
+            return .sequence(options,passes:1)
+        }
         if let media = StudioMedia.decode(action) {
             try media.preflight(in:project)
             return .media(media)
@@ -208,6 +220,7 @@ extension AppModel {
             case .web: return "请核对工程帧率、逐帧范围与声音，确认后才在本机写出网页。"
             case .proResMovie: return "请核对 ProRes 4444 的透明通道和音频设置，确认后只写入本机。"
             case .sequence(let options, _):
+                if options.format == .mp4 { return "请核对全片 MP4 的帧率和声音，确认后才会导出。" }
                 if options.format.isAnimated {
                     return "请核对\(options.format.title) 的帧率、透明度和全片范围，确认前不会写入文件。"
                 }
@@ -336,7 +349,7 @@ extension AppModel {
             }
             startExport(options: resolved)
             if exportTask != nil { note("正在导出\(options.singlePNG ? "单帧 PNG" : options.format.title)，完成后可在本机分享。") }
-            else { note("未能开始序列导出，请检查导出面板。", error: true) }
+            else { note("未能开始导出，请检查导出面板。", error: true) }
         case .importEXR:
             guard confirm, let url = selectedFile else { note("已取消导入。"); return }
             guard url.isFileURL, url.pathExtension.lowercased() == "exr" else {
@@ -430,6 +443,14 @@ extension AppModel {
             viewCenter == v.center && viewZoom == v.zoom && viewRotation == v.rotation && selectedKeys == v.keys
     }
 
+    func toggleZeroFrame() {
+        do {
+            guard case .viewport(let proposal) = try viewportProposal(.zero) else { return }
+            pause()
+            _ = applyViewport(proposal)
+        } catch { showToast(error.localizedDescription,error:true) }
+    }
+
     private func viewportProposal(_ request:StudioViewport.Request) throws -> StudioHandoff.Kind {
         let clock = project.frameClock
         guard let count = clock.count(seconds:project.duration), (1...864000).contains(count),
@@ -480,6 +501,20 @@ extension AppModel {
             guard count > 0 else { throw ExportError.setupFailed("该帧没有时间轴键，不改变当前选择。") }
             next = "暂停并选中第 \(target) 帧的 \(count) 个时间轴键"
         case .playback(let on): next = on ? "开始播放预览：\(project.previewRange?.label ?? "全片")，可能播放工程音频" : "暂停播放"
+        case .merged(let on):
+            next = on ? "合并显示当前筛选内的标量通道，保留独立关键帧" : "分别显示当前筛选内的标量通道"
+        case .zero:
+            if currentTime > 0 {
+                destination = 0
+                next = "暂存当前位置并回到零帧"
+            } else {
+                guard let saved = zeroReturn, saved.epoch == documentEpoch,
+                      saved.time > 0, saved.time <= project.duration else {
+                    throw ExportError.setupFailed("请在其他帧使用切换零帧来记住当前位置。")
+                }
+                destination = saved.time
+                next = "返回暂存位置 \(destination) 秒"
+            }
         case .fit: next = "恢复观察倍率并跟随相机"
         case .frame(let center,let zoom,let degrees): next = "观察中心 \(center.x),\(center.y) · ×\(zoom) · 旋转 \(degrees)°"
         }
@@ -496,6 +531,12 @@ extension AppModel {
             showTrackBrowser(query,page:1+(ordinal-1)/TimelineFinder.Result.pageSize,row:ordinal,event:event)
             return false
         case .closeTracks: trackBrowser = nil
+        case .merged(let on):
+            mergedTimeline = on
+        case .zero:
+            zeroReturn = proposal.from > 0 ? (documentEpoch,proposal.from) : nil
+            scrub(to:proposal.to)
+            return false
         case .seek,.step:
             scrub(to:proposal.to)
             return false

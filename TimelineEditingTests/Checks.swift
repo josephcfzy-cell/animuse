@@ -179,6 +179,14 @@ mixed.camera.zoom.keys = [Keyframe(time: 0.7001, value: 1.2), Keyframe(time: 0.7
 expect(TimelineEditing.adjacentTime(in: mixed, rows: cameraRows, at: 0.7, forward: true) == 0.7001, "preserve subframe timing")
 expect(TimelineEditing.adjacentTime(in: mixed, rows: cameraRows, at: 0.7001, forward: true) == 0.7002, "skip exact timestamp")
 
+let merged = TimelineEditing.mergedColumns(in:mixed,rows:cameraRows)
+expect(merged.map(\.time) == [0,0.7,0.7001,0.7002] && merged[0].keys == mixedSelection,"merge columns without subframe collapse")
+let filtered = TimelineEditing.mergedColumns(in:mixed,rows:[.camera(.x),.camera(.x)])
+expect(filtered.count == 2 && filtered[0].keys.count == 1,"group only filtered rows")
+var mergedEdit = mixed
+expect(TimelineEditing.move(merged[0].keys,by:0.25,in:&mergedEdit) == .moved &&
+       mergedEdit.camera.x.keys[0].time == 0.25 && mergedEdit.camera.y.keys[0].time == 0.25 &&
+       mergedEdit.camera.zoom == mixed.camera.zoom,"move a whole visible column together")
 var denseKeys = Track(keys: [Keyframe(time: 0.104, value: 0), Keyframe(time: 0.105, value: 1)])
 denseKeys.setKey(time: 0.105, value: 2)
 expect(denseKeys.keys.map(\.value) == [0, 2], "editing an exact key never steals a nearby key")

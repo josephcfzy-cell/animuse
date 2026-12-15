@@ -87,6 +87,8 @@ final class AppModel {
     func saveCurrentDocument() -> Bool { fatalError("unexpected save") }
     func cutoutSelected() { fatalError("unexpected cutout") }
     func showToast(_ text: String, error: Bool = false) { notices.append(text) }
+    var mergedTimeline = false
+    var zeroReturn:(epoch:UUID,time:Double)?
     var viewCenter:Vec2?, viewZoom = 1.0, viewRotation = 0.0
     func play() { isPlaying = true }
     func pause() { isPlaying = false }

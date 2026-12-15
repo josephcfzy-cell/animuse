@@ -82,6 +82,43 @@ enum FilmAgentTests {
 
     static func main() async throws {
         await directorWireChecks()
+        let story = "剧情成片：8秒，小狐狸跑到海边。小兔挥手。小狐狸说：“当前工程的灯，别熄灭。”。小兔说：“不要导出？这句只是台词。”。小狐狸鞠躬。"
+        let visual = try FilmAgentStory.VoicePlan.parse(story)
+        check(DirectorRequest.routes(story) && DirectorRequest.routes("Agent：" + story) &&
+              !DirectorRequest.requestsPreviewOnly(story) && !visual.story.contains("工程的灯"),"paragraph isolates dialogue")
+        let board = try FilmAgentStory.local(visual.story,actorIDs:[],hasBackdrop:false).board
+        check(board.shots.count == 5 && board.shots[1].moves == ["静候","挥手"] &&
+              board.shots[4].moves == ["鞠躬","静候"],"shot actions are assigned by subject")
+        let spoken = try visual.scheduled(for:board,seconds:8).slots(seconds:8)
+        check(spoken.map(\.frames.lowerBound) == [board.cuts(8)[2].lowerBound,board.cuts(8)[3].lowerBound],"speech starts on camera cuts")
+        let automatic = "剧情成片：小狐狸说：“" + String(repeating:"光",count:44) + "。”小兔点头。"
+        check(FilmAgentStory.length(.init(brief:automatic)) == 17 &&
+              FilmAgentStory.length(.init(brief:automatic+"8秒")) == 8,"estimate dialogue duration, preserve explicit time")
+        let directed = AppModel()
+        await directed.runConversationFilm(.init(brief:story,localOnly:true))
+        let filmed = directed.project
+        check(directed.commits == 1 && filmed.markersList.count == 5 &&
+              filmed.audioArrangement?.fileClips.count == 2 && filmed.camera.exposure?.angle == 180,
+              "local dialogue + sound + exposure \(directed.notes)")
+        check(filmed.layers.filter { $0.tags.contains("mouth") }.count == 2 &&
+              filmed.layers.first { $0.name == "小兔 · 近臂" }?.anim.rotation.keys.contains { abs($0.value) > 100 } == true,
+              "both mouths and the animated wave exist in project")
+        check((try? FilmAgentStory.VoicePlan.parse("剧情成片：小兔说：“未完")) == nil,"malformed quote fails locally")
+        check((try? FilmAgentStory.VoicePlan.parse("剧情成片：静音，小兔说：“出发”")) == nil,"no implicit sound")
+        let quotes = try FilmAgentStory.VoicePlan.parse("剧情成片：小狐狸跑来，挥手说：“你好！”小兔轻声回答：“再见。”然后小狐狸点头，最后小兔鞠躬。")
+        check(quotes.beatCount == 4 && quotes.cues.compactMap(\.actor) == ["小狐狸","小兔"],"Chinese dialogue and sequential actions")
+        check(DirectorRequest.requestsLocalOnly("仅本机，"+story) && DirectorRequest.requestsLocalOnly("离线，Agent："+story),"explicit offline never lost")
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_PARAGRAPH_EXPORT"], !path.isEmpty {
+            if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
+                throw DirectionFailure("请选择空白样片目录。")
+            }
+            let test = AppModel()
+            test.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
+            let script = "剧情成片：8秒，小狐狸跑到海边。小兔挥手。小狐狸点头。小兔纵身一跃。两人一起鞠躬。"
+            await test.runConversationFilm(.init(brief:script,localOnly:true))
+            check(test.filmAgent.outputURL != nil && test.filmAgent.failure == nil,"paragraph MP4 \(test.notes)")
+        }
+
         let text = "做一段 8 秒动画，小狐狸在森林里侧身走向一颗星星"
         check(DirectorRequest.routes(text),"composer routing")
         check(FilmAgentStory.length(.init(brief:"生成一段八秒小猫动画")) == 8,"Chinese number")

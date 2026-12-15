@@ -24,6 +24,7 @@ struct TimelinePanel: View {
     @State private var holdPrompt: HoldPrompt?
     @State private var sequence = false
     @State private var columns = false
+    @State private var mergedIndex:[TimelineEditing.MergedColumn] = []
     @State private var curves: CurveSession?
     @State private var curveGroup: String?
     @GestureState private var drag: DragPreview? = nil
@@ -86,7 +87,14 @@ struct TimelinePanel: View {
                             ForEach(stage) { layer in
                                 StageLaneStrip(layer: layer, labelWidth: labelW, pointsPerSecond: pps)
                             }
-                            ForEach(lanes) { row in
+                            if vm.mergedTimeline && !lanes.isEmpty {
+                                HStack(spacing:0) {
+                                    Text("合并 · \(lanes.count) 轨").font(.caption).frame(width:labelW)
+                                    mergedTrack(lanes,pps:Double(pps)).frame(height:32).padding(.trailing,8)
+                                }
+                                Divider2()
+                            }
+                            ForEach(vm.mergedTimeline ? [] : lanes) { row in
                                 HStack(spacing: 0) {
                                     label(row).frame(width: labelW).frame(height: 32)
                                     track(row, pps: Double(pps)).frame(height: 32).padding(.trailing, 8)
@@ -126,6 +134,7 @@ struct TimelinePanel: View {
         } message: { request in
             Text("将「\(request.name)」所在角色的 \(request.range.label) 设为该区间首帧姿势，包含区间内的帧间键。下一帧恢复原动作，可撤销。")
         }
+        .onChange(of:vm.mergedTimeline) { _,_ in clearSelection() }
         .onChange(of: filter) { _, _ in clearSelection() }
         .onChange(of: vm.selection) { _, _ in
             if curveGroup == nil && filter == .focused { clearSelection() }
@@ -182,6 +191,8 @@ struct TimelinePanel: View {
             } label: {
                 Label("检索全部轨道…",systemImage:"magnifyingglass")
             }.accessibilityIdentifier("timeline.finder")
+            Toggle("合并显示筛选内通道",isOn:$vm.mergedTimeline)
+                .accessibilityIdentifier("timeline.merge")
             Section("轨道筛选") {
                 ForEach(TimelineEditing.Filter.allCases, id: \.self) { item in
                     Button {
@@ -389,6 +400,9 @@ struct TimelinePanel: View {
         Group {
             workArea
             Button { vm.pause(); vm.scrub(to: 0) } label: { Image(systemName: "backward.end") }.accessibilityLabel("回到起点")
+            Button { vm.toggleZeroFrame() } label: { Image(systemName: "0.circle") }
+                .accessibilityLabel("切换零帧").accessibilityIdentifier("timeline.toggleZero")
+                .help("在零帧和刚才的位置之间切换")
             Button { vm.stepFrames(-1) } label: { Image(systemName: "backward.frame") }.accessibilityLabel("上一帧")
             Button { vm.stepFrames(1) } label: { Image(systemName: "forward.frame") }.accessibilityLabel("下一帧")
             Toggle(isOn:Binding(get:{ vm.project.loop },set:{ vm.setTimelinePreview(vm.project.previewRange,loop:$0) })) {
@@ -657,6 +671,62 @@ struct TimelinePanel: View {
         case .turquoise: return Color(red: 0.25, green: 0.88, blue: 0.82)
         case .yellow: return Color(red: 1, green: 0.90, blue: 0.25)
         }
+    }
+
+    private func mergedTrack(_ lanes:[Row], pps:Double) -> some View {
+        let items = mergedIndex
+        func update() {
+            mergedIndex = TimelineEditing.mergedColumns(in:vm.project,rows:lanes)
+        }
+        func nearest(_ x:CGFloat) -> TimelineEditing.MergedColumn? {
+            let time = Double(x)/pps
+            guard let column = items.min(by:{ abs($0.time-time) < abs($1.time-time) }),
+                  abs(column.time-time)*pps <= 9 else { return nil }
+            return column
+        }
+        return Canvas { context,size in
+            context.fill(Path(CGRect(x:0,y:3,width:size.width,height:size.height-6)),with:.color(Theme.card))
+            for column in items {
+                let selected = !column.keys.isDisjoint(with:vm.selectedKeys)
+                var time = column.time
+                if let drag, column.keys.contains(drag.ref) || (selected && (adding || vm.selectedKeys.contains(drag.ref))) {
+                    time += drag.delta
+                }
+                let height:CGFloat = column.keys.count > 1 ? 16 : 9
+                let rect = CGRect(x:CGFloat(time*pps)-4,y:(size.height-height)/2,width:8,height:height)
+                context.fill(Path(roundedRect:rect,cornerRadius:2),with:.color(selected ? Theme.accent : Theme.text))
+            }
+            context.fill(Path(CGRect(x:CGFloat(vm.currentTime*pps),y:0,width:1,height:size.height)),with:.color(Theme.playhead))
+        }
+        .contentShape(Rectangle())
+        .onAppear { update() }
+        .onChange(of:vm.revision) { _,_ in update() }
+        .onChange(of:vm.documentEpoch) { _,_ in update() }
+        .onChange(of:lanes) { _,_ in update() }
+        .accessibilityLabel("合并通道，共\(items.count)列，长标记代表多个键")
+        .accessibilityIdentifier("timeline.merged")
+        .gesture(DragGesture(minimumDistance:0)
+            .updating($drag) { value,state,_ in
+                guard abs(value.translation.width) >= 3, let ref = nearest(value.startLocation.x)?.keys.first else { return }
+                state = DragPreview(ref:ref,delta:snapDelta(value.translation.width,pps:pps))
+            }
+            .onEnded { value in
+                vm.pause()
+                guard let column = nearest(value.startLocation.x) else {
+                    if !adding { clearSelection() }
+                    vm.scrub(to:Double(value.location.x)/pps)
+                    return
+                }
+                let moving = abs(value.translation.width) >= 3
+                if adding && !moving && column.keys.isSubset(of:vm.selectedKeys) {
+                    vm.selectedKeys.subtract(column.keys)
+                } else if adding || (moving && column.keys.isSubset(of:vm.selectedKeys)) {
+                    vm.selectedKeys.formUnion(column.keys)
+                } else { vm.selectedKeys = column.keys }
+                primary = vm.selectedKeys.first
+                vm.scrub(to:column.time)
+                if moving { vm.moveTimelineKeys(by:snapDelta(value.translation.width,pps:pps)) }
+            })
     }
 
     private func track(_ row: Row, pps: Double) -> some View {

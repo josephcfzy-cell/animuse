@@ -174,7 +174,12 @@ enum DirectorStage {
         let strike = action == "反击"
         let crouch = action == "蓄力" ? pulse : (leap || strike ? prep : 0)
         let jump = leap ? 176*pow(sin(Double.pi*max(0,(u-0.18)/0.82)),2) : evade ? 65*pulse : 0
-        let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch
+        let gesture = pow(pulse,2)
+        let nod = action == "点头" ? gesture * (8 - 7*cos(4*Double.pi*u)) : 0
+        let shake = action == "摇头" ? gesture * sin(6*Double.pi*u) * 13 : 0
+        let wave = action == "挥手" ? min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) : 0
+        let bow = action == "鞠躬" ? gesture * 24 : 0
+        let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
         let ground = 869.0 + Double(actor)*11
         let pivot = p.layers[rig.base].pivot
         let bob = run ? -7*abs(cycle) : 0
@@ -216,9 +221,11 @@ enum DirectorStage {
                 p.layers[i].anim.y.setKey(time:t,value:lift,easing:.linear)
             }
             switch label {
-            case "头": rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6)
+            case "头":
+                rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6+nod+shake+bow*0.8)
+                if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
-            case "近臂": rotation = side*(run ? -21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse)
+            case "近臂": rotation = side*(run ? -21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
             case "远臂": rotation = side*(run ? 20*cycle : leap ? -25*hit : strike ? -12*hit : 15*pulse)
             case "近腿": rotation = run ? stride : leap ? -30*hit : 0
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
@@ -261,6 +268,7 @@ enum DirectorStage {
             rigs.append(try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p))
         }
         let intent = FilmAgentStory.routingBrief(brief).lowercased()
+        let paragraph = FilmAgentStory.storyBody(brief) != nil
         let profileRequested = ["侧身","侧面","侧脸","profile","side-on","side view"].contains(where:intent.contains) &&
             !["不要侧身","不用侧面","不要侧面","不需要侧面","不要求侧面","not in profile","without a side view"].contains(where:intent.contains)
         if profileRequested {
@@ -300,7 +308,8 @@ enum DirectorStage {
                 p.layers.append(layer)
             }
             let isTravel = shot.moves.contains(where:{ $0 == "前行" || $0 == "退场" })
-            let steps = min(cut.count-1,isTravel ? 96 : 24)
+            let gestures = shot.moves.contains { ["挥手","点头","摇头","鞠躬"].contains($0) }
+            let steps = min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
@@ -321,6 +330,12 @@ enum DirectorStage {
                     z = 1.83+0.18*eased
                     cx = positions[who]*19.2 + 90*(directions[who] ?? (who == 0 ? 1 : -1))
                     cy = who == 0 ? 505 : 625
+                    if paragraph, rigs[who].reference == nil {
+                        // Leave headroom for the ears. At the edge of the set
+                        // crop below the shoulders instead of clipping the head.
+                        cy = 465
+                        z = 2.15+0.15*eased
+                    }
                 case "推进": z = 1+0.19*eased; cx = middle
                 case "拉远": z = 1.33-0.33*eased; cx = middle
                 case "双人": z = 1.25+0.11*sin(u*Double.pi); cx = middle; cy = 560

@@ -133,7 +133,7 @@ private struct StudioHandoffSheet: View {
                             .disabled(!valid || vm.renderQueue.isRunning || vm.exportTask != nil)
                     }.padding().navigationTitle("确认逐帧网页")
                 case .sequence(let o, let passes):
-                    sequence(o, passes: passes).navigationTitle(o.format.isAnimated ? "确认动图导出" :
+                    sequence(o, passes: passes).navigationTitle(o.format == .mp4 ? "确认 MP4 导出" : o.format.isAnimated ? "确认动图导出" :
                         (o.format == .psd ? "确认分层 PSD" : (o.singlePNG ? "确认单帧 PNG" : "确认序列导出")))
                 case .frames(let request):
                     VStack(alignment: .leading, spacing: 18) {
@@ -296,7 +296,14 @@ private struct StudioHandoffSheet: View {
 
     private func sequence(_ o: ExportOptions, passes: Int) -> some View {
         Form {
-            if o.format.isAnimated {
+            if o.format == .mp4 {
+                Section("全片 · 高质量 H.264") {
+                    LabeledContent("画幅",value:"工程原尺寸")
+                    LabeledContent("帧率",value:o.clock(for:vm.project).label + " fps")
+                    LabeledContent("帧数",value:String(o.frameCount(in:vm.project)))
+                    LabeledContent("音频",value:o.includeAudio ? "工程音轨" : "无声")
+                }
+            } else if o.format.isAnimated {
                 Section("动图") {
                     LabeledContent("格式", value:o.format.title)
                     LabeledContent("画幅", value:"原尺寸 · 全片 · 循环播放")

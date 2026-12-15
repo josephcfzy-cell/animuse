@@ -137,7 +137,14 @@ extension AppModel {
         let localOnly = DirectorRequest.requestsLocalOnly(input.prompt)
         let prompt = localOnly ? DirectorRequest.withoutLocalPrefix(input.prompt) : input.prompt
         let qcFollowUp = StudioPictureQC.followUp(prompt)
-        let text = qcFollowUp ?? prompt
+        // Explicit local batches under the Agent prefix still use the
+        // existing request-bound parser, review and one-step undo. Even
+        // malformed JSON must stay out of provider requests and task facts.
+        let literal = DirectorRequest.explicitAgentGoal(prompt).flatMap { goal -> String? in
+            guard goal.hasPrefix("工具调用") || goal.hasPrefix("制作流程") else { return nil }
+            return goal
+        }
+        let text = literal ?? qcFollowUp ?? prompt
         guard !text.isEmpty, !chatBusy, !isPlanning, pendingStudioReview == nil, pendingStudioHandoff == nil, !Task.isCancelled else { return }
         let immediate = ImmediateEditorCommand.parse(text, previous: inChat ? chatMessages : [])
         // The synchronous clear checks portableMediaBusy, which includes both
@@ -184,6 +191,17 @@ extension AppModel {
         let agentFilm = agentGoal.map(StudioWorkspace.reservesRigRouter) == true ? nil : DirectorRequest.agentFilmBrief(text)
         if let goal = agentGoal, agentFilm == nil {
             answered = true
+            if FilmAgentStory.storyBody(goal) != nil {
+                let message = "未能确认成片要求。请核对剧情、引号和预演选项，未发送或制作。"
+                if inChat { assistantNote(message) } else { showToast(message,error:true) }
+                return
+            }
+            if let request = StudioDirectory.localRequest(goal) ?? StudioDirectory.handoff(goal)?.plan {
+                let message = input.preview ? (request.actions.isEmpty ? request.reply : "已识别本机操作，预演不会打开面板或执行。") :
+                    (request.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? request.reply)
+                if inChat { assistantNote(message) } else { showToast(message) }
+                return
+            }
             guard !localOnly else {
                 if inChat { assistantNote("通用 Agent 目前需要云端工具模型；离线时请使用本地原生指令。") }
                 else { showToast("通用 Agent 目前需要云端工具模型。", error:true) }

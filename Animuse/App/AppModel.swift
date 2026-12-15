@@ -122,6 +122,8 @@ final class AppModel: ObservableObject {
     @Published var selection: Selection = .none
     @Published var tool: Tool = .rotate
     @Published var viewZoom: Double = 1
+    @Published var mergedTimeline = false
+    var zeroReturn:(epoch:UUID,time:Double)?
     @Published var viewCenter: Vec2?
     @Published var revision: Int = 0
     @Published var showBones = true

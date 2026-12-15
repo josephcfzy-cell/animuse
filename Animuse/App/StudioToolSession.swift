@@ -691,6 +691,9 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
+        schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity or switchIndex), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
+        schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. No parameters, files, scripts, exports or automatic confirmation.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_tool","Read a native action contract and prerequisites. Request page 1, then each remaining page before applying.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("apply_edit","Apply ONE described native action on the private project copy. JSON string must be a single ActionSpec with preset and all required fields. Return is the actual native receipt, not a prediction.",["action_json":["type":"string"]]),
@@ -705,6 +708,7 @@ enum AnimationAgent {
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
+    Check authored scalar keys with inspect_track. For standalone native panels, reports and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review. Never mix it with edits. For local_only items finish blocked.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify with inspect_project after the final edit. Native receipt and structural validity are not artistic or pixel verification.
     Do not request file access, delete documents, publish, run scripts, activate hardware, buy anything, export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently. 
     """
@@ -728,6 +732,8 @@ enum AnimationAgent {
         private var contractPagesRead = [String:Set<Int>]()
         private(set) var rejectedID:String?
         private(set) var unresolvedRejection = false
+        private var offered = Set<String>()
+        private(set) var nativeReview:ActionSpec?
         private(set) var observed = false
         private(set) var checkedAfterEdit = false
         private(set) var ended = false
@@ -1006,6 +1012,58 @@ enum AnimationAgent {
                 return ["ok":true,"layer":layer.id.uuidString,"time":time,"kind":kind,"page":p,"page_size":size,
                         "total":total,"vertices":mesh.rest.count,"faces":mesh.triangles.count/3,
                         "rows":rows]
+            case "inspect_track":
+                guard Set(a.keys) == Set(["kind","target","channel","time","page"]), let p = page(a),
+                      let kind = a["kind"] as? String, let target = a["target"] as? String,
+                      let property = a["channel"] as? String,
+                      let number = a["time"], let data = try? JSONSerialization.data(withJSONObject:[number]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      time.isFinite, time >= 0, time <= draft.duration else { return error("Invalid track query.") }
+                let row:TimelineChannel
+                if kind == "camera", target.isEmpty, let prop = CameraProperty(rawValue:property) {
+                    row = .camera(prop)
+                } else if kind == "layer", AnimationAgent.safeLabel(target,keys:keys) != nil,
+                          let layer = StudioActions.exactLayer(target,in:draft),
+                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil {
+                    if property == "switchIndex", layer.kind == .switchLayer { row = .switchLayer(layer.id) }
+                    else if let prop = LayerProperty(rawValue:property) { row = .layer(layer.id,prop) }
+                    else { return error("Unsupported layer channel.") }
+                } else if kind == "bone", AnimationAgent.safeLabel(target,keys:keys) != nil,
+                          let bone = StudioActions.exactBone(target,in:draft),
+                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                          let prop = BoneProperty(rawValue:property) {
+                    row = .bone(bone.id,prop)
+                } else { return error("Unknown or unavailable track.") }
+                guard let track = row.track(in:draft) else { return error("Track is not present.") }
+                let slice = track.keys.dropFirst((p-1)*6).prefix(6)
+                guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
+                let entries:[Object] = slice.map { ["time":$0.time,"value":$0.value,"easing":$0.easing.rawValue] }
+                observed = true
+                return ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
+                        "time":time,"sample":track.value(at:time),"muted":track.isMuted]
+            case "find_capabilities":
+                guard Set(a.keys) == Set(["query","page"]), let p = page(a), let q = a["query"] as? String,
+                      q.utf8.count <= 96 else { return error("Invalid directory request.") }
+                let items = StudioDirectory.items.filter {
+                    q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title).localizedCaseInsensitiveContains(q)
+                }
+                let slice = items.dropFirst((p-1)*5).prefix(5)
+                guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
+                var entries = [Object]()
+                for item in slice {
+                    let review = StudioDirectory.single[item.id] != nil
+                    if review { offered.insert(item.id) }
+                    entries.append(["id":item.id,"group":item.group.rawValue,"title":String(item.title.prefix(40)),
+                                    "route":review ? "review" : item.group == .edit ? "edit" : "local_only"])
+                }
+                return ["ok":true,"page":p,"total":items.count,"items":entries]
+            case "request_native_review":
+                guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                      Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
+                      let action = StudioDirectory.single[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
+                nativeReview = action
+                ended = true
+                return ["ok":true,"state":"review_requested"]
             case "find_tools":
                 guard Set(a.keys) == Set(["query","page"]),let p = page(a),let q = a["query"] as? String,
                       q.utf8.count <= 96 else { return error("Invalid search.") }
@@ -1173,6 +1231,10 @@ extension AppModel {
             if stage.ended { break }
         }
         try current()
+        if let action = stage.nativeReview {
+            if preview { return "Agent 建议使用本机工具，预演没有执行任何操作。" }
+            return presentStudioHandoff(action,inChat:inChat)
+        }
         guard let prepared = stage.sealed() else {
             return "Agent 未完成整轮任务，所有临时改动已舍弃，原工程保持不变。" + (stage.note.isEmpty ? "" : "\n" + stage.note)
         }

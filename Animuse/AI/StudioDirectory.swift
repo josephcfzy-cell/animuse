@@ -43,7 +43,7 @@ enum StudioDirectory {
         "guide_inspect":"检查描摹参考","guide_sampling":"描摹采样 场景关键帧 每侧4张 不透明度0.4",
         "guide_shift":"移位描摹 过去 偏移12,-5 旋转15 缩放1.2","guide_side":"描摹参考 将来 隐藏",
         "guide_power":"描摹参考 开启","guide_reset":"复位描摹 过去","guide_undo":"撤销描摹","guide_redo":"重做描摹",
-        "view_read":"检查播放头","view_seek":"跳到第24帧","view_step":"播放头步进 -1","view_play":"开始预览播放",
+        "view_merge":"合并显示通道","view_expand":"展开显示通道","view_zero":"切换零帧","view_read":"检查播放头","view_seek":"跳到第24帧","view_step":"播放头步进 -1","view_play":"开始预览播放",
         "view_pause":"暂停预览播放","view_frame":"画布观察 中心120,90 缩放2 旋转15","view_fit":"画布回正",
         "view_column":"选中键列 12帧","view_track_find":"检索轨道 全部 第1页","view_track_show":"筛选轨道 音频 雨",
         "view_track_seek":"定位轨道 曝光 眼神 第1轨 第2处","view_track_close":"关闭轨道筛选"
@@ -123,10 +123,28 @@ enum StudioDirectory {
               let obj = (try? JSONSerialization.jsonObject(with:Data(text.dropFirst(4).utf8))) as? [String:Any],
               Set(obj.keys) == Set(["tool","request"]), let id = obj["tool"] as? String,
               let item = items.first(where:{ $0.id == id }), item.group != .edit && item.group != .chat,
-              let prompt = obj["request"] as? String, !prompt.isEmpty, prompt.utf8.count <= 1800,
+              let prompt = obj["request"] as? String, let native = handoff(prompt), native.id == id
+        else { return refuse }
+        return native.plan
+    }
+
+    static let reviewedMP4:ActionSpec = {
+        var a = ActionSpec()
+        a.preset = "review_mp4"
+        return a
+    }()
+
+    /// Only typed requests from the local user may supply arguments to this route.
+    static func handoff(_ prompt:String) -> (id:String,plan:PlanSpec)? {
+        if ["导出 MP4","导出MP4","导出当前工程的视频"].contains(prompt) {
+            var plan = PlanSpec()
+            plan.actions = [reviewedMP4]
+            return ("output.mp4",plan)
+        }
+        guard !prompt.isEmpty, prompt.utf8.count <= 1800,
               let p = StudioDiscovery.localPlan(prompt) ?? StudioSequence.plan(prompt),
               !p.clearFirst, p.actions.count == 1, let a = p.actions.first, StudioActions.unsafeEffect(p) == nil
-        else { return refuse }
+        else { return nil }
         let expected:String
         if let frame = StudioFrames.decode(a) { expected = "output." + frame.format }
         else if let sound = StudioWeb.soundChoice(a) { expected = sound ? "output.html" : "output.silent" }
@@ -140,10 +158,11 @@ enum StudioDirectory {
             case StudioMedia.id: expected = "media." + a.shape
             case StudioFileDesk.id: expected = "file." + a.shape
             case StudioRenderPlan.id: expected = "output." + a.shape
-            default: return refuse
+            default: return nil
             }
         }
-        return id == expected ? p : refuse
+        guard items.contains(where: { $0.id == expected }) else { return nil }
+        return (expected,p)
     }
     static func sample(_ item:Item) -> String? {
         if item.group == .edit, let op = StudioBatchEdit(rawValue:item.id),

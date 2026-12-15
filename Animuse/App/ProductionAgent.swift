@@ -19,7 +19,9 @@ struct DirectorRequest: Identifiable {
     private static let localPrefix = #"^(?:(?:请|请用|用)?(?:只用本机|仅在本机|仅本机|本机|离线模式|离线|不联网|不要联网|别联网|不要上传|不上传|别上传|不发云端|不要发到云端|不要发到云|不要云端|不用云端|不使用云|仅本地|本地|local only\b|fully offline\b|offline\b|no cloud\b)[\s：:，,。；;]*)+"#
 
     static func requestsLocalOnly(_ text: String) -> Bool {
-        let s = FilmAgentStory.routingBrief(text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let raw = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        if raw.range(of:localPrefix,options:.regularExpression) != nil { return true }
+        let s = FilmAgentStory.routingBrief(explicitAgentGoal(text) ?? text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         if s.range(of:localPrefix,options:.regularExpression) != nil { return true }
         return ["只用本机","仅在本机","保持离线","不联网","不要联网","别联网","不要上传","不要发到云","不要发送云端",
                 "不用云端","不使用云","do not upload","don't upload","do not use the cloud","no cloud","local only"].contains(where:s.contains)
@@ -63,7 +65,7 @@ struct DirectorRequest: Identifiable {
         guard !planningOnly else { return nil }
         let named = deliverable.range(of:#"(?:短片|电影|视频|成片)(?![里中的]|角色|道具|图层|层|图标|名称|标题|封面|教程|背景)|\b(?:short film|animated short|movie|video)\b(?!\s+(?:prop|layer|icon|title|cover|tutorial|character|background|overlay)\b)"#,
                                       options:.regularExpression) != nil
-        let explicit = ["导演：","导演:","动画制作：","动画制作:","direct:"].contains(where:brief.hasPrefix)
+        let explicit = ["剧情成片：","剧情成片:","故事成片：","故事成片:","导演：","导演:","动画制作：","动画制作:","direct:"].contains(where:brief.hasPrefix)
         let timed = deliverable.range(of:#"(?:[0-9]{1,3}|[零一二两三四五六七八九十]{1,3})\s*秒(?:钟)?\s*的?\s*(?:2d\s*)?动画|\b[0-9]{1,3}\s*(?:-\s*)?(?:s|seconds?)\s+(?:2d\s+)?animation\b"#,
                                       options:.regularExpression) != nil
         return (named || explicit || timed) ? goal : nil
@@ -76,7 +78,7 @@ struct DirectorRequest: Identifiable {
 
     private static func routesUnprefixed(_ text: String) -> Bool {
         let s = withoutLocalPrefix(FilmAgentStory.routingBrief(text)).lowercased()
-        if ["导演：", "导演:", "动画制作：", "动画制作:", "direct:"].contains(where:s.hasPrefix) { return true }
+        if ["剧情成片：","剧情成片:","故事成片：","故事成片:","导演：", "导演:", "动画制作：", "动画制作:", "direct:"].contains(where:s.hasPrefix) { return true }
         // Current-document commands take precedence. A request for a new film
         // is the only choice here that automatically queues a new local render.
         if ["工具调用","智能编排","制作流程","导出","导入","转换","删除","重命名","选择","移动","隐藏","显示","给图层","调整","设置","暂存分支","粘贴分支","检查","分析","打开","刷新","export ","render current ","edit ","import ","inspect ","open "].contains(where:s.hasPrefix) { return false }
@@ -176,7 +178,7 @@ struct DirectorBoard: Codable, Equatable {
     var shots:[Shot]
 
     static let lenses = ["全景","推进","双人","主角","对手","拉远"]
-    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场"]
+    static let moves = ["静候","前行","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬"]
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
         Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),
@@ -296,7 +298,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only.
     {"title":"片名","setting":"暮色竹林","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
-    Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
+    Preserve the story order, including the subject of each action. Vary wide establishing shots, reactions and closing shots. Only use travel for deliberate displacement. For dialogue the speaker should face their partner. Include all 1-3 distinct actors in original cast, never substitute a default avatar. For >3 essential roles or impossible requests return {}.
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.

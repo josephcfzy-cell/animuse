@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
-scratch=$(mktemp -d "/tmp/animuse-film-agent.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/animuse-film-agent.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 export FILM_AGENT_SCRATCH="$scratch"
 if [[ -n "${ANIMUSE_FILM_EXPORT:-}" && -d "$ANIMUSE_FILM_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_EXPORT")" ]]; then
@@ -57,4 +57,8 @@ fi
 
 if [[ -n "${ANIMUSE_FILM_TIMED_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-timed-voice.py "$ANIMUSE_FILM_TIMED_EXPORT"
+fi
+
+if [[ -n "${ANIMUSE_PARAGRAPH_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-paragraph.py "$ANIMUSE_PARAGRAPH_EXPORT"
 fi

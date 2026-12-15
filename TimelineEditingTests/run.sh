@@ -33,7 +33,7 @@ cat TimelineEditingTests/AutoFreeze.swift TimelineEditingTests/Channels.swift Ti
     Animuse/Core/{TimelineEditing,CelExposure,Keyframes,Scene}.swift UITests/TimelineStudioUITests.swift NativeTests/TimelineRangeAcceptanceTests.swift
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-3}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader}.swift \
-    Animuse/Core/{PlaybackClock,PropFactory,HTMExport,AnimatedLayerIndex,LayerSequencer,TimelineRipple,StageLanes}.swift Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift Animuse/Export/PSDLayerVisibility.swift Animuse/App/{AppModel+Timeline,AppModel+ChainIK,AppModel+ActionInstances}.swift "$scratch/main.swift" -o "$scratch/test"
+    Animuse/Core/{PlaybackClock,PropFactory,HTMExport,AnimatedLayerIndex,LayerSequencer,TimelineRipple,LinkedScenes,PortableMedia,StageLanes}.swift Animuse/Audio/{VoiceSamples,AudioMixEngine}.swift Animuse/Export/PSDLayerVisibility.swift Animuse/App/{AppModel+Timeline,AppModel+ChainIK,AppModel+ActionInstances}.swift "$scratch/main.swift" -o "$scratch/test"
 out="${ANIMUSE_CHANNEL_OUTPUT:-$scratch}"
 mkdir -p "$out"
 ANIMUSE_CHANNEL_OUTPUT="$out" "$scratch/test" "$@"

@@ -310,6 +310,32 @@ extension TimelineEditing {
         return target
     }
 
+    /// A presentation index only. Retain the row identity even when copied
+    /// channels share key UUIDs. Do not round to the nearest display frame.
+    struct MergedColumn {
+        let time:Double
+        var keys:Set<TimelineKey>
+    }
+    static func mergedColumns(in project:Project, rows:[TimelineChannel]) -> [MergedColumn] {
+        var events = [(Double,TimelineKey)]()
+        for row in Set(rows) {
+            guard let track = row.track(in:project) else { continue }
+            for key in track.keys where key.time.isFinite {
+                events.append((key.time,TimelineKey(row:row,keyID:key.id)))
+            }
+        }
+        events.sort { $0.0 < $1.0 }
+        var columns = [MergedColumn]()
+        for (time,ref) in events {
+            if let last = columns.last?.time, time - last <= epsilon {
+                columns[columns.count-1].keys.insert(ref)
+            } else {
+                columns.append(.init(time:time,keys:[ref]))
+            }
+        }
+        return columns
+    }
+
     static func column(in project: Project, rows: [TimelineChannel], at time: Double) -> Set<TimelineKey> {
         var keys = Set<TimelineKey>()
         for row in rows {

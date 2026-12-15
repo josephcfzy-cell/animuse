@@ -353,6 +353,22 @@ struct ChatView: View {
             prepareMenuAction()
             showDirectory = true
         }
+        Button {
+            prepareMenuAction()
+            let raw = vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+            let input = StudioReview.request(raw)
+            let local = DirectorRequest.requestsLocalOnly(input.prompt)
+            let content = DirectorRequest.withoutLocalPrefix(input.prompt)
+            let body = FilmAgentStory.storyBody(content) ?? content
+            let text = (input.preview ? "预演：" : "") + (local ? "仅本机，" : "") + "剧情成片：" + body
+            vm.chatDraft = text
+            sendFromComposer(text)
+        } label: {
+            Label("把输入的剧情拍成短片",systemImage:"film.stack")
+        }
+        .accessibilityIdentifier("chat.storyMovie")
+        .accessibilityHint("按句号分镜。小兔说加引号可自动配音。用已选模型生成独立工程和本机视频。")
+        .disabled(!canSubmit || vm.chatDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         Button { openShortFilm() } label: {
             Label("分镜与配音", systemImage: "film")
         }
