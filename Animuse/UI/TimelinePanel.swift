@@ -374,6 +374,17 @@ struct TimelinePanel: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(area == nil ? Theme.secondary : Theme.accent)
         }.accessibilityIdentifier("timeline.range")
     }
+    private func rateChoice(_ clock: FrameClock) -> some View {
+        let name = clock.denominator == 1 ? clock.display : clock.display + " · " + clock.label
+        return Button {
+            vm.setTimelineClock(clock)
+        } label: {
+            if clock == vm.project.frameClock { Label(name,systemImage:"checkmark") }
+            else { Text(name) }
+        }
+        .accessibilityIdentifier("timeline.rate.\(clock.numerator).\(clock.denominator)")
+    }
+
     private var playbackTools: some View {
         Group {
             workArea
@@ -393,21 +404,25 @@ struct TimelinePanel: View {
                     in: 0.5...max(120,vm.project.duration), step: 0.5)
                 .font(.caption)
             Button { vm.addMarkerAtPlayhead() } label: { Image(systemName: "flag") }
-                .foregroundStyle(vm.project.markersList.contains { abs($0.time - vm.currentTime) < 1.0 / 30 } ? Theme.accent : Theme.text)
+                .foregroundStyle(vm.project.markersList.contains { abs($0.time - vm.currentTime) <= 1e-8 } ? Theme.accent : Theme.text)
             if vm.selectedMarker != nil {
                 Button(role: .destructive) { vm.deleteSelectedMarker() } label: { Image(systemName: "flag.slash") }
             }
             Menu {
                 Section("帧率 · 不拉伸关键帧与声音") {
                     ForEach(FrameClock.presets.sorted { $0.rate < $1.rate }, id:\.self) { clock in
-                        let name = clock.denominator == 1 ? clock.display : clock.display + " · " + clock.label
-                        Button {
-                            vm.setTimelineClock(clock)
-                        } label: {
-                            if clock == vm.project.frameClock { Label(name,systemImage:"checkmark") }
-                            else { Text(name) }
+                        rateChoice(clock)
+                    }
+                    Menu("其他整数帧率") {
+                        ForEach(Array(stride(from:1, through:FrameClock.editingRates.upperBound, by:20)), id:\.self) { start in
+                            let end = min(start + 19, FrameClock.editingRates.upperBound)
+                            Menu("\(start)–\(end) fps") {
+                                ForEach(start...end, id:\.self) { n in
+                                    let clock = FrameClock(nominal:n)
+                                    if !FrameClock.presets.contains(clock) { rateChoice(clock) }
+                                }
+                            }
                         }
-                        .accessibilityIdentifier("timeline.rate.\(clock.numerator).\(clock.denominator)")
                     }
                 }
             } label: {

@@ -68,8 +68,8 @@ struct StudioHandoff: Identifiable {
         }
         if StudioDiscovery.valid(action) { return .inspection(StudioDiscovery.answer(action, in: project, at: playhead)) }
         if StudioSequence.validEXRImport(action) { return .importEXR }
-        guard StudioSequence.valid(action), (1...60).contains(project.fps) else {
-            throw ExportError.setupFailed("请在导出面板选择支持的色彩及帧率（1–60 fps）。")
+        guard StudioSequence.valid(action), FrameClock.editingRates.contains(project.fps) else {
+            throw ExportError.setupFailed("请在导出面板选择支持的色彩及帧率（1–120 fps）。")
         }
         if let name = StudioSequence.animatedKind(action), let format = ExportFormat(rawValue:name) {
             var options = ExportOptions()

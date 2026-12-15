@@ -24,7 +24,7 @@ struct BatchProjectInput {
         let scale = settings.halfSize ? 0.5 : 1.0
         let w = source.canvasWidth * scale, h = source.canvasHeight * scale
         guard w > 0, h > 0, w <= 16_384, h <= 16_384, w * h <= 67_108_864,
-              (1...60).contains(source.fps), source.duration.isFinite, source.duration > 0,
+              FrameClock.editingRates.contains(source.fps), source.duration.isFinite, source.duration > 0,
               let frames = source.frameClock.count(seconds:source.duration) else {
             throw BatchRenderProblem.invalidSource
         }

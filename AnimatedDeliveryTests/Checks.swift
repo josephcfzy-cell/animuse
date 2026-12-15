@@ -39,6 +39,13 @@ import Foundation
             precondition(progress.count == n && progress.last == 1 && progress == progress.sorted())
         }
         print("PASS O04 writer: production streaming export of all 72 post-reopen SVGHost/Cairo RGBA frames to GIF, APNG and lossless WebP; no Apple GPU in this test.")
+        for format in [AnimatedFileWriter.Format.webp, .apng] {
+            let file = temp.appendingPathComponent("high-\(format.rawValue)")
+            try AnimatedFileWriter.write(to:file,format:format,width:2,height:2,frames:120,
+                                         numerator:120,denominator:1,render:{ frame in
+                Array(repeating:[UInt8(frame), 32, 0, 255], count:4).flatMap { $0 }
+            },progress:{ _ in })
+        }
         try await rejected(in:temp)
         try corpus(in:temp)
     }

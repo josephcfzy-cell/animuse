@@ -159,7 +159,7 @@
 | T18 | 邻近关键帧磁吸† | 已有 | 手聊 | 可吸附实际邻近关键帧，含选中对象、场景焦点和骨架切换；对话通过本机编辑器配置，不改工程动画键。 | [TraceGuides](../Animuse/Core/TraceGuides.swift) | [F07](MOHO-ACCEPTANCE.md#f07) |
 | T19 | 前后参考独立移位描摹† | 已有 | 手聊 | 对前后描摹参考分别平移、旋转、缩放和恢复；对话经本机工作区预览，源矢量不被移动。 | [TraceGuideSheet](../Animuse/UI/TraceGuideSheet.swift) | [F07](MOHO-ACCEPTANCE.md#f07) |
 | T20 | 参考色彩和透明度† | 已有 | 手聊核 | 过去和未来参考帧可独立配色、改不透明度、保存和复位；只影响编辑器，不进成片。宿主验证着色参数和导出不变，Apple 原生预览仍待实机。 | [TraceTintEdit](../Animuse/Core/TraceTintEdit.swift) | [F07](MOHO-ACCEPTANCE.md#f07) |
-| T21 | 时间轴帧率和分数帧率† | 已有 | 手聊 | 设置 1–60 的整数帧率，也可选 24000/1001、30000/1001、60000/1001。画面、片段 PTS、音频采样和快门用精确分数；29.97／59.94 显示丢帧时间码，不删除图片。旧工程和未适配交换路径有防静默降级检查。 | [FrameClock](../Animuse/Core/Project.swift) | [F08](MOHO-ACCEPTANCE.md#f08) |
+| T21 | 时间轴帧率和分数帧率† | 已有 | 手聊 | 设置 [1–120 的整数帧率](HIGH-RATE-TIMELINE.md)，也可选 24000/1001、30000/1001、60000/1001。画面、片段 PTS、音频采样和快门用精确分数；29.97／59.94 显示丢帧时间码，不删除图片。旧工程和未适配交换路径有防静默降级检查。 | [FrameClock](../Animuse/Core/Project.swift) | [F08](MOHO-ACCEPTANCE.md#f08) |
 | T22 | 片长和长片组织 | 已有 | 手聊镜 | 有可编辑母时间轴：最多 60 分钟，支持原工程和自包含外部镜头的入出点、重排、分镜分场、拆镜、复制及 J/L 跨镜混音。实测合片与精确采样；原生导出仍另验，外部源有容量上限。 | [FilmMaster](../Animuse/Core/Project.swift) | [F08](MOHO-ACCEPTANCE.md#f08) |
 
 

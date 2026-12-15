@@ -202,7 +202,7 @@ enum StudioDiscovery {
         if a.shape == "master" && a.target.isEmpty { return true }
         if a.shape == "master_frame" || a.shape == "master" {
             guard let index = Int(a.target), String(index) == a.target else { return false }
-            return index >= 0 && index < (a.shape == "master" ? 1024 : 216000)
+            return index >= 0 && index < (a.shape == "master" ? 1024 : FrameClock.maxProductionFrames)
         }
         if a.shape == "production_filter" { return StudioWorkspace.query(a.target) != nil }
         if a.shape == "tool_lookup" { return StudioToolFinder.Query.parse(a.target)?.target == a.target }

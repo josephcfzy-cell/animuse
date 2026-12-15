@@ -383,7 +383,7 @@ extension StudioChatTests {
                     "解除锚点联动 树冠 形状0 命令-1","锚点显隐 树冠 形状0 命令1 删除",
                     "焊接笔画 绸带 形状0 尾接头 形状4 容差8","焊接笔画 绸带 形状0 尾接头 形状1 容差-1",
                     "轮廓补间 绸带 形状0 参考 花瓣 形状0 自动 起点7 1秒","轮廓补间 绸带 形状0 参考 绸带 形状0 自动 起点0 1秒",
-                    "设定帧率 23.98","设定帧率 24/0","设定帧率 24/2","设定帧率 1000/1001","设定帧率 99",
+                    "设定帧率 23.98","设定帧率 24/0","设定帧率 24/2","设定帧率 1000/1001","设定帧率 121",
                     "口型校正 口型组 0帧起 4帧 音量 3341","口型校正 口型组 0帧起 4帧 平移 -4",
                     "口型校正 口型组 0帧起 4帧 平移 -9223372036854775808","口型校正 口型组 0帧起 4帧 闭口 2",
                     "口型校正 口型组 0帧起 4帧 映射1,2,3 音量 3333","调整轮廓 墨迹 形状0 描边#399 宽2",
@@ -392,10 +392,21 @@ extension StudioChatTests {
             let plan = try await builtin(raw,p)
             check(plan.actions.isEmpty,"malformed request blocked: \(raw)")
         }
-        for (input,wanted) in [("23.976","24000/1001"),("29.97","30000/1001"),("59.94","60000/1001"),("30","30/1")] {
+        for (input,wanted) in [("23.976","24000/1001"),("29.97","30000/1001"),("59.94","60000/1001"),("30","30/1"),("61","61/1"),("99","99/1"),("120 fps","120/1")] {
             let plan = try await builtin("设定帧率 " + input,p)
             check(plan.actions.first?.hint == wanted,"clock alias \(input)")
         }
+        let highPrompt = "设定帧率 120 fps"
+        let high = try await builtin(highPrompt,Project())
+        let wire = try PlanParser.parse(#"[{"preset":"frame_rate","target":"timeline","hint":"120/1"}]"#)
+        let approved = StudioActions.checkedModelPlan(wire,prompt:highPrompt)
+        let source = Project()
+        let a = PreparedPlan(high,project:source,at:0)
+        let b = PreparedPlan(approved,project:source,at:0)
+        check(a.failure == nil && a.editedProject?.fps == 120 && a.editedProject == b.editedProject,
+              "120 Hz chat command and validated model JSON both commit the same project edit")
+        check(a.editedProject?.duration == source.duration && a.editedProject?.layers == source.layers,
+              "sampling is not a retiming operation")
         let rate = try PlanParser.parse(performanceScripts[0].wire)
         var wrong = rate; wrong.actions[0].hint = "30000/1001"
         check(StudioActions.checkedModelPlan(wrong,prompt:performanceScripts[0].prompt).actions.isEmpty,"cannot change exact clock")

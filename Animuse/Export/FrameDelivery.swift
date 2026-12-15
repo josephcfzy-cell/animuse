@@ -61,7 +61,7 @@ enum FrameDeliveryProblem: LocalizedError {
     case source, range, budget, destination, pixels, format, perspective, unsupported(String)
     var errorDescription: String? {
         switch self {
-        case .source: return "工程时长、画布或帧率无效。请使用 1–60 fps。"
+        case .source: return "工程时长、画布或帧率无效。请使用 1–120 fps。"
         case .range: return "帧号超出工程或范围无效，首尾均含，从第 0 帧算起。"
         case .budget: return "序列超过 65,535 张或 ZIP32 容量，请缩小范围或分批输出。"
         case .destination: return "目的文件已存在，或输出位置无效。"
@@ -96,7 +96,7 @@ struct FrameDeliveryRecipe: Hashable {
     }
 
     static func frameCount(_ p: Project) throws -> Int {
-        guard (1...60).contains(p.fps), p.duration.isFinite, p.duration > 0,
+        guard FrameClock.editingRates.contains(p.fps), p.duration.isFinite, p.duration > 0,
               let frames = p.frameClock.count(seconds:p.duration),
               frames < Int(Int32.max),
               p.canvasWidth >= 1, p.canvasHeight >= 1, p.canvasWidth <= 16_384, p.canvasHeight <= 16_384 else {

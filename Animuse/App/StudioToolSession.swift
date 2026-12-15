@@ -274,7 +274,7 @@ extension StudioToolSession {
         private func protected(_ tracks:[Track],during duration:Double) throws {
             // The user asked for a new transition, not removal of existing
             // in-between keys. Permit the starting boundary only.
-            let mergeRadius = 1.0/60.0
+            let mergeRadius = 1e-8 // Match Track.setKey; do not block unrelated adjacent high-rate keys.
             guard tracks.allSatisfy({ t in !t.keys.contains(where:{
                 $0.time > at - mergeRadius && $0.time < at + duration + mergeRadius && abs($0.time-at) > 1e-8
             }) })

@@ -85,11 +85,11 @@ struct ExportPanel: View {
 
     // MARK: Export
 
-    private var projectFPS: Int { max(1, min(60, vm.project.fps)) }
+    private var projectFPS: Int { max(1, min(FrameClock.editingRates.upperBound, vm.project.fps)) }
 
     private var frameRates: [Int] {
-        let limit = options.format == .gif ? 50 : 60
-        return Set([15, 24, 30, limit, min(projectFPS, limit), options.fps]).sorted()
+        let limit = options.format == .gif ? 50 : FrameClock.editingRates.upperBound
+        return Set([15, 24, 30, min(60,limit), limit, min(projectFPS, limit), options.fps]).sorted()
     }
 
     private var psdEnd: Int {
@@ -175,7 +175,7 @@ struct ExportPanel: View {
                              ? vm.project.frameClock.display : String(rate)).tag(rate)
                     }
                 }
-                .labelsHidden().pickerStyle(.segmented)
+                .labelsHidden().pickerStyle(.menu)
                 .disabled(options.format == .html && options.htmlEverySourceFrame)
             }
         }

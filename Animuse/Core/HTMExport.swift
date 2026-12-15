@@ -51,7 +51,7 @@ public enum HTMExport {
         case clock, duration, complexity, size
         var errorDescription: String? {
             switch self {
-            case .clock: return "逐帧网页支持 1–60 fps 的工程帧率。"
+            case .clock: return "逐帧网页支持 1–120 fps 的工程帧率。"
             case .duration: return "逐帧网页每个文件最多 3,600 个有效画格（另有末帧）。请拆分镜头，或明确改选轻量采样。"
             case .complexity: return "该工程超过逐帧网页的安全复杂度；请拆分镜头或选择轻量采样。"
             case .size: return "逐帧网页的画面或声音超过容量限制。请分段导出，不会自动降低帧率。"
@@ -62,7 +62,7 @@ public enum HTMExport {
     /// Same preflight for handoff, export panel, and encoder. The count excludes
     /// the poster at the duration endpoint. Cost is bounded before allocation.
     static func exactFrameCount(for project: Project) throws -> Int {
-        guard (1...60).contains(project.fps), project.frameClock.denominator > 0 else { throw ExactProblem.clock }
+        guard FrameClock.editingRates.contains(project.fps), project.frameClock.denominator > 0 else { throw ExactProblem.clock }
         guard let count = project.frameClock.count(seconds: project.duration), (1...3_600).contains(count) else {
             throw ExactProblem.duration
         }
@@ -105,7 +105,7 @@ public enum HTMExport {
     }
 
     public static func encode(project: Project, audio: Data?, audioMime: String = "audio/mp4", options: Options = Options()) -> String {
-        let fps = options.everySourceFrame ? project.fps : max(1, min(60, options.fps))
+        let fps = options.everySourceFrame ? project.fps : max(1, min(FrameClock.editingRates.upperBound, options.fps))
         let clock = fps == project.fps ? project.frameClock : FrameClock(nominal: fps)
         // Spread a capped sample budget over the *whole* clip. Otherwise a 120 s export
         // at 30 fps would hold the last available pose for the final 80 seconds.

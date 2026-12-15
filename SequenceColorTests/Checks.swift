@@ -39,7 +39,9 @@ import Foundation
             rejects("bad color or format") { try ExportOptions.sequenceRecipe(format: format, color: color, fps: 24) }
         }
         rejects("NaN scale") { try ExportOptions.sequenceRecipe(format: "exr", fps: 24, scale: .nan) }
-        rejects("bad fps") { try ExportOptions.sequenceRecipe(format: "png", fps: 90) }
+        check(try ExportOptions.sequenceRecipe(format: "png", fps: 90).fps == 90, "high-rate PNG")
+        check(try ExportOptions.sequenceRecipe(format: "exr", fps: 120).fps == 120, "high-rate EXR")
+        rejects("bad fps") { try ExportOptions.sequenceRecipe(format: "png", fps: 121) }
         rejects("oversized dimensions") { try SequencePixels.validate(width: Int.max, height: Int.max) }
         rejects("bad raster") { try EXRImage.encode(bgra: [], width: 2, height: 1, options: ordinary) }
         #if arch(arm64) || os(Linux)

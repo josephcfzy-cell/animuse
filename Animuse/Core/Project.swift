@@ -2464,6 +2464,12 @@ struct TraceAppearance: Codable, Hashable {
 /// clock. For 29.97, frame n begins at n*1001/30000, never n/29.97.
 /// All existing scene keys, audio and markers are seconds, not frame numbers.
 public struct FrameClock: Hashable, Sendable {
+    /// Shared authoring and delivery contract. Older scenes with a faster
+    /// internal clock can still be read; don't silently reinterpret their keys.
+    public static let editingRates = 1...120
+    /// Absolute AI indices for the longest supported one-hour shot/EDL.
+    /// The actual project clock, duration and source handles are checked again.
+    static let maxProductionFrames = 3600 * editingRates.upperBound
     public let nominal: Int
     public let numerator: Int
     public let denominator: Int
@@ -2501,13 +2507,13 @@ public struct FrameClock: Hashable, Sendable {
         }
         let s = n / nominal
         let hms = String(format:"%02d:%02d:%02d",s/3600,(s/60)%60,s%60)
-        return hms + (drop > 0 ? ";" : ":") + String(format:"%02d",n % nominal)
+        return hms + (drop > 0 ? ";" : ":") + String(format:nominal > 100 ? "%03d" : "%02d",n % nominal)
     }
     enum Problem: LocalizedError {
         case unsupported, master, exposure
         var errorDescription: String? {
             switch self {
-            case .unsupported: return "请选择 1–60 整数帧率，或 24000、30000、60000 除以 1001。"
+            case .unsupported: return "请选择 1–120 整数帧率，或 24000、30000、60000 除以 1001。"
             case .master: return "母时间轴的剪辑以帧号定位，请先移除剪辑和外部源，或另建工程。"
             case .exposure: return "该帧率会令画格曝光切点偏离帧边界。请先调整画格轨；工程未更改。"
             }
@@ -2521,13 +2527,13 @@ public struct FrameClock: Hashable, Sendable {
     }
     public init(numerator: Int, denominator: Int) throws {
         switch denominator {
-        case 1 where (1...60).contains(numerator): self.init(nominal:numerator)
+        case 1 where Self.editingRates.contains(numerator): self.init(nominal:numerator)
         case 1001 where [24_000,30_000,60_000].contains(numerator):
             self.init(nominal:numerator / 1000,denominator:1001)
         default: throw Problem.unsupported
         }
     }
-    static let presets: [Self] = [12,15,24,25,30,48,50,60].map { Self(nominal:$0) }
+    static let presets: [Self] = [12,15,24,25,30,48,50,60,72,90,96,100,120].map { Self(nominal:$0) }
         + [24,30,60].map { Self(nominal:$0,denominator:1001) }
 }
 
@@ -2655,7 +2661,7 @@ public struct Project: Codable, Hashable {
     public var filmMaster: FilmMaster?
     mutating func setRenderCheckpoint(seconds: Int?) throws {
         if let seconds {
-            guard (1...600).contains(seconds), (1...60).contains(fps),
+            guard (1...600).contains(seconds), FrameClock.editingRates.contains(fps),
                   duration > 0, duration <= 3600 else { throw ProjectFile.ReadError.invalidCanvas }
         }
         renderCheckpointSeconds = seconds
@@ -2663,7 +2669,7 @@ public struct Project: Codable, Hashable {
     /// Frame-accurate enlargement only. Existing animation keys, markers and
     /// the source master keep their times. Never truncate or retime a shot.
     mutating func extendProduction(frames: Int) throws {
-        guard (1...60).contains(fps), frames > 0, frameClock.seconds(frames) <= 3600,
+        guard FrameClock.editingRates.contains(fps), frames > 0, frameClock.seconds(frames) <= 3600,
               duration > 0, duration <= 3600, Double(frames) > duration * frameRate + 1e-6 else {
             throw ProjectFile.ReadError.invalidCanvas
         }
@@ -2673,8 +2679,8 @@ public struct Project: Codable, Hashable {
         duration = frameClock.seconds(frames)
     }
     var renderCheckpointSummary: String {
-        guard (1...60).contains(fps), duration > 0, duration <= 3600 else {
-            return "工程不符合分段导出条件（1–60 fps，时长至多 60 分钟）。未入队。"
+        guard FrameClock.editingRates.contains(fps), duration > 0, duration <= 3600 else {
+            return "工程不符合分段导出条件（1–120 fps，时长至多 60 分钟）。未入队。"
         }
         let frames = frameClock.count(seconds:duration) ?? 1
         let step = Int((Double(min(600, max(1, renderCheckpointSeconds ?? 1))) * frameRate).rounded())
@@ -3733,7 +3739,7 @@ public struct FilmMaster: Codable, Hashable {
             case .stale: return "工程已修改，请重新打开母时间轴。"
             case .empty: return "母时间轴还没有镜头。"
             case .noChange: return "没有产生新的剪辑。"
-            case .format: return "镜头须使用相同画布、相同的精确帧率（1–60 fps）。"
+            case .format: return "镜头须使用相同画布、相同的精确帧率（1–120 fps）。"
             case .nesting: return "请导入单镜头工程包，不能嵌套母时间轴。"
             case .mix: return "音频未发布或无法读取。请重新应用混音，或选择无声导出。"
             }
@@ -3745,7 +3751,10 @@ public struct FilmMaster: Codable, Hashable {
     var frameRateDenominator: Int? = nil
     var frameClock: FrameClock { FrameClock(nominal:fps,denominator:frameRateDenominator) }
     var frames: Int {
-        cuts.reduce(0) { min(216_001, $0 + min(216_001, max(0, $1.count))) }
+        // Saturate one frame beyond the *largest* legal cut. This keeps
+        // untrusted counts overflow-safe without truncating >60 Hz reels.
+        let overflow = FrameClock.maxProductionFrames + 1
+        return cuts.reduce(0) { min(overflow, $0 + min(overflow, max(0, $1.count))) }
     }
     static func nameOK(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 512 && name.count <= 50 &&
@@ -3754,7 +3763,7 @@ public struct FilmMaster: Codable, Hashable {
         !name.contains("://") && !name.contains("\u{2028}") && !name.contains("\u{2029}")
     }
     static func sourceFrames(_ p: Project) throws -> Int {
-        guard (1...60).contains(p.fps), p.duration > 0, p.duration <= 3600,
+        guard FrameClock.editingRates.contains(p.fps), p.duration > 0, p.duration <= 3600,
               let n = p.frameClock.count(seconds:p.duration) else { throw Problem.format }
         return max(1,n)
     }
@@ -3763,7 +3772,7 @@ public struct FilmMaster: Codable, Hashable {
     /// saved. Never make the whole document unreadable because its cut is
     /// now offline. Resolve source 0 against the live picture before use.
     func validate(in project: Project? = nil) throws {
-        guard (1...60).contains(fps), frameRateDenominator == nil ||
+        guard FrameClock.editingRates.contains(fps), frameRateDenominator == nil ||
               (frameRateDenominator == 1001 && [24,30,60].contains(fps)) else { throw Problem.format }
         if let project, frameClock != project.frameClock { throw Problem.format }
         guard sources.count <= Self.maxSources, cuts.count <= Self.maxCuts,
@@ -3806,7 +3815,7 @@ public struct FilmMaster: Codable, Hashable {
         guard frame >= 0, frame < frames else { return nil }
         var remaining = frame
         for (i,c) in cuts.enumerated() {
-            guard (1...216000).contains(c.count), (0...216000).contains(c.start) else { return nil }
+            guard (1...FrameClock.maxProductionFrames).contains(c.count), (0..<FrameClock.maxProductionFrames).contains(c.start) else { return nil }
             if remaining < c.count { return (i, c.source, c.start + remaining) }
             remaining -= c.count
         }

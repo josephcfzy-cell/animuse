@@ -169,8 +169,8 @@ enum StudioActions {
         return "smart bone \(rawKind)"
     }
 
-    /// Write an exact window, leaving keys outside it intact. setKey's 1/60 s merge radius
-    /// would otherwise eat adjacent frames at 60/120 fps. Reuse key identity at exact matches.
+    /// Write an exact window, leaving keys outside it intact. Reuse key identity at
+    /// exact matches, including keys authored at high sample rates.
     static func replace(_ keys: [Keyframe], in track: inout Track) {
         guard let first = keys.first, let last = keys.last else { return }
         var ids = [Double: UUID]()

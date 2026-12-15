@@ -84,7 +84,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .group:
             let local = LayerMetadataEdit.localIDs(in:p).subtracting(p.linkedSceneList.map(\.groupID))
             return p.layers.contains { $0.kind == .group && $0.stageLane == nil && local.contains($0.id) } ? nil : "needs_local_group"
-        case .reel: return (1...60).contains(p.fps) && p.duration < 3600 && p.audioArrangement?.clips.isEmpty != false ? nil : "needs_unmixed_extensible_timeline"
+        case .reel: return FrameClock.editingRates.contains(p.fps) && p.duration < 3600 && p.audioArrangement?.clips.isEmpty != false ? nil : "needs_unmixed_extensible_timeline"
         case .pass: return p.layers.contains { $0.isolatedGroup == true } ? nil : "needs_isolated_group"
         case .removeAperture: return p.camera.multiplane?.enabled == true && p.camera.multiplane?.photoDefocus?.irisStops?.isEmpty == false ? nil : "needs_keyed_lens"
         case .aperture,.iris: return p.camera.multiplane?.enabled == true && p.camera.multiplane?.photoDefocus != nil ? nil : "needs_enabled_lens"
@@ -93,7 +93,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .metadata,.snap: return p.layers.isEmpty ? "needs_local_layers" : nil
         case .erase: return p.layers.contains { $0.production != nil } ? nil : "needs_artist_metadata"
         case .place,.local: return p.linkedSceneList.isEmpty ? "needs_existing_local_reference" : nil
-        case .segment: return (1...60).contains(p.fps) && p.duration > 0 && p.duration <= 3600 ? nil : "needs_delivery_frame_rate_and_duration"
+        case .segment: return FrameClock.editingRates.contains(p.fps) && p.duration > 0 && p.duration <= 3600 ? nil : "needs_delivery_frame_rate_and_duration"
         case .whole: return p.renderCheckpointSeconds == nil ? "needs_checkpoint_recipe" : nil
         }
     }
@@ -167,7 +167,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                   (0.01...10).contains(a.scaleX), abs(a.rotate) <= 3600, (0...1).contains(a.opacity) else { return false }
             c.from = a.from; c.x = a.x; c.y = a.y; c.scaleX = a.scaleX; c.rotate = a.rotate; c.opacity = a.opacity
         case .reel:
-            guard a.target == "project", StudioSuite.integer(a.value,1...216000) else { return false }
+            guard a.target == "project", StudioSuite.integer(a.value,1...FrameClock.maxProductionFrames) else { return false }
             c.value = a.value
         case .segment:
             guard a.target == "project", StudioSuite.integer(a.value,1...600) else { return false }

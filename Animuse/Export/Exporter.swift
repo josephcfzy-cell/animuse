@@ -192,7 +192,7 @@ struct ExportOptions: Hashable {
         } else if exrBackplateURL != nil {
             throw ExportError.setupFailed("未启用浮点底片，请重新选择。")
         }
-        guard format.isSequence, (1...60).contains(fps), [0.5, 0.75, 1.0].contains(scale) else {
+        guard format.isSequence, FrameClock.editingRates.contains(fps), [0.5, 0.75, 1.0].contains(scale) else {
             throw ExportError.setupFailed("图像序列的格式、帧率或缩放无效。")
         }
         if singlePNG, format != .pngSequence || splitLayerComps || sequenceFrames?.count != 1 {
@@ -253,7 +253,7 @@ final class Exporter {
         let w = project.canvasWidth * options.scale, h = project.canvasHeight * options.scale
         guard w > 0, h > 0, w <= 16384, h <= 16384, w * h <= 67_108_864,
               project.duration.isFinite, project.duration > 0,
-              (1...60).contains(options.fps), project.duration * Double(options.fps) < Double(Int32.max) else {
+              FrameClock.editingRates.contains(options.fps), project.duration * Double(options.fps) < Double(Int32.max) else {
             throw ExportError.setupFailed("画布尺寸、时长或帧率超出支持范围")
         }
         if project.camera.exposure?.active == true && options.format != .psd && options.format != .html &&

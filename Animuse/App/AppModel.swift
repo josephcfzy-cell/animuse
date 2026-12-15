@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import UIKit
 import MetalKit
+import QuartzCore
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -489,6 +490,12 @@ final class AppModel: ObservableObject {
         startAudioPlayback()
         let target = PlaybackDisplayTarget(model: self)
         let link = CADisplayLink(target: target, selector: #selector(PlaybackDisplayTarget.pulse(_:)))
+        // A scheduling hint, never a playback clock. Lower-refresh devices,
+        // power saving and thermal limits may deliver fewer callbacks; tick(_:)
+        // keeps using elapsed time instead of counting display refreshes.
+        if project.frameRate > 60 {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum:30, maximum:120, preferred:120)
+        }
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

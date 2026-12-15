@@ -24,7 +24,7 @@ enum PSDSequence {
     /// Pixel planes have predictable linear storage. Reject a range whose
     /// merged previews alone cannot fit before rendering or touching disk.
     static func validate(_ p: Project, range: Range<Int>, archive: Bool, depth: Int) throws {
-        guard (1...60).contains(p.fps), let count = p.frameClock.count(seconds: p.duration),
+        guard FrameClock.editingRates.contains(p.fps), let count = p.frameClock.count(seconds: p.duration),
               !range.isEmpty, range.lowerBound >= 0, range.upperBound <= min(count, Int(Int32.max)),
               archive ? range.count <= 65535 : range.count == 1 else { throw Problem.range }
         guard let w = Int(exactly: p.canvasWidth), let h = Int(exactly: p.canvasHeight),
@@ -217,7 +217,7 @@ extension ExportOptions {
         var options = ExportOptions()
         options.format = .psd; options.fps = p.fps; options.includeAudio = false
         options.psd16 = deep; options.psdTime = playhead
-        guard (1...60).contains(p.fps), let count = p.frameClock.count(seconds:p.duration),
+        guard FrameClock.editingRates.contains(p.fps), let count = p.frameClock.count(seconds:p.duration),
               count <= Int(Int32.max) else { throw PSDSequence.Problem.range }
         let range: Range<Int>
         switch scope {

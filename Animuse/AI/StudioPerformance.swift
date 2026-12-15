@@ -15,7 +15,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
     }
     var spec: String {
         switch self {
-        case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..60. Change sampling only, preserve seconds. No master edit list."
+        case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..120 (e.g. 120/1). Change sampling only, preserve seconds. No master edit list."
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
         case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
         case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero width hides stroke, no topology or fill edits."
@@ -64,7 +64,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             c.hint = a.hint
         case .lip:
             guard let mode = MouthCorrection.Mode(rawValue:a.shape),
-                  StudioSuite.integer(a.from,0...215999), StudioSuite.integer(a.value,1...MouthCorrection.limit),
+                  StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), StudioSuite.integer(a.value,1...MouthCorrection.limit),
                   a.switchTo.isEmpty || (mode != .variant && Self.slots(a.switchTo) != nil) else { return false }
             switch mode {
             case .variant: guard StudioSuite.validName(a.text) else { return false }
@@ -84,7 +84,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             guard names.count == 6, names.allSatisfy(StudioSuite.validName), names.joined(separator:",") == a.switchTo,
                   names[0] != "-", names[1] != "-", (names[2] == "-") == (names[3] == "-"),
                   (names[4] == "-") == (names[5] == "-"), (names[4] == "-") == (a.rotate == 0),
-                  StudioSuite.integer(a.from,0...215999), StudioSuite.integer(a.to,1...216000),
+                  StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), StudioSuite.integer(a.to,1...FrameClock.maxProductionFrames),
                   StudioSuite.integer(a.value,1...128), a.to - a.from >= 4*a.value, a.to - a.from <= 2400,
                   (0.01...100000).contains(abs(a.x)), abs(a.y) <= 100000,
                   (0.01...16384).contains(a.size), (0...16384).contains(a.moveY),
@@ -154,7 +154,7 @@ extension StudioPerformance {
     图层效果键 月亮 0帧 阴影 8 #00112299 偏移3,10 线性；图层效果键 月亮 24帧 阴影 18 #112244CC 偏移-9,20 缓入缓出
     图层效果键 月亮 0帧 发光 12 #FFBB88CC 线性；图层效果键 月亮 0帧 描边 3 #F5EFEA 保持
     图层效果键 月亮 10帧 模糊 8 线性；图层效果键 月亮 20帧 发光 关闭；图层效果键 月亮 0帧 描边 删除
-    设定帧率 24000/1001（请单独发送；也支持 23.976、29.97、59.94 和整数）
+    设定帧率 24000/1001（请单独发送；也支持 23.976、29.97、59.94 和 1–120 整数，例如「设定帧率 120」）
     口型校正 口型组 0帧起 12帧 拼音 ba ma
     口型校正 口型组 12帧起 12帧 英文 hello
     口型校正 口型组 24帧起 4帧 指定 mouth_smile
@@ -307,7 +307,7 @@ enum StudioLayerEffect:String,CaseIterable,StudioOperation {
     func detail(_ a:ActionSpec,result:String) -> String { result }
     func valid(_ a:ActionSpec) -> Bool {
         guard a.preset == rawValue, StudioSuite.validName(a.target),
-              StudioSuite.integer(a.from,0...215999), let slot = LayerEffects.Slot(rawValue:a.shape) else { return false }
+              StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), let slot = LayerEffects.Slot(rawValue:a.shape) else { return false }
         var c = ActionSpec()
         c.preset = rawValue; c.target = a.target; c.shape = a.shape; c.from = a.from; c.text = a.text
         if requiresExactRequest(a) { return c == a }

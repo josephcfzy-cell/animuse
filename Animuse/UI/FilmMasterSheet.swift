@@ -105,7 +105,7 @@ struct FilmMasterSheet: View {
     }
     private func jump(_ frame:Int) {
         cursor = min(max(frame,0),max(0,master.frames-1))
-        guard (1...60).contains(master.fps) else { return }
+        guard FrameClock.editingRates.contains(master.fps) else { return }
         player?.pause()
         player?.seek(to:CMTime(value:CMTimeValue(cursor * master.frameClock.denominator),timescale:CMTimeScale(master.frameClock.numerator)),
                      toleranceBefore:.zero,toleranceAfter:.zero)

@@ -463,7 +463,7 @@ extension AppModel {
         let names = ["起", "预备", "冲击", "跟随", "结束"]
         let name = project.markersList.count < names.count ? names[project.markersList.count] : "标记 \(project.markersList.count + 1)"
         mutate { $0.addMarker(time: currentTime, name: name) }
-        selectedMarker = project.sortedMarkers.first { abs($0.time - currentTime) < 1.0 / 30.0 }?.id
+        selectedMarker = project.sortedMarkers.first { abs($0.time - currentTime) <= 1e-8 }?.id
         showToast("已添加标记 @\(String(format: "%.2f", currentTime))s")
     }
 

@@ -816,7 +816,7 @@ extension AppModel {
                 }
                 var o = ExportOptions()
                 o.format = f
-                o.fps = max(1, min(60, project.fps))
+                o.fps = max(1, min(FrameClock.editingRates.upperBound, project.fps))
                 if f.isAnimated { o.fps = 15; o.scale = f == .gif ? 0.5 : 0.75 }
                 if exportTask != nil { notes.append("已有导出任务运行中。"); continue }
                 startExport(options: o)

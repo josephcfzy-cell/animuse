@@ -509,7 +509,7 @@ enum AnimatedFileWriter {
         guard (1...16384).contains(width), (1...16384).contains(height),
               width * height <= 67_108_864, (1...Int(Int32.max)).contains(frames),
               (1...65535).contains(numerator), (1...65535).contains(denominator),
-              numerator >= denominator, numerator <= denominator * (format == .gif ? 50 : 60)
+              numerator >= denominator, numerator <= denominator * (format == .gif ? 50 : 120)
         else { throw Problem.dimensions }
         try Task.checkCancellation()
         let start: Data

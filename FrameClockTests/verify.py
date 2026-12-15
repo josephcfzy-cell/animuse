@@ -94,8 +94,46 @@ def test(exe, root, nominal):
     return result
 
 
+def high_rate(exe, root, fps):
+    """Run real source documents through segmented Swift render, reel and EDL.
+    Decode frame stamps, marker travel, channel timing, padding and the silent middle.
+    """
+    from verify import prove, timing as integer_timing, sample
+    folder = root / f'int-{fps}'
+    folder.mkdir(parents=True, exist_ok=False)
+    sizes = [fps + 3, fps // 2 + 1, fps + 7]
+    shots = [fixture(folder, i, n, fps) for i, n in enumerate(sizes)]
+    out = folder / 'render'
+    files = render(exe, out, shots, '--segment-seconds', '1')
+    check(len(files) == 4, 'missing high-rate movie')
+    result = prove(out, sizes, fps)
+    for path, count in zip(files, sizes + [sum(sizes)]):
+        integer_timing(path, count, fps)
+    check(result['distinctPictures'] == sum(sizes), 'loss of individual high-rate pictures')
+    check(render(exe, out, shots, '--segment-seconds', '1', '--resume') == files,
+          'high-rate resume changed files')
+    with zipfile.ZipFile(shots[0]) as z:
+        doc = json.loads(z.read('project.json'))
+        cue = z.read('audio/cue.wav')
+    sources = [dict(name=f'Clip {i}', frames=sizes[i], hasAudio=i == 2,
+                    pack=base64.b64encode(shots[i].read_bytes()).decode('ascii')) for i in (1, 2)]
+    cuts = [dict(source=i, start=0, count=n, scene=f'Shot {i}', gain=1,
+                 lead=0, tail=0, fadeIn=0, fadeOut=0) for i, n in enumerate(sizes)]
+    doc.update(filmMaster=dict(fps=fps, sources=sources, cuts=cuts))
+    pack = folder / 'master.animuse-pack'
+    write(pack, doc, cue)
+    master, = render(exe, folder / 'master', [pack], '--master')
+    integer_timing(master, sum(sizes), fps)
+    count = sample(sum(sizes), fps)
+    result['masterPCMCorrelation'] = round(correlation(pcm(files[-1], count), pcm(master, count)), 6)
+    check(result['masterPCMCorrelation'] > .999, 'EDL/reel audio mismatch')
+    print('PASS integer high-rate reel and EDL', result, flush=True)
+    return result
+
+
 if __name__ == '__main__':
     exe, root = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     root.mkdir(parents=True, exist_ok=True)
     data = [test(exe, root, fps) for fps in (24,30,60)]
+    data += [high_rate(exe, root, fps) for fps in (90,120)]
     (root / 'decoded.json').write_text(json.dumps(data, indent=2)+'\n')

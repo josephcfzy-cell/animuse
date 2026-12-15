@@ -382,19 +382,16 @@ public struct Track: Codable, Hashable {
         }
     }
 
-    public func key(at t: Double, tolerance: Double = 0.02) -> Keyframe? {
+    public func key(at t: Double, tolerance: Double = 1e-8) -> Keyframe? {
         keys.min(by: { abs($0.time - t) < abs($1.time - t) }).flatMap { abs($0.time - t) <= tolerance ? $0 : nil }
     }
 
-    /// Insert or replace (within 1/60 s). Non-finite input is ignored so a bad plan cannot poison the track.
+    /// Authoring is timestamp-exact, not display-refresh dependent. A 1/60 s
+    /// radius silently deleted adjacent frames at 60–120 Hz. Pointer hit
+    /// testing can still request a larger explicit tolerance via key(at:).
     public mutating func setKey(time: Double, value: Double, easing: Easing = .easeInOut, cp1: Vec2? = nil, cp2: Vec2? = nil) {
         guard time.isFinite, value.isFinite, time >= 0, time < 1_000_000 else { return }
-        // Prefer the exact key even when an earlier key is less than one frame
-        // away (e.g. two manually placed keys around a cut).
-        let near = keys.firstIndex(where: { abs($0.time - time) < 1.0 / 60.0 })
-        if let first = near {
-            let i = abs(keys[first].time - time) <= 1e-8 ? first :
-                (keys[first...].firstIndex(where: { abs($0.time - time) <= 1e-8 }) ?? first)
+        if let i = keys.firstIndex(where: { abs($0.time - time) <= 1e-8 }) {
             keys[i].value = value
             keys[i].easing = easing
             keys[i].curveWindow = nil
@@ -423,8 +420,8 @@ public struct Track: Codable, Hashable {
         guard let i = keys.firstIndex(where: { $0.id == id }) else { return }
         var k = keys[i]
         keys.remove(at: i)
-        keys.removeAll { abs($0.time - time) < 1.0 / 120.0 }
         k.time = max(0, time)
+        keys.removeAll { abs($0.time - k.time) <= 1e-8 }
         keys.append(k)
         keys.sort { $0.time < $1.time }
     }

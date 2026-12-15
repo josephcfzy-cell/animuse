@@ -37,7 +37,8 @@ struct BatchMovieSpec: Codable, Equatable, Sendable {
     let frames: Int
     let hasAudio: Bool
     /// nil keeps v1 queue snapshots byte-compatible at integer rates. This
-    /// struct is also compiled standalone by queue and recovery clients.
+    /// struct is also compiled standalone by queue and recovery clients;
+    /// keep its 1...120 validation aligned with FrameClock.editingRates.
     var frameRateDenominator: Int? = nil
     var numerator: Int { frameRateDenominator == 1001 && [24,30,60].contains(fps) ? fps * 1000 : fps }
     var denominator: Int { frameRateDenominator ?? 1 }
@@ -52,7 +53,7 @@ struct BatchMovieSpec: Codable, Equatable, Sendable {
     func validate() throws {
         guard (16...16_384).contains(width), (16...16_384).contains(height),
               width.isMultiple(of: 2), height.isMultiple(of: 2), width * height <= 67_108_864,
-              (1...60).contains(fps), frames > 0 else { throw BatchRenderProblem.badMedia }
+              (1...120).contains(fps), frames > 0 else { throw BatchRenderProblem.badMedia }
         guard frameRateDenominator == nil || (frameRateDenominator == 1001 && [24,30,60].contains(fps))
         else { throw BatchRenderProblem.badMedia }
         guard frames <= maxFrames else { throw BatchRenderProblem.tooLong }

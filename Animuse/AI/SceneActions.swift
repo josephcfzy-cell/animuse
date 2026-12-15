@@ -565,14 +565,11 @@ extension ActionApplier {
         case "clip":
             if a.value >= 1 {
                 guard a.value.isFinite, a.value.rounded() == a.value else { return (t0, "bad clip rate: use frame_rate") }
-                let nominal = Int(min(120, a.value))
-                if nominal <= 60 {
-                    do { try project.setFrameRate(numerator:nominal,denominator:1) }
-                    catch { return (t0, "bad clip rate: " + error.localizedDescription) }
-                } else {
-                    guard project.filmMaster == nil, project.isIntegerFrameRate else { return (t0, "bad clip rate") }
-                    project.fps = nominal
-                }
+                // Legacy clip syntax retains its numeric cap, but may not
+                // bypass the same EDL and exposure-sheet protections at 61–120 Hz.
+                let nominal = Int(min(Double(FrameClock.editingRates.upperBound), a.value))
+                do { try project.setFrameRate(numerator:nominal,denominator:1) }
+                catch { return (t0, "bad clip rate: " + error.localizedDescription) }
             }
             if a.to > 0 { project.duration = max(0.5, min(120, a.to)) }
             let clipHint = a.hint.lowercased()

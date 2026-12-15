@@ -171,8 +171,8 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
                   Set(names.map { TargetResolver.normalize($0) }).count == names.count else { return false }
             c.switchTo = a.switchTo
         case .insert,.trim:
-            guard StudioSuite.integer(a.x,0...215999), StudioSuite.integer(a.value,1...216000),
-                  a.value + a.x <= 216000 else { return false }
+            guard StudioSuite.integer(a.x,0...(FrameClock.maxProductionFrames-1)), StudioSuite.integer(a.value,1...FrameClock.maxProductionFrames),
+                  a.value + a.x <= Double(FrameClock.maxProductionFrames) else { return false }
             c.x = a.x; c.value = a.value
             if self == .insert {
                 guard StudioSuite.integer(a.to,0...32), Self.name(a.text), FilmMaster.nameOK(a.text) else { return false }
@@ -185,11 +185,11 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
             guard StudioSuite.integer(a.to,0...1023), self != .move || a.from != a.to else { return false }
             c.to = a.to
         case .split:
-            guard StudioSuite.integer(a.value,1...215999) else { return false }
+            guard StudioSuite.integer(a.value,1...(FrameClock.maxProductionFrames-1)) else { return false }
             c.value = a.value
         case .sound:
             guard (0...2).contains(a.value),
-                  [a.x,a.y,a.moveX,a.moveY].allSatisfy({ StudioSuite.integer($0,0...216000) }) else { return false }
+                  [a.x,a.y,a.moveX,a.moveY].allSatisfy({ StudioSuite.integer($0,0...FrameClock.maxProductionFrames) }) else { return false }
             c.value = a.value; c.x = a.x; c.y = a.y; c.moveX = a.moveX; c.moveY = a.moveY
         case .scene:
             guard Self.name(a.text), FilmMaster.nameOK(a.text) else { return false }
