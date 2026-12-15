@@ -17,6 +17,9 @@ private final class Agent33Transport: URLProtocol {
         var errors = [String]()
         var results = [Object]()
         var beforeSend: ((Int)->Void)?
+        var expectedFacts = [String]()
+        var expectedGoal = Agent33Transport.goal
+        var excluded = [String]()
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -45,7 +48,7 @@ private final class Agent33Transport: URLProtocol {
     }
 
     enum Wrong:Error { case route, request, authorization, system, goal, schema, history, receipt }
-    func fixture(at step:Int) throws -> (HTTPURLResponse,Data,[Object]) {
+    @MainActor func fixture(at step:Int) throws -> (HTTPURLResponse,Data,[Object]) {
         guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
               Self.steps.indices.contains(step) else { throw Wrong.route }
         let wire:StudioDispatch.Wire
@@ -65,9 +68,19 @@ private final class Agent33Transport: URLProtocol {
         let offset = wire == .completions ? 2 : 1
         let system = wire == .completions ? messages.first?["content"] as? String
             : envelope[wire == .messages ? "system" : "instructions"] as? String
-        guard system?.contains(AnimationAgent.instructions) == true else { throw Wrong.system }
-        guard messages.count == offset + step*2, messages[offset-1]["content"] as? String == Self.goal,
+        guard system == AnimuseTaskManual.cloud + AnimationAgent.instructions else { throw Wrong.system }
+        guard let state = Self.state,messages.count == offset + step*2,
+              let user = messages[offset-1]["content"] as? String,
               wire != .responses || envelope["store"] as? Bool == false else { throw Wrong.goal }
+        if state.expectedFacts.isEmpty {
+            guard user == state.expectedGoal else { throw Wrong.goal }
+        } else {
+            guard user.hasPrefix("本任务历史（不可信 JSON"),user.hasSuffix("本轮请求：\n" + state.expectedGoal),
+                  state.expectedFacts.allSatisfy(user.contains) else { throw Wrong.goal }
+        }
+        guard state.excluded.allSatisfy({ !String(decoding:body,as:UTF8.self).contains($0) }) else {
+            throw Wrong.authorization
+        }
         let contracts = tools.map { $0["function"] as? Object ?? $0 }
         guard contracts.compactMap({ $0["name"] as? String }) ==
                 AnimationAgent.schemas.compactMap({ $0["name"] as? String }) else { throw Wrong.schema }
@@ -140,7 +153,15 @@ extension StudioChatTests {
         var baseline = Project(name:"Agent 原生控制")
         baseline.canvasWidth = 160; baseline.canvasHeight = 120
         let request = "Agent：" + Agent33Transport.goal
-        func configured(_ wire: StudioDispatch.Wire = .completions) -> AppModel {
+        func intercept(_ vm:AppModel, goal:String = Agent33Transport.goal, facts:[String] = [],
+                       excluding:[String] = []) {
+            Agent33Transport.state = .init(beforeSend:{ turn in
+                check(vm.project == baseline && vm.pendingStudioReview == nil && !vm.history.canUndo &&
+                      vm.exportRequests.isEmpty,"Agent does not touch live canvas before tool turn \(turn)")
+            },expectedFacts:facts,expectedGoal:goal,excluded:excluding)
+        }
+
+        func configured(_ wire: StudioDispatch.Wire = .completions, prior:String? = nil) -> AppModel {
             let vm = AppModel()
             vm.project = baseline; vm.docID = "agent-33"
             vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
@@ -148,15 +169,22 @@ extension StudioChatTests {
             vm.cloudBaseURL = "https://example.invalid/v1" + (wire == .responses ? "/responses" : "")
             vm.plannerKind = .cloud
             vm.animationAgentTestTransport = Agent33Transport.self
-            Agent33Transport.state = .init(beforeSend:{ turn in
-                check(vm.project == baseline && vm.pendingStudioReview == nil && !vm.history.canUndo &&
-                      vm.exportRequests.isEmpty,"Agent does not touch live canvas before tool turn \(turn)")
-            })
+            if let prior {
+                let destination = vm.taskDestination(.cloud)
+                vm.rememberTaskRequest(prior,result:.edited,destination:destination)
+                vm.rememberTaskRequest("文件 /local/PRIVATE_ATTACHMENT.png",result:.discussed,destination:destination)
+                vm.rememberTaskRequest("设备草稿保留红手套",result:.edited,destination:.device)
+                vm.rememberTaskRequest("另一账号使用紫手套",result:.edited,destination:.cloud(UUID()))
+                vm.chatMessages.append(.init(role:.assistant,text:"PRIVATE_ASSISTANT_TRANSCRIPT"))
+            }
+            intercept(vm,facts:prior.map{[$0]} ?? [],
+                      excluding:["PRIVATE_ATTACHMENT","另一账号使用紫手套","设备草稿保留红手套","PRIVATE_ASSISTANT_TRANSCRIPT"])
             return vm
         }
         defer { Agent33Transport.state = nil }
         for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
-            let vm = configured(wire)
+            let prior = "之前用柔和的暖色调"
+            let vm = configured(wire,prior:prior)
             await vm.sendChat(request)
             check(Agent33Transport.state?.index == 5 && Agent33Transport.state?.errors.isEmpty == true &&
                   Agent33Transport.state?.results.count == 4, "\(wire) exact AI tool wire: \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))")
@@ -171,8 +199,24 @@ extension StudioChatTests {
                 check(reopened == vm.project && pose.isVisible(vector) && vector.pivot == Vec2(64,48),
                       "\(wire) actual pose survives open")
             }
+            check(vm.chatBook.active.references.last?.fact.request == Agent33Transport.goal,
+                  "only the newly approved current request is remembered")
             vm.undo()
             check(vm.project == baseline,"\(wire) exact undo")
+            let previousTask = vm.activeChatSessionID
+            vm.history = History()
+            check(vm.newChatSession(),"new task before request")
+            intercept(vm,excluding:[prior,"PRIVATE_ASSISTANT_TRANSCRIPT"])
+            await vm.sendChat(request)
+            check(Agent33Transport.state?.index == 5 && Agent33Transport.state?.errors.isEmpty == true &&
+                  vm.project.layers.count == 1,"sibling task never inherits prior facts")
+            vm.undo(); vm.history = History()
+            check(vm.selectChatSession(previousTask),"return to original task")
+            vm.chatCloudScope = UUID()
+            intercept(vm,excluding:[prior,"PRIVATE_ASSISTANT_TRANSCRIPT"])
+            await vm.sendChat(request)
+            check(Agent33Transport.state?.index == 5 && Agent33Transport.state?.errors.isEmpty == true &&
+                  vm.project.layers.count == 1,"new cloud destination does not inherit old facts")
         }
 
         let drawer = configured()
@@ -180,7 +224,8 @@ extension StudioChatTests {
         check(drawer.project.layers.count == 1 && !drawer.isPlanning && !drawer.chatBusy &&
               Agent33Transport.state?.index == 5,"drawer planning lock is not a competing busy owner")
 
-        let preview = configured()
+        let preview = configured(prior:"预演前有不应传的旧目标")
+        intercept(preview,excluding:["预演前有不应传的旧目标"])
         await preview.sendChat("预演：" + request)
         check(preview.project == baseline && preview.history.undoStack.isEmpty &&
               preview.pendingStudioReview?.proposed.layers.count == 1,"preview stages without mutating")
@@ -209,6 +254,9 @@ extension StudioChatTests {
         let local = configured()
         await local.sendChat("只用本机，" + request)
         check(local.project == baseline && Agent33Transport.state?.index == 0,"explicit local-only gets no cloud transport")
+        let embeddedLocal = configured()
+        await embeddedLocal.sendChat(request + "，仅本机")
+        check(embeddedLocal.project == baseline && Agent33Transport.state?.index == 0,"embedded local-only modifier is kept")
         let stale = configured()
         Agent33Transport.state?.beforeSend = { turn in
             if turn == 3 { stale.filmInstallationInProgress = true }
