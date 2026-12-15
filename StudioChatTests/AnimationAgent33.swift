@@ -342,6 +342,39 @@ extension StudioChatTests {
         check(reader.read(try call("inspect_bone_pose",["target":"Follower","time":true]))["ok"] as? Bool == false,
               "reject boolean pose time")
         check(reader.draft == rig,"pose inspection does not edit")
+        do {
+            let drawing = VectorArt(shapes:[VectorShape(fillHex:"#00000000",strokeHex:"#FFDD44",strokeWidth:2,
+                                                        commands:Shapes.line(Vec2(20,20),Vec2(120,20)))])
+            var layer = Layer(name:"Controlled line",kind:.vector,art:drawing,pivot:drawing.bounds.center,bounds:drawing.bounds)
+            layer.anim.x.setKey(time:0,value:10)
+            rig.layers = [layer]
+            try rig.setSmartShape(layerID:layer.id,driver:controller.id,angle:60,indices:[1],deltas:[Vec2(0,40)])
+            let expectedGeometry = VectorPointPose(layer:rig.layers[0],pose:Pose(project:rig,time:0))!.canvas
+            var vectorReader = AnimationAgent.Stage(project:rig,goal:"检查驱动图形",at:0)
+            let request = try call("inspect_vector_pose",["target":"Controlled line","shape":0,"page":1,"time":0])
+            let receipt = vectorReader.read(request)
+            _ = try StudioToolSession.Exchange(call:request,output:receipt)
+            let controls = receipt["points"] as? [[String:Any]]
+            let end = expectedGeometry.shapes[0].commands[1].endPoint!
+            check(receipt["ok"] as? Bool == true && controls?.count == 2 &&
+                  controls?.last?["authored"] as? [Double] == [120,20] &&
+                  controls?.last?["stage"] as? [Double] == [end.x,end.y] &&
+                  end.y == 60,"actual smart-shape and layer transform readback")
+            var editedRig = rig
+            _ = try VectorAuthoring.apply(layerID:layer.id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&editedRig)
+            var afterSplit = AnimationAgent.Stage(project:editedRig,goal:"检查细分后图形",at:0)
+            let after = afterSplit.read(request)
+            let newPoints = after["points"] as? [[String:Any]]
+            check(after["total"] as? Int == 3 && newPoints?[1]["stage"] as? [Double] == [80,40] &&
+                  newPoints?.last?["stage"] as? [Double] == [end.x,end.y],
+                  "Agent can inspect a subdivided smart correction without baking")
+            for args in [["target":"Controlled line","shape":0,"page":2,"time":0],
+                         ["target":"Controlled line","shape":-1,"page":1,"time":0],
+                         ["target":"Controlled line","shape":0,"page":1,"time":true]] as [[String:Any]] {
+                check(vectorReader.read(try call("inspect_vector_pose",args))["ok"] as? Bool == false,"reject invalid vector pose query")
+            }
+            check(vectorReader.draft == rig && afterSplit.draft == editedRig,"vector inspection is read-only")
+        }
         var reel = testProject
         try reel.editFilmMaster { m in m.cuts = Array(repeating:.init(source:0,start:0,count:1,scene:"PrivateScene"),count:2048) }
         var masterReader = AnimationAgent.Stage(project:reel,goal:"检查母片",at:0)
