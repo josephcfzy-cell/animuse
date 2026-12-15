@@ -36,7 +36,7 @@ final class ButtonSweepUITests: XCTestCase {
         })
     }
 
-    func testChatLogButtons() { sweepScreen(screen: "log", hostBars: 1, extraSkip: ["关闭", "清空"]) }
+    func testChatLogButtons() { sweepScreen(screen: "log", hostBars: 0, extraSkip: ["关闭", "清空", "#chat.expanded.menu", "#chat.send", "#chat.mic", "#chat.attach"]) }
 
     func testAdvancedAIButtons() { sweepAdvanced("ai") }
     func testAdvancedLayersButtons() { sweepAdvanced("layers") }
@@ -175,17 +175,19 @@ final class ButtonSweepUITests: XCTestCase {
     func testReplyCardOpensTheLogAndClearEmptiesIt() {
         let app = launch("-ui-test-open", "log")
         XCTAssertTrue(app.staticTexts["挥挥手，然后跳两下"].waitForExistence(timeout: 10))
+        app.buttons["chat.expanded.menu"].tap()
         app.buttons["清空"].tap()
         let clear = app.alerts.buttons["清空本任务"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         app.alerts.buttons["取消"].tap()
         XCTAssertTrue(app.staticTexts["挥挥手，然后跳两下"].exists)
+        app.buttons["chat.expanded.menu"].tap()
         app.buttons["清空"].tap()
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
         XCTAssertTrue(becomesTrue { !app.staticTexts["挥挥手，然后跳两下"].exists }, "清空 empties the conversation")
         app.buttons["关闭"].tap()
-        XCTAssertTrue(becomesTrue { !app.navigationBars["对话记录"].exists }, "关闭 leaves the log")
+        XCTAssertTrue(becomesTrue { !app.staticTexts["chat.expanded.title"].exists }, "关闭 leaves the log")
     }
 
     func testSettingsOpenTourAndToolsDoNotReplaceChat() {

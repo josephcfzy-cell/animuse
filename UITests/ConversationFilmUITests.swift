@@ -36,6 +36,25 @@ final class ConversationFilmUITests: XCTestCase {
         XCTAssertTrue(element("chat.agent.player", in: app).waitForExistence(timeout: 15))
     }
 
+    func testExpandedConversationUsesTheSameComposer() {
+        let app = launch()
+        let expand = app.buttons["chat.expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 10))
+        expand.tap()
+        XCTAssertTrue(element("chat.expanded.title", in: app).waitForExistence(timeout: 5))
+        let input = element("chat.input", in: app)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chat.input").count, 1)
+        input.tap()
+        input.typeText("工具清单")
+        app.buttons["chat.send"].tap()
+        XCTAssertTrue(app.staticTexts["工具清单"].waitForExistence(timeout: 15))
+        XCTAssertTrue(element("chat.expanded.title", in: app).exists)
+        XCTAssertTrue(app.buttons["chat.send"].exists)
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertTrue(element("chat.canvas", in: app).exists)
+    }
+
     func testTaskSwitchKeepsDraftAndHistory() {
         let app = launch()
         let new = app.buttons["chat.task.new"], tasks = app.buttons["chat.tasks"]
