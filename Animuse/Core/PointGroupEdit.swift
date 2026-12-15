@@ -263,12 +263,11 @@ enum PointGroupEdit {
         return edited.count
     }
 
-    /// Transform complete selected shapes together around one common pivot.
-    /// Empty selection explicitly selects all. Preserve the original topology,
-    /// paint and existing shape keys, and validate before changing the document.
+    /// Transform complete selected shapes in one shared coordinate frame.
+    /// Perspective uses a single homography and an exact common subdivision
+    /// of the setup drawing and historical keys. No intermediate edit commits.
     private static func acrossShapes(layerID:UUID, shapes:[Int], operation:Operation,
                                      time:Double, keyed:Bool, in project:inout Project) throws -> Int {
-        guard case let .affine(scale,rotation,shear,offset,fixed) = operation else { throw Problem.parameters }
         guard let idx = project.layerIndex(layerID), project.layers[idx].kind == .vector,
               let base = project.layers[idx].art, !base.isEmpty else { throw Problem.selection }
         guard !project.linkedSceneList.contains(where: { $0.layers.values.contains(layerID) }) else { throw Problem.locked }
@@ -302,19 +301,51 @@ enum PointGroupEdit {
         guard let left = anchors.map(\.position.x).min(), let right = anchors.map(\.position.x).max(),
               let top = anchors.map(\.position.y).min(), let bottom = anchors.map(\.position.y).max()
         else { throw Problem.selection }
-        let pivot = fixed ?? Vec2((left+right)/2,(top+bottom)/2)
-        guard VectorPointAnimation.valid(pivot),VectorPointAnimation.valid(offset),
-              (0.01...20).contains(abs(scale.x)),(0.01...20).contains(abs(scale.y)),
-              abs(rotation) <= 3600, abs(shear.x) <= 10, abs(shear.y) <= 10,
-              abs(1-shear.x*shear.y) >= 1e-6 else { throw Problem.parameters }
-        let skew = AffineTransform(a:1,b:shear.y,c:shear.x,d:1,tx:0,ty:0)
-        let matrix = AffineTransform.translation(pivot+offset) *
-            AffineTransform.rotation(radians:rotation*Angle.deg2rad) * skew *
-            AffineTransform.scale(scale.x,scale.y) * AffineTransform.translation(-pivot)
+        let transform: (Vec2) throws -> Vec2
+        var refinements = [Int:[Int:[Piece]]]()
+        switch operation {
+        case let .affine(scale,rotation,shear,offset,fixed):
+            let pivot = fixed ?? Vec2((left+right)/2,(top+bottom)/2)
+            guard VectorPointAnimation.valid(pivot),VectorPointAnimation.valid(offset),
+                  (0.01...20).contains(abs(scale.x)),(0.01...20).contains(abs(scale.y)),
+                  abs(rotation) <= 3600, abs(shear.x) <= 10, abs(shear.y) <= 10,
+                  abs(1-shear.x*shear.y) >= 1e-6 else { throw Problem.parameters }
+            let skew = AffineTransform(a:1,b:shear.y,c:shear.x,d:1,tx:0,ty:0)
+            let matrix = AffineTransform.translation(pivot+offset) *
+                AffineTransform.rotation(radians:rotation*Angle.deg2rad) * skew *
+                AffineTransform.scale(scale.x,scale.y) * AffineTransform.translation(-pivot)
+            transform = matrix.apply
+        case .perspective(let corners):
+            guard right-left > 1e-4,bottom-top > 1e-4 else { throw Problem.perspective }
+            let map = try Quad(corners)
+            func unit(_ point:Vec2) -> Vec2 {
+                Vec2((point.x-left)/(right-left),(point.y-top)/(bottom-top))
+            }
+            transform = { try map.project(unit($0)) }
+            // Every selected curve uses the SAME source bounds; separate
+            // per-shape homographies would destroy their relative position.
+            for i in selected.sorted() {
+                let commands = current.shapes[i].commands
+                var edits = [Int:[Piece]]()
+                for j in commands.indices where j > 0 {
+                    guard let source = cubic(commands,j) else { continue }
+                    let uv = source.map(unit)
+                    let weights = uv.map { 1 + map.g*$0.x + map.h*$0.y }
+                    if weights.dropFirst().allSatisfy({ $0 == weights[0] }) { continue }
+                    if case .quad = commands[j] { budget -= 1 }
+                    guard budget >= 0 else { throw Problem.precision }
+                    var pieces = [Piece]()
+                    try map.fit(uv,from:0,to:1,depth:0,budget:&budget,into:&pieces)
+                    edits[j] = pieces
+                }
+                if !edits.isEmpty { refinements[i] = edits }
+            }
+        default: throw Problem.parameters
+        }
         var changed = Set<PointRef>()
         let positions = try points.map { pt -> Vec2 in
             guard selected.contains(pt.ref.shape) else { return pt.position }
-            let next = matrix.apply(pt.position)
+            let next = try transform(pt.position)
             guard VectorPointAnimation.valid(next) else { throw Problem.parameters }
             if next != pt.position {
                 let owner = pt.ref.command - (pt.ref.role == .controlOut ? 1 : 0)
@@ -322,8 +353,51 @@ enum PointGroupEdit {
             }
             return next
         }
+        for (shape,edits) in refinements {
+            for j in edits.keys {
+                changed.insert(PointRef(shape:shape,command:j-1,role:.anchor))
+                changed.insert(PointRef(shape:shape,command:j,role:.anchor))
+            }
+        }
         guard !changed.isEmpty else { return 0 }
-        guard let replacement = current.replacingPositions(positions) else { throw VectorPointError.topology }
+        guard var replacement = current.replacingPositions(positions) else { throw VectorPointError.topology }
+        if !refinements.isEmpty {
+            func refineAll(_ art:VectorArt,projected:Bool) throws -> VectorArt {
+                var result = art
+                for shape in refinements.keys.sorted() {
+                    if let edits = refinements[shape] {
+                        result = try refined(result,shape:shape,by:edits,projected:projected)
+                    }
+                }
+                return result
+            }
+            replacement = try refineAll(replacement,projected:true)
+            if replacement.pointTopology != base.pointTopology {
+                guard layer.smartShapes?.isEmpty != false, layer.pointAnimation?.clothLayout == nil,
+                      layer.weightOverrides?.isEmpty != false else { throw Problem.refinement }
+                if keyed {
+                    let source = try refineAll(base,projected:false)
+                    if let previous = layer.pointAnimation {
+                        try previous.validate(for:base)
+                        let slots = PointEditing.points(in:source).count
+                        let extra = previous.key(at:time) == nil ? 1 : 0
+                        guard slots > 0, previous.keys.count + extra <= 1_000_000 / slots else { throw VectorPointError.limit }
+                        var track = VectorPointAnimation(art:source)
+                        for var key in previous.keys {
+                            guard let pose = base.replacingPositions(key.positions) else { throw VectorPointError.topology }
+                            let exact = try refineAll(pose,projected:false)
+                            key.positions = PointEditing.points(in:exact).map(\.position)
+                            track.keys.append(key)
+                        }
+                        try track.validate(for:source)
+                        layer.pointAnimation = track
+                    }
+                    layer.art = source
+                }
+            }
+        }
+        // All selected welded anchors use one map. No per-shape propagation
+        // that could project an already transformed shared anchor a second time.
         try replacement.validateLiquidShapes()
         if keyed {
             let old = layer.pointAnimation?.key(at:time)

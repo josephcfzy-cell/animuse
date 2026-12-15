@@ -101,7 +101,7 @@ struct PointGroupSheet: View {
     @ViewBuilder private func pointTransform(_ art: VectorArt) -> some View {
         Section {
             Picker("方式", selection: $kind) {
-                ForEach(shape == -1 ? [.affine] : Kind.allCases, id: \.self) { t in Text(t.rawValue).tag(t) }
+                ForEach(shape == -1 ? [.affine,.perspective] : Kind.allCases, id: \.self) { t in Text(t.rawValue).tag(t) }
             }
             .onChange(of: kind) { _, mode in
                 if mode == .recover { keyed = true }
@@ -139,7 +139,7 @@ struct PointGroupSheet: View {
             }
         } footer: {
             if kind == .perspective {
-                Text("整段入选的曲线按局部误差 ≤0.02 像素自适应细分；旧形状帧同步精确分割，节点编号可能改变。")
+                Text("选定形状共享同一透视四边形。整段入选的曲线按局部误差 ≤0.02 像素自适应细分；旧形状帧同步精确分割，节点编号可能改变。")
             } else if kind == .noise {
                 Text("相同种子和节点编号可复现偏移。相连手柄跟随各自的锚点。")
             } else if kind == .affine {

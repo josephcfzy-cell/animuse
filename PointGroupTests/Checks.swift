@@ -87,6 +87,26 @@ reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[0,0],op
 reject { _ = try PointGroupEdit.apply(layerID:layer.id,shape:-1,anchors:[999],operation:groupOp,time:1,keyed:true,in:&multi) }
 check(multi == groupSaved)
 check(try ProjectFile.decode(JSONEncoder().encode(multi)) == multi)
+// A single non-affine homography across two separated outlines. The third
+// shape is untouched, while original curves and historical keys are refined.
+var perspectiveGroup = project
+let groupCorners = [Vec2(30,30),Vec2(400,50),Vec2(350,200),Vec2(60,180)]
+let groupPerspective = PointGroupEdit.Operation.perspective(corners:groupCorners)
+let layerID = layer.id
+check(try PointGroupEdit.apply(layerID:layerID,shape:-1,anchors:[0,1],operation:groupPerspective,time:1,keyed:true,in:&perspectiveGroup) > 0)
+let groupLayer = perspectiveGroup.layer(layerID)!
+let projectedGroup = groupLayer.vectorArt(at:1)!
+check(projectedGroup.shapes[2] == witness)
+check(projectedGroup.shapes[1].commands.count > outline.commands.count)
+check(groupLayer.pointAnimation?.keys.count == 2)
+check(groupLayer.pointAnimation?.keys.allSatisfy { $0.positions.count == PointEditing.points(in:groupLayer.art!).count } == true)
+let groupBefore = groupLayer.vectorArt(at:0)!
+equal(pos(groupBefore,0,0),pos(art,0,0))
+check(groupBefore.shapes[2] == witness)
+let perspectiveSaved = perspectiveGroup
+reject { _ = try PointGroupEdit.apply(layerID:layerID,shape:-1,anchors:[0,1],operation:.perspective(corners:[groupCorners[0],groupCorners[2],groupCorners[1],groupCorners[3]]),time:1,keyed:true,in:&perspectiveGroup) }
+check(perspectiveGroup == perspectiveSaved)
+check(try ProjectFile.decode(JSONEncoder().encode(perspectiveGroup)) == perspectiveGroup)
 let out = URL(fileURLWithPath: CommandLine.arguments[1],isDirectory:true)
 try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
 let pack = out.appendingPathComponent("Point-Group.animuse-pack")
