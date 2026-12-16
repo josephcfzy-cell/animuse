@@ -314,6 +314,44 @@ enum FilmAgentTests {
         p.layers = [actor]
         try DirectorStage.validateShotPresence(cuts:[0..<24],members:[[actor]],required:[[0]],project:p)
         check(true,"every-frame presence accepts a visible actor")
+        // Layer coordinates remain unchanged; only evaluated skeletal art moves.
+        var skinned = p
+        var bone = Bone(name:"PresenceBone",head:bounds.center,length:40)
+        for (frame,x) in [(0,0.0),(4,0.0),(5,600.0),(6,0.0),(23,0.0)] {
+            bone.anim.x.setKey(time:p.frameClock.seconds(frame),value:x)
+        }
+        var bound = actor
+        bound.bindingMode = .rigid; bound.boundBoneIDs = [bone.id]
+        skinned.bones = [bone]; skinned.layers = [bound]
+        let before = EvaluatedFraming.bounds(bound.id,pose:Pose(project:skinned,time:p.frameClock.seconds(4)))
+        let after = EvaluatedFraming.bounds(bound.id,pose:Pose(project:skinned,time:p.frameClock.seconds(5)))
+        check(before != nil && after != nil && (after?.minX ?? 0) > (before?.minX ?? 0)+500,
+              "evaluated geometry tracks bone-only displacement")
+        do {
+            try DirectorStage.validateShotPresence(cuts:[0..<24],members:[[bound]],required:[[0]],project:skinned)
+            fatalError("accepted an out-of-frame skinned actor")
+        } catch {
+            check(error.localizedDescription.contains("第 5 帧"),"director sees evaluated skeletal excursion")
+        }
+        // Rest mouth is inside a close-up, but the evaluated open cel is not.
+        var dialogue = p
+        let mouthBounds = Rect(minX:300,minY:100,maxX:330,maxY:120)
+        var closed = DirectorStage.vector("Closed",[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(mouthBounds))],1)
+        var open = DirectorStage.vector("Open",[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(mouthBounds))],2)
+        var mouth = Layer(name:"Mouth",kind:.switchLayer,childIDs:[closed.id,open.id])
+        closed.parentID = mouth.id; open.parentID = mouth.id
+        mouth.anim.switchIndex.setKey(time:0,value:1)
+        var mouthBone = Bone(name:"MouthBone",head:mouthBounds.center,length:20)
+        mouthBone.anim.x.setKey(time:0,value:80)
+        open.bindingMode = .rigid; open.boundBoneIDs = [mouthBone.id]
+        dialogue.layers = [mouth,closed,open]; dialogue.bones = [mouthBone]
+        dialogue.camera.zoom.setKey(time:0,value:2)
+        let speech = FilmAgentStory.Phonation(target:mouth.id,frame:0,levels:[1])
+        let widened = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&dialogue)
+        check(widened == [0] && dialogue.camera.zoom.value(at:0) == 1,
+              "speech reframing uses skinned open-mouth geometry")
+        check(dialogue.layers == [mouth,closed,open] && dialogue.bones == [mouthBone],
+              "speech geometry repair preserves authored rig and mouth cels")
         let original = p
         let invalid = FilmAgentStory.Phonation(target:actor.id,frame:0,levels:[-1])
         do {

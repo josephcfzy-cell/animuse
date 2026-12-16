@@ -994,7 +994,7 @@ enum DirectorStage {
     }
 
     /// Scan every existing picture frame, not only the first/middle/last.
-    /// This is a drawable rest-box presence check, not a pixel/silhouette audit.
+    /// This is an evaluated drawable presence check, not a pixel/silhouette audit.
     static func validateShotPresence(cuts:[Range<Int>],members:[[Layer]],required:[[Int]],project p:Project) throws {
         let clock = p.frameClock
         guard let total = clock.count(seconds:p.duration), total > 0, total <= 1440,
@@ -1004,6 +1004,10 @@ enum DirectorStage {
               required.allSatisfy({ !$0.isEmpty && $0.allSatisfy { members.indices.contains($0) } }),
               p.canvasWidth.isFinite,p.canvasHeight.isFinite,p.canvasWidth > 0,p.canvasHeight > 0
         else { throw DirectionFailure("无法检查完整分镜画格或角色清单。") }
+        let resolved = try EvaluatedFraming.members(in:p)
+        guard members.allSatisfy({ !$0.isEmpty && $0.allSatisfy { resolved[$0.id] != nil } }) else {
+            throw DirectionFailure("角色清单包含无效或缺失图层。")
+        }
         var seen = Set<Int>()
         for (k,cut) in cuts.enumerated() {
             for frame in cut {
@@ -1015,18 +1019,22 @@ enum DirectorStage {
                 }
                 let w = p.canvasWidth/(2*z), h = p.canvasHeight/(2*z)
                 for i in required[k] {
+                    var unavailable = false
                     let visible = members[i].contains { layer in
-                        guard pose.isVisible(layer), let m = pose.layerTransform[layer.id] else { return false }
-                        let b = layer.bounds
-                        guard !b.isEmpty else { return false }
-                        let points = [Vec2(b.minX,b.minY),Vec2(b.minX,b.maxY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY)].map { m.apply($0) }
-                        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
-                        let box = Rect.bounding(points:points)
+                        guard let receiver = resolved[layer.id],pose.isVisible(receiver) else { return false }
+                        guard let box = EvaluatedFraming.bounds(layer.id,pose:pose) else {
+                            unavailable = true; return false
+                        }
                         let dx = min(c.x+w,box.maxX)-max(c.x-w,box.minX)
                         let dy = min(c.y+h,box.maxY)-max(c.y-h,box.minY)
                         return dx > 8 && dy > 8
                     }
-                    guard visible else { throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧角色 \(i+1) 不在画面，请调整落点、景别或素材。") }
+                    guard visible else {
+                        if unavailable {
+                            throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧角色 \(i+1) 的入镜几何无法核对，请检查素材。")
+                        }
+                        throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧角色 \(i+1) 不在画面，请调整落点、景别或素材。")
+                    }
                     seen.insert(i)
                 }
             }

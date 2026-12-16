@@ -776,6 +776,7 @@ enum FilmAgentStory {
               }) else { throw invalid }
         let shots = zip(cuts,cuts.dropFirst()).map { $0..<$1 }
         func scan(_ takes: [Phonation], project: Project) throws -> Set<Int> {
+            let resolved = try EvaluatedFraming.members(in:project)
             var bad = Set<Int>()
             for take in takes {
                 guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
@@ -786,16 +787,13 @@ enum FilmAgentStory {
                     let pose = Pose(project:project,time:clock.seconds(frame))
                     guard let active = pose.activeSwitchChild(mouth),
                           active.id == mouth.childIDs[min(value,mouth.childIDs.count-1)],
-                          pose.isVisible(active), let m = pose.layerTransform[active.id] else { throw invalid }
+                          let receiver = resolved[active.id],pose.isVisible(receiver) else { throw invalid }
                     if overlap.excusesCamera(take.target,frame:frame) { continue }
-                    let b = active.bounds
-                    let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
-                        .map { m.apply($0) }
                     let z = pose.camera.zoom, center = pose.camera.center
-                    guard pose.depthPlanes == nil,z.isFinite,z > 0,center.x.isFinite,center.y.isFinite,
-                          !b.isEmpty,points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { throw outside }
+                    guard z.isFinite,z > 0,center.x.isFinite,center.y.isFinite,
+                          let b = EvaluatedFraming.bounds(active.id,pose:pose) else { throw outside }
                     let limit = Rect(minX:center.x-w/z,minY:center.y-h/z,maxX:center.x+w/z,maxY:center.y+h/z)
-                    if points.contains(where:{ !limit.contains($0) }) { bad.insert(shot) }
+                    if !limit.contains(Vec2(b.minX,b.minY)) || !limit.contains(Vec2(b.maxX,b.maxY)) { bad.insert(shot) }
                 }
             }
             return bad
