@@ -994,8 +994,13 @@ enum MatteRevisionFixture {
 enum PupilPlateRegistrationFixture {
     static let target = PupilGrowFixture.growTarget
     static let source = PupilPNGFixture.name
-    static let command = "蒙版胶片 远处红幕 磨砂胶片 旋转270度 正常"
-    static let wire = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"磨砂胶片","shape":"plate","rotate":270,"hint":"normal"}"#
+    static func command(angle:Int,mirror:Bool) -> String {
+        "蒙版胶片 \(target) \(source) 旋转\(angle)度 \(mirror ? "镜像" : "正常")"
+    }
+
+    static func wire(angle:Int,mirror:Bool) -> String {
+        #"{"preset":"mask_stack","target":"\#(target)","switchTo":"\#(source)","shape":"plate","rotate":\#(angle),"hint":"\#(mirror ? "mirror" : "normal")"}"#
+    }
 
     static func base() throws -> Project {
         var p = try PupilPNGFixture.base()

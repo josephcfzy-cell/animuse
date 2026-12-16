@@ -602,3 +602,57 @@ do {
     check(b.count == 44+rendered.spec.samples(91)*4 && a[44..<first] == b[44..<first],"old prefix audio unchanged")
     print("PASS master insert span: \(assertions-begin) checks; exact linked source range, old prefix and shifted suffix, archived.")
 }
+
+do {
+    let begin = assertions
+    var draft = again
+    try draft.masterLift(36..<52)
+    let old = again.filmMaster!, m = draft.filmMaster!
+    check(m.frames == 75 && m.cuts.map(\.count) == [22,9,5,16,7,16] && m.sources.dropLast().elementsEqual(old.sources))
+    let asset = m.sources.last!, gap = m.cuts[3]
+    check(try FilmMaster.liftGap(in:again) == FilmMaster.liftGap(in:again))
+    check(FilmMaster.isLiftGap(asset,in:draft) && !asset.hasAudio && .zero == gap.gain &&
+          gap.start == 0 && gap.lead == 0 && gap.tail == 0 && gap.fadeIn == 0 && gap.fadeOut == 0)
+    for frame in 0..<75 {
+        let a = old.index(at:frame)!, b = m.index(at:frame)!
+        if (36..<52).contains(frame) { check(b.source == 3 && b.frame == frame-36) }
+        else { check(a.source == b.source && a.frame == b.frame) }
+    }
+    let exact = draft
+    reject { try draft.masterLift(36..<52) }
+    reject { try FilmMasterMedia.add(green,to:&draft,replacing:3) }
+    reject { try draft.masterDropSource(3) }
+    check(draft == exact)
+    var againGap = draft
+    try againGap.masterLift(9..<10)
+    check(againGap.filmMaster?.sources.count == 3 && againGap.filmMaster?.sources.last == asset)
+    for range in [41..<52,36..<45,43..<52,0..<0,74..<76] {
+        var unchanged = again
+        reject { try unchanged.masterLift(range) }
+        check(unchanged == again)
+    }
+    try ProjectPack.save(draft,audioURL:url("cue.wav"),to:url("Lift.animuse-pack"))
+    check(try ProjectPack.load(data("Lift.animuse-pack")).0 == draft)
+    let final = try plan(draft)
+    try FilmMasterMedia.mix(final,pcm:pcm,to:url("Lift.wav"))
+    let a = try data("Mixed.wav"), b = try data("Lift.wav")
+    let lo = 44+final.spec.samples(36)*4, hi = 44+final.spec.samples(52)*4
+    check(a.count == b.count && a.prefix(lo) == b.prefix(lo) && a.suffix(a.count-hi) == b.suffix(b.count-hi) &&
+          b[lo..<hi].allSatisfy { $0 == 0 })
+    print("PASS master lift: \(assertions-begin) checks; immutable reusable black source, unchanged outside, all selected audio silent.")
+}
+
+do {
+    // The legacy writer must emit the same local records, CRCs, directory
+    // and footer after sharing those encoders with in-memory project leaves.
+    let date = Calendar(identifier:.gregorian).date(from:DateComponents(year:2000,month:1,day:2,hour:3,minute:4,second:6))!
+    let blob = Data((0..<257).map { UInt8($0 % 251) })
+    let source = url("known-stream.bin")
+    try blob.write(to:source)
+    let zip = try ZipWriter(url:url("LegacyZipFixture.zip"))
+    try zip.add(name:"drawing.txt",data:Data("Animuse 测试".utf8),date:date)
+    try zip.add(name:"stream.bin",streaming:source,date:date)
+    try zip.finish()
+    let entries = try ZipReader.read(data("LegacyZipFixture.zip"))
+    check(entries.count == 2 && entries[0].data == Data("Animuse 测试".utf8) && entries[1].data == blob)
+}

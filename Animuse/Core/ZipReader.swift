@@ -409,3 +409,66 @@ extension Project {
         try editFilmMaster { $0.cuts = left + [inserted] + right }
     }
 }
+
+
+extension FilmMaster {
+    static let liftGapName = "黑场（静音）"
+
+    private static func gapProject(in host:Project) throws -> Project {
+        var blank = Project(name:liftGapName)
+        blank.canvasWidth = host.canvasWidth; blank.canvasHeight = host.canvasHeight
+        try blank.setFrameRate(numerator:host.frameClock.numerator,denominator:host.frameClock.denominator)
+        blank.duration = 3600
+        blank.transparentBackground = false; blank.backgroundHex = "#000000"
+        return blank
+    }
+
+    static func isLiftGap(_ source:Source,in host:Project) -> Bool {
+        guard source.name == liftGapName, !source.hasAudio, source.pack.count <= 16_512,
+              let expected = try? gapProject(in:host),
+              let (actual,sound) = try? unpack(source.pack,in:host), sound == nil,
+              let frames = try? sourceFrames(actual), frames == source.frames else { return false }
+        return actual == expected
+    }
+
+    static func liftGap(in host:Project) throws -> Source {
+        let blank = try gapProject(in:host)
+        try ProjectFile.validate(blank)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let pack = try ZipWriter.projectLeaf(encoder.encode(blank))
+        return Source(name:liftGapName,frames:try sourceFrames(blank),hasAudio:false,pack:pack)
+    }
+}
+
+extension Project {
+    /// Lift removes content but never time. The visible/audible gap is
+    /// represented as an ordinary frozen black shot, not source 0 or an
+    /// out-of-bounds/sentinel range. Older project readers see valid EDLs.
+    mutating func masterLift(_ range:Range<Int>) throws {
+        guard let old = filmMaster, !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= old.frames, let first = old.index(at:range.lowerBound)
+        else { throw FilmMaster.Problem.range }
+        try old.validate(in:self)
+        var draft = self
+        if range.count < old.frames { try draft.masterExtract(range) }
+        try draft.editFilmMaster { m in
+            let id: Int
+            if let existing = m.sources.firstIndex(where:{ FilmMaster.isLiftGap($0,in:self) }) { id = existing+1 }
+            else {
+                m.sources.append(try FilmMaster.liftGap(in:self))
+                id = m.sources.count
+            }
+            var blank = FilmMaster.Cut(source:id,start:0,count:range.count,scene:old.cuts[first.cut].scene)
+            blank.gain = 0
+            if range.count == old.frames { m.cuts = [blank]; return }
+            var cursor = 0, slot = 0
+            while slot < m.cuts.count && cursor < range.lowerBound { cursor += m.cuts[slot].count; slot += 1 }
+            guard cursor == range.lowerBound else { throw FilmMaster.Problem.range }
+            m.cuts.insert(blank,at:slot)
+        }
+        guard draft.filmMaster?.frames == old.frames else { throw FilmMaster.Problem.range }
+        guard draft != self else { throw FilmMaster.Problem.noChange }
+        self = draft
+    }
+}

@@ -18,9 +18,11 @@ enum FilmMasterMedia {
         let label = String(shot.name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(50))
         let source = FilmMaster.Source(name:FilmMaster.nameOK(label) ? label : "镜头源 \(slot)",
                                        frames:try FilmMaster.sourceFrames(shot),hasAudio:shot.audio != nil,pack:data)
+        let host = p
         try p.editFilmMaster { m in
             if index != nil {
-                guard slot > 0, slot <= m.sources.count else { throw Problem.source }
+                guard slot > 0, slot <= m.sources.count,
+                      !FilmMaster.isLiftGap(m.sources[slot-1],in:host) else { throw Problem.source }
                 if m.cuts.contains(where:{ $0.soundTake?.source == slot }) {
                     let capacity = try FilmMaster.audibleFrames(shot)
                     for i in m.cuts.indices where m.cuts[i].soundTake?.source == slot {

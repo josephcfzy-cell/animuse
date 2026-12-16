@@ -84,6 +84,11 @@ struct StudioReview: Identifiable {
               let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
         return (before,after)
     }
+    var masterLiftRange: Range<Int>? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterLift.id,
+              StudioMasterLift().valid(a) else { return nil }
+        return Int(a.from)..<(Int(a.to)+1)
+    }
     var masterInsertedSpan: Range<Int>? {
         guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterInsertSpan.id,
               StudioMasterInsertSpan().valid(a) else { return nil }
@@ -118,6 +123,7 @@ struct StudioReview: Identifiable {
         return (before,after)
     }
     var initialTime: Double {
+        if let lift = masterLiftRange { return proposed.frameClock.seconds(lift.lowerBound+(lift.count-1)/2) }
         if let inserted = masterInsertedSpan {
             return proposed.frameClock.seconds(inserted.lowerBound+(inserted.count-1)/2)
         }

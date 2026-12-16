@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate independent EDL fixtures, then check every display frame and sample."""
 from pathlib import Path
-import sys, json, subprocess, array, os, math, zipfile, io, wave
+import sys, json, subprocess, array, os, math, zipfile, io, wave, struct, zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / 'ReelRenderTests'))
 import verify as base
 
@@ -39,8 +39,30 @@ def reference_pcm(root):
     base.check(max_delta<=1,'PCM routing or envelope error')
     return mix, max_delta
 
+def verify_legacy_zip(root):
+    """Recreate the pre-lift stored writer byte-for-byte independently."""
+    local, directory = bytearray(), bytearray()
+    entries = [(b'drawing.txt', "Animuse 测试".encode()),(b'stream.bin',bytes(i%251 for i in range(257)))]
+    time = (3<<11)+(4<<5)+3
+    date = (20<<9)+(1<<5)+2
+    for name,data in entries:
+        crc = zlib.crc32(data)
+        directory += struct.pack("<IHHHHHHIIIHHHHHII",0x02014b50,20,20,0x800,0,0,0x21,
+                                 crc,len(data),len(data),len(name),0,0,0,0,0,len(local))+name
+        local += struct.pack("<IHHHHHIIIHH",0x04034b50,20,0x800,0,time,date,
+                             crc,len(data),len(data),len(name),0)+name+data
+    footer = struct.pack("<IHHHHIIH",0x06054b50,0,0,2,2,len(directory),len(local),0)
+    expected = local+directory+footer
+    proof = (root/'LegacyZipFixture.zip').read_bytes()
+    base.check(proof == expected, 'legacy in-memory/streaming ZIP CRC, local headers, offsets and footer changed')
+    with zipfile.ZipFile(io.BytesIO(proof)) as z:
+        base.check(z.namelist() == [n.decode() for n,d in entries] and all(z.read(n.decode())==d for n,d in entries),
+                   'legacy ZIP fails independent standard reader')
+    return len(proof)
+
 def prove(tool,root):
     base.check(not (root/'run').exists(),'choose empty scratch')
+    legacy_zip_bytes=verify_legacy_zip(root)
     def invoke(label,source="Master",options=(),ok=True):
         out=root/label
         cmd=[str(tool),'--master','--output',str(out),*options,str(root/(source+'.animuse-pack'))]
@@ -399,6 +421,39 @@ def prove(tool,root):
     insert_span_audio=base.pcm(insert_span,len(insert_span_pcm)//2)
     insert_span_corr=[base.correlation(insert_span_audio[i::2],insert_span_pcm[i::2]) for i in [0,1]]
     base.check(min(insert_span_corr)>.995,('insert_span AAC after inserting staged range',insert_span_corr))
+    lift,lift_rows=invoke('lift',source='Lift')
+    base.check([x['frame'] for x in lift_rows[:-1]] == [0,22,31,36,52,59],'lift fixed master addresses')
+    base.check([x['source'] for x in lift_rows[:-1]] == [0,2,2,3,1,0],'lift only authored black candidate')
+    base.check([x['sourceFrame'] for x in lift_rows[:-1]] == [4,11,20,0,19,34],'lift source phase')
+    base.check(base.timing(lift,75,29)==(w,h),'lift preserves total duration')
+    decoded_lift=base.decode(lift,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    lift_errors=[]
+    black_peak=0
+    for j,(source,local) in enumerate([(src,k) for src,lo,n in [(0,4,22),(2,11,9),(2,20,5),(3,0,16),(1,19,7),(0,34,16)]
+                                       for k in range(lo,lo+n)]):
+        at=j*w*h*3
+        if source==3:
+            black_peak=max(black_peak,max(decoded_lift[at:at+w*h*3]))
+            continue
+        rgb=decoded_lift[at:at+3]
+        base.check(rgb[source]>max(rgb[(source+1)%3],rgb[(source+2)%3])+45,('unchanged lift neighbor source',j))
+        row=decoded_lift[at+(h//2)*w*3:at+(h//2+1)*w*3]
+        stamp=[x for x in range(w) if min(row[x*3:x*3+3])>210]
+        base.check(len(stamp)>6,('lift neighbor stamp',j))
+        lift_errors.append(abs(sum(stamp)/len(stamp)+.5-(20+(w-40)*local/63)))
+    base.check(black_peak<=2 and max(lift_errors)<2.0,('lift black/unchanged source phase',black_peak,max(lift_errors)))
+    lift_pcm=array.array('h')
+    with wave.open(str(root/'Lift.wav'),'rb') as snd:
+        lift_pcm.frombytes(snd.readframes(f(75)))
+    if sys.byteorder != 'little': lift_pcm.byteswap()
+    lo,hi=f(36),f(52)
+    base.check(len(lift_pcm)==len(mix) and lift_pcm[:2*lo]==mix[:2*lo] and lift_pcm[2*hi:]==mix[2*hi:]
+                and not any(lift_pcm[2*lo:2*hi]),'lift only mutes the exact PCM interval')
+    lifted_aac=base.pcm(lift,f(75))
+    lift_corr=[base.correlation(lifted_aac[i::2],lift_pcm[i::2]) for i in [0,1]]
+    base.check(min(lift_corr)>.995,'lift decoded AAC correctness')
+    gap_silence=base.rms(lifted_aac[2*(lo+1024):2*(hi-1024)])
+    base.check(gap_silence<2,('lift decoded audio interior not silent',gap_silence))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -428,7 +483,10 @@ def prove(tool,root):
                 relocateFrames=75,relocateMarkerErrorPx=round(max(relocate_errors),4),relocatePCMMaxDelta=relocate_peak,
                 relocateAACCorrelation=[round(x,6) for x in relocate_corr],insertSpanCutFrames=[0,22,31,36,52,57,75],
                 insertSpanFrames=91,insertSpanMarkerErrorPx=round(max(insert_span_errors),4),insertSpanPCMMaxDelta=insert_span_peak,
-                insertSpanAACCorrelation=[round(x,6) for x in insert_span_corr],videoSHA256=base.sha(movie),
+                insertSpanAACCorrelation=[round(x,6) for x in insert_span_corr],liftFrames=75,liftBlackFrames=16,
+                liftBlackPeak=black_peak,liftMarkerErrorPx=round(max(lift_errors),4),
+                liftSilentPCMFrames=hi-lo,liftAACGapRMS=round(gap_silence,4),
+                liftAACCorrelation=[round(x,6) for x in lift_corr],legacyZipExactBytes=legacy_zip_bytes,videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

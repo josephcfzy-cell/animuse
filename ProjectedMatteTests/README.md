@@ -141,9 +141,9 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
 
 逐眼读回完整原栈、只改权重、只改顺序三个工程及两份可选的 Agent 工程。独立公式单独计算加减的先后及 0.24 权重；每个新项目必须保留未受影响的真实像素并在相应区域产生变化。Agent 必须检查前后两页，错误来源、错时间、整栈重写和漏掉权重均不可提交。
 
-### 隐藏 PNG 胶片的直角配准
+### 隐藏 PNG 胶片的固定直角与镜像配准
 
     ANIMUSE_PLATE_REGISTER_AGENT="$root/chat" bash StudioChatTests/run.sh
     python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plate-registration" --registration "$root/chat"
 
-独立像素参考在每只眼和快门子帧，反解固定旋转、原枢轴和单独透明度，再取九点最大值。检测错误枢轴及忽略平移关键帧的反例。读取实际 TIFF 以及可选的 Agent 草案，验证旧来源与文件的完整性不被修改。CRC 正确但不能解码的转动胶片仍不得发布。
+独立像素参考在每只眼和快门子帧，反解固定旋转、源 X 镜像、原枢轴和单独透明度，再取九点最大值。比较原始、仅 270°、仅镜像、镜像后再转 270° 四套真实 TIFF。检测镜像顺序颠倒、镜像被忽略、枢轴误用和忽略平移关键帧的反例。可选的三个 Agent 草案必须逐像素匹配原生 TIFF。CRC 正确但不能解码的镜像胶片仍不得发布。

@@ -719,6 +719,7 @@ enum AnimationAgent {
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
         schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
+        schema("inspect_master_lift","Check an inclusive master span for lift without ripple. Return whether the same span now resolves to a generated black silent slot and show both outside A/V addresses.",["first":["type":"integer"],"last":["type":"integer"]]),
         schema("inspect_master_insert_span","Check exact original master anchor plus linked staged sound/picture source range. first and last are inclusive SOURCE frames. Read with identical arguments before and after.",["before":["type":"integer"],"source":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"]]),
         schema("inspect_master_relocate","Test all three protected master boundaries and report numeric source ranges. Use FIRST/LAST inclusive and LANDING on the original clock both times.",["first":["type":"integer"],"last":["type":"integer"],"landing":["type":"integer"]]),
         schema("inspect_master_overwrite","Inspect exact original master range plus staged linked sound-and-picture source. Return only numeric source addresses and protected handle status.",["first":["type":"integer"],"last":["type":"integer"],"source":["type":"integer"],"start":["type":"integer"]]),
@@ -744,6 +745,7 @@ enum AnimationAgent {
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重, 蒙版顺序 or 蒙版胶片 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
+    For master_lift use matching inspect_master_lift(first,last) before and after. Verify a black/silent slot and both outside addresses at the same total master length.
     For master_insert_span preflight inspect_master_insert_span at the original anchor. Read it again with the same before/source/first/last. Verify linked source addresses, complete suffix advance and exact new reel length.
     For master_relocate read inspect_master_relocate with matching FIRST, LAST, and original LANDING before and after. Verify the moved window's exact phase and total length.
     For master_overwrite read inspect_master_overwrite with matching first/last and source/start before and after. Check both selected sound and picture, duration and unchanged outer addresses.
@@ -764,7 +766,7 @@ enum AnimationAgent {
     For exact 时间块 visibility keys, apply only the stated layer, operation and frame in order. Read the returned verify_with_inspect_track (layer visibility) before the next edit or finish; the saved eye, opacity and ancestor visibility are independent.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
     For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
-    For 复制角色实例表演, 移植角色实例轴 or 粘贴实例阶跃 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig. Require verified=true before finish.
+    For 复制角色实例表演, 移植角色实例轴, 粘贴实例阶跃 or 粘贴实例节点段 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig. Require verified=true before finish.
     For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
@@ -1059,6 +1061,11 @@ enum AnimationAgent {
                    (call.name != "inspect_master_sound_take" || output["candidate_has_audio"] as? Bool == true),
                    let shot = output["shot"] as? Int, let candidate = output["candidate"] as? Int, plan.actions.isEmpty {
                     offered.insert("\(call.name):\(shot):\(candidate)")
+                }
+                if call.name == "inspect_master_lift", plan.actions.isEmpty,
+                   let first = output["first"] as? Int, let last = output["last"] as? Int,
+                   output["can_lift"] as? Bool == true {
+                    offered.insert("inspect_master_lift:\(first):\(last)")
                 }
                 if call.name == "inspect_master_insert_span", plan.actions.isEmpty,
                    let anchor = output["anchor"] as? Int, let source = output["source"] as? Int,
@@ -1385,6 +1392,23 @@ enum AnimationAgent {
 
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
             guard let last = plan.actions.last else { return true }
+            if last.preset == StudioMasterLift.id {
+                guard call.name == "inspect_master_lift", let first = Int(exactly:last.from),
+                      let tail = Int(exactly:last.to), output["first"] as? Int == first,
+                      output["last"] as? Int == tail, output["black_silent"] as? Bool == true,
+                      let old = original.filmMaster, let new = draft.filmMaster,
+                      new.frames == old.frames, output["total_frames"] as? Int == old.frames,
+                      StudioMasterLift.isBlank(new,range:first..<(tail+1),in:draft)
+                else { return false }
+                for f in [first-1,tail+1] {
+                    guard StudioMasterExtract.witness(old,at:f).dropFirst().elementsEqual(
+                        StudioMasterExtract.witness(new,at:f).dropFirst()),
+                        StudioMasterRelocate.soundWitness(old,at:f) == StudioMasterRelocate.soundWitness(new,at:f)
+                    else { return false }
+                }
+                var expected = original
+                return (try? expected.masterLift(first..<(tail+1))) != nil && expected == draft
+            }
             if last.preset == StudioMasterInsertSpan.id {
                 guard call.name == "inspect_master_insert_span", let anchor = Int(exactly:last.from),
                       let source = Int(exactly:last.x), let first = Int(exactly:last.y), let tail = Int(exactly:last.to),
@@ -1705,9 +1729,18 @@ enum AnimationAgent {
                                       "expand_pixel":entry.expandPixel == true,"composited":entry.composited == true,
                                       "begins_product":entry.beginsProduct,"source_display_gate":pose.effectiveOpacity(source) > 0.001]
                     if safe, graph.usesProjectedMattes, entry.expandPixel == true, entry.composited != true,
-                       let registration = MaskStackEdit.PupilPlateRegistration(layer:original) {
-                        row["plate_degrees"] = registration.degrees
-                        row["plate_mirrored"] = registration.mirrored
+                       let registration = MaskStackEdit.PupilPlateRegistration(layer:original),
+                       let matrix = pose.layerTransform[source.id] {
+                        // Report only a witnessed signed local basis, not a
+                        // scale flag that the actual projection ignored.
+                        let expected = AffineTransform.rotation(radians:Double(registration.degrees)*Angle.deg2rad)
+                            * AffineTransform.scale(registration.mirrored ? -1 : 1,1)
+                        let residual = abs(matrix.a-expected.a)+abs(matrix.b-expected.b)
+                            + abs(matrix.c-expected.c)+abs(matrix.d-expected.d)
+                        if residual <= 1e-8 {
+                            row["plate_degrees"] = registration.degrees
+                            row["plate_mirrored"] = registration.mirrored
+                        }
                     }
                     if entry.composited == true {
                         row["subtree_members"] = graph.members[source.id]?.count ?? 0
@@ -2181,7 +2214,21 @@ enum AnimationAgent {
                 else { return error("Choose the exact donor and recipient in the current same-source copy command.") }
                 let expected: LinkedScene?
                 var details: Object = [:]
-                if exact.shape == "paste_step_span" {
+                if exact.shape == "paste_point_span" {
+                    guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
+                          let requested = StudioWorkspace.rigPointSpan(exact),
+                          let source = StudioActions.exactLiveRigSourceLayer(exact.text,of:donor,in:original)
+                    else { return error("Unknown original point address.") }
+                    let span = requested.span
+                    expected = try? LinkedScenes.rigPointSpanPasted(from:donor,to:recipient,source:source,
+                                                                    point:requested.point,span:span,in:original)
+                    let local = LinkedScenes.liveRigPointOffsets(current.groupID,sourceLayer:source,in:draft)
+                        .first(where:{ $0.point == requested.point })?.control
+                    details = ["point_role":requested.point.role.rawValue,"shape":requested.point.shape,
+                               "command":requested.point.command,"source_first":span.first,"source_last":span.last,
+                               "destination_first":span.destination,"destination_last":span.placedLast,
+                               "destination_keys":local?.keys?.count ?? 0]
+                } else if exact.shape == "paste_step_span" {
                     guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
                           let requested = StudioWorkspace.rigStepSpan(exact),
                           let source = StudioActions.exactLiveRigSourceLayer(exact.text,of:donor,in:original)
@@ -2302,6 +2349,18 @@ enum AnimationAgent {
                 return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
+            case "inspect_master_lift":
+                guard let m = draft.filmMaster, m.frames > 0, Set(a.keys) == ["first","last"],
+                      let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
+                      first <= last else { return error("Choose an inclusive range within the current master.") }
+                var copy = draft
+                let range = first..<(last+1)
+                let can = plan.actions.last?.preset != StudioMasterLift.id && (try? copy.masterLift(range)) != nil
+                return ["ok":true,"first":first,"last":last,"can_lift":can,"total_frames":m.frames,
+                        "black_silent":StudioMasterLift.isBlank(m,range:range,in:draft),
+                        "left":StudioMasterExtract.witness(m,at:first-1),"right":StudioMasterExtract.witness(m,at:last+1),
+                        "sound_left":StudioMasterRelocate.soundWitness(m,at:first-1),
+                        "sound_right":StudioMasterRelocate.soundWitness(m,at:last+1)]
             case "inspect_master_insert_span":
                 let bounds = 0...(FrameClock.maxProductionFrames-1)
                 guard let m = draft.filmMaster, Set(a.keys) == ["before","source","first","last"],
@@ -2480,7 +2539,7 @@ enum AnimationAgent {
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
                       !StudioDynamics.claimsMaskRevision(goal),
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
@@ -2493,7 +2552,7 @@ enum AnimationAgent {
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
                       !StudioDynamics.claimsMaskRevision(goal),
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
@@ -2596,7 +2655,7 @@ enum AnimationAgent {
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
             guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit",
-                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal) || StudioMasterInsertSpan.claims(goal) || StudioMasterRelocate.claims(goal) || StudioMasterOverwrite.claims(goal) || StudioMasterExtract.claims(goal) || StudioMasterSlip.claims(goal) || StudioMasterSlide.claims(goal)) || plan.actions.isEmpty,
+                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal) || StudioMasterLift.claims(goal) || StudioMasterInsertSpan.claims(goal) || StudioMasterRelocate.claims(goal) || StudioMasterOverwrite.claims(goal) || StudioMasterExtract.claims(goal) || StudioMasterSlip.claims(goal) || StudioMasterSlide.claims(goal)) || plan.actions.isEmpty,
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
@@ -2612,6 +2671,11 @@ enum AnimationAgent {
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
+            if id == StudioMasterLift.id {
+                let a = parsed.actions[0]
+                guard let first = Int(exactly:a.from), let last = Int(exactly:a.to),
+                      offered.contains("inspect_master_lift:\(first):\(last)") else { return nil }
+            }
             if id == StudioMasterInsertSpan.id {
                 let a = parsed.actions[0]
                 guard let anchor = Int(exactly:a.from), let source = Int(exactly:a.x),
@@ -2919,6 +2983,7 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
+            if id == StudioMasterLift.id { receipt["verify_with_inspect_master_lift"] = ["first":Int(action.from),"last":Int(action.to)] }
             if id == StudioMasterInsertSpan.id {
                 receipt["verify_with_inspect_master_insert_span"] = [
                     "before":Int(action.from),"source":Int(action.x),"first":Int(action.y),"last":Int(action.to)]
@@ -3091,7 +3156,7 @@ extension AppModel {
         let requiresRigApproval = prepared.scene.actions.contains {
             StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
         }
-        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterInsertSpan.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) }) {
+        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterLift.id,StudioMasterInsertSpan.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) }) {
             return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
         }
         // Explicit Agent goals authorize other reversible current-document

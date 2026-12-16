@@ -581,8 +581,12 @@ extension AppModel {
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
             let duck = FilmAgentStory.storyBody(voicePlan.story) == nil ? (voicePlan.story,false) :
                 FilmDialogueMix.directive(voicePlan.story)
-            let brief = duck.0, dialogueFirst = duck.1
+            let foley = FilmPropFoley.directive(duck.0)
+            let brief = foley.story, dialogueFirst = duck.1
             voicePlan.story = brief
+            if foley.enabled && FilmAgentStory.muted(brief) {
+                throw DirectionFailure("接住拟音与静音冲突，请只保留其中一项。")
+            }
             guard !brief.isEmpty else { throw DirectionFailure("请写一句故事，再附台词。") }
             let spoken = voicePlan.line
             let offline = request.localOnly || FilmAgentStory.requiresOffline(brief)
@@ -968,6 +972,14 @@ extension AppModel {
             guard starts.first == 0, zip(starts,starts.dropFirst()).allSatisfy({ $0 < $1 }) else {
                 throw DirectionFailure("分镜时间不连续。")
             }
+            if foley.enabled {
+                phase = "核对拟音接触点"
+                let contacts = try await worker.foleyContacts(board,seconds:seconds,film:film)
+                try check()
+                if assets.previewOnly {
+                    filmAgent.steps.append("接住拟音 · 已核对 \(contacts.count) 个接触点 · 仅预演，不写音轨")
+                }
+            }
             phase = "检查镜头"
             update("检查镜头与构图",0.42,"已写入 \(film.layers.count) 层可编辑草稿")
             try await worker.prepare(film)
@@ -1000,7 +1012,7 @@ extension AppModel {
                 guard film.audio == nil, film.audioArrangement == nil else {
                     throw DirectionFailure("已附音轨与静音要求冲突，请移除音轨或取消静音。")
                 }
-            } else if film.audio == nil || hasSpeech {
+            } else if film.audio == nil || hasSpeech || foley.enabled {
                 let wantMusic = film.audio == nil && FilmAgentStory.music(brief)
                 guard !dialogueFirst || wantMusic else {
                     throw DirectionFailure("对白优先混音不改写附件原声。请先移除现有主音轨。")
@@ -1212,6 +1224,19 @@ extension AppModel {
                     mix = arranged.mix
                     filmAgent.steps.append("对白优先混音 · \(arranged.phrases) 段发声 · 可编辑对白、配乐" + (arranged.hasRoom ? "及环境总线" : "总线"))
                 }
+                if foley.enabled {
+                    // Re-read the final camera after dialogue coverage. Foley
+                    // does not enter the dry-speech envelope above.
+                    update("对齐道具接住拟音",0.605)
+                    let contacts = try await worker.foleyContacts(board,seconds:seconds,film:film)
+                    let added = try await FilmAgentAudio.foley(contacts,addingTo:mix)
+                    scratch.append(contentsOf:added.files)
+                    try check()
+                    mix = added.mix
+                    for cue in contacts {
+                        filmAgent.steps.append(cue.title + " · " + cue.receiver + " · F" + String(cue.frame))
+                    }
+                }
                 if !mix.clips.isEmpty {
                     update("合成 48 kHz 立体声",0.61)
                     let audio = try await AudioMixFiles.render(mix,duration:film.duration,preview:false)
@@ -1390,6 +1415,10 @@ private actor FilmAgentWorker {
     func verifyDialogueOverlap(_ edits:[Int:FilmDialogueOverlap.Edit],board:DirectorBoard,
                                roles:[Int:Int],mouths:[Int:UUID],film:Project) throws -> FilmDialogueOverlap.Coverage {
         try FilmDialogueOverlap.verify(edits,board:board,roles:roles,mouths:mouths,project:film)
+    }
+
+    func foleyContacts(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [FilmPropFoley.Cue] {
+        try FilmPropFoley.plan(board,seconds:seconds,in:film)
     }
 
     func placeDialogue(_ edit:FilmDialogueOverlap.Edit,dry:URL) throws -> FilmDialogueOverlap.Placement {
@@ -1643,6 +1672,43 @@ private enum FilmAgentAudio {
         let url: URL
         let track: AudioTrack
         let motion: FilmSpeechTiming.Motion
+    }
+
+    struct FoleyMix {
+        let mix: AudioArrangement
+        let files: [URL]
+    }
+
+    static func foley(_ cues:[FilmPropFoley.Cue],addingTo prior:AudioArrangement) async throws -> FoleyMix {
+        var mix = prior
+        guard let slot = mix.freeBusSlot, !mix.soloing,
+              mix.clips.count+cues.count <= AudioArrangement.maximumClips else {
+            throw DirectionFailure("请先关闭总线独奏，并留出一条总线和足够的片段位置，再加入拟音。")
+        }
+        try mix.editBus(.create(slot:slot,name:"拟音"))
+        guard let bus = mix.bus(slot:slot) else { throw AudioArrangement.Problem.invalidBus }
+        var created = [URL]()
+        var complete = false
+        defer { if !complete { for url in created { try? FileManager.default.removeItem(at:url) } } }
+        let rate = Double(FilmPropFoley.rate)
+        for cue in cues {
+            try Task.checkCancellation()
+            let url = ProjectStore.audioDirectory.appendingPathComponent("agent-foley-"+UUID().uuidString+".wav")
+            let samples = FilmPropFoley.samples(cue.prop)
+            created.append(url)
+            try VoiceSamples.writeWAV(url,samples:samples,sampleRate:rate)
+            guard let file = VoiceSamples.readWAV(url,sampleRate:rate), file.count == FilmPropFoley.count,
+                  file.contains(where:{ abs($0) > 0.1 }) else { throw DirectionFailure("拟音文件不完整，未保存。") }
+            let track = AudioTrack(fileName:url.lastPathComponent,displayName:cue.title,duration:Double(file.count)/rate)
+            var clip = AudioArrangement.Clip(source:track,start:cue.time,gain:0.74,pan:cue.pan)
+            clip.busID = bus.id
+            mix.clips.append(clip)
+        }
+        mix.needsRender = true
+        try mix.validate()
+        try Task.checkCancellation()
+        complete = true
+        return .init(mix:mix,files:created)
     }
 
     /// Isolate CPU and WAV I/O from the UI actor. Use the dry track, never

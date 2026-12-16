@@ -1939,10 +1939,16 @@ extension StudioChatTests {
 
 extension StudioChatTests {
     @MainActor static func plateRegistrationComposer() async throws {
+        for (suffix,angle,mirror) in [("three-quarter",270,false),("mirror",0,true),("mirror-three-quarter",270,true)] {
+            try await checkPlateRegistration(suffix:suffix,angle:angle,mirror:mirror)
+        }
+    }
+
+    @MainActor private static func checkPlateRegistration(suffix:String,angle:Int,mirror:Bool) async throws {
         let totalBefore = total, failedBefore = failures.count
         let original = try PupilPlateRegistrationFixture.base()
-        let goal = PupilPlateRegistrationFixture.command
-        let expected = PupilPlateRegistrationFixture.expected(original,angle:270,mirror:false)
+        let goal = PupilPlateRegistrationFixture.command(angle:angle,mirror:mirror)
+        let expected = PupilPlateRegistrationFixture.expected(original,angle:angle,mirror:mirror)
         let local = AppModel()
         local.project = original
         await local.sendChat("预演："+goal)
@@ -1957,6 +1963,13 @@ extension StudioChatTests {
         check(reopened == expected,"encoded fixed angle/flip and all XY keys remain editable")
         local.undo()
         check(local.project == original,"one undo retains original raw PNG, controls and stack")
+        if mirror {
+            let reset = AppModel()
+            reset.project = reopened
+            await reset.sendChat("预演："+PupilPlateRegistrationFixture.command(angle:0,mirror:false))
+            check(reset.pendingStudioReview?.proposed == original,
+                  "reviewed 0-degree normal reset returns original bytes and XY keys")
+        }
 
         typealias Obj = [String:Any]
         var stage = AnimationAgent.Stage(project:original,goal:goal,at:0)
@@ -1981,9 +1994,10 @@ extension StudioChatTests {
             spec += r["contract"] as? String ?? ""
             pages = min(6,r["pages"] as? Int ?? 1); page += 1
         }
-        check(spec.contains("hint normal (required)") && spec.contains("embedded bytes unchanged"),
+        check(spec.contains("hint normal (required)") && spec.contains("mirror for source-local X before rotation") &&
+              spec.contains("embedded bytes unchanged"),
               "discover exact registration parameters and no destructive conversion")
-        let wire = PupilPlateRegistrationFixture.wire
+        let wire = PupilPlateRegistrationFixture.wire(angle:angle,mirror:mirror)
         let intended = try write(wire)
         check(stage.prepare(intended) == nil && stage.draft == original,"read receiver before touching its hidden source")
         let gotBefore = try read("inspect_mask_stack",stack)
@@ -1991,12 +2005,15 @@ extension StudioChatTests {
         check(prior?["plate_degrees"] as? Int == 0 && prior?["plate_mirrored"] as? Bool == false,
               "observe registered degrees and reflection separately from matte amount")
         script.append(("inspect_mask_stack",stack))
-        let unsupported = try write(wire.replacingOccurrences(of:"270",with:"90"))
-        let missing = try write(wire.replacingOccurrences(of:#","rotate":270"#,with:""))
-        let flipped = try write(wire.replacingOccurrences(of:"normal",with:"mirror"))
+        let hint = mirror ? "mirror" : "normal"
+        let unsupported = try write(wire.replacingOccurrences(of:#""rotate":\#(angle)"#,with:#""rotate":90"#))
+        let missing = try write(wire.replacingOccurrences(of:#","rotate":\#(angle)"#,with:""))
+        let noDirection = try write(wire.replacingOccurrences(of:#","hint":"\#(hint)""#,with:""))
+        let wrongAxis = try write(wire.replacingOccurrences(of:hint,with:"vertical"))
+        let flipped = try write(wire.replacingOccurrences(of:hint,with:mirror ? "normal" : "mirror"))
         let wrong = try write(wire.replacingOccurrences(of:"磨砂胶片",with:"两级窗蒙版"))
-        check([unsupported,missing,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
-              stage.draft == original,"reject unsupported angles, missing required fields, swapped reflection or source")
+        check([unsupported,missing,noDirection,wrongAxis,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
+              stage.draft == original,"reject unsupported angles/axis, missing required fields, or disagreeing intent/source")
         guard let ready = stage.prepare(intended) else { check(false,"Agent rejected exact reviewed register edit"); return }
         let receipt = stage.receive(await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
         guard let witness = receipt["verify_with_inspect_mask_stack"] as? Obj else {
@@ -2009,7 +2026,7 @@ extension StudioChatTests {
         check(premature["ok"] as? Bool == false && stage.sealed() == nil,"old or wrong source/instant does not verify")
         let gotAfter = try read("inspect_mask_stack",witness)
         let edited = (gotAfter["items"] as? [Obj])?.last
-        check(edited?["plate_degrees"] as? Int == 270 && edited?["plate_mirrored"] as? Bool == false &&
+        check(edited?["plate_degrees"] as? Int == angle && edited?["plate_mirrored"] as? Bool == mirror &&
               prior?["opacity"] as? Double == edited?["opacity"] as? Double &&
               edited?["source_display_gate"] as? Bool == false &&
               edited?["source_id"] as? String == prior?["source_id"] as? String,
@@ -2023,8 +2040,8 @@ extension StudioChatTests {
            let p = stage.sealed()?.editedProject {
             let url = URL(fileURLWithPath:path,isDirectory:true)
             try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
-            try JSONEncoder().encode(p).write(to:url.appendingPathComponent("register-three-quarter.animuse"))
+            try JSONEncoder().encode(p).write(to:url.appendingPathComponent("register-"+suffix+".animuse"))
         }
-        if failedBefore == failures.count { print("PASS \(total-totalBefore) PNG registration composer, Agent receipt, undo and re-opening.") }
+        if failedBefore == failures.count { print("PASS \(total-totalBefore) PNG registration \(suffix) composer, Agent receipt, undo and re-opening.") }
     }
 }

@@ -54,6 +54,7 @@ private struct StudioReviewSheet: View {
     private var isMasterSound: Bool { review.masterSoundRow != nil }
     private var isMasterRoll: Bool { review.masterRollPair != nil }
     private var isMasterSlide: Bool { review.masterSlideWindow != nil }
+    private var isMasterLift: Bool { review.masterLiftRange != nil }
     private var isMasterInsertSpan: Bool { review.masterInsertedSpan != nil }
     private var isMasterRelocate: Bool { review.masterRelocateRanges != nil }
     private var isMasterOverwrite: Bool { review.masterOverwriteRange != nil }
@@ -61,6 +62,7 @@ private struct StudioReviewSheet: View {
     private var isMasterSlip: Bool { review.masterSlipRow != nil }
     private var auditionTitle:String {
         if before { return "试听原声音" }
+        if isMasterLift { return "试听留黑前后" }
         if isMasterInsertSpan { return "试听插入后" }
         if isMasterRelocate { return "试听移段后" }
         if isMasterOverwrite { return "试听覆盖后" }
@@ -69,8 +71,8 @@ private struct StudioReviewSheet: View {
         if isMasterSlide { return "试听滑移后" }
         return isMasterRoll ? "试听移动切点后" : "试听换声后"
     }
-    private var masterPlayback: Bool { isMasterPicture || isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite || isMasterRelocate || isMasterInsertSpan }
-    private var hasAudioReview: Bool { isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite || isMasterRelocate || isMasterInsertSpan }
+    private var masterPlayback: Bool { isMasterPicture || isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite || isMasterRelocate || isMasterInsertSpan || isMasterLift }
+    private var hasAudioReview: Bool { isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite || isMasterRelocate || isMasterInsertSpan || isMasterLift }
     private var lastTime: Double {
         if masterPlayback, let m = (before ? review.original : review.proposed).filmMaster {
             return max(0.01,m.frameClock.seconds(max(0,m.frames-1)))
@@ -116,7 +118,15 @@ private struct StudioReviewSheet: View {
                         Text("预演结果").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if let inserted = review.masterInsertedSpan,
+                    if let lifted = review.masterLiftRange, let master = review.proposed.filmMaster {
+                        Text("第 \(lifted.lowerBound)–\(lifted.upperBound-1) 帧留黑并静音 · 片长仍为 \(master.frames) 帧")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("studioReview.masterLift")
+                        HStack {
+                            Button("到选段首帧") { time = master.frameClock.seconds(lifted.lowerBound) }
+                            Button("到选段尾帧") { time = master.frameClock.seconds(lifted.upperBound-1) }
+                        }
+                    } else if let inserted = review.masterInsertedSpan,
                        let old = review.original.filmMaster, let new = review.proposed.filmMaster {
                         Text("原第 \(inserted.lowerBound) 帧前插入 \(inserted.count) 帧 · \(old.frames) → \(new.frames) 帧")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -241,6 +251,9 @@ private struct StudioReviewSheet: View {
                             let a = pair.before.right.start, b = pair.after.right.start
                             if (min(a,b)..<max(a,b)).contains(number) { sawNewTake = true }
                         }
+                        if !key.before, !failed, let lifted = review.masterLiftRange, lifted.contains(number) {
+                            sawNewTake = true
+                        }
                         if !key.before, !failed, let moved = review.masterRelocateRanges, moved.destination.contains(number) {
                             sawNewTake = true
                         }
@@ -282,7 +295,8 @@ private struct StudioReviewSheet: View {
                                 Button("停止") { stopAudition() }
                             }
                         }
-                        Text(soundIssue ?? (isMasterInsertSpan ? "试听附近最多8秒。插入区外的原声仍保留。"
+                        Text(soundIssue ?? (isMasterLift ? "试听附近最多8秒。留黑区消音，保留区的声音及全片时长不变。"
+                             : isMasterInsertSpan ? "试听附近最多8秒。插入区外的原声仍保留。"
                              : isMasterRelocate ? "试听附近最多8秒。保留段内原有先入、延出和淡化。"
                              : isMasterOverwrite ? "试听播放头附近最多8秒。覆盖区外的声音不变。"
                              : isMasterExtract ? "试听接点附近最多8秒。不自动裁掉保留段的跨镜或淡化声音。"
@@ -324,7 +338,7 @@ private struct StudioReviewSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") { vm.finishStudioReview(review, apply: true) }
                         .disabled(!valid || ((isMasterOverwrite || isMasterInsertSpan) && !verifiedLinkedAudio) ||
-                                  ((isMasterPicture || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite || isMasterRelocate || isMasterInsertSpan) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
+                                  ((isMasterPicture || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite || isMasterRelocate || isMasterInsertSpan || isMasterLift) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
                 }
             }
         }

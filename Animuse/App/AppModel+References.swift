@@ -488,4 +488,16 @@ extension AppModel {
         selection = .layer(target)
         return target
     }
+
+    @discardableResult func pasteRigPointSpan(from donor:UUID, to target:UUID, source:UUID,
+                                              point:PointRef, span:LinkedScenes.RigScalarSpan,
+                                              epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.pasteRigPointSpan(from:donor,to:target,source:source,point:point,span:span,in:&draft)
+        pause()
+        mutate(label:"粘贴实例节点段",coalesce:0) { $0 = draft }
+        selection = .layer(target)
+        return target
+    }
 }

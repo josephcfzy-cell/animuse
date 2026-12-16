@@ -4916,8 +4916,8 @@ enum CompositeMaskGraph {
 
     // Restrict the private raster path to a static embedded alpha plate.
     // No arbitrary visible bitmaps, APNG, remote lookup, mesh, or
-    // stretching. A fixed 270-degree turn preserves the
-    // original texel pitch; every other orientation remains out of scope.
+    // stretching. A fixed local X reflection and allowed 270-degree turn
+    // preserve the original texel pitch.
     static func isPupilAlphaPNG(_ row:Layer,in p:Project) -> Bool {
         guard let lens = p.camera.multiplane, lens.enabled, lens.photoDefocus?.iris != nil,
               lens.camera3D?.enabled != true, lens.perspective == 0,
@@ -5120,7 +5120,7 @@ enum MaskStackEdit {
         let mirrored:Bool
 
         init?(degrees:Int,mirrored:Bool) {
-            guard [0,270].contains(degrees), !mirrored else { return nil }
+            guard [0,270].contains(degrees) else { return nil }
             self.degrees = degrees; self.mirrored = mirrored
         }
 
@@ -5129,7 +5129,7 @@ enum MaskStackEdit {
                   let degrees = Int(exactly:layer.anim.rotation.defaultValue),
                   layer.anim.rotation == Track(defaultValue:Double(degrees)),
                   layer.anim.scaleY == Track(defaultValue:1),
-                  layer.anim.scaleX == Track(defaultValue:1),
+                  layer.anim.scaleX == Track(defaultValue:1) || layer.anim.scaleX == Track(defaultValue:-1),
                   layer.pivot.x.isFinite, layer.pivot.y.isFinite,
                   abs(layer.pivot.x) <= 1_000_000, abs(layer.pivot.y) <= 1_000_000 else { return nil }
             self.init(degrees:degrees,mirrored:layer.anim.scaleX.defaultValue < 0)
@@ -5203,7 +5203,7 @@ enum MaskStackEdit {
             case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"
             case .nested: return "普通蒙版不能以自身或另一层的蒙版结果为来源。请用无循环的组合成蒙版。"
             case .png: return "蒙版源的 PNG 素材缺失或无效。"
-            case .plateRegistration: return "请选择本层独用、隐藏、未绑定的平行有限光圈 RGBA 蒙版。仅支持固定旋转 270° 或恢复 0°；不支持镜像。"
+            case .plateRegistration: return "请选择本层独用、隐藏、未绑定的平行有限光圈 RGBA 蒙版。支持固定 0° 或 270°，可选原图水平镜像。"
             case .unchanged: return "指定蒙版的位置或强度没有变化。"
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
             }

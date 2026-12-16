@@ -1505,6 +1505,72 @@ extension LinkedScenes {
         try installRigOverride(replacement,at:index,in:&p)
     }
 
+    /// Point tracks borrow the original layer's pose clock. A same-time
+    /// splice between matching authored endpoint offsets keeps even held or
+    /// nonlinear intervals exact. A shifted splice is safe only if both
+    /// windows have linear offset clocks; never approximate phase.
+    static func rigPointSpanPasted(from donor:LinkedScene, to target:LinkedScene, source:UUID,
+                                   point:PointRef, span:RigScalarSpan, in p:Project) throws -> LinkedScene {
+        guard mayTransferRigTake(donor,to:target), p.layerCompRestore == nil,
+              let count = p.frameClock.count(seconds:p.duration), span.last < count, span.placedLast < count,
+              let original = p.layer(source),
+              let rowA = try resolveRigPointControls(donor.rigPointOverrideList.filter { $0.source == source },
+                                                     layer:original).first(where:{ $0.point == point })?.control,
+              let rowB = try resolveRigPointControls(target.rigPointOverrideList.filter { $0.source == source },
+                                                     layer:original).first(where:{ $0.point == point })?.control,
+              let input = rowA.keys, let old = rowB.keys
+        else { throw RigFailure.point }
+        let clock = p.frameClock
+        let lo = clock.seconds(span.first), hi = clock.seconds(span.last)
+        let start = clock.seconds(span.destination), end = clock.seconds(span.placedLast)
+        // Retain the exact recipient seam keys; no inserted key may change
+        // either adjacent outside interpolation segment.
+        guard let inA = input.first(where:{ $0.time == lo }), let outA = input.first(where:{ $0.time == hi }),
+              let inB = old.first(where:{ $0.time == start }), let outB = old.first(where:{ $0.time == end }),
+              inA.value == inB.value, outA.value == outB.value else { throw RigFailure.pointTiming }
+        if lo != start, let sourceKeys = original.pointAnimation?.keys {
+            let intervals = zip(sourceKeys,sourceKeys.dropFirst())
+            func linear(_ l:Double,_ r:Double) -> Bool {
+                intervals.allSatisfy { left,right in
+                    right.time <= l || left.time >= r || (left.easing == .linear && !left.hold)
+                }
+            }
+            guard linear(lo,hi), linear(start,end) else { throw RigFailure.pointTiming }
+        }
+
+        let scope = "point-paste/\(span.first)/\(span.last)/\(span.destination)"
+        let interior = try input.filter { $0.time > lo && $0.time < hi }.map { key -> LinkedScene.RigStepKey<Vec2> in
+            let f = Int((key.time*clock.rate).rounded())
+            let t = lo == start ? key.time : clock.seconds(f) == key.time ?
+                clock.seconds(span.destination+f-span.first) : start + (key.time-lo)
+            guard t > start, t < end else { throw RigFailure.pointTiming }
+            return .init(id:scoped(key.id,in:rowB.id,domain:scope),time:t,value:key.value)
+        }
+        let keys = old.filter { $0.time <= start } + interior + old.filter { $0.time >= end }
+        guard keys.count <= LinkedScene.rigChannelKeyLimit,
+              zip(keys,keys.dropFirst()).allSatisfy({ $0.1.time-$0.0.time > 1e-7 }),
+              Set(keys.map(\.id)).count == keys.count,
+              let index = target.rigPointOverrideList.firstIndex(where:{ $0.id == rowB.id })
+        else { throw RigFailure.pointTiming }
+        var replacement = target
+        replacement.rigPointOverrides?[index].keys = keys
+        return replacement
+    }
+
+    static func pasteRigPointSpan(from donor:UUID, to target:UUID, source:UUID,
+                                  point:PointRef, span:RigScalarSpan, in p:inout Project) throws {
+        guard let from = p.liveRigReferences.first(where:{ $0.groupID == donor }),
+              let index = p.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == target }) else {
+            throw RigFailure.changed
+        }
+        let to = p.linkedSceneList[index]
+        try validateOwnership(from,in:p)
+        try validateOwnership(to,in:p)
+        let replacement = try rigPointSpanPasted(from:from,to:to,source:source,point:point,span:span,in:p)
+        guard replacement != to else { throw RigFailure.changed }
+        try installRigOverride(replacement,at:index,in:&p)
+    }
+
     private static func installRigOverride(_ link:LinkedScene, at index:Int, in p:inout Project) throws {
         var draft = p
         draft.linkedScenes?[index] = link

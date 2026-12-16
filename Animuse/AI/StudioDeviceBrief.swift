@@ -92,6 +92,7 @@ struct StudioDeviceBrief {
         ("母片换画面 母片只换画面 master_picture","master_picture"),
         ("母片换声音 母片只换声音 master_sound_take","master_sound_take"),
         ("母片滚动切点 母片切点 master_roll","master_roll"),
+        ("母片提取留黑 母片留黑 master_lift","master_lift"),
         ("母片插入声画 母片插入 master_insert_span","master_insert_span"),
         ("母片移段 移动母片帧 master_relocate","master_relocate"),
         ("母片覆盖声画 母片覆盖 master_overwrite","master_overwrite"),

@@ -45,6 +45,7 @@ awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/
   sed -n '/^    @discardableResult func transferRigTake(/,/^    }/p' Animuse/App/AppModel+References.swift
   sed -n '/^    @discardableResult func copyRigScalarSpan(/,/^    }/p' Animuse/App/AppModel+References.swift
   sed -n '/^    @discardableResult func pasteRigStepSpan(/,/^    }/p' Animuse/App/AppModel+References.swift
+  sed -n '/^    @discardableResult func pasteRigPointSpan(/,/^    }/p' Animuse/App/AppModel+References.swift
   echo '}'
 } > "$scratch/EditorMethods.swift"
 sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift StudioChatTests/Desk.swift StudioChatTests/VisemeTake.swift)

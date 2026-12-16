@@ -248,6 +248,7 @@ struct FilmMasterSheet: View {
             }.accessibilityIdentifier("master.import")
             if source > 0 {
                 Button("更换源\(source) 的版本…") { replacing = source; importing = true }
+                    .disabled(FilmMaster.isLiftGap(master.sources[source-1],in:draft))
                 Button("移除未使用的源\(source)",role:.destructive) {
                     let id = source
                     change { try $0.masterDropSource(id) }
@@ -270,7 +271,7 @@ struct FilmMasterSheet: View {
                 change { p in try p.editFilmMaster { $0.cuts.move(fromOffsets:indices,toOffset:destination) } }
             }
             if master.frames > 0 {
-                DisclosureGroup("编辑帧段 · 删除、覆盖和移段") {
+                DisclosureGroup("编辑帧段 · 删除、留黑、覆盖和移段") {
                     HStack {
                         TextField("起始帧",value:$extractFirst,format:.number.grouping(.never))
                             .keyboardType(.numberPad)
@@ -340,6 +341,17 @@ struct FilmMasterSheet: View {
                               (moveBefore >= extractFirst && moveBefore <= extractLast+1))
                     .accessibilityIdentifier("master.relocate")
                     Text("落点使用修改前的母片帧号。输入总帧数可移动到片尾。只在安全切点移动，片长不变。")
+                        .font(.caption)
+                    Button("提取并留黑 · 不改片长") {
+                        guard valid else { return }
+                        var next = draft
+                        do {
+                            try next.masterLift(extractFirst..<(extractLast+1))
+                            update(next); jump(extractFirst)
+                        } catch { problem = error.localizedDescription }
+                    }
+                    .disabled(!valid).accessibilityIdentifier("master.lift")
+                    Text("选段变为纯黑和静音，其他画面、声音及片长保持。第一次会占用一个可复用的黑场源位。")
                         .font(.caption)
                     Text("保留原素材。影响保留段的跨镜声音或淡化时会拒绝。正式应用前可在母片草稿内撤销。")
                         .font(.caption)

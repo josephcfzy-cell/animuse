@@ -125,7 +125,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return "Explicit 清除制作标注 only. target comma-separated 1..64 local layer names. Remove artist tags, note and label; never touch bindings."
         case .place: return "target existing linked wrapper by exact group name. from absolute seconds, x/y local pixel offsets ±16384, scaleX uniform scale 0.01..10, rotate ±3600 degrees, opacity 0..1. Host transform only. No source access."
         case .local: return "Explicit 引用组转本地 only. target exact existing linked wrapper name. Keep visible local snapshot, remove live association. No source access."
-        case .rig: return "Exact literal. Create: target source, text optional name; place adds from seconds,x,y,scaleX,rotate,opacity. 复制角色实例表演/移植角色实例轴/粘贴实例阶跃: target donor,switchTo same-source recipient. copy_take all private; copy_span replaces scalar axis; paste_step_span overlays private visibility/drawing only inside span. Span modes text original,hint bone.x/layer.opacity/visibility/drawing,from/to inclusive frames,value destination start. inspect_rig_take exact pair before/after each copy. Review; no file IO."
+        case .rig: return "Exact literal. Create target source,text optional name; place needs from seconds,x,y,scaleX,rotate,opacity. Copy target donor,switchTo same-source receiver. copy_take all; copy_span scalar; paste_step_span visibility/drawing; paste_point_span one point. Spans text original; hint bone.x/layer.opacity/visibility/drawing/0:2:controlOut; from/to source frames; value destination frame. 复制角色实例表演 移植角色实例轴 粘贴实例阶跃 粘贴实例节点段. inspect_rig_take exact pair before/after. Review; no files."
         case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review." + Self.rigCurveContract
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
         case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review." + Self.rigCurveContract
@@ -306,6 +306,14 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             }
         case .pass,.local: break
         case .rig:
+            if a.shape == "paste_point_span" {
+                guard StudioSuite.validName(a.switchTo), StudioSuite.validName(a.text),
+                      TargetResolver.normalize(a.target) != TargetResolver.normalize(a.switchTo),
+                      StudioWorkspace.rigPointSpan(a) != nil else { return false }
+                c.shape = a.shape; c.switchTo = a.switchTo; c.text = a.text; c.hint = a.hint
+                c.from = a.from; c.to = a.to; c.value = a.value
+                return c == a
+            }
             if a.shape == "paste_step_span" {
                 guard StudioSuite.validName(a.switchTo), StudioSuite.validName(a.text),
                       TargetResolver.normalize(a.target) != TargetResolver.normalize(a.switchTo),
@@ -553,6 +561,19 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                 default: return (t,bad)
                 }
             case .rig:
+                if a.shape == "paste_point_span" {
+                    guard let from = StudioActions.exactLiveRig(a.target,in:p),
+                          let to = StudioActions.exactLiveRig(a.switchTo,in:p),
+                          let donor = p.layer(from.groupID), let target = p.layer(to.groupID),
+                          let transfer = StudioWorkspace.rigPointSpan(a),
+                          let source = StudioActions.exactLiveRigSourceLayer(a.text,of:from,in:p)
+                    else { return (t,bad) }
+                    try LinkedScenes.pasteRigPointSpan(from:from.groupID,to:to.groupID,source:source,
+                                                      point:transfer.point,span:transfer.span,in:&draft)
+                    let span = transfer.span
+                    result = "「\(donor.name)」→「\(target.name)」 · \(a.text) 形状\(transfer.point.shape) \(StudioWorkspace.rigPointLabel(transfer.point.role))\(transfer.point.command) · F\(span.first)–F\(span.last) → F\(span.destination)–F\(span.placedLast)。保留端点与段外"
+                    break
+                }
                 if a.shape == "paste_step_span" {
                     guard let from = StudioActions.exactLiveRig(a.target,in:p),
                           let to = StudioActions.exactLiveRig(a.switchTo,in:p),
@@ -672,7 +693,19 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
 
 
 extension StudioWorkspace {
-    static let rigCopyShapes: Set<String> = ["copy_take","copy_span","paste_step_span"]
+    static let rigCopyShapes: Set<String> = ["copy_take","copy_span","paste_step_span","paste_point_span"]
+
+    static func rigPointSpan(_ a:ActionSpec) -> (point:PointRef,span:LinkedScenes.RigScalarSpan)? {
+        let parts = a.hint.split(separator:":").map(String.init)
+        guard parts.count == 3, let shape = Int(parts[0]), let command = Int(parts[1]),
+              let role = PointRef.Role(rawValue:parts[2]), (0...4095).contains(shape), (0...4095).contains(command),
+              parts[0] == String(shape), parts[1] == String(command),
+              let first = Int(exactly:a.from), let last = Int(exactly:a.to), let destination = Int(exactly:a.value),
+              let span = LinkedScenes.RigScalarSpan(first:first,last:last,destination:destination) else { return nil }
+        let point = PointRef(shape:shape,command:command,role:role)
+        guard a.hint == String(point.shape)+":"+String(point.command)+":"+point.role.rawValue else { return nil }
+        return (point,span)
+    }
 
     static func rigStepSpan(_ a:ActionSpec) -> (axis:LinkedScenes.RigDiscreteAxis,span:LinkedScenes.RigStepSpan)? {
         guard let axis = LinkedScenes.RigDiscreteAxis(rawValue:a.hint),

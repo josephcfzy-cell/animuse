@@ -678,7 +678,172 @@ extension StudioChatTests {
         }
     }
 
+    /// A copied C1 segment must reproduce the donor curve on the real drawing
+    /// through the source's easing *and* held intervals, not only at the keys.
+    @MainActor static func liveRigPointSpanChat() async throws {
+        let begin = total, beforeFailures = failures.count
+        var p = Project(name:"同源飘带表演"); try p.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = p.frameClock; p.duration = clock.seconds(132)
+        var root = Layer(name:"演员",kind:.group)
+        let arm = Bone(name:"肩",head:.zero,length:20)
+        let art = VectorArt(shapes:[.init(fillHex:"#E37C55",commands:[.move(.zero),
+            .cubic(c1:.init(6,-3),c2:.init(19,8),to:.init(24,0)),.line(.init(24,10)),.line(.init(0,10)),.close])])
+        var scarf = Layer(name:"围巾",kind:.vector,parentID:root.id,order:1,art:art,bounds:art.bounds,
+                          boundBoneIDs:[arm.id],bindingMode:.rigid)
+        let c1 = PointRef(shape:0,command:1,role:.controlOut), c2 = PointRef(shape:0,command:1,role:.controlIn)
+        let sourceData:[(Int,Vec2,Easing)] = [(0,Vec2(6,-3),.easeInOut),(24,Vec2(15,-10),.segmentStep),
+                                              (48,Vec2(10,2),.linear),(72,Vec2(11,4),.linear)]
+        for (f,v,e) in sourceData { try scarf.keyPoint(c1,to:v,at:clock.seconds(f),easing:e) }
+        root.childIDs = [scarf.id]; p.layers = [root,scarf]; p.bones = [arm]
+        let donor = try p.makeRigReference(to:root.id), target = try p.makeRigReference(to:root.id)
+        let observer = try p.makeRigReference(to:root.id)
+        let a = p.liveRigReferences[0], b = p.liveRigReferences[1], c = p.liveRigReferences[2]
+        let aScarf = a.layers[scarf.id]!, bScarf = b.layers[scarf.id]!, cScarf = c.layers[scarf.id]!, bArm = b.bones[arm.id]!
+        for (f,v) in [(12,Vec2.zero),(20,Vec2(8,-4)),(36,Vec2(3,7)),(60,Vec2.zero)] {
+            try p.editRigReferencePoint(donor,sourceLayer:scarf.id,edit:.key(point:c1,frame:f,delta:v))
+        }
+        p.linkedScenes![0].rigPointOverrides![0].keys![3].time = 36.5/clock.rate
+        try p.refreshRigReferences()
+        for (f,v) in [(0,Vec2(1,2)),(12,Vec2.zero),(30,Vec2(-6,4)),(60,Vec2.zero),
+                      (72,Vec2(5,2)),(75,Vec2.zero),(123,Vec2.zero)] {
+            try p.editRigReferencePoint(target,sourceLayer:scarf.id,edit:.key(point:c1,frame:f,delta:v))
+        }
+        try p.editRigReferencePoint(target,sourceLayer:scarf.id,edit:.offset(point:c2,delta:Vec2(2,-1)))
+        try LinkedScenes.place(a.id,at:0,x:14,y:6,scale:1,rotation:0,opacity:1,in:&p)
+        try LinkedScenes.place(b.id,at:0,x:120,y:-8,scale:1,rotation:0,opacity:1,in:&p)
+        for (id,name) in [(donor,"领舞"),(target,"替身"),(observer,"旁观")] { p.layers[p.layerIndex(id)!].name = name }
+        let span = LinkedScenes.RigScalarSpan(first:12,last:60,destination:12)!
+        let shifted = LinkedScenes.RigScalarSpan(first:12,last:60,destination:75)!
+        var native = p
+        try LinkedScenes.pasteRigPointSpan(from:donor,to:target,source:scarf.id,point:c1,span:span,in:&native)
+        let beforeKeys = p.liveRigReferences[1].rigPointOverrideList[0].keys!
+        let oldExterior = beforeKeys.filter { $0.time <= clock.seconds(12) || $0.time >= clock.seconds(60) }
+        let authored = native.liveRigReferences[1].rigPointOverrideList[0].keys!
+        check(authored.count == 8 &&
+              authored.filter { $0.time <= clock.seconds(12) || $0.time >= clock.seconds(60) } == oldExterior &&
+              authored[3].time == 36.5/clock.rate &&
+              native.liveRigReferences[1].rigPointOverrideList[1] == p.liveRigReferences[1].rigPointOverrideList[1],
+              "both authored seams, all exterior IDs and the other handle preserved")
+        var nonLinearMove = p
+        do {
+            try LinkedScenes.pasteRigPointSpan(from:donor,to:target,source:scarf.id,point:c1,span:shifted,in:&nonLinearMove)
+            check(false,"nonlinear retime silently changed timing")
+        } catch { check(nonLinearMove == p,"nonlinear retime rejected despite matching endpoints") }
+        var staticSource = p
+        staticSource.layers[staticSource.layerIndex(scarf.id)!].pointAnimation = nil
+        try staticSource.refreshRigReferences(previous:p)
+        try LinkedScenes.pasteRigPointSpan(from:donor,to:target,source:scarf.id,point:c1,span:shifted,in:&staticSource)
+
+        func artAt(_ p:Project,_ id:UUID,_ time:Double) -> VectorArt { p.layer(id)!.vectorArt(at:time,samplingPaint:false)! }
+        func position(_ art:VectorArt,_ node:PointRef) -> Vec2 { PointEditing.points(in:art).first { $0.ref == node }!.position }
+        func cubicEase(_ u:Double) -> Double { u < 0.5 ? 4*u*u*u : 1-pow(-2*u+2,3)/2 }
+        func originalC1(_ f:Double) -> Vec2 {
+            if f < 24 { return Vec2(6,-3).lerp(Vec2(15,-10),cubicEase(f/24)) }
+            if f < 48 { return Vec2(15,-10) }
+            return Vec2(10,2).lerp(Vec2(11,4),min(1,(f-48)/24))
+        }
+        func donorOffset(_ f:Double,sourceTimed:Bool = true) -> Vec2 {
+            let entries = [(12.0,Vec2.zero),(20.0,Vec2(8,-4)),(36.5,Vec2(3,7)),(60.0,Vec2.zero)]
+            guard let next = entries.firstIndex(where:{ $0.0 > f }), next > 0 else { return .zero }
+            let (leftTime,left) = entries[next-1], (rightTime,right) = entries[next]
+            func line(_ t:Double) -> Vec2 { left.lerp(right,(t-leftTime)/(rightTime-leftTime)) }
+            if !sourceTimed || f >= 48 { return line(f) }
+            if f >= 24 { return line(max(leftTime,24)) }
+            let rightBoundary = min(rightTime,24)
+            let lo = cubicEase(leftTime/24), hi = cubicEase(rightBoundary/24)
+            return left.lerp(line(rightBoundary),(cubicEase(f/24)-lo)/(hi-lo))
+        }
+        for q in 0...192 {
+            let f = Double(q)/4, time = q%4 == 0 ? clock.seconds(75+q/4) : (75+f)/clock.rate
+            let expected = Vec2(6,-3)+donorOffset(12+f,sourceTimed:false)
+            check(position(artAt(staticSource,bScarf,time),c1).distance(to:expected) < 1e-7,
+                  "independent linear relocated subframe sample")
+        }
+        let vm = AppModel(); vm.project = p
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        func provider(_ kind:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = kind; vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:kind,session:session)
+        }
+        provider(.openAI)
+        do {
+            _ = try vm.pasteRigPointSpan(from:donor,to:target,source:scarf.id,point:c1,span:span,
+                                        epoch:vm.documentEpoch,revision:vm.revision+1)
+            check(false,"stale native point splice applied")
+        } catch { check(vm.project == p && !vm.history.canUndo,"stale native confirmation is atomic") }
+        _ = try vm.pasteRigPointSpan(from:donor,to:target,source:scarf.id,point:c1,span:span,
+                                    epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == native && vm.history.canUndo,"native controller matches independently prepared span")
+        vm.undo()
+        check(vm.project == p && !vm.history.canUndo,"native undo")
+        let goal = "粘贴实例节点段 《领舞》 到《替身》 原层《围巾》 形状0 出柄1 第12帧至第60帧 放到第12帧 对齐端点"
+        LiveRigCreationTransport.packets = []
+        for bad in [goal.replacingOccurrences(of:"《替身》",with:"《旁观》"),
+                    goal.replacingOccurrences(of:"放到第12帧",with:"放到第75帧"),
+                    goal.replacingOccurrences(of:"第60帧",with:"第59帧"),
+                    goal.replacingOccurrences(of:"出柄1",with:"入柄1"),
+                    goal.replacingOccurrences(of:"对齐端点",with:"")] {
+            await vm.sendChat(bad)
+            check(vm.pendingStudioReview == nil && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+                  "invalid/mismatched endpoints and unauthorized handles declined offline")
+        }
+        await vm.sendChat(goal)
+        guard let literal = vm.pendingStudioReview else { check(false,"point span local preview missing");return }
+        check(literal.proposed == native && vm.project == p,"exact local draft")
+        vm.finishStudioReview(literal,apply:false)
+        let exact = ("inspect_rig_take",["donor":"领舞","recipient":"替身"] as [String:Any])
+        let wrong = ("inspect_rig_take",["donor":"替身","recipient":"领舞"] as [String:Any])
+        let generic = ("inspect_project",["kind":"scene","page":1] as [String:Any])
+        let finish = ("finish_task",["outcome":"complete","note":"已验证节点片段"] as [String:Any])
+        let fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_point_span","target":"领舞","switchTo":"替身",
+                                   "text":"围巾","hint":"0:1:controlOut","from":12,"to":60,"value":12]
+        let lead = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+        for i in 0..<3 {
+            provider(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = [exact]+lead+[generic,finish,wrong,finish,exact,finish]
+            await vm.sendChat("Agent："+goal)
+            let result = try LiveRigCreationTransport.lastResults()
+            let read = result.filter { $0["verified"] != nil }
+            check(read.count == 2 && read.first?["verified"] as? Bool == false && read.last?["verified"] as? Bool == true &&
+                  read.last?["point_role"] as? String == "controlOut" && read.last?["destination_keys"] as? Int == 8 &&
+                  result.filter({$0["ok"] as? Bool == false}).count == 3,"exact selected point and pair required")
+            guard let review = vm.pendingStudioReview else { check(false,"point span Agent preview missing "+(vm.chatMessages.last?.text ?? ""));return }
+            check(review.proposed == native && vm.project == p && !vm.history.canUndo,"Agent review is not a commit")
+            vm.finishStudioReview(review,apply:true)
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("point-paste-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:path) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:path)
+            let saved = try ProjectPack.load(Data(contentsOf:path)).0
+            check(saved == native && saved.layer(scarf.id) == p.layer(scarf.id) && saved.layer(aScarf) == p.layer(aScarf) &&
+                  saved.layer(cScarf) == p.layer(cScarf) && saved.layer(target) == p.layer(target),"reopen preserves original, donor, sibling, wrapper")
+            var peak = 0.0
+            for q in 0...516 {
+                let f = Double(q)/4, t = q%4 == 0 ? clock.seconds(q/4) : f/clock.rate
+                let current = artAt(saved,bScarf,t), before = artAt(p,bScarf,t)
+                let expected = (12...60).contains(f) ? originalC1(f)+donorOffset(f) : position(before,c1)
+                let pose = Pose(project:saved,time:t)
+                let matrix = pose.layerTransform[bScarf]! * pose.skinMatrix(forBone:bArm)
+                let actual = matrix.apply(position(current,c1)), world = expected+Vec2(120,-8)
+                peak = max(peak,actual.distance(to:world))
+                check(actual.distance(to:world) < 1e-7 &&
+                      position(current,c2).distance(to:position(before,c2)) < 1e-7,"native curve phase and unchanged adjacent C2")
+            }
+            print("Rig point span max analytic world error "+String(peak))
+            vm.undo(); check(vm.project == p && !vm.history.canUndo,"one undo restores native point row")
+        }
+        if failures.count == beforeFailures {
+            print("PASS point splice: "+String(total-begin)+" checks, 1551 world C1/C2 samples, 193 shifted linear samples, three intercepted Agent protocols")
+        }
+    }
+
     @MainActor static func liveRigCreationChat() async throws {
+        try await liveRigPointSpanChat()
         try await liveRigStepSpanChat()
         try await liveRigScalarSpanChat()
         try await liveRigTakeChat()

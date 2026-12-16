@@ -129,8 +129,17 @@ public final class ZipWriter {
         guard !finished else { return }
         finished = true
         let cdStart = offset
+        let cd = Self.directory(entries)
+        do {
+            try handle.write(contentsOf: cd)
+            try handle.write(contentsOf:Self.footer(count:entries.count,size:cd.count,start:cdStart))
+            try handle.close()
+        } catch { throw ZipError.writeFailed }
+    }
+
+    private static func directory(_ rows:[Entry]) -> Data {
         var cd = Data()
-        for e in entries {
+        for e in rows {
             cd.appendLE(UInt32(0x02014b50))
             cd.appendLE(UInt16(20))   // version made by
             cd.appendLE(UInt16(20))   // version needed
@@ -150,20 +159,32 @@ public final class ZipWriter {
             cd.appendLE(e.offset)
             cd.append(e.name)
         }
-        do {
-            try handle.write(contentsOf: cd)
-            var eocd = Data()
-            eocd.appendLE(UInt32(0x06054b50))
-            eocd.appendLE(UInt16(0))
-            eocd.appendLE(UInt16(0))
-            eocd.appendLE(UInt16(entries.count))
-            eocd.appendLE(UInt16(entries.count))
-            eocd.appendLE(UInt32(cd.count))
-            eocd.appendLE(UInt32(cdStart))
-            eocd.appendLE(UInt16(0))
-            try handle.write(contentsOf: eocd)
-            try handle.close()
-        } catch { throw ZipError.writeFailed }
+        return cd
+    }
+
+    private static func footer(count:Int,size:Int,start:UInt32) -> Data {
+        var footer = Data()
+        footer.appendLE(UInt32(0x06054b50))
+        footer.appendLE(UInt16(0)); footer.appendLE(UInt16(0))
+        footer.appendLE(UInt16(count)); footer.appendLE(UInt16(count))
+        footer.appendLE(UInt32(size)); footer.appendLE(start); footer.appendLE(UInt16(0))
+        return footer
+    }
+
+    /// A deterministic, tiny, file-free ZIP for a generated black source.
+    /// Ordinary asset and sequence archives still use the streaming writer.
+    static func projectLeaf(_ json:Data) throws -> Data {
+        guard !json.isEmpty, json.count <= 16_384 else { throw ZipError.exceedsZIP32 }
+        let name = Data("project.json".utf8)
+        let row = Entry(name:name,crc:ZipCRC32.checksum(json),size:UInt32(json.count),offset:0)
+        var out = Data()
+        out.appendLE(UInt32(0x04034b50)); out.appendLE(UInt16(20)); out.appendLE(UInt16(0x0800))
+        out.appendLE(UInt16(0)); out.appendLE(UInt16(0)); out.appendLE(UInt16(0x21))
+        out.appendLE(row.crc); out.appendLE(row.size); out.appendLE(row.size)
+        out.appendLE(UInt16(name.count)); out.appendLE(UInt16(0)); out.append(name); out.append(json)
+        let start = UInt32(out.count), cd = directory([row])
+        out.append(cd); out.append(footer(count:1,size:cd.count,start:start))
+        return out
     }
 
     static func dosDateTime(_ date: Date) -> (UInt16, UInt16) {

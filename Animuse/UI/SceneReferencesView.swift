@@ -780,6 +780,21 @@ private struct LiveRigPointSheet: View {
     @EnvironmentObject private var vm:AppModel
     @Environment(\.dismiss) private var dismiss
     let wrapper:UUID
+    @State private var spanRecipient:UUID?
+    @State private var spanFirst = ""
+    @State private var spanLast = ""
+    @State private var spanStart = ""
+    @State private var reviewingSpan:SpanReview?
+
+    private struct SpanReview {
+        let target:UUID
+        let name:String
+        let source:UUID
+        let point:PointRef
+        let span:LinkedScenes.RigScalarSpan
+        let epoch:UUID
+        let revision:Int
+    }
     @State private var source:UUID?
     @State private var shape:Int?
     @State private var point:PointRef?
@@ -896,6 +911,68 @@ private struct LiveRigPointSheet: View {
         }
     }
 
+    @ViewBuilder private var spanPaste:some View {
+        if let source, let point, (current?.keys?.count ?? 0) >= 2 {
+            let links = vm.project.liveRigReferences
+            if let donor = links.first(where:{ $0.groupID == wrapper }) {
+                let candidates = links.filter { candidate in
+                    LinkedScenes.mayTransferRigTake(donor,to:candidate) &&
+                        LinkedScenes.liveRigPointOffsets(candidate.groupID,sourceLayer:source,in:vm.project)
+                            .contains { $0.point == point && ($0.control.keys?.count ?? 0) >= 2 }
+                }
+                Section {
+                    DisclosureGroup("仅粘贴本节点段内的键") {
+                        if candidates.isEmpty {
+                            Text("接收实例必须同源，且在同一节点有已打好的端点键。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Picker("同源接收实例",selection:$spanRecipient) {
+                                Text("选择接收实例").tag(Optional<UUID>.none)
+                                ForEach(candidates) { target in
+                                    let title = vm.project.layer(target.groupID)?.name ?? "实例"
+                                    let index = (links.firstIndex(where:{ $0.id == target.id }) ?? 0) + 1
+                                    Text(title+" · 实例 \(index)").tag(Optional(target.groupID))
+                                }
+                            }
+                            TextField("供体起始帧",text:$spanFirst).keyboardType(.numberPad)
+                            TextField("供体结束帧",text:$spanLast).keyboardType(.numberPad)
+                            TextField("接收起始帧",text:$spanStart).keyboardType(.numberPad)
+                            Button("审阅节点片段") {
+                                guard let to = candidates.first(where:{ $0.groupID == spanRecipient }),
+                                      let a = Int(spanFirst), let b = Int(spanLast), let c = Int(spanStart),
+                                      let span = LinkedScenes.RigScalarSpan(first:a,last:b,destination:c)
+                                else { problem = "请选择接收者，填写不同的起止帧以及接收起始帧。"; return }
+                                do {
+                                    _ = try LinkedScenes.rigPointSpanPasted(from:donor,to:to,source:source,point:point,
+                                                                            span:span,in:vm.project)
+                                    reviewingSpan = .init(target:to.groupID,name:vm.project.layer(to.groupID)?.name ?? "实例",
+                                                          source:source,point:point,span:span,epoch:vm.documentEpoch,revision:vm.revision)
+                                } catch { problem = "两端须已有相同偏移；移动到不同帧时只支持原稿的线性段。" }
+                            }
+                            .accessibilityIdentifier("references.liveRig.pastePointSpan")
+                            .disabled(spanRecipient == nil)
+                        }
+                    }
+                }
+                .confirmationDialog("保留端点，只替换此节点段内？",
+                                    isPresented:Binding(get:{ reviewingSpan != nil },set:{ if !$0 { reviewingSpan = nil } }),
+                                    titleVisibility:.visible,presenting:reviewingSpan) { review in
+                    Button("粘贴节点片段",role:.destructive) {
+                        do {
+                            try vm.pasteRigPointSpan(from:wrapper,to:review.target,source:review.source,
+                                                    point:review.point,span:review.span,epoch:review.epoch,revision:review.revision)
+                            revision = vm.revision; problem = ""
+                            vm.showToast("已粘贴节点段，可撤销")
+                        } catch { problem = error.localizedDescription }
+                    }
+                    Button("取消",role:.cancel) {}
+                } message: { review in
+                    Text("「\(review.name)」的\(nodeLabel(review.point))，F\(review.span.destination)–F\(review.span.placedLast) 段内关键帧替换为供体 F\(review.span.first)–F\(review.span.last)。端点与段外不变。")
+                }
+            }
+        }
+    }
+
     var body:some View {
         NavigationStack {
             Form {
@@ -928,6 +1005,7 @@ private struct LiveRigPointSheet: View {
                 } footer: {
                     Text("只改当前实例。出柄是三次曲线的第一个控制柄，入柄是第二个或二次曲线的唯一控制柄；编号均为原曲线段命令号。每个键是相对原层的像素偏移，不累加。首次在中途打键会保留第 0 帧的偏移。默认线性，来源有点动画时沿用该段缓动或停格。")
                 }
+                spanPaste
                 keyedRows
                 if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
             }

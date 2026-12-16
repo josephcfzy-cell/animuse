@@ -19,7 +19,7 @@ extension StudioDynamics {
     蒙版堆栈 画面 叶组 添加:反相:0.8:组合成
     蒙版权重 远处红幕 折痕 0.24
     蒙版顺序 远处红幕 亮斑 移到 窗框 之前
-    蒙版胶片 远处红幕 磨砂胶片 旋转270度 正常
+    蒙版胶片 远处红幕 磨砂胶片 旋转270度 镜像
     清除蒙版堆栈 夜景
     变形网格键 飘带 1秒 2x2 点4 偏移2,1 缓入 绑定 手
     变形网格键 飘带 2秒 2x2 点4 偏移0,2 保持 解绑
@@ -143,7 +143,7 @@ extension StudioPhrases {
         if let m = match("沿径进度键" + target + at + #"\s+"# + n + ease,t) {
             a.preset = "follow_key"; a.target = m[1]; a.from = number(m[2]); a.value = number(m[3]); a.ease = easing(m[4]); return a
         }
-        if let m = match("蒙版胶片" + target + target + #"\s+旋转\s*(0|270)(?:度|°)\s+(正常)"#,t) {
+        if let m = match("蒙版胶片" + target + target + #"\s+旋转\s*(0|270)(?:度|°)\s+(正常|镜像)"#,t) {
             a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
             a.shape = "plate"; a.rotate = number(m[3]); a.hint = m[4] == "镜像" ? "mirror" : "normal"
             return StudioDynamics.mask.valid(a) ? a : nil

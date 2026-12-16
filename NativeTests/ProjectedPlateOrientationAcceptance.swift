@@ -7,7 +7,9 @@ extension ProjectedMatteAcceptanceTests {
         let width = ProjectedPupilFixture.width, height = ProjectedPupilFixture.height
         let original = try PupilPlateRegistrationFixture.base()
         let turned = PupilPlateRegistrationFixture.expected(original,angle:270,mirror:false)
-        let time = original.frameClock.seconds(2)
+        let reflected = PupilPlateRegistrationFixture.expected(original,angle:0,mirror:true)
+        let reflectedAndTurned = PupilPlateRegistrationFixture.expected(original,angle:270,mirror:true)
+        let time = original.frameClock.seconds(1)
         func render(_ p:Project,_ eye:StereoEye) throws -> [UInt8] {
             renderer.prepare(project:p,streamingShotAssets:true)
             return try renderer.renderStereoBGRA(project:p.stereoView(eye),time:time,width:width,height:height)
@@ -15,6 +17,11 @@ extension ProjectedMatteAcceptanceTests {
         let actual = try render(turned,.left)
         XCTAssertNotEqual(actual,try render(turned,.right))
         XCTAssertNotEqual(actual,try render(original,.left))
-        XCTAssertEqual(actual,try render(turned,.left),"seek back to the same eye and retain authored registration")
+        let mirrored = try render(reflectedAndTurned,.left)
+        XCTAssertNotEqual(mirrored,try render(reflectedAndTurned,.right))
+        XCTAssertNotEqual(mirrored,try render(reflected,.left))
+        XCTAssertNotEqual(mirrored,actual)
+        XCTAssertEqual(mirrored,try render(reflectedAndTurned,.left),"seek back to the same eye and retain authored mirror")
+        XCTAssertEqual(actual,try render(turned,.left),"seek back to the same eye and retain authored rotation")
     }
 }

@@ -181,7 +181,9 @@ private struct MaskStackEditor: View {
                     set:{ angle in requestRegistration(row.source,degrees:angle,mirrored:setting.mirrored,initial:initial) })) {
                     ForEach([0,270],id:\.self) { Text("\($0)°").tag($0) }
                 }.accessibilityIdentifier("mask.stack.plateRotation." + row.source.uuidString)
-
+                Toggle("胶片水平镜像",isOn:Binding(get:{ setting.mirrored },set:{ mirror in
+                    requestRegistration(row.source,degrees:setting.degrees,mirrored:mirror,initial:initial)
+                })).accessibilityIdentifier("mask.stack.plateMirror." + row.source.uuidString)
             }
             HStack {
                 Text("强度")

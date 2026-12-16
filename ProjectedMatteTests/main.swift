@@ -1030,9 +1030,10 @@ let registrationStart = checks
 let plateOriginal = try PupilPlateRegistrationFixture.base()
 let plateSource = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.source }!
 let plateReceiver = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.target }!
-for (suffix,angle,mirror) in [("base",0,false),("three-quarter",270,false)] {
+for (suffix,angle,mirror) in [("base",0,false),("three-quarter",270,false),
+                             ("mirror",0,true),("mirror-three-quarter",270,true)] {
     var p = plateOriginal
-    if angle != 0 {
+    if angle != 0 || mirror {
         let desired = MaskStackEdit.PupilPlateRegistration(degrees:angle,mirrored:mirror)!
         try MaskStackEdit.registerPupilPlate(target:plateReceiver.id,source:plateSource.id,desired,in:&p)
     }
@@ -1040,8 +1041,31 @@ for (suffix,angle,mirror) in [("base",0,false),("three-quarter",270,false)] {
     try StandaloneSVG.checkRaster(saved)
     prove(saved == PupilPlateRegistrationFixture.expected(plateOriginal,angle:angle,mirror:mirror),
           "rotation/reflection never writes XY, alpha source bytes, cutoff, or another layer")
-    prove(MaskStackEdit.pupilPlateRegistration(target:plateReceiver.id,source:plateSource.id,in:saved)?.degrees == angle,
-          "eligibility after round-trip matches quarter-turn registration")
+    let registered = MaskStackEdit.pupilPlateRegistration(target:plateReceiver.id,source:plateSource.id,in:saved)
+    prove(registered?.degrees == angle && registered?.mirrored == mirror,
+          "eligibility after round-trip retains fixed registration and mirror independently")
+    for t in [0.0,1.5/24,3.0/24] {
+        let matrix = Pose(project:saved,time:t).layerTransform[plateSource.id]!
+        let sign = mirror ? -1.0 : 1.0
+        let u = angle == 0 ? Vec2(sign,0) : Vec2(0,-sign)
+        let v = angle == 0 ? Vec2(0,1) : Vec2(1,0)
+        prove((matrix.applyVector(Vec2(1,0))-u).length < 1e-10 &&
+              (matrix.applyVector(Vec2(0,1))-v).length < 1e-10,
+              "actual optical basis applies X reflection before orientation, including at subframes")
+    }
+    do { try StandaloneSVG.check(saved); fatalError("portable SVG claimed to reproduce optical PNG mirror") }
+    catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"standalone file refuses unsupported pupil optics") }
+    if mirror {
+        var restored = saved
+        try MaskStackEdit.registerPupilPlate(target:plateReceiver.id,source:plateSource.id,
+            .init(degrees:0,mirrored:false)!,in:&restored)
+        prove(restored == plateOriginal,"native reset restores original project byte fields")
+        var disabled = saved
+        disabled.camera.multiplane?.enabled = false
+        let disabledBasis = Pose(project:disabled,time:0).layerTransform[plateSource.id]!
+        prove(disabledBasis.a*disabledBasis.d-disabledBasis.b*disabledBasis.c > 0,
+              "disabled optical path keeps the unchanged ordinary empty-scale priority")
+    }
     if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
         let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("register-"+suffix+".animuse")
         try JSONEncoder().encode(saved).write(to:url)
@@ -1056,7 +1080,14 @@ do {
         .init(degrees:270,mirrored:false)!,in:&sharedPlate)
     fatalError("shared PNG geometry would move another receiver")
 } catch MaskStackEdit.Problem.plateRegistration { prove(sharedPlate == unchangedPlate,"shared source refusal is atomic") }
-for (angle,axis,keys) in [(90.0,1.0,false),(270.0,-1.2,false),(270.0,-1.0,false),(270.0,1.0,true)] {
+var ordinary = plateOriginal
+var unrelatedPNG = plateSource; unrelatedPNG.id = UUID(); unrelatedPNG.name = "普通图层"
+unrelatedPNG.anim.scaleX = Track(defaultValue:-1); unrelatedPNG.visible = true; unrelatedPNG.order += 100
+ordinary.layers.append(unrelatedPNG)
+let oldOrdinary = Pose(project:ordinary,time:0).layerTransform[unrelatedPNG.id]!
+prove(oldOrdinary.a*oldOrdinary.d-oldOrdinary.b*oldOrdinary.c > 0,
+      "unrelated visible images do not inherit a different empty-scale convention")
+for (angle,axis,keys) in [(90.0,1.0,false),(270.0,-1.2,false),(90.0,-1.0,false),(270.0,-1.0,true)] {
     var bad = plateOriginal
     let i = bad.layerIndex(plateSource.id)!
     bad.layers[i].anim.rotation.defaultValue = angle

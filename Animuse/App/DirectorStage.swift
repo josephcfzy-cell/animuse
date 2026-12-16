@@ -916,6 +916,11 @@ enum DirectorStage {
             })
         }
         func hand(_ actor:Int,_ frame:Int) -> Vec2 { hands[frame-start][actor] }
+        func grip(_ actor:Int) -> FilmPropFoley.Grip? {
+            if let i = rigs[actor].joints["近臂"] { return .layer(p.layers[i].id) }
+            if let arm = rigs[actor].reference?.arms.first { return .bone(p.bones[arm.lower].id) }
+            return nil
+        }
         for prop in props {
             var layer = p.layers[prop.layer]
             let firstFrame = cuts[prop.moments[0].shot].lowerBound
@@ -934,6 +939,12 @@ enum DirectorStage {
                 if let receiver = cue.receiver {
                     let a = hand(cue.holder,release), b = hand(receiver,catchFrame)
                     flight = (a,b,min(278,max(160,abs(b.x-a.x)*0.44)))
+                    // A sound can only be anchored at a real articulated grip.
+                    // Flat legacy artwork still renders but gets no contact proof.
+                    if grip(cue.holder) != nil, let binding = grip(receiver) {
+                        layer.tags.append(FilmPropFoley.tag(shot:cue.shot,frame:catchFrame,
+                                                           giver:cue.holder,receiver:receiver,grip:binding))
+                    }
                     layer.anim.rotation.setKey(time:Double(release)/24,value:angle,easing:.linear)
                     angle += receiver > cue.holder ? 288 : -288
                     layer.anim.rotation.setKey(time:Double(catchFrame)/24,value:angle,easing:.segmentStep)
@@ -993,5 +1004,136 @@ enum DirectorStage {
             }
         }
         guard seen.count == rigs.count else { throw DirectionFailure("部分角色没有出镜，请至少安排一个全景。") }
+    }
+}
+
+/// One optional sound cue per verified on-screen throw/catch. The picture
+/// compiler supplies contact evidence from its real articulated grip solve.
+/// Plan reads the finished native camera, including any dialogue reframing.
+enum FilmPropFoley {
+    private static let prefix = "film-catch:"
+    static let rate = 48_000
+    static let count = 11_520  // 240 ms, never move or truncate a tail.
+    private static let maximum = 8
+
+    struct Cue {
+        let prop: String
+        let name: String
+        let receiver: String
+        let shot: Int
+        let frame: Int
+        let pan: Double
+        var title: String { "拟音 · \(name)接住 · 镜\(shot+1)" }
+        var time: Double { Double(frame)/24 }
+    }
+
+    static func directive(_ story:String) -> (story:String, enabled:Bool) {
+        guard let body = FilmAgentStory.storyBody(story) else { return (story,false) }
+        // Only a standalone option before the first dramatic clause. Neither
+        // a line the actor reads nor a phrase inside later shots can opt in.
+        let option = #"^(?:\s*(?:[0-9一二两三四五六七八九十]+秒|对白优先混音|无配乐|无环境音)\s*[，,]\s*)*(接住拟音)\s*[，,]"#
+        guard let hit = body.range(of:option,options:.regularExpression),
+              let token = body[hit].range(of:#"接住拟音\s*[，,]\s*"#,options:.regularExpression),
+              let bodyRange = story.range(of:body,options:.backwards) else { return (story,false) }
+        let start = story.index(bodyRange.lowerBound,offsetBy:body.distance(from:body.startIndex,to:token.lowerBound))
+        let end = story.index(bodyRange.lowerBound,offsetBy:body.distance(from:body.startIndex,to:token.upperBound))
+        var clean = story
+        clean.removeSubrange(start..<end)
+        return (clean,true)
+    }
+
+    enum Grip {
+        case layer(UUID), bone(UUID)
+
+        var key: String {
+            switch self {
+            case .layer(let id): return "arm:"+id.uuidString
+            case .bone(let id): return "wrist:"+id.uuidString
+            }
+        }
+        init?(_ type:Substring,_ raw:Substring) {
+            guard let id = UUID(uuidString:String(raw)) else { return nil }
+            switch type {
+            case "arm": self = .layer(id)
+            case "wrist": self = .bone(id)
+            default: return nil
+            }
+        }
+        func point(in p:Project,pose:Pose) -> Vec2? {
+            switch self {
+            case .layer(let id):
+                guard let part = p.layer(id), pose.isVisible(part), let m = pose.layerTransform[id] else { return nil }
+                return m.apply(Vec2(part.bounds.center.x,part.bounds.maxY+22))
+            case .bone(let id):
+                guard let bone = p.bones.first(where: { $0.id == id }), let m = pose.boneWorld[id] else { return nil }
+                return m.apply(Vec2(bone.length,0))
+            }
+        }
+    }
+
+    static func tag(shot:Int,frame:Int,giver:Int,receiver:Int,grip:Grip) -> String {
+        prefix + "\(shot):\(frame):\(giver):\(receiver):" + grip.key
+    }
+
+    static func plan(_ board:DirectorBoard,seconds:Int,in p:Project) throws -> [Cue] {
+        let cuts = board.cuts(seconds), width = Double(p.canvasWidth), height = Double(p.canvasHeight)
+        guard p.camera.multiplane?.enabled != true, p.frameClock.rate == 24 else {
+            throw DirectionFailure("接住拟音需使用 24 fps 的普通剧情镜头。")
+        }
+        var cues = [Cue]()
+        for (i,shot) in board.shots.enumerated() {
+            try Task.checkCancellation()
+            guard let giver = shot.moves.firstIndex(of:"抛出"),
+                  let receiver = shot.moves.firstIndex(of:"接住") else { continue }
+            let bad = DirectionFailure("镜 \(i+1) 没有可核对的接住动作，请用已绑定角色在画面内抛接。")
+            guard giver != receiver, board.cast.indices.contains(receiver), let prop = shot.prop,
+                  let name = PropFactory.labels[prop], cuts.indices.contains(i) else { throw bad }
+            let layers = p.layers.filter { $0.parentID == nil && $0.tags.contains("film-prop:"+prop) && $0.tags.contains("film-transfer") }
+            let cut = cuts[i]
+            guard layers.count == 1, let layer = layers.first else { throw bad }
+            let stamps = layer.tags.filter { $0.hasPrefix(prefix + "\(i):") }
+            guard stamps.count == 1, let stamp = stamps.first else { throw bad }
+            let fields = stamp.dropFirst(prefix.count).split(separator:":")
+            guard fields.count == 6, let frame = Int(fields[1]), cut.contains(frame),
+                  frame > cut.lowerBound, frame < cut.upperBound-1, let grip = Grip(fields[4],fields[5]),
+                  stamp == tag(shot:i,frame:frame,giver:giver,receiver:receiver,grip:grip),
+                  frame * 2000 + count <= seconds * rate else { throw bad }
+            let t = p.frameClock.seconds(frame), pose = Pose(project:p,time:t)
+            guard layer.anim.x.keys.contains(where:{ $0.time == t }),
+                  layer.anim.y.keys.contains(where:{ $0.time == t }),
+                  layer.anim.rotation.keys.contains(where:{ $0.time == t }),
+                  pose.isVisible(layer), let transform = pose.layerTransform[layer.id] else { throw bad }
+            let point = transform.apply(layer.pivot)
+            guard let hand = grip.point(in:p,pose:pose), point.distance(to:hand) <= 0.001 else { throw bad }
+            let x = 2*(point.x-pose.camera.center.x)*pose.camera.zoom/width
+            let y = 2*(point.y-pose.camera.center.y)*pose.camera.zoom/height
+            guard abs(x) <= 0.94, abs(y) <= 0.94 else {
+                throw DirectionFailure("镜 \(i+1) 的接触点在画面之外或太靠边。请换全景或让接物者入镜。")
+            }
+            cues.append(.init(prop:prop,name:name,receiver:board.cast[receiver].name,shot:i,frame:frame,pan:x*0.68))
+        }
+        guard (1...maximum).contains(cues.count) else {
+            throw DirectionFailure("接住拟音适用 1–8 个镜内抛接，请写明道具和抛、接双方。")
+        }
+        return cues
+    }
+
+    /// A short collision transient with a material-dependent resonant tail.
+    /// No source lookup, voice imitation, network, or random state across takes.
+    static func samples(_ prop:String) -> [Float] {
+        let hard = ["star","ring","moon","sparkle","bolt","arrow","note"].contains(prop)
+        let modes: [(Double,Double,Double)] = hard ?
+            [(1046.50,0.48,24),(1574.69,0.27,37),(2318.30,0.15,62),(3820.10,0.10,109)] :
+            [(193,0.57,55),(381,0.25,81),(813,0.18,138)]
+        var noise = SeededRandom(seed:7), low = 0.0
+        return (0..<count).map { n in
+            let t = Double(n)/Double(rate)
+            let white = 2*noise.next()-1
+            low += 0.16*(white-low)
+            let click = (white-low)*0.20*exp(-155*t)
+            let ringing = modes.reduce(0.0) { $0 + $1.1*sin(2*Double.pi*$1.0*t)*exp(-$1.2*t) }
+            let window = min(1,Double(n)/48)*min(1,Double(count-1-n)/1440)
+            return Float((click+ringing)*window*0.38)
+        }
     }
 }
