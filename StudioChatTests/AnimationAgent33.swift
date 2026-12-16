@@ -709,6 +709,11 @@ extension StudioChatTests {
         var autoStage = AnimationAgent.Stage(project:native.project,goal:automaticGoal,at:0)
         check(autoStage.read(try call("inspect_curve_smoothing_candidates",["group":"missing"]))["ok"] as? Bool == false &&
               autoStage.draft == native.project,"candidate selection rejects unrelated group without mutation")
+        let limited = AnimationAgent.MotionAcceptance.parse(automaticGoal + " 偏差上限 2.5")
+        check(limited?.maxDeviation == 2.5 && limited?.automatic == true,"trajectory limit parsing")
+        check(AnimationAgent.MotionAcceptance.parse(gatedGoal + " 偏差上限 -1") == nil,"negative trajectory limit rejected")
+        check(AnimationAgent.motionDeviation([[0,0],[1,1],[2,2]],[[0,0],[4,5],[2,2]]) == 5,"peak corresponding sample deviation")
+        check(AnimationAgent.motionDeviation([[0,0],nil,[2,2]],[[0,0],[1,1],[2,2]]) == nil,"missing trajectory evidence rejected")
         let acceptance = AnimationAgent.MotionAcceptance.parse(gatedGoal)
         check(acceptance?.target == "前腿" && acceptance?.endpoint == "tail" &&
               acceptance?.first == 24 && acceptance?.count == 8,"explicit motion acceptance address")
