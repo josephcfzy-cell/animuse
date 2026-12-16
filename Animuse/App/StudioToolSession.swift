@@ -866,7 +866,7 @@ enum AnimationAgent {
     static let schemas: [Object] = [
         schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
-        schema("inspect_layer_framing","Measure a drawable layer's evaluated 2D geometry bounds against the canvas safe frame over 1–120 existing frames. Reports inside, clipped, outside, hidden and unavailable counts, first frame of each and worst outside fraction. Margin in canvas pixels. Not occlusion, effects, rendered pixels or multiplane projection. Read-only diagnostic, not edit verification.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
+        schema("inspect_layer_framing","Measure a drawable layer or character/switch group against the canvas safe frame over 1–120 existing frames. Groups union visible evaluated descendant geometry, at most 64 drawable leaves and 256 descendants. Reports counts, first frames, worst outside fraction and frame_states (I=inside,C=clipped,O=outside,H=hidden,U=unavailable), one character per frame. Margin in canvas pixels. Not occlusion, effects, rendered pixels or multiplane projection. Read-only diagnostic, not edit verification.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
         schema("inspect_camera_motion","Measure evaluated camera center and zoom over 3–120 consecutive existing frames. Exact project clock; pan in stage units and log2 zoom in stops. Returns sampled distance, peak speed and acceleration with absolute end frames. No pixel or 3D optical verification, and no edit authorization.",["first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_frame_address","Resolve a zero-based project frame to exact native seconds and SMPTE timecode. Does not move the playhead or verify an edit.",
                ["frame":["type":"integer"]]),
@@ -2489,33 +2489,62 @@ enum AnimationAgent {
                       let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
                       let layer = StudioActions.exactLayer(target,in:draft),
                       AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      layer.isRenderable,
+                      (layer.isRenderable || layer.isContainer),
                       let total = clock.count(seconds:draft.duration), total > 0,
                       let first = number(a["first_frame"],0...(total-1)),
                       let count = number(a["count"],1...120), count <= total-first,
                       let margin = number(a["safe_margin_px"],0...4096),
                       width.isFinite, height.isFinite, width > 2*Double(margin), height > 2*Double(margin),
-                      let resolved = try? MemberMask.resolve(draft.sortedLayers),
-                      let receiver = resolved.first(where:{ $0.id == layer.id })
-                else { return error("Specify a unique drawable layer, existing frame window (1–120), and valid canvas safe margin.") }
+                      let resolved = try? MemberMask.resolve(draft.sortedLayers)
+                else { return error("Specify a unique drawable layer or group, existing frame window (1–120), and valid canvas safe margin.") }
+                let members:[Layer]
+                if layer.isRenderable {
+                    members = [layer]
+                } else {
+                    let descendants = Set(draft.descendants(ofLayer:layer.id))
+                    guard descendants.count <= 256 else { return error("Group exceeds 256 descendant budget.") }
+                    members = draft.layers.filter { descendants.contains($0.id) && $0.isRenderable }
+                }
+                guard (1...64).contains(members.count),members.count*count <= 7680 else {
+                    return error("Group has no drawable members or exceeds framing budget.")
+                }
+                var byID:[UUID:Layer] = [:]
+                for receiver in resolved {
+                    guard byID.updateValue(receiver,forKey:receiver.id) == nil else { return error("Duplicate resolved layer.") }
+                }
+                let receivers = members.compactMap { byID[$0.id] }
+                guard receivers.count == members.count else { return error("Drawable members cannot be resolved.") }
+                var states = ""
+                let codes = ["inside":"I","clipped":"C","outside":"O","hidden":"H","unavailable":"U"]
                 var counts = ["inside":0,"clipped":0,"outside":0,"hidden":0,"unavailable":0]
                 var firsts:[String:Int] = [:]
                 var worst:Double? = nil, worstFrame:Int? = nil
                 func record(_ kind:String,_ frame:Int) {
                     counts[kind,default:0] += 1
+                    states += codes[kind] ?? "U"
                     if firsts[kind] == nil { firsts[kind] = frame }
                 }
                 let m = Double(margin)
                 let half = Vec2(width/2,height/2)
                 for frame in first..<(first+count) {
+                    if Task.isCancelled { return error("Framing inspection cancelled.") }
                     let pose = Pose(project:draft,time:clock.seconds(frame))
-                    let opacity = pose.effectiveOpacity(receiver)
-                    guard opacity.isFinite else { record("unavailable",frame); continue }
-                    if opacity <= 0.001 { record("hidden",frame); continue }
                     let camera = pose.camera
-                    guard let b = StudioShotFraming.framingBounds(layer.id,pose:pose),
+                    guard pose.depthPlanes == nil,
                           [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),camera.zoom > 0
                     else { record("unavailable",frame); continue }
+                    var combined:Rect?, failed = false
+                    for (member,receiver) in zip(members,receivers) {
+                        let opacity = pose.effectiveOpacity(receiver)
+                        guard opacity.isFinite else { failed = true; break }
+                        if opacity <= 0.001 { continue }
+                        guard let box = StudioShotFraming.framingBounds(member.id,pose:pose) else {
+                            failed = true; break
+                        }
+                        combined = combined.map { $0.union(box) } ?? box
+                    }
+                    if failed { record("unavailable",frame); continue }
+                    guard let b = combined else { record("hidden",frame); continue }
                     let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
                     let screen = corners.map { ($0-camera.center)*max(0.01,camera.zoom)+half }
                     guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { record("unavailable",frame); continue }
@@ -2532,6 +2561,7 @@ enum AnimationAgent {
                 var result:Object = ["ok":true,"id":layer.id.uuidString,"first_frame":first,"count":count,
                                      "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
                                      "safe_margin_px":margin,"counts":counts,"first_frames":firsts,
+                                     "frame_states":states,"group":!layer.isRenderable,"drawable_count":members.count,
                                      "status":status,"bounds_kind":"evaluated_geometry_aabb_not_rendered",
                                      "pixel_verified":false]
                 if let worst,let worstFrame {

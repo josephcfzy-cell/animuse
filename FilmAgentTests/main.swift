@@ -901,6 +901,14 @@ enum FilmAgentTests {
                   "reject unsupported declared clock \(brief)")
         }
 
+        // A duration belonging to a character action is not a master duration.
+        for brief in ["剧情成片：小兔等待2秒。小狐狸点头。小兔挥手。",
+                      "剧情成片：小兔等待三秒。小狐狸点头。小兔挥手。",
+                      "根据一段剧情文字直出视频：小兔等待45秒。小狐狸点头。小兔挥手。"] {
+            check((try? FilmAgentStory.checkedLength(.init(brief:brief,seconds:18))) == 18,
+                  "story action timing does not override master duration")
+        }
+
         // Natural-language delivery headers preserve the same paragraph,
         // dialogue and exact duration contract across the chat/Agent route.
         let plainStory = "14秒，小狐狸点头。小兔挥手。小狐狸回家。"

@@ -851,6 +851,7 @@ extension StudioChatTests {
             check(receipt["ok"] as? Bool == true && receipt["fps_denominator"] as? Int == 1001 &&
                   receipt["counts"] as? [String:Int] == ["inside":1,"clipped":1,"outside":1,"hidden":1,"unavailable":0] &&
                   receipt["first_frames"] as? [String:Int] == ["inside":0,"clipped":1,"outside":2,"hidden":3] &&
+                  receipt["frame_states"] as? String == "ICOH" &&
                   receipt["worst_frame"] as? Int == 2 && receipt["max_outside_fraction"] as? Double == 1 &&
                   receipt["pixel_verified"] as? Bool == false,"framing scan separates visible proxy states at exact frames")
             check(AnimationAgent.inspectionNames.contains("inspect_layer_framing") &&
@@ -866,6 +867,28 @@ extension StudioChatTests {
                 check(stage.read(try call("inspect_layer_framing",args))["ok"] as? Bool == false,
                       "framing scan rejects invalid or external input")
             }
+            // Nested character groups use native visible descendants, not
+            // the group's empty rest bounds or hidden alternate artwork.
+            let group = Layer(name:"ActorGroup",kind:.group,order:10)
+            let inner = Layer(name:"Inner",kind:.group,parentID:group.id,order:11)
+            var actor = layer; actor.parentID = inner.id
+            var hiddenLeaf = layer; hiddenLeaf.id = UUID(); hiddenLeaf.name = "HiddenAlternative"
+            hiddenLeaf.parentID = group.id; hiddenLeaf.visible = false
+            hiddenLeaf.anim.x.setKey(time:0,value:5000)
+            var grouped = p; grouped.layers = [group,inner,actor,hiddenLeaf]
+            var groupAudit = AnimationAgent.Stage(project:grouped,goal:"只读检查：角色组构图",at:0)
+            let groupCall = try call("inspect_layer_framing",["target":"ActorGroup","first_frame":0,"count":4,"safe_margin_px":0])
+            let groupReceipt = groupAudit.read(groupCall)
+            check(groupReceipt["group"] as? Bool == true && groupReceipt["drawable_count"] as? Int == 2 &&
+                  groupReceipt["frame_states"] as? String == "ICOH" && groupAudit.draft == grouped &&
+                  !groupAudit.observed && !groupAudit.checkedAfterEdit,
+                  "nested group framing ignores hidden leaves and reports all frames without editing")
+            var hidden = grouped; hidden.layers[0].visible = false
+            var hiddenAudit = AnimationAgent.Stage(project:hidden,goal:"只读检查：角色组构图",at:0)
+            let hiddenReceipt = hiddenAudit.read(groupCall)
+            check(hiddenReceipt["frame_states"] as? String == "HHHH" &&
+                  hiddenReceipt["status"] as? String == "insufficient_evidence",
+                  "fully hidden group cannot pass framing audit")
             check(AnimationAgent.framingFraction([420,20,500,60],width:480,height:270,margin:0) == 0.75 &&
                   abs((AnimationAgent.framingFraction([0,0,100,100],width:480,height:270,margin:10) ?? 0)-0.81) < 1e-12 &&
                   AnimationAgent.framingFraction([0,0,0,10],width:480,height:270,margin:0) == nil,

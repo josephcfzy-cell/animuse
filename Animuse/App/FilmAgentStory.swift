@@ -117,8 +117,11 @@ enum FilmAgentStory {
         if let timing = try? ShotTiming.parse(request.brief) { return timing.total }
         if let declared = try? declaredStorySeconds(request.brief) { return declared }
         let text = routingBrief(request.brief).lowercased()
-        let maximum = storyBody(request.brief) == nil ? 30 : 60
-        if let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
+        let isStory = storyBody(request.brief) != nil
+        let maximum = isStory ? 60 : 30
+        // In a paragraph only a declared leading total or exact shot schedule
+        // owns the master clock. A duration within an action is not a film length.
+        if !isStory, let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
             let value = String(text[range]).replacingOccurrences(of:"两",with:"二")
             let digits = Array("零一二三四五六七八九")
             let fields = value.components(separatedBy:"十")
@@ -133,12 +136,15 @@ enum FilmAgentStory {
             if let n = digit(value,empty:0) { return max(6,n) }
         }
         var fallback = request.seconds
-        if storyBody(request.brief) != nil, let plan = try? VoicePlan.parse(request.brief) {
-            // Reserve time for establishing shots and longer lines. Only use
-            // this estimate in the absence of an explicit duration.
-            let silent = max(3,plan.beatCount) - plan.cues.count
-            let spoken = plan.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
-            fallback = max(fallback,2*silent + spoken)
+        if isStory {
+            if let plan = try? VoicePlan.parse(request.brief) {
+                // Reserve time for establishing shots and longer lines. Only use
+                // this estimate in the absence of an explicit duration.
+                let silent = max(3,plan.beatCount) - plan.cues.count
+                let spoken = plan.cues.reduce(0) { $0 + max(2,($1.text.count+3)/4+1) }
+                fallback = max(fallback,2*silent + spoken)
+            }
+            return min(maximum,max(6,fallback))
         }
         return min(maximum,max(6,DirectorRequest.length(text,fallback:fallback,maximum:maximum)))
     }
