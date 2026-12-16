@@ -146,7 +146,7 @@ struct CurveStudioSheet: View {
             Toggle("求值曲线（点线）",isOn:$showEvaluated)
                 .font(.caption).accessibilityIdentifier("curves.evaluated")
             if showEvaluated {
-                Text("实线：原始轨道；短点线：求值采样（最多65个时刻）。骨骼旋转、相机 XY/变焦及换画使用实际姿态；其余为动作混合后的局部轨道，尚未包含所有姿态约束。点线只读，不是渲染像素。")
+                Text("实线：原始轨道；短点线：求值采样（最多65个时刻）。骨骼与图层显示实际局部求值（图层尚未叠加父级、沿径、绑定和显隐），相机 XY/变焦及换画显示实际姿态；其他相机通道为动作混合局部轨道。点线只读，不是渲染像素。")
                     .font(.caption2).foregroundStyle(.secondary)
                 if plot.series.contains(where:{ $0.evaluationScope == nil }) {
                     Text("部分轨道含不可用姿态，未绘制求值线。").font(.caption2).foregroundStyle(.orange)

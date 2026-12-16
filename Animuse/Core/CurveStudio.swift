@@ -527,20 +527,29 @@ enum CurveStudio {
     struct Evaluator {
         let source:Project
         let time:Double
-        let mixed:Project
+        let mixed:Project?
         let pose:Pose?
 
         static func needsPose(_ row:TimelineChannel) -> Bool {
             switch row {
-            case .bone(_, .rotation),.camera(.x),.camera(.y),.camera(.zoom),.switchLayer: return true
+            case .bone,.layer,.camera(.x),.camera(.y),.camera(.zoom),.switchLayer: return true
             default: return false
             }
         }
 
         init(_ p:Project,time:Double,rows:[TimelineChannel]) {
             source = p; self.time = time
-            mixed = p.evaluatingActions(at:time)
-            pose = rows.contains(where:Self.needsPose) ? Pose(project:p,time:time) : nil
+            var bones = Set<UUID>(),layers = Set<UUID>()
+            for row in rows {
+                switch row {
+                case .bone(let id,_): bones.insert(id)
+                case .layer(let id,_): layers.insert(id)
+                default: break
+                }
+            }
+            mixed = rows.contains(where:{ !Self.needsPose($0) }) ? p.evaluatingActions(at:time) : nil
+            pose = rows.contains(where:Self.needsPose)
+                ? Pose.curveEvaluation(project:p,time:time,bones:bones,layers:layers) : nil
         }
 
         func sample(_ row:TimelineChannel) -> Evaluation? {
@@ -551,9 +560,15 @@ enum CurveStudio {
             let value:Double
             let scope:String
             switch row {
-            case .bone(let id,.rotation):
-                guard let pose,!pose.inactiveBoneIDs.contains(id),let angle = pose.dialRotations[id] else { return nil }
-                value = angle; scope = "resolved_bone_rotation"
+            case .bone(let id,let property):
+                guard let pose,!pose.inactiveBoneIDs.contains(id),
+                      let scalar = pose.curveBoneValues[id]?[property] else { return nil }
+                value = scalar
+                scope = property == .rotation ? "resolved_bone_rotation" : "resolved_bone_input_before_parent_matrix"
+            case .layer(let id,let property):
+                guard let pose,!pose.inactiveRigLayers.contains(id),
+                      let scalar = pose.curveLayerValues[id]?[property] else { return nil }
+                value = scalar; scope = "resolved_layer_local_before_binding_parent_path_and_visibility"
             case .camera(.x):
                 guard let pose else { return nil }
                 value = pose.camera.center.x; scope = "resolved_camera_center"
@@ -564,11 +579,11 @@ enum CurveStudio {
                 guard let pose else { return nil }
                 value = pose.camera.zoom; scope = "resolved_camera_zoom"
             case .switchLayer(let id):
-                guard let layer = mixed.layer(id),let chosen = pose?.activeChild[id],
+                guard let layer = source.layer(id),let chosen = pose?.activeChild[id],
                       let index = layer.childIDs.firstIndex(of:chosen) else { return nil }
                 value = Double(index); scope = "resolved_switch_index"
             default:
-                guard let input = row.track(in:mixed) else { return nil }
+                guard let mixed,let input = row.track(in:mixed) else { return nil }
                 value = input.value(at:time); scope = "action_mixed_local_track_before_pose_constraints"
             }
             guard authored.isFinite,value.isFinite,abs(authored) <= 1e12,abs(value) <= 1e12 else { return nil }

@@ -41,6 +41,10 @@ public struct Pose {
     /// Exact signed local deltas after FK, constraints and live IK. Reversing a
     /// world matrix would give false answers for mirrors and scaled parents.
     private(set) var dialRotations: [UUID: Double] = [:]
+    // Opt-in numeric witnesses for the curve editor. Ordinary rendering
+    // neither requests nor allocates entries for these dictionaries.
+    private(set) var curveBoneValues: [UUID:[BoneProperty:Double]] = [:]
+    private(set) var curveLayerValues: [UUID:[LayerProperty:Double]] = [:]
     public private(set) var inactiveBoneIDs = Set<UUID>()
     public private(set) var inactiveRigLayers = Set<UUID>()
     public private(set) var particleTransforms: [UUID: [ParticleInstance]] = [:]
@@ -98,7 +102,12 @@ public struct Pose {
         Pose(project:project,time:time,applySubjectCamera:false)
     }
 
-    private init(project source:Project,time t:Double,applySubjectCamera:Bool) {
+    static func curveEvaluation(project:Project,time:Double,bones:Set<UUID>,layers:Set<UUID>) -> Pose {
+        Pose(project:project,time:time,applySubjectCamera:true,curveBones:bones,curveLayers:layers)
+    }
+
+    private init(project source:Project,time t:Double,applySubjectCamera:Bool,
+                 curveBones:Set<UUID> = [],curveLayers:Set<UUID> = []) {
         // Keep the authored project available to editors. Only this evaluation gets
         // the mixed tracks, before Smart Bones, live IK, parenting and camera projection.
         self.project = source
@@ -260,6 +269,10 @@ public struct Pose {
             let scale = bone.sampledScale(at:t)
             // Translation is a world-aligned offset layered on top of the parent chain.
             dialRotations[bone.id] = rotDelta
+            if curveBones.contains(bone.id) {
+                curveBoneValues[bone.id] = [.rotation:rotDelta,.x:a.x.value(at:t),.y:a.y.value(at:t),
+                                            .scaleX:scale.x,.scaleY:scale.y]
+            }
             let local = AffineTransform.translation(bone.head)
                 * AffineTransform.rotation(radians: (bone.restAngle + rotDelta) * Angle.deg2rad)
                 * AffineTransform.scale(scale.x,scale.y)
@@ -402,6 +415,12 @@ public struct Pose {
             layerTransform[layer.id] = m
             var op = a.opacity.isEmpty ? (smartLayerOpacity[layer.id] ?? 1) : a.opacity.value(at: t)
             if let change = d[.layerOpacity] { op = min(1, max(0, op + change)) }
+            if curveLayers.contains(layer.id) {
+                // These are the exact local inputs used above, before
+                // binding, parent matrices, path-follow and display gates.
+                curveLayerValues[layer.id] = [.x:dx,.y:dy,.rotation:rotation,
+                                               .scaleX:sx,.scaleY:sy,.opacity:op]
+            }
             if op != 1 { stencilOpacity[layer.id] = max(0, min(1, op)) }
             let inactive = rigs.hides(layer)
             if inactive { inactiveRigLayers.insert(layer.id) }

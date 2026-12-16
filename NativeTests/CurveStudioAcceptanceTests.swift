@@ -49,7 +49,19 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         p.camera.x.keys = [.init(time:0,value:100),.init(time:2,value:300)]
         p.camera.x.muted = true
         let row = TimelineChannel.camera(.x)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(20,30),r:7))])
+        var layer = Layer(name:"点",kind:.vector,art:art,bounds:art.bounds)
+        layer.anim.x.keys = [.init(time:0,value:20,easing:.linear),.init(time:2,value:100)]
+        layer.anim.x.muted = true
+        p.layers = [layer]
+        let localRow = TimelineChannel.layer(layer.id,.x)
         let original = p
+        let local = try XCTUnwrap(CurveStudio.Evaluator(p,time:1,rows:[localRow]).sample(localRow))
+        XCTAssertEqual(local.authored,60,accuracy:1e-8)
+        XCTAssertEqual(local.evaluated,0,accuracy:1e-8)
+        XCTAssertEqual(local.scope,"resolved_layer_local_before_binding_parent_path_and_visibility")
+        let regularPose = Pose(project:p,time:1)
+        XCTAssertTrue(regularPose.curveLayerValues.isEmpty)
         let value = try XCTUnwrap(CurveStudio.Evaluator(p,time:1,rows:[row]).sample(row))
         XCTAssertEqual(value.evaluated,Pose(project:p,time:1).camera.center.x)
         XCTAssertEqual(value.scope,"resolved_camera_center")
