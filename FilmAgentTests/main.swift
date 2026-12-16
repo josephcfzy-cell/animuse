@@ -470,8 +470,49 @@ enum FilmAgentTests {
         } catch { check(p == original,"invalid cut order leaves project unchanged") }
     }
 
+    static func speechCameraAuditChecks() throws {
+        var original = Project(name:"Speech camera audit")
+        original.canvasWidth = 480; original.canvasHeight = 270
+        original.fps = 24; original.duration = 2
+        original.camera.useTrackCenter = true
+        let clock = original.frameClock
+        for frame in [0,23,24,47] {
+            original.camera.x.setKey(time:clock.seconds(frame),value:240,easing:.linear)
+            original.camera.y.setKey(time:clock.seconds(frame),value:135,easing:.segmentStep)
+            original.camera.zoom.setKey(time:clock.seconds(frame),value:2,easing:.segmentStep)
+        }
+        func rejected(_ before:Project,_ after:Project,_ label:String) throws {
+            do {
+                try FilmAgentStory.validateSpeechCameraRepair(original:before,candidate:after,cuts:[0,24,48],repaired:[1])
+                fatalError(label)
+            } catch { check(true,label) }
+        }
+        var changed = original
+        for i in 2...3 { changed.camera.x.keys[i].value = 250 }
+        check(original.camera.x.value(at:clock.seconds(23)) == changed.camera.x.value(at:clock.seconds(23)),
+              "integer sample alone cannot see outgoing cut interpolation change")
+        try rejected(original,changed,"camera audit rejects outgoing subframe change")
+        original.camera.x.keys[1].easing = .segmentStep
+        changed.camera.x.keys[1].easing = .segmentStep
+        try FilmAgentStory.validateSpeechCameraRepair(original:original,candidate:changed,cuts:[0,24,48],repaired:[1])
+        check(true,"camera audit accepts isolated hard-cut repair")
+        var invalid = changed
+        invalid.camera.x.keys[2].value = 470
+        try rejected(original,invalid,"camera audit rejects off-stage repaired viewport")
+        invalid = changed
+        invalid.camera.x.keys[0].id = UUID()
+        try rejected(original,invalid,"camera audit rejects protected key identity change")
+        invalid = changed
+        invalid.name = "Unrelated mutation"
+        try rejected(original,invalid,"camera audit rejects non-camera mutation")
+        invalid = changed
+        invalid.camera.zoom.keys[2].value = 2.1
+        try rejected(original,invalid,"camera audit rejects unrequested zoom-in")
+    }
+
     static func main() async throws {
         try fullFramePresenceChecks()
+        try speechCameraAuditChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_J_CUT_ONLY"] == "1" {
             try await dialogueOverlapChecks()
             print("PASS J cuts: \(checks) checks")

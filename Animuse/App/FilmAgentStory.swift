@@ -794,6 +794,69 @@ enum FilmAgentStory {
         return lo...hi
     }
 
+    // Final independent audit of the candidate, including outgoing
+    // inter-frame samples at cuts. Only the three flat camera tracks may
+    // change; protected key IDs, labels, easing and track metadata survive.
+    static func validateSpeechCameraRepair(original:Project,candidate:Project,cuts:[Int],
+                                           repaired:Set<Int>) throws {
+        let failure = DirectionFailure("对白返修改变了受保护镜头或使摄影机超出画布。")
+        let clock = original.frameClock,w = original.canvasWidth/2,h = original.canvasHeight/2
+        guard let total = clock.count(seconds:original.duration),total > 0,total <= 1440,
+              (2...25).contains(cuts.count),cuts.first == 0,cuts.last == total,
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              !repaired.isEmpty,repaired.allSatisfy({ (0..<(cuts.count-1)).contains($0) }),
+              w.isFinite,h.isFinite,w > 0,h > 0 else { throw failure }
+        var permitted = original
+        permitted.camera.x = candidate.camera.x
+        permitted.camera.y = candidate.camera.y
+        permitted.camera.zoom = candidate.camera.zoom
+        guard permitted == candidate,original.camera.useTrackCenter,
+              original.camera.multiplane == nil,original.camera.smartChannels == nil,
+              original.camera.subjectCues == nil else { throw failure }
+        let shots = zip(cuts,cuts.dropFirst()).map { $0..<$1 }
+        let spans = repaired.sorted().map { clock.seconds(shots[$0].lowerBound)...clock.seconds(shots[$0].upperBound-1) }
+        func protected(_ key:Keyframe) -> Bool {
+            !spans.contains { $0.contains(key.time) }
+        }
+        for (before,after) in [(original.camera.x,candidate.camera.x),(original.camera.y,candidate.camera.y),
+                               (original.camera.zoom,candidate.camera.zoom)] {
+            var allowed = before
+            allowed.keys = after.keys
+            guard allowed == after,!after.isMuted,!after.isDiscrete,after.modifier == nil,
+                  after.keys.allSatisfy({ $0.time.isFinite && $0.value.isFinite && $0.motion == nil }),
+                  before.keys.filter(protected) == after.keys.filter(protected) else { throw failure }
+        }
+        for (shot,frames) in shots.enumerated() {
+            for frame in frames {
+                try Task.checkCancellation()
+                let start = clock.seconds(frame),end = min(original.duration,clock.seconds(frame+1))
+                // The cut itself belongs to the next shot. The outgoing
+                // interval remains protected even if all integer samples match.
+                for fraction in [0.0,0.25,0.5,0.75] {
+                    let t = start+(end-start)*fraction
+                    let before = [original.camera.x.value(at:t),original.camera.y.value(at:t),original.camera.zoom.value(at:t)]
+                    let after = [candidate.camera.x.value(at:t),candidate.camera.y.value(at:t),candidate.camera.zoom.value(at:t)]
+                    guard before.allSatisfy(\.isFinite),after.allSatisfy(\.isFinite) else { throw failure }
+                    if !repaired.contains(shot) {
+                        guard before == after else { throw failure }
+                    } else {
+                        let x = after[0],y = after[1],z = after[2]
+                        guard z >= 1,z <= before[2]+1e-7,
+                              x-w/z >= -1e-7,x+w/z <= 2*w+1e-7,
+                              y-h/z >= -1e-7,y+h/z <= 2*h+1e-7 else { throw failure }
+                    }
+                    // Verify actual native camera evaluation at picture frames,
+                    // not just authored scalar curves (actions may affect pose).
+                    if fraction == 0 {
+                        let pose = Pose(project:candidate,time:t)
+                        guard pose.depthPlanes == nil,pose.camera.center.x == after[0],
+                              pose.camera.center.y == after[1],pose.camera.zoom == after[2] else { throw failure }
+                    }
+                }
+            }
+        }
+    }
+
     /// Ensure every speaking frame really selects the intended mouth cel in
     /// that actor's branch. A tight lens may intentionally exclude the other
     /// actor; retain cuts and staging but widen only those shots for dialogue.
@@ -1117,17 +1180,7 @@ enum FilmAgentStory {
             widen(&candidate.camera.y,to:h,shot:shots[shot])
             widen(&candidate.camera.zoom,to:1,shot:shots[shot])
         }
-        // Check adjacent/unaffected picture frames using their authored camera
-        // tracks: replacing a cut may otherwise change interpolation outside it.
-        for (i,range) in shots.enumerated() where !cropped.contains(i) {
-            for frame in range {
-                try Task.checkCancellation()
-                let t = clock.seconds(frame)
-                let before = [p.camera.x.value(at:t),p.camera.y.value(at:t),p.camera.zoom.value(at:t)]
-                let after = [candidate.camera.x.value(at:t),candidate.camera.y.value(at:t),candidate.camera.zoom.value(at:t)]
-                guard before == after,before.allSatisfy(\.isFinite) else { throw outside }
-            }
-        }
+        try validateSpeechCameraRepair(original:p,candidate:candidate,cuts:cuts,repaired:cropped)
         guard try scan(takes,project:candidate).bad.isEmpty else { throw outside }
         // Later camera edits must not invalidate an earlier repaired shot.
         for shot in cropped.sorted() {
