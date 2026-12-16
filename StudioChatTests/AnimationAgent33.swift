@@ -714,6 +714,14 @@ extension StudioChatTests {
         check(AnimationAgent.MotionAcceptance.parse(gatedGoal + " 偏差上限 -1") == nil,"negative trajectory limit rejected")
         check(AnimationAgent.motionDeviation([[0,0],[1,1],[2,2]],[[0,0],[4,5],[2,2]]) == 5,"peak corresponding sample deviation")
         check(AnimationAgent.motionDeviation([[0,0],nil,[2,2]],[[0,0],[1,1],[2,2]]) == nil,"missing trajectory evidence rejected")
+        let multi = AnimationAgent.MotionAcceptance.parse(automaticGoal + " 偏差上限 2.5 保护骨骼 左脚,右脚")
+        check(multi?.protectedBones == ["左脚","右脚"] && multi?.maxDeviation == 2.5,"multi-bone protection parser")
+        check(AnimationAgent.MotionAcceptance.parse(gatedGoal + " 偏差上限 2 保护骨骼 左脚,左脚") == nil,
+              "duplicate protected bone rejected")
+        check(AnimationAgent.MotionAcceptance.parse(gatedGoal + " 保护骨骼 左脚") == nil,
+              "protected bones require explicit deviation limit")
+        check(AnimationAgent.MotionAcceptance.parse(gatedGoal + " 偏差上限 2 保护骨骼 A,B,C,D,E") == nil,
+              "protected bone count bounded")
         let acceptance = AnimationAgent.MotionAcceptance.parse(gatedGoal)
         check(acceptance?.target == "前腿" && acceptance?.endpoint == "tail" &&
               acceptance?.first == 24 && acceptance?.count == 8,"explicit motion acceptance address")

@@ -755,20 +755,29 @@ enum AnimationAgent {
         let first:Int
         let count:Int
         let maxDeviation:Double?
+        let protectedBones:[String]
         static func parse(_ goal:String) -> MotionAcceptance? {
             let pieces = goal.components(separatedBy:"；运动验收")
             guard pieces.count == 2, pieces[0].hasPrefix("曲线组数值平滑"),
                   pieces[1].hasPrefix(" ") else { return nil }
             let fields = pieces[1].split(separator:" ")
-            guard [4,6].contains(fields.count), ["head","tail"].contains(String(fields[1])),
+            guard [4,6,8].contains(fields.count), ["head","tail"].contains(String(fields[1])),
                   let first = Int(fields[2]), first >= 0, first <= Int.max-8,
                   let count = Int(fields[3]), (3...8).contains(count) else { return nil }
             var maxDeviation:Double?
-            if fields.count == 6 {
+            if fields.count >= 6 {
                 guard fields[4] == "偏差上限", let value = Double(fields[5]), value.isFinite, value >= 0 else { return nil }
                 maxDeviation = value
             }
-            return MotionAcceptance(edit:pieces[0],target:String(fields[0]),endpoint:String(fields[1]),first:first,count:count,maxDeviation:maxDeviation)
+            var protectedBones = [String]()
+            if fields.count == 8 {
+                guard fields[6] == "保护骨骼" else { return nil }
+                protectedBones = fields[7].components(separatedBy:",")
+                guard (1...4).contains(protectedBones.count),
+                      protectedBones.allSatisfy({ !$0.isEmpty }),
+                      Set(protectedBones).count == protectedBones.count else { return nil }
+            }
+            return MotionAcceptance(edit:pieces[0],target:String(fields[0]),endpoint:String(fields[1]),first:first,count:count,maxDeviation:maxDeviation,protectedBones:protectedBones)
         }
         var arguments:Object { ["target":target,"endpoint":endpoint,"first_frame":first,"count":count] }
         var automatic:Bool { edit.hasSuffix("强度 自动") }
@@ -971,7 +980,7 @@ enum AnimationAgent {
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
     Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
-    For explicit automatic curve smoothing (强度 自动 with 运动验收), first call inspect_curve_smoothing_candidates on the exact group, then use its selected_strength in the described curve_transform smoothValues action. If no improved candidate exists, finish blocked. If the user appends 偏差上限 N to 运动验收, require corresponding endpoint trajectory deviation <= N stage units, both for candidate selection and final acceptance. Recheck both exact smoothing and motion acceptance after editing.
+    For explicit automatic curve smoothing (强度 自动 with 运动验收), first call inspect_curve_smoothing_candidates on the exact group, then use its selected_strength in the described curve_transform smoothValues action. If no improved candidate exists, finish blocked. If the user appends 偏差上限 N to 运动验收, require corresponding endpoint trajectory deviation <= N stage units, both for candidate selection and final acceptance. Optional 保护骨骼 A,B (1–4 exact names without spaces or UUIDs) after the deviation limit protects both endpoints of those bones over the same frames. Recheck both exact smoothing and motion acceptance after editing.
     Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
@@ -1365,6 +1374,44 @@ enum AnimationAgent {
         private var claimsCurveSmoothing:Bool { goal.hasPrefix("曲线组数值平滑") }
         private var claimsMotionAcceptance:Bool { claimsCurveSmoothing && goal.contains("；运动验收") }
         private var motionAcceptance:AnimationAgent.MotionAcceptance? { AnimationAgent.MotionAcceptance.parse(goal) }
+
+        /// All protected bones must retain both evaluated endpoints in every
+        /// requested frame. Resolve identity once against the original project.
+        private func protectedDeviation(_ request:AnimationAgent.MotionAcceptance,in candidate:Project) -> Double? {
+            guard !request.protectedBones.isEmpty else { return 0 }
+            let clock = original.frameClock
+            guard clock.numerator == candidate.frameClock.numerator,
+                  clock.denominator == candidate.frameClock.denominator,
+                  let total = clock.count(seconds:original.duration),
+                  let candidateTotal = clock.count(seconds:candidate.duration),
+                  request.first <= min(total,candidateTotal)-request.count else { return nil }
+            var ids = Set<UUID>(), bones = [Bone]()
+            for label in request.protectedBones {
+                guard AnimationAgent.safeLabel(label,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(label,in:original),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      ids.insert(bone.id).inserted, candidate.bone(bone.id) != nil else { return nil }
+                bones.append(bone)
+            }
+            var peak = 0.0
+            for frame in request.first..<(request.first+request.count) {
+                let time = clock.seconds(frame)
+                let before = Pose(project:original,time:time), after = Pose(project:candidate,time:time)
+                let old = original.evaluatingActions(at:time), new = candidate.evaluatingActions(at:time)
+                for bone in bones {
+                    guard !before.inactiveBoneIDs.contains(bone.id), !after.inactiveBoneIDs.contains(bone.id),
+                          before.boneWorld[bone.id] != nil, after.boneWorld[bone.id] != nil,
+                          let a = old.bone(bone.id), let b = new.bone(bone.id) else { return nil }
+                    for (p,q) in [(before.boneHead(a),after.boneHead(b)),(before.boneTail(a),after.boneTail(b))] {
+                        guard [p.x,p.y,q.x,q.y].allSatisfy(\.isFinite) else { return nil }
+                        let distance = hypot(q.x-p.x,q.y-p.y)
+                        guard distance.isFinite else { return nil }
+                        peak = max(peak,distance)
+                    }
+                }
+            }
+            return peak
+        }
         private var curveEditBody:String? {
             if let request = motionAcceptance { return request.automatic ? automaticSmoothingBody : request.edit }
             return goal
@@ -1711,7 +1758,8 @@ enum AnimationAgent {
                        output["first_frame"] as? Int == request.first, output["count"] as? Int == request.count,
                        (output["comparison"] as? Object)?["status"] as? String == "improved",
                        request.maxDeviation.map({ limit in
-                           (output["max_position_deviation"] as? Double).map { $0 <= limit } ?? false
+                           ((output["max_position_deviation"] as? Double).map { $0 <= limit } ?? false) &&
+                           (request.protectedBones.isEmpty || ((output["protected_max_deviation"] as? Double).map { $0 <= limit } ?? false))
                        }) ?? true,
                        plan.actions == literalCurveSnap?.actions {
                         offered.insert("motion-acceptance-passed")
@@ -3209,11 +3257,15 @@ enum AnimationAgent {
                         rows.append(["strength":strength,"status":"unavailable"]); continue
                     }
                     let deviation = AnimationAgent.motionDeviation(baselinePoints,candidatePoints)
-                    let preservesTrajectory = request.maxDeviation.map { limit in deviation.map { $0 <= limit } ?? false } ?? true
+                    let protected = protectedDeviation(request,in:candidate)
+                    let preservesTrajectory = request.maxDeviation.map { limit in
+                        (deviation.map { $0 <= limit } ?? false) && (protected.map { $0 <= limit } ?? false)
+                    } ?? true
                     let comparison = AnimationAgent.compareMotion(baseline,after,count:request.count)
                     let status = comparison["status"] as? String ?? "insufficient_evidence"
                     var row:Object = ["strength":strength,"status":preservesTrajectory ? status : "trajectory_limit_failed"]
                     row["max_position_deviation"] = deviation
+                    if !request.protectedBones.isEmpty { row["protected_max_deviation"] = protected }
                     row["max_speed"] = after["max_speed"]; row["max_acceleration"] = after["max_acceleration"]
                     rows.append(row)
                     if preservesTrajectory, status == "improved", let acceleration = after["max_acceleration"] as? Double,
@@ -3289,6 +3341,11 @@ enum AnimationAgent {
                         "before":before,"after":after,"comparison":AnimationAgent.compareMotion(before,after,count:count),
                         "pixel_verified":false,"units":"stage_units_seconds"]
                 receipt["max_position_deviation"] = AnimationAgent.motionDeviation(beforePoints,afterPoints)
+                if let request = motionAcceptance, !request.protectedBones.isEmpty,
+                   target == request.target, endpoint == request.endpoint, first == request.first, count == request.count {
+                    receipt["protected_max_deviation"] = protectedDeviation(request,in:draft)
+                    receipt["protected_bone_count"] = request.protectedBones.count
+                }
                 return receipt
             case "inspect_bone_motion", "inspect_bone_motion_limits":
                 let limits = call.name == "inspect_bone_motion_limits"
