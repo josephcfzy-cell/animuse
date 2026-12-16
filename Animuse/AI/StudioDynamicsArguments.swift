@@ -110,7 +110,11 @@ extension StudioDynamics {
                       a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),
                       a.switchTo.isEmpty || StudioSuite.validName(a.switchTo) else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value; c.switchTo = a.switchTo
-                if a.shape == "dualGrip" {
+                if a.shape == "plantGroup" {
+                    let names = [a.target]+a.text.components(separatedBy:",")
+                    guard (2...4).contains(names.count),Self.unique(names),a.switchTo.isEmpty else { return nil }
+                    c.shape = a.shape; c.text = a.text
+                } else if a.shape == "dualGrip" {
                     guard !a.switchTo.isEmpty,Self.unique([a.target,a.text]),
                           [a.x,a.y,a.moveX,a.moveY].allSatisfy({ $0.isFinite && abs($0) <= 1e6 }),
                           Vec2(a.x,a.y) != Vec2(a.moveX,a.moveY) else { return nil }

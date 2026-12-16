@@ -1375,6 +1375,87 @@ enum CurveStudio {
         return String(format:"支撑参照最大越界 %.3f → %.3f px；双脚位置及相邻帧已复检",before.worstOutside,after.worstOutside)
     }
 
+    struct PlantGroupReport {
+        let reports:[ContactReport]
+        var missingCount:Int { reports.reduce(0) { $0+$1.missingCount } }
+        var maximum:Double { reports.map(\.maxDrift).max() ?? 0 }
+        var status:String {
+            if reports.contains(where:{ $0.violationCount > 0 }) { return "outside_tolerance" }
+            return missingCount > 0 ? "incomplete" : "within_tolerance"
+        }
+    }
+
+    static func plantGroup(_ tips:[UUID],first:Int,last:Int,tolerance:Double,in p:Project) throws -> PlantGroupReport {
+        guard (2...4).contains(tips.count),Set(tips).count == tips.count,
+              tips.allSatisfy({ p.bone($0)?.ikChain != nil }) else { throw Problem.selection }
+        return PlantGroupReport(reports:try tips.map {
+            try contact(.boneTail($0),first:first,last:last,tolerance:tolerance,in:p)
+        })
+    }
+
+    /// Keep each limb's ORIGINAL first-frame anchor, including limbs
+    /// already within tolerance. Publish only if the whole group succeeds.
+    static func repairPlantGroup(_ tips:[UUID],first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> String {
+        let before = try plantGroup(tips,first:first,last:last,tolerance:tolerance,in:p)
+        guard before.missingCount == 0,before.status == "outside_tolerance" else { throw Problem.drivenHold }
+        var handles = Set<UUID>(),joints = [Set<UUID>](),ancestors = [Set<UUID>]()
+        let bones = tips.compactMap { p.bone($0) }
+        for tip in bones {
+            guard let chain = tip.ikChain,chain.cuts.isEmpty,let id = tip.ikTargetID,
+                  handles.insert(id).inserted,let handle = p.bone(id),handle.isIKTarget,
+                  handle.parentID == nil,handle.ikTargetID == nil,handle.ikChain == nil,
+                  (first...last).allSatisfy({ abs(chain.influence.value(at:p.frameClock.seconds($0))-1) <= 1e-10 }),
+                  !p.bones.contains(where:{ $0.id != tip.id && ($0.ikHandles.contains(id) || $0.parentID == id) }),
+                  !p.layers.contains(where:{ $0.boundBoneIDs.contains(id) }) else { throw Problem.drivenHold }
+            let set = Set(p.ikJoints(for:tip,length:chain.count).map(\.id))
+            guard set.count == chain.count else { throw Problem.drivenHold }
+            joints.append(set)
+            var lineage:Set<UUID> = [tip.id],cursor = tip.parentID
+            while let id = cursor,lineage.insert(id).inserted { cursor = p.bone(id)?.parentID }
+            ancestors.append(lineage)
+        }
+        for i in tips.indices {
+            for j in tips.indices where i != j {
+                guard joints[i].isDisjoint(with:ancestors[j]) else { throw Problem.drivenHold }
+            }
+        }
+        var draft = p
+        for i in tips.indices where before.reports[i].violationCount > 0 {
+            _ = try repairPlant(tipID:tips[i],first:first,last:last,tolerance:tolerance,in:&draft)
+        }
+        let after = try plantGroup(tips,first:first,last:last,tolerance:tolerance,in:draft)
+        guard after.status == "within_tolerance",after.missingCount == 0 else { throw Problem.drivenHold }
+        let clock = p.frameClock,end = clock.seconds(last)
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) +
+            (end < p.duration ? [min(clock.seconds(last+1),p.duration)] : [])
+        for frame in first...last {
+            if Task.isCancelled { throw Problem.drivenHold }
+            let pose = Pose.unprojected(project:draft,time:clock.seconds(frame))
+            for i in bones.indices {
+                let bone = bones[i]
+                guard !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+                      pose.boneTail(bone).distance(to:before.reports[i].anchor) <= tolerance else { throw Problem.drivenHold }
+            }
+        }
+        for time in guards {
+            let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+            for bone in bones {
+                guard !old.inactiveBoneIDs.contains(bone.id),!new.inactiveBoneIDs.contains(bone.id),
+                      old.boneWorld[bone.id] != nil,new.boneWorld[bone.id] != nil,
+                      old.boneTail(bone).distance(to:new.boneTail(bone)) <= 1e-6 else { throw Problem.drivenHold }
+            }
+        }
+        // Verify isolation even when one or more chains needed no repair.
+        var isolated = p
+        for id in handles {
+            guard let i = isolated.boneIndex(id),let updated = draft.bone(id) else { throw Problem.drivenHold }
+            isolated.bones[i].anim.x = updated.anim.x; isolated.bones[i].anim.y = updated.anim.y
+        }
+        guard isolated == draft else { throw Problem.drivenHold }
+        p = draft
+        return String(format:"多末端最大锁地误差 %.3f → %.3f px，原接触锚点及相邻帧复检",before.maximum,after.maximum)
+    }
+
     struct DualGripReport {
         let left:ContactReport
         let right:ContactReport

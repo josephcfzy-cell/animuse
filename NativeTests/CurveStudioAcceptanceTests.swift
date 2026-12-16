@@ -210,6 +210,71 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(invalid,snapshot)
     }
 
+    func testPlantGroupPreservesOriginalAnchorsAndRollsBack() throws {
+        var p = Project(name:"多末端锁地")
+        p.fps = 24; p.duration = 2
+        var tips:[UUID] = []
+        for i in 0..<3 {
+            let x = Double(i)*200+100
+            let root = Bone(name:"Root"+String(i),head:Vec2(x,100),length:60)
+            let tip = Bone(name:"Tip"+String(i),parentID:root.id,head:Vec2(60,0),length:60)
+            var handle = Bone(name:"Handle"+String(i),head:Vec2(x+80,120),isIKTarget:true)
+            handle.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:i == 2 ? 0 : -20,easing:.linear)]
+            p.bones += [root,tip,handle]
+            try IK.configureChain(tipID:tip.id,count:2,targetID:handle.id,in:&p)
+            tips.append(tip.id)
+        }
+        let original = p
+        let before = try CurveStudio.plantGroup(tips,first:12,last:24,tolerance:0.5,in:p)
+        XCTAssertEqual(before.status,"outside_tolerance")
+        let action = try XCTUnwrap(StudioPhrases.plan("IK锁地修正 Tip0 其他 Tip1,Tip2 12到24帧 容差0.5")?.actions.first)
+        XCTAssertEqual(action.shape,"plantGroup")
+        XCTAssertTrue(StudioDynamics.plant.valid(action))
+        _ = try CurveStudio.repairPlantGroup(tips,first:12,last:24,tolerance:0.5,in:&p)
+        XCTAssertEqual(try CurveStudio.plantGroup(tips,first:12,last:24,tolerance:0.5,in:p).status,"within_tolerance")
+        for f in 12...24 {
+            let pose = Pose.unprojected(project:p,time:p.frameClock.seconds(f))
+            for i in tips.indices {
+                XCTAssertLessThanOrEqual(pose.boneTail(try XCTUnwrap(p.bone(tips[i]))).distance(to:before.reports[i].anchor),0.5)
+            }
+        }
+        XCTAssertEqual(p.bones[8],original.bones[8],"passing limb stays untouched")
+        var invalid = original
+        invalid.bones[5].anim.x.keys[0].easing = .easeIn
+        let snapshot = invalid
+        XCTAssertThrowsError(try CurveStudio.repairPlantGroup(tips,first:12,last:24,tolerance:0.5,in:&invalid))
+        XCTAssertEqual(invalid,snapshot,"failure in second limb rolls back first")
+        var stage = AnimationAgent.Stage(project:original,goal:"只读检查：联合锁地",at:0)
+        let query = try StudioToolCall(id:"plant-group",name:"inspect_plant_group",
+            arguments:["targets":"Tip0,Tip1,Tip2","first":12,"last":24,"tolerance_px":0.5])
+        XCTAssertEqual(stage.read(query)["status"] as? String,"outside_tolerance")
+        XCTAssertEqual(stage.draft,original)
+        var agent = AnimationAgent.Stage(project:original,goal:"IK锁地修正 Tip0 其他 Tip1,Tip2 12到24帧 容差0.5",at:0)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"outside_tolerance")
+        let contract = agent.read(try StudioToolCall(id:"plant-discover",name:"describe_tool",
+            arguments:["id":"ik_plant_repair","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try StudioToolCall(id:"plant-discover",name:"describe_tool",
+                    arguments:["id":"ik_plant_repair","page":page]))
+            }
+        }
+        let raw = #"{"preset":"ik_plant_repair","shape":"plantGroup","target":"Tip0","text":"Tip1,Tip2","from":12,"to":24,"value":0.5}"#
+        let request = try XCTUnwrap(agent.prepare(try StudioToolCall(id:"plant-write",name:"apply_edit",arguments:["action_json":raw])))
+        let receipt = agent.receive(PreparedPlan(request,project:agent.draft,at:0),requested:request)
+        XCTAssertEqual(receipt["ok"] as? Bool,true)
+        XCTAssertNotNil(receipt["verify_with_inspect_plant_group"])
+        let finish = try StudioToolCall(id:"plant-finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        let subset = try StudioToolCall(id:"plant-subset",name:"inspect_plant_group",
+            arguments:["targets":"Tip0,Tip1","first":12,"last":24,"tolerance_px":0.5])
+        XCTAssertEqual(agent.read(subset)["status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false,"subset cannot verify full group")
+        XCTAssertEqual(agent.read(query)["status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["completed"] as? Bool,true)
+        XCTAssertNotNil(agent.sealed())
+    }
+
     func testMovingContactDoesNotSubtractInitialError() throws {
         var p = Project(name:"移动握持")
         p.fps = 24; p.duration = 2

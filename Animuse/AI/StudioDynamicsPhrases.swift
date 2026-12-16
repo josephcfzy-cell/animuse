@@ -34,6 +34,7 @@ extension StudioDynamics {
     曲线组手柄 轻摇 0到1秒 0.2,0.1 0.8,0.9
     曲线组留格 纸船组 6到30帧 每3帧 相位1
     IK锁地修正 左脚 24到72帧 容差2
+    IK锁地修正 左脚 其他 右脚,左手 24到72帧 容差2
     IK握持修正 右手 跟随 道具 24到72帧 容差2
     IK双手握持 左手 右手 跟随 道具 接触 -20,0 20,0 24到72帧 容差2
     道具骨交接 道具骨 从 左手 到 右手 第48帧 容差2
@@ -119,6 +120,12 @@ extension StudioPhrases {
         }
         if let m = match("IK握持修正" + target + #"\s+跟随\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
             a.preset = "ik_plant_repair"; a.target = m[1]; a.switchTo = m[2]
+            a.from = number(m[3]); a.to = number(m[4]); a.value = number(m[5])
+            return StudioDynamics.plant.valid(a) ? a : nil
+        }
+        if let m = match("IK锁地修正" + target + #"\s+其他"# + list + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
+            a.preset = "ik_plant_repair"; a.shape = "plantGroup"; a.target = m[1]
+            a.text = m[2].replacingOccurrences(of:"，",with:",").replacingOccurrences(of:"、",with:",")
             a.from = number(m[3]); a.to = number(m[4]); a.value = number(m[5])
             return StudioDynamics.plant.valid(a) ? a : nil
         }

@@ -50,7 +50,12 @@ extension StudioDynamics {
                 guard let id = bone(a.target) else { return (t,bad) }
                 let reference = a.switchTo.isEmpty ? nil : layer(a.switchTo)
                 guard a.switchTo.isEmpty || reference != nil else { return (t,bad) }
-                if a.shape == "dualGrip" {
+                if a.shape == "plantGroup" {
+                    let names = a.text.components(separatedBy:",")
+                    let others = names.compactMap { bone($0) }
+                    guard others.count == names.count else { return (t,bad) }
+                    status = try CurveStudio.repairPlantGroup([id]+others,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
+                } else if a.shape == "dualGrip" {
                     guard let reference,let second = bone(a.text) else { return (t,bad) }
                     status = try CurveStudio.repairDualGrip(id,second,reference:reference,firstOffset:Vec2(a.x,a.y),
                         secondOffset:Vec2(a.moveX,a.moveY),first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
