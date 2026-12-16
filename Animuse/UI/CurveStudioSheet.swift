@@ -12,6 +12,7 @@ struct CurveStudioSheet: View {
     @State private var mode = CurveGestureMode.move
     @State private var add = false
     @State private var compare = true
+    @State private var showEvaluated = false
     @State private var snap = true
     @State private var showChannels = false
     @State private var askReplace = false
@@ -131,7 +132,7 @@ struct CurveStudioSheet: View {
 
     private var graph: some View {
         let plot = CurvePlot(project: p, baseline: compare ? draft.baseline : nil,
-                             lanes: lanes, scale: draft.state.scale, window: window)
+                             lanes: lanes, scale: draft.state.scale, window: window,showEvaluated:showEvaluated)
         let focus = plot.series.first(where: { $0.lane.row == active }) ?? plot.series.first
         return VStack(spacing: 7) {
             HStack {
@@ -141,6 +142,15 @@ struct CurveStudioSheet: View {
                 Button { compare.toggle() } label: {
                     Image(systemName: compare ? "square.on.square.fill" : "square.on.square")
                 }.accessibilityLabel("虚线对照编辑前").accessibilityValue(compare ? "开" : "关")
+            }
+            Toggle("求值曲线（点线）",isOn:$showEvaluated)
+                .font(.caption).accessibilityIdentifier("curves.evaluated")
+            if showEvaluated {
+                Text("实线：原始轨道；短点线：求值采样（最多65个时刻）。骨骼旋转、相机 XY/变焦及换画使用实际姿态；其余为动作混合后的局部轨道，尚未包含所有姿态约束。点线只读，不是渲染像素。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                if plot.series.contains(where:{ $0.evaluationScope == nil }) {
+                    Text("部分轨道含不可用姿态，未绘制求值线。").font(.caption2).foregroundStyle(.orange)
+                }
             }
             if let focus {
                 HStack {

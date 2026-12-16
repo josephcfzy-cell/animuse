@@ -42,6 +42,32 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertThrowsError(try CurveStudio.apply(.snapFrames,"XY",from:0,to:1,in:&p))
     }
 
+    func testEvaluatedCurveOverlayIsReadOnly() throws {
+        var p = Project(name:"曲线求值")
+        p.duration = 2
+        p.camera.useTrackCenter = true
+        p.camera.x.keys = [.init(time:0,value:100),.init(time:2,value:300)]
+        p.camera.x.muted = true
+        let row = TimelineChannel.camera(.x)
+        let original = p
+        let value = try XCTUnwrap(CurveStudio.Evaluator(p,time:1,rows:[row]).sample(row))
+        XCTAssertEqual(value.evaluated,Pose(project:p,time:1).camera.center.x)
+        XCTAssertEqual(value.scope,"resolved_camera_center")
+        XCTAssertEqual(value.authored,200,accuracy:1e-8)
+        let lane = CurveStudio.Lane(row:row,color:0)
+        let plot = CurvePlot(project:p,baseline:nil,lanes:[lane],scale:.normalized,window:0...2,showEvaluated:true)
+        let series = try XCTUnwrap(plot.series.first)
+        XCTAssertEqual(series.evaluated.count,65)
+        XCTAssertEqual(series.dots.count,2)
+        for point in series.evaluated {
+            let actual = series.upper-(point.y-series.origin)*series.unitsPerHeight
+            XCTAssertEqual(actual,value.evaluated,accuracy:1e-7)
+        }
+        XCTAssertEqual(p,original)
+        let plain = CurvePlot(project:p,baseline:nil,lanes:[lane],scale:.normalized,window:0...2)
+        XCTAssertTrue(plain.series.first?.evaluated.isEmpty == true)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

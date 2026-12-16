@@ -18,6 +18,8 @@ struct CurvePlot {
         let height: Double
         let line: [Vec2]
         let before: [Vec2]
+        let evaluated: [Vec2]
+        let evaluationScope: String?
         let dots: [Dot]
         let condensed: Bool
         var unitsPerHeight: Double { (upper - lower) / height }
@@ -26,11 +28,13 @@ struct CurvePlot {
         let lane: CurveStudio.Lane
         var line: [Vec2]
         var before: [Vec2]
+        var evaluated: [Vec2] = []
+        var evaluationScope: String? = nil
         var keys: [Keyframe]
         var condensed: Bool
         var bounds: ClosedRange<Double> {
             var low = Double.infinity, high = -Double.infinity
-            for point in line + before { low = min(low, point.y); high = max(high, point.y) }
+            for point in line + before + evaluated { low = min(low, point.y); high = max(high, point.y) }
             for key in keys { low = min(low, key.value); high = max(high, key.value) }
             if !low.isFinite || !high.isFinite { return -1...1 }
             return low...high
@@ -41,7 +45,7 @@ struct CurvePlot {
     var span: Double { window.upperBound - window.lowerBound }
 
     init(project p: Project, baseline: Project?, lanes: [CurveStudio.Lane], scale: CurveDeck.Scale,
-         window: ClosedRange<Double>, samples: Int = 360) {
+         window: ClosedRange<Double>, samples: Int = 360, showEvaluated: Bool = false) {
         let start = window.lowerBound, span = window.upperBound - start
         self.window = window
         guard span.isFinite, start.isFinite, span > 0 else { self.series = []; return }
@@ -55,6 +59,31 @@ struct CurvePlot {
                 before = Self.sample(original, window: window, count: count).line
             }
             raw.append(Raw(lane: lane, line: now.line, before: before, keys: now.keys, condensed: now.condensed))
+        }
+        if showEvaluated {
+            // One bounded shared pose evaluation per timestamp, never one
+            // full rig solve per lane. Keep authored key hit-testing intact.
+            let rows = raw.map { $0.lane.row }
+            let steps = min(64,count)
+            var traces = Array(repeating:[Vec2](),count:raw.count)
+            var scopes = Array<String?>(repeating:nil,count:raw.count)
+            var unavailable = Set<Int>()
+            for i in 0...steps {
+                let t = i == steps ? window.upperBound : start + Double(i)/Double(steps)*span
+                let frame = CurveStudio.Evaluator(p,time:t,rows:rows)
+                for j in rows.indices where !unavailable.contains(j) {
+                    guard let sample = frame.sample(rows[j]) else {
+                        unavailable.insert(j); traces[j] = []; scopes[j] = nil; continue
+                    }
+                    if case .switchLayer = rows[j],let previous = traces[j].last,previous.y != sample.evaluated {
+                        traces[j].append(Vec2(t,previous.y))
+                    }
+                    traces[j].append(Vec2(t,sample.evaluated)); scopes[j] = sample.scope
+                }
+            }
+            for j in raw.indices {
+                raw[j].evaluated = traces[j]; raw[j].evaluationScope = scopes[j]
+            }
         }
         let extents = raw.map(\.bounds)
         let commonLow = extents.map(\.lowerBound).min() ?? -1
@@ -76,6 +105,7 @@ struct CurvePlot {
             }
             output.append(Series(lane: trace.lane, lower: lo, upper: hi, origin: origin, height: 1 / bands,
                                  line: trace.line.map(project), before: trace.before.map(project),
+                                 evaluated:trace.evaluated.map(project),evaluationScope:trace.evaluationScope,
                                  dots: dots, condensed: trace.condensed))
         }
         series = output

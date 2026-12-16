@@ -700,6 +700,8 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes actual bone rotation/camera/switch evaluation from action-mixed local tracks BEFORE pose constraints. Not pixels.",
+               ["channel":["type":"string"],"time":["type":"number"]]),
         schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
         schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
@@ -779,6 +781,7 @@ enum AnimationAgent {
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
+    Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     For exact 动作源键/动作源轨 use inspect_action_source before each source_key/source_track, then repeat it with verify_with_inspect_action_source. The clip clock starts at zero even past 600 seconds on the reel. Track noise seed is not a time. Do not substitute a placement or mainline edit.
@@ -2418,6 +2421,18 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_curve_value":
+                guard Set(a.keys) == ["channel","time"],
+                      let channel = a["channel"] as? String,AnimationAgent.safeLabel(channel,keys:keys) != nil,
+                      let row = try? CurveStudio.resolve(channel,in:draft),
+                      let number = a["time"],let data = try? JSONSerialization.data(withJSONObject:[number]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      time.isFinite,(0...draft.duration).contains(time)
+                else { return error("Specify a unique keyed channel and an absolute clip time.") }
+                let evaluation = CurveStudio.Evaluator(draft,time:time,rows:[row])
+                guard let sample = evaluation.sample(row) else { return error("Evaluated channel unavailable.") }
+                return ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
+                        "scope":sample.scope,"read_only":true,"pixel_verified":false]
             case "inspect_bone_pose":
                 guard Set(a.keys) == ["target","time"],
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,

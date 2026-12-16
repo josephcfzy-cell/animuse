@@ -516,6 +516,66 @@ enum CurveStudio {
         return "第 \(from)–\(to) 帧 · 每 \(step) 帧 · 相位 \(phase) · \(added.count) 个可编辑的留格键；出点及区间外保持。"
     }
 
+    /// A read-only comparison. Do not infer scalar values by decomposing
+    /// world matrices (negative scale, parenting and shear are ambiguous).
+    struct Evaluation {
+        let authored:Double
+        let evaluated:Double
+        let scope:String
+    }
+
+    struct Evaluator {
+        let source:Project
+        let time:Double
+        let mixed:Project
+        let pose:Pose?
+
+        static func needsPose(_ row:TimelineChannel) -> Bool {
+            switch row {
+            case .bone(_, .rotation),.camera(.x),.camera(.y),.camera(.zoom),.switchLayer: return true
+            default: return false
+            }
+        }
+
+        init(_ p:Project,time:Double,rows:[TimelineChannel]) {
+            source = p; self.time = time
+            mixed = p.evaluatingActions(at:time)
+            pose = rows.contains(where:Self.needsPose) ? Pose(project:p,time:time) : nil
+        }
+
+        func sample(_ row:TimelineChannel) -> Evaluation? {
+            guard time.isFinite,(0...source.duration).contains(time),
+                  var track = row.track(in:source) else { return nil }
+            track.muted = nil; track.modifier = nil
+            let authored = track.value(at:time)
+            let value:Double
+            let scope:String
+            switch row {
+            case .bone(let id,.rotation):
+                guard let pose,!pose.inactiveBoneIDs.contains(id),let angle = pose.dialRotations[id] else { return nil }
+                value = angle; scope = "resolved_bone_rotation"
+            case .camera(.x):
+                guard let pose else { return nil }
+                value = pose.camera.center.x; scope = "resolved_camera_center"
+            case .camera(.y):
+                guard let pose else { return nil }
+                value = pose.camera.center.y; scope = "resolved_camera_center"
+            case .camera(.zoom):
+                guard let pose else { return nil }
+                value = pose.camera.zoom; scope = "resolved_camera_zoom"
+            case .switchLayer(let id):
+                guard let layer = mixed.layer(id),let chosen = pose?.activeChild[id],
+                      let index = layer.childIDs.firstIndex(of:chosen) else { return nil }
+                value = Double(index); scope = "resolved_switch_index"
+            default:
+                guard let input = row.track(in:mixed) else { return nil }
+                value = input.value(at:time); scope = "action_mixed_local_track_before_pose_constraints"
+            }
+            guard authored.isFinite,value.isFinite,abs(authored) <= 1e12,abs(value) <= 1e12 else { return nil }
+            return Evaluation(authored:authored,evaluated:value,scope:scope)
+        }
+    }
+
     static func inspect(_ p: Project, at time: Double) -> String {
         guard time.isFinite, time >= 0, time <= p.duration else { return "" }
         func label(_ name: String) -> String {
