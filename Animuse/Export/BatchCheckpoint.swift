@@ -403,3 +403,39 @@ struct MasterCutRecovery: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// A bounded, one-slot workspace pin. Structural Codable equality, not the
+/// order a process happens to encode its UUID-keyed dictionaries/sets in,
+/// decides whether a reopened draft owns the same immutable picture parts.
+enum MasterCutSnapshot {
+    private struct Record<T:Codable & Equatable>:Codable,Equatable {
+        let version:Int
+        let input:String
+        let value:T
+    }
+
+    static func pin<T:Codable & Equatable>(_ value:T,input:String,at path:URL,
+        limit:Int = 192*1024*1024,fingerprint:(Data)->String) throws -> (current:String,superseded:String?) {
+        let stamp = Record(version:1,input:input,value:value)
+        var old:String?
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath:path.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular,
+                  let size = (attrs[.size] as? NSNumber)?.intValue, (1...limit).contains(size)
+            else { throw BatchRenderProblem.checkpoint }
+            let data = try Data(contentsOf:path,options:.mappedIfSafe)
+            guard data.count == size else { throw BatchRenderProblem.checkpoint }
+            let previous = try JSONDecoder().decode(Record<T>.self,from:data)
+            guard previous.version == 1 else { throw BatchRenderProblem.checkpoint }
+            if previous == stamp { return (fingerprint(data),nil) }
+            old = fingerprint(data)
+        } catch let error as CocoaError where [.fileNoSuchFile,.fileReadNoSuchFile].contains(error.code) {}
+        try Task.checkCancellation()
+        let data = try JSONEncoder().encode(stamp)
+        guard (1...limit).contains(data.count), try JSONDecoder().decode(Record<T>.self,from:data) == stamp
+        else { throw BatchRenderProblem.checkpoint }
+        let digest = fingerprint(data)
+        try data.write(to:path,options:.atomic)
+        return (digest,old)
+    }
+}

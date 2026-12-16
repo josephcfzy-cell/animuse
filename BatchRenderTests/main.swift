@@ -388,11 +388,67 @@ private actor Probe: BatchRenderWorker {
         print("PASS within-shot resume: legacy settings, 3600 windows, partial frame, cancellation, corruption, new source/engine/range, symlink refusal")
     }
 
+    struct RecoveryValue:Codable,Equatable {
+        let offsets:[UUID:Int]
+        let channels:Set<UUID>
+        let order:[UUID]
+    }
+
+    static func runPin(_ path:URL,mode:String) throws {
+        let ids = (0..<24).map {
+            UUID(uuid:(0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,UInt8($0)))
+        }
+        let order = mode == "edit" ? Array(ids.reversed()) : ids
+        let pairs = ids.enumerated().map { ($0.element,$0.offset) }
+        let input = mode == "voice" ? "take-changed" : "same-take"
+        let value = RecoveryValue(offsets:Dictionary(uniqueKeysWithValues:mode == "first" ? pairs : Array(pairs.reversed())),
+                                  channels:Set(mode == "first" ? ids : Array(ids.reversed())),order:order)
+        let outcome = try MasterCutSnapshot.pin(value,input:input,at:path,limit:4096) { bytes in
+            String(bytes.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 },radix:16)
+        }
+        print(outcome.current + " " + (outcome.superseded ?? "-"))
+    }
+
+    static func reopenedPin(in root:URL) throws {
+        let path = root.appendingPathComponent("native-pin.json")
+        func process(_ mode:String) throws -> [String] {
+            let child = Process(), output = Pipe()
+            child.executableURL = URL(fileURLWithPath:CommandLine.arguments[0]).standardizedFileURL
+            child.arguments = ["--native-pin",path.path,mode]
+            child.standardOutput = output
+            try child.run()
+            child.waitUntilExit()
+            precondition(child.terminationStatus == 0)
+            return String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+                .split(whereSeparator:{ $0.isWhitespace }).map(String.init)
+        }
+        let original = try process("first")
+        let bytes = try Data(contentsOf:path)
+        let reopened = try process("second")
+        let after = try Data(contentsOf:path)
+        precondition(original == reopened && original.count == 2 && original[1] == "-" && after == bytes)
+        let edited = try process("edit")
+        precondition(edited[0] != original[0] && edited[1] == original[0])
+        let changedVoice = try process("voice")
+        precondition(changedVoice[0] != edited[0] && changedVoice[1] == edited[0])
+        let target = root.appendingPathComponent("outside.json")
+        try fm.moveItem(at:path,to:target)
+        try fm.createSymbolicLink(at:path,withDestinationURL:target)
+        do { try runPin(path,mode:"second"); preconditionFailure("snapshot link followed") }
+        catch { precondition(fm.fileExists(atPath:target.path)) }
+        print("PASS Native master snapshot: independent processes, UUID dictionaries/sets, ordered edit, new sound, symlink refusal")
+    }
+
     @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--native-pin" {
+            try runPin(URL(fileURLWithPath:CommandLine.arguments[2]),mode:CommandLine.arguments[3])
+            return
+        }
         let root = fm.temporaryDirectory.appendingPathComponent("render-test-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
         try planTests()
+        try reopenedPin(in:root)
         try await segments(root.appendingPathComponent("segments"))
         try await queueTests(root.appendingPathComponent("queue"))
         try await cancellation(root.appendingPathComponent("cancellation"))

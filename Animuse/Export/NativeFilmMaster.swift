@@ -137,7 +137,7 @@ enum NativeFilmMaster {
         let cache:BatchSliceCache, source:String, engine:String, audioDigest:String?
     }
 
-    static func render(project:Project,settings:BatchRenderSettings,directory:URL,recoverCuts:Bool = false,
+    static func render(project:Project,settings:BatchRenderSettings,directory:URL,recoverCuts:Bool = false,recoveryDocument:String? = nil,
                        onCut:@escaping @Sendable (BatchSliceCache.Event)->Void = { _ in },
                        progress:@escaping @Sendable (Double)->Void) async throws -> BatchMovie {
         guard recoverCuts else {
@@ -148,19 +148,33 @@ enum NativeFilmMaster {
         let hasLive = settings.includeAudio && project.filmMaster?.cuts.contains(where:{ $0.soundSource == 0 && $0.gain > 0 }) == true
         let audio = hasLive ? project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) } : nil
         let audioDigest = try audio.map(BatchCheckpoint.digest)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let projectHash = PortableMedia.fingerprint(try encoder.encode(project)).sha256
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        let engine = "master-v1-apple-metal-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
-        let material = [projectHash,audioDigest ?? "no-live-audio",engine,
-                        settings.halfSize ? "half" : "full",settings.includeAudio ? "sound" : "mute"]
-        let identity = PortableMedia.fingerprint(Data(material.joined(separator:"|").utf8)).sha256
-        let cache = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(identity),report:onCut)
-        let claim = cache.folder.standardizedFileURL.path
+        let app = Bundle.main.infoDictionary ?? [:]
+        let version = [app["CFBundleShortVersionString"],app["CFBundleVersion"]].map { $0 as? String ?? "unknown" }.joined(separator:".")
+        let engine = "master-v2-apple-metal-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-\(version)"
+        let scope = [recoveryDocument ?? UUID().uuidString,engine,
+                     settings.halfSize ? "half" : "full",settings.includeAudio ? "sound" : "mute"]
+        let namespace = PortableMedia.fingerprint(Data(scope.joined(separator:"|").utf8)).sha256
+        var pin = directory.appendingPathComponent(".animuse-master-snapshot-"+namespace+".json")
+        let claim = pin.standardizedFileURL.path
         guard await NativeMasterCutLease.shared.begin(claim) else { throw BatchRenderProblem.checkpoint }
         do {
+            try ProjectFile.validate(project)
+            let exact = try MasterCutSnapshot.pin(project,input:audioDigest ?? "no-live-audio",at:pin) {
+                let bytes = PortableMedia.fingerprint($0).sha256
+                return PortableMedia.fingerprint(Data((namespace+"|"+bytes).utf8)).sha256
+            }
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try pin.setResourceValues(flags)
+            if let previous = exact.superseded {
+                let stale = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(previous))
+                stale.discard()
+            }
+            let cache = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(exact.current),report:onCut)
             let result = try await render(project:project,settings:settings,directory:directory,
-                           resume:.init(cache:cache,source:identity,engine:engine,audioDigest:audioDigest),progress:progress)
+                           resume:.init(cache:cache,source:exact.current,engine:engine,audioDigest:audioDigest),progress:progress)
+            try? FileManager.default.removeItem(at:pin)
             await NativeMasterCutLease.shared.end(claim)
             return result
         } catch {

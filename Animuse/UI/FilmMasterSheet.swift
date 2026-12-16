@@ -93,14 +93,14 @@ struct FilmMasterSheet: View {
     private func render() {
         guard !busy, !stale else { return }
         let snapshot = draft, id = UUID(), settings = BatchRenderSettings(includeAudio:sound,halfSize:half)
-        let useRecovery = recover
+        let useRecovery = recover, recoveryScope = vm.docID ?? epoch.uuidString
         token = id; progress = 0; recoveredCut = nil; resetPreview()
         task = Task { @MainActor in
             defer { if token == id { task = nil } }
             do {
                 let movie = try await NativeFilmMaster.render(project:snapshot,settings:settings,
                                                               directory:ProjectStore.exportsDirectory,
-                                                              recoverCuts:useRecovery,onCut:{ cut in
+                                                              recoverCuts:useRecovery,recoveryDocument:recoveryScope,onCut:{ cut in
                     Task { @MainActor in if token == id { recoveredCut = cut } }
                 }) { value in
                     Task { @MainActor in if token == id { progress = max(progress,value) } }
@@ -439,7 +439,7 @@ struct FilmMasterSheet: View {
                     .accessibilityIdentifier("master.recoveredCuts")
             }
             if recover {
-                Text("中断后使用相同草稿、声音与尺寸重新导出。只复用已核实镜头，声音会重新混合。")
+                Text("中断后使用相同草稿、声音与尺寸重新导出。重新打开时，须先恢复相同的已保存草稿；未保存的编辑可能无法续导。")
                     .font(.caption)
             }
             Button { render() } label: { Label("将当前草稿导出为 MP4",systemImage:"film") }
