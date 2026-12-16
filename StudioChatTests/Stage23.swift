@@ -53,6 +53,7 @@ extension StudioChatTests {
         try await maskOpacity28()
         try await maskExpand28()
         try await compositedMask39()
+        try await textMatteAgent()
         try await particleMatte42()
         try await curveParticleMatte420()
         try await imageStamp25(base)
@@ -731,5 +732,159 @@ extension StudioChatTests {
         check(vm.project == bankProject,"second undo restores original unmasked bank")
         vm.undo()
         check(vm.project == base && !vm.history.canUndo,"final undo restores original authored inputs")
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func textMatteAgent() async throws {
+        let checksBefore = total, failuresBefore = failures.count
+        let bounds = Rect(minX:12,minY:8,maxX:96,maxY:72)
+        var p = Project(name:"文字蒙版工具")
+        p.canvasWidth = 160; p.canvasHeight = 96; p.fps = 24; p.duration = 1; p.transparentBackground = true
+        func title(_ name:String,_ text:String,_ order:Int,_ color:String) -> Layer {
+            var row = Layer(name:name,kind:.text,order:order,pivot:bounds.center,bounds:bounds,
+                            text:TextSpec(text:text,fontSize:56,colorHex:color))
+            row.anim.x.setKey(time:0,value:0,easing:.linear)
+            row.anim.x.setKey(time:0.5,value:28)
+            return row
+        }
+        let main = title("文字来源","HI",0,"#FFFFFF")
+        var helper = title("辅助文字","NO",1,"#FFFFFF")
+        helper.visible = false
+        let target = title("红字","HI",2,"#FF0000")
+        p.layers = [main,helper,target]
+        let group = try GroupCompositeEdit.create(name:"文字组",members:[main.id,helper.id],in:&p)
+        p.layers[p.layerIndex(group)!].visible = false
+        let base = p
+        let request = "蒙版堆栈 红字 文字组 添加:正常:0.75:组合成"
+        let tool = "mask_stack"
+        let prepare = try StudioToolCall(id:"text-matte-edit",name:"apply_edit",arguments:[
+            "action_json":#"{"preset":"mask_stack","target":"红字","switchTo":"文字组","text":"add:normal:0.75:composite"}"#])
+        let inspect = try StudioToolCall(id:"text-matte-inspect",name:"inspect_mask_stack",arguments:[
+            "target":target.name,"page":1,"time":0.5])
+        let finish = try StudioToolCall(id:"text-matte-finish",name:"finish_task",arguments:[
+            "outcome":"complete","note":"已检查可编辑文字和合成蒙版"])
+        func discover(_ stage:inout AnimationAgent.Stage) throws -> ([String:Any],String) {
+            let find = try StudioToolCall(id:"text-matte-find",name:"find_tools",arguments:["query":tool,"page":1])
+            let result = stage.read(find)
+            _ = try StudioToolSession.Exchange(call:find,output:result)
+            check((result["tools"] as? [[String:String]])?.first?["id"] == tool,"Agent finds mask_stack with no vector or PNG")
+            func page(_ n:Int) throws -> [String:Any] {
+                let query = try StudioToolCall(id:"text-matte-details-\(n)",name:"describe_tool",arguments:["id":tool,"page":n])
+                let detail = stage.read(query)
+                _ = try StudioToolSession.Exchange(call:query,output:detail)
+                return detail
+            }
+            let first = try page(1)
+            var contract = first["contract"] as? String ?? ""
+            if let pages = first["pages"] as? Int, (2...8).contains(pages) {
+                for n in 2...pages { contract += try page(n)["contract"] as? String ?? "" }
+            }
+            return (first,contract)
+        }
+        var agent = AnimationAgent.Stage(project:p,goal:request,at:0)
+        let (detail,contract) = try discover(&agent)
+        check(detail["gate"] as? String == "validate_native_arguments" && agent.discovered.contains(tool) &&
+              contract.contains("single-line editable text") && contract.contains("not the text layer") &&
+              contract.contains("even with aperture 0"),"Agent sees the actual flat 2D text scope before applying")
+        let searchReport = StudioToolFinder.report(tool,project:p)
+        check(searchReport.contains("具体目标与参数由预演验证") && !searchReport.contains("needs_mask_source"),
+              "chat tool directory no longer marks pure text as missing a source")
+        check(agent.read(inspect)["authored_total"] as? Int == 0,"Agent sees no prior mask")
+        guard let plan = agent.prepare(prepare) else { check(false,"agent rejected exact composed text intent"); return }
+        let edit = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0)
+        check(agent.receive(edit,requested:plan)["ok"] as? Bool == true &&
+              !agent.checkedAfterEdit && agent.sealed() == nil,"native apply runs privately")
+        let observed = agent.read(inspect)
+        let rows = observed["items"] as? [[String:Any]]
+        check(observed["authored_total"] as? Int == 1 && rows?.first?["composited"] as? Bool == true &&
+              rows?.first?["subtree_members"] as? Int == 3 &&
+              rows?.first?["source_id"] as? String == group.uuidString,"Agent reads back the actual isolated text source")
+        check(agent.read(finish)["completed"] as? Bool == true && agent.draft != p,"Agent completes verified native edit")
+        guard let changed = agent.sealed()?.editedProject else { check(false,"no sealed Agent edit"); return }
+        let out = ProcessInfo.processInfo.environment["ANIMUSE_TEXT_MATTE_EVIDENCE"].map {
+            URL(fileURLWithPath:$0,isDirectory:true)
+        }
+        let scratch = out ?? FileManager.default.temporaryDirectory.appendingPathComponent("text-matte-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
+        defer { if out == nil { try? FileManager.default.removeItem(at:scratch) } }
+        let pack = scratch.appendingPathComponent("text-agent.animuse-pack")
+        try ProjectPack.save(changed,audioURL:nil,to:pack)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        let stencil = reopened.layer(target.id)?.maskStencils.first
+        check(reopened == changed && reopened.layer(main.id) == p.layer(main.id) && p == base &&
+              stencil?.source == group && stencil?.opacity == 0.75 && stencil?.composited == true,
+              "pure text persisted as editable data, not flattened or changed in the source")
+        for frame in [0,12] {
+            let svg = try StandaloneSVG.encode(reopened,time:reopened.frameClock.seconds(frame))
+            let xml = String(decoding:svg,as:UTF8.self)
+            check(xml.contains(">HI</text>") && xml.contains("matte0"),"pure text SVG contains real glyph and Alpha")
+            if out != nil { try svg.write(to:scratch.appendingPathComponent("text-agent-\(frame).svg")) }
+        }
+        let html = HTMExport.encode(project:reopened,audio:nil,options:.init(everySourceFrame:true))
+        check(html.contains("MatteArt") && html.contains(">HI</text>"),"HTML renders both composed Alpha and editable title")
+        if out != nil { try Data(html.utf8).write(to:scratch.appendingPathComponent("text-agent.html")) }
+
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat(request)
+        guard let review = vm.pendingStudioReview else { check(false,"local chat did not offer text matte preview"); return }
+        check(vm.project == p && review.proposed == reopened,"local chat and Agent stage the same native project")
+        vm.finishStudioReview(review,apply:true)
+        vm.undo()
+        check(vm.project == p && !vm.history.canUndo,"one undo restores original text layers")
+        let raw = "蒙版堆栈 红字 文字来源 添加:正常:1"
+        await vm.sendChat(raw)
+        check(vm.pendingStudioReview == nil && vm.project == p &&
+              vm.chatMessages.last?.text.contains("普通蒙版源须为无特效矢量或未变形的 PNG") == true,
+              "raw text still fails with native source guidance")
+
+        var projected = p
+        projected.camera.multiplane = MultiplaneCamera(aperture:0,perspective:0.95)
+        projected.layers[projected.layerIndex(main.id)!].planeDistance = 7
+        projected.layers[projected.layerIndex(target.id)!].planeDistance = 12
+        let before = projected
+        var denied = AnimationAgent.Stage(project:projected,goal:request,at:0)
+        let (blocked,_) = try discover(&denied)
+        check(blocked["gate"] as? String == "projected_text_matte_unsupported_use_2d_or_vector",
+              "Agent distinguishes projection from an absent source")
+        _ = denied.read(inspect)
+        if let attempt = denied.prepare(prepare) {
+            let staged = await PreparedPlan.prepareForEditor(attempt,project:denied.draft,at:0)
+            let receipt = denied.receive(staged,requested:attempt)
+            let reason = receipt["error"] as? String ?? ""
+            check(receipt["ok"] as? Bool == false && reason.contains("含文字") && reason.contains("光圈为 0") &&
+                  denied.draft == before && denied.sealed() == nil,"Agent returns text-specific rejection without modifying the scene")
+        } else { check(false,"named projected attempt did not reach exact native refusal") }
+        vm.project = projected
+        await vm.sendChat(request)
+        check(vm.pendingStudioReview == nil && vm.project == before && !vm.history.canUndo &&
+              vm.chatMessages.last?.text.contains("请关闭多平面镜头") == true,"local chat surfaces the same refusal and repair")
+        do {
+            try MaskStackEdit.apply(.set(target:target.id,entries:[.init(source:group,composited:true)]),in:&projected)
+            check(false,"projected title accepted by native path")
+        } catch CompositeMaskGraph.Problem.projectedText {
+            check(projected == before,"native exact rejection is atomic")
+        }
+
+        var orphaned = p
+        orphaned.layers[orphaned.layerIndex(group)!].isolatedGroup = nil
+        var noRecipient = p
+        noRecipient.layers.removeAll { $0.id == target.id }
+        for (label,bad) in [("no isolated group",orphaned),("no recipient outside the group",noRecipient)] {
+            check(StudioDynamics.mask.prerequisite(in:bad) == "needs_mask_source","finder not misleading: " + label)
+        }
+        for invalid in [TextSpec(text:"A\nB"),TextSpec(text:"WRAP",boxWidth:36)] {
+            var bad = p
+            bad.layers[bad.layerIndex(main.id)!].text = invalid
+            let untouched = bad
+            check(StudioDynamics.mask.prerequisite(in:bad) == "needs_mask_source","ineligible text doesn't advertise a usable Alpha source")
+            do {
+                try MaskStackEdit.apply(.set(target:target.id,entries:[.init(source:group,composited:true)]),in:&bad)
+                check(false,"native admitted unsupported text layout")
+            } catch CompositeMaskGraph.Problem.child {
+                check(bad == untouched,"ineligible text is unchanged")
+            }
+        }
+        if failures.count == failuresBefore { print("PASS text matte: \(total-checksBefore) checks across Agent discovery/receipt, chat, native reopen and SVG/HTML.") }
     }
 }

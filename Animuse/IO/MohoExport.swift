@@ -19,7 +19,7 @@ final class MohoWriter {
     var unit: Double { p.canvasHeight / 2 }
     var center: Vec2 { Vec2(p.canvasWidth / 2, unit) }
     var end = 1
-    var pointsLeft = 8000, samplesLeft = 65_000, workLeft = 8_000_000
+    var pointsLeft = 8000, samplesLeft = MohoPreflight.documentSampleBudget, workLeft = MohoPreflight.documentWorkBudget
     var groups = [UUID?: [Layer]]()
     var written = Set<UUID>()
     var boneIndices = [UUID: Int]()

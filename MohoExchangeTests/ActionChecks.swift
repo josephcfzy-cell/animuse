@@ -103,3 +103,150 @@ func actionChecks() throws {
     near(PointEditing.points(in:result.posed)[1].position.y,82)
     print("PASS Koi: named actions, signed cubic + layer + secondary bone dials, angular limits, instance retiming/weight/repeats, 49 × 13 world points, blink and FK, pack, edit, reuse and re-export")
 }
+
+// Exercise the public encode/decode path with an actual long editable scalar
+// animation and a late, discontinuous switch exposure. No sidecar timing data.
+func longOrdinaryActionChecks() throws {
+    func fixture(_ clock: FrameClock, projectSeconds: Double, actionSeconds: Double,
+                 nonlinear: Bool = false, includeScalar: Bool = true) throws -> (Project, UUID, UUID) {
+        var p = Project(name: "长动作交换范围")
+        try p.setFrameRate(numerator: clock.numerator, denominator: clock.denominator)
+        p.duration = projectSeconds; p.canvasWidth = 400; p.canvasHeight = 200
+        let art = VectorArt(shapes: [VectorShape(fillHex: "#00B272",
+            commands: Shapes.polygon([Vec2(83,43),Vec2(111,69),Vec2(91,112)]))])
+        let badge = Layer(name: "光点", kind: .vector, art: art, pivot: art.bounds.center, bounds: art.bounds)
+        var group = Layer(name: "换色", kind: .switchLayer, order: 1)
+        let dark = Layer(name: "暗", kind: .vector, parentID: group.id, order: 2, art: art, bounds: art.bounds)
+        let bright = Layer(name: "亮", kind: .vector, parentID: group.id, order: 3, art: art, bounds: art.bounds)
+        group.childIDs = [dark.id,bright.id]
+        p.layers = [badge,group,dark,bright]
+        var move = LayerAnimation(), change = LayerAnimation()
+        move.x.setKey(time: 0, value: 0, easing: nonlinear ? .easeInOut : .linear)
+        move.x.setKey(time: actionSeconds, value: 36, easing: .linear)
+        change.switchIndex.setKey(time: 0,value: 0,easing: .linear)
+        change.switchIndex.setKey(time: actionSeconds,value: 1,easing: .linear)
+        var layers = [group.id: change]
+        if includeScalar { layers[badge.id] = move }
+        p.actions = [ActionClip(name: "恒星动作", duration: actionSeconds, bones: [:], layers: layers)]
+        try ProjectFile.validate(p)
+        return (p,badge.id,group.id)
+    }
+    func expect(_ reason: MohoPreflight.ActionProblem, project: Project) throws {
+        let pre = MohoPreflight.inspect(project)
+        check(pre.findings.contains { $0.code == reason.code && $0.level == .limit && $0.count == 1 },
+              "preflight misclassified \(reason)")
+        check(pre.summary.contains(reason.scope), "same explanation goes to local Moho inspection")
+        do { _ = try MohoExchange.encode(project); check(false, "unexpected export") }
+        catch let result as MohoPreflight.ActionProblem { check(result == reason, "wrong writer refusal \(result)") }
+    }
+    func verify(_ p: Project, badge: UUID, group: UUID, intervals: Int, scalar: Bool = true) throws -> Data {
+        let clock = p.frameClock
+        let copy = try MohoExchange.encode(p)
+        let readback = try MohoExchange.decode(copy.bytes, name: "长动作回读")
+        check(readback.project.frameClock == clock)
+        near(readback.project.duration,clock.seconds(clock.count(seconds:p.duration)!))
+        let clips = readback.project.actionList
+        check(clips.map(\.name) == ["恒星动作"])
+        let c = clips[0]
+        near(c.duration,clock.seconds(intervals))
+        if scalar {
+            let move = c.layers[badge]!.x
+            near(move.value(at:clock.seconds(intervals)),36)
+            near(move.value(at:0),0)
+            check(move.keys.count >= 2)
+        }
+        let change = c.layers[group]!.switchIndex
+        check(change.isDiscrete && change.defaultValue == 0)
+        near(change.value(at:clock.seconds(intervals-1)),0)
+        near(change.value(at:clock.seconds(intervals)),1)
+        let audition = readback.audition(c.id)
+        let pose = Pose(project: audition,time: clock.seconds(intervals))
+        let sw = audition.layer(group)!
+        check(pose.activeSwitchChild(sw)?.name == "亮")
+        check(readback.project.actionInstanceList.isEmpty, "readback audition must not edit the file")
+        check(!copy.preview.receipt!.findings.contains { $0.code.hasPrefix("action") && $0.level == .limit })
+        return copy.bytes
+    }
+    let ordinary = FrameClock(nominal: 24)
+    for frames in [2880,2881] {
+        let (p,badge,group) = try fixture(ordinary,projectSeconds:600,actionSeconds:ordinary.seconds(frames))
+        let bytes = try verify(p,badge:badge,group:group,intervals:frames)
+        if frames == 2881 { try bytes.write(to:work.appendingPathComponent("LongOrdinary.moho")) }
+    }
+    for clock in [FrameClock(nominal: 1), ordinary, FrameClock(nominal: 120)] +
+        [24,30,60].map({ FrameClock(nominal: $0,denominator: 1001) }) {
+        let maxIntervals = Int(ceil(600*clock.rate))
+        let (p,badge,group) = try fixture(clock,projectSeconds:2,actionSeconds:clock.seconds(maxIntervals))
+        let bytes = try verify(p,badge:badge,group:group,intervals:maxIntervals)
+        let (tooLong,_,_) = try fixture(clock,projectSeconds:2,actionSeconds:clock.seconds(maxIntervals+1))
+        check(!MohoPreflight.inspect(tooLong).findings.contains { $0.code == "documentLimits" },
+              "long ordinary action must not masquerade as a long main timeline")
+        try expect(.duration,project:tooLong)
+        if clock == ordinary {
+            // Raw-Moho input regression independent of the action writer:
+            // increase the real switch action's terminal frame in source JSON.
+            var source = try MohoExchange.prepared(bytes).1
+            var children = source["layers"] as! [MohoExchange.Object]
+            let i = children.firstIndex { $0["type"] as? String == "SwitchLayer" }!
+            var switchChannel = children[i]["switch_keys"] as! MohoExchange.Object
+            var nested = switchChannel["actions"] as! [MohoExchange.Object]
+            var pose = nested[0]["pose"] as! MohoExchange.Object
+            var times = pose["when"] as! [Int]
+            check(times.last == maxIntervals+1)
+            times[times.count-1] += 1
+            pose["when"] = times; nested[0]["pose"] = pose
+            switchChannel["actions"] = nested; children[i]["switch_keys"] = switchChannel; source["layers"] = children
+            do {
+                _ = try MohoExchange.decode(JSONSerialization.data(withJSONObject:source),name:"原件超限")
+                check(false,"must refuse unsupported external action timing")
+            } catch let reason as MohoPreflight.ActionProblem { check(reason == .duration) }
+        }
+    }
+    // Switch-only actions and between-picture cuts retain the terminal hold.
+    let subframe = ordinary.seconds(2881) - 0.25 / ordinary.rate
+    let (switchOnly,badge,group) = try fixture(ordinary,projectSeconds:2,actionSeconds:subframe,includeScalar:false)
+    _ = try verify(switchOnly,badge:badge,group:group,intervals:2881,scalar:false)
+    // Dense channels still count the setup sample, even on a short main line.
+    let medium = FrameClock(nominal:30)
+    let channelLimit = 16_384
+    let (dense,denseBadge,denseSwitch) = try fixture(medium,projectSeconds:2,actionSeconds:medium.seconds(channelLimit-2),nonlinear:true)
+    _ = try verify(dense,badge:denseBadge,group:denseSwitch,intervals:channelLimit-2)
+    let (tooDense,_,_) = try fixture(medium,projectSeconds:2,actionSeconds:medium.seconds(channelLimit-1),nonlinear:true)
+    try expect(.channelSamples,project:tooDense)
+    var invalid = dense
+    var invalidAction = invalid.actionList[0]
+    invalidAction.layers[denseBadge]?.x.setKey(time:invalidAction.duration+1,value:0)
+    invalid.actions = [invalidAction]
+    try expect(.keys,project:invalid)
+    // Count sample×source-key work even when all output still fits one channel.
+    var tooMuchWork = dense
+    var workAction = tooMuchWork.actionList[0]
+    for n in 1...520 {
+        workAction.layers[denseBadge]?.x.setKey(time:medium.seconds(n),value:Double(n % 12),easing:.linear)
+    }
+    tooMuchWork.actions = [workAction]
+    try expect(.documentWork,project:tooMuchWork)
+    // Shared document sample budget remains enforced even when each channel
+    // separately fits. Count ordinary actions before any file is prepared.
+    let (samples,_,_) = try fixture(medium,projectSeconds:2,actionSeconds:medium.seconds(13_100),nonlinear:true)
+    var tooManySamples = samples
+    tooManySamples.actions = (1...5).map { k in
+        let original = samples.actionList[0]
+        return ActionClip(name:"动作 \(k)",duration:original.duration,bones:original.bones,layers:original.layers)
+    }
+    try expect(.documentSamples,project:tooManySamples)
+    var tooManyReadKeys = tooManySamples
+    tooManyReadKeys.actions?.removeLast()
+    let readFindings = MohoPreflight.inspect(tooManyReadKeys).findings
+    check(!readFindings.contains { $0.code == MohoPreflight.ActionProblem.documentSamples.code },
+          "paired tracks can be within the archive sample budget yet exceed editable readback")
+    try expect(.documentReadKeys,project:tooManyReadKeys)
+    // A known document-length limit remains separate from action length.
+    var longTimeline = switchOnly
+    longTimeline.duration = 601
+    let findings = MohoPreflight.inspect(longTimeline).findings
+    check(findings.contains { $0.code == "documentLimits" } && !findings.contains { $0.code == "actionDuration" })
+    do { _ = try MohoExchange.encode(longTimeline); check(false,"project length cap") }
+    catch MohoExchange.Problem.limit {}
+    print("PASS long ordinary .moho scalar + switch: 120 s + 1 frame, 600 s via 6 clocks, export/import limits, subframe switch, and channel/sample/work limits")
+}

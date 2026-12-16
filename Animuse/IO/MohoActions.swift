@@ -23,14 +23,17 @@ extension MohoReader {
     func motions(_ value: Any?, kind: String) throws -> [(String, Obj)] {
         guard let raw = (value as? Obj)?["actions"] else { return [] }
         guard let list = raw as? [Obj], list.count <= 256 else { throw Problem.malformed }
+        let maximumLast = MohoPreflight.maximumActionLastFrame(project.frameClock)
         var names = Set<String>(), result = [(String, Obj)]()
         for action in list {
             guard let name = action["name"] as? String, MohoSwitch.validName(name),
                   names.insert(name).inserted, let pose = action["pose"] as? Obj,
                   pose["type"] as? String == kind, let when = pose["when"] as? [Int],
-                  let values = pose["val"] as? [Any], when.count == values.count, !when.isEmpty,
-                  when.count <= 16_384, when.first! >= 0, when.last! <= 120 * project.fps + 1,
-                  zip(when, when.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Problem.malformed }
+                  let values = pose["val"] as? [Any], when.count == values.count, !when.isEmpty
+            else { throw Problem.malformed }
+            guard when.count <= MohoPreflight.actionChannelSampleLimit else { throw MohoPreflight.ActionProblem.channelSamples }
+            guard when.first! >= 0, zip(when, when.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Problem.malformed }
+            guard when.last! <= maximumLast else { throw MohoPreflight.ActionProblem.duration }
             if pose["ref"] as? Bool == true || pose["actions"] != nil {
                 notes.insert("动作内的引用或嵌套动作未展开。")
             }
@@ -114,8 +117,12 @@ extension MohoReader {
                 let component = properties.count > 1 ? (i == 0 ? "x" : "y") : nil
                 let limit: Double = property == .layerRotation || property == .boneRotation ? 10_000 : 120
                 let s = try Series(pose, component, step: kind == "Bool", limit: limit)
-                keysLeft -= s.frames.count + 1
-                guard keysLeft >= 0 else { throw Problem.limit }
+                let readKeys = s.frames.count+1
+                guard readKeys <= keysLeft else {
+                    if dial == nil { throw MohoPreflight.ActionProblem.documentReadKeys }
+                    throw Problem.limit
+                }
+                keysLeft -= readKeys
                 let rest = convert(s, i, 0)
                 if let dial, dial.driver != bone {
                     let stops = s.frames.filter { $0 > 0 }.map { f in
@@ -191,9 +198,12 @@ extension MohoReader {
             let rows = zip(frames,vals).compactMap { f, name in
                 f == 0 && name.isEmpty ? nil : MohoSwitch.Entry(frame: f, name: name)
             }
-            let track = try MohoSwitch.track(rows, names: names, first: 1, last: 120 * project.fps + 1, fps: project.fps,denominator:project.frameRateDenominator)
+            // motions already checked the physical action clock; track the
+            // actual last action frame, not the duration of the main line.
+            let track = try MohoSwitch.track(rows, names: names, first: 1, last: max(1,frames.last ?? 1),
+                                             fps: project.fps, denominator: project.frameRateDenominator)
+            guard track.keys.count <= keysLeft else { throw MohoPreflight.ActionProblem.documentReadKeys }
             keysLeft -= track.keys.count
-            guard keysLeft >= 0 else { throw Problem.limit }
             let id = MohoActionID(rig: rig, name: name)
             if dials[id] != nil { notes.insert("智能骨骼中的切换轨仅转为普通动作，不随角度切换。") }
             try store(id, layer: l.id, property: .layerSwitch, track: track)

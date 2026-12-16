@@ -132,6 +132,23 @@ import switch_proof
 import overlay_proof
 switch_proof.fixtures(work, doc)
 subprocess.run([str(exe), str(work)], check=True)
+
+# Verify actual .moho bytes independently of Animuse's reader. The main
+# document stays 600 s at 24 fps while this ordinary action is 120 s + 1 frame.
+with ZipFile(work / "LongOrdinary.moho") as z:
+    assert z.testzip() is None
+    long_action = json.loads(z.read(target))
+settings = long_action["project_data"]
+assert (settings["start_frame"], settings["end_frame"], settings["fps"]) == (1, 14400, 24)
+mover = next(item for item in long_action["layers"] if item["name"] == "光点")
+switcher = next(item for item in long_action["layers"] if item["type"] == "SwitchLayer")
+move_action, = mover["transforms"]["translation"]["actions"]
+switch_action, = switcher["switch_keys"]["actions"]
+assert move_action["name"] == switch_action["name"] == "恒星动作"
+assert move_action["pose"]["when"] == switch_action["pose"]["when"] == [0, 1, 2882]
+assert isclose(move_action["pose"]["val"][-1]["x"], .36, abs_tol=1e-12)
+assert switch_action["pose"]["val"] == ["暗", "暗", "亮"]
+print("PASS raw .moho: independent 600 s main timeline and 120 s + 1 frame scalar/switch action, CRC and terminal keys")
 switch_proof.verify(work)
 overlay_proof.verify(work)
 import rail_proof

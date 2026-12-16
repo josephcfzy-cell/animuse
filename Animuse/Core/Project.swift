@@ -3980,7 +3980,7 @@ enum CompositeMaskGraph {
     }
 
     enum Problem: LocalizedError {
-        case source, child, cycle, budget, depth, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget
+        case source, child, cycle, budget, depth, projectedText, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget
         var errorDescription: String? {
             switch self {
             case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
@@ -3992,6 +3992,7 @@ enum CompositeMaskGraph {
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
             case .depth: return "多平面组合成蒙版仅支持锐利的单眼平面画稿。请关闭景深、快门、立体、粒子蒙版、像素外扩和真三维网格。"
+            case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
         }
@@ -4120,6 +4121,82 @@ enum CompositeMaskGraph {
         l.kind == .group && l.isolatedGroup == true && l.stageLane == nil && l.jointPatch == nil && !l.hasVisualEffects
     }
 
+    private enum MemberKind {
+        case container, artwork, text, particle
+    }
+
+    // Shared structural checks: asking if a layer is a candidate must not
+    // assume that the renderer can sample an otherwise unsupported subtree.
+    private static func memberKind(_ row: Layer, children: [UUID], assets: Set<UUID>) throws -> MemberKind {
+        guard row.stageLane == nil, row.jointPatch == nil else { throw Problem.child }
+        switch row.kind {
+        case .group:
+            guard !row.hasVisualEffects else { throw Problem.child }
+            return .container
+        case .switchLayer:
+            guard row.mediaSamples == nil, row.meshStage == nil else { throw Problem.child }
+            return .container
+        case .vector:
+            // Empty cels are valid; the containing group still clips.
+            guard row.art != nil, children.isEmpty else { throw Problem.child }
+            return .artwork
+        case .image:
+            guard !row.samplesTextureMesh, row.boundBoneIDs.count <= 1,
+                  let media = row.assetID, assets.contains(media), !row.bounds.isEmpty,
+                  children.isEmpty else { throw Problem.child }
+            return .artwork
+        case .text:
+            guard eligibleText(row), children.isEmpty else { throw Problem.child }
+            return .text
+        case .particle:
+            guard children.isEmpty else { throw Problem.particle }
+            return .particle
+        }
+    }
+
+    private static func walkSource(_ root: UUID, index: [UUID:Layer], children: [UUID:[UUID]], assets: Set<UUID>,
+                                   visit: (Layer, MemberKind) throws -> Void) throws -> Set<UUID> {
+        var tree = Set<UUID>(), frontier = [(root,0)], renderables = 0
+        while let (id,hops) = frontier.popLast() {
+            guard tree.insert(id).inserted, hops <= maxMembers, let row = index[id] else { throw Problem.cycle }
+            guard tree.count <= maxMembers else { throw Problem.budget }
+            let descendants = children[id] ?? []
+            let kind = try memberKind(row,children:descendants,assets:assets)
+            if kind != .container { renderables += 1 }
+            try visit(row,kind)
+            for child in descendants { frontier.append((child,hops+1)) }
+        }
+        guard renderables > 0 else { throw Problem.child }
+        return tree
+    }
+
+    // This is intentionally a candidate check, not approval. Exact resolved
+    // routes, dependencies and budgets are validated on a draft in plan().
+    fileprivate static func discoverSource(in project: Project, receivers: Set<UUID>, excluding owned: Set<UUID>,
+                                            assets: Set<UUID>) -> MaskStackEdit.SourceAvailability {
+        var index = [UUID:Layer](), children = [UUID:[UUID]]()
+        for layer in project.layers {
+            guard index.updateValue(layer,forKey:layer.id) == nil else { return .none }
+            if let parent = layer.parentID { children[parent,default:[]].append(layer.id) }
+        }
+        let projected = project.camera.multiplane?.enabled == true
+        var recognizesProjectedText = false
+        for layer in project.layers where !owned.contains(layer.id) && eligibleGroup(layer) {
+            var text = false, particle = false
+            guard let tree = try? walkSource(layer.id,index:index,children:children,assets:assets,visit:{ row, kind in
+                if kind == .text { text = true }
+                if kind == .particle {
+                    particle = true
+                    _ = try checkedParticleCount(row)
+                }
+            }), !receivers.isSubset(of:tree) else { continue }
+            if projected && particle { continue }
+            if projected && text { recognizesProjectedText = true; continue }
+            return .candidate
+        }
+        return recognizesProjectedText ? .projectedText : .none
+    }
+
     static func sources(in layers:[Layer]) -> Set<UUID> {
         var ids = Set<UUID>()
         for l in layers {
@@ -4226,42 +4303,15 @@ enum CompositeMaskGraph {
         }
         for l in rows where required.contains(l.id) {
             guard eligibleGroup(l) else { throw Problem.source }
-            var tree = Set<UUID>(), used = Set<UUID>(), frontier = [(l.id,0)], renderables = 0
-            while let (id,hops) = frontier.popLast() {
-                guard tree.insert(id).inserted, hops <= 128, let row = index[id] else { throw Problem.cycle }
-                guard tree.count <= maxMembers else { throw Problem.budget }
-                guard row.stageLane == nil, row.jointPatch == nil else { throw Problem.child }
-                switch row.kind {
-                case .group:
-                    guard !row.hasVisualEffects else { throw Problem.child }
-                case .switchLayer:
-                    guard row.mediaSamples == nil, row.meshStage == nil else { throw Problem.child }
-                case .vector:
-                    // Empty cels are valid; the containing group still clips.
-                    guard row.art != nil, children[id]?.isEmpty != false else { throw Problem.child }
-                    renderables += 1
-                case .image:
-                    guard !row.samplesTextureMesh, row.boundBoneIDs.count <= 1,
-                          let media = row.assetID, assets.contains(media), !row.bounds.isEmpty,
-                          children[id]?.isEmpty != false else { throw Problem.child }
-                    renderables += 1
-                case .text:
-                    guard eligibleText(row), children[id]?.isEmpty != false else { throw Problem.child }
-                    guard !projected else { throw Problem.depth }
-                    renderables += 1
-                case .particle:
-                    guard children[id]?.isEmpty != false else { throw Problem.particle }
-                    try addParticle(row)
-                    renderables += 1
-                default: throw Problem.child
-                }
+            var used = Set<UUID>()
+            let tree = try walkSource(l.id,index:index,children:children,assets:assets) { row, kind in
+                if kind == .text && projected { throw Problem.projectedText }
+                if kind == .particle { try addParticle(row) }
                 for entry in row.maskStencils where entry.composited == true {
                     guard entry.excludeStrokes != true else { throw MaskStackEdit.Problem.fillOnly }
                     used.insert(entry.source)
                 }
-                for child in children[id] ?? [] { frontier.append((child,hops+1)) }
             }
-            guard renderables > 0 else { throw Problem.child }
             accumulated += tree.count
             guard accumulated <= maxAccumulatedMembers else { throw Problem.budget }
             members[l.id] = tree
@@ -4308,6 +4358,30 @@ enum MaskStackEdit {
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
             }
         }
+    }
+
+    enum SourceAvailability { case candidate, projectedText, none }
+
+    private static func eligibleReceiver(_ l:Layer) -> Bool {
+        (l.isRenderable || (l.kind == .group && l.isolatedGroup == true)) && l.jointPatch == nil
+    }
+
+    static func sourceAvailability(in p:Project) -> SourceAvailability {
+        let owned = Set(p.linkedSceneList.flatMap { $0.layers.values })
+        let candidates = p.layers.filter { !owned.contains($0.id) && eligibleReceiver($0) }
+        let receivers = Set(candidates.map(\.id))
+        guard receivers.count >= 2 else { return .none }
+        let assets = Set(p.assets.map(\.id))
+        let raw = candidates.contains { l in
+            guard !l.hasVisualEffects, l.maskLayerID == nil, l.maskStack == nil else { return false }
+            if l.kind == .vector { return l.art?.isEmpty == false }
+            if l.kind == .image, let id = l.assetID {
+                return !l.hasCurvers && !l.deformsBitmap && !l.bounds.isEmpty && assets.contains(id)
+            }
+            return false
+        }
+        if raw { return .candidate }
+        return CompositeMaskGraph.discoverSource(in:p,receivers:receivers,excluding:owned,assets:assets)
     }
 
     @discardableResult static func apply(_ edit: Edit, in p: inout Project) throws -> UUID {

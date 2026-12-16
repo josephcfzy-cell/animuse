@@ -23,7 +23,7 @@ final class MohoReader {
     var activeDials = Set<MohoActionID>()
     // Filled only by the original-preserving writer's private decode.
     var pointSources: [UUID:[[Int]]]?
-    var pointsLeft = 10_000, edgesLeft = 30_000, samplesLeft = 1_000_000, keysLeft = 80_000
+    var pointsLeft = 10_000, edgesLeft = 30_000, samplesLeft = 1_000_000, keysLeft = MohoPreflight.documentReadKeyBudget
     var pointGeometry: [UUID:[GeometrySlot]]?
 
     func label(_ obj: Obj, _ fallback: String) -> String {

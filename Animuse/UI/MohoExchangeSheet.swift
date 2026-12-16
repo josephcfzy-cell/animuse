@@ -71,7 +71,7 @@ struct MohoExchangeSheet: View {
                     }
                     .accessibilityIdentifier("moho.switch.open")
                 } footer: {
-                    Text("支持 Moho 12+ 的部分矢量、切换轨、逐帧画稿、平面关键帧、骨架、命名动作与智能骨骼分档。不会加载外链素材、运行脚本或修改原文件。文件上限 32 MiB，工程 JSON 上限 16 MiB。")
+                    Text("支持 Moho 12+ 的部分矢量、切换轨、逐帧画稿、平面关键帧、骨架、命名动作与智能骨骼分档。普通动作可与主时间线各自长至 \(MohoPreflight.exchangeSeconds) 秒（按完整画格计），仍受逐轨采样预算限制。不会加载外链素材、运行脚本或修改原文件。文件上限 32 MiB，工程 JSON 上限 16 MiB。")
                 }
                 .disabled(task != nil)
                 if task != nil { ProgressView("正在转换…") }
@@ -112,7 +112,8 @@ struct MohoExchangeSheet: View {
     @ViewBuilder
     private func summary(_ item: MohoExchange.Draft) -> some View {
         let p = item.audition(audition)
-        let end = max(0, Int((p.frameRate * p.duration).rounded()) - 1)
+        let end = max(0,(p.frameClock.count(seconds:p.duration) ?? 1)-1)
+        let previewTime = p.frameClock.seconds(Int(frame))
         Section(file == nil ? "导入预览 · \(p.name)" : "导出回读预览 · \(p.name)") {
             if !p.actionList.isEmpty {
                 Picker("试演", selection: $audition) {
@@ -126,7 +127,7 @@ struct MohoExchangeSheet: View {
                 }
             }
             if item.shapeCount > 0 {
-                MohoVectorMonitor(project: p, time: frame / p.frameRate)
+                MohoVectorMonitor(project: p, time: previewTime)
                     .aspectRatio(CGFloat(p.canvasWidth / p.canvasHeight), contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: 220)
                     .accessibilityLabel("平面矢量、切换轨与本地蒙皮预览")
@@ -147,6 +148,10 @@ struct MohoExchangeSheet: View {
         if !shapes.isEmpty || properties > 0 || limits > 0 || !p.actionList.isEmpty {
             Section("动作与智能骨骼") {
                 LabeledContent("普通动作", value: String(p.actionList.count))
+                if let length = p.actionList.map(\.duration).max(),
+                   let last = MohoPreflight.actionLastFrame(seconds: length, clock: p.frameClock) {
+                    LabeledContent("最长普通动作", value: "\(last-1) 帧 · \(length.formatted(.number.precision(.fractionLength(0...3)))) 秒")
+                }
                 LabeledContent("点形变轨", value: String(shapes.count))
                 LabeledContent("属性驱动轨", value: String(properties))
                 LabeledContent("骨骼角度限制", value: String(limits))
@@ -155,7 +160,7 @@ struct MohoExchangeSheet: View {
         let switches = p.layers.filter { $0.kind == .switchLayer }
         if !switches.isEmpty {
             Section("切换组与曝光") {
-                let pose = Pose(project: p, time: frame / p.frameRate)
+                let pose = Pose(project: p, time: previewTime)
                 ForEach(switches) { layer in
                     let active = pose.activeSwitchChild(layer)
                     LabeledContent(layer.name, value: "\(active?.name ?? "空") · \(layer.anim.switchIndex.keys.count) 键")

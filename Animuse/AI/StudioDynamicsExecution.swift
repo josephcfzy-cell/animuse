@@ -14,7 +14,9 @@ extension StudioDynamics {
             return (t,"bad studio arguments")
         }
         let bad = "bad " + rawValue
-        guard prerequisite(in:p) == nil else { return (t,bad) }
+        // The source/receiver finder is deliberately coarse. Once the caller
+        // names its mask endpoints, run the native edit and return its reason.
+        guard self == .mask || prerequisite(in:p) == nil else { return (t,bad) }
         var draft = p, status = "ok"
         func layer(_ name: String) -> UUID? { StudioActions.exactLayer(name,in:p)?.id }
         func bone(_ name: String) -> UUID? { StudioActions.exactBone(name,in:p)?.id }
@@ -165,7 +167,13 @@ extension StudioDynamics {
                 else { try TraceTintEdit.apply(.reset(side:side),in:&draft) }
                 status = side.title
             }
-        } catch { return (t,bad) }
+        } catch {
+            if (self == .mask || self == .unmask),
+               error is MaskStackEdit.Problem || error is CompositeMaskGraph.Problem || error is MemberMask.Problem {
+                return (t,bad + ": " + error.localizedDescription)
+            }
+            return (t,bad)
+        }
         guard draft != p else { return (t,"bad unchanged edit") }
         p = draft
         return (t,status)

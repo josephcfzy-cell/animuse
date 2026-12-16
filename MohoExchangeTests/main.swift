@@ -338,6 +338,7 @@ func composedMatteRefusal() throws {
 
 try composedMatteRefusal()
 try actionChecks()
+try longOrdinaryActionChecks()
 try nativeLossWarning()
 try boundaryTests()
 try sample()

@@ -137,8 +137,10 @@ struct PreparedPlan {
             guidance = "请「检查分段渲染」。设置 1–600 秒的整数恢复间隔，不会自动入队。"
         case "bad live_follow","bad follow_edit","bad follow_key","bad follow_key_remove","bad follow_clear":
             guidance = "输入「检查实时沿径」。需要本机单轮廓引导和独立跟随层。开放路径的进度限 0–1，删除时须留下至少一个进度键。"
+        case let failure? where failure.hasPrefix("bad mask_stack: ") || failure.hasPrefix("bad mask_clear: "):
+            guidance = String(failure.dropFirst(failure.hasPrefix("bad mask_stack: ") ? "bad mask_stack: ".count : "bad mask_clear: ".count))
         case "bad mask_stack","bad mask_clear":
-            guidance = "请检查蒙版堆栈。指定 1–8 个不同的本机矢量或 PNG 源，逐项给出运算、正反相和强度；不得嵌套。"
+            guidance = "请检查蒙版堆栈。普通来源用本机矢量或 PNG；需要隔离组的合成结果时，请明确指定「组合成」。每次最多 8 个不同来源。去除蒙版请指定目标图层。"
         case "bad cage_key","bad cage_key_remove","bad cage_clear","bad cage_split","bad cage_flip","bad cage_rebind":
             guidance = "输入「检查变形网格」。使用已有行列数和从 0 开始的编号；不可翻面或塌陷。删除最后一帧请用「解除变形网格 图层名」。"
         case "bad curve_hold_frames":

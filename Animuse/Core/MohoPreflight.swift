@@ -14,6 +14,202 @@ enum MohoPreflight {
               count <= maximum else { return nil }
         return count
     }
+    // A project starts at picture 1. An ordinary action starts at local
+    // time zero on picture 1 and adds an editable terminal boundary at N+1.
+    // Picture 0 is the Moho setup value, not part of either duration.
+    static let actionChannelSampleLimit = 16_384
+    static let documentSampleBudget = 65_000
+    static let documentWorkBudget = 8_000_000
+    static let documentReadKeyBudget = 80_000
+
+    static func maximumActionLastFrame(_ clock: FrameClock) -> Int {
+        (clock.count(seconds: Double(exchangeSeconds)) ?? 0) + 1
+    }
+
+    static func actionLastFrame(seconds: Double, clock: FrameClock) -> Int? {
+        guard let intervals = clock.count(seconds: seconds),
+              intervals < maximumActionLastFrame(clock) else { return nil }
+        return intervals + 1
+    }
+
+    enum ActionProblem: LocalizedError, CaseIterable, Hashable {
+        case duration, keys, channelSamples, documentSamples, documentWork, documentReadKeys
+        var code: String {
+            switch self {
+            case .duration: return "actionDuration"
+            case .keys: return "actionKeys"
+            case .channelSamples: return "actionChannelSamples"
+            case .documentSamples: return "actionDocumentSamples"
+            case .documentWork: return "actionDocumentWork"
+            case .documentReadKeys: return "actionDocumentReadKeys"
+            }
+        }
+        var scope: String {
+            switch self {
+            case .duration: return "普通动作时长无效或超过 \(exchangeSeconds) 秒的完整画格范围（与主时间线分开）"
+            case .keys: return "普通动作含无效或超出本动作时长的关键帧"
+            case .channelSamples: return "普通动作单轨转换超过 \(actionChannelSampleLimit) 个可交换采样（含设置帧）"
+            case .documentSamples: return "普通动作转换超出工程可用采样预算"
+            case .documentWork: return "普通动作转换超出工程可用计算预算"
+            case .documentReadKeys: return "普通动作展开为可编辑标量键后超出工程可用键预算（总计最多 \(documentReadKeyBudget)）"
+            }
+        }
+        var errorDescription: String? {
+            scope + "。请缩短或拆分动作、减少关键帧，或保留 Animuse 工程；未生成 .moho 副本。"
+        }
+    }
+
+    struct ActionScalarPlan {
+        let frames: [Int]
+        let samplesEveryFrame: Bool
+        let work: Int
+        let readKeys: Int
+    }
+
+    static func actionScalarPlan(_ tracks: [Track], duration: Double, clock: FrameClock) throws -> ActionScalarPlan? {
+        let live = tracks.filter { !$0.isEmpty && !$0.isMuted }
+        guard !live.isEmpty else { return nil }
+        guard let last = actionLastFrame(seconds: duration, clock: clock) else { throw ActionProblem.duration }
+        var frames: Set<Int> = [1, last]
+        var dense = false, keyCount = 0
+        for track in live {
+            guard track.keys.count <= actionChannelSampleLimit else { throw ActionProblem.channelSamples }
+            keyCount += track.keys.count
+            dense = dense || track.modifier != nil
+            var previous = -1.0
+            for k in track.keys {
+                guard k.time.isFinite, k.time >= 0, k.time > previous, k.time <= duration + 1e-6,
+                      k.value.isFinite else { throw ActionProblem.keys }
+                dense = dense || k.easing != .linear || k.motion != nil
+                let frame = min(last, Int((k.time * clock.rate).rounded()) + 1)
+                frames.insert(frame)
+                previous = k.time
+            }
+        }
+        // Account for frame zero before allocating the dense sequence.
+        let count = dense ? last : frames.count
+        guard count < actionChannelSampleLimit else { throw ActionProblem.channelSamples }
+        let work = count * keyCount
+        guard work <= documentWorkBudget else { throw ActionProblem.documentWork }
+        // A Vec2/Vec3 channel shares frames in the file but expands to
+        // both component tracks. The reader budgets setup plus frame 1.
+        return ActionScalarPlan(frames: dense ? Array(1...last) : frames.sorted(),
+                                samplesEveryFrame: dense, work: work, readKeys: (count+2)*tracks.count)
+    }
+
+    struct ActionSwitchPlan {
+        let frames: [Int]
+        let choices: [Int]
+        let sampled: Bool
+    }
+
+    static func actionSwitchPlan(_ track: Track, duration: Double, clock: FrameClock,
+                                 childCount: Int) throws -> ActionSwitchPlan? {
+        guard !track.isEmpty, !track.isMuted else { return nil }
+        guard let last = actionLastFrame(seconds: duration, clock: clock) else { throw ActionProblem.duration }
+        guard track.isDiscrete, track.modifier == nil else { throw ActionProblem.keys }
+        guard track.keys.count <= actionChannelSampleLimit else { throw ActionProblem.channelSamples }
+        func choice(_ value: Double) throws -> Int {
+            guard let i = Int(exactly: value), (0..<childCount).contains(i) else { throw ActionProblem.keys }
+            return i
+        }
+        let setup = try choice(track.defaultValue)
+        var frames = [0, 1], choices = [setup, setup]
+        var previous = -1.0, sampled = false
+        for k in track.keys {
+            guard k.time.isFinite, k.time >= 0, k.time > previous, k.time <= duration + 1e-6 else {
+                throw ActionProblem.keys
+            }
+            previous = k.time
+            // A switch cannot appear before its key. Check the physical
+            // timestamp again at fractional rates instead of rounding down.
+            var slot = Int((k.time * clock.rate).rounded(.down))
+            if clock.seconds(slot) < k.time { slot += 1 }
+            if slot > 0 && clock.seconds(slot-1) >= k.time { slot -= 1 }
+            let frame = min(last, slot+1)
+            sampled = sampled || clock.seconds(frame-1) != k.time
+            let next = try choice(k.value)
+            if frames.last == frame { choices[choices.count-1] = next }
+            else { frames.append(frame); choices.append(next) }
+        }
+        // The last held choice supplies the terminal frame even if the
+        // final key happens much earlier, retaining the reusable duration.
+        if frames.last != last { frames.append(last); choices.append(choices.last ?? setup) }
+        guard frames.count <= actionChannelSampleLimit else { throw ActionProblem.channelSamples }
+        return ActionSwitchPlan(frames: frames, choices: choices, sampled: sampled)
+    }
+
+    /// Use the same authored-channel plan as the actual writer. Shared
+    /// main-line/Smart Bone budgets can still reduce the remaining budget
+    /// during export; this local summary only claims definite action limits.
+    private static func ordinaryActionFindings(_ p: Project) -> [Finding] {
+        guard !p.actionList.isEmpty, p.actionList.count <= 256, p.layers.count <= 1024,
+              p.bones.count <= 512 else { return [] }
+        let byParent = Dictionary(grouping: p.layers, by: \.parentID)
+        var writable = Set<UUID>(), switchCounts = [UUID: Int]()
+        func visit(_ parent: UUID?, switchParent: Bool = false, depth: Int = 0) {
+            guard depth < 32 else { return }
+            for layer in byParent[parent] ?? [] {
+                guard layer.isContainer || switchParent || (layer.kind == .vector && layer.art?.isEmpty == false),
+                      writable.insert(layer.id).inserted else { continue }
+                if layer.kind == .switchLayer { switchCounts[layer.id] = byParent[layer.id]?.count ?? 0 }
+                if layer.isContainer { visit(layer.id, switchParent: layer.kind == .switchLayer, depth: depth+1) }
+            }
+        }
+        visit(nil)
+        let bones = Set(p.bones.map(\.id))
+        var affected = [ActionProblem: Int](), samples = 0, work = 0, readKeys = 0
+        for clip in p.actionList {
+            // The writer rejects invalid length even for channels that
+            // cannot be carried over to a clean exchange document.
+            var issues = Set<ActionProblem>()
+            do {
+                guard actionLastFrame(seconds: clip.duration, clock: p.frameClock) != nil else { throw ActionProblem.duration }
+                func inspect(_ channels: [[Track]]) {
+                    for tracks in channels {
+                        guard samples <= documentSampleBudget, work <= documentWorkBudget else { return }
+                        do {
+                            if let plan = try actionScalarPlan(tracks, duration: clip.duration, clock: p.frameClock) {
+                                samples += plan.frames.count+1
+                                work += plan.work; readKeys += plan.readKeys
+                            }
+                        } catch let problem as ActionProblem { issues.insert(problem) }
+                        catch { issues.insert(.keys) }
+                    }
+                }
+                for (id, a) in clip.bones where bones.contains(id) { inspect([[a.x,a.y],[a.rotation],[a.scaleX]]) }
+                for (id, a) in clip.layers where writable.contains(id) {
+                    inspect([[a.x,a.y],[a.scaleX,a.scaleY],[a.rotation],[a.opacity]])
+                    guard samples <= documentSampleBudget else { break }
+                    if !a.switchIndex.isEmpty && !a.switchIndex.isMuted {
+                        do {
+                            guard let count = switchCounts[id] else { throw ActionProblem.keys }
+                            if let plan = try actionSwitchPlan(a.switchIndex, duration: clip.duration,
+                                                               clock: p.frameClock, childCount: count) {
+                                samples += plan.frames.count
+                                readKeys += plan.frames.count-1 // switch setup is not an editable key
+                            }
+                        } catch let problem as ActionProblem { issues.insert(problem) }
+                        catch { issues.insert(.keys) }
+                    }
+                }
+            } catch let problem as ActionProblem { issues.insert(problem) }
+            catch { issues.insert(.keys) }
+            for issue in issues { affected[issue, default: 0] += 1 }
+        }
+        // Whole-document limits are one finding, not a count of bad clips.
+        if samples > documentSampleBudget { affected[.documentSamples] = 1 }
+        if work > documentWorkBudget { affected[.documentWork] = 1 }
+        if readKeys > documentReadKeyBudget { affected[.documentReadKeys] = 1 }
+        return ActionProblem.allCases.compactMap { issue in
+            affected[issue].map { Finding(code: issue.code, scope: issue.scope, level: .limit, count: $0) }
+        }
+    }
+    static func checkOrdinaryActionLimits(_ p: Project) throws {
+        let codes = Set(ordinaryActionFindings(p).map(\.code))
+        if let problem = ActionProblem.allCases.first(where: { codes.contains($0.code) }) { throw problem }
+    }
+
     enum Level: String, Codable { case omitted, approximation, limit }
     struct Finding: Codable, Hashable {
         let code: String
@@ -164,6 +360,7 @@ enum MohoPreflight {
             p.actionList.count > 256 || p.markersList.count > 4095 {
             issue(.limit,"documentLimits","工程尺寸、时长、帧率或数量超限",1)
         }
+        findings += ordinaryActionFindings(p)
         var shapeCount = 0, curves = 0, gradient = 0, inkNoise = 0, pointTint = 0, directional = 0
         var paint = 0, hidden = 0, pressure = 0, dynamic = 0, liquid = 0, reveal = 0
         for layer in p.layers where layer.kind == .vector {

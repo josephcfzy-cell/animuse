@@ -203,6 +203,17 @@ do {
     let html = HTMExport.encode(project:p,audio:nil,options:.init(everySourceFrame:true))
     expect(html.contains(">HI</text>") && html.contains("MatteArt"),"editable text alpha in animated HTML")
     try Data(html.utf8).write(to:output.appendingPathComponent("title.html"))
+    for pinhole in [false,true] {
+        var projected = p
+        projected.camera.multiplane = MultiplaneCamera(aperture:0,perspective:0.8)
+        if pinhole { projected.camera.multiplane?.camera3D = Camera3D() }
+        do {
+            _ = try CompositeMaskGraph.plan(projected)
+            fatalError("projected text was accepted")
+        } catch CompositeMaskGraph.Problem.projectedText {
+            expect(true,"a text source reports its exact restriction for both projections")
+        }
+    }
     for invalid in [TextSpec(text:"A\nB"),TextSpec(text:"WRAP",boxWidth:36)] {
         var draft = p
         draft.layers[draft.layerIndex(title.id)!].text = invalid

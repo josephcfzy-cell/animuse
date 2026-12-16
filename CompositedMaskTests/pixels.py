@@ -73,6 +73,30 @@ with sync_playwright() as pw:
                         assert error <= 5, (label,name,f,x,y,alpha,target,error)
                         if alpha > 3:
                             assert r>=252 and g<=2 and blue<=2, (label,name,f,x,y,observed[y,x])
+    html.goto((root/"title.html").as_uri())
+    html.evaluate("document.documentElement.style.background='transparent';document.body.style.background='transparent';document.querySelector('#play').style.display='none'")
+    first_alpha = None
+    text_pixels = 0
+    for f in (0,12,0):
+        html.evaluate("i => window.Animuse.render(i)",f)
+        raster = capture(html)
+        svg.goto((root/f"title-{f}.svg").as_uri())
+        reference = capture(svg)
+        # Font outlines can differ between machines. On one rasterizer, the
+        # glyph texture must move exactly 28 px and the two formats must agree.
+        alpha = raster[:,:,3]
+        assert np.array_equal(alpha,reference[:,:,3]), (f,"HTML/SVG text alpha mismatch")
+        red = alpha > 16
+        assert red.any() and alpha.max() == 191, (f,"missing 75% glyph coverage")
+        assert (raster[red,0] >= 250).all() and (raster[red,1:3] <= 3).all(), (f,"not red through glyph")
+        text_pixels += int(np.count_nonzero(alpha))
+        if first_alpha is None:
+            first_alpha = alpha
+            assert not np.any(first_alpha[:,-28:]), "test glyph would wrap on translation"
+        else:
+            aligned = np.roll(first_alpha,28 if f==12 else 0,axis=1)
+            assert np.array_equal(aligned,alpha), (f,"glyph did not follow its animation or seek")
+    print(f"PASS text matte: {text_pixels} visible Alpha samples; both formats agree and glyph moved exactly 28 px")
     assert not html_errors, html_errors
     browser.close()
 print(f"PASS {checks} independent HTML/SVG nested matte pixels; maximum oracle error {peak:.3f}/255, cross-render alpha max {paired}/255")

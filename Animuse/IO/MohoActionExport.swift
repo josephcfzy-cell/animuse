@@ -13,6 +13,7 @@ extension MohoWriter {
     /// exactly the same pose frame even when different targets key it.
     func prepareActions() throws {
         guard p.actionList.count <= 256 else { throw Problem.limit }
+        try MohoPreflight.checkOrdinaryActionLimits(p)
         var angles = [UUID: Set<Double>]()
         func collect(_ list: [SmartChannelTrack]?) {
             for track in list ?? [] {
@@ -63,8 +64,9 @@ extension MohoWriter {
             actionDials[b.id] = branches
         }
         for clip in p.actionList {
-            guard clip.duration.isFinite, clip.duration > 0, clip.duration <= 120,
-                  MohoSwitch.validName(clip.name), actionTitles[clip.id] == nil else { throw Problem.malformed }
+            guard MohoPreflight.actionLastFrame(seconds: clip.duration, clock: p.frameClock) != nil
+            else { throw MohoPreflight.ActionProblem.duration }
+            guard MohoSwitch.validName(clip.name), actionTitles[clip.id] == nil else { throw Problem.malformed }
             let base = String(clip.name.prefix(56))
             var name = base, i = 1
             while !reserved.insert(name.lowercased()).inserted {
@@ -88,8 +90,8 @@ extension MohoWriter {
               let frames = pose["when"] as? [Int] else { throw Problem.malformed }
         var list = target["actions"] as? [Obj] ?? []
         guard list.count < 256, !list.contains(where: { $0["name"] as? String == name }) else { throw Problem.malformed }
+        guard frames.count <= samplesLeft else { throw Problem.limit }
         samplesLeft -= frames.count
-        guard samplesLeft >= 0 else { throw Problem.limit }
         list.append(["name": name, "pose": pose])
         target["actions"] = list
         object[key] = target
@@ -103,30 +105,14 @@ extension MohoWriter {
 
     private func clipPose(_ kind: String, duration: Double, tracks: [Track], rest: Any,
                           sample: (Double) -> Any) throws -> Obj? {
-        let live = tracks.filter { !$0.isEmpty && !$0.isMuted }
         if tracks.contains(where: { $0.isMuted }) { notes.insert("静音的动作轨已跳过。") }
-        guard !live.isEmpty else { return nil }
-        let finish = Int((duration * p.frameRate).rounded()) + 1
-        var frames: Set<Int> = [1, finish]
-        for track in live {
-            guard track.keys.count <= 16_384 else { throw Problem.limit }
-            if track.modifier != nil || track.keys.contains(where: { $0.easing != .linear || $0.motion != nil }) {
-                frames.formUnion(1...finish)
-                notes.insert("动作中非线性的变换轨按帧采样。")
-            }
-            var previous = -1.0
-            for k in track.keys {
-                guard k.time.isFinite, k.time >= 0, k.time > previous, k.time <= duration + 1e-6, k.value.isFinite else {
-                    throw Problem.malformed
-                }
-                frames.insert(Int((k.time * p.frameRate).rounded()) + 1)
-                previous = k.time
-            }
-        }
-        workLeft -= frames.count * live.reduce(0) { $0 + $1.keys.count }
-        guard workLeft >= 0, frames.count < 16_384 else { throw Problem.limit }
-        let times = frames.sorted()
-        return channel(kind, [0] + times, [rest] + times.map { sample(seconds($0)) })
+        guard let plan = try MohoPreflight.actionScalarPlan(tracks, duration: duration, clock: p.frameClock)
+        else { return nil }
+        guard plan.work <= workLeft else { throw MohoPreflight.ActionProblem.documentWork }
+        guard plan.frames.count+1 <= samplesLeft else { throw MohoPreflight.ActionProblem.documentSamples }
+        workLeft -= plan.work
+        if plan.samplesEveryFrame { notes.insert("动作中非线性的变换轨按帧采样。") }
+        return channel(kind, [0] + plan.frames, [rest] + plan.frames.map { sample(min(duration,seconds($0))) })
     }
 
     /// Both ordinary clips and signed dial targets attach to the real Moho
@@ -223,17 +209,14 @@ extension MohoWriter {
                     continue
                 }
                 guard let children = object["layers"] as? [Obj], layer.kind == .switchLayer,
-                      let title = actionTitles[clip.id] else { throw Problem.malformed }
+                      let title = actionTitles[clip.id] else { throw MohoPreflight.ActionProblem.keys }
                 let labels = children.compactMap { $0["name"] as? String }
-                let end = Int((clip.duration * p.frameRate).rounded()) + 1
-                let result = try MohoSwitch.entries(anim.switchIndex, names: labels, fps: p.fps, end: end, exact: false,denominator:p.frameRateDenominator)
-                guard let rest = Int(exactly: anim.switchIndex.defaultValue), labels.indices.contains(rest) else {
-                    throw Problem.malformed
-                }
-                var frames = result.rows.map(\.frame), values = result.rows.map(\.name)
-                if frames.last != end, let last = values.last { frames.append(end); values.append(last) }
-                if result.sampled { notes.insert("动作内非整帧切点顺延，动作范围以外的键不写入。") }
-                let pose = channel("String", [0] + frames, [labels[rest]] + values)
+                guard let plan = try MohoPreflight.actionSwitchPlan(anim.switchIndex, duration: clip.duration,
+                                                                   clock: p.frameClock, childCount: labels.count)
+                else { continue }
+                if plan.sampled { notes.insert("动作内非整帧切点顺延到下一个画格。") }
+                guard plan.frames.count <= samplesLeft else { throw MohoPreflight.ActionProblem.documentSamples }
+                let pose = channel("String", plan.frames, plan.choices.map { labels[$0] })
                 try attach(pose, as: title, to: &object, key: "switch_keys")
                 names.insert(title)
             }
