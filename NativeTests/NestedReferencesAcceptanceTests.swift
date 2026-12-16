@@ -376,3 +376,40 @@ extension NestedReferencesAcceptanceTests {
         XCTAssertEqual(try render(detached),pixels)
     }
 }
+
+extension NestedReferencesAcceptanceTests {
+    @MainActor func testInteriorPointColoursFollowAnimatedVertexInMetal() throws {
+        var base = Project(name:"Editable three-colour interior")
+        base.canvasWidth = 156; base.canvasHeight = 146
+        base.fps = 24; base.duration = 2; base.transparentBackground = true
+        let triangle = VectorShape(fillHex:"#202020",strokeHex:"#FFFFFF",strokeWidth:2,
+            commands:Shapes.polygon([Vec2(12,12),Vec2(132,12),Vec2(12,132)]))
+        let art = VectorArt(shapes:[triangle])
+        var source = Layer(name:"Painted triangle",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        try source.capturePointKey(at:0,easing:.linear)
+        try source.keyPoint(.init(shape:0,command:1,role:.anchor),to:Vec2(92,32),at:1,easing:.linear)
+        base.layers = [source]
+        let vm = AppModel()
+        vm.project = base
+        for (i,hex) in ["#FF0000","#00FF00","#0000FF"].enumerated() {
+            let preview = try vm.previewPointColors(layer:source.id,shape:0,vertices:[i],
+                pigment:.init(hex:hex,strength:1),epoch:vm.documentEpoch,revision:vm.revision)
+            try vm.commitPointColors(preview)
+        }
+        let packed = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let renderer = try XCTUnwrap(Renderer.make())
+        renderer.prepare(project:packed,streamingShotAssets:true)
+        for t in [1.0,0,0.5,0.0] {
+            let px = try XCTUnwrap(renderer.renderBGRA(project:packed,time:t,width:156,height:146))
+            let red = (42*156+36)*4
+            let u = 24.5/(120-40*t), v = (30.5-20*t*u)/120
+            for (component,expected) in [(2,1-u-v),(1,u),(0,v)] {
+                XCTAssertEqual(Double(px[red+component]),255*expected,accuracy:5)
+            }
+            XCTAssertEqual(px[red+3],255)
+            XCTAssertEqual(px[4*(132*156+144)+3],0)
+        }
+        vm.undo(); vm.undo(); vm.undo()
+        XCTAssertEqual(vm.project,base,"color edit restores original shape keys, not sampled geometry")
+    }
+}

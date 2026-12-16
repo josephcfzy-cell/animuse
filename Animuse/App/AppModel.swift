@@ -99,12 +99,17 @@ final class AppModel: ObservableObject {
         didSet {
             // Also invalidate edits made before an undo transaction increments revision.
             if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
-            guard !synchronizingLiveRigs, !project.liveRigReferences.isEmpty else { return }
+            guard !synchronizingLiveRigs else { return }
+            let linkedRigs = !project.liveRigReferences.isEmpty
+            let pointColorChanged = oldValue.layers != project.layers &&
+                project.layers.contains { $0.art?.hasPointColors == true }
+            guard linkedRigs || pointColorChanged else { return }
             synchronizingLiveRigs = true
             defer { synchronizingLiveRigs = false }
             var resolved = project
             do {
-                try resolved.refreshRigReferences(previous:oldValue)
+                if pointColorChanged { try PointColors.validate(resolved,changedFrom:oldValue) }
+                if linkedRigs { try resolved.refreshRigReferences(previous:oldValue) }
                 if resolved != project { project = resolved }
             } catch {
                 // Keep edits atomic in the active document. On a newly opened
@@ -112,7 +117,7 @@ final class AppModel: ObservableObject {
                 // the persisted materialized reference remains visible.
                 let prior = Set(oldValue.liveRigReferences.map(\.id))
                 let current = Set(project.liveRigReferences.map(\.id))
-                if !prior.isDisjoint(with:current) { project = oldValue }
+                if !prior.isDisjoint(with:current) || pointColorChanged { project = oldValue }
                 showToast(error.localizedDescription,error:true)
             }
         }
@@ -569,7 +574,7 @@ final class AppModel: ObservableObject {
     // MARK: - Mutation / persistence
 
     func mutate(label: String = "编辑", coalesce: Double = 0.6, _ edit: (inout Project) -> Void) {
-        if project.liveRigReferences.isEmpty {
+        if project.liveRigReferences.isEmpty && !project.layers.contains(where:{ $0.art?.hasPointColors == true }) {
             history.record(current:project,time:currentTime,label:label,coalesce:coalesce)
             edit(&project)
         } else {

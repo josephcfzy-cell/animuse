@@ -322,6 +322,9 @@ enum ChildPlaneOrder: String, Codable, CaseIterable {
 /// One camera center and pixel grid for every pass. A padded sheet
 /// translates only its raster origin, never its world transform or zoom.
 enum DepthOverscan {
+    static let maximumGaussianSigma = 64.0
+    static let maximumGaussianMargin = allocation(for:Int(3 * maximumGaussianSigma))
+
     static func allocation(for required:Int) -> Int {
         [8,24,64,128,192,256].first(where:{ $0 >= required }) ?? required
     }
@@ -351,19 +354,52 @@ extension CompositeMaskGraph.Plan {
     }
 
     struct SurfaceLimit: LocalizedError {
-        var errorDescription:String? { "合成蒙版表面超过 16,384 像素或 192 MiB。请降低导出分辨率或减少来源。" }
+        var temporal = false
+        var errorDescription:String? {
+            if temporal {
+                return "快门与合成蒙版表面超过预算：含扩边的边长上限 16,384，蒙版表面 192 MiB，合计 384 MiB。请降低导出尺寸或减少来源。"
+            }
+            return "合成蒙版表面超过 16,384 像素或 192 MiB。请降低导出分辨率或减少来源。"
+        }
     }
 
     /// Stereo delivery is serial: budget one eye's atlas set and the
     /// scratch pair reused by its receiving sheets, not the packed image.
-    func checkSurface(width:Int, height:Int, margin:Int) throws {
+    func checkSurface(width:Int,height:Int,margin:Int) throws {
+        try checkSurface(width:width,height:height,margin:margin,exposureBytes:0)
+    }
+
+    fileprivate func checkSurface(width:Int,height:Int,margin:Int,exposureBytes:Int) throws {
         guard (1...16_384).contains(width), (1...16_384).contains(height),
-              (0...256).contains(margin), !order.isEmpty else { throw SurfaceLimit() }
+              (0...256).contains(margin), !order.isEmpty else { throw SurfaceLimit(temporal:exposureBytes > 0) }
         let w = width + 2*margin, h = height + 2*margin
         let surfaces = order.count + (particleLayers.isEmpty ? 0 : 1) + (margin > 0 ? 2 : 0)
-        guard w <= 16_384, h <= 16_384, w <= (192 * 1024 * 1024) / 4 / h / surfaces else {
-            throw SurfaceLimit()
-        }
+        let atlasLimit = 192 * 1024 * 1024
+        let combinedLimit = 384 * 1024 * 1024
+        guard exposureBytes >= 0, exposureBytes < combinedLimit,
+              w <= 16_384, h <= 16_384,
+              w <= min(atlasLimit,combinedLimit - exposureBytes) / 4 / h / surfaces
+        else { throw SurfaceLimit(temporal:exposureBytes > 0) }
+    }
+}
+
+extension FilmExposure {
+    /// Validate the authored project, before the integrator removes its recipe
+    /// from raw rays. Reserve both formats' transient color readback buffers
+    /// and the float4 accumulator when applicable; atlases themselves are
+    /// never retained per ray. The bounded worst-case Gaussian extent avoids
+    /// relying on a center-frame focus value at an animated cut.
+    static func checkRenderSurface(in p:Project,width:Int,height:Int) throws {
+        guard let recipe = p.camera.exposure, recipe.active else { return }
+        try recipe.validate()
+        guard (1...16_384).contains(width), (1...16_384).contains(height),
+              width * height <= pixelLimit else { throw Problem.budget }
+        guard p.camera.multiplane?.enabled == true,
+              !CompositeMaskGraph.sources(in:p.layers).isEmpty else { return }
+        let graph = try CompositeMaskGraph.plan(p)
+        let margin = graph.usesGaussianMatte ? DepthOverscan.maximumGaussianMargin : 0
+        try graph.checkSurface(width:width,height:height,margin:margin,
+            exposureBytes:width * height * (recipe.angle > 0 ? 24 : 8))
     }
 }
 
@@ -588,7 +624,7 @@ public struct DepthPlanes {
 
     func band(_ part:Stack.Part, pixelScale:Double) -> Band {
         let scale = pixelScale.isFinite ? abs(pixelScale) : 1
-        let sigma = part.group != nil ? 0 : min(64,scale * (self[part.id]?.sigma ?? 0))
+        let sigma = part.group != nil ? 0 : min(DepthOverscan.maximumGaussianSigma,scale * (self[part.id]?.sigma ?? 0))
         return Band(range:part.range,sigma:sigma < 0.25 ? 0 : sigma,
                     iris:iris,pupilSign:self[part.id]?.pupilSign ?? 1)
     }
@@ -608,7 +644,7 @@ public struct DepthPlanes {
         }
         return spans.compactMap { range in
             guard ordered[range].contains(where: visible) else { return nil }
-            let sigma = min(64, scale * (self[ordered[range.lowerBound].id]?.sigma ?? 0))
+            let sigma = min(DepthOverscan.maximumGaussianSigma, scale * (self[ordered[range.lowerBound].id]?.sigma ?? 0))
             return Band(range: range, sigma: sigma < 0.25 ? 0 : sigma, iris: iris,
                         pupilSign: self[ordered[range.lowerBound].id]?.pupilSign ?? 1)
         }

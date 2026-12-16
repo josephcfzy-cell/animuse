@@ -33,7 +33,11 @@ struct StandaloneSVG {
     private let projectedRasters: [UUID:ProjectedRaster]
 
     static func check(_ p: Project) throws {
-        if p.isPerspectiveCamera { try p.camera.multiplane?.camera3D?.validate() }
+        if p.isPerspectiveCamera {
+            try p.camera.multiplane?.camera3D?.validate()
+            guard !p.layers.contains(where:{ $0.art?.hasPointColors == true })
+            else { throw PointColors.Problem.perspective }
+        }
         let mattePlan = try CompositeMaskGraph.plan(p)
         try ProjectedMatteOutput.check(p,plan:mattePlan,format:.svg)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
@@ -66,10 +70,18 @@ struct StandaloneSVG {
     /// User-facing SVG stills and sequences retain their original canvas.
     static func documentData(_ p:Project, time:Double, projectedRasters:[UUID:ProjectedRaster],
                              rasterOverscan:Bool) throws -> (svg:Data,margin:Int,minimumSigma:Double?) {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:rasterOverscan,bitmapSize:nil)
+    }
+
+    static func documentData(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
+                             rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,margin:Int,minimumSigma:Double?) {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
         // Validate source/recipient scope before Pose can allocate instances.
         let mattePlan = try CompositeMaskGraph.plan(p)
+        if mattePlan.usesProjectedMattes && p.camera.exposure?.active == true {
+            throw ProjectedMatteOutput.Problem.temporalRaster
+        }
         try ProjectedMatteOutput.check(p,plan:mattePlan,format:.svg)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         let pose = Pose(project: p, time: time)
@@ -78,7 +90,7 @@ struct StandaloneSVG {
             * AffineTransform.scale(z, z) * AffineTransform.translation(-pose.camera.center)
         let size = "\(HTMExport.n(p.canvasWidth)) \(HTMExport.n(p.canvasHeight))"
         var writer = Self(pose:pose,camera:camera,viewport:size,mattePlan:mattePlan,projectedRasters:projectedRasters)
-        let data = try writer.document(rasterOverscan:rasterOverscan)
+        let data = try writer.document(rasterOverscan:rasterOverscan,bitmapSize:bitmapSize)
         return (data.svg,rasterOverscan ? writer.matteMargin : 0,data.minimumSigma)
     }
 
@@ -98,7 +110,7 @@ struct StandaloneSVG {
         return "matrix(" + parts.joined(separator: " ") + ")"
     }
 
-    private mutating func document(rasterOverscan:Bool) throws -> (svg:Data,minimumSigma:Double?) {
+    private mutating func document(rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,minimumSigma:Double?) {
         let p = pose.project
         let w = HTMExport.n(p.canvasWidth), h = HTMExport.n(p.canvasHeight)
         let frame = Int((pose.time * p.frameRate).rounded())
@@ -130,9 +142,18 @@ struct StandaloneSVG {
             guard let layout, let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }
             matteMargin = try mattePlan.projectedMargin(depth:depth,layout:layout,
                 eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom))
-            guard let width = Int(exactly:ceil(p.canvasWidth)), let height = Int(exactly:ceil(p.canvasHeight))
-            else { throw FrameDeliveryProblem.pixels }
-            try mattePlan.checkSurface(width:width,height:height,margin:matteMargin)
+            if let (width,height) = bitmapSize, rasterOverscan {
+                let scale = min(Double(width)/p.canvasWidth,Double(height)/p.canvasHeight)
+                guard let margin = Int(exactly:ceil(Double(matteMargin)*scale))
+                else { throw FrameDeliveryProblem.pixels }
+                // SVG root size stays in scene coordinates; actual scratch
+                // textures belong to the smaller or larger output raster.
+                try mattePlan.checkSurface(width:width,height:height,margin:margin)
+            } else {
+                guard let width = Int(exactly:ceil(p.canvasWidth)), let height = Int(exactly:ceil(p.canvasHeight))
+                else { throw FrameDeliveryProblem.pixels }
+                try mattePlan.checkSurface(width:width,height:height,margin:matteMargin)
+            }
         }
         for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
         for id in mattePlan.order {
@@ -213,6 +234,7 @@ struct StandaloneSVG {
         var art = try sample.renderedArt(layer: layer, pose: pose, excludingStrokes:excludingStrokes)
         if white { art = HTMExport.stencilArt(art) }
         if let pin = pose.depthPlanes?[layer.id]?.pinhole {
+            guard !art.hasPointColors else { throw PointColors.Problem.perspective }
             let projection = SVGProjection(pin:pin, stage:pose.layerTransform[layer.id] ?? .identity,
                                            camera:camera, name:layer.name)
             guard layer.jointPatch?.liveFill != true, !layer.hasVisualEffects else {

@@ -45,11 +45,31 @@ enum StudioInventory {
                      "directorContracts":rules])
     }
 
+    static func projectedMatteExposure(_ p:Project) -> [String:Any]? {
+        guard let recipe = p.camera.exposure, recipe.active,
+              p.camera.multiplane?.enabled == true, p.camera.multiplane?.stereo == nil,
+              let graph = try? CompositeMaskGraph.plan(p), graph.usesProjectedMattes else { return nil }
+        let scan = recipe.readout ?? 0, profile = recipe.profile?.rawValue ?? "box"
+        let mode = recipe.angle == 0 ? "grain_only" : scan == 0 ? "global_shutter" : "rolling_shutter"
+        return ["mode":mode, "recipe":graph.usesGaussianMatte
+                    ? "sharp_projected_alpha_then_plane_gaussian_per_sample" : "sharp_projected_alpha_per_sample",
+                "sources":graph.order.count,"angle":recipe.angle,"samples":recipe.angle > 0 ? recipe.samples : 1,
+                "phase":recipe.phase,"readout_frames":scan,"transmission":profile,
+                "grain":recipe.grain,"seed":recipe.seed,"held_local_layers":FilmExposure.heldIDs(in:p).count,
+                "scope":"configured_mono_raster_not_rendered"]
+    }
+
     static func camera(_ p: Project) -> [String] {
         var result = StudioCraftReadback.optics(p)
         if let e = p.camera.exposure {
             result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀") · \(e.scanTitle)")
         } else { result.append("摄影快门与颗粒已关闭。") }
+        if let matte = projectedMatteExposure(p) {
+            let optics = matte["recipe"] as? String == "sharp_projected_alpha_then_plane_gaussian_per_sample"
+                ? "，再对接收平面做高斯景深" : ""
+            let sampling = matte["mode"] as? String == "grain_only" ? "单张画面重建" : "每个快门子帧重建"
+            result.append("单眼离屏输出：\(sampling)清晰组合成蒙版后裁切\(optics)；可在快门预览核对，不代表已渲染。")
+        }
         let held = p.layers.filter { $0.holdLocalShutter == true }
         if !held.isEmpty {
             let names = held.prefix(12).map { StudioDiscovery.label($0.name) }.joined(separator: "、")

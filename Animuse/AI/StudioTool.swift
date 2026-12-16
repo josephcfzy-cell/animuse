@@ -97,7 +97,7 @@ enum StudioTool: String, CaseIterable {
             return "确认后在本机生成 GLB，分开保留主时间线与全部本地动作（含未使用的动作和名称），保留骨骼名。" + detail + "保存位置由你选择。"
         case .glbMorphs, .glbMorphActions:
             let detail = self == .glbMorphActions ? "同时附带全部本地动作，包括未使用的动作及名称。" : "仅输出主时间线。"
-            return "确认后在本机生成 GLB，包含图层与骨骼名称、完整贴图及适用的形状键（单色闭合矢量逐点动画、智能修形或三角笼贴图）。" + detail + "保存位置由你选择。"
+            return "确认后在本机生成 GLB，包含图层与骨骼名称、完整贴图及适用的形状键（闭合纯色轮廓的逐点动画、智能修形或三角笼贴图；同层多个形状须不透明）。" + detail + "保存位置由你选择。"
         case .fbx: return "确认后在本机生成骨骼和指示网格的 FBX，保留骨骼名，不含原图。保存位置由你选择。"
         case .fbxArt: return "确认后在本机生成 FBX，含图层名、骨骼名和完整贴图（包括遮挡区域）。有遮罩或逐点动画时会简化。保存位置由你选择。"
         case .styles: return "只打开样式库。手动选择样式文件并核对影响范围后才能更新，未自动读取、保存或分享。"

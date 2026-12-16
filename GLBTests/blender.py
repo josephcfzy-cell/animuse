@@ -309,3 +309,50 @@ if not fbx:
             assert err < .001, (frame,label,v,err)
             pin_peak = max(pin_peak,err)
     print(f"PASS Blender GLB caged vector: 57 Smart Bone poses; peak {pin_peak:.8f}px")
+
+    from contour import STACK_FILE, STACK_CLIPS, layered_reference, compare_layered
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps = 24
+    assert bpy.ops.import_scene.gltf(filepath=str(root/(STACK_FILE+".glb"))) == {'FINISHED'}
+    obj = scene.objects["Window"]
+    assert obj.data.shape_keys and len(obj.data.materials) == 3 and not obj.data.uv_layers
+    owners = (obj, obj.data.shape_keys)
+    count = vertices = 0
+    peak = 0
+    for label, duration in STACK_CLIPS.items():
+        for owner in owners:
+            ad = owner.animation_data
+            ad.use_nla = False
+            ad.action = ad.nla_tracks[label].strips[0].action
+        for frame in range(round(duration*24)+1):
+            scene.frame_set(frame)
+            mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            xyz = [mesh.matrix_world @ v.co for v in mesh.data.vertices]
+            assert len(mesh.data.polygons) == 14 and len(xyz) == 18
+            parts = [{i for p in mesh.data.polygons if p.material_index == m for i in p.vertices}
+                     for m in range(3)]
+            parts.sort(key=lambda part: -xyz[min(part)].y)
+            assert len(set().union(*parts)) == len(xyz) and list(map(len,parts)) == [8,5,5]
+            for part, (ids,want) in enumerate(zip(parts,layered_reference(label,frame/24))):
+                xy = [(200+200*xyz[i].x,120-200*xyz[i].z) for i in ids]
+                assert all(abs(xyz[i].y + .0001*part/3) < 1e-7 for i in ids)
+                peak = max(peak, compare_layered(part,xy,want))
+                vertices += len(ids)
+            count += 1
+    for owner in owners: owner.animation_data_clear()
+    keys = list(obj.data.shape_keys.key_blocks)[1:]
+    for key in keys:
+        key.value = 0
+    bpy.context.view_layer.update()
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    initial = [v.co.copy() for v in mesh.data.vertices]
+    peaks = []
+    for key in keys:
+        key.value = 1
+        bpy.context.view_layer.update()
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        peaks.append(max((v.co-a).length for v,a in zip(mesh.data.vertices,initial)))
+        key.value = 0
+    assert max(peaks) > .005
+    print(f"PASS Blender GLB stacked concave: {count} frames / {vertices} vertices, peak {peak:.8f}px; shared editable keys")

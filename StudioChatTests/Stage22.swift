@@ -90,6 +90,46 @@ extension StudioChatTests {
                     call.replacingOccurrences(of:"夜景 #102030",with:"夜景 #111111")] {
             check(StudioBridge.literal(bad)?.actions.isEmpty == true,"22 reject mixed, mismatched or invalid calls")
         }
+        let setColor = "点色填充 《星》 形状0 节点1,3 #D93642 强度75%"
+        let eraseColor = "清除点色 《星》 形状0 节点1,3"
+        var painting = source
+        for prompt in [setColor,eraseColor] {
+            guard let parsed = StudioPhrases.plan(prompt), let action = parsed.actions.first,
+                  StudioDrawing(rawValue:action.preset)?.isPointColor == true else {
+                check(false,"point color phrase route " + prompt)
+                continue
+            }
+            let wired:String = prompt == setColor
+                ? ##"工具调用 {"request":"点色填充 《星》 形状0 节点1,3 #D93642 强度75%","actions":[{"preset":"point_color_fill","target":"星","from":0,"text":"1,3","color":"#D93642","value":75}]}"##
+                : #"工具调用 {"request":"清除点色 《星》 形状0 节点1,3","actions":[{"preset":"point_color_clear","target":"星","from":0,"text":"1,3"}]}"#
+            check(StudioBridge.literal(wired)?.actions == parsed.actions,"point pigment canonical tool-call ABI")
+            var different = parsed
+            different.actions[0].text = "0"
+            check(StudioActions.checkedModelPlan(different,prompt:prompt).actions.isEmpty,
+                  "rewritten colour point is refused before the model can edit")
+            check(StudioActions.checkedModelPlan(parsed,prompt:"把星改得更亮").actions.isEmpty,
+                  "no inferred point painting slots")
+            let checked = StudioActions.checkedModelPlan(parsed,prompt:prompt)
+            let plan = PreparedPlan(checked,project:painting,at:0)
+            let epoch = UUID()
+            var undo = History()
+            guard let review = StudioReview(plan,original:painting,epoch:epoch,revision:1,
+                request:prompt,at:0,inChat:true,wasPlaying:false),
+                  review.accept(current:painting,time:0,epoch:epoch,revision:2,history:&undo) == nil,
+                  let result = review.accept(current:painting,time:0,epoch:epoch,revision:1,history:&undo)
+            else { check(false,"point paint review not available: \(plan.report.items.map(\.status))"); continue }
+            if prompt == setColor {
+                let values = result.layers[0].art!.shapes[0].pointColors?.vertices
+                let red = PointColors.Swatch(hex:"#D93642",strength:0.75)
+                check(values == [nil,red,nil,red], "actual edited swatches, only original requested nodes")
+            } else { check(result == source,"clearing only requested point colours restores old artwork") }
+            let reopen = try ProjectFile.decode(JSONEncoder().encode(result))
+            check(reopen == result && undo.undo(current:result,time:0)?.0 == painting,"point paint source persists and one-step undo")
+            check(plan.report.items.contains { $0.status.contains(prompt == setColor ? "#D93642" : "恢复原填色") },
+                  "agent receipt reads changed pigment instead of counting generic actions")
+            painting = result
+            proven.insert(action.preset)
+        }
         let entries = StudioDirectory.items
         check(entries.allSatisfy { !$0.prompt.isEmpty } && Set(entries.map(\.id)).count == entries.count,"22 unique directory and usable drafts")
         check(StudioBridge.documentIDs == Set(StudioToolScope.contracts.keys),"22 every document action has an ordered contract")
@@ -131,6 +171,20 @@ extension StudioChatTests {
             vm.finishStudioReview(review,apply:true)
             check(vm.project.swatchBook?.selected == "夜景","22 reviewed literal")
         } else { check(false,"22 missing literal review") }
+        let colorVM = AppModel()
+        colorVM.project = source
+        colorVM.plannerKind = .builtin
+        for accept in [false,true] {
+            await colorVM.sendChat(setColor)
+            guard let review = colorVM.pendingStudioReview else {
+                check(false,"native chat requires colour preview (accept \(accept))"); break
+            }
+            check(colorVM.project == source && colorVM.lookupCount == 0,"point paint stage is local and uncommitted")
+            colorVM.finishStudioReview(review,apply:accept)
+            check(colorVM.project.layers[0].art?.hasPointColors == accept,"only accepted point pigment is visible")
+        }
+        colorVM.undo()
+        check(colorVM.project == source,"real chat undo clears just the staged point pigment")
         vm.selection = .layer(source.layers[0].id)
         for outcome in ["cancel","stale","accept"] {
             await vm.sendChat("执行编辑命令 duplicate")

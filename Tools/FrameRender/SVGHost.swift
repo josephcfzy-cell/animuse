@@ -20,7 +20,8 @@ enum SVGHost {
     static func pixels(_ project: Project, _ t: Double, _ width: Int, _ height: Int,
                        projectedRasters: [UUID:StandaloneSVG.ProjectedRaster]) throws -> [UInt8] {
         #if canImport(AnimuseSVGHost) && _endian(little)
-        let source = try StandaloneSVG.documentData(project,time:t,projectedRasters:projectedRasters,rasterOverscan:true)
+        let source = try StandaloneSVG.documentData(project,time:t,projectedRasters:projectedRasters,
+                                                    rasterOverscan:true,bitmapSize:(width,height))
         // Keep the original fit and optical center even at fractional output
         // scales. Rendering first into the final-size Cairo surface would
         // erase the contributions of off-canvas alpha to a blurred eye.

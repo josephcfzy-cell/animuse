@@ -1,5 +1,5 @@
 import Foundation
-#if !ANIMUSE_PROJECTED_MATTE_HOST
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
 import XCTest
 @testable import Animuse
 #endif
@@ -87,7 +87,7 @@ enum ProjectedMatteFixture {
     }
 }
 
-#if !ANIMUSE_PROJECTED_MATTE_HOST
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
 final class ProjectedMatteAcceptanceTests:XCTestCase {
     func testSharpNestedProjectedAlphaInMetalAndReview() async throws {
         let renderer = try XCTUnwrap(Renderer.make())
@@ -197,7 +197,7 @@ enum GaussianMatteFixture {
     }
 }
 
-#if !ANIMUSE_PROJECTED_MATTE_HOST
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
 extension ProjectedMatteAcceptanceTests {
     func testPerEyeGaussianMatteRetainsExteriorAndFocusInMetal() throws {
         let w = GaussianMatteFixture.width, h = GaussianMatteFixture.height
@@ -299,6 +299,140 @@ extension ProjectedMatteAcceptanceTests {
                                          "padded alpha catches real Gaussian contribution from material outside the canvas")
                 }
             }
+        }
+    }
+}
+#endif
+
+/// Three timed receiver colors, two animated mask planes and an animated
+/// camera/focus. At the hard cut all tracks jump; at 4.25 frames only the
+/// receiver color changes, allowing independent linear-light color tests.
+enum TemporalGaussianMatteFixture {
+    static let width = GaussianMatteFixture.width, height = GaussianMatteFixture.height
+    static let cut = 7
+    static let moving = "画面外的深度蒙版"
+    static let request = "摄影快门 360度 采样12 颗粒0 种子23 相位-0.375 三角；图层快门 " + moving + " 固定本帧"
+    static let reference = FilmExposure(angle:360,samples:12,grain:0,seed:23,phase:-0.375,profile:.triangle)
+    static let colorHex = ["#C04012","#164CCD","#F0A020"]
+
+    static func make(pinhole:Bool) throws -> (project:Project,hold:UUID) {
+        let setup = try GaussianMatteFixture.make(pinhole:pinhole)
+        var p = setup.project
+        let clock = p.frameClock
+        p.markers = [.init(time:clock.seconds(cut),name:"切镜：第二机位")]
+        func track(_ values:[Double]) -> Track {
+            var result = Track()
+            for (n,frame) in [0,6,cut,14].enumerated() {
+                result.setKey(time:clock.seconds(frame),value:values[n],easing:n == 1 ? .segmentStep : .linear)
+            }
+            return result
+        }
+        p.camera.x = track([96,91.5,104,100])
+        p.camera.y = Track(defaultValue:64)
+        p.camera.zoom = track([1,1.08,0.96,1.05])
+        p.camera.multiplane?.focus = track([7.5,10.5,5.5,11])
+        let near = p.layers.firstIndex(where:{ $0.name == moving })!
+        let far = p.layers.firstIndex(where:{ $0.name == "画面内的深度蒙版" })!
+        let nearScale = pinhole ? 0.6 : 1
+        let farScale = pinhole ? 1.9 : 1
+        p.layers[near].anim.x = track([0,36,-14,12].map { $0*nearScale })
+        p.layers[near].anim.opacity = track([0.8,0.61,0.74,0.88])
+        p.layers[far].anim.x = track([0,66,-12,15].map { $0*farScale })
+        let receiver = p.layerIndex(setup.cover)!
+        let plate = p.layers[receiver]
+        for c in colorHex.indices {
+            var layer = plate
+            if c > 0 { layer.id = UUID() }
+            layer.order += c
+            layer.name = "曝光接收层 (c + 1)"
+            layer.art?.shapes[0].fillHex = colorHex[c]
+            layer.anim.opacity = Track(defaultValue:c == 0 ? 0.8 : 0,isDiscrete:true)
+            layer.anim.opacity.setKey(time:4.25/p.frameRate,value:c == 1 ? 0.8 : 0)
+            layer.anim.opacity.setKey(time:clock.seconds(cut),value:c == 2 ? 0.8 : 0)
+            if c == 0 { p.layers[receiver] = layer }
+            else { p.layers.append(layer) }
+        }
+        return (p,p.layers[near].id)
+    }
+
+    /// Continuous reference, independent of Pose, mask atlas geometry and
+    /// sampling functions. Scope: neutral focus-bearing pinhole or parallel,
+    /// global shutter, this particular authored fixture.
+    static func alpha(x:Int,y:Int,frame:Int,pinhole:Bool,held:Bool,
+                      recipe:FilmExposure) -> Double {
+        func value(_ n:Double,_ a:Double,_ b:Double,_ c:Double,_ d:Double) -> Double {
+            if n < Double(cut) { return a+(b-a)*min(1,n/6) }
+            return c+(d-c)*min(1,(n-Double(cut))/7)
+        }
+        var sum = 0.0
+        let count = recipe.angle == 0 ? 1 : recipe.samples
+        for i in 0..<count {
+            let u = (Double(i)+0.5)/Double(count)
+            let q:Double
+            switch recipe.profile {
+            case .triangle: q = u < 0.5 ? sqrt(u/2) : 1-sqrt((1-u)/2)
+            case .sine: q = acos(1-2*u)/Double.pi
+            case nil: q = u
+            }
+            let t = Double(frame) + (recipe.angle == 0 ? 0 : recipe.phase+(q-0.5)*recipe.angle/360)
+            let n = frame < cut ? min(Double(cut).nextDown,max(0,t)) : max(Double(cut),t)
+            let local = held ? Double(frame) : n
+            let zoom = value(n,1,1.08,0.96,1.05), pan = value(n,96,91.5,104,100)-96
+            let focus = value(n,7.5,10.5,5.5,11)
+            let sigma = min(36,24*abs(10.0/16 - 10/focus))*zoom
+            let den = sqrt(2.0)*sigma
+            func area(_ a:Double,_ b:Double,_ at:Double) -> Double {
+                (erf((b-at)/den)-erf((a-at)/den))*0.5
+            }
+            func coverage(_ rect:Rect,_ shift:Double,_ z:Double) -> Double {
+                let move = shift - pan*(pinhole ? 10/z : 1)
+                let left = 96 + (rect.minX+move-96)*zoom, right = 96 + (rect.maxX+move-96)*zoom
+                let top = 64 + (rect.minY-64)*zoom, bottom = 64 + (rect.maxY-64)*zoom
+                return area(left,right,Double(x)+0.5)*area(top,bottom,Double(y)+0.5)
+            }
+            let near = coverage(GaussianMatteFixture.exterior,value(local,0,36,-14,12),6)
+            let far = coverage(GaussianMatteFixture.interior,value(n,0,66,-12,15),19)
+            sum += (near*value(local,0.8,0.61,0.74,0.88)+far*0.8)*0.75*0.7*0.8*0.8*0.9
+        }
+        return 255*sum/Double(count)
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testMonoGaussianShutterRebuildsMatteAtEachRay() async throws {
+        let w = TemporalGaussianMatteFixture.width, h = TemporalGaussianMatteFixture.height
+        for pinhole in [false,true] {
+            let scene = try TemporalGaussianMatteFixture.make(pinhole:pinhole)
+            var p = scene.project
+            let recipe = TemporalGaussianMatteFixture.reference
+            try recipe.apply(to:&p)
+            try FilmExposure.setHeld([scene.hold],in:&p)
+            p = try ProjectFile.decode(JSONEncoder().encode(p))
+            let worker = try XCTUnwrap(Renderer.make())
+            worker.prepare(project:p,streamingShotAssets:true)
+            var original:[UInt8]?
+            for f in [0,7,4,10,0] {
+                let bytes = try XCTUnwrap(worker.renderBGRA(project:p,time:p.frameClock.seconds(f),width:w,height:h))
+                if f == 0 {
+                    if let original { XCTAssertEqual(original,bytes,"reverse seek reused a stale matte") }
+                    original = bytes
+                }
+                for y in stride(from:3,to:h,by:5) {
+                    for x in stride(from:1,to:w,by:4) {
+                        let expected = TemporalGaussianMatteFixture.alpha(x:x,y:y,frame:f,pinhole:pinhole,held:true,recipe:recipe)
+                        XCTAssertEqual(Double(bytes[4*(y*w+x)+3]),expected,accuracy:6,"ray-integrated alpha f\(f) \(x),\(y)")
+                    }
+                }
+                if f == 0 { XCTAssertGreaterThan(bytes[4*(64*w+1)+3],7,"off-canvas alpha survives temporal integration") }
+            }
+            let t = p.frameClock.seconds(4)
+            var instant = p; instant.camera.exposure = nil
+            let crisp = try XCTUnwrap(worker.renderBGRA(project:instant,time:t,width:w,height:h))
+            let exposed = try XCTUnwrap(worker.renderBGRA(project:p,time:t,width:w,height:h))
+            XCTAssertNotEqual(crisp,exposed)
+            let preview = await ReviewPainter().image(p,at:t)
+            XCTAssertNotNil(preview,"the native review path can sample the authored recipe")
         }
     }
 }

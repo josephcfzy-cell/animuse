@@ -73,7 +73,8 @@ public struct VectorShape: Codable, Hashable {
     /// A D15 live region has two ordinary source shapes and at most two
     /// zero-point paint slots. Roles travel with shapes, not array indices.
     var bucketRole: BucketRole?
-    var hasPointLabels: Bool { pointJunctions != nil || hiddenAnchors != nil || bucketRole != nil }
+    var hasPointLabels: Bool { pointJunctions != nil || hiddenAnchors != nil || bucketRole != nil || pointColors != nil }
+    var pointColors: PointColors?
     public var opacity: Double
     /// Optional gradient fill (overrides fillHex when present).
     public var gradient: Gradient? {
@@ -104,6 +105,310 @@ public struct VectorShape: Codable, Hashable {
     }
 }
 
+/// Per-anchor colour on the *fill*, separate from stroke ink. Authoring
+/// preserves the original polygon and uses the fixed 0–2 diagonal for a
+/// quad. Unpainted vertices inherit the base fill; vertex pigments never
+/// change alpha, point IDs, draw order, strokes or shape topology.
+struct PointColors: Codable, Hashable {
+    struct Swatch: Codable, Hashable {
+        let hex:String
+        let strength:Double
+        var valid:Bool {
+            hex.utf8.count == 7 && hex.first == "#" &&
+                hex.dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit } &&
+                strength > 0 && strength <= 1
+        }
+    }
+    let vertices:[Swatch?]
+
+    enum Problem: LocalizedError {
+        case shape, vertex, motion, locked, budget, perspective
+        var errorDescription:String? {
+            switch self {
+            case .shape: return "点色填充仅适用于普通实色、闭合的凸三角形或四边形。请清除该形状的渐变、液态或特殊笔触后重试。"
+            case .vertex: return "请选择轮廓上的节点、6 位十六进制颜色和 1–100% 强度。"
+            case .motion: return "点色轮廓不能自交、塌陷或改变点序，且暂不支持多骨混合、过冲缓动或变形网格。"
+            case .locked: return "引用的原稿只能在源工程中编辑。"
+            case .budget: return "点色填充数量或网页采样超出预算。请缩短导出的片段或拆分工程。"
+            case .perspective: return "网页与独立 SVG 暂不支持透视状态下的点色填充，请改用原生图片序列或视频。"
+            }
+        }
+    }
+
+    static let shapeLimit = 128
+
+    static func anchors(_ shape:VectorShape, checkCondition:Bool = true) -> [Vec2]? {
+        let commands = shape.commands
+        guard (4...5).contains(commands.count), case .move(let first) = commands[0],
+              commands.last == .close else { return nil }
+        var points = [first]
+        for cmd in commands.dropFirst().dropLast() {
+            guard case .line(let point) = cmd else { return nil }
+            points.append(point)
+        }
+        guard checkCondition ? convex(points) : points.allSatisfy(VectorPointAnimation.valid) else { return nil }
+        return points
+    }
+
+    private static func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+
+    /// A scale-aware turn at each corner rejects thin or folded regions.
+    /// One common sign on a tri/quad also excludes bow-tie geometry.
+    fileprivate static func turns(_ points:[Vec2]) -> [Double] {
+        points.indices.map { i in
+            let a = points[i], b = points[(i+1)%points.count], c = points[(i+2)%points.count]
+            return cross(b-a,c-a)
+        }
+    }
+
+    static func convex(_ points:[Vec2]) -> Bool {
+        guard (3...4).contains(points.count), points.allSatisfy(VectorPointAnimation.valid) else { return false }
+        let box = Rect.bounding(points:points)
+        guard box.width > 1e-6, box.height > 1e-6 else { return false }
+        let normalized = points.map { Vec2(($0.x-box.minX)/box.width,($0.y-box.minY)/box.height) }
+        let signs = turns(normalized)
+        return signs.allSatisfy { $0 >= 0.05 } || signs.allSatisfy { $0 <= -0.05 }
+    }
+
+    static func permits(_ shape:VectorShape) -> Bool {
+        anchors(shape) != nil && HexColor.parse(shape.fillHex).a > 0 &&
+            shape.gradient == nil && shape.paintStyle == nil && shape.styleLinks?.fill == nil &&
+            shape.ink == nil && shape.liquidMode == .normal && shape.liquidHollow != true &&
+            shape.liquidRounding == nil && shape.liquidRadiusTrack == nil &&
+            shape.pointRig == nil && shape.pointJunctions == nil &&
+            shape.hiddenAnchors == nil && shape.bucketRole == nil
+    }
+
+    func validate(for shape:VectorShape) throws {
+        guard Self.permits(shape) else { throw Problem.shape }
+        guard vertices.count == shape.commands.count-1, vertices.contains(where:{ $0 != nil }),
+              vertices.allSatisfy({ $0?.valid != false }) else { throw Problem.vertex }
+    }
+
+    /// One bounded, source-owned edit. Selection is explicit and swatches
+    /// are issued only to these vertex slots. Clearing the final one restores
+    /// the normal fill and backward-readable archive shape.
+    @discardableResult
+    static func apply(layer id:UUID, shape:Int, vertices:[Int], paint:Swatch?, in p:inout Project) throws -> Int {
+        guard !p.linkedSceneList.contains(where:{ $0.layers.values.contains(id) || $0.groupID == id })
+        else { throw Problem.locked }
+        guard let i = p.layerIndex(id), p.layers[i].kind == .vector, var art = p.layers[i].art,
+              art.shapes.indices.contains(shape), Self.permits(art.shapes[shape]) else { throw Problem.shape }
+        let target = art.shapes[shape], n = target.commands.count-1
+        guard (1...4).contains(vertices.count), Set(vertices).count == vertices.count,
+              vertices.allSatisfy({ (0..<n).contains($0) }), paint?.valid != false else { throw Problem.vertex }
+        var values = target.pointColors?.vertices ?? Array(repeating:nil,count:n)
+        guard values.count == n else { throw Problem.vertex }
+        var changed = 0
+        for vertex in vertices where values[vertex] != paint { values[vertex] = paint; changed += 1 }
+        guard changed > 0 else { return 0 }
+        art.shapes[shape].pointColors = values.contains { $0 != nil } ? Self(vertices:values) : nil
+        var draft = p
+        draft.layers[i].art = art
+        try validate(draft,changedFrom:p)
+        p = draft
+        return changed
+    }
+
+    /// The turn along a common point-pose interpolation is a quadratic.
+    /// Check its exact minimum, not simply the keys or a frame grid.
+    static func validateMotion(_ art:VectorArt, motion:VectorPointAnimation) throws {
+        var slots = [Range<Int>]()
+        var at = 0
+        for shape in art.shapes {
+            let n = shape.commands.reduce(0) { i,c in
+                switch c {
+                case .close: return i
+                case .quad: return i+2
+                case .cubic: return i+3
+                default: return i+1
+                }
+            }
+            if shape.pointColors != nil { slots.append(at..<(at+n)) }
+            at += n
+        }
+        for key in motion.keys {
+            guard key.positions.count == at else { throw Problem.motion }
+            for slot in slots where !convex(Array(key.positions[slot])) { throw Problem.motion }
+        }
+        for (key,next) in zip(motion.keys,motion.keys.dropFirst()) where !key.hold && key.easing != .segmentStep {
+            for slot in slots {
+                let p = Array(key.positions[slot]), q = Array(next.positions[slot])
+                if p == q { continue }
+                switch key.easing {
+                // Restriction windows of bounded *monotone* easings are
+                // bounded themselves. Overshoot and nonmonotone slicing
+                // would need extrema of the composed interpolation.
+                case .linear, .easeIn, .easeOut, .easeInOut, .segmentSmooth, .bezier: break
+                default: throw Problem.motion
+                }
+                let a = turns(p), b = turns(q), m = turns(zip(p,q).map { $0.lerp($1,0.5) })
+                let sign = a[0] > 0 ? 1.0 : -1.0
+                let r = Rect.bounding(points:p), s = Rect.bounding(points:q)
+                // Scale by the maximum possible box so the runtime can
+                // always construct a well-conditioned interpolation field.
+                let margin = 0.05*max(r.width,s.width)*max(r.height,s.height)
+                for i in a.indices {
+                    let first = a[i]*sign, last = b[i]*sign, mid = m[i]*sign
+                    let A = 2*(first+last-2*mid), B = last-first-A
+                    guard first >= margin, last >= margin else { throw Problem.motion }
+                    if A > 0 {
+                        let minimum = -B/(2*A)
+                        if minimum > 0 && minimum < 1 && (A*minimum+B)*minimum+first < margin {
+                            throw Problem.motion
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func validate(_ p:Project, changedFrom previous:Project? = nil) throws {
+        let colored = p.layers.filter { $0.art?.hasPointColors == true }
+        guard !colored.isEmpty else { return }
+        var count = 0
+        let liveWindows = Set(p.layers.compactMap { $0.jointPatch?.liveFill == true ? $0.jointPatch?.source : nil })
+        for layer in colored {
+            guard let art = layer.art else { continue }
+            count += art.shapes.lazy.filter { $0.pointColors != nil }.count
+            guard count <= shapeLimit else { throw Problem.budget }
+            guard layer.kind == .vector, !art.hasBucketRegions, !art.hasLiquidShapes, !art.hasInk,
+                  !art.hasStackKeys, !layer.hasSmartShapes, !layer.hasSmartPaint, !layer.hasCurvers,
+                  !layer.hasPointRig, !layer.hasVisualEffects, layer.warpCage == nil, layer.pinOverlayCount == nil,
+                  layer.stageLane == nil, layer.jointPatch == nil, !liveWindows.contains(layer.id),
+                  layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1),
+                  p.layer(layer.parentID)?.switchChildInterpolation != true else { throw Problem.motion }
+            if let old = previous?.layer(layer.id), old.art == art, old.pointAnimation == layer.pointAnimation { continue }
+            try art.validatePointColors()
+            if let motion = layer.pointAnimation {
+                guard motion.clothLayout == nil else { throw Problem.motion }
+                try validateMotion(art,motion:motion)
+            }
+        }
+    }
+}
+
+/// A bounded sampling of the same colour field used by every output. The
+/// PNG is ephemeral: saved artwork remains the original editable polygon,
+/// and clipping happens in the receiving renderer, not in these pixels.
+struct PointColorSurface {
+    static let side = 97
+    let box:Rect
+    let toLayer:AffineTransform
+    let rgb:Data
+
+    private struct Field {
+        let position, u, v:Vec2
+        let origin, changeU, changeV:SIMD3<Double>
+        let inverse:Double
+
+        init(_ p:[Vec2], _ c:[SIMD3<Double>], _ i:Int,_ j:Int,_ k:Int) {
+            position=p[i]; u=p[j]-p[i]; v=p[k]-p[i]
+            origin=c[i]; changeU=c[j]-c[i]; changeV=c[k]-c[i]
+            inverse=1/(u.x*v.y-u.y*v.x)
+        }
+        func sample(_ point:Vec2) -> SIMD3<Double> {
+            let p = point-position
+            let a = (p.x*v.y-p.y*v.x)*inverse
+            let b = (u.x*p.y-u.y*p.x)*inverse
+            return origin + changeU*a + changeV*b
+        }
+    }
+
+    init?(_ shape:VectorShape) {
+        guard let paints = shape.pointColors, let p = PointColors.anchors(shape,checkCondition:false),
+              paints.vertices.count == p.count else { return nil }
+        // An otherwise valid thin region may have a very large baking box
+        // after a rigid bone rotates it. Sample in its own directed basis,
+        // not that axis-aligned box, so contrast and pigment stay attached.
+        let a = p[1]-p[0], b = p[p.count-1]-p[0]
+        let matrix = AffineTransform(a:a.x,b:a.y,c:b.x,d:b.y,tx:p[0].x,ty:p[0].y)
+        let det = a.x*b.y-a.y*b.x
+        guard abs(det) > 1e-12 else { return nil }
+        var local = [Vec2.zero,.unitX]
+        if p.count == 4 {
+            let v = p[2]-p[0]
+            local.append(Vec2((b.y*v.x-b.x*v.y)/det,(a.x*v.y-a.y*v.x)/det))
+        }
+        local.append(.unitY)
+        let turns = PointColors.turns(local)
+        guard turns.allSatisfy({ $0 > 1e-12 }) else { return nil }
+        let bounds = Rect.bounding(points:local)
+        box = bounds
+        toLayer = matrix
+        let uv = local.map { Vec2(($0.x-bounds.minX)/bounds.width,($0.y-bounds.minY)/bounds.height) }
+        let base = HexColor.parse(shape.fillHex)
+        let baseRGB = SIMD3(base.r,base.g,base.b)
+        let byVertex = paints.vertices.map { stop -> SIMD3<Double> in
+            guard let stop, stop.valid else { return baseRGB }
+            let hex = HexColor.parse(stop.hex)
+            return baseRGB+(SIMD3(hex.r,hex.g,hex.b)-baseRGB)*stop.strength
+        }
+        let primary = Field(uv,byVertex,0,1,2)
+        let secondary = p.count == 4 ? Field(uv,byVertex,0,2,3) : nil
+        let diagonal = uv[2]-uv[0]
+        let side = uv[1]-uv[0]
+        let orientation = diagonal.x*side.y-diagonal.y*side.x
+        let size = Self.side
+        var bytes = Data()
+        bytes.reserveCapacity(size*size*3)
+        func byte(_ value:Double) -> UInt8 { UInt8((255*max(0,min(1,value))).rounded()) }
+        for y in 0..<size {
+            for x in 0..<size {
+                let point = Vec2((Double(x)+0.5)/Double(size),(Double(y)+0.5)/Double(size))
+                let delta = point-uv[0]
+                let test = diagonal.x*delta.y-diagonal.y*delta.x
+                let c = ((test*orientation < 0 ? secondary : nil) ?? primary).sample(point)
+                bytes.append(byte(c.x)); bytes.append(byte(c.y)); bytes.append(byte(c.z))
+            }
+        }
+        rgb = bytes
+    }
+
+    // Minimal fixed-size sRGB PNG. A single stored DEFLATE block keeps this
+    // available to renderer-only Swift targets without zlib or Apple SDKs.
+    private static let crcTable:(Array<UInt32>) = (0..<256).map { i in
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c >> 1) ^ ((c & 1) == 1 ? 0xedb88320 : 0) }
+        return c
+    }
+
+    var png:Data {
+        let size = Self.side
+        func be(_ n:UInt32) -> [UInt8] {
+            [24,16,8,0].map { UInt8(truncatingIfNeeded:n >> $0) }
+        }
+        var data = Data([137,80,78,71,13,10,26,10])
+        func chunk(_ name:String,_ body:Data) {
+            data.append(contentsOf:be(UInt32(body.count)))
+            let prefix = Array(name.utf8)
+            var crc = UInt32.max
+            for part in [Data(prefix),body] {
+                for byte in part { crc = (crc >> 8) ^ Self.crcTable[Int((crc ^ UInt32(byte)) & 255)] }
+                data.append(part)
+            }
+            data.append(contentsOf:be(~crc))
+        }
+        var header = Data(be(UInt32(size))+be(UInt32(size)))
+        header.append(contentsOf:[8,2,0,0,0]) // RGB8
+        chunk("IHDR",header)
+        chunk("sRGB",Data([0]))
+        var rows = Data()
+        let stride = size*3
+        for y in 0..<size { rows.append(0); rows.append(rgb[y*stride..<(y+1)*stride]) }
+        let n = UInt32(rows.count), inv = n ^ 65535
+        var block = Data([0x78,0x01,0x01,UInt8(truncatingIfNeeded:n),UInt8(n >> 8),
+                          UInt8(truncatingIfNeeded:inv),UInt8(inv >> 8)])
+        block.append(rows)
+        var a:UInt32 = 1, b:UInt32 = 0
+        for v in rows { a = (a+UInt32(v))%65_521; b = (b+a)%65_521 }
+        block.append(contentsOf:be((b << 16)|a))
+        chunk("IDAT",block)
+        chunk("IEND",Data())
+        return data
+    }
+}
+
 public struct VectorArt: Codable, Hashable {
     public var shapes: [VectorShape]
     public var bounds: Rect
@@ -115,28 +420,39 @@ public struct VectorArt: Codable, Hashable {
     // A pre-link reader must NOT silently discard empty runtime-only paint
     // slots or save over their source roles. Keep ordinary art byte-compatible;
     // require a distinct key only when reconstructing geometry is mandatory.
-    private enum CodingKeys: String, CodingKey { case shapes, linkedShapesV1, bounds }
+    private enum CodingKeys: String, CodingKey { case shapes, linkedShapesV1, pointColoredShapesV1, bounds }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let live = c.contains(.linkedShapesV1)
-        guard live != c.contains(.shapes) else {
+        let keys:[CodingKeys] = [.shapes,.linkedShapesV1,.pointColoredShapesV1]
+        let stored = keys.filter(c.contains)
+        guard stored.count == 1, let key = stored.first else {
             throw DecodingError.dataCorruptedError(forKey:.shapes, in:c, debugDescription:"矢量形状记录缺失或重复。")
         }
-        shapes = try c.decode([VectorShape].self, forKey:live ? .linkedShapesV1 : .shapes)
+        shapes = try c.decode([VectorShape].self, forKey:key)
         bounds = try c.decode(Rect.self, forKey:.bounds)
-        guard live == hasBucketRegions else {
-            throw DecodingError.dataCorruptedError(forKey:.linkedShapesV1, in:c, debugDescription:"联动填色的源轮廓或分区记录不完整。")
+        guard (key == .linkedShapesV1) == hasBucketRegions,
+              (key == .pointColoredShapesV1) == hasPointColors else {
+            throw DecodingError.dataCorruptedError(forKey:key, in:c, debugDescription:"点色或联动填色记录不完整。")
         }
-        if live { try validateBucketRegions() }
+        if hasBucketRegions { try validateBucketRegions() }
+        if hasPointColors { try validatePointColors() }
     }
 
     public func encode(to encoder: Encoder) throws {
-        let live = hasBucketRegions
+        let live = hasBucketRegions, colored = hasPointColors
         if live { try validateBucketRegions() }
+        if colored { try validatePointColors() }
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(shapes, forKey:live ? .linkedShapesV1 : .shapes)
+        try c.encode(shapes, forKey:colored ? .pointColoredShapesV1 : (live ? .linkedShapesV1 : .shapes))
         try c.encode(bounds, forKey:.bounds)
+    }
+
+    var hasPointColors:Bool { shapes.contains { $0.pointColors != nil } }
+
+    func validatePointColors() throws {
+        guard !hasBucketRegions else { throw PointColors.Problem.shape }
+        for shape in shapes { try shape.pointColors?.validate(for:shape) }
     }
 
     public var isEmpty: Bool { shapes.isEmpty }
@@ -4279,7 +4595,7 @@ enum CompositeMaskGraph {
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "多平面组合成蒙版支持单眼与双眼的清晰画稿或传统高斯景深。请关闭快门、摄影景深、智能骨骼驱动的虚化、粒子蒙版、像素外扩和真三维网格。"
+            case .depth: return "多平面组合成蒙版支持单眼与双眼的清晰画稿或传统高斯景深；单眼可用离屏快门。双眼组合成蒙版请关闭快门和颗粒。请关闭摄影景深、智能骨骼驱动的虚化、粒子蒙版、像素外扩和真三维网格。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4536,11 +4852,15 @@ enum CompositeMaskGraph {
     }
 
     /// Gaussian is applied only after clipping each receiving sheet.
-    /// It is not a padded aperture pupil, clip exposure or mesh-depth gather.
+    /// Optical pupil gathers and simultaneous eye-and-time accumulation
+    /// remain outside this path; only mono is admitted to offline exposure.
     private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
-        if let stereo = lens.stereo { try stereo.validate() }
+        if let stereo = lens.stereo {
+            try stereo.validate()
+            guard project.camera.exposure?.active != true else { throw Problem.depth }
+        }
+        if let recipe = project.camera.exposure { try recipe.validate() }
         guard MultiplaneCamera.apertureRange.contains(lens.aperture), lens.photoDefocus == nil,
-              project.camera.exposure?.active != true,
               project.camera.smartChannels?.contains(where:{ $0.property == .cameraBlur }) != true,
               !resolved.contains(where:{ l in
                   l.meshStage != nil || l.tags.contains("animuse:mesh-frame") ||
@@ -4926,6 +5246,7 @@ enum ProjectFile {
         try MaskStackEdit.validate(project)
         try project.validatePathFollows()
         try project.validatePaintStyles()
+        try PointColors.validate(project)
         try LinkedScene.validateLiveRigMetadata(in:project)
         for link in project.linkedSceneList where link.dependencies != nil { try link.validateDependencies() }
         try LinkedScene.validatePlateMappings(project.linkedSceneList)

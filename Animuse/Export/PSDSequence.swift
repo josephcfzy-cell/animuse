@@ -6,7 +6,7 @@ import Foundation
 /// know about siblings. Only the last draw step isolates one leaf.
 enum PSDSequence {
     enum Problem: LocalizedError {
-        case dimensions, layers, pixels, budget, range, destination, compositedMatte
+        case dimensions, layers, pixels, budget, range, destination, compositedMatte, legacyPointColors
         var errorDescription: String? {
             switch self {
             case .dimensions: return "分层 PSD 需整数画布，最多 16777216 像素。"
@@ -16,6 +16,7 @@ enum PSDSequence {
             case .range: return "请用从 0 开始的工程帧号，包含首尾。序列最多 65535 帧。"
             case .destination: return "PSD 导出位置不可用，或目标文件已存在。"
             case .compositedMatte: return "分层 PSD 尚不能保持跨组的合成蒙版依赖。请选择 PNG 序列或透明视频，不会生成不完整的 PSD。"
+            case .legacyPointColors: return "这个点色填充使用节点帧或骨骼。请用「当前帧」或「范围」分层 PSD 以保留真实姿势，不会用原稿姿势替代。"
             }
         }
     }
@@ -24,6 +25,11 @@ enum PSDSequence {
 
     static func requireIndependentPlates(_ project: Project) throws {
         guard try CompositeMaskGraph.plan(project).order.isEmpty else { throw Problem.compositedMatte }
+    }
+
+    static func requireLegacyPointColors(_ p:Project) throws {
+        guard !p.layers.contains(where:{ $0.art?.hasPointColors == true && ($0.hasPointKeys || !$0.boundBoneIDs.isEmpty) })
+        else { throw Problem.legacyPointColors }
     }
 
     /// Pixel planes have predictable linear storage. Reject a range whose
@@ -227,7 +233,10 @@ extension ExportOptions {
               count <= Int(Int32.max) else { throw PSDSequence.Problem.range }
         let range: Range<Int>
         switch scope {
-        case "": try PSDSequence.requireIndependentPlates(p); return options
+        case "":
+            try PSDSequence.requireIndependentPlates(p)
+            try PSDSequence.requireLegacyPointColors(p)
+            return options
         case "current":
             guard playhead.isFinite, playhead >= 0, playhead <= p.duration else { throw PSDSequence.Problem.range }
             let frame = min(count-1,Int(floor(playhead*p.frameRate+1e-7)))

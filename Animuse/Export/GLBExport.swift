@@ -18,7 +18,7 @@ enum GLBExport {
         var morphTargets = 0
     }
     enum Problem: LocalizedError {
-        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes
+        case empty, limits, graph, transform, texture(String), timing, weights, action(String), morph(String), compositedParticles, projectedMattes, pointColored(String)
         var errorDescription: String? {
             switch self {
             case .empty: return "没有可输出的骨骼或可见图层。请检查导出模式。"
@@ -32,6 +32,7 @@ enum GLBExport {
             case .weights: return "权重或蒙皮索引不合法，无法安全导出。"
             case .compositedParticles: return "GLB/FBX 画稿无法保留粒子组合成蒙版，未生成文件。请改用视频导出，或只交付骨架。"
             case .projectedMattes: return "GLB/FBX 画稿无法保留跨深度的组合成蒙版，未生成文件。请选择原生图片、视频或纯骨架。"
+            case .pointColored(let name): return "GLB/FBX 暂不能保留「\(name)」的点色填充，未生成文件。请导出原生图片、视频或纯骨架。"
             }
         }
     }
@@ -141,6 +142,75 @@ enum GLBExport {
         layer.warpCage != nil || layer.hasPointKeys || layer.hasSmartShapes
     }
 
+    /// One native paint slot, with its own primitive and material. Indices
+    /// are local to the slice; all slices use the same complete target basis.
+    fileprivate struct SolidSurface {
+        let fill: HexColor.RGBA
+        let vertices: Range<Int>
+        let indices: [UInt32]
+        let fanSense: Int?
+    }
+
+    private struct ContourLayerTake {
+        let name: String
+        private var paths: [ContourTake]
+
+        init(_ layer: Layer) throws {
+            let problem = Problem.morph("「\(layer.name)」的逐点或智能修形须是 1–16 条闭合纯色轮廓，不可叠加描边、渐变、蒙版、蒙皮或特效。")
+            guard layer.kind == .vector, !layer.hasCurvers, layer.boundBoneIDs.isEmpty,
+                  layer.overlayPins.isEmpty, layer.maskStencils.isEmpty, layer.jointPatch == nil,
+                  !layer.hasVisualEffects, !layer.hasPaintKeys, !layer.hasSmartPaint,
+                  layer.blendMode == nil || layer.blendMode == .normal,
+                  let art = layer.art, (1...16).contains(art.shapes.count),
+                  !art.hasInk, !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasArtTracks
+            else { throw problem }
+            name = layer.name
+            paths = try art.shapes.enumerated().map { index, shape in
+                guard shape.strokeHex == nil || shape.strokeWidth == 0, shape.gradient == nil,
+                      shape.paintStyle == nil, shape.commands.count <= 1024,
+                      shape.opacity.isFinite, (0...1).contains(shape.opacity) else { throw problem }
+                var color = HexColor.parse(shape.fillHex)
+                color.a *= shape.opacity
+                guard color.a > 0 else { throw problem }
+                if art.shapes.count > 1, color.a != 1 {
+                    throw Problem.morph("「\(layer.name)」同层多轮廓必须完全不透明；请先拆分半透明形状。")
+                }
+                return ContourTake(name:art.shapes.count == 1 ? layer.name : "\(layer.name) #\(index+1)",fill:color)
+            }
+        }
+
+        mutating func append(_ layer: Layer, pose: Pose, opacity: Double, index: Int, budget: inout Int) throws {
+            if paths.count > 1, abs(opacity-1) > 1e-9 {
+                // The editor first composites all shapes, then applies layer
+                // opacity. Neither sorting individual BLEND primitives nor
+                // multiplying each alpha can preserve this when they overlap.
+                throw Problem.morph("「\(name)」同层多轮廓不支持部分图层透明度；请保留完全不透明或整层隐藏。")
+            }
+            guard pose.switchDrawings[layer.id] == nil,
+                  let sample = VectorPointPose(layer:layer,pose:pose),
+                  sample.posed.shapes.count == paths.count
+            else { throw Problem.morph("「\(name)」换图渐变或动态轮廓顺序不能导出为形状键。") }
+            for i in paths.indices {
+                try paths[i].append(sample.posed.shapes[i],index:index,budget:&budget)
+            }
+        }
+
+        func finish(count: Int, budget: inout Int) throws -> WarpTake {
+            var joined = Array(repeating:[Vec2](),count:count)
+            var solids = [SolidSurface](), start = 0
+            for path in paths {
+                let (frames,indices,sense) = try path.finish(count:count,budget:&budget)
+                guard let first = frames.first else { throw Problem.graph }
+                let end = start + first.count
+                solids.append(SolidSurface(fill:path.fill,vertices:start..<end,indices:indices,fanSense:sense))
+                for i in joined.indices { joined[i] += frames[i] }
+                start = end
+            }
+            guard let source = joined.first else { throw Problem.graph }
+            return WarpTake(name:name,solids:solids,source:source,frames:joined)
+        }
+    }
+
     /// A solid, unoutlined path is geometry, not a frozen texture. Keep each
     /// authored segment at the same parameter values across *all* clips. This
     /// matters for a mouth where only the Bézier handles animate. Independent
@@ -171,30 +241,11 @@ enum GLBExport {
         private var steps = [Int]()
         private var vertices = 0
 
-        init(_ layer: Layer) throws {
-            let problem = Problem.morph("「\(layer.name)」的逐点或智能修形需要单条闭合纯色轮廓，不可叠加描边、渐变、蒙版、蒙皮或特效。")
-            guard layer.kind == .vector, !layer.hasCurvers, layer.boundBoneIDs.isEmpty,
-                  layer.overlayPins.isEmpty, layer.maskStencils.isEmpty, layer.jointPatch == nil,
-                  !layer.hasVisualEffects, !layer.hasPaintKeys, !layer.hasSmartPaint,
-                  layer.blendMode == nil || layer.blendMode == .normal,
-                  let art = layer.art, art.shapes.count == 1, let shape = art.shapes.first,
-                  !art.hasInk, !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasArtTracks,
-                  shape.strokeHex == nil || shape.strokeWidth == 0, shape.gradient == nil,
-                  shape.paintStyle == nil, shape.commands.count <= 1024,
-                  shape.opacity.isFinite, (0...1).contains(shape.opacity) else { throw problem }
-            name = layer.name
-            var color = HexColor.parse(shape.fillHex)
-            color.a *= shape.opacity
-            guard color.a > 0 else { throw problem }
-            fill = color
-        }
+        init(name:String,fill:HexColor.RGBA) { self.name = name; self.fill = fill }
 
-        mutating func append(_ layer: Layer, pose: Pose, index: Int, budget: inout Int) throws {
-            let problem = Problem.morph("「\(name)」需要单个稳定闭合的矢量轮廓；请检查路径、换图及首尾接缝。")
-            guard pose.switchDrawings[layer.id] == nil,
-                  let sample = VectorPointPose(layer: layer, pose: pose),
-                  let shape = sample.posed.shapes.first, case .move(let origin) = shape.commands.first,
-                  case .close = shape.commands.last else { throw problem }
+        mutating func append(_ shape: VectorShape, index: Int, budget: inout Int) throws {
+            let problem = Problem.morph("「\(name)」需要独立闭合的矢量轮廓；不支持同一图形含孔洞或多个子路径。")
+            guard case .move(let origin) = shape.commands.first, case .close = shape.commands.last else { throw problem }
             var row = [Span](), cursor = origin
             func line(_ p: Vec2) -> Span {
                 Span(a:cursor, b:cursor.lerp(p,1.0/3), c:cursor.lerp(p,2.0/3), d:p)
@@ -246,8 +297,8 @@ enum GLBExport {
             return abs(abs(angle) - 2 * Double.pi) < 1e-6 ? sense : nil
         }
 
-        func finish(count: Int) throws -> WarpTake {
-            var frames = [[Vec2]](), sense = 0
+        func finish(count: Int, budget: inout Int) throws -> ([[Vec2]],[UInt32],Int?) {
+            var frames = [[Vec2]](), sense: Int?, canFan = true
             for row in samples {
                 try Task.checkCancellation()
                 var points = [Vec2.zero]
@@ -261,21 +312,134 @@ enum GLBExport {
                     }
                 }
                 points[0] = sum / Double(points.count-1)
-                guard let direction = Self.winding(points), sense == 0 || sense == direction else {
-                    throw Problem.morph("「\(name)」轮廓自交、翻面或无法从中心连续剖分，请简化形状。")
+                if canFan {
+                    if let direction = Self.winding(points), sense == nil || sense == direction {
+                        sense = direction
+                    } else { canFan = false }
                 }
-                sense = direction
                 frames.append(points)
             }
-            guard let first = frames.first, let last = frames.last else { throw Problem.graph }
-            while frames.count < count { frames.append(last) }
+            guard let last = frames.last else { throw Problem.graph }
             var indices = [UInt32]()
-            for i in 1..<vertices {
-                let x = UInt32(i), y = UInt32(i+1 == vertices ? 1 : i+1)
-                // Reflection into glTF Y-up reverses the winding.
-                indices += sense > 0 ? [0,y,x] : [0,x,y]
+            if canFan, let sense {
+                for i in 1..<vertices {
+                    let x = UInt32(i), y = UInt32(i+1 == vertices ? 1 : i+1)
+                    // Reflection into glTF Y-up reverses the winding.
+                    indices += sense > 0 ? [0,y,x] : [0,x,y]
+                }
+                while frames.count < count { frames.append(last) }
+                return (frames,indices,sense)
             }
-            return WarpTake(name:name,fill:fill,source:first,indices:indices,frames:frames)
+            // Keep exactly the authored boundary samples. A deep concavity
+            // needs shared diagonals, not a center point outside the path.
+            let rings = frames.map { Array($0.dropFirst()) }
+            indices = try ContourTopology.ears(rings,name:name,budget:&budget)
+            var padded = rings
+            guard let tail = rings.last else { throw Problem.graph }
+            while padded.count < count { padded.append(tail) }
+            return (padded,indices,nil)
+        }
+    }
+
+    /// A fixed triangulation for sampled, simple concave outlines. A
+    /// diagonal must form an ear in every visible sample before it can be
+    /// installed. Dynamic topology or very complex data fails closed.
+    private enum ContourTopology {
+        static let epsilon = 1e-8
+
+        static func charge(_ cost:Int, _ budget:inout Int) throws {
+            guard cost <= budget else {
+                throw Problem.morph("凹形轮廓验证超出预算，请减少曲线节点、动作或导出帧数。")
+            }
+            budget -= cost
+        }
+
+        static func cross(_ a:Vec2, _ b:Vec2, _ c:Vec2) -> Double {
+            (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)
+        }
+
+        static func simple(_ p:[Vec2], budget:inout Int) throws -> Bool {
+            let count = p.count
+            guard (3...256).contains(count) else {
+                throw Problem.morph("凹形轮廓逐帧最多 256 个离散边界点；请简化路径。")
+            }
+            try charge(count*(count-3)/2+count,&budget)
+            func meets(_ a:Vec2, _ b:Vec2, _ c:Vec2, _ d:Vec2) -> Bool {
+                guard max(min(a.x,b.x), min(c.x,d.x)) <= min(max(a.x,b.x),max(c.x,d.x)) + epsilon,
+                      max(min(a.y,b.y), min(c.y,d.y)) <= min(max(a.y,b.y),max(c.y,d.y)) + epsilon else { return false }
+                func opposite(_ p:Double, _ q:Double) -> Bool {
+                    (min(p,q) <= epsilon) && (max(p,q) >= -epsilon)
+                }
+                return opposite(cross(a,b,c),cross(a,b,d)) && opposite(cross(c,d,a),cross(c,d,b))
+            }
+            for i in p.indices {
+                let a = p[(i+count-1)%count] - p[i], b = p[(i+1)%count] - p[i]
+                if b.dot(b) <= epsilon*epsilon ||
+                   (abs(a.x*b.y-a.y*b.x) <= epsilon && a.dot(b) > 0) { return false }
+            }
+            for i in 0..<(count-2) {
+                for j in (i+2)..<count where i != 0 || j != count-1 {
+                    if meets(p[i],p[i+1],p[j],p[(j+1)%count]) { return false }
+                }
+            }
+            return true
+        }
+
+        static func ears(_ frames:[[Vec2]], name:String, budget:inout Int) throws -> [UInt32] {
+            let problem = Problem.morph("「\(name)」在导出帧内发生自交、翻面或没有共用三角剖分；请简化轮廓。")
+            guard let seed = frames.first, let root = seed.first else { throw Problem.graph }
+            let n = seed.count
+            let area = seed.indices.reduce(0.0) { $0 + cross(root,seed[$1],seed[($1+1)%n]) }
+            guard abs(area) > epsilon else { throw problem }
+            let sign = area > 0 ? 1.0 : -1.0
+            for frame in frames {
+                try Task.checkCancellation()
+                guard try simple(frame,budget:&budget) else { throw problem }
+            }
+            var active = Array(seed.indices), out = [UInt32]()
+            func add(_ a:Int,_ b:Int,_ c:Int) {
+                out += [UInt32(a),UInt32(sign > 0 ? c : b),UInt32(sign > 0 ? b : c)]
+            }
+            while active.count > 3 {
+                try Task.checkCancellation()
+                let m = active.count
+                var found = false
+                candidates: for i in 0..<m {
+                    let a = active[(i+m-1)%m], b = active[i], c = active[(i+1)%m]
+                    for q in frames {
+                        try charge(1,&budget)
+                        guard cross(q[a],q[b],q[c])*sign > epsilon else { continue candidates }
+                        try charge(m-3,&budget)
+                        for j in active where j != a && j != b && j != c {
+                            if sign*cross(q[a],q[b],q[j]) >= -epsilon &&
+                               sign*cross(q[b],q[c],q[j]) >= -epsilon &&
+                               sign*cross(q[c],q[a],q[j]) >= -epsilon { continue candidates }
+                        }
+                    }
+                    add(a,b,c)
+                    active.remove(at:i)
+                    found = true
+                    break
+                }
+                guard found else { throw problem }
+            }
+            let a = active[0], b = active[1], c = active[2]
+            try charge(frames.count,&budget)
+            guard frames.allSatisfy({ cross($0[a],$0[b],$0[c])*sign > epsilon }) else { throw problem }
+            add(a,b,c)
+            return out
+        }
+
+        /// Test the actual quantized vertex stream, not just the source.
+        static func valid(_ points:[Vec2],indices:[UInt32],budget:inout Int) throws -> Bool {
+            guard try simple(points,budget:&budget) else { return false }
+            try charge(indices.count/3,&budget)
+            for i in stride(from:0,to:indices.count,by:3) {
+                if cross(points[Int(indices[i])],points[Int(indices[i+1])],points[Int(indices[i+2])]) >= -epsilon {
+                    return false
+                }
+            }
+            return true
         }
     }
 
@@ -286,12 +450,12 @@ enum GLBExport {
         let uv: [Vec2]
         let indices: [UInt32]
         let targetName: String
-        let fill: HexColor.RGBA?
+        let solids: [SolidSurface]
         var frames = [[Vec2]]()
 
-        init(name:String, fill:HexColor.RGBA, source:[Vec2], indices:[UInt32], frames:[[Vec2]]) {
-            self.source = source; uv = Array(repeating:.zero, count:source.count)
-            self.indices = indices; targetName = name; self.fill = fill; self.frames = frames
+        init(name:String, solids:[SolidSurface], source:[Vec2], frames:[[Vec2]]) {
+            self.source = source; uv = Array(repeating:.zero,count:source.count)
+            indices = []; targetName = name; self.solids = solids; self.frames = frames
         }
 
         init(_ layer: Layer) throws {
@@ -301,7 +465,7 @@ enum GLBExport {
             try cage.validateTopology()
             let mesh = try cage.imageMesh(padded:layer.bounds, refine:false)
             source = mesh.positions; uv = mesh.uvs; indices = mesh.indices; targetName = layer.name
-            fill = nil
+            solids = []
         }
         static func cage(_ layer: Layer) -> WarpCage? {
             // A native bitmap WarpCageField maps each source triangle once.
@@ -342,7 +506,7 @@ enum GLBExport {
             return frames[range].contains { $0 != first }
         }
 
-        func pack() throws -> WarpTargets {
+        func pack(budget:inout Int) throws -> WarpTargets {
             guard let base = frames.first, base.count == source.count else { throw Problem.graph }
             let mesh = SkinMesh(vertices:zip(base,uv).map {
                 SkinVertex(position:$0.0, uv:$0.1, boneIndex:[0,0,0,0], boneWeight:[0,0,0,0])
@@ -407,21 +571,26 @@ enum GLBExport {
                         x += Double(targets[k][3*j])*Double(weights[i][k])
                         y += Double(targets[k][3*j+1])*Double(weights[i][k])
                     }
-                    if fill != nil { decoded.append(Vec2(x*200, -y*200)) }
+                    if !solids.isEmpty { decoded.append(Vec2(x*200, -y*200)) }
                     guard hypot(x*200-frame[j].x, -y*200-frame[j].y) < tolerance else {
                         throw Problem.morph("「\(targetName)」的 GLB 变形超出数值误差界。")
                     }
                 }
-                if fill != nil, ContourTake.winding(decoded) != ContourTake.winding(frame) {
-                    throw Problem.morph("「\(targetName)」量化后存在退化三角形，请简化轮廓。")
+                for solid in solids {
+                    let points = Array(decoded[solid.vertices])
+                    let valid: Bool
+                    if let sense = solid.fanSense { valid = ContourTake.winding(points) == sense }
+                    else { valid = try ContourTopology.valid(points,indices:solid.indices,budget:&budget) }
+                    guard valid else { throw Problem.morph("「\(targetName)」量化后存在退化三角形，请简化轮廓。") }
                 }
             }
-            return WarpTargets(mesh:mesh, deltas:targets, weights:weights)
+            return WarpTargets(mesh:mesh, solids:solids, deltas:targets, weights:weights)
         }
     }
 
     fileprivate struct WarpTargets {
         let mesh: SkinMesh
+        let solids: [SolidSurface]
         let deltas: [[Float]]
         let weights: [[Float]]
     }
@@ -492,12 +661,17 @@ enum GLBExport {
         var project = source
         for i in project.layers.indices where project.layers[i].kind == .particle { project.layers[i].particle = nil }
         let art = raster == nil ? [] : project.renderOrder.filter { $0.kind != .particle }
+        // Flat morph geometry has only a uniform material. Do not silently
+        // drop anchor pigments there or bake unverified PNG color behind the
+        // ordinary GLB/FBX button. The guide-only route has no artwork.
+        let pointColored = Set(art.filter { $0.art?.hasPointColors == true }.map(\.id))
         let builder = writer as? Builder
         let takes = try takes(project, includeActions: builder?.includeActions == true, artwork: raster != nil)
         if raster == nil { project.layers.removeAll() }
         let samples = takes.reduce(0) { $0 + $1.seconds.count }
         var warp = [UUID: WarpTake]()
-        var outlines = [UUID: ContourTake]()
+        var outlines = [UUID: ContourLayerTake]()
+        var topologyBudget = 8_000_000
         var vertexBudget = 200_000 / samples
         let withMorphs = builder?.includeMorphs == true
         if withMorphs {
@@ -536,6 +710,9 @@ enum GLBExport {
                 for layer in art {
                     let alpha = pose.effectiveOpacity(layer)
                     guard alpha.isFinite else { throw Problem.transform }
+                    if alpha > 0.001, pointColored.contains(layer.id) {
+                        throw Problem.pointColored(layer.name)
+                    }
                     opacity[layer.id, default: []].append(min(1, max(0, alpha)))
                     if withMorphs && hasMorphSource(layer) {
                         if warp[layer.id] != nil {
@@ -547,8 +724,8 @@ enum GLBExport {
                             guard layer.warpCage == nil else {
                                 throw Problem.morph("「\(layer.name)」不是支持的独立三角笼图片或静态矢量画稿。请简化或关闭变形输出。")
                             }
-                            if outlines[layer.id] == nil { outlines[layer.id] = try ContourTake(layer) }
-                            try outlines[layer.id]?.append(layer,pose:pose,index:sampleIndex,budget:&vertexBudget)
+                            if outlines[layer.id] == nil { outlines[layer.id] = try ContourLayerTake(layer) }
+                            try outlines[layer.id]?.append(layer,pose:pose,opacity:alpha,index:sampleIndex,budget:&vertexBudget)
                         }
                     }
                     let m = alpha > 0.001 ? (pose.layerTransform[layer.id] ?? .identity) : .scale(0, 0)
@@ -559,7 +736,7 @@ enum GLBExport {
         }
         for layer in art {
             if let contour = outlines.removeValue(forKey:layer.id) {
-                warp[layer.id] = try contour.finish(count:samples)
+                warp[layer.id] = try contour.finish(count:samples,budget:&topologyBudget)
             }
         }
         if raster != nil && takes.count > 1 {
@@ -620,7 +797,7 @@ enum GLBExport {
                 let peak = mainPeak > 0.001 ? mainPeak : maximum
                 if alphas.contains(where: { $0 > 0.001 && abs($0 - peak) > 0.001 }) ||
                     layer.effectSettings.animated || layer.hasSmartPaint ||
-                    ((layer.hasPointKeys || layer.hasSmartShapes) && warp[layer.id]?.fill == nil) ||
+                    ((layer.hasPointKeys || layer.hasSmartShapes) && warp[layer.id]?.solids.isEmpty != false) ||
                     (layer.hasCurvers && (warp[layer.id] == nil || layer.kind == .vector)) ||
                     layer.maskLayerID != nil || (layer.blendMode != nil && layer.blendMode != .normal) {
                     approximated += 1
@@ -635,15 +812,15 @@ enum GLBExport {
                 }
                 if let deformation = warp[layer.id], let builder {
                     var png: Data?
-                    if deformation.fill == nil {
+                    if deformation.solids.isEmpty {
                         // Texture UVs and authored cage order are the native grid.
                         let image = try texture()
                         guard zip(image.bounds.arrayForGLB,layer.bounds.arrayForGLB).allSatisfy({ abs($0-$1) <= 1e-7 })
                         else { throw Problem.morph("「\(layer.name)」的贴图边界与网格不一致。") }
                         png = image.png
                     }
-                    let packet = try deformation.pack()
-                    try builder.warpSurface(packet,name:layer.name,png:png,fill:deformation.fill,alpha:peak,
+                    let packet = try deformation.pack(budget:&topologyBudget)
+                    try builder.warpSurface(packet,name:layer.name,png:png,alpha:peak,
                                             depth:Float(order)*0.0001,transforms:matrices)
                     morphTargets += packet.deltas.count
                     meshCount += 1
@@ -759,11 +936,27 @@ private extension GLBExport {
             }
         }
 
-        fileprivate func warpSurface(_ data: WarpTargets,name:String,png:Data?,fill:HexColor.RGBA?,
+        fileprivate func warpSurface(_ data: WarpTargets,name:String,png:Data?,
                                      alpha:Double,depth:Float,transforms:[AffineTransform]) throws {
-            let material = try material(png:png,alpha:alpha,fill:fill)
-            let meshID = try mesh(data.mesh,name:name,material:material,palette:[],depth:depth,
-                                  targets:data.deltas)
+            let meshID: Int
+            if data.solids.isEmpty {
+                let material = try material(png:png,alpha:alpha)
+                meshID = try mesh(data.mesh,name:name,material:material,palette:[],depth:depth,targets:data.deltas)
+            } else {
+                let count = data.solids.count
+                let parts = try data.solids.enumerated().map { i, solid -> Object in
+                    let material = try material(png:nil,alpha:alpha,fill:solid.fill,opaque:count > 1)
+                    let shape = SkinMesh(vertices:Array(data.mesh.vertices[solid.vertices]),indices:solid.indices)
+                    let slice = (3*solid.vertices.lowerBound)..<(3*solid.vertices.upperBound)
+                    // Opaque, sized offsets inside the layer's own depth slot:
+                    // later paint slots win ordinary depth testing, not a
+                    // consumer-specific alpha sort or equal-depth tie.
+                    let z = depth + 0.0001 * (Float(i)/Float(count))
+                    return try primitive(shape,material:material,palette:[],depth:z,
+                                         targets:data.deltas.map { Array($0[slice]) })
+                }
+                meshID = appendMesh(name:name,parts:parts,targetCount:data.deltas.count)
+            }
             let node = try movingNode(name,transforms)
             nodes[node]["mesh"] = meshID
             roots.append(node)
@@ -885,7 +1078,7 @@ private extension GLBExport {
             return index
         }
 
-        func material(png: Data?, alpha: Double, fill: HexColor.RGBA? = nil) throws -> Int {
+        func material(png: Data?, alpha: Double, fill: HexColor.RGBA? = nil, opaque:Bool = false) throws -> Int {
             var pbr: Object = ["metallicFactor": 0, "roughnessFactor": 1]
             if let fill {
                 // Hex is sRGB, glTF material factors are linear, straight alpha.
@@ -902,12 +1095,17 @@ private extension GLBExport {
             } else { pbr["baseColorFactor"] = [0.12, 0.65, 1.0, 1.0] }
             let extensions: Object = ["KHR_materials_unlit": Object()]
             materials.append(["pbrMetallicRoughness": pbr, "doubleSided": true,
-                              "alphaMode": png == nil && fill == nil ? "OPAQUE" : "BLEND", "extensions": extensions])
+                              "alphaMode": opaque || (png == nil && fill == nil) ? "OPAQUE" : "BLEND", "extensions": extensions])
             return materials.count - 1
         }
 
         func mesh(_ mesh: SkinMesh, name: String, material: Int, palette: [Int], depth: Float,
                   targets: [[Float]] = []) throws -> Int {
+            let part = try primitive(mesh,material:material,palette:palette,depth:depth,targets:targets)
+            return appendMesh(name:name,parts:[part],targetCount:targets.count)
+        }
+
+        private func primitive(_ mesh:SkinMesh,material:Int,palette:[Int],depth:Float,targets:[[Float]]) throws -> Object {
             var positions = [Float](), uvs = [Float](), weights = [Float](), joints = [UInt16]()
             for v in mesh.vertices {
                 positions += [Float(v.position.x / 200), -Float(v.position.y / 200), depth]
@@ -932,16 +1130,21 @@ private extension GLBExport {
             guard mesh.indices.allSatisfy({ $0 < UInt16.max }) else { throw Problem.limits }
             let indices = try shorts(mesh.indices.map { UInt16($0) }, joints: false)
             var primitive: Object = ["attributes": attributes, "indices": indices, "material": material]
-            var object: Object = ["name": name]
             if !targets.isEmpty {
                 primitive["targets"] = try targets.map { delta -> [String:Int] in
                     guard delta.count == positions.count else { throw Problem.graph }
                     return ["POSITION": try floats(delta,type:"VEC3",size:3,bounds:true,vertex:true)]
                 }
-                object["weights"] = Array(repeating:0,count:targets.count)
-                object["extras"] = ["targetNames":targets.indices.map { "Warp \($0+1)" }]
             }
-            object["primitives"] = [primitive]
+            return primitive
+        }
+
+        private func appendMesh(name:String,parts:[Object],targetCount:Int) -> Int {
+            var object: Object = ["name":name,"primitives":parts]
+            if targetCount > 0 {
+                object["weights"] = Array(repeating:0,count:targetCount)
+                object["extras"] = ["targetNames":(1...targetCount).map { "Warp \($0)" }]
+            }
             meshes.append(object)
             return meshes.count - 1
         }

@@ -3,6 +3,9 @@ import Foundation
 extension StudioRenderPlan {
     static func recipe(_ a:ActionSpec, in p:Project) throws -> MovieBatchPlan {
         guard valid(a), a.shape == "batch" else { throw MovieBatchPlan.Problem.badRequest }
+        if a.text == "svg" && p.camera.exposure?.active == true {
+            throw FrameDeliveryProblem.unsupported("快门合成或胶片颗粒")
+        }
         var plan = try MovieBatchPlan(project:p,first:Int(a.from),last:Int(a.to),scale:1,audio:a.hint == "sound")
         plan.chunk = Int(a.value); plan.companion = a.text
         return plan

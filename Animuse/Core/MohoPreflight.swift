@@ -306,12 +306,18 @@ enum MohoPreflight {
     }
 
     enum LiveBucketError: LocalizedError {
-        case unsupported
+        case unsupported, pointColors
         var errorDescription: String? {
-            "联动填色不能写入 .moho 或回写原件。请保留 Animuse 工程，或将当前画面导出为 SVG；无逐点键时可先固定填色，再新建交换副本。"
+            switch self {
+            case .unsupported:
+                return "联动填色不能写入 .moho 或回写原件。请保留 Animuse 工程，或将当前画面导出为 SVG；无逐点键时可先固定填色，再新建交换副本。"
+            case .pointColors:
+                return "点色填充尚不能无损交换成 .moho，未生成文件。请保留 Animuse 原稿，或输出普通 SVG、PNG、视频。"
+            }
         }
     }
     static func checkLiveBuckets(_ p: Project) throws {
+        if p.layers.contains(where:{ $0.art?.hasPointColors == true }) { throw LiveBucketError.pointColors }
         if p.layers.contains(where: { $0.art?.hasBucketRegions == true }) {
             throw LiveBucketError.unsupported
         }
@@ -398,7 +404,10 @@ enum MohoPreflight {
         counts["uniformPaintTracks"] = paint
         issue(.omitted,"sharedStyles","本地样式库与分属性关联（只保留可交换的外观值）",p.sharedStyles.count)
         counts["hiddenEdges"] = hidden
-        issue(.omitted,"editorPoints","点工具隐藏标记和多分支联动关系（几何仍可交换）",layers { $0.art?.hasPointLabels == true })
+        issue(.omitted,"editorPoints","点工具隐藏标记和多分支联动关系（几何仍可交换）",layers {
+            $0.art?.shapes.contains(where:{ $0.hiddenAnchors != nil || $0.pointJunctions != nil }) == true
+        })
+        issue(.limit,"pointColors","逐点混色填充不支持写入 Moho；保留 Animuse 工程或交付画面",layers { $0.art?.hasPointColors == true })
         counts["pressureShapes"] = pressure
         counts["pathFollowers"] = layers { $0.pathFollow != nil }
         if shapeCount == 0 && p.bones.isEmpty {

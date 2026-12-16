@@ -76,3 +76,48 @@ with tempfile.TemporaryDirectory() as out:
             peak = max(peak,difference)
             count += 1
 print(f"PASS Blender Cycles GLB: {count} rendered frames, peak binary coverage difference {peak:.4%}, RGBA checked")
+
+from contour import STACK_FILE, STACK_CLIPS, PAINT, painted_reference
+
+# Reuse only the unbiased camera and render setup. The three fills must
+# stack correctly through Blender's actual depth buffer on imported data.
+bpy.data.objects.remove(lip, do_unlink=True)
+assert bpy.ops.import_scene.gltf(filepath=str(root / (STACK_FILE+".glb"))) == {"FINISHED"}
+obj = scene.objects["Window"]
+count = peak = 0
+with tempfile.TemporaryDirectory() as out:
+    for label, duration in STACK_CLIPS.items():
+        for owner in (obj, obj.data.shape_keys):
+            ad = owner.animation_data
+            ad.use_nla = False
+            ad.action = ad.nla_tracks[label].strips[0].action
+        last = round(duration*scene.render.fps)
+        for frame in (0,last//2,last):
+            scene.frame_set(frame)
+            path = str(Path(out) / f"paint-{count}.png")
+            scene.render.filepath = path
+            bpy.ops.render.render(write_still=True)
+            image = bpy.data.images.load(path, check_existing=False)
+            assert tuple(image.size) == (400,240)
+            image.colorspace_settings.name = 'Non-Color'
+            rgba = image.pixels[:]
+            bpy.data.images.remove(image)
+            expected = painted_reference(label,frame/24)
+            seen = {}
+            for i,a in enumerate(rgba[3::4]):
+                if a >= .5:
+                    rgb = tuple(round(v*255) for v in rgba[4*i:4*i+3])
+                    seen[(i%400,239-i//400)] = min(PAINT,key=lambda c:math.dist(c,rgb))
+            diff = sum(expected.get(xy) != seen.get(xy) for xy in expected.keys() | seen.keys())/len(expected)
+            assert diff < .02, (label, frame, diff)
+            for swatch in PAINT:
+                inner = [(x,y) for (x,y),c in expected.items() if c == swatch and
+                         all(expected.get((x+dx,y+dy)) == c for dx,dy in ((1,0),(-1,0),(0,1),(0,-1)))]
+                assert len(inner) > 15
+                rgb = tuple(round(255 * statistics.median(rgba[4*((239-y)*400+x)+k] for x,y in inner))
+                            for k in range(3))
+                assert rgb == swatch, (label,frame,swatch,rgb)
+            print("GLB paint stack:", label, frame, "disagreement", diff)
+            peak = max(peak,diff)
+            count += 1
+print(f"PASS Blender Cycles GLB layered paint: {count} renders, {peak:.4%} max colored coverage difference")

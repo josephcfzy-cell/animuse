@@ -9,6 +9,7 @@ struct PointAnimationControls: View {
     @State private var showGroup = false
     @State private var showPrecision = false
     @State private var showShapeStack = false
+    @State private var showPointColors = false
 
     private var current: VectorPointKey? { layer.pointAnimation?.key(at: vm.currentTime) }
 
@@ -35,6 +36,12 @@ struct PointAnimationControls: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("pointgroup.open")
             .sheet(isPresented: $showGroup) { PointGroupSheet(layerID: layer.id).environmentObject(vm) }
+            if layer.art?.shapes.contains(where:PointColors.permits) == true {
+                Button { vm.pause(); showPointColors = true } label: {
+                    Label("点色填充…",systemImage:"paintpalette")
+                }.buttonStyle(.bordered).accessibilityIdentifier("pointColors.open")
+                    .sheet(isPresented:$showPointColors) { PointColorSheet(layerID:layer.id).environmentObject(vm) }
+            }
             if (layer.art?.shapes.count ?? 0) >= 2 {
                 Button { vm.pause(); showShapeStack = true } label: {
                     Label("重排矢量形状…",systemImage:"square.3.layers.3d")

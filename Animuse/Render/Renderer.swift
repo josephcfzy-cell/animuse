@@ -923,24 +923,25 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Serial export readback owns its scratch texture. Only copied bytes escape, so the
     /// next frame can reuse the allocation without mutating an earlier caller's texture.
     func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
-        // The shutter helper strips its recipe from each raw sub-sample.
-        // Reject unsupported optics on the real project before that happens.
-        if project.camera.multiplane?.enabled == true, project.camera.exposure?.active == true,
-           !CompositeMaskGraph.sources(in:project.layers).isEmpty {
-            setupError = "合成蒙版：多平面暂不支持快门合成。"
-            return nil
-        }
         if project.camera.exposure == nil {
             return sampleBGRA(project: project, time: time, width: width, height: height)
         }
-        return try? FilmExposureRenderer.render(project: project, time: time, width: width, height: height) { p, t, w, h in
-            try autoreleasepool {
-                guard let pixels = self.sampleBGRA(project: p, time: t, width: w, height: h) else {
-                    throw FilmExposure.Problem.frame
+        do {
+            return try FilmExposureRenderer.render(project: project, time: time, width: width, height: height) { p, t, w, h in
+                try autoreleasepool {
+                    guard let pixels = self.sampleBGRA(project: p, time: t, width: w, height: h) else {
+                        throw FilmExposure.Problem.frame
+                    }
+                    return pixels
                 }
-                return pixels
             }
-        }
+        } catch let problem as CompositeMaskGraph.Problem {
+            setupError = "合成蒙版：" + problem.localizedDescription
+            return nil
+        } catch let limit as CompositeMaskGraph.Plan.SurfaceLimit {
+            setupError = "合成蒙版：" + limit.localizedDescription
+            return nil
+        } catch { return nil }
     }
 
     func renderStereoBGRA(project: Project, time: Double, width: Int, height: Int) throws -> [UInt8] {

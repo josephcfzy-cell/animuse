@@ -34,3 +34,21 @@ EXPOSURE_PROOF="$PWD/nocturne" EXPOSURE_PIXELS=1 bash FilmExposureTests/run.sh
 - Swift 验证了控制器、撤销、序列化、非法数值拒绝、场景边界、取消、线性光黑白混合及 32,896 种有效通道/Alpha 组合。Python 另行启动实际 CLI，解码 7 张解析图 TIFF 与 1 张 TGA，按时间积分公式逐像素核对遮罩、半透明边界、摄影机运动与物体运动等价性，检查开启效果时拒绝 SVG。不是模拟器截图。
 - 额外复核：输出双向扫描、切点、双层局部固定、父层运动和摇镜 6 张 TIFF，以及同一工程包重开后的 TGA。独立按行覆盖率检查 320 × 96 的半透明运动矩形，不用加模糊滤镜模拟结果。
 - 待 Apple 主机执行：`FilmExposureAcceptanceTests/testMetalShutterGrainAndAlpha` 验收 Metal 真像素；`FilmExposureUITests/testShutterPreviewAndCommitFromProperties` 从属性面板调整并提交。
+
+## 单眼多平面深层蒙版
+
+传统高斯景深和静态清晰镜头均可叠加单眼快门。每个子帧先求姿势、焦点、父子组关系与遮挡，在当前相机下重新绘制清晰的分离蒙版，裁切接收平面后才做景深；最后对完整子帧做线性光积分。画外素材纳入高斯扩边。图层快门固定仍只固定所选层的本地通道，不锁定摄影机、父层或景深。没有把模板截图沿运动方向拉伸。
+
+例如在含多平面组合成蒙版的项目发送 `摄影快门 360度 采样12 颗粒0 种子23 相位-0.375 三角；图层快门 前景轮廓 固定本帧`，检查并一次应用。「检查摄影设置」说明实际采用的顺序；Agent 的 `inspect_project(kind:scene)` 返回 `matte_exposure`、配方、采样数、相位、扫描、颗粒、种子及局部锁定数，表示**已设置**而非已出片。精确快门组合在 Agent 内按原指令逐项执行并逐项复读：全局项核对场景快门参数，本地锁定必须核对同一图层的 `hold_local_shutter`。顺序不符、不同角度、漏做一项或读错图层均不能提交。渲染仍在快门预览、审片和原生光栅导出路径中，编辑画布不启用拖影。
+
+双眼+快门或颗粒、摄影镜头离焦、智能骨虚化、投影文字和粒子组、真三维蒙版、像素外扩、分层 PSD 和带画稿的 GLB/FBX 不属于此次功能。HTML、静态/序列 SVG 不把开启快门的蒙版替换成瞬时帧。实际输出面还受 192 MiB 蒙版面与 384 MiB 累加/读回/蒙版的工作缓冲限额；软件按最坏扩边在导出前检查，不保证设备总内存一定足够。
+
+**复测**（Swift、librsvg/Cairo、FFmpeg、Python/Pillow/NumPy）：
+
+```sh
+ANIMUSE_TEMPORAL_MATTE_EVIDENCE="$PWD/matte-fixtures" bash ProjectedMatteTests/run.sh
+FRAME_OPTIMIZATION=-Onone bash Tools/FrameRender/build.sh "$PWD/animuse-render"
+python3 ProjectedMatteTests/temporal_pixels.py "$PWD/matte-fixtures" "$PWD/animuse-render" "$PWD/matte-output"
+```
+
+对话/Agent 工程封包可由启用 `ANIMUSE_TEMPORAL_MATTE_AGENT` 的 `StudioChatTests/run.sh` 另外产生，作为上述像素脚本的第四个参数。脚本对比单眼平行和针孔、运动源、摄像机平移/变焦/移焦、两层蒙版、三色切换、逐行扫描、切镜、画外贡献、颗粒、缩放以及有声 H.264/AAC，且比较两条入口导出的解码结果。苹果 Metal 像素用例 `testMonoGaussianShutterRebuildsMatteAtEachRay` 已登记，需另在设备运行。

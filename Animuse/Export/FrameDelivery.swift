@@ -114,7 +114,10 @@ struct FrameDeliveryRecipe: Hashable {
         guard profile.supports(format), (1...100).contains(quality), [0.5, 0.75, 1.0].contains(scale),
               format != .svg || scale == 1 else { throw FrameDeliveryProblem.format }
         let w = max(1, Int(project.canvasWidth * scale)), h = max(1, Int(project.canvasHeight * scale))
-        if format != .svg && w * h > 9_437_184 { throw FrameDeliveryProblem.pixels }
+        if format != .svg {
+            guard w * h <= 9_437_184 else { throw FrameDeliveryProblem.pixels }
+            try FilmExposure.checkRenderSurface(in:project,width:w,height:h)
+        }
         let first: Int, last: Int
         if sequence {
             guard (from == nil) == (through == nil) else { throw FrameDeliveryProblem.range }

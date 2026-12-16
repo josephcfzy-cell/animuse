@@ -55,6 +55,7 @@ extension StudioChatTests {
         try await compositedMask39()
         try await sharpStereoMatte()
         try await monoGaussianMatte()
+        try await monoTemporalMatte()
         try await textMatteAgent()
         try await particleMatte42()
         try await curveParticleMatte420()
@@ -1075,7 +1076,7 @@ extension StudioChatTests {
               "pure-vector output uses enlarged masks, not a baked substitute")
         do { try HTMExport.checkMatteOutput(for:authored); check(false,"HTML prematurely admitted Gaussian matte") }
         catch ProjectedMatteOutput.Problem.webGaussianMatte { check(true,"HTML unsupported with distinct reason") }
-        for (action,detail) in [("摄影快门 90度 采样4 颗粒0","请关闭快门"),("物理景深 焦距50 光圈4 感光面36","摄影景深")] {
+        for (action,detail) in [("物理景深 焦距50 光圈4 感光面36","摄影景深")] {
             await vm.sendChat(action)
             check(vm.project == authored && vm.pendingStudioReview == nil && vm.history.undoStack.count == 1 &&
                   vm.chatMessages.last?.text.contains(detail) == true,"unsupported optical combination refuses atomically: " + action)
@@ -1107,10 +1108,6 @@ extension StudioChatTests {
         vm.undo(); vm2.undo()
         check(vm.project == authored && vm2.project == stereo,"undo restores either original recipe exactly")
         var unsupported = authored
-        do {
-            try FilmExposure(angle:90,samples:4,grain:0).apply(to:&unsupported)
-            check(false,"direct shutter editor admitted masked Gaussian")
-        } catch CompositeMaskGraph.Problem.depth { check(unsupported == authored,"native shutter rejection preserves all state") }
         do {
             try PhotographicDepthEdit.apply(.lens(focalMM:50,fNumber:4,sensorMM:36),in:&unsupported)
             check(false,"direct photographic editor admitted masked Gaussian")

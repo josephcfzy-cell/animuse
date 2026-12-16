@@ -340,3 +340,55 @@ for file, clips in {**CASES, "vector-cage":CASES["mouth-cage"]}.items():
             diff_max = max(diff_max,diff)
 print(f"PASS GLB solid contours: {contour_total} vertices / {contour_frames} frames, {error_max:.8f}px peak; "
       f"{chord_max:.6f}px max curve midpoint; {area_total} inside pixels, {diff_max:.3%} peak raster disagreement")
+
+from contour import STACK_FILE, STACK_CLIPS, PAINT, layered_reference, painted_reference, compare_layered, near_boundary
+
+stack_count = vertices_count = colors_count = edge_ties = 0
+stack_peak = 0
+for label, frame, time, nodes, world, data, acc in sample_takes(STACK_FILE,STACK_CLIPS):
+    assert len(nodes) == 1 and len(data["meshes"]) == 1 and not data.get("skins") and not data.get("images")
+    row, = nodes
+    mesh, = data["meshes"]
+    parts = mesh["primitives"]
+    assert row["name"] == mesh["name"] == "Window" and len(parts) == 3 and len(row["weights"]) == len(mesh["weights"])
+    assert len(set(p["material"] for p in parts)) == 3
+    painted = {}
+    weights = row["weights"]
+    depth = -1
+    for part, (primitive, wanted, color) in enumerate(zip(parts,layered_reference(label,time),PAINT)):
+        material = data["materials"][primitive["material"]]
+        pbr = material["pbrMetallicRoughness"]
+        assert material["alphaMode"] == "OPAQUE" and "KHR_materials_unlit" in material["extensions"]
+        assert math.dist(pbr["baseColorFactor"], [((c/255+.055)/1.055)**2.4 for c in color] + [1]) < 1e-9
+        assert set(primitive["attributes"]) == {"POSITION"}
+        deltas = [acc[x["POSITION"]] for x in primitive["targets"]]
+        assert len(deltas) == len(weights)
+        assert all(abs(x[2]) < 1e-9 for delta in deltas for x in delta)
+        if part == 2:
+            assert max(abs(x) for delta in deltas for v in delta for x in v) < 1e-8
+        vertices = []
+        for j,v in enumerate(acc[primitive["attributes"]["POSITION"]]):
+            pos = [v[k] + sum(w*d[j][k] for w,d in zip(weights,deltas)) for k in range(3)]
+            x,y,z = apply(world[0],pos)
+            assert z > depth and abs(z-1e-4*part/3) < 1e-9
+            vertices.append((x*200+200,120-y*200))
+        depth = z
+        peak = compare_layered(part,vertices,wanted)
+        stack_peak = max(peak,stack_peak)
+        vertices_count += len(vertices)
+        indices = [k for k, in acc[primitive["indices"]]]
+        assert len(indices) == 3*(len(vertices)-(2 if part == 0 else 1))
+        triangles = [[vertices[i] for i in indices[k:k+3]] for k in range(0,len(indices),3)]
+        assert all((b[0]-a[0])*(c[1]-a[1]) < (c[0]-a[0])*(b[1]-a[1]) for a,b,c in triangles)
+        painted.update({xy:color for xy in pixels(triangles)})
+    oracle = painted_reference(label,time)
+    disagreements = [xy for xy in painted.keys() | oracle.keys() if painted.get(xy) != oracle.get(xy)]
+    # A GLSL edge tie at exactly a pixel center may flip at sub-ULP
+    # roundoff. Only excuse disagreements within the numerical budget.
+    rings = layered_reference(label,time)
+    assert all(near_boundary(xy,rings) for xy in disagreements), (label,frame,disagreements[:10])
+    edge_ties += len(disagreements)
+    colors_count += len(oracle)
+    stack_count += 1
+print(f"PASS GLB stacked concave: {stack_count} frames / {vertices_count} vertices, {stack_peak:.8f}px peak; "
+      f"{colors_count} painter-order pixels, {edge_ties} on-edge ties and no off-edge discrepancies")

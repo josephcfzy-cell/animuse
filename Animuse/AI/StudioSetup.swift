@@ -140,6 +140,13 @@ extension StudioActions {
                 return StudioToolScope.reply("步骤、顺序或参数与输入不同，工程没有改动。")
             }
         }
+        let pointColorRequest = prompt.contains("点色填充 《") || prompt.contains("清除点色 《")
+        let plannedPointColor = plan.actions.contains { StudioDrawing(rawValue:$0.preset)?.isPointColor == true }
+        if pointColorRequest || plannedPointColor {
+            guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt),
+                  exact.actions.contains(where:{ StudioDrawing(rawValue:$0.preset)?.isPointColor == true }),
+                  exact.actions == plan.actions else { return StudioToolScope.reply(StudioDrawing.pointColorHelp) }
+        }
         // A provider must not turn an animated brush edit into a permanent
         // change of the shared seed/rate, omit a stroke mode, or erase keys.
         if ["色板","横向弯曲","纵向弯曲","节点扰动"].contains(where:prompt.contains),

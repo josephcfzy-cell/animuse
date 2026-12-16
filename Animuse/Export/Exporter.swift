@@ -259,17 +259,19 @@ final class Exporter {
               FrameClock.editingRates.contains(options.fps), project.duration * Double(options.fps) < Double(Int32.max) else {
             throw ExportError.setupFailed("画布尺寸、时长或帧率超出支持范围")
         }
-        if project.camera.exposure?.active == true && options.format != .psd && options.format != .html &&
-            Int(w) * Int(h) > FilmExposure.pixelLimit {
-            throw FilmExposure.Problem.budget
-        }
         let video = options.format == .mp4 || options.format == .proRes
-        return video ? (max(16, Int(w) & ~1), max(16, Int(h) & ~1)) : (max(1, Int(w)), max(1, Int(h)))
+        let width = video ? max(16,Int(w) & ~1) : max(1,Int(w))
+        let height = video ? max(16,Int(h) & ~1) : max(1,Int(h))
+        if options.format != .psd && options.format != .html {
+            try FilmExposure.checkRenderSurface(in:project,width:width,height:height)
+        }
+        return (width,height)
     }
 
     /// Layered PSD of the current pose (no Metal needed – vector/text/images are rasterised with CoreGraphics).
     func exportPSD(project: Project, depth: Int = 8, time: Double = 0, progress: @escaping @Sendable (Double) -> Void) throws -> Output {
         try PSDSequence.requireIndependentPlates(project)
+        try PSDSequence.requireLegacyPointColors(project)
         let url = Self.outputURL("psd")
         var layers: [PSDWriter.Layer] = []
         let renderables = project.sortedLayers

@@ -76,7 +76,20 @@ enum VectorRasterizer {
             cg.strokePath()
         }
         let fill = HexColor.parse(shape.fillHex)
-        if let grad = shape.gradient, let stops = grad.stops, stops.count >= 2 {
+        if shape.pointColors != nil {
+            if let texture = PointColorSurface(shape), let image = UIImage(data:texture.png)?.cgImage {
+                cg.saveGState()
+                cg.addPath(path)
+                cg.clip()
+                cg.setAlpha(CGFloat(shape.opacity*fill.a))
+                let box = texture.box.cgRect, m = texture.toLayer
+                cg.concatenate(CGAffineTransform(a:m.a,b:m.b,c:m.c,d:m.d,tx:m.tx,ty:m.ty))
+                cg.translateBy(x:box.minX,y:box.maxY)
+                cg.scaleBy(x:1,y:-1)
+                cg.draw(image,in:CGRect(origin:.zero,size:box.size))
+                cg.restoreGState()
+            }
+        } else if let grad = shape.gradient, let stops = grad.stops, stops.count >= 2 {
             // Multi-stop / radial gradients (SVG imports). Coordinates are in the shape's bounding-box units.
             let b = path.boundingBoxOfPath
             let cs = CGColorSpaceCreateDeviceRGB()

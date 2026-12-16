@@ -109,7 +109,7 @@ struct GLBExportSheet: View {
                         .disabled(job != nil).accessibilityIdentifier("glb.morphs")
                         .onChange(of: includeMorphs) { _, _ in output = nil; status = nil }
                 } footer: {
-                    Text("单条闭合纯色轮廓的逐点动画与智能修形会转为网格形状键。独立三角笼可带图片或静态矢量贴图。请避免叠加蒙皮、特效、描边、渐变或透视四角笼。")
+                    Text("闭合纯色轮廓的逐点动画与智能修形可转为网格形状键。同层多轮廓须完全不透明；凹形须在各帧保持同一剖分。独立三角笼可带图片或静态矢量贴图。")
                 }
             }
             Section {

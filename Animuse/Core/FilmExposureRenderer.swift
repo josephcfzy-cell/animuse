@@ -165,8 +165,7 @@ enum FilmExposureRenderer {
         }
         try recipe.validate()
         guard recipe.active else { return try sample(project, time, width, height) }
-        guard (1...16_384).contains(width), (1...16_384).contains(height),
-              width * height <= FilmExposure.pixelLimit else { throw Problem.budget }
+        try FilmExposure.checkRenderSurface(in:project,width:width,height:height)
         let clock = try schedule(project: project, time: time, recipe: recipe)
         let stamps = clock.raw.map { clock.clipped($0) }
         let n = width * height
@@ -178,6 +177,7 @@ enum FilmExposureRenderer {
         let amplitude = Float(recipe.grain) * 0.2
         var clean = project
         clean.camera.exposure = nil // guard against recursive or duplicate application
+        clean.camera.exposureFrameTime = nil // only this output frame can author a local hold
         // With the shutter closed there is nothing to integrate. Add grain
         // directly in the one source buffer instead of allocating a float
         // accumulator (~126.6 MiB at 3840×2160) and a second output buffer.

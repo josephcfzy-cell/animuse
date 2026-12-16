@@ -70,3 +70,51 @@ def pixels(polygons):
             for left, right in zip(cuts[::2],cuts[1::2]):
                 mask.update((x,row) for x in range(math.ceil(left-.5), math.ceil(right-.5)))
     return mask
+
+
+STACK_FILE = "layered-vector"
+STACK_CLIPS = {"Mainline Action":1, "Open":.5, "Close":.75}
+PAINT = [(170,68,51), (51,136,92), (36,75,168)]
+
+
+def layered_reference(label, t):
+    """Independent world-space polygon and painter order for a deep U."""
+    main = label == "Mainline Action"
+    hand = t if main else 0
+    dial = t/2 if main else t/.5 if label == "Open" else -t/.75
+    dx = 10*t if main else 0
+    u = [(140,76),(232,76),(232,154),(208,154),
+         (208-8*hand,107),(164,107+6*dial),(164,154),(140,154)]
+    bridge = [(152+8*dial,129),(214+9*dial,96-3*hand),
+              (220+9*dial,114),(158+8*dial,145)]
+    tack = [(215,98),(228,98),(228,116),(215,116)]
+    return [[(x+dx,y) for x,y in ring] for ring in (u,list(reversed(bridge)),tack)]
+
+
+def painted_reference(label, t):
+    expected = {}
+    for color, ring in zip(PAINT,layered_reference(label,t)):
+        expected.update({xy:color for xy in pixels([ring])})
+    return expected
+
+
+def compare_layered(part, vertices, want):
+    if part:
+        center = tuple(sum(v[k] for v in want)/len(want) for k in (0,1))
+        want = [center] + want
+    assert len(vertices) == len(want), (part, vertices)
+    assert all(min(math.dist(v,x) for x in vertices) < .001 for v in want)
+    return max(min(math.dist(v,x) for x in want) for v in vertices)
+
+
+def near_boundary(xy, rings, eps=.001):
+    x,y = (v + .5 for v in xy)
+    for ring in rings:
+        for (a,b),(c,d) in zip(ring, ring[1:] + ring[:1]):
+            if (not min(a,c)-eps <= x <= max(a,c)+eps or
+                not min(b,d)-eps <= y <= max(b,d)+eps):
+                continue
+            dx,dy = c-a,d-b
+            if abs((x-a)*dy-(y-b)*dx) <= eps*math.hypot(dx,dy):
+                return True
+    return False

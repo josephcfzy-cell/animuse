@@ -535,3 +535,125 @@ func vectorMorphCases() throws {
     print("PASS GLB vector: native point keys, Smart Shape, two unplaced clips, cage texture, fail-closed topology and budget")
 }
 try vectorMorphCases()
+
+/// Three independently painted contours, including a U with its mean in
+/// empty space and a reverse-wound forepart. A common mesh clock, not three
+/// adjacent images of the first pose, must carry the animator's edits.
+func layeredMorphCases() throws {
+    func line(_ a:Double,_ b:Double,_ seconds:Double) -> Track {
+        Track(keys:[.init(time:0,value:a,easing:.linear),.init(time:seconds,value:b,easing:.linear)])
+    }
+    func art(_ hand:Double,_ dial:Double) -> VectorArt {
+        let u = [Vec2(140,76),Vec2(232,76),Vec2(232,154),Vec2(208,154),
+                 Vec2(208-8*hand,107),Vec2(164,107+6*dial),Vec2(164,154),Vec2(140,154)]
+        let bridge = [Vec2(152+8*dial,129),Vec2(214+9*dial,96-3*hand),
+                      Vec2(220+9*dial,114),Vec2(158+8*dial,145)]
+        let tack = [Vec2(215,98),Vec2(228,98),Vec2(228,116),Vec2(215,116)]
+        return VectorArt(shapes:[
+            VectorShape(fillHex:"#AA4433",commands:Shapes.polygon(u)),
+            VectorShape(fillHex:"#33885C",commands:Shapes.polygon(bridge.reversed())),
+            VectorShape(fillHex:"#244BA8",commands:Shapes.polygon(tack)),
+        ])
+    }
+    var stage = Project(name:"Private title must not escape")
+    stage.canvasWidth = 400; stage.canvasHeight = 240; stage.duration = 1; stage.fps = 24
+    var dial = Bone(name:"Window driver",head:Vec2(80,20),length:40)
+    dial.anim.rotation = line(0,30,1)
+    stage.bones = [dial]
+    let base = art(0,0)
+    var layer = Layer(name:"Window",kind:.vector,order:0,art:base,bounds:base.bounds)
+    layer.anim.x = line(0,10,1)
+    try layer.keyVectorArt(art(1,0),at:1,easing:.linear)
+    stage.layers = [layer]
+    for angle in [-60.0,60.0] {
+        try stage.setSmartShape(layerID:layer.id,driver:dial.id,angle:angle,shape:art(0,angle/60))
+    }
+    for (name,seconds,end) in [("Open",0.5,60.0),("Close",0.75,-60.0)] {
+        var motion = BoneAnimation(); motion.rotation = line(0,end,seconds)
+        try stage.storeAction(.init(name:name,duration:seconds,bones:[dial.id:motion],layers:[:]))
+    }
+    let file = folder.appendingPathComponent("layered-vector.animuse")
+    try JSONEncoder().encode(stage).write(to:file)
+    let p = try ProjectFile.decode(Data(contentsOf:file))
+    func output(_ project:Project) throws -> GLBExport.Output {
+        try GLBExport.encode(project,includeActions:true,includeMorphs:true) { layer in
+            fatalError("No texture expected for the overlapping contours: " + layer.name)
+        }
+    }
+    let glb = try output(p), repeatExport = try output(p)
+    precondition(stage == p && p.actionInstanceList.isEmpty && glb.data == repeatExport.data)
+    precondition(glb.meshes == 1 && glb.skeletons == 0 && glb.actionCount == 2 &&
+                 glb.approximatedLayers == 0 && (2...8).contains(glb.morphTargets))
+    try save(glb,"layered-vector")
+    func refuse(_ project:Project,_ label:String) throws {
+        try ProjectFile.validate(project)
+        do { _ = try output(project); fatalError("Unexpected layered contour success: " + label) }
+        catch GLBExport.Problem.morph { print("Rejected layered vector:",label) }
+    }
+    var alpha = p; alpha.layers[0].art?.shapes[1].opacity = 0.5
+    try refuse(alpha,"partly translucent overlapped paint")
+    var wrapper = Layer(name:"Translucent group",kind:.group,childIDs:[layer.id])
+    wrapper.anim.opacity = line(0.8,0.8,1)
+    var group = p; group.layers[0].parentID = wrapper.id; group.layers.append(wrapper)
+    try refuse(group,"effective opacity from parent")
+    var compound = p
+    compound.layers[0].pointAnimation = nil; compound.layers[0].smartShapes = nil
+    var hole = art(0,0)
+    hole.shapes[0].commands += Shapes.rect(Rect(minX:181,minY:83,maxX:201,maxY:98))
+    compound.layers[0].art = hole
+    try compound.layers[0].keyVectorArt(hole.transformed(by:.translation(.unitX)),at:1,easing:.linear)
+    try refuse(compound,"multiple subpaths inside one shape")
+    var folded = p
+    var bad = art(0,0)
+    bad.shapes[0].commands.swapAt(1,6)
+    try folded.setSmartShape(layerID:layer.id,driver:dial.id,angle:-60,shape:bad)
+    try refuse(folded,"shared concave topology folds in an unplaced action")
+    print("PASS GLB layered vector: three paint slots, native save/reopen, shared action weights, alpha/subpath/fold refusal")
+}
+try layeredMorphCases()
+
+func coloredHandoffCases() throws {
+    var p = Project(); p.fps = 24; p.duration = 1
+    p.bones = [Bone(name:"Guide",head:Vec2(70,70),length:40)]
+    let box = Rect(minX:100,minY:100,maxX:160,maxY:140)
+    var shape = VectorShape(fillHex:"#662A34",commands:Shapes.rect(box))
+    let plain = VectorArt(shapes:[shape])
+    shape.pointColors = PointColors(vertices:[.init(hex:"#08A858",strength:0.75),nil,nil,nil])
+    let colored = VectorArt(shapes:[shape])
+    var tint = Layer(name:"Tint",kind:.vector,art:colored,bounds:colored.bounds)
+    try tint.keyVectorArt(colored.transformed(by:.translation(.unitX)),at:1,easing:.linear)
+    p.layers = [tint]
+
+    func refused(_ source:Project, fbx:Bool = false, morph:Bool = false, library:Bool = false) throws {
+        var rasterized = false
+        func raster(_ layer:Layer) -> GLBExport.Texture {
+            rasterized = true; return texture(layer)
+        }
+        do {
+            if fbx { _ = try FBXExport.encode(source,raster:raster) }
+            else { _ = try GLBExport.encode(source,includeActions:library,includeMorphs:morph,raster:raster) }
+            fatalError("Visible interior pigment was silently discarded")
+        } catch GLBExport.Problem.pointColored(let name) {
+            precondition(name == tint.name && !rasterized)
+        }
+    }
+    try ProjectFile.validate(p)
+    try refused(p)
+    try refused(p,morph:true)
+    try refused(p,fbx:true)
+    let glb = try GLBExport.encode(p), fbx = try FBXExport.encode(p)
+    precondition(glb.meshes == 1 && glb.skeletons == 1 && fbx.meshes == 1 && fbx.skeletons == 1)
+
+    var cel = Layer(name:"Base",kind:.vector,art:plain,bounds:plain.bounds)
+    let sw = Layer(name:"Select",kind:.switchLayer,childIDs:[cel.id,tint.id])
+    cel.parentID = sw.id; tint.parentID = sw.id
+    p.layers = [sw,cel,tint]
+    var reveal = LayerAnimation()
+    reveal.switchIndex.keys = [.init(time:0,value:0),.init(time:0.5,value:1)]
+    try p.storeAction(.init(name:"Pigment",duration:0.5,bones:[:],layers:[sw.id:reveal]))
+    let staticExport = try GLBExport.encode(p) { layer in precondition(layer.id == cel.id); return texture(layer) }
+    precondition(staticExport.meshes == 1 && p.actionInstanceList.isEmpty)
+    try refused(p,library:true)
+    print("PASS GLB/FBX point colors: visible ordinary/morph/FBX or action-only guard before raster; skeleton and hidden branches survive")
+}
+try coloredHandoffCases()

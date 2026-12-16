@@ -7,10 +7,11 @@ import Foundation
 enum ProjectedMatteOutput {
     enum Format { case svg, web }
     enum Problem: LocalizedError {
-        case webPinhole, webGaussianMatte, vectorScope
+        case webPinhole, webGaussianMatte, temporalRaster, vectorScope
         var errorDescription: String? {
             switch self {
             case .webPinhole: return "网页暂不支持三维透视下的组合成蒙版。可改用单眼原生图片或视频；纯矢量工程也可导出 SVG。"
+            case .temporalRaster: return "多平面组合成蒙版与快门或颗粒需要离屏光栅合成。请选择位图或视频，不会改成单帧近似。"
             case .webGaussianMatte: return "网页暂不能保持多平面组合蒙版的高斯扩边。请用原生图片、视频或受支持的纯矢量 SVG。"
             case .vectorScope: return "多平面组合成蒙版的网页与 SVG 目前只支持正常混合、无图层特效、无自定义深度排序的纯矢量。请改用原生图片或视频。"
             }
@@ -19,6 +20,7 @@ enum ProjectedMatteOutput {
 
     static func check(_ project:Project, plan:CompositeMaskGraph.Plan, format:Format) throws {
         guard plan.usesProjectedMattes else { return }
+        if format == .web && project.camera.exposure?.active == true { throw Problem.temporalRaster }
         if format == .web && plan.usesGaussianMatte { throw Problem.webGaussianMatte }
         if format == .web && project.isPerspectiveCamera { throw Problem.webPinhole }
         guard project.camera.multiplane?.trueDistanceSort != true,
@@ -143,12 +145,35 @@ public enum HTMExport {
             embedded += asset.pngBase64.utf8.count
             guard embedded <= 32 * 1_024 * 1_024 else { throw ExactProblem.size }
         }
+        try checkPointColorOutput(project,frames:count+1)
         return count
+    }
+
+    private static let pointColorBudget = 32 * 1024 * 1024
+    // Includes base64, bounds, JSON syntax and one initial SVG copy.
+    private static let pointColorSampleBytes = 40_000
+
+    private static func checkPointColorOutput(_ project:Project, frames:Int) throws {
+        var used = 0
+        for layer in project.layers {
+            guard let art = layer.art, art.hasPointColors else { continue }
+            guard !project.isPerspectiveCamera else { throw PointColors.Problem.perspective }
+            let count = art.shapes.lazy.filter { $0.pointColors != nil }.count
+            let dynamic = layer.hasPointKeys || !layer.boundBoneIDs.isEmpty
+            guard count <= PointColors.shapeLimit, (0..<1_000_000).contains(frames) else { throw PointColors.Problem.budget }
+            let samples = dynamic ? frames+1 : 1
+            guard samples <= (pointColorBudget-used) / (count*pointColorSampleBytes)
+            else { throw PointColors.Problem.budget }
+            used += samples*count*pointColorSampleBytes
+        }
     }
 
     // Lightweight export shares the same capability decision as exact
     // handoff. Perform it before reading any soundtrack or touching files.
     static func checkMatteOutput(for project:Project) throws {
+        // This preflight has no sample count yet. Reject the unsupported
+        // projection before reading audio; encode then checks the real cap.
+        try checkPointColorOutput(project,frames:0)
         guard project.camera.multiplane?.enabled == true,
               !CompositeMaskGraph.sources(in:project.layers).isEmpty else { return }
         let plan = try CompositeMaskGraph.plan(project)
@@ -169,6 +194,7 @@ public enum HTMExport {
         }
         let capped = !options.everySourceFrame && count > budget - 1
         let frames = capped ? budget : count + 1
+        guard (try? checkPointColorOutput(project,frames:frames)) != nil else { return "" }
         let step = capped ? duration / Double(frames - 1) : clock.seconds(1)
         let renderables = project.renderOrder
         guard let spans = try? GroupCompositeEdit.spans(project, order:renderables) else { return "" }
@@ -217,6 +243,7 @@ public enum HTMExport {
         let sourceSlots = Dictionary(uniqueKeysWithValues: renderables.enumerated().map { ($1.id, $0) })
         var sourceAlpha = [UUID:[Double]]()
         let sampleGeometry = nodes.map { layer in
+            if layer.art?.hasPointColors == true, !layer.boundBoneIDs.isEmpty { return true }
             if samplesPaintedSkin(layer) { return true }
             if layer.kind == .vector, layer.art?.isEmpty == false, switching.contains(layer.id) { return true }
             if layer.art?.hasInk == true && layer.boundBoneIDs.isEmpty && !layer.hasPointKeys && !layer.hasCurvers
@@ -345,7 +372,12 @@ public enum HTMExport {
                     } else {
                         if ink, composed.shapes.count != liquidArt[l.id]?.shapes.count { return "" }
                         let bytes = pointPaths[i].append(composed, withInk: ink, withPaint: l.hasPaintKeys, order: drawing.order, withDial:l.hasSmartPaint)
-                        if samplesPaintedSkin(l) || switching.contains(l.id) || ink || l.art?.hasBucketRegions == true || l.hasPointRig ||
+                        if composed.hasPointColors {
+                            guard let added = pointPaths[i].appendColors(composed), added <= inkBytesRemaining
+                            else { return "" }
+                            inkBytesRemaining -= added
+                        }
+                        if composed.hasPointColors || samplesPaintedSkin(l) || switching.contains(l.id) || ink || l.art?.hasBucketRegions == true || l.hasPointRig ||
                             l.hasCurvers || l.hasPaintKeys || l.hasSmartPaint || l.hasSmartShapes || l.art?.hasArtTracks == true {
                             guard bytes <= inkBytesRemaining else { return "" }
                             inkBytesRemaining -= bytes
@@ -498,7 +530,7 @@ public enum HTMExport {
                         json.append(windows.json)
                     }
                 } else if !pointPaths[i].frames.isEmpty, let base = liquidArt[l.id] ?? l.art {
-                    inner = staticArt(base, fill: nil, defs: &defs, counter: &counter, animatedID: id, ordered: l.art?.hasStackKeys == true, dial:l.hasSmartPaint)
+                    inner = staticArt(pointPaths[i].firstColorArt ?? base, fill: nil, defs: &defs, counter: &counter, animatedID: id, ordered: l.art?.hasStackKeys == true, dial:l.hasSmartPaint)
                     json.append(pointPaths[i].json)
                 } else if let base = liquidArt[l.id] {
                     inner = staticArt(base, fill: nil, defs: &defs, counter: &counter, animatedID: id)
@@ -982,6 +1014,33 @@ public enum HTMExport {
         var stackFrames: [Int] = []
         var pens: [String] = []
         var penIndex: [Int] = []
+        // Shape IDs are ordinary fixed path slots. The player only updates
+        // a trusted, locally generated PNG plus its bounds; never injects
+        // markup or fetches referenced assets.
+        var colorTextures:[String] = []
+        var colorFrames:[Int] = []
+        var previousColorSlots:[VectorShape] = []
+        var firstColorArt:VectorArt?
+        mutating func appendColors(_ art:VectorArt) -> Int? {
+            let rows = art.shapes.filter { $0.pointColors != nil }
+            if rows == previousColorSlots {
+                colorFrames.append(colorTextures.count-1)
+                return 8
+            }
+            var entries = [String]()
+            for (i,shape) in art.shapes.enumerated() where shape.pointColors != nil {
+                guard let surface = PointColorSurface(shape) else { return nil }
+                let b = surface.box
+                let placement = ([b.minX,b.minY,b.width,b.height] + surface.toLayer.array).map(matrixNumber).joined(separator:",")
+                entries.append("[\(i),\(placement),\"\(surface.png.base64EncodedString())\"]")
+            }
+            let value = "[" + entries.joined(separator:",") + "]"
+            previousColorSlots = rows
+            if firstColorArt == nil { firstColorArt = art }
+            colorTextures.append(value)
+            colorFrames.append(colorTextures.count-1)
+            return value.utf8.count+8
+        }
         mutating func append(_ art: VectorArt, withInk: Bool, withPaint: Bool, order: [Int]?, withDial: Bool = false) -> Int {
             var extra = withPaint || withDial ? appendPaint(art,all:withDial) : 0
             if withDial {
@@ -1022,8 +1081,10 @@ public enum HTMExport {
             let painted = colors.isEmpty ? paths : paths + ",\"ink\":[" + colors.joined(separator: ",") + "]"
             let styled = pens.isEmpty ? painted : painted + ",\"pen\":[" + pens.joined(separator:",") + "],\"penf\":[" + penIndex.map(String.init).joined(separator:",") + "]"
             let ordered = stackOrders.isEmpty ? styled : styled + ",\"ord\":[" + stackOrders.joined(separator: ",") + "],\"ordf\":[" + stackFrames.map(String.init).joined(separator: ",") + "]"
-            guard !gradients.isEmpty else { return ordered }
-            return ordered + ",\"gr\":[" + gradients.joined(separator:",") + "],\"grf\":[" + paintIndex.map(String.init).joined(separator:",") + "]"
+            let colored = colorTextures.isEmpty ? ordered :
+                ordered + ",\"pc\":[" + colorTextures.joined(separator:",") + "],\"pcf\":[" + colorFrames.map(String.init).joined(separator:",") + "]"
+            guard !gradients.isEmpty else { return colored }
+            return colored + ",\"gr\":[" + gradients.joined(separator:",") + "],\"grf\":[" + paintIndex.map(String.init).joined(separator:",") + "]"
         }
     }
 
@@ -1033,6 +1094,9 @@ public enum HTMExport {
         }
         return VectorArt(shapes: art.shapes.map { original in
             var shape = original
+            // Pigments alter RGB only, so the ordinary white native
+            // silhouette is the exact same alpha mask, stroke included.
+            shape.pointColors = nil
             shape.fillHex = white(original.fillHex)
             shape.strokeHex = original.strokeHex.map(white)
             if var g = original.gradient {
@@ -1074,6 +1138,24 @@ public enum HTMExport {
     static func staticArt(_ art: VectorArt, fill: String?, defs: inout [String], counter: inout Int, animatedID: String? = nil, ordered: Bool = false, dial: Bool = false) -> String {
         var out = ""
         for (i, sh) in art.shapes.enumerated() {
+            if fill == nil, sh.pointColors != nil {
+                guard let surface = PointColorSurface(sh) else { continue }
+                counter += 1
+                let prefix = animatedID ?? "vertexFill\(counter)"
+                let d = pointPath(sh.commands,format:matrixNumber), clip = prefix+"cp"+String(i)
+                defs.append("<clipPath id=\"\(clip)\"><path id=\"\(prefix)cq\(i)\" d=\"\(d)\"/></clipPath>")
+                let photo = surface.png.base64EncodedString(), box = surface.box
+                let alpha = matrixNumber(HexColor.parse(sh.fillHex).a)
+                let transform = surface.toLayer.array.map(matrixNumber).joined(separator:" ")
+                let attrs = "x=\"\(matrixNumber(box.minX))\" y=\"\(matrixNumber(box.minY))\" width=\"\(matrixNumber(box.width))\" height=\"\(matrixNumber(box.height))\" transform=\"matrix(\(transform))\""
+                // SVG path opacity applies once to the composite of fill
+                // and stroke. A shared wrapper preserves that silhouette
+                // (especially the translucent overlap used in alpha masks).
+                out += "<g opacity=\"\(matrixNumber(sh.opacity))\"><g clip-path=\"url(#\(clip))\"><image id=\"\(prefix)pc\(i)\" \(attrs) opacity=\"\(alpha)\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,\(photo)\"/></g>"
+                let pen = sh.strokeWidth > 0 ? sh.strokeHex.map { " " + paint($0,"stroke") + " stroke-width=\"" + n(sh.strokeWidth) + "\" stroke-linecap=\"round\" stroke-linejoin=\"round\"" } : nil
+                out += "<path id=\"\(prefix)q\(i)\" d=\"\(d)\" fill=\"none\"\(pen ?? "")/></g>"
+                continue
+            }
             let lines = animatedID == nil ? flatten(sh.commands) : []
             guard animatedID != nil || !lines.isEmpty else { continue }
             var a = ""
@@ -1340,6 +1422,26 @@ public enum HTMExport {
         }
       }
       function setPointPaths(prefix, layer, f, noPen) {
+        var row = layer.ptf[f], paths = layer.pt[row], colors = layer.ink && layer.ink[row];
+        if (layer.pc && prefix === layer.id) {
+          var imageRows = layer.pc[layer.pcf[f]];
+          for (var v = 0; v < imageRows.length; v++) {
+            var swatch = imageRows[v], image = byId(prefix + 'pc' + swatch[0]);
+            if (!image) continue;
+            var imageURL = 'data:image/png;base64,' + swatch[11];
+            // Use the same SVG attribute as the ordinary linked bitmap
+            // path (not CSS URLs or innerHTML).
+            if (image.animuseData !== imageURL) {
+              image.animuseData = imageURL;
+              image.setAttribute('href', imageURL);
+            }
+            image.setAttribute('x',swatch[1]); image.setAttribute('y',swatch[2]);
+            image.setAttribute('width',swatch[3]); image.setAttribute('height',swatch[4]);
+            image.setAttribute('transform',mat(swatch,5));
+            var clip = byId(prefix + 'cq' + swatch[0]);
+            if (clip) clip.setAttribute('d', paths[swatch[0]]);
+          }
+        }
         if (layer.gr) setPaint(prefix, layer, f);
         if (layer.pen && !noPen) {
           var pens = layer.pen[layer.penf[f]];
@@ -1358,7 +1460,6 @@ public enum HTMExport {
             if (slot) slot.setAttribute('href', '#' + prefix + 'q' + order[rank]);
           }
         }
-        var row = layer.ptf[f], paths = layer.pt[row], colors = layer.ink && layer.ink[row];
         for (var i = 0; i < paths.length; i++) {
           var node = byId(prefix + 'q' + i);
           if (node) node.setAttribute('d', paths[i]);

@@ -290,3 +290,127 @@ if let root = ProcessInfo.processInfo.environment["ANIMUSE_GAUSSIAN_EVIDENCE"] {
     }
     print("PASS Gaussian still, sequence, editable pack and explicit HTML refusal")
 }
+
+// The production integrator must pass clean project copies, but it cannot
+// use that stripping step to bypass an unsupported optical combination.
+let beginTemporal = checks
+for (label,pinhole) in [("parallel",false),("pinhole",true)] {
+    let fixture = try TemporalGaussianMatteFixture.make(pinhole:pinhole)
+    let master = fixture.project, reference = TemporalGaussianMatteFixture.reference
+    var authored = master
+    try reference.apply(to:&authored)
+    try FilmExposure.setHeld([fixture.hold],in:&authored)
+    let graph = try CompositeMaskGraph.plan(authored)
+    prove(graph.usesProjectedMattes && graph.usesGaussianMatte && graph.order.count == 2,
+          "native mono exposure accepts existing nested recipient/sources")
+    prove(authored.layers.map(\.id) == master.layers.map(\.id) &&
+          authored.camera.multiplane == master.camera.multiplane,"no artificial combined poster layer")
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(authored))
+    prove(reopened == authored,"authored shutter + nested graph + local hold survives reopen")
+    for f in [0,4,7,10,23] {
+        let t = master.frameClock.seconds(f)
+        let heldValue = authored.layer(fixture.hold)!.anim.x.value(at:t)
+        let expected = try FilmExposureRenderer.times(project:authored,time:t,recipe:reference)
+        var stamps = [Double]()
+        _ = try FilmExposureRenderer.render(project:authored,time:t,width:1,height:1) { ray, sample,_,_ in
+            let rays = try CompositeMaskGraph.plan(ray)
+            prove(rays.order == graph.order && rays.usesGaussianMatte && ray.camera.exposure == nil,
+                  "each ray resolves original editable graph without recursive exposure")
+            prove(ray.camera.exposureFrameTime == t && sample >= 0 &&
+                  sample < master.duration,"local hold uses the true output time")
+            let pose = Pose(project:ray,time:sample)
+            prove(pose.depthPlanes?.focus == ray.camera.multiplane?.focus.value(at:sample),
+                  "focus clock is never the hold clock")
+            let transform = pose.layerTransform[fixture.hold]!
+            // Perspective/parallel factor is handled by the shader for this
+            // neutral-pinhole/zero-perspective fixture, not this local track.
+            prove(abs(transform.tx-heldValue) < 1e-8,"source local hold overlays only the intended clock")
+            stamps.append(sample)
+            return [44,70,103,129]
+        }
+        prove(stamps == Array(Set(expected)).sorted(),"all and only distinct rays are painted, including boundary coalescing")
+        let cut = authored.frameClock.seconds(TemporalGaussianMatteFixture.cut)
+        prove(stamps.allSatisfy({ (t >= cut) == ($0 >= cut) }),"no ray crosses the floor/ceiling of its shot")
+    }
+    try FilmExposure.checkRenderSurface(in:authored,width:3840,height:2160)
+    for (w,h) in [(16_384,96),(4096,4096),(Int.max,1)] {
+        do {
+            _ = try FilmExposureRenderer.render(project:authored,time:0.5,width:w,height:h) { _,_,_,_ in
+                fatalError("rendered oversized exposure")
+            }
+            fatalError("oversized preflight admitted")
+        } catch FilmExposure.Problem.budget { prove(true,"time accumulation pixel budget") }
+        catch let limit as CompositeMaskGraph.Plan.SurfaceLimit { prove(limit.temporal,"temporal overscan surface budget") }
+    }
+    do {
+        _ = try StandaloneSVG.encode(authored,time:0.5); fatalError("SVG flattened the shutter")
+    } catch ProjectedMatteOutput.Problem.temporalRaster { prove(true,"direct SVG denies temporal flattening") }
+    do {
+        _ = try StandaloneSVG.documentData(authored,time:0.5,projectedRasters:[:],rasterOverscan:true)
+        fatalError("raw renderer stripped exposure rather than requiring the integrator")
+    } catch ProjectedMatteOutput.Problem.temporalRaster { prove(true,"raw SVG backend must receive a genuine sample") }
+    do {
+        try HTMExport.checkMatteOutput(for:authored); fatalError("HTML flattened the shutter")
+    } catch ProjectedMatteOutput.Problem.temporalRaster {
+        prove(HTMExport.encode(project:authored,audio:nil).isEmpty &&
+              HTMExport.encode(project:authored,audio:nil,options:.init(everySourceFrame:true)).isEmpty,
+              "both HTML entry points preserve explicit raster-only admission")
+    }
+    var over = authored
+    over.canvasWidth = 16_384; over.canvasHeight = 96
+    let img = FrameDeliveryRecipe(format:.tiff)
+    do {
+        _ = try img.plan(project:over,playhead:0); fatalError("TIFF planner admitted unallocatable margin")
+    } catch is CompositeMaskGraph.Plan.SurfaceLimit { prove(true,"bitmap output preflight fails before preparing assets") }
+    let half = FrameDeliveryRecipe(format:.tiff,scale:0.5)
+    prove(try half.plan(project:over,playhead:0).width == 8_192,"smaller output can fit native preflight")
+    var doubleEye = master
+    try StereoEdit.set(baselineMM:0,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&doubleEye)
+    let frozen = doubleEye
+    do {
+        try reference.apply(to:&doubleEye); fatalError("allowed stereo with shutter")
+    } catch CompositeMaskGraph.Problem.depth { prove(doubleEye == frozen,"stereo shutter edit rejects cleanly, even zero baseline") }
+    var invalid = authored
+    invalid.camera.multiplane?.stereo = frozen.camera.multiplane?.stereo // forged source, not UI
+    do {
+        _ = try FilmExposureRenderer.render(project:invalid,time:0.5,width:1,height:1) { _,_,_,_ in
+            fatalError("invalid authored camera was hidden by the raw ray")
+        }
+        fatalError("direct integrator admitted unsupported stereo")
+    } catch CompositeMaskGraph.Problem.depth { prove(true,"direct renderer also refuses stereo before ray 1") }
+    var photo = master
+    photo.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:2.8,sensorMM:36)
+    let unsupported = photo
+    do {
+        try reference.apply(to:&photo); fatalError("accepted a photographic lens")
+    } catch CompositeMaskGraph.Problem.depth { prove(photo == unsupported,"physical/aperture kernel still out of scope") }
+
+    if let root = ProcessInfo.processInfo.environment["ANIMUSE_TEMPORAL_MATTE_EVIDENCE"] {
+        let out = URL(fileURLWithPath:root,isDirectory:true)
+        try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
+        func save(_ scene:Project,_ caption:String) throws {
+            let pack = out.appendingPathComponent(label+"-"+caption+".animuse-pack")
+            try ProjectPack.save(scene,audioURL:nil,to:pack)
+            let copy = try ProjectPack.loadSources(Data(contentsOf:pack))
+            prove(copy.project == scene,"fixture pack retains full editable optics")
+        }
+        try save(authored,"agent-target")
+        try save(master,"instant")
+        func variant(_ caption:String,recipe:FilmExposure,hold:Bool = false,edit:(inout Project) -> Void = { _ in }) throws {
+            var copy = master
+            try recipe.apply(to:&copy)
+            if hold { try FilmExposure.setHeld([fixture.hold],in:&copy) }
+            edit(&copy)
+            try save(copy,caption)
+        }
+        try variant("box",recipe:.init(angle:360,samples:12,grain:0))
+        try variant("sine",recipe:.init(angle:360,samples:12,grain:0,phase:0.5,profile:.sine))
+        try variant("scan-down",recipe:.init(angle:360,samples:12,grain:0,phase:0.5,profile:.sine,readout:0.75))
+        try variant("scan-up",recipe:.init(angle:360,samples:12,grain:0,phase:0.5,profile:.sine,readout:-0.75))
+        try variant("grain",recipe:.init(angle:0,samples:8,grain:0.6))
+        try variant("no-markers",recipe:reference,hold:true) { $0.markers = nil }
+        try variant("no-exterior",recipe:reference,hold:true) { p in p.layers[p.layerIndex(fixture.hold)!].visible = false }
+        try variant("sharp",recipe:reference,hold:true) { $0.camera.multiplane?.aperture = 0 }
+    }
+}
+print("PASS \(checks - beginTemporal) mono nested matte exposure checks: sample-clock, hard cuts, authored local holds, project preflight and bounded raster delivery.")

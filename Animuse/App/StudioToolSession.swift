@@ -728,6 +728,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
+    For shutter_set, apply only the next explicitly stated shutter edit. Before any later edit or finish, read the receipt's exact inspect_project scene (global shutter) or inspect_layer_pose target (local shutter). These are settings, never finished pixels.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
@@ -981,9 +982,30 @@ enum AnimationAgent {
                         if unreadRigSteps[check]?.matches(output) == true { unreadRigSteps[check] = nil }
                     }
                 }
-                checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty
+                checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
+                    (checkedAfterEdit || verifiesLatestShutter(call,output:output))
             }
             return output
+        }
+
+        private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let last = plan.actions.last, last.preset == "shutter_set" else { return true }
+            if last.shape == "layer" {
+                guard call.name == "inspect_layer_pose",
+                      let target = StudioActions.exactLayer(last.target,in:draft),
+                      output["id"] as? String == target.id.uuidString
+                else { return false }
+                return output["hold_local_shutter"] as? Bool == (last.value == 0)
+            }
+            guard call.name == "inspect_project", call.arguments["kind"] as? String == "scene",
+                  let values = output["shutter"] as? Object else { return false }
+            if last.rotate == 0 && last.value == 0 { return values["active"] as? Bool == false }
+            return values["active"] as? Bool == true &&
+                values["angle"] as? Double == last.rotate &&
+                values["samples"] as? Int == Int(exactly:last.from) &&
+                values["grain"] as? Double == last.value && values["seed"] as? Int == Int(exactly:last.to) &&
+                values["phase"] as? Double == last.x && values["readout_frames"] as? Double == last.y &&
+                values["transmission"] as? String == (last.hint.isEmpty ? "box" : last.hint)
         }
 
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
@@ -1012,6 +1034,14 @@ enum AnimationAgent {
                             scene["stereo"] = stereo
                         }
                     }
+                    if let recipe = draft.camera.exposure, recipe.active {
+                        let scan = recipe.readout ?? 0, profile = recipe.profile?.rawValue ?? "box"
+                        let values:Object = ["active":true,"angle":recipe.angle,"samples":recipe.samples,
+                                             "grain":recipe.grain,"seed":recipe.seed,"phase":recipe.phase,
+                                             "readout_frames":scan,"transmission":profile]
+                        scene["shutter"] = values
+                    } else { scene["shutter"] = ["active":false] }
+                    if let recipe = StudioInventory.projectedMatteExposure(draft) { scene["matte_exposure"] = recipe }
                     return scene
                 }
                 let objects:[(String,UUID)]
@@ -1051,6 +1081,7 @@ enum AnimationAgent {
                                      "pivot":[pivot.x,pivot.y],"opacity_gate":opacity,
                                      "display_gate":opacity > 0.001,"renderable":layer.isRenderable,
                                      "authored_eye":layer.visible,"has_parent":layer.parentID != nil,
+                                     "hold_local_shutter":layer.holdLocalShutter == true,
                                      "camera_center":[camera.center.x,camera.center.y],"camera_zoom":camera.zoom,
                                      "multiplane":projected,"bounds_kind":"transformed_rest_box_not_rendered"]
                 if let parent = draft.layer(layer.parentID),AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
@@ -1685,6 +1716,7 @@ enum AnimationAgent {
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
                     guard completeRigRequest else { return error("Complete all requested live-rig edits in exact order before finishing.") }
+                    guard completeShutterRequest else { return error("Complete all requested shutter edits in exact order before finishing.") }
                     guard unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) })
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
                     guard unreadRigSteps.isEmpty
@@ -1706,11 +1738,25 @@ enum AnimationAgent {
             return StudioWorkspace.literalRigPlan(goal)?.actions == plan.actions
         }
 
+        // Scope this exception to an entirely literal ordered shutter-only
+        // request. A cloud proposal cannot reinterpret another command or
+        // substitute a different layer/settings while authorizing a prefix.
+        private var literalShutterRequest:PlanSpec? {
+            guard let plan = StudioPhrases.plan(goal), !plan.clearFirst, plan.actions.count > 1,
+                  plan.actions.allSatisfy({ $0.preset == "shutter_set" }) else { return nil }
+            return plan
+        }
+        private var completeShutterRequest:Bool {
+            guard let literal = literalShutterRequest else { return true }
+            return literal.actions == plan.actions
+        }
+
         /// Decode with the existing strict parser and request-bound policy.
         /// One edit per tool call, with no implicit clear or privileged effects.
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
             guard !ended, observed, call.name == "apply_edit", report.items.count < AnimationAgent.maximumEdits,
+                  plan.actions.last?.preset != "shutter_set" || checkedAfterEdit,
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
                   let object = try? StudioDispatch.object(Data(raw.utf8)),
@@ -1724,6 +1770,12 @@ enum AnimationAgent {
             let checked:PlanSpec
             if StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix) {
                 guard let literal = StudioWorkspace.literalRigPlan(goal), StudioBridge.allowed(literal),
+                      literal.actions.starts(with:plan.actions + parsed.actions),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
+                else { return nil }
+                checked = parsed
+            } else if let literal = literalShutterRequest {
+                guard id == "shutter_set", StudioBridge.allowed(literal),
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
@@ -1782,6 +1834,14 @@ enum AnimationAgent {
                 keyReceipt = ["kind":"layer","target":address,"channel":channel.rawValue,"time":time,"page":1]
             }
             let action = requested.actions[0]
+            if id == "shutter_set", action.shape == "layer" {
+                guard AnimationAgent.safeLabel(action.target,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(action.target,in:result),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil else {
+                    rejectedID = id
+                    return error("The local shutter edit has no inspectable layer address.")
+                }
+            }
             var stepVerification:Object = [:], pointVerification:Object = [:], scalarVerification:Object = [:]
             if ["link_rig_bone_key","link_rig_bone_follow","link_rig_layer_key","link_rig_layer_follow"].contains(id) {
                 let bone = id.hasPrefix("link_rig_bone_"), keying = id.hasSuffix("_key")
@@ -1873,11 +1933,19 @@ enum AnimationAgent {
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
+            if id == "shutter_set" {
+                if action.shape == "layer" {
+                    receipt["verify_with_inspect_layer_pose"] = ["target":action.target,"time":at]
+                } else {
+                    receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]
+                }
+            }
             return receipt
         }
 
         func sealed() -> PreparedPlan? {
-            guard ended, completed, completeRigRequest, rejectedID == nil, !unresolvedRejection, checkedAfterEdit, draft != original,
+            guard ended, completed, completeRigRequest, completeShutterRequest, rejectedID == nil,
+                  !unresolvedRejection, checkedAfterEdit, draft != original,
                   unreadRigSteps.isEmpty, unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
                   !report.items.isEmpty, (try? ProjectFile.validate(draft)) != nil else { return nil }
             return PreparedPlan(scene:plan,report:report,verifiedProject:draft)
