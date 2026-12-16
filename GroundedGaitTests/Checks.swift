@@ -55,6 +55,23 @@ do {
         center:f.center.map { Vec2(-$0.x,$0.y) },hasSupport:f.hasSupport,
         support:f.support.map { (-$0.upperBound)...(-$0.lowerBound) }) }
     expect(GroundedBalance.report(reverse,ankleY:600,segmentCount:2).worstDynamic?.value == b.worstDynamic?.value)
+    expect(abs(b.dynamicDeficit-22)<1e-9 && b.staticDeficit == 0)
+    var better = b; better.dynamicDeficit -= 1
+    expect(GroundedBalance.improves(better,over:b))
+    better.staticDeficit += 1
+    expect(!GroundedBalance.improves(better,over:b))
+    better = b; better.dynamicDeficit -= 1; better.dynamicChecks -= 1
+    expect(!GroundedBalance.improves(better,over:b))
+    let stationary = (0...8).map { i in
+        GroundedBalance.Frame(frame:i,time:Double(i)/24,center:Vec2(20,0),
+            hasSupport:i != 4,support:i == 4 ? nil : 0...10)
+    }
+    let offsets = GroundedBalance.proposedOffsets(stationary,ankleY:600,limit:8)
+    expect(offsets[0] == 0 && offsets[4] == 0 && offsets[8] == 0)
+    expect(offsets[2] < 0 && offsets[6] < 0)
+    expect(offsets.allSatisfy { abs($0)<=8 })
+    expect(zip(offsets,offsets.dropFirst()).allSatisfy { abs($0-$1)<=2+1e-9 })
+    expect(GroundedBalance.proposedOffsets(stationary,ankleY:600,limit:0).allSatisfy { $0 == 0 })
 }
 let original = try StudioChatTests.gaitFixture()
 let walker = id("Walker", in: original)
@@ -87,6 +104,34 @@ let balance = preview.report.balance
 expect(balance.segmentCount == original.bones.count && balance.missingCenters == 0)
 expect(balance.supportedFrames == 49 && balance.staticChecks == 49 && balance.dynamicChecks == 49)
 expect(preview.report.maxError < 1e-8)
+// Opt-in balance assistance changes only generated root X/leg angles,
+ // with the same foot targets, endpoints, and no loss of diagnostic coverage.
+var balanceSpec = spec
+balanceSpec.balanceAssist = true
+var balanced = original
+let assisted = try balanced.bakeGroundedGait(balanceSpec)
+expect(assisted.balanceBeforeAssist != nil && assisted.balanceAssistSummary != nil)
+expect(assisted.balanceAdjustedFrames > 0 && assisted.maxBalanceAdjustment <= 7.7+1e-7)
+expect(GroundedBalance.improves(assisted.balance,over:assisted.balanceBeforeAssist!))
+expect(assisted.keys == preview.report.keys && assisted.frames == preview.report.frames)
+expect(balanced.layers == original.layers && balanced.camera == original.camera)
+let balancedRead = try ProjectFile.decode(JSONEncoder().encode(balanced))
+expect(balancedRead == balanced)
+for f in 0...48 {
+    let t = original.frameClock.seconds(f)
+    let a = Pose(project:output,time:t), b = Pose(project:balancedRead,time:t)
+    let root = original.bone(walker)!
+    let dx = b.boneHead(root).x-a.boneHead(root).x
+    expect(abs(dx)<=7.7+1e-7 && abs(b.boneHead(root).y-a.boneHead(root).y)<1e-8)
+    if f == 0 || f == 48 { expect(abs(dx)<1e-8) }
+    for id in [near,far,nearFoot,farFoot] {
+        let bone = original.bone(id)!
+        expect(a.boneTail(bone).distance(to:b.boneTail(bone))<1e-5)
+    }
+    for id in [nearArm,farArm] {
+        expect(output.bone(id)!.anim.rotation.value(at:t) == balancedRead.bone(id)!.anim.rotation.value(at:t))
+    }
+}
 let reopened = try ProjectFile.decode(JSONEncoder().encode(output))
 // Recompute the balance proxy directly from the reopened bone poses and
 // the recorded contact intervals. No dependency on GroundedBalance helpers.
@@ -264,6 +309,13 @@ if let action = StudioPhrases.plan(fixCommand)?.actions.first {
 } else { expect(false,"exact contact-repair command missing") }
 let combinedCommand = pacedCommand+" 自动调胯 修复滑步"
 expect(StudioPhrases.plan(combinedCommand)?.actions.first?.shape == "autoReachRepair")
+expect(StudioPhrases.plan(combinedCommand+" 平衡辅助")?.actions.first?.shape == "autoReachRepairBalance")
+if let action = StudioPhrases.plan(pacedCommand+" 平衡辅助")?.actions.first {
+    expect(action.shape == "balance" && StudioPerformance.gait.requiresExactRequest(action))
+    var viaAgent = original
+    let receipt = StudioPerformance.gait.apply(action,at:0,in:&viaAgent)
+    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("平衡辅助"))
+} else { expect(false,"balance assistance command missing") }
 let reachCommand = pacedCommand.replacingOccurrences(of:"踝高169",with:"踝高180")+" 自动调胯"
 if let action = StudioPhrases.plan(reachCommand)?.actions.first {
     expect(action.shape == "autoReach" && action.hint == "farLeadEase")

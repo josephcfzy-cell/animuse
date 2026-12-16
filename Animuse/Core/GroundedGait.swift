@@ -28,6 +28,7 @@ struct GroundedGaitSpec: Equatable {
     var autoReach: Bool = false
     // Explicit opt-in; only insert keys inside sustained planted intervals.
     var repairContact: Bool = false
+    var balanceAssist: Bool = false
 
     /// Reparameterize the entire performance, never the root alone.
     /// Cubic easing is monotonic with zero endpoint velocity; the peak
@@ -69,6 +70,9 @@ enum GroundedBalance {
         var dynamicChecks = 0
         var staticOutside = 0
         var dynamicOutside = 0
+        // Sum of out-of-support distances in px per sampled frame.
+        var staticDeficit = 0.0
+        var dynamicDeficit = 0.0
         var worstStatic: Margin?
         var worstDynamic: Margin?
         var summary: String {
@@ -102,6 +106,56 @@ enum GroundedBalance {
     static func signedMargin(_ x:Double,in range:ClosedRange<Double>) -> Double {
         min(x-range.lowerBound,range.upperBound-x)
     }
+    /// Suggest bounded, smooth horizontal corrections. No motion at the
+    /// endpoints or in flight. The proposal is not a solved pose.
+    static func proposedOffsets(_ frames:[Frame],ankleY:Double,limit:Double) -> [Double] {
+        guard frames.count > 2,limit.isFinite,limit > 0 else { return frames.map { _ in 0 } }
+        func clamp(_ x:Double,_ lo:Double,_ hi:Double) -> Double { max(lo,min(hi,x)) }
+        var raw = frames.map { _ in 0.0 }
+        for i in 1..<(frames.count-1) {
+            let f = frames[i], a = frames[i-1], b = frames[i+1]
+            guard f.hasSupport, let center = f.center,let range = f.support else { continue }
+            let staticShift = clamp(center.x,range.lowerBound,range.upperBound)-center.x
+            var dynamicShift = staticShift
+            let dt = b.time-a.time, height = ankleY-center.y
+            if let ca = a.center,let cb = b.center,dt.isFinite,dt > 0,height.isFinite,height > 1e-6 {
+                let xc = center.x+(cb.x-ca.x)/dt*sqrt(height/referenceGravity)
+                if xc.isFinite { dynamicShift = clamp(xc,range.lowerBound,range.upperBound)-xc }
+            }
+            raw[i] = clamp((staticShift+dynamicShift)*0.5,-limit,limit)
+        }
+        var values = raw
+        for i in 1..<(raw.count-1) {
+            values[i] = frames[i].hasSupport ? (raw[i-1]+2*raw[i]+raw[i+1])*0.25 : 0
+        }
+        // Bound the change in correction per sample and keep zero anchors.
+        // A backward pass also tapers into the end and flight boundaries.
+        let rate = limit*0.25
+        for i in 1..<values.count {
+            values[i] = frames[i].hasSupport && i < values.count-1
+                ? clamp(values[i],values[i-1]-rate,values[i-1]+rate) : 0
+        }
+        for i in (0..<(values.count-1)).reversed() {
+            values[i] = frames[i].hasSupport && i > 0
+                ? clamp(values[i],values[i+1]-rate,values[i+1]+rate) : 0
+        }
+        return values
+    }
+    /// Require unchanged diagnostic coverage and no increase in either
+    /// aggregate deficit, with a measurable improvement in at least one.
+    static func improves(_ candidate:Report,over baseline:Report) -> Bool {
+        let eps = 1e-6
+        return candidate.segmentCount == baseline.segmentCount &&
+            candidate.missingCenters == baseline.missingCenters &&
+            candidate.supportedFrames == baseline.supportedFrames &&
+            candidate.staticChecks == baseline.staticChecks &&
+            candidate.dynamicChecks == baseline.dynamicChecks &&
+            candidate.staticDeficit.isFinite && candidate.dynamicDeficit.isFinite &&
+            candidate.staticDeficit <= baseline.staticDeficit+eps &&
+            candidate.dynamicDeficit <= baseline.dynamicDeficit+eps &&
+            (candidate.staticDeficit < baseline.staticDeficit-eps ||
+             candidate.dynamicDeficit < baseline.dynamicDeficit-eps)
+    }
     /// Linear inverted pendulum extrapolation, only when above the
     /// supplied ankle plane. No heel shape, friction or acceleration model.
     static func report(_ frames:[Frame], ankleY:Double, segmentCount:Int) -> Report {
@@ -116,6 +170,7 @@ enum GroundedBalance {
             guard margin.isFinite else { continue }
             result.staticChecks += 1
             if margin < -1e-6 { result.staticOutside += 1 }
+            result.staticDeficit += max(0,-margin)
             if margin < (result.worstStatic?.value ?? .infinity) {
                 result.worstStatic = Margin(frame:f.frame,value:margin)
             }
@@ -129,6 +184,7 @@ enum GroundedBalance {
             guard dynamic.isFinite else { continue }
             result.dynamicChecks += 1
             if dynamic < -1e-6 { result.dynamicOutside += 1 }
+            result.dynamicDeficit += max(0,-dynamic)
             if dynamic < (result.worstDynamic?.value ?? .infinity) {
                 result.worstDynamic = Margin(frame:f.frame,value:dynamic)
             }
@@ -157,6 +213,16 @@ struct GroundedGaitReport {
     var repairKeys = 0
     var driftBeforeRepair: Double?
     var balance = GroundedBalance.Report()
+    var balanceBeforeAssist: GroundedBalance.Report?
+    var balanceAdjustedFrames = 0
+    var maxBalanceAdjustment = 0.0
+    var balanceAssistSummary: String? {
+        guard let before = balanceBeforeAssist else { return nil }
+        let status = balanceAdjustedFrames > 0 ? "已采用" : "保留原步态（无合格改善）"
+        return "平衡辅助 \(status) · \(balanceAdjustedFrames) 帧 · 最大横移 \(String(format:"%.3f",maxBalanceAdjustment)) px" +
+            " · 静态累计越界距离 \(String(format:"%.3f",before.staticDeficit)) → \(String(format:"%.3f",balance.staticDeficit))" +
+            " · 外推累计越界距离 \(String(format:"%.3f",before.dynamicDeficit)) → \(String(format:"%.3f",balance.dynamicDeficit))（px·帧）"
+    }
     struct Contact {
         let near: Bool
         let position: Vec2
@@ -195,11 +261,11 @@ extension Project {
                                    first: Int, last: Int, distance: Double, ankleY: Double,
                                    steps: Int, lift: Double, bounce: Double = 0, overlap: Double = 0.1,
                                    nearArm: UUID? = nil, farArm: UUID? = nil, swing: Double = 0,
-                                   farLeads:Bool = false,easedTravel:Bool = false,autoReach:Bool = false,repairContact:Bool = false) throws -> GroundedGaitReport {
+                                   farLeads:Bool = false,easedTravel:Bool = false,autoReach:Bool = false,repairContact:Bool = false,balanceAssist:Bool = false) throws -> GroundedGaitReport {
         try bakeGroundedGait(GroundedGaitSpec(root: root, nearShin: nearShin, farShin: farShin,
             nearFoot: nearFoot, farFoot: farFoot, first: first, last: last, distance: distance,
             ankleY: ankleY, steps: steps, lift: lift, bounce: bounce, overlap: overlap,
-            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact))
+            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact,balanceAssist:balanceAssist))
     }
 
     @discardableResult
@@ -237,7 +303,7 @@ private struct ProfileStride {
         guard (1...240).contains(p.fps), p.duration.isFinite, s.first >= 0, s.last > s.first,
               clock.seconds(s.last) <= p.duration.nextUp, clock.seconds(s.last) < 999_999,
               (1...128).contains(s.steps), (s.minimumFramesPerStep * s.steps ... 2400).contains(s.last - s.first),
-              p.bones.count <= (s.repairContact ? 500_000 : 1_000_000) / (s.last - s.first + 1) else { throw Problem.timing }
+              p.bones.count <= (s.balanceAssist ? 125_000 : (s.repairContact ? 500_000 : 1_000_000)) / (s.last - s.first + 1) else { throw Problem.timing }
         guard (0.01...1_000_000).contains(abs(s.distance)), abs(s.ankleY) <= 1_000_000,
               (0.01...1_000_000).contains(s.lift), (0...1_000_000).contains(s.bounce),
               (-0.35...0.35).contains(s.overlap), (0...60).contains(s.swing),
@@ -582,6 +648,132 @@ private struct ProfileStride {
         }
         if spec.overlap < 0 && report.airborne == 0 { throw Problem.flight }
         report.balance = GroundedBalance.report(balanceFrames,ankleY:spec.ankleY,segmentCount:initialMass.count)
+        if spec.balanceAssist {
+            let baseline = report.balance
+            report.balanceBeforeAssist = baseline
+            // The short leg sets the maximum horizontal correction (10%).
+            // Recheck the actual per-frame limit and reachability in each trial.
+            func limit(_ pose:Pose) -> Double {
+                (legs.map { leg in
+                    pose.boneHead(leg.shin).distance(to:pose.boneHead(leg.thigh)) +
+                        pose.boneTail(leg.shin).distance(to:pose.boneHead(leg.shin))
+                }.min() ?? 0)*0.10
+            }
+            let offsets = GroundedBalance.proposedOffsets(balanceFrames,ankleY:spec.ankleY,limit:limit(initial))
+            let staged = Dictionary(uniqueKeysWithValues:stage.bones.map { ($0.id,$0) })
+            func trial(_ factor:Double) throws -> (Project,[GroundedBalance.Frame])? {
+                var changes: [UUID:[Double:Double]] = [:]
+                var rootChanges: [Double:Double] = [:]
+                var previousX: Double?
+                for index in samples.indices {
+                    try Task.checkCancellation()
+                    let frame = spec.first+index, time = clock.seconds(frame)
+                    let dx = offsets[index]*factor
+                    let expectedX = samples[index].0.x+dx
+                    if let prior = previousX, direction*(expectedX-prior) < -1e-7 { return nil }
+                    previousX = expectedX
+                    guard abs(dx) > 1e-7 else { continue }
+                    let pose = Pose(project:stage,time:time)
+                    guard abs(dx) <= limit(pose)+1e-7, let rootTrack = staged[root.id]?.anim.x else { return nil }
+                    let tx = rootTrack.value(at:time)+dx
+                    guard abs(tx) <= 1e7 else { return nil }
+                    rootChanges[time] = tx
+                    for (leg,target) in zip(legs,samples[index].1) {
+                        guard let values = try? solve(leg,goal:target,at:pose,delta:Vec2(dx,0),frame:frame) else { return nil }
+                        for (id,value) in values {
+                            guard let bone = staged[id],value.isFinite else { return nil }
+                            let prior = bone.anim.rotation.value(at:time)
+                            let v = prior+Angle.difference(value*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
+                            guard abs(v) <= 1e7,abs((bone.constraints?.clamp(v) ?? v)-v)<1e-6 else { return nil }
+                            changes[id,default:[:]][time] = v
+                        }
+                    }
+                }
+                guard !rootChanges.isEmpty else { return nil }
+                var candidate = stage
+                // Replace values only on newly generated integer keys;
+                // preserve key IDs, guard curves and every other channel.
+                func replace(_ track:inout Track,_ values:[Double:Double]) -> Bool {
+                    var count = 0
+                    for i in track.keys.indices {
+                        if let value = values[track.keys[i].time] {
+                            track.keys[i].value = value; count += 1
+                        }
+                    }
+                    return count == values.count
+                }
+                for i in candidate.bones.indices {
+                    let id = candidate.bones[i].id
+                    if id == root.id {
+                        guard replace(&candidate.bones[i].anim.x,rootChanges) else { return nil }
+                    } else if let values = changes[id] {
+                        guard replace(&candidate.bones[i].anim.rotation,values) else { return nil }
+                        let track = candidate.bones[i].anim.rotation
+                        for index in 1..<samples.count {
+                            let a = track.value(at:clock.seconds(spec.first+index-1))
+                            let b = track.value(at:clock.seconds(spec.first+index))
+                            guard abs(b-a)<180 else { return nil }
+                        }
+                    }
+                }
+                var measured: [GroundedBalance.Frame] = []
+                for index in samples.indices {
+                    try Task.checkCancellation()
+                    let frame = spec.first+index,time = clock.seconds(frame)
+                    let pose = Pose(project:candidate,time:time)
+                    let dx = abs(offsets[index]*factor)>1e-7 ? offsets[index]*factor : 0
+                    guard controlled.allSatisfy({ pose.boneWorld[$0] != nil }),
+                          pose.boneHead(root).distance(to:samples[index].0+Vec2(dx,0))<1e-5 else { return nil }
+                    var xs: [Double] = []
+                    for (leg,target) in zip(legs,samples[index].1) {
+                        let ankle = pose.boneTail(leg.shin)
+                        guard ankle.distance(to:target.ankle)<1e-5 else { return nil }
+                        if target.planted { xs.append(ankle.x) }
+                        if let foot = leg.foot {
+                            guard let world = pose.boneWorld[foot.id],let rest = pose.boneRest[foot.id],
+                                  let base = initial.boneWorld[foot.id],
+                                  abs(world.scaleX-base.scaleX)<1e-7,abs(world.scaleY-base.scaleY)<1e-7,
+                                  pose.boneHead(foot).distance(to:target.ankle)<1e-5 else { return nil }
+                            let mirror = base.a*base.d-base.b*base.c < 0
+                            let yaw = (mirror ? .pi-rest.rotation : rest.rotation)+target.pitch
+                            guard mirror == (world.a*world.d-world.b*world.c<0),
+                                  abs(Angle.difference(world.rotation,yaw))<1e-6 else { return nil }
+                            if target.planted { xs.append(pose.boneTail(foot).x) }
+                        }
+                    }
+                    measured.append(.init(frame:frame,time:time,center:massCenter(pose),
+                        hasSupport:balanceFrames[index].hasSupport,support:GroundedBalance.support(xs)))
+                }
+                return (candidate,measured)
+            }
+            // A second, smaller trial can avoid an over-aggressive first
+            // correction. Keep the valid baseline if neither improves.
+            if baseline.missingCenters == 0 && baseline.staticChecks == baseline.supportedFrames &&
+                baseline.dynamicChecks == baseline.supportedFrames && offsets.contains(where:{ abs($0)>1e-7 }) {
+                for factor in [1.0,0.5] {
+                    guard let (candidate,measured) = try trial(factor) else { continue }
+                    let quality = GroundedBalance.report(measured,ankleY:spec.ankleY,segmentCount:initialMass.count)
+                    guard GroundedBalance.improves(quality,over:baseline) else { continue }
+                    stage = candidate
+                    report.balance = quality
+                    // Preserve the integer-frame error guarantee; the
+                    // existing half-frame audit below now reads this trial.
+                    for index in samples.indices {
+                        let dx = offsets[index]*factor
+                        if abs(dx)>1e-7 {
+                            samples[index].0.x += dx
+                            report.balanceAdjustedFrames += 1
+                            report.maxBalanceAdjustment = max(report.maxBalanceAdjustment,abs(dx))
+                        }
+                        let pose = Pose(project:stage,time:clock.seconds(spec.first+index))
+                        for (leg,target) in zip(legs,samples[index].1) {
+                            report.maxError = max(report.maxError,pose.boneTail(leg.shin).distance(to:target.ankle))
+                        }
+                    }
+                    break
+                }
+            }
+        }
         // Read the actual baked pose, not an analytic goal. A repair is
         // staged in ordinary rotation keys, then independently re-evaluated.
         // Root motion, arms, swing intervals and integer-frame keys stay put.

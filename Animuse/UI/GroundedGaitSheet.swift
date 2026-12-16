@@ -24,6 +24,7 @@ struct GroundedGaitSheet: View {
     @State private var easedTravel = false
     @State private var autoReach = false
     @State private var repairContact = false
+    @State private var balanceAssist = false
     @State private var review: GroundedGaitReview?
     @State private var job: Task<Void, Never>?
     @State private var problem = ""
@@ -52,7 +53,7 @@ struct GroundedGaitSheet: View {
                                 first: first, last: last, distance: left ? -distance : distance, ankleY: ankleY,
                                 steps: steps, lift: lift, bounce: bounce, overlap: overlap, nearArm: nearArm,
                                 farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing,
-                                farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact)
+                                farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact,balanceAssist:balanceAssist)
     }
 
     var body: some View {
@@ -160,6 +161,12 @@ struct GroundedGaitSheet: View {
                 .font(.caption2).foregroundStyle(.secondary)
             number("抬脚 · px", $lift)
             number("身体起伏 · px", $bounce)
+            Toggle("平衡辅助 · 有限横向补偿",isOn:$balanceAssist)
+                .accessibilityIdentifier("gait.balanceAssist")
+            if balanceAssist {
+                Text("支撑期小幅修正根骨 X，保持首尾、脚印和腾空帧；两类累计越界距离均不恶化且至少一项改善才采用。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             Toggle("修复滑步 · 支撑半帧",isOn:$repairContact)
                 .accessibilityIdentifier("gait.repairContact")
             if repairContact {
@@ -227,6 +234,9 @@ struct GroundedGaitSheet: View {
         }
         Section {
             let b = r.balance
+            if let assist = r.balanceAssistSummary {
+                Text(assist).font(.caption).foregroundStyle(.secondary)
+            }
             LabeledContent("参与骨段 / 重心缺失帧",value:"\(b.segmentCount) / \(b.missingCenters)")
             LabeledContent("支撑帧",value:"\(b.supportedFrames)")
             LabeledContent("静态越界 / 有效帧",value:"\(b.staticOutside) / \(b.staticChecks)")
