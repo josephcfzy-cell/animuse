@@ -899,6 +899,13 @@ extension AppModel {
             if deviceDraft == nil && !script.scenic {
                 let prefix = "director:shared-lift-proof:"
                 for layer in film.layers where layer.tags.contains("director:shared-lift") {
+                    let pushPrefix = "director:shared-push-pull-proof:"
+                    for tag in layer.tags where tag.hasPrefix(pushPrefix) {
+                        let fields = tag.dropFirst(pushPrefix.count).split(separator:":")
+                        if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 共同推拉 · 双侧手掌、箱子刚性往复及默认快门采样复检通过（运动学）")
+                        }
+                    }
                     let cutPrefix = "director:shared-carry-cut-proof:"
                     for tag in layer.tags where tag.hasPrefix(cutPrefix) {
                         let fields = tag.dropFirst(cutPrefix.count).split(separator:":")

@@ -213,7 +213,7 @@ struct DirectorBoard: Codable, Equatable {
         default: return nil
         }
     }
-    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运"]
+    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
@@ -365,6 +365,13 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的共同搬运需同方向同位移，距离为舞台宽度的 1–5%，保持间距。")
                 }
             }
+            if s.moves.contains("共同推拉") {
+                guard cast.count==2,s.moves==["共同推拉","共同推拉"],s.prop=="crate",s.carry==nil,
+                      ["全景","双人"].contains(s.lens),FilmAgentStory.requestsSharedPushPull(brief),
+                      shots.filter({ $0.prop=="crate" }).count==1,i>0,s.end==shots[i-1].end else {
+                    throw DirectionFailure("\(shot) 的共同推拉需要原文明确要求、两位演员前镜就位、原地站立、单一箱子及全景或双人镜头。")
+                }
+            }
             if s.moves.contains("共同抬举") {
                 guard cast.count == 2,s.moves == ["共同抬举","共同抬举"],s.prop == "crate",s.carry == nil,
                       ["全景","双人"].contains(s.lens),
@@ -413,6 +420,7 @@ struct DirectorBoard: Codable, Equatable {
     If the story explicitly asks two actors to lift a crate together (共同抬举/一起抬起箱子), use ["共同抬举","共同抬举"], prop:"crate", no carry, stationary 全景 or 双人, same end as preceding shot. The crate appears only in this shot. This action lifts and lowers in place; do not use it for walking or cross-shot possession. Both need three-bone near arms with palm endpoints.
     For an explicitly requested shared crate carry (共同搬运箱子/一起搬运箱子), use ["共同搬运","共同搬运"], prop:"crate", no carry, 全景 or 双人. First establish both actors within reach in the preceding shot. In the carry shot move both end coordinates by the SAME signed 1–5 percentage points, in the requested direction. Allow at least two seconds. Requires original actors with explicit three-bone arms and both three-bone legs. It is a single-shot pick up, short walk and put down, not continuing ownership across shots.
     Only if the user explicitly requests 搬运接切 or 跨镜连续搬运, use two consecutive shared-carry shots after a staging shot. Use prop:"crate" in BOTH (one shared physical object), one 全景 and one 双人, move both actors in each shot by equal signed 1–4 percentage points, same direction in both shots, total <=5. Allow >=2 seconds per shot, same setting, no other crate or carried prop. No release between these two shots.
+    Only for an explicit request 共同推拉箱子 / 一起推拉箱子, use ["共同推拉","共同推拉"], prop:"crate", no carry, one stationary 全景 or 双人 shot after staging. Keep both end coordinates equal to the previous shot. Both actors need authored three-bone near arms; the crate moves horizontally back and forth then returns, not a walk or lift. Allow at least two seconds. No other shot uses that crate.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.

@@ -619,6 +619,37 @@ enum DirectorStage {
         return a+(b-a)*(max(lo,min(hi,d*0.5))/d)
     }
 
+    /// Reserve a symmetric reach margin for a horizontal stroke. A shift
+    /// of length s changes either shoulder distance by at most s, so
+    /// shrinking the outer and expanding the inner radius by s protects
+    /// the whole stroke, not just its two endpoints. Search only the
+    /// conservative line used by sharedHandPoint, never invent a grip.
+    static func sharedPushPullTarget(_ a:Vec2,_ b:Vec2,innerA:Double,outerA:Double,
+                                     innerB:Double,outerB:Double) -> (point:Vec2,stroke:Double)? {
+        func target(_ stroke:Double) -> Vec2? {
+            let reserve = stroke+1e-4
+            return sharedHandPoint(a,b,innerA:innerA+reserve,outerA:outerA-reserve,
+                                       innerB:innerB+reserve,outerB:outerB-reserve)
+        }
+        guard let first = target(4) else { return nil }
+        var lo = 4.0,hi = 24.0,point = first
+        for _ in 0..<32 {
+            let mid = (lo+hi)*0.5
+            if let next = target(mid) { lo = mid; point = next }
+            else { hi = mid }
+        }
+        return (point,lo)
+    }
+
+    /// One bidirectional stroke with zero displacement, velocity and
+    /// acceleration at the contact boundaries; no motion before grip.
+    static func sharedPushPullOffset(_ phase:Double,stroke:Double) -> Vec2 {
+        guard phase.isFinite,stroke.isFinite,stroke>=4,stroke<=24,
+              phase>0.35,phase<0.65 else { return .zero }
+        let s = sin(2*Double.pi*(phase-0.35)/0.30)
+        return Vec2(stroke*s*s*s,0)
+    }
+
     /// Both actors contribute to the same contact. Start/end in their
     /// authored neutral poses; interpolate wrist goals and palm heading
     /// into a stationary contact hold. All writes are native FK keys
@@ -711,8 +742,9 @@ enum DirectorStage {
         return true
     }
 
-    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil) throws -> Bool {
-        guard rigs.count == 2,cut.count>=12,!moving || (sharedProp != nil && cut.count>=48) else { return false }
+    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil,pushPull:Bool = false) throws -> Bool {
+        guard rigs.count == 2,cut.count>=12,!moving || (sharedProp != nil && cut.count>=48),
+              !pushPull || (sharedProp != nil && !moving && seam == nil && cut.count>=48) else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=8640,
               p.bones.count+p.layers.count<=1_500_000/times.count,
@@ -782,9 +814,18 @@ enum DirectorStage {
         } ?? [.zero,.zero]
         let offsets = prop.map { layer in localGrips.map { $0-layer.pivot } } ?? [.zero,.zero]
         guard Set(left.chain+right.chain).count == 6,
-              left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x,
-              let contact = sharedHandPoint(left.centre-offsets[0],right.centre-offsets[1],innerA:left.inner,outerA:left.outer,
-                                            innerB:right.inner,outerB:right.outer) else { return false }
+              left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x else { return false }
+        let a = left.centre-offsets[0],b = right.centre-offsets[1]
+        let contact:Vec2,stroke:Double
+        if pushPull {
+            guard let target = sharedPushPullTarget(a,b,innerA:left.inner,outerA:left.outer,
+                                                        innerB:right.inner,outerB:right.outer) else { return false }
+            contact = target.point; stroke = target.stroke
+        } else {
+            guard let target = sharedHandPoint(a,b,innerA:left.inner,outerA:left.outer,
+                                                   innerB:right.inner,outerB:right.outer) else { return false }
+            contact = target; stroke = 0
+        }
         var candidate = p
         if let i = sharedProp {
             // The crate is local to this shot, not a second ownership
@@ -827,8 +868,9 @@ enum DirectorStage {
                 if phase>0.65 { guard abs(a.x-endX)<1e-6 else { return false } }
                 motion = Vec2((a.x+b.x)*0.5,(a.y+b.y)*0.5*amount)
             }
-            let lift = prop == nil ? Vec2.zero : sharedLiftOffset(phase)
-            let centre = contact+motion+lift
+            let displacement = pushPull ? sharedPushPullOffset(phase,stroke:stroke)
+                : (prop == nil ? Vec2.zero : sharedLiftOffset(phase))
+            let centre = contact+motion+displacement
             centres.append(centre); placements.append(transforms)
             if let index = sharedProp,let prop {
                 let ease:Easing = time == last ? .segmentStep : .linear
@@ -869,6 +911,12 @@ enum DirectorStage {
             targets.append(points);headings.append(yaws)
         }
         guard holdCount>=2 else { return false }
+        if pushPull {
+            // Reject a degenerate sampled stroke rather than claiming an
+            // interaction from a nearly static prop.
+            guard centres.contains(where:{ $0.x-contact.x>=stroke*0.75 }),
+                  centres.contains(where:{ contact.x-$0.x>=stroke*0.75 }) else { return false }
+        }
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
             let pose = Pose(project:candidate,time:time)
@@ -883,6 +931,14 @@ enum DirectorStage {
                 measured.append(point)
             }
             let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
+            if pushPull,let prop {
+                // Re-read the actual rigid prop on every sample, including
+                // approach and release. Its centre and size must not drift.
+                guard let current = candidate.layer(prop.id),pose.isVisible(current),
+                      let m = pose.layerTransform[prop.id],
+                      abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7,
+                      m.apply(prop.pivot).distance(to:centres[i])<1e-5 else { return false }
+            }
             if phase>=0.35 && phase<=0.65 {
                 let camera = pose.camera, centre = centres[i]
                 func inFrame(_ v:Vec2) -> Bool {
@@ -1218,6 +1274,7 @@ enum DirectorStage {
                 directions[i] = facing
             }
             let sharedCarry = shot.moves.contains("共同搬运")
+            let sharedPushPull = shot.moves.contains("共同推拉")
             let carryRunMember = carryRun?.contains(k) == true
             let carryContinues = carryRunMember && k == carryRun?.lowerBound
             if sharedCarry {
@@ -1226,7 +1283,7 @@ enum DirectorStage {
                     throw DirectionFailure("共同搬运需要至少两秒的独立镜头、同方向同位移且保持演员间距。")
                 }
             }
-            if let prop = shot.prop, !shot.moves.contains("共同抬举"),!sharedCarry {
+            if let prop = shot.prop, !shot.moves.contains("共同抬举"),!sharedCarry,!sharedPushPull {
                 let sender = shot.moves.firstIndex(of:"抛出") ?? shot.carry
                 let receiver = shot.moves.firstIndex(of:"接住")
                 let label = PropFactory.labels[prop] ?? prop
@@ -1425,13 +1482,13 @@ enum DirectorStage {
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
             }
-            if shot.moves.contains("共同抬举") || (sharedCarry && !carryContinues) {
+            if shot.moves.contains("共同抬举") || sharedPushPull || (sharedCarry && !carryContinues) {
                 guard (sharedCarry || from == end),possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }) else {
                     throw DirectionFailure("镜 \(k+1) 共同抬举只支持两位原地站立、未携带其他道具的原创角色。")
                 }
-                let crate = PropFactory.makeLayer(name:sharedCarry ? "箱子 · 共同搬运" : "箱子 · 共同抬举",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                let crate = PropFactory.makeLayer(name:sharedCarry ? "箱子 · 共同搬运" : sharedPushPull ? "箱子 · 共同推拉" : "箱子 · 共同抬举",art:PropFactory.art("crate",colorHex:"#C99A63"),
                     position:.zero,size:125,order:220+k,tags:["prop","director:shared-lift"])
                 let index = p.layers.count
                 p.layers.append(crate)
@@ -1442,12 +1499,13 @@ enum DirectorStage {
                 } else if sharedCarry {
                     success = try lockDrawnCarry(rigs,cut:cut,sharedProp:index,in:&p)
                 } else {
-                    success = try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index)
+                    success = try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index,pushPull:sharedPushPull)
                 }
                 guard success else {
                     throw DirectionFailure("镜 \(k+1) 双人道具交互未通过手骨、箱子握点或行走脚点复检；请调整站位、骨链或机位。")
                 }
-                let proof = sharedCarry ? "director:shared-carry-proof:" : "director:shared-lift-proof:"
+                let proof = sharedCarry ? "director:shared-carry-proof:"
+                    : sharedPushPull ? "director:shared-push-pull-proof:" : "director:shared-lift-proof:"
                 if carryRunMember {
                     p.layers[index].tags.append("director:shared-carry-cut-proof:\(k):\(k+1):shutter")
                 } else { p.layers[index].tags.append(proof+"\(k+1):shutter") }

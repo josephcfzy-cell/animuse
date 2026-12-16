@@ -409,6 +409,50 @@ extension FilmAgentTests {
                   lift.camera == liftBefore.camera,"shared lift preserves other layer and camera tracks")
             let liftRead = try ProjectFile.decode(JSONEncoder().encode(lift))
             check(liftRead == lift,"shared prop and native keys reopen")
+
+            var pushing = liftBefore
+            let pushed = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<49,in:&pushing,sharedProp:crateIndex,pushPull:true)
+            check(pushed,"paired native arms perform a symmetric crate stroke")
+            let pushTimes = try DirectorStage.drawnWalkSampleTimes(0..<49,in:pushing,shutter:true)
+            let pushedBox = pushing.layers[crateIndex]
+            let origin = Pose(project:pushing,time:0).layerTransform[pushedBox.id]!.apply(pushedBox.pivot)
+            var minX = origin.x,maxX = origin.x
+            for t in pushTimes {
+                let pose = Pose(project:pushing,time:t),m = pose.layerTransform[pushedBox.id]!
+                let centre = m.apply(pushedBox.pivot)
+                minX = min(minX,centre.x); maxX = max(maxX,centre.x)
+                check(abs(centre.y-origin.y)<1e-5 && abs(m.a-1)<1e-7 && abs(m.d-1)<1e-7 &&
+                      abs(m.b)<1e-7 && abs(m.c)<1e-7,"horizontal rigid stroke, no lift or deformation")
+                if t<0.7 || t>1.3 { check(centre.distance(to:origin)<1e-5,"crate stationary without grip") }
+                else {
+                    for (i,rig) in [p0,p1].enumerated() {
+                        let arm = pushing.layers[rig.joints["近臂"]!]
+                        let palm = pushing.bone(arm.boundBoneIDs.last!)!
+                        let grip = Vec2(i==0 ? pushedBox.bounds.minX : pushedBox.bounds.maxX,pushedBox.bounds.center.y)
+                        check(pose.layerTransform[arm.id]!.apply(pose.boneTail(palm)).distance(to:m.apply(grip))<1e-5,
+                              "both palms stay on their actual side grips")
+                    }
+                }
+            }
+            check(maxX-origin.x>=3 && origin.x-minX>=3 &&
+                  maxX-origin.x<=24+1e-6 && origin.x-minX<=24+1e-6,"measurable bounded bidirectional stroke")
+            check(Array(pushing.layers.dropLast()) == Array(liftBefore.layers.dropLast()) &&
+                  pushing.camera == liftBefore.camera,"push-pull preserves all actor layer tracks and camera")
+            let pushRead = try ProjectFile.decode(JSONEncoder().encode(pushing))
+            check(pushRead==pushing,"push-pull native keys reopen")
+            var shortPush = liftBefore
+            let shortOK = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<24,in:&shortPush,sharedProp:crateIndex,pushPull:true)
+            check(!shortOK && shortPush==liftBefore,"short push-pull is atomic")
+            check(DirectorStage.sharedPushPullTarget(.zero,Vec2(116,0),innerA:5,outerA:60,innerB:5,outerB:60)==nil,
+                  "insufficient reach margin rejects push-pull")
+            if let target = DirectorStage.sharedPushPullTarget(.zero,Vec2(80,0),innerA:8,outerA:65,innerB:10,outerB:60) {
+                for step in 0...100 {
+                    let delta = DirectorStage.sharedPushPullOffset(Double(step)/100,stroke:target.stroke)
+                    let centre = target.point+delta
+                    check((8...65).contains(centre.length) &&
+                          (10...60).contains(centre.distance(to:Vec2(80,0))),"whole stroke remains reachable")
+                }
+            } else { check(false,"missing feasible stroke") }
             var badLift = liftBefore
             for f in 0...48 { badLift.layers[p1.base].anim.x.setKey(time:Double(f)/24,value:1600,easing:.linear) }
             let unmodified = badLift

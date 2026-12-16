@@ -143,6 +143,19 @@ extension FilmAgentTests {
         wrongCross = cross; wrongCross.shots[2].end = [47,65]
         check((try? wrongCross.checked(brief:crossBrief)) == nil,"bound total displacement across both shots")
 
+        let pushBrief = "剧情成片：林舟与阿洛一起推拉箱子。"
+        var pushBoard = legalLift
+        pushBoard.shots[1].moves = ["共同推拉","共同推拉"]
+        check((try? pushBoard.checked(brief:pushBrief)) != nil,"explicit stationary paired push-pull")
+        check((try? pushBoard.checked(brief:"林舟与阿洛不要一起推拉箱子。")) == nil,"negated push-pull rejected")
+        let legalPush = pushBoard
+        pushBoard.shots[1].end = [42,60]
+        check((try? pushBoard.checked(brief:pushBrief)) == nil,"reject travelling push-pull")
+        pushBoard = legalPush; pushBoard.shots[1].moves[1] = "静候"
+        check((try? pushBoard.checked(brief:pushBrief)) == nil,"reject unpaired push-pull")
+        pushBoard = legalPush; pushBoard.shots[1].prop = "ring"
+        check((try? pushBoard.checked(brief:pushBrief)) == nil,"reject unsupported prop")
+
         let endpoint = "https://example.invalid/board-fixture/v1"
         var reports: [Int] = []
         let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",
