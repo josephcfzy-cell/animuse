@@ -813,6 +813,7 @@ enum AnimationAgent {
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
     For exact 支撑参照修正 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
     For exact 落地步态 with optional 先远脚 or 缓起缓停, retain the exact lead and pace in gait_bake hint. Do not substitute uniform motion or swap foot identities. Eased gait uses at least six frames per step; verify native results with inspect_gait_candidates on the two named shin tails and explicit ankle floor. Candidate inspection is not rendered-pixel proof.
+    For exact 根骨衔接修正, first inspect_motion_transition on the literal root boneHead at cut F with the exact thresholds. Require outside_tolerance; apply only transition_repair with the exact bridge interval and displacement limit. Inspect the same address afterward and require within_tolerance. Native repair checks every affected interval; do not claim foot contact or rendered continuity.
     For an explicitly named action transition, inspect_motion_transition at the literal cut frame for root/foot endpoints, with user-confirmed thresholds. Compare the same address before and after any authorized edit. A fast intended motion or reversal may exceed a threshold; do not infer a bad cut or claim seamless rendered pixels. Missing evidence is incomplete.
     To suggest stance windows in existing motion, inspect_gait_candidates with explicit foot names, frame interval, floor and thresholds. Treat P as a geometric candidate only, report missing/uncertain and cumulative drift; do not automatically turn candidate windows into an authorized support_repair or infer a physical contact.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
@@ -1064,6 +1065,24 @@ enum AnimationAgent {
             guard claimsStyledGait,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioPerformance.gait.rawValue else { return nil }
             return exact
+        }
+
+        private var claimsTransitionRepair:Bool {
+            goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("根骨衔接修正")
+        }
+        private var literalTransitionRepair:PlanSpec? {
+            guard claimsTransitionRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+                  exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.transition.rawValue else { return nil }
+            return exact
+        }
+        private func matchesTransition(_ call:StudioToolCall,output:Object) -> Bool {
+            guard call.name == "inspect_motion_transition",let a = literalTransitionRepair?.actions.first,
+                  let root = StudioActions.exactBone(a.target,in:draft),
+                  output["target_id"] as? String == root.id.uuidString,output["kind"] as? String == "boneHead",
+                  output["frame"] as? Int == Int(a.value),output["max_crossing_px"] as? Double == a.x,
+                  output["max_velocity_delta_px_s"] as? Double == a.y,
+                  let missing = output["missing_frames"] as? [Int],missing.isEmpty else { return false }
+            return true
         }
 
         private var claimsSupportRepair:Bool {
@@ -1473,6 +1492,13 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if matchesTransition(call,output:output) {
+                    if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
+                        offered.insert("transition-before")
+                    } else if plan.actions == literalTransitionRepair?.actions,output["status"] as? String == "within_tolerance" {
+                        offered.insert("transition-after")
+                    }
+                }
                 if matchesSupport(call,output:output) {
                     if plan.actions.isEmpty,(output["outside_count"] as? Int ?? 0) > 0 {
                         offered.insert("support-before")
@@ -1614,7 +1640,8 @@ enum AnimationAgent {
                     let address = VisibilityKeyCheck(layer:id,time:time)
                     if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
                 }
-                checkedAfterEdit = (plan.actions.isEmpty || !claimsSupportRepair || offered.contains("support-after")) &&
+                checkedAfterEdit = (plan.actions.isEmpty || !claimsTransitionRepair || offered.contains("transition-after")) &&
+                    (plan.actions.isEmpty || !claimsSupportRepair || offered.contains("support-after")) &&
                     (plan.actions.isEmpty || !claimsPropHandoff || offered.contains("handoff-after")) &&
                     (plan.actions.isEmpty || !claimsPlantRepair || offered.contains("plant-after")) &&
                     (plan.actions.isEmpty || literalSources == nil ||
@@ -3529,6 +3556,9 @@ enum AnimationAgent {
                     guard !claimsStyledGait || literalStyledGait?.actions == plan.actions else {
                         return error("Complete the literal lead-foot and pacing request without substitutions.")
                     }
+                    guard !claimsTransitionRepair || (literalTransitionRepair?.actions == plan.actions && offered.contains("transition-after")) else {
+                        return error("Complete and verify the exact root transition repair before finishing.")
+                    }
                     guard !claimsSupportRepair || (literalSupportRepair?.actions == plan.actions && offered.contains("support-after")) else {
                         return error("Complete and verify the exact support repair before finishing.")
                     }
@@ -3703,6 +3733,11 @@ enum AnimationAgent {
                 guard plan.actions.isEmpty,let exact = literalStyledGait,exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
                 checked = parsed
+            } else if claimsTransitionRepair || id == StudioDynamics.transition.rawValue {
+                guard plan.actions.isEmpty,let exact = literalTransitionRepair,exact.actions == parsed.actions,
+                      offered.contains("transition-before"),
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
+                checked = parsed
             } else if claimsSupportRepair || id == StudioDynamics.support.rawValue {
                 guard plan.actions.isEmpty,let exact = literalSupportRepair,exact.actions == parsed.actions,
                       offered.contains("support-before"),
@@ -3850,6 +3885,17 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            if id == StudioDynamics.transition.rawValue {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],let root = StudioActions.exactBone(edit.target,in:draft),
+                      let index = draft.boneIndex(root.id),let repaired = result.bone(root.id) else {
+                    rejectedID = id; return error("The transition root was not retained.")
+                }
+                var expected = draft
+                expected.bones[index].anim.x = repaired.anim.x
+                expected.bones[index].anim.y = repaired.anim.y
+                guard expected == result else { rejectedID = id; return error("Transition repair modified more than root XY.") }
             }
             if id == StudioDynamics.support.rawValue {
                 let edit = requested.actions[0]
@@ -4107,6 +4153,10 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if id == StudioDynamics.transition.rawValue {
+                receipt["verify_with_inspect_motion_transition"] = ["target":action.target,"kind":"boneHead","frame":Int(action.value),
+                    "max_crossing_px":action.x,"max_velocity_delta_px_s":action.y] as Object
+            }
             if id == StudioDynamics.support.rawValue {
                 receipt["verify_with_inspect_support_balance"] = ["center":action.target,"left":action.text,"right":action.switchTo,
                     "left_first":Int(action.from),"left_last":Int(action.to),"right_first":Int(action.x),"right_last":Int(action.y),

@@ -32,6 +32,7 @@ struct CurveStudioSheet: View {
     @State private var gaitDrift = "2"
     @State private var transitionCrossing = "10"
     @State private var transitionVelocityDelta = "120"
+    @State private var transitionMaxShift = "30"
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -360,6 +361,22 @@ struct CurveStudioSheet: View {
                                 +"\n仅为所选骨尾/图层轴心的离散几何检查，不验证最终像素。"
                         }
                     }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionCheck")
+                    if case .bone(let root,_) = active,p.bone(root)?.parentID == nil {
+                        field("最大修正位移 px",$transitionMaxShift,"transitionMaxShift")
+                        Text("修正使用选定范围的首末姿态、前后相邻帧速度，当前帧为接缝。只改无约束 FK 根骨 XY；子骨随动，脚部接触需另行检查。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Button("预演根骨衔接修正") {
+                            attempt {
+                                let range = try readRange()
+                                guard let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                                      let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9)),
+                                      let cut = Int(exactly:(time*p.frameRate).rounded()),
+                                      abs(p.frameClock.seconds(cut)-time) <= 1e-8 else { throw CurveStudio.Problem.range }
+                                try draft.repairTransition(root:root,first:first,last:last,cut:cut,maxCrossing:try number(transitionCrossing),
+                                    maxVelocityDelta:try number(transitionVelocityDelta),maxShift:try number(transitionMaxShift))
+                            }
+                        }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionRepair")
+                    }
                 }
                 Button("检查世界空间轨迹") {
                     attempt {

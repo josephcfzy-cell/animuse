@@ -22,6 +22,10 @@ extension StudioDynamics {
         func bone(_ name: String) -> UUID? { StudioActions.exactBone(name,in:p)?.id }
         do {
             switch self {
+            case .transition:
+                guard let root = bone(a.target) else { return (t,bad) }
+                status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                    maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,in:&draft)
             case .support:
                 guard let center = bone(a.target),let left = bone(a.text),let right = bone(a.switchTo) else { return (t,bad) }
                 status = try CurveStudio.repairSupport(center:center,left:left,right:right,

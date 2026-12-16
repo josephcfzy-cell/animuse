@@ -1493,6 +1493,101 @@ enum CurveStudio {
             maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta)
     }
 
+    /// Cubic Hermite bridge with endpoint positions and incoming/outgoing
+    /// finite-difference tangents expressed in pixels per project frame.
+    /// The native repair separately enforces every sampled speed limit.
+    static func transitionBridge(_ a:Vec2,_ b:Vec2,incoming:Vec2,outgoing:Vec2,span:Int) throws -> [Vec2] {
+        guard (2...120).contains(span),
+              [a,b,incoming,outgoing].allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x) <= 2e8 && abs($0.y) <= 2e8 })
+        else { throw Problem.range }
+        return (0...span).map { i in
+            if i == 0 { return a }
+            if i == span { return b }
+            let u = Double(i)/Double(span),u2 = u*u,u3 = u2*u
+            let h00 = 2*u3-3*u2+1,h10 = u3-2*u2+u
+            let h01 = -2*u3+3*u2,h11 = u3-u2
+            return a*h00+incoming*(Double(span)*h10)+b*h01+outgoing*(Double(span)*h11)
+        }
+    }
+
+    static func repairTransition(root:UUID,first:Int,last:Int,cut:Int,maxCrossing:Double,
+                                 maxVelocityDelta:Double,maxShift:Double,in p:inout Project) throws -> String {
+        guard first >= 1,last <= Int(Int32.max)-1,last > first,last-first >= 2,last-first <= 120,
+              cut > first,cut < last,p.frameClock.rate.isFinite,p.frameClock.rate > 0,
+              p.frameClock.seconds(last+1) <= p.duration,
+              (0.001...10000).contains(maxShift),let bone = p.bone(root),let index = p.boneIndex(root),
+              bone.parentID == nil,!bone.isIKTarget,bone.ikLocked != true,
+              TimelineEditing.canEdit(.bone(root,.x),in:p),TimelineEditing.canEdit(.bone(root,.y),in:p),
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
+              p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.ikTargetID != nil || $0.ikChain != nil || $0.dynamics != nil ||
+                  $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false })
+        else { throw Problem.drivenHold }
+        let before = try inspectTransition(.boneHead(root),frame:cut,maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,in:p)
+        guard before.status == "outside_tolerance" else { throw Problem.unchanged }
+        let clock = p.frameClock
+        func read(_ project:Project,_ frame:Int) throws -> Vec2 {
+            let pose = Pose.unprojected(project:project,time:clock.seconds(frame))
+            guard !pose.inactiveBoneIDs.contains(root),pose.boneWorld[root] != nil else { throw Problem.drivenHold }
+            let point = pose.boneHead(bone)
+            guard point.x.isFinite,point.y.isFinite,abs(point.x) <= 1e8,abs(point.y) <= 1e8 else { throw Problem.range }
+            return point
+        }
+        let original = try ((first-1)...(last+1)).map { try read(p,$0) }
+        let span = last-first
+        let goal = try transitionBridge(original[1],original[span+1],
+            incoming:original[1]-original[0],outgoing:original[span+2]-original[span+1],span:span)
+        let times = (first...last).map { clock.seconds($0) }
+        let corrections = zip(goal,original.dropFirst().dropLast()).map { $0.0-$0.1 }
+        guard corrections.allSatisfy({ $0.length.isFinite && $0.length <= maxShift }) else { throw Problem.range }
+        func rewrite(_ track:Track,axis:KeyPath<Vec2,Double>) throws -> Track {
+            guard !track.isMuted,!track.isDiscrete,track.modifier == nil,
+                  track.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil })
+            else { throw Problem.drivenHold }
+            let values = zip(times,corrections).map { track.value(at:$0.0)+$0.1[keyPath:axis] }
+            guard values.allSatisfy({ $0.isFinite && abs($0) <= 1e6 }) else { throw Problem.range }
+            var result = track
+            for time in times {
+                if result.keys.contains(where:{ $0.time != time && abs($0.time-time) <= 1e-8 }) { throw Problem.order }
+                IK.setChainKey(track.value(at:time),at:time,on:&result)
+            }
+            for i in result.keys.indices where (times[0]...times[span]).contains(result.keys[i].time) {
+                let t = result.keys[i].time,right = times.firstIndex(where:{ $0 >= t }) ?? span
+                if right == 0 || times[right] == t { result.keys[i].value = values[right] }
+                else {
+                    let left = right-1,u = (t-times[left])/(times[right]-times[left])
+                    result.keys[i].value = values[left]+(values[right]-values[left])*u
+                }
+            }
+            guard result.keys.count <= 65_536 else { throw Problem.selection }
+            return result
+        }
+        var draft = p
+        draft.bones[index].anim.x = try rewrite(bone.anim.x,axis:\.x)
+        draft.bones[index].anim.y = try rewrite(bone.anim.y,axis:\.y)
+        try ProjectFile.validate(draft)
+        let actual = try ((first-1)...(last+1)).map { try read(draft,$0) }
+        for i in 0...span {
+            guard actual[i+1].distance(to:goal[i]) <= 1e-6,
+                  actual[i+1].distance(to:original[i+1]) <= maxShift+1e-6 else { throw Problem.drivenHold }
+        }
+        guard actual[0].distance(to:original[0]) <= 1e-6,
+              actual[span+2].distance(to:original[span+2]) <= 1e-6 else { throw Problem.drivenHold }
+        // Check ALL affected intervals and interior velocity changes, not
+        // merely the named cut. Four-frame witnesses also include both guards.
+        let samples = actual.enumerated().map { MotionSample(frame:first-1+$0.offset,position:$0.element) }
+        for f in (first+1)...last {
+            let i = f-first-1
+            let report = try summarizeTransition(Array(samples[i...i+3]),frame:f,clock:clock,
+                maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta)
+            guard report.status == "within_tolerance" else { throw Problem.drivenHold }
+        }
+        let after = try inspectTransition(.boneHead(root),frame:cut,maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,in:draft)
+        guard after.status == "within_tolerance" else { throw Problem.drivenHold }
+        p = draft
+        return String(format:"根骨衔接跨帧位移 %.3f → %.3f px；全区间速度变化已复检",before.crossing ?? 0,after.crossing ?? 0)
+    }
+
     static func summarizeMotion(_ samples:[MotionSample],clock:FrameClock,scope:String) -> MotionReport {
         var distance = 0.0, intervals = 0
         var speed:Double?,speedFrame:Int?,acceleration:Double?,accelerationFrame:Int?

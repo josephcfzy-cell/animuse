@@ -604,6 +604,40 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertThrowsError(try CurveStudio.inspectTransition(.boneHead(bone.id),frame:1,maxCrossing:10,maxVelocityDelta:100,in:p))
     }
 
+    func testRootTransitionBridgePreservesExteriorAndRejectsLimits() throws {
+        var p = Project(name:"衔接修正")
+        p.fps = 24; p.duration = 2
+        var root = Bone(name:"髋",head:Vec2(100,100),length:10)
+        let values = [0.0,0,0,0,0,24,24,24,24,24]
+        root.anim.x.keys = values.enumerated().map { Keyframe(time:Double($0.offset)/24,value:$0.element,easing:.linear) }
+        p.bones = [root]
+        let original = p
+        XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,maxCrossing:6,
+            maxVelocityDelta:100,maxShift:1,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,maxCrossing:6,
+            maxVelocityDelta:100,maxShift:24,in:&p)
+        for f in 2...8 {
+            XCTAssertEqual(try CurveStudio.inspectTransition(.boneHead(root.id),frame:f,maxCrossing:6,
+                maxVelocityDelta:100,in:p).status,"within_tolerance")
+        }
+        var expected = original
+        expected.bones[0].anim.x = p.bones[0].anim.x
+        expected.bones[0].anim.y = p.bones[0].anim.y
+        XCTAssertEqual(p,expected)
+        XCTAssertEqual(p.bones[0].anim.x.keys.map(\.id),root.anim.x.keys.map(\.id))
+        for f in [0,1,8,9,24] {
+            XCTAssertEqual(p.bones[0].anim.x.value(at:p.frameClock.seconds(f)),
+                root.anim.x.value(at:p.frameClock.seconds(f)),accuracy:1e-9)
+        }
+        let a = try XCTUnwrap(StudioPhrases.plan("根骨衔接修正 髋 1到8帧 接缝5 位移6 速度差100 限移24")?.actions.first)
+        XCTAssertEqual(a.preset,"transition_repair")
+        var replay = original
+        _ = StudioDynamics.transition.apply(a,at:0,in:&replay)
+        XCTAssertEqual(try CurveStudio.inspectTransition(.boneHead(root.id),frame:5,maxCrossing:6,
+            maxVelocityDelta:100,in:replay).status,"within_tolerance")
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24
