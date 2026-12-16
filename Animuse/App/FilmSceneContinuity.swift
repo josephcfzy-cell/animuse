@@ -45,13 +45,18 @@ enum FilmSceneContinuity {
         var heading = [Int?](repeating:nil,count:board.cast.count)
         var exits: [String:Exit] = [:]
         var changed = false
-        let beats = FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
+        let authored = FilmAgentStory.storyBody(brief).map(FilmAgentStory.storyBeats) ?? []
+        let beats = FilmAgentStory.shotBeatAlignment(authored)
+        if let first = authored.first,recall(first) {
+            // Synthetic establishing coverage is not a prior visit.
+            throw DirectionFailure("首句要求切回未建立的场景。请先拍摄该场景，再切到别处。")
+        }
         return try board.shots.enumerated().map { i,shot in
             try Task.checkCancellation()
             let place = places[i]
             // A one-/two-sentence script can add synthetic opening/closing
             // coverage, but that cannot hide an invalid recall on a real beat.
-            let beat = beats.indices.contains(i) ? beats[i] : ""
+            let beat = beats.indices.contains(i) ? (beats[i] ?? "") : ""
             var last: Exit?
             if recall(beat) {
                 guard i > 0, let saved = exits[place] else {

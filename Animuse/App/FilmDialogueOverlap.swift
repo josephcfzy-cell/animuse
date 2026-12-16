@@ -55,8 +55,7 @@ enum FilmDialogueOverlap {
             throw DirectionFailure("镜头数量与对白不一致，请按句号分镜。")
         }
         let places = try FilmAgentStory.locations(plan.story,board:board)
-        let shift = plan.beatCount == 1 ? 1 : 0
-        let authored = Set(plan.speakingBeats.map { $0+shift })
+        let authored = Set(plan.speakingBeats.map { FilmAgentStory.authoredShotIndex($0,count:plan.beatCount) })
         var result = [Int:Edit]()
         for (i,beat) in beats.enumerated() {
             let part = firstClause(beat)
@@ -69,7 +68,7 @@ enum FilmDialogueOverlap {
             guard directions.count == 1 else {
                 throw DirectionFailure("每句只允许一个跨镜方向，请将「对白提前」或「对白延续」放在说话镜头开头。")
             }
-            let shot = i+shift, other = trailing ? shot+1 : shot-1
+            let shot = FilmAgentStory.authoredShotIndex(i,count:plan.beatCount), other = trailing ? shot+1 : shot-1
             let reactionIndex = trailing ? i+1 : i-1
             let digits = part.dropFirst(4).dropLast()
             let direction = trailing ? "下一镜" : "上一镜"

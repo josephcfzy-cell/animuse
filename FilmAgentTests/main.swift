@@ -87,6 +87,32 @@ enum FilmAgentTests {
         checks += 1
     }
 
+    static func authoredShotAlignmentChecks() throws {
+        let a = FilmAgentStory.shotBeatAlignment(["【雨夜街道】小狐狸挥手"])
+        check(a.count == 3 && a[0] == nil && a[1] == "【雨夜街道】小狐狸挥手" && a[2] == nil,
+              "single authored beat owns the middle shot only")
+        let b = FilmAgentStory.shotBeatAlignment(["【森林】小狐狸点头","【海边日落】小狐狸挥手"])
+        check(b.count == 3 && b[0] != nil && b[1] != nil && b[2] == nil,"two beats only add closing coverage")
+        let one = "剧情成片：【雨夜街道】小狐狸说：“走吧。”"
+        let voice = try FilmAgentStory.VoicePlan.parse(one)
+        let script = try FilmAgentStory.local(voice.story,actorIDs:[],hasBackdrop:false)
+        let places = try FilmAgentStory.locations(voice.story,board:script.board)
+        check(places == Array(repeating:"雨夜街道",count:3),"synthetic coverage inherits authored place")
+        let scheduled = try voice.scheduled(for:script.board,seconds:8)
+        check(scheduled.cues.first?.startFrame == script.board.cuts(8)[1].lowerBound,"dialogue aligns to real middle shot")
+        let two = "剧情成片：【森林】小狐狸点头。【海边日落】小狐狸挥手。"
+        let pair = try FilmAgentStory.local(two,actorIDs:[],hasBackdrop:false)
+        let pairPlaces = try FilmAgentStory.locations(two,board:pair.board)
+        check(pairPlaces == ["森林","海边日落","海边日落"],
+              "closing coverage inherits last authored place")
+        let invalid = "剧情成片：切回【雨夜街道】小狐狸挥手。"
+        do {
+            let bad = try FilmAgentStory.local(invalid,actorIDs:[],hasBackdrop:false)
+            _ = try FilmSceneContinuity.plan(bad.board,brief:invalid,places:FilmAgentStory.locations(invalid,board:bad.board))
+            check(false,"synthetic coverage cannot create a prior visit")
+        } catch is DirectionFailure { check(true,"first authored recall rejected") }
+    }
+
     static func directionalFilmChecks() async throws {
         let cases:[(String,String,Int,Bool)] = [
             ("left","做一段 8 秒动画，小狐狸向左走",-1,false),
@@ -174,6 +200,16 @@ enum FilmAgentTests {
             let p = try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,original:Project())
             let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
             check(p == reopened,"stock contact channels survive project reopen")
+            let audit = try DirectorStage.auditStockGait(script.board,brief:brief,seconds:seconds,stockActors:[0],project:reopened)
+            check(audit.actorFrames == script.board.cuts(seconds)[0].count && audit.plantedSamples >= audit.actorFrames &&
+                  audit.maxMarkerError <= 0.005,"production stock gait audit uses actual frame clock and both foot markers")
+            var tampered = reopened
+            let foot = tampered.layers.firstIndex { $0.name == "小狐狸 · 近腿" }!
+            tampered.layers[foot].anim.x.setKey(time:0,value:10,easing:.linear)
+            do {
+                _ = try DirectorStage.auditStockGait(script.board,brief:brief,seconds:seconds,stockActors:[0],project:tampered)
+                check(false,"offset foot must not pass the production gait audit")
+            } catch is DirectionFailure { check(true,"tampered foot rejected") }
             let lead = p.layers.first{$0.name == "小狐狸"}!
             let feet = ["近腿","远腿"].map{ label in p.layers.first{$0.name == "小狐狸 · "+label}! }
             let arm = p.layers.first{$0.name == "小狐狸 · 近臂"}!
@@ -605,6 +641,7 @@ enum FilmAgentTests {
             print("PASS Film carry: \(checks) assertions")
             return
         }
+        try authoredShotAlignmentChecks()
         try stockGaitChecks()
         try await directionalFilmChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_ONLY"] == "1" {

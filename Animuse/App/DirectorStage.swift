@@ -776,6 +776,94 @@ enum DirectorStage {
         return p
     }
 
+    struct StockGaitAudit {
+        var actorFrames = 0
+        var plantedSamples = 0
+        var maxMarkerError = 0.0
+    }
+
+    /// Verify the generated stock cutouts on the final editable project.
+    /// The target comes from the original storyboard and its native gait
+    /// clock; the evidence comes from actual evaluated layer transforms.
+    /// This does not infer contact from pixels or inspect arbitrary rigs.
+    static func auditStockGait(_ board:DirectorBoard,brief:String,seconds:Int,stockActors:[Int],
+                               includeScenery:Bool = true,project p:Project) throws -> StockGaitAudit {
+        var report = StockGaitAudit()
+        guard !stockActors.isEmpty else { return report }
+        try board.validateClock(seconds)
+        guard p.duration == Double(seconds),p.frameClock.rate == 24,
+              Set(stockActors).count == stockActors.count,stockActors.allSatisfy({ board.cast.indices.contains($0) })
+        else { throw DirectionFailure("步态验收无法对齐原分镜帧钟。") }
+        let places = try (includeScenery || FilmSceneContinuity.requested(brief))
+            ? FilmAgentStory.locations(brief,board:board) : Array(repeating:board.setting,count:board.shots.count)
+        let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:places)
+        let cuts = board.cuts(seconds),tolerance = 0.005
+        var rigs:[Int:(root:Layer,feet:[Layer])] = [:]
+        for actor in stockActors {
+            let name = board.cast[actor].name
+            let roots = p.layers.filter { $0.parentID == nil && $0.name == name && $0.tags.contains(FilmFootstepFoley.profileTag) }
+            guard roots.count == 1,let root = roots.first else {
+                throw DirectionFailure("步态验收找不到唯一的内置侧身演员：\(name)。")
+            }
+            var feet:[Layer] = []
+            for label in ["近腿","远腿"] {
+                let matches = p.layers.filter { $0.parentID == root.id && $0.name == name+" · "+label }
+                guard matches.count == 1,let foot = matches.first,foot.kind == .vector else {
+                    throw DirectionFailure("步态验收缺少演员 \(name) 的独立脚点。")
+                }
+                feet.append(foot)
+            }
+            rigs[actor] = (root,feet)
+        }
+        for k in cuts.indices {
+            let cut = cuts[k],move = blocking[k]
+            let actors = stockActors.filter { actor in
+                DirectorBoard.isWalk(board.shots[k].moves[actor]) &&
+                    (move.start[actor] != move.end[actor] || walks.contains { $0.actor == actor && $0.shots.contains(k) })
+            }
+            if actors.isEmpty { continue }
+            for frame in cut {
+                try Task.checkCancellation()
+                let u = Double(frame-cut.lowerBound)/Double(cut.count-1),eased = u*u*(3-2*u)
+                let pose = Pose(project:p,time:p.frameClock.seconds(frame))
+                for actor in actors {
+                    guard let rig = rigs[actor],let root = pose.layerTransform[rig.root.id] else {
+                        throw DirectionFailure("第 \(frame) 帧缺少步态根图层。")
+                    }
+                    let walk = walks.first { $0.actor == actor && $0.shots.contains(k) }
+                    let travel = Double(move.end[actor]-move.start[actor])*19.2
+                    let sample = walk?.pose(frame)
+                    let distance = walk?.distance ?? abs(travel),direction = walk?.direction ?? (travel > 0 ? 1 : -1)
+                    guard distance > 1 else { continue }
+                    let step = ProfileStep(distance:distance,progress:sample?.leg ?? eased,alternateCadence:walk?.alternateCadence ?? false)
+                    let plannedX = sample?.x ?? (Double(move.start[actor])*19.2+travel*eased)
+                    guard abs(root.apply(rig.root.pivot).x-plannedX) <= tolerance else {
+                        throw DirectionFailure("第 \(frame) 帧内置角色根位移与分镜不一致。")
+                    }
+                    let floor = 869.0+Double(actor)*11
+                    for i in rig.feet.indices {
+                        let foot = rig.feet[i],target = step.position(near:i == 0)
+                        let marker = Vec2(foot.bounds.center.x,foot.bounds.maxY)
+                        guard pose.isVisible(foot),let matrix = pose.layerTransform[foot.id] else {
+                            throw DirectionFailure("第 \(frame) 帧缺少可检查的内置脚点。")
+                        }
+                        let actual = matrix.apply(marker)
+                        let expected = Vec2(root.apply(marker).x+direction*target.offset,floor-target.lift)
+                        let error = actual.distance(to:expected)
+                        guard error.isFinite,error <= tolerance else {
+                            throw DirectionFailure("第 \(frame) 帧 \(board.cast[actor].name) 的\(i == 0 ? "近" : "远")脚点偏离原生步态目标，未交付。请调整动作距离或时长。")
+                        }
+                        report.maxMarkerError = max(report.maxMarkerError,error)
+                        if target.lift <= 1e-8 { report.plantedSamples += 1 }
+                    }
+                    report.actorFrames += 1
+                }
+            }
+        }
+        return report
+    }
+
     private static func actReferenceWalk(_ rig:Rig,reference:FilmReferenceRig.Motion,actor:Int,walk:FilmWalkMatch.Run,
                                          sample:(x:Double,leg:Double,acting:Double),time:Double,in p:inout Project) throws {
         let dip:Double

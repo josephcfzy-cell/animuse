@@ -479,7 +479,7 @@ enum FilmAgentStory {
             guard !speakingBeats.isEmpty, speakingBeats.count == cues.count else { return source }
             var board = source
             for (i,beat) in speakingBeats.enumerated() {
-                let index = beat + (beatCount == 1 ? 1 : 0)
+                let index = FilmAgentStory.authoredShotIndex(beat,count:beatCount)
                 guard board.shots.indices.contains(index) else { return source }
                 board.shots[index].weight = min(8,max(4,(cues[i].text.count+3)/4+2))
             }
@@ -499,7 +499,7 @@ enum FilmAgentStory {
             // already had all spoken words removed.
             let lockDialogue = story.contains("对白不跨镜") || story.contains("台词不跨镜")
             for (i,index) in speakingBeats.enumerated() {
-                let shot = index + (beatCount == 1 ? 1 : 0)
+                let shot = FilmAgentStory.authoredShotIndex(index,count:beatCount)
                 guard cuts.indices.contains(shot) else { throw Self.cueExample }
                 let cue = cues[i]
                 let mark = try Self.delivery(cue,cast:board.cast)
@@ -1234,6 +1234,18 @@ enum FilmAgentStory {
             .filter { !$0.isEmpty }
     }
 
+    /// One canonical alignment for authored beats, synthetic coverage and
+    /// local dialogue. Synthetic shots have no authored action or control.
+    static func authoredShotIndex(_ beat:Int,count:Int) -> Int {
+        beat + (count == 1 ? 1 : 0)
+    }
+
+    static func shotBeatAlignment(_ beats:[String]) -> [String?] {
+        if beats.count == 1 { return [nil,beats[0],nil] }
+        if beats.count == 2 { return [beats[0],beats[1],nil] }
+        return beats.map { Optional($0) }
+    }
+
     /// Opt in only on a separate, unquoted control phrase. This cannot
     /// replace user-supplied scenery or be enabled by a provider response.
     private static func storyControl(_ labels:Set<String>,in brief:String) -> Bool {
@@ -1836,12 +1848,13 @@ enum FilmAgentStory {
 
     private static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
         guard let body = storyBody(brief) else { return nil }
-        var beats = storyBeats(body)
-        guard !beats.isEmpty, beats.count <= 24 else {
+        let authored = storyBeats(body)
+        guard !authored.isEmpty, authored.count <= 24 else {
             throw DirectionFailure("本机分镜支持 1–24 句剧情。长故事请分场制作。")
         }
-        if beats.count == 1 { beats.insert("全景入画",at:0) }
-        if beats.count == 2 { beats.append("拉远，定格") }
+        let beats = shotBeatAlignment(authored).enumerated().map { i,beat in
+            beat ?? (i == 0 ? "全景入画" : "拉远，定格")
+        }
         if names.isEmpty {
             return beats.enumerated().map { i,beat in
                 .init(beat:String(beat.prefix(90)),lens:i == 0 ? "全景" : beat.contains("拉远") ? "拉远" : "推进",
@@ -1966,10 +1979,11 @@ enum FilmAgentStory {
     /// supplies the choreography. A repeated setting reuses its original art.
     static func locations(_ brief:String, board:DirectorBoard) throws -> [String] {
         guard let body = storyBody(brief) else { return Array(repeating:board.setting,count:board.shots.count) }
-        var beats = storyBeats(body)
-        if beats.count == 1 { beats.append("定格"); beats.append("拉远") }
-        if beats.count == 2 { beats.append("拉远") }
-        guard board.shots.count == beats.count else { throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。") }
+        let authored = storyBeats(body),alignment = shotBeatAlignment(authored)
+        guard !authored.isEmpty,board.shots.count == alignment.count else { throw DirectionFailure("分镜与原文句数不一致，无法对齐场景。") }
+        // Resolve only real beats. Opening and closing coverage inherit
+        // the actual first/last place, never the model's synthetic text.
+        let beats = authored
         var last = board.setting
         var result = [String]()
         for beat in beats {
@@ -1989,6 +2003,8 @@ enum FilmAgentStory {
             result.append(last)
         }
         guard Set(result).count <= 6 else { throw DirectionFailure("单片最多使用六套不同布景。") }
+        if authored.count == 1 { return [result[0],result[0],result[0]] }
+        if authored.count == 2 { return result+[result[1]] }
         return result
     }
 
