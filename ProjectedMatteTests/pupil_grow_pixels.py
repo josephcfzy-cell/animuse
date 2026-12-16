@@ -163,6 +163,33 @@ def check_compound(chat=None):
           ("; reopened Agent stack byte-identical RGBA." if chat else "."))
 
 
+def verify_movie(compound_stack=False):
+    manifest=models/("stack-movie.json" if compound_stack else "grow-movie.json")
+    source="stack-pinhole.animuse" if compound_stack else "pinhole.animuse"
+    manifest.write_text(json.dumps({"version":1,"jobs":[{"source":source,"format":"mp4","audio":False}]}))
+    movie=output/"video"
+    assert not movie.exists() or not any(movie.iterdir()),"use a fresh movie output folder"
+    subprocess.run([str(mono),"--output",str(movie),"--manifest",str(manifest)],check=True,capture_output=True)
+    file=next(movie.glob("*.mp4"))
+    info=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_streams","-of","json",str(file)]))["streams"]
+    assert info[0]["codec_name"]=="h264"
+    assert info[0]["avg_frame_rate"]=="24/1" and info[0]["nb_read_frames"]=="4"
+    raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(file),"-an","-f","rawvideo","-pix_fmt","rgb24","-"])
+    rgb=np.frombuffer(raw,dtype=np.uint8).reshape(4,h,w,3).astype(np.int16)
+    alpha=np.stack([compound("pinhole",n,0)[0] if compound_stack else sample("pinhole",n,0) for n in range(4)],axis=0)
+    target=np.stack([alpha*0+255,255-alpha,255-alpha],axis=-1)
+    diff=abs(rgb-target)
+    max_mean,max_p99=(5,35) if compound_stack else (3,16)
+    assert diff.mean()<max_mean and np.quantile(diff,.99)<max_p99 and len({p.tobytes() for p in rgb})==4
+    print(f"PASS exported H.264 MP4, 4 distinct frames at 24 fps, RGB mean {diff.mean():.3f}/255 and p99 {np.quantile(diff,.99):.1f}/255.")
+
+
+if len(sys.argv)==6 and sys.argv[4]=="--compound-movie":
+    mono=Path(sys.argv[5]).resolve()
+    verify_movie(compound_stack=True)
+    sys.exit(0)
+
+
 if len(sys.argv)>4 and sys.argv[4]=="--compound":
     check_compound(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None)
     sys.exit(0)
@@ -194,17 +221,4 @@ print(f"PASS {samples} projected growth TIFF alpha samples, peak {peak:.3f}/255;
       "; fractional reference raster refused before publication. Not Metal.")
 
 if mono:
-    manifest=models/"grow-movie.json"
-    manifest.write_text(json.dumps({"version":1,"jobs":[{"source":"pinhole.animuse","format":"mp4","audio":False}]}))
-    movie=output/"video"
-    subprocess.run([str(mono),"--output",str(movie),"--manifest",str(manifest)],check=True,capture_output=True)
-    file=next(movie.glob("*.mp4"))
-    info=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_streams","-of","json",str(file)]))["streams"]
-    assert info[0]["avg_frame_rate"]=="24/1" and info[0]["nb_read_frames"]=="4"
-    raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(file),"-an","-f","rawvideo","-pix_fmt","rgb24","-"])
-    rgb=np.frombuffer(raw,dtype=np.uint8).reshape(4,h,w,3).astype(np.int16)
-    alpha=np.stack([sample("pinhole",n,0) for n in range(4)],axis=0)
-    target=np.stack([alpha*0+255,255-alpha,255-alpha],axis=-1)
-    diff=abs(rgb-target)
-    assert diff.mean()<3 and np.quantile(diff,.99)<16 and len({p.tobytes() for p in rgb})==4
-    print(f"PASS exported H.264 MP4, 4 distinct frames at 24 fps, RGB mean {diff.mean():.3f}/255 and p99 {np.quantile(diff,.99):.1f}/255.")
+    verify_movie()

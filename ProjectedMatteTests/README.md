@@ -105,6 +105,7 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
 ```sh
 ANIMUSE_PUPIL_STACK_AGENT="$root/chat" bash StudioChatTests/run.sh
 python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/stack" --compound "$root/chat"
+python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/chat" "$root/stereo" "$root/movie" --compound-movie "$root/mono"
 ```
 
-最后一个目录可省略。八项栈含两个组合成来源和六个不同深度的独立原始矢量；两级蒙版外扩、原始填充与普通笔触模式、加减相交、反相、快门切点及滚动扫描同时启用。读取两眼 TIFF 后逐像素检查，并验证丢失第二页、换序、漏掉任一原始外扩均可被区分。传入 Agent 目录时，另将实际 Agent 草案重开后输出的针孔双眼画面与原生编辑结果逐像素比较。此处不运行 Apple Metal。
+仅运行第二行时可省略最后的聊天工程目录。第三行把 Agent 重开后的草案实际编码为 H.264，逐帧检查中心眼像素。八项栈含两个组合成来源和六个不同深度的独立原始矢量；两级蒙版外扩、原始填充与普通笔触模式、加减相交、反相、快门切点及滚动扫描同时启用。读取两眼 TIFF 后逐像素检查，并验证丢失第二页、换序、漏掉任一原始外扩均可被区分。传入 Agent 目录时，另将实际 Agent 草案重开后输出的针孔双眼画面与原生编辑结果逐像素比较。此处不运行 Apple Metal。
