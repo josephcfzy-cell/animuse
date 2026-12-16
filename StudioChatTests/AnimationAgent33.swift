@@ -690,6 +690,17 @@ extension StudioChatTests {
               "smoothing proof requires an actual staged edit")
         check(smoothingStage.read(try call("finish_task",["outcome":"complete","note":"done"]))["ok"] as? Bool == false,
               "smoothing cannot finish without exact edit and proof")
+        if let before = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2),
+           let after = AnimationAgent.motionMetrics([[0,0],[1,0],[2,0]],rate:2),
+           let mixed = AnimationAgent.motionMetrics([[0,0],[3,0],[6,0]],rate:2) {
+            check(AnimationAgent.compareMotion(before,after,count:3)["status"] as? String == "improved","both motion peaks improve")
+            check(AnimationAgent.compareMotion(after,before,count:3)["status"] as? String == "regressed","motion regression")
+            check(AnimationAgent.compareMotion(before,mixed,count:3)["status"] as? String == "mixed","one peak worsens while the other improves")
+            check(AnimationAgent.compareMotion(before,before,count:3)["status"] as? String == "unchanged","identical motion")
+            check(AnimationAgent.compareMotion(before,after,count:4)["status"] as? String == "insufficient_evidence","incomplete comparison")
+        } else { preconditionFailure("motion comparison fixture failed") }
+        check(smoothingStage.read(try call("inspect_bone_motion_comparison",["target":"missing","first_frame":0,"count":3,"endpoint":"head"]))["ok"] as? Bool == false,
+              "motion comparison rejects pre-edit inspection")
         let auditGoal = "只读检查：检查工程与 Moho 交换风险"
         var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
         let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])

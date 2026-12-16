@@ -717,6 +717,23 @@ enum AnimationAgent {
         return ["status":speedExceeded || accelerationExceeded ? "outside_limits" : (complete ? "within_limits" : "insufficient_evidence"),
                 "speed_exceeded":speedExceeded,"acceleration_exceeded":accelerationExceeded,"complete_window":complete]
     }
+    /// Comparison is intentionally conservative: both windows must have full
+    /// derivative coverage, and improving one peak must not hide a worse other peak.
+    static func compareMotion(_ before:Object,_ after:Object,count:Int) -> Object {
+        guard count >= 3,
+              before["velocity_samples"] as? Int == count-1, after["velocity_samples"] as? Int == count-1,
+              before["acceleration_samples"] as? Int == count-2, after["acceleration_samples"] as? Int == count-2,
+              let bs = before["max_speed"] as? Double, let aspeed = after["max_speed"] as? Double,
+              let ba = before["max_acceleration"] as? Double, let aa = after["max_acceleration"] as? Double,
+              [bs,aspeed,ba,aa].allSatisfy({ $0.isFinite && $0 >= 0 })
+        else { return ["status":"insufficient_evidence"] }
+        let ds = aspeed-bs, da = aa-ba
+        let speedTolerance = max(1e-9,bs*1e-9), accelerationTolerance = max(1e-9,ba*1e-9)
+        let worse = ds > speedTolerance || da > accelerationTolerance
+        let better = ds < -speedTolerance || da < -accelerationTolerance
+        return ["status":worse ? (better ? "mixed" : "regressed") : (better ? "improved" : "unchanged"),
+                "speed_delta":ds,"acceleration_delta":da]
+    }
     static let maximumCalls = 24
     static let maximumEdits = 8
     static let maximumSeconds: Double = 240
@@ -801,6 +818,7 @@ enum AnimationAgent {
         schema("inspect_curve_smoothing","Verify the exact explicit curve value smoothing edit against the original project by native deterministic replay. Call after the edit, with its exact group name. Authored data verification, not visual or world motion approval.",["group":["type":"string"]]),
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
+        schema("inspect_bone_motion_comparison","Compare the same evaluated bone endpoint on the original and edited project across 3–8 consecutive frames. Requires a staged edit and identical project clocks. Reports numeric peak improvement, regression, mixed or insufficient evidence; not artistic approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]]]),
         schema("inspect_bone_motion_limits","Check one bone endpoint over 3–8 consecutive frames against explicit positive speed and acceleration limits in stage units per second and per second squared. Returns peak violations or insufficient evidence, not artistic approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]],"speed_limit":["type":"number"],"acceleration_limit":["type":"number"]]),
         schema("inspect_bone_motion","Sample up to eight consecutive project frames of an evaluated bone head and tail after constraints and IK. Reports inactive frames explicitly. Geometry only, not visual approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
@@ -1637,7 +1655,7 @@ enum AnimationAgent {
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 // Exchange diagnostics are useful evidence of export risk, not
                 // evidence that an animation write succeeded.
-                if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits"].contains(call.name) { return output }
+                if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -3119,6 +3137,37 @@ enum AnimationAgent {
                 guard let sample = evaluation.sample(row) else { return error("Evaluated channel unavailable.") }
                 return ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
                         "scope":sample.scope,"read_only":true,"pixel_verified":false]
+            case "inspect_bone_motion_comparison":
+                let clock = draft.frameClock, oldClock = original.frameClock
+                guard Set(a.keys) == ["target","first_frame","count","endpoint"],
+                      !plan.actions.isEmpty, draft != original,
+                      clock.numerator == oldClock.numerator, clock.denominator == oldClock.denominator,
+                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let previousBone = original.bone(bone.id),
+                      let endpoint = a["endpoint"] as? String, ["head","tail"].contains(endpoint),
+                      let total = clock.count(seconds:draft.duration),
+                      let previousTotal = oldClock.count(seconds:original.duration),
+                      min(total,previousTotal) >= 3,
+                      let first = number(a["first_frame"],0...(min(total,previousTotal)-3)),
+                      let count = number(a["count"],3...8), count <= min(total,previousTotal)-first
+                else { return error("Compare an existing bone and 3–8 shared frames after an actual edit, with unchanged frame rate.") }
+                func samples(_ project:Project,_ source:Bone) -> [[Double]?] {
+                    (first..<(first+count)).map { frame in
+                        let time = clock.seconds(frame), pose = Pose(project:project,time:time)
+                        guard !pose.inactiveBoneIDs.contains(source.id), pose.boneWorld[source.id] != nil else { return nil }
+                        let evaluated = project.evaluatingActions(at:time).bone(source.id) ?? source
+                        let point = endpoint == "head" ? pose.boneHead(evaluated) : pose.boneTail(evaluated)
+                        return [point.x,point.y]
+                    }
+                }
+                guard let before = AnimationAgent.motionMetrics(samples(original,previousBone),rate:clock.rate,firstFrame:first),
+                      let after = AnimationAgent.motionMetrics(samples(draft,bone),rate:clock.rate,firstFrame:first)
+                else { return error("Motion comparison contains nonfinite data.") }
+                return ["ok":true,"id":bone.id.uuidString,"endpoint":endpoint,"first_frame":first,"count":count,
+                        "before":before,"after":after,"comparison":AnimationAgent.compareMotion(before,after,count:count),
+                        "pixel_verified":false,"units":"stage_units_seconds"]
             case "inspect_bone_motion", "inspect_bone_motion_limits":
                 let limits = call.name == "inspect_bone_motion_limits"
                 let expected: Set<String> = limits ? ["target","first_frame","count","endpoint","speed_limit","acceleration_limit"] : ["target","first_frame","count"]
