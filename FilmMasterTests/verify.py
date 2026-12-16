@@ -251,6 +251,43 @@ def prove(tool,root):
     slip_audio=base.pcm(slip,len(slip_pcm)//2)
     slip_corr=[base.correlation(slip_audio[i::2],slip_pcm[i::2]) for i in [0,1]]
     base.check(min(slip_corr)>.995,('slip AAC after linked source change',slip_corr))
+    extract,extract_rows=invoke('extract',source='Extract')
+    base.check([x['frame'] for x in extract_rows[:-1]] == [0,22,31,36,43],'extract compacted boundaries')
+    base.check([x['source'] for x in extract_rows[:-1]] == [0,2,2,1,0],'extract source identity')
+    base.check([x['sourceFrame'] for x in extract_rows[:-1]] == [4,11,20,19,34],'extract source phase')
+    base.check(base.timing(extract,59,29)==(w,h),'extract format and compact duration')
+    art=base.decode(extract,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    extract_errors=[]
+    for j,(source,local) in enumerate([(source,k) for source,lo,n in [(0,4,22),(2,11,9),(2,20,5),(1,19,7),(0,34,16)]
+                                       for k in range(lo,lo+n)]):
+        at=j*w*h*3
+        rgb=art[at:at+3]
+        base.check(rgb[source]>max(rgb[(source+1)%3],rgb[(source+2)%3])+45,('extract source',j))
+        row=art[at+(h//2)*w*3:at+(h//2+1)*w*3]
+        stamp=[x for x in range(w) if min(row[x*3:x*3+3])>210]
+        base.check(len(stamp)>6,('extract decoded stamp',j))
+        extract_errors.append(abs(sum(stamp)/len(stamp)+.5-(20+(w-40)*local/63)))
+    base.check(max(extract_errors)<2.0,('extract source phase',max(extract_errors)))
+    extract_pcm=array.array('h')
+    with wave.open(str(root/'Extract.wav'),'rb') as snd:
+        extract_pcm.frombytes(snd.readframes(f(59)))
+    if sys.byteorder != 'little': extract_pcm.byteswap()
+    base.check(len(extract_pcm)==f(59)*2,'extract PCM length')
+    extract_oracle=[0]*len(extract_pcm)
+    for out,count,src,gain,j,l,fi,fo,ch,tone in [
+        (0,22,4,.65,0,4,3,7,0,440),(22,9,11,.42,3,0,7,0,1,880),
+        (31,5,20,.42,0,0,0,0,1,880),(43,16,34,.75,2,0,3,2,0,440)]:
+        lo,hi=f(out-j),f(out+count+l)
+        attack,release=f(out-j+fi),f(out+count+l-fo)
+        shift=f(abs(src-out))*(1 if src>=out else -1)
+        for sample in range(lo,hi):
+            weight=min(1,(sample-lo)/(attack-lo-1) if fi else 1,(hi-sample-1)/(hi-release-1) if fo else 1)
+            extract_oracle[sample*2+ch]+=base.sine(sample+shift,tone)*gain*weight
+    extract_peak=max(abs(sample16(a)-b) for a,b in zip(extract_oracle,extract_pcm))
+    base.check(extract_peak<=1,('extract independent J/L and A/V phase',extract_peak))
+    extract_audio=base.pcm(extract,len(extract_pcm)//2)
+    extract_corr=[base.correlation(extract_audio[i::2],extract_pcm[i::2]) for i in [0,1]]
+    base.check(min(extract_corr)>.995,('extract AAC after removing marked range',extract_corr))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -272,7 +309,9 @@ def prove(tool,root):
                 slideCenterFrames=10,slideMarkerErrorPx=round(max(slide_errors),4),slidePCMMaxDelta=slide_peak,
                 slideAACCorrelation=[round(x,6) for x in slide_corr],slipCutFrames=[0,22,31,41,59],
                 slipMarkerErrorPx=round(max(slip_errors),4),slipPCMMaxDelta=slip_peak,
-                slipAACCorrelation=[round(x,6) for x in slip_corr],videoSHA256=base.sha(movie),
+                slipAACCorrelation=[round(x,6) for x in slip_corr],extractCutFrames=[0,22,31,36,43],
+                extractFrames=59,extractMarkerErrorPx=round(max(extract_errors),4),extractPCMMaxDelta=extract_peak,
+                extractAACCorrelation=[round(x,6) for x in extract_corr],videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

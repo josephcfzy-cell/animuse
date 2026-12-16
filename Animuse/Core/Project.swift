@@ -5806,6 +5806,58 @@ extension Project {
         }
     }
 
+    /// Remove a half-open range in master frames, not source frames.
+    /// Written clocks only: preserve media/dry stems, gain, remaining
+    /// source phase and any envelope outside the removed interval.
+    mutating func masterExtract(_ range:Range<Int>) throws {
+        guard let original = filmMaster, !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= original.frames, range.count < original.frames
+        else { throw FilmMaster.Problem.range }
+        try original.validate(in:self)
+        let lo = range.lowerBound, hi = range.upperBound
+        try editFilmMaster { m in
+            var result = [FilmMaster.Cut]()
+            var first = 0
+            for c in m.cuts {
+                let stop = first+c.count
+                defer { first = stop }
+                // Clip audible edges to the original reel extent. A removed
+                // take's J/L must not silently eat any surviving frames.
+                let ear = max(0,first-c.lead), release = min(original.frames,stop+c.tail)
+                if stop <= lo {
+                    guard c.gain == 0 || release <= lo else { throw FilmMaster.Problem.audio }
+                    result.append(c); continue
+                }
+                if first >= hi {
+                    guard c.gain == 0 || ear >= hi else { throw FilmMaster.Problem.audio }
+                    result.append(c); continue
+                }
+
+                if first < lo {
+                    var keep = c; keep.count = lo-first
+                    // The new edge must not truncate the old attack or
+                    // replace a release audible in the retained window.
+                    guard c.gain == 0 || (c.fadeIn <= c.lead+keep.count &&
+                          lo <= stop+c.tail-c.fadeOut) else { throw FilmMaster.Problem.audio }
+                    keep.tail = 0; keep.fadeOut = 0
+                    keep.fadeIn = min(keep.fadeIn,keep.lead+keep.count)
+                    result.append(keep)
+                } else if c.gain > 0, ear < lo { throw FilmMaster.Problem.audio }
+
+                if stop > hi {
+                    var keep = c; keep.start += hi-first; keep.count = stop-hi
+                    guard c.gain == 0 || (c.fadeOut <= keep.count+c.tail &&
+                          hi >= first-c.lead+c.fadeIn) else { throw FilmMaster.Problem.audio }
+                    keep.lead = 0; keep.fadeIn = 0
+                    keep.fadeOut = min(keep.fadeOut,keep.count+keep.tail)
+                    result.append(keep)
+                } else if c.gain > 0, release > hi { throw FilmMaster.Problem.audio }
+            }
+            guard !result.isEmpty else { throw FilmMaster.Problem.empty }
+            m.cuts = result
+        }
+    }
+
     /// A split must not reset an audible fade or lose a J/L handle. Refuse
     /// points in an active fade instead of silently changing its envelope.
     mutating func masterSplit(at:Int, offset:Int) throws {

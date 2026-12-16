@@ -62,7 +62,7 @@ enum StudioDiscovery {
         "inspect stage":"overview", "inspect tools":"tools", "inspect actions":"actions",
         "inspect sheets":"sheets", "inspect vectors":"vectors", "inspect tracking":"tracking"
     ]
-    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","master_picture","master_sound_take","master_roll","master_slip","master_slide","shot_camera","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
+    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","master_picture","master_sound_take","master_roll","master_extract","master_slip","master_slide","shot_camera","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") { return StudioTool.localPlan(prompt) }
         if prompt.hasPrefix("执行编辑命令") {
@@ -140,6 +140,12 @@ enum StudioDiscovery {
                 var no = PlanSpec(); no.reply = "请单独发送「检查逐点绑定 图层名 形状0 从节点0」。"; return no
             }
             a.shape = "point_rig"; a.target = m[1]; a.from = Double(m[2]) ?? 0; a.to = Double(m[3]) ?? 0
+        }
+        else if raw.hasPrefix("检查母片波纹") {
+            guard let pair = StudioMasterExtract.framePair(raw,prefix:"检查母片波纹") else {
+                return StudioToolScope.reply(StudioMasterExtract.help)
+            }
+            a.shape = "master_extract"; a.from = Double(pair.first); a.to = Double(pair.last)
         }
         else if raw.hasPrefix("检查母片滑动") {
             guard let m = StudioPhrases.match(#"检查母片滑动\s+镜([1-9][0-9]{0,3})"#,raw)
@@ -234,6 +240,12 @@ enum StudioDiscovery {
         if a.shape == "bucket" {
             canonical.x = a.x; canonical.y = a.y
             return canonical == a && StudioSuite.validName(a.target) && abs(a.x) <= 1e6 && abs(a.y) <= 1e6
+        }
+        if a.shape == "master_extract" {
+            canonical.from = a.from; canonical.to = a.to
+            let frames = 0...(FrameClock.maxProductionFrames-1)
+            return canonical == a && a.target.isEmpty && StudioSuite.integer(a.from,frames) &&
+                StudioSuite.integer(a.to,frames) && a.from <= a.to
         }
         guard canonical == a else { return false }
         if a.shape == "rig_point" { return StudioWorkspaceReadback.isPointInspection(a.target) }

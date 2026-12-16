@@ -12,6 +12,8 @@ struct FilmMasterSheet: View {
     @State private var epoch: UUID
     @State private var revision: Int
     @State private var source = 0
+    @State private var extractFirst = 0
+    @State private var extractLast = 0
     @State private var cursor = 0
     @State private var edit: FilmCutDraft?
     @State private var replacing: Int?
@@ -261,6 +263,40 @@ struct FilmMasterSheet: View {
             }
             .onMove { indices, destination in
                 change { p in try p.editFilmMaster { $0.cuts.move(fromOffsets:indices,toOffset:destination) } }
+            }
+            if master.frames > 1 {
+                DisclosureGroup("波纹删除帧段") {
+                    HStack {
+                        TextField("起始帧",value:$extractFirst,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.extract.first")
+                        Button("用播放头") { extractFirst = cursor }.buttonStyle(.borderless)
+                    }
+                    HStack {
+                        TextField("结束帧",value:$extractLast,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.extract.last")
+                        Button("用播放头") { extractLast = cursor }.buttonStyle(.borderless)
+                    }
+                    let valid = extractFirst >= 0 && extractFirst <= extractLast && extractLast < master.frames
+                    if valid {
+                        Text("含首尾：第 \(extractFirst)–\(extractLast) 帧。删除后，后段自动提前。")
+                            .font(.caption)
+                    }
+                    Button("从草稿删除并接合") {
+                        guard valid else { return }
+                        var next = draft
+                        do {
+                            try next.masterExtract(extractFirst..<(extractLast+1))
+                            update(next)
+                            jump(extractFirst)
+                        } catch { problem = error.localizedDescription }
+                    }
+                    .disabled(!valid || (extractFirst == 0 && extractLast == master.frames-1))
+                    .accessibilityIdentifier("master.extract")
+                    Text("保留原素材。影响保留段的跨镜声音或淡化时会拒绝。正式应用前可在母片草稿内撤销。")
+                        .font(.caption)
+                }
             }
             if draft.filmMaster != nil {
                 Button("清除母时间轴…",role:.destructive) { clearing = true }

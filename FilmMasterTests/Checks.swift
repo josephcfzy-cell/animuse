@@ -483,3 +483,27 @@ do {
     check(try ProjectPack.load(data("Slip.animuse-pack")).0 == master)
     print("PASS linked slip: \(assertions-beforeChecks) checks; common source limits, every inverse, alternate A/V, fixed J/L and archive.")
 }
+
+do {
+    let beforeChecks = assertions
+    let original = again
+    var draft = original
+    try draft.masterExtract(36..<52)
+    let a = original.filmMaster!, b = draft.filmMaster!
+    check(b.frames == 59 && b.cuts.map(\.count) == [22,9,5,7,16] && b.sources == a.sources)
+    check(a.cuts[0] == b.cuts[0] && a.cuts[1] == b.cuts[1] && a.cuts[4] == b.cuts[4])
+    check(b.cuts[2].tail == 0 && b.cuts[2].fadeOut == 0 && b.cuts[3].start == 19)
+    for frame in 0..<59 {
+        let old = a.index(at:frame < 36 ? frame : frame+16)!, next = b.index(at:frame)!
+        check(old.cut == next.cut && old.source == next.source && old.frame == next.frame)
+    }
+    for range in [0..<75,41..<52,36..<45,43..<52,0..<0,74..<76] {
+        var untouched = original
+        reject { try untouched.masterExtract(range) }
+        check(untouched == original,"reject partial fade or J/L crossing atomically")
+    }
+    try ProjectPack.save(draft,audioURL:url("cue.wav"),to:url("Extract.animuse-pack"))
+    check(try ProjectPack.load(data("Extract.animuse-pack")).0 == draft)
+    try FilmMasterMedia.mix(plan(draft),pcm:pcm,to:url("Extract.wav"))
+    print("PASS master extract: \(assertions-beforeChecks) checks; exact preserved phase, real A/V and rejected unsafe cut points.")
+}

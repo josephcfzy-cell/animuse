@@ -738,3 +738,72 @@ struct StudioMasterSlip: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// Master extract is a single, literal ripple-delete transaction. It
+/// cannot be emulated by multiple trims, source deletes, or one remove-cut.
+struct StudioMasterExtract: StudioOperation {
+    static let id = "master_extract"
+    static let example = "母片波纹删除 31–40帧"
+    static let help = "请单独说「母片波纹删除 31–40帧」。使用母片第0帧起算，包含首尾，至少保留一帧。先「检查母片波纹 31–40帧」核对。不能切掉保留区仍在使用的跨镜声音或淡化。"
+    let rawValue = Self.id
+    let title = "母片波纹删除"
+    let spec = "Exact standalone 母片波纹删除 31–40帧. target=master, from=first and to=last, both inclusive zero-based MASTER frames. Read inspect_master_extract with exactly this first and last before/after. Delete only this contiguous time window, close the gap, preserve the surrounding source phases and all source media. Refuse any audible outside-span fade/J/L damage. Review required."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.to]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ text:String) -> Bool {
+        text.filter { !$0.isWhitespace }.hasPrefix("母片波纹删除")
+    }
+    static func framePair(_ prompt:String,prefix:String) -> (first:Int,last:Int)? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(prefix + #"\s+(0|[1-9][0-9]{0,5})\s*(?:–|-|到|至)\s*(0|[1-9][0-9]{0,5})\s*帧"#,t),
+              let first = Int(m[1]), let last = Int(m[2]), first <= last,
+              last < FrameClock.maxProductionFrames else { return nil }
+        return (first,last)
+    }
+    static func command(_ text:String) -> ActionSpec? {
+        guard let (first,last) = framePair(text,prefix:"母片波纹删除") else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"
+        a.from = Double(first); a.to = Double(last)
+        return a
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        let frames = 0...(FrameClock.maxProductionFrames-1)
+        guard StudioSuite.integer(a.from,frames), StudioSuite.integer(a.to,frames), a.from <= a.to else { return false }
+        var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
+        expected.from = a.from; expected.to = a.to
+        return a == expected
+    }
+    func prerequisite(in p:Project) -> String? {
+        (p.filmMaster?.frames ?? 0) > 1 ? nil : "needs_master_cut"
+    }
+    static func witness(_ master:FilmMaster,at frame:Int) -> [Int] {
+        guard let row = master.index(at:frame) else { return [] }
+        return [row.cut+1,row.source,row.frame]
+    }
+    static func read(_ p:Project,range:Range<Int>) -> String {
+        guard let master = p.filmMaster, range.upperBound <= master.frames else { return "所选帧段不在母片内。没有改动。" }
+        var copy = p
+        do {
+            try copy.masterExtract(range)
+            return "将删除母片第\(range.lowerBound)–\(range.upperBound-1)帧，共\(range.count)帧；\(master.frames) → \(master.frames-range.count)帧。保留所有源。未改动母片。"
+        } catch { return "无法安全删除该帧段：" + error.localizedDescription + " 没有改动。" }
+    }
+    func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), let old = p.filmMaster else { return (time,"bad "+rawValue) }
+        let first = Int(a.from), last = Int(a.to)
+        var draft = p
+        do {
+            try draft.masterExtract(first..<(last+1))
+            guard let master = draft.filmMaster else { return (time,"bad "+rawValue) }
+            for edge in [first-1,first] where (0..<master.frames).contains(edge) {
+                _ = try FilmMaster.picture(project:draft,frame:edge)
+            }
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,"删除第\(first)–\(last)帧（\(last-first+1)帧）；母片 \(old.frames) → \(master.frames) 帧。保留全部源；后段整体提前。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

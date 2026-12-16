@@ -79,6 +79,7 @@ EXTRA = (
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterEditUndoReopenAndRender",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testSoundOnlyRetakeReviewAuditionAndUndo",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterRollMovesSharedCutAndPreservesBothTakes",
+    "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterExtractReviewsBothRetainedEdgesAndPreservesPCM",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterSlipAdvancesSourceOnlyAndAuditionsBothHandles",
     "AnimuseNativeTests/FilmMasterAcceptanceTests/testMasterSlideMovesWholeCenterAndReviewsBothEdges",
     "AnimuseUITests/FilmMasterUITests/testAppendSplitApplyAndUndoMaster",

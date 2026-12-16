@@ -279,6 +279,36 @@ final class FilmMasterAcceptanceTests: XCTestCase {
         vm.undo(); XCTAssertEqual(vm.project,p)
     }
 
+    @MainActor
+    func testMasterExtractReviewsBothRetainedEdgesAndPreservesPCM() async throws {
+        let voice = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        try Fixture.writeCues(voice)
+        defer { try? FileManager.default.removeItem(at:voice) }
+        var p = Fixture.scene()
+        p.audio = .init(fileName:voice.lastPathComponent,displayName:"Native audition",duration:4)
+        try p.masterInsert(source:0,start:0,count:40,at:0,scene:"A")
+        try p.masterInsert(source:0,start:44,count:52,at:1,scene:"B")
+        let vm = AppModel(); vm.project = p; vm.plannerKind = .builtin
+        await vm.sendChat("母片波纹删除 30–49帧")
+        let proposal = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(proposal.masterExtractRange,30..<50)
+        XCTAssertEqual(proposal.proposed.filmMaster?.frames,72)
+        XCTAssertEqual(proposal.initialTime,p.frameClock.seconds(30))
+        let before = try await NativeFilmMaster.audition(project:p,near:30)
+        let after = try await NativeFilmMaster.audition(project:proposal.proposed,near:30)
+        let sampleWidth = 48_000/Fixture.fps*4
+        let lo = 44 + 30*sampleWidth
+        let hi = 44 + 50*sampleWidth
+        XCTAssertEqual(after.dropFirst(44),before[44..<lo]+before[hi...])
+        XCTAssertEqual(vm.project,p)
+        vm.finishStudioReview(proposal,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        XCTAssertEqual(reopened,proposal.proposed)
+        XCTAssertEqual(reopened.filmMaster?.index(at:29)?.frame,29)
+        XCTAssertEqual(reopened.filmMaster?.index(at:30)?.frame,54)
+        vm.undo(); XCTAssertEqual(vm.project,p)
+    }
+
     private static func verifyAudio(asset:AVAsset,track:AVAssetTrack) throws {
         let reader = try AVAssetReader(asset:asset)
         let options:[String:Any] = [AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,
