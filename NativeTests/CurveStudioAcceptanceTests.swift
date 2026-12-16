@@ -822,6 +822,62 @@ final class CurveStudioAcceptanceTests: XCTestCase {
             maxSpeed:12,minRun:1,driftTolerance:2))
     }
 
+    func testGaitDriftRepairFreezesCandidatesAndSwingFrames() throws {
+        var p = Project(name:"步态候选漂移")
+        p.fps = 24; p.duration = 2
+        let a = Bone(name:"LegA",head:Vec2(100,100),length:60)
+        let b = Bone(name:"LegB",head:Vec2(300,100),length:60)
+        let l = Bone(name:"FootA",parentID:a.id,head:Vec2(60,0),length:60)
+        let r = Bone(name:"FootB",parentID:b.id,head:Vec2(60,0),length:60)
+        var lh = Bone(name:"HandleA",head:Vec2(150,160),isIKTarget:true)
+        let rh = Bone(name:"HandleB",head:Vec2(350,140),isIKTarget:true)
+        lh.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:24,easing:.linear)]
+        p.bones = [a,l,b,r,lh,rh]
+        try IK.configureChain(tipID:l.id,count:2,targetID:lh.id,in:&p)
+        try IK.configureChain(tipID:r.id,count:2,targetID:rh.id,in:&p)
+        let original = p
+        let before = try CurveStudio.gaitAnalysis(left:l.id,right:r.id,first:6,last:24,floorY:160,
+            floorTolerance:1,maxSpeed:20,minRun:3,driftTolerance:0.5,in:p)
+        XCTAssertEqual(before.left.candidates,[6...24]); XCTAssertTrue(before.right.candidates.isEmpty)
+        XCTAssertGreaterThan(before.left.driftFrames,0)
+        XCTAssertThrowsError(try CurveStudio.repairGaitDrift(left:l.id,right:r.id,first:6,last:24,floorY:160,
+            floorTolerance:1,maxSpeed:20,minRun:3,driftTolerance:0.5,maxShift:1,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairGaitDrift(left:l.id,right:r.id,first:6,last:24,floorY:160,
+            floorTolerance:1,maxSpeed:20,minRun:3,driftTolerance:0.5,maxShift:20,in:&p)
+        let after = try CurveStudio.gaitAnalysis(left:l.id,right:r.id,first:6,last:24,floorY:160,
+            floorTolerance:1,maxSpeed:20,minRun:3,driftTolerance:0.5,in:p)
+        XCTAssertEqual(after.left.candidates,before.left.candidates); XCTAssertEqual(after.left.driftFrames,0)
+        XCTAssertEqual(p.bones[5],original.bones[5])
+        try CurveStudio.verifyGaitDrift(left:l.id,right:r.id,first:6,last:24,floorY:160,floorTolerance:1,
+            maxSpeed:20,minRun:3,driftTolerance:0.5,maxShift:20,before:original,after:p)
+        let goal = "IK步态漂移修正 FootA 右脚 FootB 6到24帧 地面160 地差1 速限20 最短3帧 容差0.5 限移20"
+        let action = try XCTUnwrap(StudioPhrases.plan(goal)?.actions.first)
+        XCTAssertEqual(action.shape,"gaitDrift")
+        var agent = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        let args:[String:Any] = ["left":"FootA","right":"FootB","first":6,"last":24,"floor_y":160,
+            "floor_tolerance_px":1,"max_speed_px_s":20,"min_run_frames":3,"drift_tolerance_px":0.5]
+        let query = try StudioToolCall(id:"gait-drift",name:"inspect_gait_candidates",arguments:args)
+        XCTAssertEqual(agent.read(query)["candidate_drift_status"] as? String,"outside_tolerance")
+        let contract = agent.read(try StudioToolCall(id:"gait-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try StudioToolCall(id:"gait-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":page]))
+            }
+        }
+        let raw = #"{"preset":"ik_plant_repair","shape":"gaitDrift","target":"FootA","switchTo":"FootB","from":6,"to":24,"floorY":160,"size":1,"x":20,"hold":3,"value":0.5,"moveX":20}"#
+        let request = try XCTUnwrap(agent.prepare(try StudioToolCall(id:"gait-write",name:"apply_edit",arguments:["action_json":raw])))
+        XCTAssertEqual(agent.receive(PreparedPlan(request,project:agent.draft,at:0),requested:request)["ok"] as? Bool,true)
+        let finish = try StudioToolCall(id:"gait-finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        var wrong = args; wrong["max_speed_px_s"] = 30
+        _ = agent.read(try StudioToolCall(id:"gait-wrong",name:"inspect_gait_candidates",arguments:wrong))
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        XCTAssertEqual(agent.read(query)["candidate_drift_status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["completed"] as? Bool,true)
+        XCTAssertNotNil(agent.sealed())
+    }
+
     func testGaitAgentReadsActualBoneTails() throws {
         var p = Project(name:"步态候选")
         p.fps = 24; p.duration = 2

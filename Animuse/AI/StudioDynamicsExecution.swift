@@ -53,10 +53,15 @@ extension StudioDynamics {
                 status = try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:Int(a.from),tolerance:a.value,in:&draft)
             case .plant:
                 guard let id = bone(a.target) else { return (t,bad) }
-                let boneReference = ["boneContact","mutualContact"].contains(a.shape)
+                let boneReference = ["boneContact","mutualContact","gaitDrift"].contains(a.shape)
                 let reference = a.switchTo.isEmpty || boneReference ? nil : layer(a.switchTo)
                 guard a.switchTo.isEmpty || boneReference || reference != nil else { return (t,bad) }
-                if a.shape == "mutualContact" {
+                if a.shape == "gaitDrift" {
+                    guard let second = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairGaitDrift(left:id,right:second,first:Int(a.from),last:Int(a.to),
+                        floorY:a.floorY,floorTolerance:a.size,maxSpeed:a.x,minRun:Int(a.hold),
+                        driftTolerance:a.value,maxShift:a.moveX,in:&draft)
+                } else if a.shape == "mutualContact" {
                     guard let second = bone(a.switchTo) else { return (t,bad) }
                     status = try CurveStudio.repairMutualContact(id,second,first:Int(a.from),last:Int(a.to),
                         tolerance:a.value,maxShift:a.x,in:&draft)

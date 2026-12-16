@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
-        ["双脚衔接修正","多骨衔接修正","根骨衔接修正","支撑参照修正","道具骨交接","ik双手握持","ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
+        ["双脚衔接修正","多骨衔接修正","根骨衔接修正","支撑参照修正","道具骨交接","ik步态漂移修正","ik双手握持","ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
          "洋葱皮","曲线组","检查取色","闭环原线填色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
@@ -127,6 +127,12 @@ extension StudioPhrases {
             a.switchTo = m[3]
             a.hint = m[4].replacingOccurrences(of:"，",with:",").split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
             a.from = number(m[5]); a.to = number(m[6]); a.value = number(m[7])
+            return StudioDynamics.plant.valid(a) ? a : nil
+        }
+        if let m = match("IK步态漂移修正" + target + #"\s+右脚\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+地面\s*"# + n + #"\s+地差\s*"# + n + #"\s+速限\s*"# + n + #"\s+最短\s*([0-9]{1,2})帧\s+容差\s*"# + n + #"\s+限移\s*"# + n,t) {
+            a.preset = "ik_plant_repair"; a.shape = "gaitDrift"; a.target = m[1]; a.switchTo = m[2]
+            a.from = number(m[3]); a.to = number(m[4]); a.floorY = number(m[5]); a.size = number(m[6])
+            a.x = number(m[7]); a.hold = number(m[8]); a.value = number(m[9]); a.moveX = number(m[10])
             return StudioDynamics.plant.valid(a) ? a : nil
         }
         if let m = match("IK握持修正" + target + #"\s+双向\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n + #"\s+限移\s*"# + n,t) {

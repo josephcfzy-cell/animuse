@@ -1071,6 +1071,7 @@ enum AnimationAgent {
     For exact 多骨衔接修正 use inspect_rotation_transition with the literal ordered bones, cut and angular thresholds before (outside_tolerance) and after (within_tolerance). Apply only transition_repair shape rotationGroup; all native FK rotation edits are atomic, do not wrap authored angles or claim foot contact.
     For exact 根骨衔接修正, first inspect_motion_transition on the literal root boneHead at cut F with the exact thresholds. Require outside_tolerance; apply only transition_repair with the exact bridge interval and displacement limit. Inspect the same address afterward and require within_tolerance. Native repair checks every affected interval; do not claim foot contact or rendered continuity.
     For an explicitly named action transition, inspect_motion_transition at the literal cut frame for root/foot endpoints, with user-confirmed thresholds. Compare the same address before and after any authorized edit. A fast intended motion or reversal may exceed a threshold; do not infer a bad cut or claim seamless rendered pixels. Missing evidence is incomplete.
+    For explicitly requested IK步态漂移修正, use inspect_gait_candidates with exact two tips, floor and thresholds. Require candidate_drift_status=outside_tolerance and zero missing, then apply ik_plant_repair shape gaitDrift with explicit moveX limit. Afterward require candidate_drift_status=within_tolerance; native verification freezes the original candidate intervals and states, preserves non-repaired frames and enforces movement limits. This is geometric candidate drift only.
     To suggest stance windows in existing motion, inspect_gait_candidates with explicit foot names, frame interval, floor and thresholds. Treat P as a geometric candidate only, report missing/uncertain and cumulative drift; do not automatically turn candidate windows into an authorized support_repair or infer a physical contact.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
@@ -1510,7 +1511,7 @@ enum AnimationAgent {
 
         private var claimsPlantRepair:Bool {
             let text = goal.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-            return text.hasPrefix("ik锁地修正") || text.hasPrefix("ik握持修正") || text.hasPrefix("ik双手握持")
+            return text.hasPrefix("ik锁地修正") || text.hasPrefix("ik握持修正") || text.hasPrefix("ik双手握持") || text.hasPrefix("ik步态漂移修正")
         }
         private var literalPlantRepair:PlanSpec? {
             guard claimsPlantRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
@@ -1520,6 +1521,16 @@ enum AnimationAgent {
 
         private func matchesPlantInspection(_ call:StudioToolCall,output:Object) -> Bool {
             guard let action = literalPlantRepair?.actions.first else { return false }
+            if action.shape == "gaitDrift" {
+                guard call.name == "inspect_gait_candidates",
+                      let l = StudioActions.exactBone(action.target,in:draft),let r = StudioActions.exactBone(action.switchTo,in:draft),
+                      output["left_id"] as? String == l.id.uuidString,output["right_id"] as? String == r.id.uuidString,
+                      output["first"] as? Int == Int(action.from),output["last"] as? Int == Int(action.to),
+                      output["floor_y"] as? Double == action.floorY,output["floor_tolerance_px"] as? Double == action.size,
+                      output["max_speed_px_s"] as? Double == action.x,output["min_run_frames"] as? Int == Int(action.hold),
+                      output["drift_tolerance_px"] as? Double == action.value,output["missing_count"] as? Int == 0 else { return false }
+                return true
+            }
             if action.shape == "boneContact" || action.shape == "mutualContact" {
                 guard call.name == "inspect_bone_contact",
                       let tip = StudioActions.exactBone(action.target,in:draft),let source = StudioActions.exactBone(action.switchTo,in:draft),
@@ -2001,9 +2012,10 @@ enum AnimationAgent {
                     }
                 }
                 if matchesPlantInspection(call,output:output) {
-                    if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
+                    let status = output[literalPlantRepair?.actions.first?.shape == "gaitDrift" ? "candidate_drift_status" : "status"] as? String
+                    if plan.actions.isEmpty,status == "outside_tolerance" {
                         offered.insert("plant-before")
-                    } else if plan.actions == literalPlantRepair?.actions,output["status"] as? String == "within_tolerance" {
+                    } else if plan.actions == literalPlantRepair?.actions,status == "within_tolerance" {
                         offered.insert("plant-after")
                     }
                 }
@@ -3857,6 +3869,8 @@ enum AnimationAgent {
                     "right_drift_count":report.right.driftFrames,"left_max_drift_px":report.left.maxDrift,
                     "right_max_drift_px":report.right.maxDrift,"scope":"stage_2d_gait_candidates","read_only":true,
                     "pixel_verified":false,"physical_contact_verified":false]
+                output["candidate_drift_status"] = report.missing > 0 ? "incomplete" :
+                    report.left.driftFrames+report.right.driftFrames > 0 ? "outside_tolerance" : "within_tolerance"
                 output["left_first_drift_frame"] = report.left.firstDrift
                 output["right_first_drift_frame"] = report.right.firstDrift
                 output["left_first_fast_edge_end"] = report.left.firstFastEdgeEnd
@@ -5525,7 +5539,20 @@ enum AnimationAgent {
                 var expected = draft
                 expected.bones[index].anim.x = repaired.anim.x
                 expected.bones[index].anim.y = repaired.anim.y
-                if edit.shape == "mutualContact" {
+                if edit.shape == "gaitDrift" {
+                    guard let second = StudioActions.exactBone(edit.switchTo,in:draft),
+                          let secondHandle = second.ikTargetID,secondHandle != handle,
+                          let slot = draft.boneIndex(secondHandle),let updated = result.bone(secondHandle) else {
+                        rejectedID = id; return error("Missing second gait IK handle.")
+                    }
+                    expected.bones[slot].anim.x = updated.anim.x
+                    expected.bones[slot].anim.y = updated.anim.y
+                    guard (try? CurveStudio.verifyGaitDrift(left:tip.id,right:second.id,first:Int(edit.from),last:Int(edit.to),
+                        floorY:edit.floorY,floorTolerance:edit.size,maxSpeed:edit.x,minRun:Int(edit.hold),
+                        driftTolerance:edit.value,maxShift:edit.moveX,before:draft,after:result)) != nil else {
+                        rejectedID = id; return error("Original gait candidates, swing frames or displacement limit not preserved.")
+                    }
+                } else if edit.shape == "mutualContact" {
                     guard let second = StudioActions.exactBone(edit.switchTo,in:draft),
                           let secondHandle = second.ikTargetID,secondHandle != handle,
                           let slot = draft.boneIndex(secondHandle),let updated = result.bone(secondHandle) else {
@@ -5847,7 +5874,12 @@ enum AnimationAgent {
             if id == StudioDynamics.plant.rawValue {
                 var contact:Object = ["target":action.target,"kind":"boneTail","first":Int(action.from),
                     "last":Int(action.to),"tolerance_px":action.value]
-                if action.shape == "boneContact" || action.shape == "mutualContact" {
+                if action.shape == "gaitDrift" {
+                    receipt["verify_with_inspect_gait_candidates"] = ["left":action.target,"right":action.switchTo,
+                        "first":Int(action.from),"last":Int(action.to),"floor_y":action.floorY,
+                        "floor_tolerance_px":action.size,"max_speed_px_s":action.x,"min_run_frames":Int(action.hold),
+                        "drift_tolerance_px":action.value] as Object
+                } else if action.shape == "boneContact" || action.shape == "mutualContact" {
                     contact.removeValue(forKey:"kind"); contact["reference"] = action.switchTo
                     receipt["verify_with_inspect_bone_contact"] = contact
                 } else if action.shape == "plantGroup" || action.shape == "gripGroup" {

@@ -132,7 +132,12 @@ extension StudioDynamics {
                       a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),
                       a.switchTo.isEmpty || StudioSuite.validName(a.switchTo) else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value; c.switchTo = a.switchTo
-                if a.shape == "mutualContact" {
+                if a.shape == "gaitDrift" {
+                    guard Self.unique([a.target,a.switchTo]),abs(a.floorY) <= 1e8,
+                          (0.001...10000).contains(a.size),(0...1e6).contains(a.x),
+                          StudioSuite.integer(a.hold,2...30),(0.001...10000).contains(a.moveX) else { return nil }
+                    c.shape = a.shape; c.floorY = a.floorY; c.size = a.size; c.x = a.x; c.hold = a.hold; c.moveX = a.moveX
+                } else if a.shape == "mutualContact" {
                     guard Self.unique([a.target,a.switchTo]),(0.001...10000).contains(a.x) else { return nil }
                     c.shape = a.shape; c.x = a.x
                 } else if a.shape == "boneContact" {

@@ -55,7 +55,7 @@ enum StudioSuite {
     // Registration supplies the unshaped (legacy) defaults. Keep the decoder
     // and every discovery surface on the same per-shape exceptions.
     static let numberOverrides: [String: [String: [ActionSpec.CodingKeys]]] = [
-        "ik_plant_repair":["dualGrip":[.from,.to,.value,.x,.y,.moveX,.moveY],"mutualContact":[.from,.to,.value,.x]],
+        "ik_plant_repair":["dualGrip":[.from,.to,.value,.x,.y,.moveX,.moveY],"mutualContact":[.from,.to,.value,.x],"gaitDrift":[.from,.to,.floorY,.size,.x,.hold,.value,.moveX]],
         "support_repair":["contactSupport":[.from,.to,.x,.y,.floorY,.size,.value,.moveX,.moveY]],
         "transition_repair":["plantedRoot":[.from,.to,.value,.x,.y,.size,.moveX]],
         "source_key":["mohoEndpoint":[.from,.value]],

@@ -1335,6 +1335,115 @@ enum CurveStudio {
         return GaitReport(first:first,last:last,left:l,right:r,phases:phases)
     }
 
+    /// Correct only original, explicitly authorized geometric gait candidates.
+    /// The candidate boundaries are frozen before any handle is modified.
+    static func repairGaitDrift(left:UUID,right:UUID,first:Int,last:Int,floorY:Double,floorTolerance:Double,
+                                maxSpeed:Double,minRun:Int,driftTolerance:Double,maxShift:Double,in p:inout Project) throws -> String {
+        let before = try gaitAnalysis(left:left,right:right,first:first,last:last,floorY:floorY,
+            floorTolerance:floorTolerance,maxSpeed:maxSpeed,minRun:minRun,driftTolerance:driftTolerance,in:p)
+        guard before.missing == 0,before.left.driftFrames+before.right.driftFrames > 0,
+              (0.001...10000).contains(maxShift),
+              let l = p.bone(left),let r = p.bone(right),let lc = l.ikChain,let rc = r.ikChain,
+              let lh = l.ikTargetID,let rh = r.ikTargetID,lh != rh,lc.cuts.isEmpty,rc.cuts.isEmpty,
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
+              p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false })
+        else { throw Problem.drivenHold }
+        func lineage(_ bone:Bone) -> Set<UUID> {
+            var result:Set<UUID> = [bone.id],cursor = bone.parentID
+            while let id = cursor,result.insert(id).inserted { cursor = p.bone(id)?.parentID }
+            return result
+        }
+        let lj = Set(p.ikJoints(for:l,length:lc.count).map(\.id))
+        let rj = Set(p.ikJoints(for:r,length:rc.count).map(\.id))
+        guard lj.count == lc.count,rj.count == rc.count,lj.isDisjoint(with:lineage(r)),rj.isDisjoint(with:lineage(l))
+        else { throw Problem.drivenHold }
+        var draft = p
+        for (tip,gait) in [(l,before.left),(r,before.right)] {
+            guard let chain = tip.ikChain,let id = tip.ikTargetID,let handle = p.bone(id),
+                  handle.isIKTarget,handle.parentID == nil,handle.ikTargetID == nil,
+                  handle.ikChain == nil,handle.dynamics == nil,
+                  (first...last).allSatisfy({ abs(chain.influence.value(at:p.frameClock.seconds($0))-1) <= 1e-10 }),
+                  !p.bones.contains(where:{ $0.id != tip.id && ($0.ikHandles.contains(id) || $0.parentID == id) }),
+                  !p.layers.contains(where:{ $0.boundBoneIDs.contains(id) }) else { throw Problem.drivenHold }
+            for span in gait.candidates {
+                if Task.isCancelled { throw Problem.drivenHold }
+                let original = try contact(.boneTail(tip.id),first:span.lowerBound,last:span.upperBound,
+                                           tolerance:driftTolerance,in:p)
+                guard original.missingCount == 0 else { throw Problem.drivenHold }
+                if original.violationCount == 0 { continue }
+                guard original.maxDrift <= maxShift else { throw Problem.drivenHold }
+                // A previous repair must not have displaced this run's anchor.
+                let current = try contact(.boneTail(tip.id),first:span.lowerBound,last:span.upperBound,
+                                          tolerance:driftTolerance,in:draft)
+                guard current.anchor.distance(to:original.anchor) <= 1e-6,
+                      current.violationCount > 0 else { throw Problem.drivenHold }
+                _ = try repairPlant(tipID:tip.id,first:span.lowerBound,last:span.upperBound,
+                                    tolerance:driftTolerance,in:&draft)
+            }
+        }
+        try verifyGaitDrift(left:left,right:right,first:first,last:last,floorY:floorY,floorTolerance:floorTolerance,
+            maxSpeed:maxSpeed,minRun:minRun,driftTolerance:driftTolerance,maxShift:maxShift,before:p,after:draft)
+        p = draft
+        return String(format:"步态候选最大漂移 %.3f px 已修正；原候选区间、摆动帧与限移复检",
+                      max(before.left.maxDrift,before.right.maxDrift))
+    }
+
+    static func verifyGaitDrift(left:UUID,right:UUID,first:Int,last:Int,floorY:Double,floorTolerance:Double,
+                                maxSpeed:Double,minRun:Int,driftTolerance:Double,maxShift:Double,
+                                before p:Project,after draft:Project) throws {
+        let before = try gaitAnalysis(left:left,right:right,first:first,last:last,floorY:floorY,
+            floorTolerance:floorTolerance,maxSpeed:maxSpeed,minRun:minRun,driftTolerance:driftTolerance,in:p)
+        let after = try gaitAnalysis(left:left,right:right,first:first,last:last,floorY:floorY,
+            floorTolerance:floorTolerance,maxSpeed:maxSpeed,minRun:minRun,driftTolerance:driftTolerance,in:draft)
+        guard before.missing == 0,after.missing == 0,before.left.driftFrames+before.right.driftFrames > 0,
+              after.left.driftFrames == 0,after.right.driftFrames == 0,
+              before.left.candidates == after.left.candidates,before.right.candidates == after.right.candidates,
+              before.left.states == after.left.states,before.right.states == after.right.states,
+              (0.001...10000).contains(maxShift),let l = p.bone(left),let r = p.bone(right),
+              let lh = l.ikTargetID,let rh = r.ikTargetID,lh != rh,
+              p.duration == draft.duration,p.frameClock.numerator == draft.frameClock.numerator,
+              p.frameClock.denominator == draft.frameClock.denominator else { throw Problem.drivenHold }
+        var isolated = p
+        for id in [lh,rh] {
+            guard let i = isolated.boneIndex(id),let updated = draft.bone(id) else { throw Problem.drivenHold }
+            isolated.bones[i].anim.x = updated.anim.x; isolated.bones[i].anim.y = updated.anim.y
+        }
+        guard isolated == draft else { throw Problem.drivenHold }
+        let clock = p.frameClock,end = clock.seconds(last)
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) +
+            (end < p.duration ? [min(clock.seconds(last+1),p.duration)] : [])
+        for (tip,gait) in [(l,before.left),(r,before.right)] {
+            var anchors:[Int:Vec2] = [:]
+            for span in gait.candidates {
+                let report = try contact(.boneTail(tip.id),first:span.lowerBound,last:span.upperBound,tolerance:driftTolerance,in:p)
+                guard report.missingCount == 0 else { throw Problem.drivenHold }
+                if report.violationCount > 0 {
+                    for frame in span { anchors[frame] = report.anchor }
+                }
+            }
+            for frame in first...last {
+                if Task.isCancelled { throw Problem.drivenHold }
+                let time = clock.seconds(frame)
+                let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+                guard !old.inactiveBoneIDs.contains(tip.id),!new.inactiveBoneIDs.contains(tip.id),
+                      old.boneWorld[tip.id] != nil,new.boneWorld[tip.id] != nil else { throw Problem.drivenHold }
+                let a = old.boneTail(tip),b = new.boneTail(tip)
+                if let anchor = anchors[frame] {
+                    guard b.distance(to:anchor) <= driftTolerance,b.distance(to:a) <= maxShift+1e-6 else { throw Problem.drivenHold }
+                } else {
+                    guard a.distance(to:b) <= 1e-6 else { throw Problem.drivenHold }
+                }
+            }
+            for time in guards {
+                let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+                guard !old.inactiveBoneIDs.contains(tip.id),!new.inactiveBoneIDs.contains(tip.id),
+                      old.boneWorld[tip.id] != nil,new.boneWorld[tip.id] != nil,
+                      old.boneTail(tip).distance(to:new.boneTail(tip)) <= 1e-6 else { throw Problem.drivenHold }
+            }
+        }
+    }
+
     struct SupportSchedule {
         let left:ClosedRange<Int>
         let right:ClosedRange<Int>
