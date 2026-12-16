@@ -2082,16 +2082,24 @@ enum FilmShotPictureAudit {
                 if let solid = allSolids[first], allSolids[first..<end].allSatisfy({ $0 == solid }) {
                     findings.append(.init(shot:i+1,first:first,last:end-1,kind:solid,sampled:false))
                 } else {
-                    // Keep each reported range exact and do not cross a cut.
-                    // Edge fades can be intentional, so report only interior
-                    // solid runs bracketed immediately by detailed frames.
+                    // A contiguous blackout/whiteout may change colour
+                    // before returning to detail. First identify the entire
+                    // interior solid span, then emit exact per-kind runs.
+                    // Never treat the two colours as each other's evidence
+                    // of a return to detail, and never cross a cut or flag an
+                    // ambiguous edge fade.
                     var cursor = first
                     while cursor < end {
-                        guard let solid = allSolids[cursor] else { cursor += 1; continue }
+                        guard allSolids[cursor] != nil else { cursor += 1; continue }
                         let start = cursor
-                        repeat { cursor += 1 } while cursor < end && allSolids[cursor] == solid
-                        if start > first, cursor < end, allSolids[start-1] == nil, allSolids[cursor] == nil {
-                            findings.append(.init(shot:i+1,first:start,last:cursor-1,kind:solid,sampled:false))
+                        repeat { cursor += 1 } while cursor < end && allSolids[cursor] != nil
+                        guard start > first, cursor < end else { continue }
+                        var run = start
+                        while run < cursor {
+                            guard let solid = allSolids[run] else { break }
+                            let begin = run
+                            repeat { run += 1 } while run < cursor && allSolids[run] == solid
+                            findings.append(.init(shot:i+1,first:begin,last:run-1,kind:solid,sampled:false))
                         }
                     }
                 }

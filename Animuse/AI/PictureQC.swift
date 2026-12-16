@@ -117,6 +117,28 @@ enum PictureQC {
         return Delta(mean:Double(sum)/(pixels*255),changed:Double(changed)/pixels)
     }
 
+    /// Count the SAME pixels changing strongly both ways and returning
+    /// close to their original values. A small transient may be invisible
+    /// to a whole-frame mean; the area floor avoids isolated noise.
+    /// Deliberate blinks may qualify: this is a candidate for review.
+    private static func localizedFlash(_ before: [UInt8], _ middle: [UInt8], _ after: [UInt8]) -> Bool {
+        let minimum = max(1, (before.count / 4 + 199) / 200)
+        var returned = 0
+        for i in stride(from: 0, to: before.count, by: 4) {
+            var enter = 0, leave = 0, residual = 0
+            for c in i..<(i+4) {
+                enter = max(enter, abs(Int(before[c]) - Int(middle[c])))
+                leave = max(leave, abs(Int(middle[c]) - Int(after[c])))
+                residual = max(residual, abs(Int(before[c]) - Int(after[c])))
+            }
+            if enter >= 64 && leave >= 64 && residual <= 12 {
+                returned += 1
+                if returned >= minimum { return true }
+            }
+        }
+        return false
+    }
+
     private static func solid(_ p: [UInt8]) -> (Kind, Int)? {
         var clear = 0, black = 0, white = 0
         var i = 0
@@ -144,6 +166,8 @@ enum PictureQC {
         var previousSolid: Kind?, start = w.first, maxStill = 0
         var spans: [Finding] = [], events: [Finding] = []
         var jumps: [Int:Int] = [:], peak = 0
+        var priorDelta: Delta?
+        var lastLocalizedFlash: Int?
         func closeHold(_ end: Int) {
             if anchor != nil && end - start + 1 >= hold {
                 events.append(Finding(kind:.still,first:start,last:end,value:maxStill))
@@ -175,7 +199,15 @@ enum PictureQC {
                         jumps[index-1] = nil
                         events.append(Finding(kind:.flash,first:index-1,last:index-1,value:min(prior,d.units)))
                     } else { jumps[index] = d.units }
+                } else if let before, let prior = priorDelta, !prior.large,
+                          prior.changed >= 0.005, d.changed >= 0.005,
+                          lastLocalizedFlash != index-2,
+                          localizedFlash(before,previous,image) {
+                    events.append(Finding(kind:.flash,first:index-1,last:index-1,value:min(prior.units,d.units)))
+                    lastLocalizedFlash = index-1
                 }
+                // A three-frame candidate must not straddle a declared cut.
+                priorDelta = cut ? nil : d
                 if cut || flat != nil || previousSolid != nil || !d.still { closeHold(index-1) }
                 else if let first = anchor {
                     // No accidental 'still' across a slow, cumulative fade.

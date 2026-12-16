@@ -73,6 +73,26 @@ extension StudioChatTests {
             return image
         }
         check(moving.findings.isEmpty,"QC small moving subject is not a frozen shot")
+
+        // A 1% local transient is invisible to the whole-frame 28% threshold.
+        let patch = PictureQC.Window(first:0,last:2,cuts:[],width:40,height:40,rate:24)
+        var base = Array(repeating:UInt8(100),count:40*40*4)
+        for i in stride(from:3,to:base.count,by:4) { base[i] = 255 }
+        var flash = base
+        for i in 0..<16 { flash[i*4] = 240 }
+        let local = try PictureQC.measure(patch) { $0 == 1 ? flash : base }
+        check(local.findings.map(\.kind) == [.flash] && local.findings.first?.first == 1 &&
+              local.findings.first?.last == 1 && local.peakChange < 280,"QC detects a local flash from actual pixels")
+        let persistent = try PictureQC.measure(patch) { $0 == 0 ? base : flash }
+        check(persistent.findings.isEmpty,"QC persistent local change is not a flash")
+        var noise = base; noise[0] = 240
+        let noisyPixel = try PictureQC.measure(patch) { $0 == 1 ? noise : base }
+        check(noisyPixel.findings.isEmpty,"QC rejects isolated one-pixel noise")
+        for cut in [1,2] {
+            let split = PictureQC.Window(first:0,last:2,cuts:[cut],width:40,height:40,rate:24)
+            let report = try PictureQC.measure(split) { $0 == 1 ? flash : base }
+            check(!report.findings.contains(where:{$0.kind == .flash}),"QC local flash cannot cross planned cut")
+        }
     }
 
     @MainActor static func pictureQCProof(session:URLSession) async throws {

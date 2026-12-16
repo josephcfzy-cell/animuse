@@ -9,7 +9,7 @@ extension FilmAgentTests {
         _ = try FilmAgentMedia.command([
             "ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=1920x1080:rate=24",
             "-frames:v","96","-an","-vf",
-            "drawbox=c=black:t=fill:enable='eq(n,0)+eq(n,12)+eq(n,95)',drawbox=c=white:t=fill:enable='between(n,59,61)'",
+            "drawbox=c=black:t=fill:enable='eq(n,0)+eq(n,12)+eq(n,20)+eq(n,47)+eq(n,95)',drawbox=c=white:t=fill:enable='between(n,21,22)+eq(n,48)+between(n,59,61)'",
             "-c:v","libx264","-preset","ultrafast","-threads","2","-pix_fmt","yuv420p",url.path
         ])
         let starts = [0,48,96]
@@ -19,10 +19,12 @@ extension FilmAgentTests {
         let actual = try await FilmAgentMedia.verify(url,duration:4,audio:false,starts:starts)
         check(actual == [
             .init(shot:1,first:12,last:12,kind:.black,sampled:false),
+            .init(shot:1,first:20,last:20,kind:.black,sampled:false),
+            .init(shot:1,first:21,last:22,kind:.white,sampled:false),
             .init(shot:2,first:59,last:61,kind:.white,sampled:false)
-        ],"decoded MP4 detects interior one- and three-frame flashes without flagging editorial edge fades: \(actual)")
+        ],"decoded MP4 detects interior one- and three-frame flashes and adjacent mixed solids without flagging editorial edge fades or crossing cuts: \(actual)")
         check(actual.first?.label.contains("逐帧近黑") == true,"label distinguishes exact frames from static sampling")
-        print("PASS decoded 1080p media: black at F12 and white at F59–61, omitted by sparse checking; excluded edge fades")
+        print("PASS decoded 1080p media: black at F12, mixed black/white F20–22 and white F59–61; excluded edge fades and cut boundary F47–48")
         try await motionHoldChecks()
     }
 
