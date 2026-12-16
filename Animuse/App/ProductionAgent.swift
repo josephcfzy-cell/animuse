@@ -50,6 +50,7 @@ struct DirectorRequest: Identifiable {
     /// Agent route. Until then the prefix never grants automatic export.
     static func agentFilmBrief(_ text:String) -> String? {
         guard let goal = explicitAgentGoal(text), routesUnprefixed(goal) else { return nil }
+        if FilmAgentStory.ShotTiming.claims(goal) { return goal }
         let brief = withoutLocalPrefix(FilmAgentStory.routingBrief(goal)).lowercased()
         guard !["怎么", "如何", "教程", "取消制作", "别做", "别生成", "不要做", "不要生成", "不要制作",
                 "不想做", "不需要制作", "上传到", "分享给", "对外发布", "how to ", "how do i ",
@@ -195,6 +196,9 @@ struct DirectorBoard: Codable, Equatable {
     var setting:String
     var cast:[Role]
     var shots:[Shot]
+    // Only the local user timing parser assigns this. Old saved boards and
+    // ordinary relative-weight boards omit the optional field.
+    var lockedShotFrames: [Int]? = nil
 
     static let lenses = ["全景","推进","双人","主角","对手","中间角色","拉远"]
 
@@ -281,6 +285,12 @@ struct DirectorBoard: Codable, Equatable {
         guard valid(title,48), Self.settings.contains(setting), (1...3).contains(cast.count),
               Set(cast.map(\.name)).count == cast.count, cast.allSatisfy({ valid($0.name,22) && valid($0.design,180) }),
               (3...(FilmAgentStory.storyBody(brief) == nil ? 8 : 24)).contains(shots.count) else { throw DirectionFailure("片名、场景、角色或镜头数不合规，请重新规划。") }
+        if let locked = lockedShotFrames {
+            guard locked.count == shots.count,locked.allSatisfy({ (24...1440).contains($0) }),
+                  (144...1440).contains(locked.reduce(0,+)) else {
+                throw DirectionFailure("锁定镜头帧数不合规。")
+            }
+        }
         let names = cast.map(\.name).joined(separator:" ").lowercased()
         let input = brief.lowercased()
         if (input.contains("武松") && !names.contains("武松")) ||
@@ -369,6 +379,15 @@ struct DirectorBoard: Codable, Equatable {
     }
 
     func cuts(_ seconds:Int) -> [Range<Int>] {
+        if let locked = lockedShotFrames,locked.count == shots.count,
+           locked.allSatisfy({ (24...1440).contains($0) }),
+           (6...60).contains(seconds),locked.reduce(0,+) == seconds*24 {
+            var cursor = 0
+            return locked.map { count in
+                defer { cursor += count }
+                return cursor..<(cursor+count)
+            }
+        }
         let sum = shots.reduce(0) { $0+$1.weight }
         let spare = seconds*24 - shots.count*12
         var cursor = 0, used = 0
@@ -427,7 +446,10 @@ struct DirectorService {
                 }
                 var value = try JSONDecoder().decode(T.self,from:Data(raw[a...b].utf8))
                 var corrected: [Int] = []
-                if let board = value as? DirectorBoard {
+                if var board = value as? DirectorBoard {
+                    // A provider may suggest relative weights, never a locked
+                    // delivery clock. Only the user's parsed header can set it.
+                    board.lockedShotFrames = nil
                     let placement = board.spacingForGeneration()
                     if let adjusted = placement.board as? T {
                         value = adjusted

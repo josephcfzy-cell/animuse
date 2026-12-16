@@ -9,7 +9,55 @@ enum FilmAgentStory {
         var scenic = false
     }
 
+    /// A user-owned shot clock, separate from the prose sent to the director.
+    /// Integer seconds are deliberate: the existing delivery clock is 24 fps.
+    struct ShotTiming {
+        let seconds: [Int]
+        var total: Int { seconds.reduce(0,+) }
+
+        private static let prefix = #"^(?:剧情成片|故事成片)[（(]镜头时长\s*[：:=]"#
+        static func claims(_ raw:String) -> Bool {
+            DirectorRequest.withoutLocalPrefix(raw).range(of:prefix,options:.regularExpression) != nil
+        }
+
+        static func fields(_ raw:String) -> (durations:String,body:String)? {
+            let text = DirectorRequest.withoutLocalPrefix(raw)
+            let pattern = prefix + #"([^）)\r\n]{1,160})[）)]\s*[:：]"#
+            guard let re = try? NSRegularExpression(pattern:pattern),
+                  let m = re.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),
+                  let header = Range(m.range,in:text),let values = Range(m.range(at:1),in:text)
+            else { return nil }
+            return (String(text[values]),String(text[header.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines))
+        }
+
+        static func parse(_ raw:String) throws -> Self? {
+            guard claims(raw) else { return nil }
+            let problem = DirectionFailure("逐镜时长格式：剧情成片（镜头时长：3、4、5秒）：三句剧情。每镜整秒 1–60，3–24 镜，总长 6–60 秒。")
+            guard let fields = fields(raw),fields.durations.hasSuffix("秒") else { throw problem }
+            let parts = fields.durations.dropLast().components(separatedBy:CharacterSet(charactersIn:"、,，"))
+            let values = parts.compactMap { token -> Int? in
+                let s = token.trimmingCharacters(in:.whitespaces)
+                guard s.range(of:#"^[1-9][0-9]?$"#,options:.regularExpression) != nil,
+                      let value = Int(s),(1...60).contains(value) else { return nil }
+                return value
+            }
+            guard (3...24).contains(parts.count), values.count == parts.count,
+                  (6...60).contains(values.reduce(0,+)) else { throw problem }
+            return Self(seconds:values)
+        }
+
+        func apply(_ source:DirectorBoard) throws -> DirectorBoard {
+            guard source.shots.count == seconds.count else {
+                throw DirectionFailure("逐镜时长数量与分镜不一致，不能增删镜头或自动改时长。")
+            }
+            var board = source
+            board.lockedShotFrames = seconds.map { $0*24 }
+            return board
+        }
+    }
+
     static func length(_ request: DirectorRequest) -> Int {
+        if let timing = try? ShotTiming.parse(request.brief) { return timing.total }
         let text = routingBrief(request.brief).lowercased()
         let maximum = storyBody(request.brief) == nil ? 30 : 60
         if let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {
@@ -403,6 +451,14 @@ enum FilmAgentStory {
         }
 
         static func parse(_ text: String) throws -> Self {
+            if let timing = try FilmAgentStory.ShotTiming.parse(text) {
+                guard let body = FilmAgentStory.storyBody(text) else { throw cueExample }
+                let plan = try paragraph(body)
+                guard plan.beatCount == timing.seconds.count else {
+                    throw DirectionFailure("逐镜时长必须与剧情句数一一对应（至少三句），不会补镜或调整时长。")
+                }
+                return plan
+            }
             if let body = FilmAgentStory.storyBody(text) { return try paragraph(body) }
             if let start = timedStart(text) { return try timed(text,first:start) }
             let example = DirectionFailure("请只写一句带引号的台词，例如「小米旁白：“一路有光。”」或「主角台词：“出发！”」。")
@@ -701,6 +757,7 @@ enum FilmAgentStory {
     /// story action. Keep ordinary editor commands and quoted dialogue separate.
     static func storyBody(_ raw:String) -> String? {
         let text = DirectorRequest.withoutLocalPrefix(raw)
+        if ShotTiming.claims(raw) { return ShotTiming.fields(raw)?.body ?? "" }
         for prefix in ["剧情成片：","剧情成片:","故事成片：","故事成片:"] where text.hasPrefix(prefix) {
             return String(text.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
         }

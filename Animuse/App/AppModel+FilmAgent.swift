@@ -578,6 +578,7 @@ extension AppModel {
                   Set(assets.actorIDs).count == assets.actorIDs.count else {
                 throw DirectionFailure("请写一句不超过 4800 字节的故事，最多附三位不同的演员。")
             }
+            let shotTiming = try FilmAgentStory.ShotTiming.parse(raw)
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
             let duck = FilmAgentStory.storyBody(voicePlan.story) == nil ? (voicePlan.story,false) :
                 FilmDialogueMix.directive(voicePlan.story)
@@ -611,6 +612,10 @@ extension AppModel {
             let history = usesCloud && assets.basketID == nil && assets.source == nil &&
                 assets.actorIDs.isEmpty && !assets.hasBackdrop ? taskDestination(.cloud) : nil
             let seconds = FilmAgentStory.length(request)
+            if let shotTiming {
+                guard shotTiming.total == seconds else { throw DirectionFailure("锁定镜头时长与片长不一致。") }
+                update("锁定逐镜时长",0.025,"\(shotTiming.seconds.count) 镜 · \(seconds) 秒 · 24 fps")
+            }
             var slots = voicePlan.speakingBeats.isEmpty ? try voicePlan.slots(seconds:seconds) : []
             let hasSpeech = spoken != nil || !voicePlan.cues.isEmpty
             let paragraph = FilmAgentStory.storyBody(brief) != nil
@@ -706,7 +711,8 @@ extension AppModel {
                 if !assets.actorIDs.isEmpty {
                     instruction += "\nFirst \(assets.actorIDs.count) actors use on-device artwork. Include at least that many actors in the order described; do not request files."
                 }
-                func validate(_ board: DirectorBoard) throws {
+                func validate(_ candidate: DirectorBoard) throws {
+                    let board = try shotTiming?.apply(candidate) ?? candidate
                     _ = try board.checked(brief:brief)
                     if paragraph {
                         let places = try FilmAgentStory.locations(brief,board:board)
@@ -731,8 +737,9 @@ extension AppModel {
                     try validate(board)
                     trace.step("对话续画 · 复用分镜 + \(resume.drawings.count) 位原画 · 待绘 \(resume.remaining) 位")
                 } else {
-                    board = try await client.ask(DirectorBoard.self,system:instruction,
+                    let candidate = try await client.ask(DirectorBoard.self,system:instruction,
                         input:taskReference(history) + "\(seconds)秒 · " + ShortFilmPrompt.user(brief:brief),validate:validate)
+                    board = try shotTiming?.apply(candidate) ?? candidate
                 }
                 try check()
                 slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
@@ -840,6 +847,7 @@ extension AppModel {
                 } else {
                     update("本地编排镜头",0.08,"已读取创意 · \(seconds) 秒")
                     script = try FilmAgentStory.local(brief,actorIDs:assets.actorIDs,hasBackdrop:assets.hasBackdrop)
+                    if let shotTiming { script.board = try shotTiming.apply(script.board) }
                     origin = "本地编排"
                 }
                 update("布置场景与演员",0.25,"\(origin) · \(script.board.shots.count) 镜")

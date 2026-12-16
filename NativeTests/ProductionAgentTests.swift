@@ -58,6 +58,36 @@ final class ProductionAgentTests:XCTestCase {
         XCTAssertFalse(DirectorRequest.requestsPreviewOnly("制作一段动画视频，包含分镜变化"))
     }
 
+    func testLockedStoryShotTiming() throws {
+        let raw = "剧情成片（镜头时长：3、4、5秒）：小兔向右走。小兔说：“等我10秒！”。小兔挥手。"
+        let timing = try XCTUnwrap(FilmAgentStory.ShotTiming.parse(raw))
+        XCTAssertEqual(timing.seconds,[3,4,5])
+        XCTAssertEqual(FilmAgentStory.length(DirectorRequest(brief:raw)),12)
+        XCTAssertTrue(DirectorRequest.routes(raw))
+        XCTAssertEqual(DirectorRequest.agentFilmBrief("Agent："+raw),raw)
+        let voice = try FilmAgentStory.VoicePlan.parse(raw)
+        XCTAssertEqual(voice.beatCount,3)
+        XCTAssertEqual(voice.cues.first?.text,"等我10秒！")
+        let script = try FilmAgentStory.local(voice.story,actorIDs:[],hasBackdrop:false)
+        let board = try timing.apply(script.board)
+        let paced = voice.paced(board)
+        XCTAssertEqual(paced.cuts(12),[0..<72,72..<168,168..<288])
+        XCTAssertEqual(try voice.scheduled(for:paced,seconds:12).cues.first?.startFrame,72)
+        let mix = try paced.music(12)
+        XCTAssertEqual(mix.clips.dropFirst().map { $0.score?.frames },[144000,192000,240000])
+        let project = try DirectorStage.compile(paced,brief:voice.story,seconds:12,sources:script.sources,original:Project())
+        XCTAssertEqual(project.markersList.map(\.time),[0,3,7])
+        let restored = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(paced))
+        XCTAssertEqual(restored.cuts(12),paced.cuts(12))
+        for durations in ["3、4秒","0、4、5秒","3、4、60秒","3.5、4、5秒","3、、5秒","3、4、5"] {
+            let malformed = "剧情成片（镜头时长："+durations+"）：小兔走。小兔点头。小兔挥手。"
+            XCTAssertTrue(DirectorRequest.routes(malformed))
+            XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse(malformed))
+        }
+        XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse("剧情成片（镜头时长：3、4、5秒）：小兔走。小兔挥手。"))
+        XCTAssertThrowsError(try timing.apply(DirectorBoard.legend))
+    }
+
     func testLegendAndCuts() throws {
         let b = DirectorBoard.legend
         for seconds in 6...30 {
