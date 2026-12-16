@@ -664,13 +664,14 @@ extension AppModel {
 enum AnimationAgent {
     // Finite differences on consecutive native stage coordinates. Missing
     // samples break the derivative chain; never bridge inactive frames.
-    static func motionMetrics(_ points: [[Double]?], rate: Double, firstFrame: Int = 0) -> Object? {
+    static func motionMetrics(_ points: [[Double]?], rate: Double, firstFrame: Int = 0, speedLimit: Double? = nil, accelerationLimit: Double? = nil) -> Object? {
         guard rate.isFinite, rate > 0, points.count <= 8,
               firstFrame >= 0, firstFrame <= Int.max-8 else { return nil }
         var previous: [Double]?, velocity: [Double]?
         var speedMax = 0.0, accelerationMax = 0.0, distance = 0.0
         var steps = 0, accelerations = 0
         var speedFrame: Int?, accelerationFrame: Int?
+        var speedViolations = [Int](), accelerationViolations = [Int]()
         for (offset, point) in points.enumerated() {
             guard let point else { previous = nil; velocity = nil; continue }
             guard point.count == 2, point.allSatisfy(\.isFinite) else { return nil }
@@ -679,12 +680,14 @@ enum AnimationAgent {
                 let v = [dx*rate,dy*rate]
                 let speed = hypot(v[0],v[1])
                 guard speed.isFinite else { return nil }
+                if let speedLimit, speed > speedLimit { speedViolations.append(firstFrame+offset) }
                 distance += hypot(dx,dy)
                 if speedFrame == nil || speed > speedMax { speedMax = speed; speedFrame = firstFrame+offset }
                 steps += 1
                 if let velocity {
                     let acceleration = hypot((v[0]-velocity[0])*rate,(v[1]-velocity[1])*rate)
                     guard acceleration.isFinite else { return nil }
+                    if let accelerationLimit, acceleration > accelerationLimit { accelerationViolations.append(firstFrame+offset) }
                     if accelerationFrame == nil || acceleration > accelerationMax {
                         accelerationMax = acceleration; accelerationFrame = firstFrame+offset
                     }
@@ -702,6 +705,8 @@ enum AnimationAgent {
         if let accelerationFrame {
             result["max_acceleration"] = accelerationMax; result["max_acceleration_end_frame"] = accelerationFrame
         }
+        if speedLimit != nil { result["speed_violation_end_frames"] = speedViolations }
+        if accelerationLimit != nil { result["acceleration_violation_end_frames"] = accelerationViolations }
         return result
     }
     static func motionAssessment(_ metrics:Object,count:Int,speedLimit:Double,accelerationLimit:Double) -> Object {
@@ -3136,7 +3141,10 @@ enum AnimationAgent {
                     return error("Bone motion metrics are not finite.")
                 }
                 if limits {
-                    let metrics = endpoint == "head" ? headMetrics : tailMetrics
+                    guard let metrics = AnimationAgent.motionMetrics(rows.map { $0[endpoint] as? [Double] },
+                        rate:clock.rate,firstFrame:first,speedLimit:speedLimit,accelerationLimit:accelerationLimit) else {
+                        return error("Motion limit evidence is not finite.")
+                    }
                     return ["ok":true,"id":bone.id.uuidString,"endpoint":endpoint,"first_frame":first,"count":count,
                             "speed_limit":speedLimit,"acceleration_limit":accelerationLimit,"metrics":metrics,
                             "assessment":AnimationAgent.motionAssessment(metrics,count:count,speedLimit:speedLimit,accelerationLimit:accelerationLimit),

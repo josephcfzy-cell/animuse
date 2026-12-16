@@ -178,3 +178,5 @@ Bone motion inspection also reports head/tail traveled distance, peak speed and 
 Motion peak diagnostics include absolute zero-based end-frame addresses: speed spans the preceding frame and acceleration spans the preceding two frames. Equal peaks select the earliest valid sample. Zero motion retains a valid address; missing samples do not. Nonfinite derivatives are rejected before aggregation.
 
 `inspect_bone_motion_limits` compares one evaluated endpoint against explicit positive finite speed and acceleration limits over 3–8 frames. Reports outside limits for observed violations, within limits only for a complete derivative window, otherwise insufficient evidence. Peak frame addresses are in metrics. It does not choose artistic thresholds or repair keys.
+
+Motion limit receipts now enumerate every violating speed and acceleration end-frame in the sampled window, not only the peak. Speed intervals span one preceding frame, acceleration intervals span two; inactive gaps never generate violations. Equality remains within the explicit limit.
