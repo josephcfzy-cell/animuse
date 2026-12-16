@@ -677,12 +677,22 @@ extension AppModel {
                         .replacingOccurrences(of:"Keep a consistent location.",with:"Keep actor designs and screen direction consistent across scene changes.")
                     instruction += "\nOne shot per story sentence, exactly \(max(3,voicePlan.beatCount)) shots. For one sentence add establishing and closing shots. For two sentences add a closing shot. 开口 means a local speech cue. Frame the indicated speaker. Preserve each speaker's exact name without acting directions: 林舟担心地开口 means actor 林舟."
                 }
+                let matchingAction = FilmActionMatch.hasRequest(brief)
+                if matchingAction {
+                    instruction += "\n动作接切 matches the preceding shot's same named actor and stationary gesture. For those two adjacent shots keep that actor's end x unchanged. Use the same moves token: 挥手, 点头, 摇头 or 鞠躬. Preserve the requested lens. Do not invent any new JSON fields."
+                }
                 if !assets.actorIDs.isEmpty {
                     instruction += "\nFirst \(assets.actorIDs.count) actors use on-device artwork. Include at least that many actors in the order described; do not request files."
                 }
                 func validate(_ board: DirectorBoard) throws {
                     _ = try board.checked(brief:brief)
-                    if paragraph { _ = try FilmAgentStory.locations(brief,board:board) }
+                    if paragraph {
+                        let places = try FilmAgentStory.locations(brief,board:board)
+                        if matchingAction {
+                            let staging = try FilmSceneContinuity.plan(board,brief:brief,places:places)
+                            _ = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:staging)
+                        }
+                    }
                     _ = try voicePlan.scheduled(for:board,seconds:seconds)
                     let expected = Set(FilmAgentStory.cast(brief))
                     let described = board.cast.map { $0.name + " " + $0.design }.joined(separator:" ")
@@ -842,6 +852,12 @@ extension AppModel {
                 }
                 returned = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
             } else { returned = [] }
+            let actionMatches: [FilmActionMatch.Pair]
+            if FilmActionMatch.hasRequest(brief) {
+                guard !script.scenic, deviceDraft == nil else { throw DirectionFailure("动作接切需要可编辑的分镜演员。") }
+                let blocking = returned.isEmpty ? try FilmSceneContinuity.plan(board,brief:brief,places:locations) : returned
+                actionMatches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
+            } else { actionMatches = [] }
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
@@ -853,6 +869,9 @@ extension AppModel {
                     filmAgent.steps.append("镜 \(i+1) · 接回镜 \(previous+1) 的场景站位\(camera)")
                 }
                 if visit.limited { filmAgent.steps.append("镜 \(i+1) · 按场地余量缩短位移，保留演员间距") }
+            }
+            for match in actionMatches {
+                filmAgent.steps.append("镜 \(match.incoming)→\(match.incoming+1) · \(board.cast[match.actor].name) · \(match.gesture.rawValue)动作接切")
             }
             if !assets.hasBackdrop, FilmAgentStory.cinematicSet(brief),
                film.layers.contains(where:{ $0.tags.contains("cinema-harbor") && $0.tags.contains("harbor-ferry") }) {

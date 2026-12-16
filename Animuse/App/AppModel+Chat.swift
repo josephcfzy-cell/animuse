@@ -281,6 +281,28 @@ extension AppModel {
             }
         }
 
+        // Exact dry-take IDs/timing rows are local authoring data. Claim bad
+        // syntax as well, before the Agent, generic model or project context.
+        if StudioVisemeTake.claims(stepInspection) {
+            answered = true
+            func reply(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message) }
+            }
+            if stepInspection == "检查干声口型" { reply(StudioVisemeTake.inspect(project)); return }
+            guard !portableMediaConflict, !inputActive, !baking, !filmAgent.isRunning,
+                  fileDeskSession.active == nil else {
+                reply("请先完成当前录音、制作或导出。"); return
+            }
+            do {
+                let edit = try StudioVisemeTake(stepInspection).prepare(project)
+                guard let review = StudioReview(edit,original:project,epoch:epoch,revision:version,request:"导入干声口型",
+                                                at:playhead,inChat:inChat,wasPlaying:isPlaying)
+                else { throw StudioVisemeTake.Problem.review }
+                pause(); pendingStudioReview = review
+            } catch { reply(error.localizedDescription) }
+            return
+        }
+
         let agentGoal = AnimationAgent.goal(text)
         let agentFilm = agentGoal.map { StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) } == true
             ? nil : DirectorRequest.agentFilmBrief(text)
@@ -873,7 +895,7 @@ extension AppModel {
         // editing a cue must not start playback on a previously silent device.
         let quietEdit = review.plan.actions.contains {
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
-                $0.preset == StudioDynamics.holdFrames.rawValue
+                $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id
         }
         scrub(to: quietEdit ? review.initialTime : min(review.at,result.duration))
         if review.wasPlaying || (review.inChat && !quietEdit) { play() }

@@ -201,6 +201,12 @@ enum StudioChatTests {
 
     static func main() async throws {
         #if ANIMUSE_CONTROLLER_HOST
+        if ProcessInfo.processInfo.environment["ANIMUSE_VISEME_TAKE_ONLY"] == "1" {
+            try await visemeTakeChat()
+            precondition(failures.isEmpty,failures.joined(separator:"\n"))
+            return
+        }
+        try await visemeTakeChat()
         try await tailCycle()
         try await liveRigAtomicChat()
         try await liveRigCreationChat()

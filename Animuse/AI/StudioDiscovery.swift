@@ -504,6 +504,7 @@ enum StudioDiscovery {
             复制当前工程、在新窗口打开工程副本、打包当前工程、备份工程到 iCloud、恢复工程包副本
             保存导出副本、分享导出结果、取消当前导出
             检查工程负载、检查渲染缓存、生成批渲染清单 2到7帧 有声
+            检查干声口型；导入干声口型 口型层名｜片段 UUID｜2400-4400:0,4400-8400:2（本机预演，48 kHz 原声时间码，不重新配音）
             \(StudioPerformance.examples)
             \(StudioInk.examples)
             \(StudioEditorial.examples)

@@ -37,6 +37,7 @@ EXTRA = (
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testShotReverseShotUsesNamedSpeakerAndEstablishesAxis",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCinematicHarborReturnsToTheSameEditableSet",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSceneRecallMatchesPreviousVisitThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testActionMatchKeepsOneGestureAcrossACutThroughSendChat",
     "AnimuseNativeTests/AutoRig28AcceptanceTests/testChatCanSplitTwoActorsBeforeAnyInspectorAction",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",

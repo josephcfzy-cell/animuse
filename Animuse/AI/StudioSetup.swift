@@ -475,6 +475,14 @@ extension StudioActions {
         }
     }
 
+    /// The exact project/group painter order operation. Do not conflate it
+    /// with absolute plane depth, camera perspective or focal distance.
+    static func isPlaneOrder(_ a:ActionSpec) -> Bool {
+        a.preset == "multiplane" && (a.target.isEmpty
+            ? ["distance","depth"].contains(a.shape)
+            : ["authored","depth","distance","inherit"].contains(a.shape))
+    }
+
     static func plane(_ a: ActionSpec, in p: inout Project) -> String {
         guard a.start == 0 else { return "bad static setting" }
         var draft = p

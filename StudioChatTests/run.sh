@@ -13,7 +13,7 @@ while IFS= read -r -d '' source; do sources+=("$source"); done < <(
 # Exercise the actual director routing, data validation and timeline on the CPU.
 # Exclude only the Apple network adapter, which FilmPlannerTests supplies separately.
 sed '/^struct DirectorService {/,$d' Animuse/App/ProductionAgent.swift > "$scratch/DirectorHost.swift"
-sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift Animuse/App/FilmSceneContinuity.swift)
+sources+=("$scratch/DirectorHost.swift" Animuse/App/DirectorArt.swift Animuse/App/DirectorStage.swift Animuse/App/FilmAgentStory.swift Animuse/App/FilmSceneContinuity.swift Animuse/App/FilmActionMatch.swift)
 # Platform-independent host: preserve the exact production controllers and
 # recipe declarations while recording requests instead of touching Apple APIs.
 awk 'BEGIN {print "import Foundation"} /^import / {next} /^    \/\/ MARK: Settings sheet/ {print "}"; exit} {print}'   Animuse/App/AppModel+Chat.swift > "$scratch/ChatMethods.swift"
@@ -44,7 +44,7 @@ awk 'BEGIN {print "import Foundation"} /^import / {next} /^final class Exporter/
   sed -n '/^    func addMarkerAtPlayhead(/,/^    }/p' Animuse/App/AppModel+Tools.swift
   echo '}'
 } > "$scratch/EditorMethods.swift"
-sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift StudioChatTests/Desk.swift)
+sources+=("$scratch/EditorMethods.swift" Animuse/App/AppModel+EditorDesk.swift StudioChatTests/Desk.swift StudioChatTests/VisemeTake.swift)
 sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Animuse/App/AppModel+FileDesk.swift StudioChatTests/FileDesk.swift)
 sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift StudioChatTests/LiveRigAtomic.swift StudioChatTests/LiveRigCreation.swift StudioChatTests/LiveRigBoneChat.swift)
 sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"

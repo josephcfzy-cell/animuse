@@ -73,6 +73,10 @@ enum StudioInventory {
            CompositeMaskGraph.hasBlurDriver(p), !CompositeMaskGraph.sources(in:p.layers).isEmpty {
             result.append("组合成蒙版使用智能骨虚化：逐采样求值，可回到清晰。基础值 \(lens.aperture)；用「检查智能骨」核对播放头合成值。")
         }
+        if CompositeMaskGraph.usesSampledPupil(p),
+           p.camera.multiplane?.trueDistanceSort == true || p.layers.contains(where:{ $0.childPlaneOrder == .distance }) {
+            result.append("真实距离排序按每条入瞳光线到图层原点的距离重新计算，只在各自组内比较。画布为中心眼近似；本次未渲染。")
+        }
         if let e = p.camera.exposure {
             result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀") · \(e.scanTitle)")
         } else { result.append("摄影快门与颗粒已关闭。") }

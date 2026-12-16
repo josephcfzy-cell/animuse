@@ -83,4 +83,4 @@ FRAME_OPTIMIZATION=-Onone bash Tools/FrameRender/build.sh "$root/mono"
 python3 ProjectedMatteTests/pupil_order_pixels.py "$root/models" "$root/stereo" "$root/readback" "$root/mono"
 ```
 
-两个不同深度及原点的红／蓝平面在同一隔离组内竞争绘制顺序。命名的父组受两级隐藏蒙版裁切，光圈与画面位置在快门时段内变化。记录真实立体 TIFF，交叉检查平行与针孔、组内与相机全局规则；另编码真实中心眼 H.264 MP4。独立按每眼的物理光线原点、现场真实时刻及两级矩形覆盖计算线性 RGB 积分。错眼、静止时刻、固定中心眼顺序和仅按 Z 排序都不能重现屏幕颜色。Apple 验收 `testPupilDistanceOrderRecomputesForEveryEyeInMetal` 另行执行。
+两个不同深度及原点的红／蓝平面在同一隔离组内竞争绘制顺序。命名的父组受两级隐藏蒙版裁切，光圈与画面位置在快门时段内变化。记录真实立体 TIFF，交叉检查平行与针孔、组内与相机全局规则；另编码真实中心眼 H.264 MP4。独立按每眼的物理光线原点、现场真实时刻及两级矩形覆盖计算线性 RGB 积分。错眼、静止时刻、固定中心眼顺序和仅按 Z 排序都不能重现屏幕颜色。单独的偏航、俯仰和滚转图再用逐像素光线与平面求交，检查把入瞳位移误用固定世界轴的反例。Apple 验收 `testPupilDistanceOrderRecomputesForEveryEyeInMetal` 另行执行。

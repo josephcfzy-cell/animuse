@@ -292,6 +292,12 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_ACTION_MATCH_ONLY"] == "1" {
+            try await actionMatchChecks()
+            print("PASS Action match: \(checks) checks")
+            return
+        }
+        try await actionMatchChecks()
         try await sceneContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
             print("PASS Scene recall: \(checks) checks")

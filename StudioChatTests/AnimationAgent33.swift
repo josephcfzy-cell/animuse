@@ -286,6 +286,31 @@ extension StudioChatTests {
     }
 }
 
+extension StudioChatTests {
+    @MainActor static func pupilOrderWire(source:Project,expected:Project,goal:String,
+                                        script:[(String,[String:Any])]) async {
+        let vm = AppModel(); vm.project = source
+        vm.plannerKind = .cloud; vm.cloudProvider = .openAI
+        vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+        vm.cloudBaseURL = "https://example.invalid/v1/responses"
+        vm.animationAgentTestTransport = Agent33Transport.self
+        Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+        defer { Agent33Transport.state = nil }
+        await vm.sendChat("预演：Agent："+goal)
+        let log = Agent33Transport.state?.results ?? []
+        let readback = log.last?["child_painter_order"] as? [String:Any]
+        check(Agent33Transport.state?.errors.isEmpty == true && Agent33Transport.state?.index == script.count &&
+              readback?["basis"] as? String == "origin_per_raw_pupil_eye" && readback?["setting"] as? String == "distance",
+              "intercepted Responses endpoint receives exact per-ray painter order information")
+        guard let review = vm.pendingStudioReview else { check(false,"wire preview missing pupil order"); return }
+        check(review.proposed == expected && vm.project == source && vm.exportRequests.isEmpty,
+              "provider stages group order without producing or publishing media")
+        vm.finishStudioReview(review,apply:true)
+        vm.undo()
+        check(vm.project == source,"exact order replay undo")
+    }
+}
+
 @MainActor private enum StereoDeliverySpy {
     static var job:StereoDelivery?
     static var requests = 0

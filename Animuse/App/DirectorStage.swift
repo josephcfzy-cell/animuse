@@ -459,6 +459,12 @@ enum DirectorStage {
         let locations = try (includeScenery || FilmSceneContinuity.requested(brief))
             ? FilmAgentStory.locations(brief,board:board) : Array(repeating:board.setting,count:board.shots.count)
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
+        let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
+        for pair in matches {
+            if case .branch = sources[pair.actor] {
+                throw DirectionFailure("动作接切仅用于本机原画或分层原画角色；不会改造已导入的绑定。")
+            }
+        }
         if includeScenery {
             try stageLocations(locations,cuts:board.cuts(seconds),
                                cinematic:FilmAgentStory.cinematicSet(brief),in:&p)
@@ -467,6 +473,16 @@ enum DirectorStage {
         for i in sources.indices {
             try Task.checkCancellation()
             rigs.append(try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p))
+        }
+        var matched: [Int:FilmActionMatch.Pair] = [:]
+        for pair in matches {
+            let rig = rigs[pair.actor]
+            let part = pair.gesture == .wave ? "近臂" : "头"
+            guard rig.joints[part] != nil else {
+                throw DirectionFailure("原画未拆出动作接切需要的手臂或头部，请换用兼容角色。")
+            }
+            matched[pair.incoming-1] = pair
+            matched[pair.incoming] = pair
         }
         for i in rigs.indices where board.shots.contains(where:{ $0.moves[i] == "前行挥手" }) {
             let rig = rigs[i]
@@ -573,6 +589,7 @@ enum DirectorStage {
                 for i in rigs.indices {
                     let x = Double(from[i])+Double(end[i]-from[i])*eased
                     positions.append(x)
+                    if matched[k]?.actor == i { continue }
                     act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(end[i]-from[i])*19.2,
                         screenFacing:directions[i])
                 }
@@ -647,6 +664,14 @@ enum DirectorStage {
                 p.camera.x.setKey(time:t,value:min(1920-960/z,max(960/z,cx)),easing:.linear)
                 p.camera.y.setKey(time:t,value:min(1080-540/z,max(540/z,cy)),easing:.linear)
                 p.camera.zoom.setKey(time:t,value:z,easing:.linear)
+            }
+            if let match = matched[k] {
+                let i = match.actor
+                for frame in cut {
+                    try Task.checkCancellation()
+                    act(rigs[i],match.gesture.rawValue,i,Double(from[i]),match.phase(frame),
+                        Double(frame)/24,&p,screenFacing:directions[i])
+                }
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

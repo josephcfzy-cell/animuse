@@ -1007,7 +1007,8 @@ enum AnimationAgent {
                 }
                 checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
-                        verifiesLatestPupil(call,output:output) && verifiesLatestShutter(call,output:output)))
+                        verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
+                        verifiesLatestShutter(call,output:output)))
             }
             return output
         }
@@ -1046,6 +1047,26 @@ enum AnimationAgent {
             guard let angle = output["local_rotation"] as? Double else { return false }
             return dial["key_degrees"] as? Double == last.rotate &&
                    dial["key_ease"] as? String == last.ease && abs(angle-last.rotate) <= 1e-6
+        }
+
+        private var latestPupilOrder:ActionSpec? {
+            guard CompositeMaskGraph.usesSampledPupil(original), let a = plan.actions.last,
+                  StudioActions.isPlaneOrder(a) else { return nil }
+            return a
+        }
+
+        private func verifiesLatestPlaneOrder(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let action = latestPupilOrder else { return true }
+            if action.target.isEmpty {
+                let lens = output["multiplane"] as? Object
+                return call.name == "inspect_project" && call.arguments["kind"] as? String == "scene" &&
+                       lens?["painter_order"] as? String == action.shape
+            }
+            guard call.name == "inspect_layer_pose", output["time"] as? Double == at,
+                  let owner = StudioActions.exactLayer(action.target,in:draft),
+                  output["id"] as? String == owner.id.uuidString,
+                  let order = output["child_painter_order"] as? Object else { return false }
+            return order["setting"] as? String == action.shape
         }
 
         private func verifiesLatestPupil(_ call:StudioToolCall,output:Object) -> Bool {
@@ -1144,14 +1165,17 @@ enum AnimationAgent {
                     if let lens = draft.camera.multiplane {
                         scene["multiplane"] = ["enabled":lens.enabled,"legacy_blur":lens.aperture,
                                                "authored_focus_m":lens.focusDistance(at:at),
-                                               "photographic":lens.photoDefocus != nil]
+                                               "photographic":lens.photoDefocus != nil,
+                                               "painter_order":lens.trueDistanceSort == true ? "distance" : "depth"]
                         if let photo = lens.photoDefocus, let iris = photo.iris {
                             let actual = Pose(project:draft,time:at).depthPlanes?.resolvedLens.photoDefocus
                             scene["physical_pupil"] = ["focal_mm":photo.focalMM,"base_f_number":photo.fNumber,
                                 "evaluated_f_number":(actual ?? photo).fNumber(at:at),"sensor_mm":photo.sensorMM,
                                 "blades":iris.blades,"angle":iris.angle,"squeeze":iris.squeeze,
                                 "rays":iris.footprint().taps.count,"scope":"configured_not_rendered",
-                                "correlated_projected_mattes":CompositeMaskGraph.usesSampledPupil(draft)] as Object
+                                "correlated_projected_mattes":CompositeMaskGraph.usesSampledPupil(draft),
+                                "true_distance_basis":CompositeMaskGraph.usesSampledPupil(draft)
+                                    ? "origin_per_raw_pupil_eye" : "centre_eye"] as Object
                         }
                         if let settings = lens.stereo {
                             var stereo:Object = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
@@ -1223,6 +1247,14 @@ enum AnimationAgent {
                                      "hold_local_shutter":layer.holdLocalShutter == true,
                                      "camera_center":[camera.center.x,camera.center.y],"camera_zoom":camera.zoom,
                                      "multiplane":projected,"bounds_kind":"transformed_rest_box_not_rendered"]
+                if layer.kind == .group, layer.isolatedGroup == true, let lens = pose.depthPlanes?.resolvedLens {
+                    let mode = layer.childPlaneOrder ?? (lens.trueDistanceSort == true ? .distance : .depth)
+                    result["child_painter_order"] = ["setting":layer.childPlaneOrder?.rawValue ?? "inherit",
+                        "effective":mode.rawValue,
+                        "basis":mode == .distance && CompositeMaskGraph.usesSampledPupil(draft)
+                            ? "origin_per_raw_pupil_eye" : "configured_order",
+                        "scope":"owned_children_not_rendered"]
+                }
                 if let parent = draft.layer(layer.parentID),AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
                     result["parent_id"] = parent.id.uuidString
                 }
@@ -1989,7 +2021,7 @@ enum AnimationAgent {
                   !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal)) || plan.actions.isEmpty,
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
-                    (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil &&
+                    (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -2018,7 +2050,13 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if goal.hasPrefix("有限光圈景深") {
+            if CompositeMaskGraph.usesSampledPupil(original),
+               StudioActions.isPlaneOrder(parsed.actions[0]) ||
+                StudioPhrases.plan(goal)?.actions.contains(where:StudioActions.isPlaneOrder) == true {
+                guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                      exact.actions == parsed.actions, StudioActions.isPlaneOrder(parsed.actions[0]) else { return nil }
+                checked = parsed
+            } else if goal.hasPrefix("有限光圈景深") {
                 guard plan.actions.isEmpty || checkedAfterEdit,
                       let exact = StudioPhrases.exactPupilCapture(goal), StudioBridge.allowed(exact),
                       exact.actions.starts(with:plan.actions + parsed.actions),
@@ -2203,6 +2241,13 @@ enum AnimationAgent {
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
+            if latestPupilOrder != nil {
+                if action.target.isEmpty {
+                    receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]
+                } else {
+                    receipt["verify_with_inspect_layer_pose"] = ["target":action.target,"time":at] as Object
+                }
+            }
             if id == "depth_lens" && action.shape == "pupil" {
                 receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]
             }

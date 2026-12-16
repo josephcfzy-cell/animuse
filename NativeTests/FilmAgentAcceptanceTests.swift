@@ -66,6 +66,52 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testActionMatchKeepsOneGestureAcrossACutThroughSendChat() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
+        defer {
+            vm.pause()
+            vm.plannerKind = planner
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .builtin
+        await vm.sendChat("仅本机，Agent：剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右走，小兔点头。固定机位小狐狸拿着星星挥手。动作接切【灯塔湾】，固定机位小狐狸拿着星星继续挥手。固定机位小兔点头。【暮色竹林】固定机位小狐狸拿着星星向左走。固定机位小兔挥手。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
+        XCTAssertTrue(vm.filmAgent.steps.contains("镜 2→3 · 小狐狸 · 挥手动作接切"))
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(id,prior)
+        let p = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(vm.project,p)
+        XCTAssertEqual(p.markersList.count,6)
+        guard p.markersList.count == 6 else { return }
+        let at = p.markersList[2].time
+        let arm = try XCTUnwrap(p.layers.first { $0.name == "小狐狸 · 近臂" })
+        XCTAssertLessThan(arm.anim.rotation.value(at:at-1.0/24),-75)
+        XCTAssertLessThan(arm.anim.rotation.value(at:at),-75)
+        let stars = p.layers.filter { $0.tags.contains("film-prop:star") }
+        XCTAssertEqual(stars.count,1)
+        let star = try XCTUnwrap(stars.first)
+        let first = Pose(project:p,time:at-1.0/24), second = Pose(project:p,time:at)
+        let old = try XCTUnwrap(first.layerTransform[star.id]).apply(star.pivot)
+        let next = try XCTUnwrap(second.layerTransform[star.id]).apply(star.pivot)
+        XCTAssertLessThan(old.distance(to:next),30)
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let grab = AVAssetImageGenerator(asset:movie)
+        grab.requestedTimeToleranceBefore = .zero
+        grab.requestedTimeToleranceAfter = .zero
+        for time in [at-1.0/24,at] {
+            let image = try await grab.image(at:CMTime(value:Int64((time*24).rounded()),timescale:24)).image
+            XCTAssertEqual(image.width,1920)
+            XCTAssertEqual(image.height,1080)
+        }
+    }
+
+    @MainActor
     func testSceneRecallMatchesPreviousVisitThroughSendChat() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

@@ -38,7 +38,9 @@ struct StudioReview: Identifiable {
           at: Double, inChat: Bool, wasPlaying: Bool) {
         guard prepared.effects.isEmpty, prepared.failure == nil, let candidate = prepared.editedProject,
               !prepared.report.items.isEmpty, prepared.report.items.count <= 8, (0...3600).contains(at),
-              at <= 600 || (at <= original.duration && prepared.report.items.allSatisfy { StudioRegistry.supportsLongReel($0.action.preset) }),
+              at <= 600 || (at <= original.duration && prepared.report.items.allSatisfy {
+                  $0.action.preset == StudioVisemeTake.id || StudioRegistry.supportsLongReel($0.action.preset)
+              }),
               let reconciled = try? candidate.reconcilingLiveRigEdit(from:original,
                   detaching:PreparedPlan.rigDetachTargets(prepared.scene,in:original)),
               (try? ProjectFile.validate(reconciled)) != nil else { return nil }
@@ -120,7 +122,7 @@ struct StudioReview: Identifiable {
         if item.action.preset == "gait_bake" {
             return min(proposed.duration, proposed.frameClock.seconds(Int((item.action.from + item.action.to) / 2)))
         }
-        if ["lip_patch","layer_fx"].contains(item.action.preset) {
+        if ["lip_patch","layer_fx",StudioVisemeTake.id].contains(item.action.preset) {
             return min(proposed.duration, proposed.frameClock.seconds(Int(item.action.from)))
         }
         if StudioInk(rawValue:item.action.preset) != nil, item.action.shape == "key" {
@@ -155,6 +157,11 @@ struct StudioReview: Identifiable {
     var summary: [String] {
         report.items.map { item in
             let a = item.action
+            // Exact finite rows and their source clip must remain visible.
+            // The generic summary truncation hides most of a timed cue list.
+            if a.preset == StudioVisemeTake.id {
+                return "干声口型 · \(StudioDiscovery.label(a.target))\n" + item.status
+            }
             let label: String
             switch (a.preset, a.shape) {
             case (StudioDirector.pin.rawValue, "move"): label = "移动针骨"

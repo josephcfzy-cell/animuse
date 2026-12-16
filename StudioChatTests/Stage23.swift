@@ -58,6 +58,7 @@ extension StudioChatTests {
         try await dialGaussianMatte()
         try await finitePupilMatte()
         try await jointPupilCapture()
+        try await pupilPainterOrder()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1439,5 +1440,88 @@ extension StudioChatTests {
               "verified Agent reaches exactly the composer document")
         await jointPupilWire(master:master,expected:expected,goal:goal,script:script+[("finish_task",finish)])
         if failures.count == failed { print("PASS \(total-begin) joint pupil/shutter composer and Agent transaction checks.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func pupilPainterOrder() async throws {
+        let begin = total, failed = failures.count
+        let source = try PupilOrderFixture.make(pinhole:true,global:false,sort:false)
+        let owner = source.layers.first { $0.name == PupilOrderFixture.receiver }!
+        let goal = PupilOrderFixture.orderCommand
+        let vm = AppModel(); vm.project = source
+        await vm.sendChat("预演："+goal)
+        guard let review = vm.pendingStudioReview else {
+            check(false,"missing painter order review \(vm.chatMessages.map(\.text))"); return
+        }
+        check(vm.project == source && !vm.history.canUndo && review.plan.actions.first?.target == owner.name,
+              "native chat names exact isolated group without touching live project")
+        vm.finishStudioReview(review,apply:true)
+        let expected = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        check(expected.layer(owner.id)?.childPlaneOrder == .distance &&
+              expected.camera == source.camera && expected.layers.filter{$0.id != owner.id} == source.layers.filter{$0.id != owner.id},
+              "only the requested group is switched to per-ray distance ordering")
+        await vm.sendChat("检查摄影设置")
+        if let handoff = vm.pendingStudioHandoff,case .inspection(let text) = handoff.kind {
+            check(text.contains("每条入瞳光线") && text.contains("组内"),"human readback explains centre preview versus offline ray order")
+            vm.finishStudioHandoff(handoff,confirm:false)
+        } else { check(false,"missing optical order inspection") }
+        vm.undo()
+        check(vm.project == source,"one native undo")
+        await vm.sendChat(goal)
+        check(vm.project == expected && vm.pendingStudioReview == nil,
+              "ordinary exact prior command still applies directly without changing composer behavior")
+        vm.undo()
+
+        typealias Object = [String:Any]
+        let scene:Object = ["kind":"scene","page":1]
+        let complete:Object = ["outcome":"complete","note":"检查局部排序设置，未输出"]
+        var session = AnimationAgent.Stage(project:source,goal:goal,at:0)
+        func query(_ tool:String,_ args:Object) throws -> Object {
+            let call = try StudioToolCall(id:"rank-read",name:tool,arguments:args)
+            let r = session.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:r)
+            return r
+        }
+        var script:[(String,Object)] = [("inspect_project",scene)]
+        _ = try query("inspect_project",scene)
+        var i = 1, pages = 1
+        while i <= pages {
+            let a:Object = ["id":"multiplane","page":i]
+            script.append(("describe_tool",a))
+            let r = try query("describe_tool",a)
+            pages = min(6,r["pages"] as? Int ?? 1); i += 1
+        }
+        let json = #"{"preset":"multiplane","target":"混合遮挡","shape":"distance","value":0}"#
+        func edit(_ text:String) throws -> StudioToolCall {
+            try .init(id:"rank-edit",name:"apply_edit",arguments:["action_json":text])
+        }
+        let changed = try edit(json.replacingOccurrences(of:"distance",with:"depth"))
+        check(session.prepare(changed) == nil && session.draft == source,"Agent cannot replace true distance with Z-depth")
+        let literal = try edit(json)
+        guard let plan = session.prepare(literal) else { check(false,"exact pupil group order refused before application"); return }
+        let edits = await PreparedPlan.prepareForEditor(plan,project:session.draft,at:0)
+        let receive = session.receive(edits,requested:plan)
+        guard receive["ok"] as? Bool == true, let receipt = receive["verify_with_inspect_layer_pose"] as? Object else {
+            check(false,"no exact group order witness \(receive)"); return
+        }
+        script.append(("apply_edit",literal.arguments))
+        _ = try query("inspect_project",scene)
+        _ = try query("inspect_layer_pose",["target":"朱红近稿","time":0])
+        _ = try query("inspect_layer_pose",["target":owner.name,"time":source.frameClock.seconds(1)])
+        let early = try query("finish_task",complete)
+        check(early["ok"] as? Bool == false && session.sealed() == nil,
+              "generic, wrong layer and wrong time cannot verify a pupil order write")
+        let r = try query("inspect_layer_pose",receipt)["child_painter_order"] as? Object
+        check(r?["setting"] as? String == "distance" && r?["effective"] as? String == "distance" &&
+              r?["basis"] as? String == "origin_per_raw_pupil_eye" &&
+              r?["scope"] as? String == "owned_children_not_rendered",
+              "typed readback is an exact native control, not reported pixels")
+        let finish = try query("finish_task",complete)
+        check(finish["completed"] as? Bool == true && session.sealed()?.editedProject == expected,
+              "only verified pupil order edit can seal")
+        script.append(("inspect_layer_pose",receipt)); script.append(("finish_task",complete))
+        await pupilOrderWire(source:source,expected:expected,goal:goal,script:script)
+        if failures.count == failed { print("PASS \(total-begin) mixed-depth pupil order composer/Agent rollback and optical scoped receipt.") }
     }
 }
