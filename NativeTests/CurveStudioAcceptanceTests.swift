@@ -114,6 +114,32 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertNil(gap.peakAcceleration)
     }
 
+    func testAgentReadsNativeMotionWithoutEditing() throws {
+        var p = Project(name:"Agent 轨迹")
+        p.fps = 24; p.duration = 2
+        var bone = Bone(name:"手",head:Vec2(48,40),length:40)
+        bone.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:1,value:96,easing:.linear)]
+        p.bones = [bone]
+        var agent = AnimationAgent.Stage(project:p,goal:"检查手骨运动",at:0)
+        let args:[String:Any] = ["target":"手","kind":"boneTail","shape":-1,"point":-1,
+                                "first":0,"last":12,"step":3]
+        let result = agent.read(try StudioToolCall(id:"motion",name:"inspect_motion_path",arguments:args))
+        XCTAssertEqual(result["ok"] as? Bool,true)
+        XCTAssertEqual(result["scope"] as? String,"stage_bone_endpoint")
+        XCTAssertEqual(result["pixel_verified"] as? Bool,false)
+        XCTAssertEqual(result["valid_intervals"] as? Int,4)
+        XCTAssertEqual(try XCTUnwrap(result["peak_speed_px_s"] as? Double),96,accuracy:1e-7)
+        XCTAssertEqual((result["samples_frame_xy"] as? [[Double]])?.count,5)
+        var wrong = args; wrong["step"] = 1
+        let rejected = agent.read(try StudioToolCall(id:"oversize",name:"inspect_motion_path",arguments:wrong))
+        XCTAssertEqual(rejected["ok"] as? Bool,false)
+        wrong = args; wrong["point"] = 0
+        let invalid = agent.read(try StudioToolCall(id:"address",name:"inspect_motion_path",arguments:wrong))
+        XCTAssertEqual(invalid["ok"] as? Bool,false)
+        XCTAssertEqual(agent.draft,p)
+        XCTAssertTrue(agent.plan.actions.isEmpty)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

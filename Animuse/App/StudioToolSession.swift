@@ -2454,6 +2454,9 @@ enum AnimationAgent {
                 let valid = report.samples.compactMap { s -> [Double]? in
                     guard let pt = s.position else { return nil }; return [Double(s.frame),pt.x,pt.y]
                 }
+                guard report.intervals > 0 else {
+                    return error("No valid adjacent sampled positions. Motion cannot be measured over this range.")
+                }
                 var output:Object = ["ok":true,"scope":report.scope,"first":first,"last":last,"step":step,
                     "fps":draft.frameClock.rate,"samples_frame_xy":valid,
                     "missing_frames":report.samples.filter{$0.position == nil}.map(\.frame),
