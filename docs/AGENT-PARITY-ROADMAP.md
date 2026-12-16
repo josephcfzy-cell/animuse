@@ -208,3 +208,7 @@ Motion acceptance optionally appends `保护骨骼 A,B` after `偏差上限 N`, 
 Added a native Agent stage integration fixture for automatic smoothing: a three-frame root translation spike, independent protected bone, bounded trajectory deviation, exact tool contract discovery, rejected substituted strength, actual draft edit, required replay and motion acceptance, final seal, and no-winner case. The fixture is wired into the existing host suite; execution on the Apple build environment remains pending.
 
 Added read-only `inspect_bone_motion_scan` for 3–120 consecutive frames, explicit positive speed/acceleration thresholds, compact violation counts and strongest normalized peak. Recommends a contiguous 3–8-frame window only when actual derivative samples and neighboring active frames support it. No repair or approval is implied, and the existing exact smoothing/acceptance workflow remains separate. Added late-peak, quiet-motion and inactive-gap regression cases.
+
+## 自然语言剧情交付入口增量
+
+扩展已有剧情成片语法，支持「请把下面的剧情直接生成一部影视级动画短片」后换行正文，以及「帮我制作一段电影级的2D动画视频，剧情如下：」等肯定交付请求。复用原有剧情解析、对白、显式片长、离线和预演限制，不扩大裸剧情、教程、分镜或素材编辑的成片授权。增加 FilmAgentTests 路由和时长回归。独立 Swift 正则用例已验证；完整工程、模型、渲染和真机仍待验，不改变 Moho 对齐状态或影视质量声明。

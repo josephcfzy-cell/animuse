@@ -806,12 +806,22 @@ enum FilmAgentStory {
         for prefix in ["剧情成片：","剧情成片:","故事成片：","故事成片:"] where text.hasPrefix(prefix) {
             return String(text.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
         }
-        // Explicit natural-language delivery requests are equivalent to the
-        // short story command. Require a leading verb, a story source, a
-        // video deliverable and a colon; never infer permission from prose.
-        let pattern = #"^(?:请(?:你)?\s*|帮我\s*)?(?:(?:根据|按照|基于|用)(?:以下|下面|这段|这份|这则)?(?:剧情|故事|剧本|剧情文字)\s*(?:直接)?(?:生成|制作|创作|输出|导出|做成)|(?:把|将)(?:以下|下面|这段|这份|这则)?(?:剧情|故事|剧本|剧情文字)\s*(?:直接)?(?:生成|制作成|创作成|输出为|做成|拍成))\s*(?:一(?:部|段|支|个))?\s*(?:影视级|电影级)?\s*(?:动画短片|动画电影|动画视频|动画|短片|电影|视频|成片)\s*[:：]"#
-        if let prefix = text.range(of:pattern,options:.regularExpression) {
-            return String(text[prefix.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines)
+        // Match only an affirmative delivery header with an explicit story
+        // boundary. Raw narrative, tutorials, storyboard-only requests and
+        // asset edits must not acquire permission to render an MP4.
+        let source = #"(?:剧情文字|剧情|故事|剧本)"#
+        let output = #"(?:一(?:部|段|支|个)\s*)?(?:(?:影视级|电影级|专业级)\s*(?:的\s*)?)?(?:2[Dd]\s*)?(?:动画短片|动画电影|动画视频|动画|短片|电影|视频|成片)"#
+        let polite = #"^(?:(?:请(?:你)?|帮我|麻烦你)\s*)?"#
+        let reference = #"(?:(?:以下|下面|这段|这份|这则|上述)\s*(?:的\s*)?)?"#
+        let separator = #"[ \t]*(?:[:：]|\r?\n)"#
+        let patterns = [
+            polite + #"(?:根据|按照|基于|用|把|将)\s*"# + reference + source + #"\s*(?:直接\s*|自动\s*|一键\s*)?(?:生成|制作成?|创作成?|输出为?|导出|做成|拍成)\s*"# + output + separator,
+            polite + #"(?:直接\s*|自动\s*|一键\s*)?(?:生成|制作|创作|输出|拍摄|做)\s*"# + output + #"\s*[，,。；;：:\r\n]\s*(?:以下|下面)?\s*(?:的\s*)?"# + source + #"\s*(?:如下|内容如下|内容为|是)"# + separator
+        ]
+        for pattern in patterns {
+            if let prefix = text.range(of:pattern,options:.regularExpression) {
+                return String(text[prefix.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines)
+            }
         }
         return nil
     }

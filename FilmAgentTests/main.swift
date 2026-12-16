@@ -680,6 +680,36 @@ enum FilmAgentTests {
                   "reject unsupported declared clock \(brief)")
         }
 
+        // Natural-language delivery headers preserve the same paragraph,
+        // dialogue and exact duration contract across the chat/Agent route.
+        let plainStory = "14秒，小狐狸点头。小兔挥手。小狐狸回家。"
+        for header in ["根据这段剧情文字直接生成视频：",
+                       "请把下面的剧情直接生成一部影视级动画短片\n",
+                       "帮我制作一段电影级的2D动画视频，剧情如下：",
+                       "请将以下剧本自动制作成专业级动画电影：",
+                       "根据这段故事生成动画\r\n"] {
+            let brief = header + plainStory
+            let voice = try FilmAgentStory.VoicePlan.parse(brief)
+            check(FilmAgentStory.storyBody(brief) == plainStory &&
+                  DirectorRequest.routes(brief) && DirectorRequest.routes("Agent：" + brief) &&
+                  DirectorRequest.agentFilmBrief("Agent：" + brief) == brief &&
+                  voice.story == "剧情成片：" + plainStory &&
+                  (try? FilmAgentStory.checkedLength(.init(brief:brief))) == 14,
+                  "natural story delivery header \(header)")
+        }
+        for input in ["如何根据剧情生成视频：", "请根据剧情生成视频的分镜：",
+                      "不要根据剧情生成视频：", "生成视频，剧情如下的介绍：",
+                      "把参考视频做成背景：", "小狐狸说：生成视频"] {
+            check(FilmAgentStory.storyBody(input + plainStory) == nil,
+                  "no paragraph delivery permission \(input)")
+        }
+        let offlineStory = "离线，Agent：请把下面的剧情直接生成视频\n" + plainStory
+        check(DirectorRequest.requestsLocalOnly(offlineStory) && DirectorRequest.routes(offlineStory),
+              "natural delivery preserves offline Agent request")
+        let previewStory = "请根据以下剧情生成视频：只预览。" + plainStory
+        check(DirectorRequest.routes(previewStory) && DirectorRequest.requestsPreviewOnly(previewStory),
+              "natural delivery keeps preview-only boundary")
+
         let frameBrief = "剧情成片（镜头帧数：36、60、48帧）：小兔点头。小兔挥手。小兔点头。"
         guard let frameTiming = try FilmAgentStory.ShotTiming.parse(frameBrief) else {
             fatalError("frame timing was not parsed")
