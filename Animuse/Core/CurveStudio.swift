@@ -685,6 +685,85 @@ enum CurveStudio {
         return summarizeMotion(samples,clock:clock,scope:target.scope)
     }
 
+    /// A declared planted interval, not automatic foot or floor detection.
+    /// Anchor at the first sampled endpoint; a missing first frame is an error.
+    struct ContactReport {
+        let first:Int
+        let last:Int
+        let anchor:Vec2
+        let tolerance:Double
+        let missingCount:Int
+        let firstMissing:Int?
+        let violationCount:Int
+        let firstViolation:Int?
+        let maxDrift:Double
+        let maxDriftFrame:Int
+        let maxHorizontal:Double
+        let maxVertical:Double
+        var status:String {
+            if violationCount > 0 { return "outside_tolerance" }
+            return missingCount > 0 ? "incomplete" : "within_tolerance"
+        }
+    }
+
+    static func contact(_ target:MotionTarget,first:Int,last:Int,tolerance:Double,in p:Project) throws -> ContactReport {
+        guard first >= 0,last > first,last <= Int(Int32.max),last-first <= 120,
+              tolerance.isFinite,(0.001...10000).contains(tolerance),
+              p.frameClock.rate.isFinite,p.frameClock.rate > 0,
+              p.frameClock.seconds(last) <= p.duration else { throw Problem.range }
+        // Only genuine evaluated bone endpoints qualify. No inferred contact
+        // from the center of a layer or from a screen-space bounding box.
+        let bone:Bone
+        switch target {
+        case .boneHead(let id),.boneTail(let id):
+            guard let found = p.bone(id) else { throw Problem.missing }
+            bone = found
+        default: throw Problem.missing
+        }
+        let samples = (first...last).map { frame -> MotionSample in
+            let pose = Pose.unprojected(project:p,time:p.frameClock.seconds(frame))
+            guard !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil else {
+                return MotionSample(frame:frame,position:nil)
+            }
+            let pt:Vec2
+            if case .boneHead = target { pt = pose.boneHead(bone) } else { pt = pose.boneTail(bone) }
+            return MotionSample(frame:frame,position:pt.x.isFinite && pt.y.isFinite && abs(pt.x) <= 1e8 && abs(pt.y) <= 1e8 ? pt : nil)
+        }
+        return try summarizeContact(samples,tolerance:tolerance)
+    }
+
+    static func summarizeContact(_ samples:[MotionSample],tolerance:Double) throws -> ContactReport {
+        guard (2...121).contains(samples.count),tolerance.isFinite,(0.001...10000).contains(tolerance),
+              let first = samples.first,let last = samples.last,let anchor = first.position,
+              first.frame >= 0,last.frame <= Int(Int32.max),
+              last.frame-first.frame == samples.count-1,
+              anchor.x.isFinite,anchor.y.isFinite,abs(anchor.x) <= 1e8,abs(anchor.y) <= 1e8
+        else { throw Problem.range }
+        var missing = 0,violations = 0
+        var firstMissing:Int?,firstViolation:Int?
+        var maxDrift = 0.0,maxFrame = first.frame,maxX = 0.0,maxY = 0.0
+        for (i,sample) in samples.enumerated() {
+            guard sample.frame == first.frame+i else { throw Problem.range }
+            guard let point = sample.position,point.x.isFinite,point.y.isFinite,
+                  abs(point.x) <= 1e8,abs(point.y) <= 1e8 else {
+                missing += 1
+                if firstMissing == nil { firstMissing = sample.frame }
+                continue
+            }
+            let delta = point-anchor,drift = delta.length
+            maxX = max(maxX,abs(delta.x)); maxY = max(maxY,abs(delta.y))
+            if drift > maxDrift { maxDrift = drift; maxFrame = sample.frame }
+            if drift > tolerance {
+                violations += 1
+                if firstViolation == nil { firstViolation = sample.frame }
+            }
+        }
+        return ContactReport(first:first.frame,last:last.frame,anchor:anchor,tolerance:tolerance,
+                             missingCount:missing,firstMissing:firstMissing,violationCount:violations,
+                             firstViolation:firstViolation,maxDrift:maxDrift,maxDriftFrame:maxFrame,
+                             maxHorizontal:maxX,maxVertical:maxY)
+    }
+
     static func summarizeMotion(_ samples:[MotionSample],clock:FrameClock,scope:String) -> MotionReport {
         var distance = 0.0, intervals = 0
         var speed:Double?,speedFrame:Int?,acceleration:Double?,accelerationFrame:Int?

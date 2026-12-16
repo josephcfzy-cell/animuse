@@ -140,6 +140,41 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertTrue(agent.plan.actions.isEmpty)
     }
 
+    func testDeclaredContactChecksEveryFrameWithoutEditing() throws {
+        var p = Project(name:"锁地")
+        p.fps = 24; p.duration = 6
+        var bone = Bone(name:"脚",head:Vec2(48,40),length:40)
+        bone.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:1,value:24,easing:.linear)]
+        p.bones = [bone]
+        let original = p
+        let report = try CurveStudio.contact(.boneTail(bone.id),first:0,last:24,tolerance:2,in:p)
+        XCTAssertEqual(report.status,"outside_tolerance")
+        XCTAssertEqual(report.firstViolation,3)
+        XCTAssertEqual(report.violationCount,22)
+        XCTAssertEqual(report.maxDrift,24,accuracy:1e-7)
+        XCTAssertEqual(report.maxHorizontal,24,accuracy:1e-7)
+        XCTAssertEqual(report.maxVertical,0,accuracy:1e-7)
+        XCTAssertEqual(report.maxDriftFrame,24)
+        let stable = try CurveStudio.contact(.boneTail(bone.id),first:24,last:144,tolerance:0.01,in:p)
+        XCTAssertEqual(stable.status,"within_tolerance")
+        let incomplete = try CurveStudio.summarizeContact([.init(frame:0,position:.zero),
+            .init(frame:1,position:nil),.init(frame:2,position:Vec2(1,0))],tolerance:2)
+        XCTAssertEqual(incomplete.status,"incomplete")
+        XCTAssertEqual(incomplete.firstMissing,1)
+        XCTAssertThrowsError(try CurveStudio.contact(.boneTail(bone.id),first:0,last:121,tolerance:2,in:p))
+        XCTAssertThrowsError(try CurveStudio.contact(.boneTail(bone.id),first:0,last:24,tolerance:.nan,in:p))
+        var agent = AnimationAgent.Stage(project:p,goal:"检查脚骨0到24帧锁地，容差2像素",at:0)
+        let args:[String:Any] = ["target":"脚","kind":"boneTail","first":0,"last":24,"tolerance_px":2]
+        let result = agent.read(try StudioToolCall(id:"contact",name:"inspect_planted_contact",arguments:args))
+        XCTAssertEqual(result["ok"] as? Bool,true)
+        XCTAssertEqual(result["status"] as? String,"outside_tolerance")
+        XCTAssertEqual(result["first_violation_frame"] as? Int,3)
+        XCTAssertEqual(result["pixel_verified"] as? Bool,false)
+        XCTAssertEqual(agent.draft,original)
+        XCTAssertTrue(agent.plan.actions.isEmpty)
+        XCTAssertEqual(p,original)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

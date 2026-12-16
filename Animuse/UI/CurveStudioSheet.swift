@@ -14,6 +14,7 @@ struct CurveStudioSheet: View {
     @State private var compare = true
     @State private var showEvaluated = false
     @State private var motionSummary:String?
+    @State private var contactTolerance = "2"
     @State private var snap = true
     @State private var showChannels = false
     @State private var askReplace = false
@@ -336,6 +337,29 @@ struct CurveStudioSheet: View {
                 .alert("世界空间轨迹",isPresented:Binding(get:{ motionSummary != nil },set:{ if !$0 { motionSummary = nil } })) {
                     Button("关闭",role:.cancel) { motionSummary = nil }
                 } message: { Text(motionSummary ?? "") }
+            }
+            if let active,case .bone(let id,_) = active {
+                HStack {
+                    field("锁地容差（像素）",$contactTolerance,"contactTolerance")
+                    Button("检查骨尾锁地") {
+                        attempt {
+                            let range = try readRange()
+                            guard let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                                  let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9))
+                            else { throw CurveStudio.Problem.range }
+                            let report = try CurveStudio.contact(.boneTail(id),first:first,last:last,
+                                                                 tolerance:try number(contactTolerance),in:p)
+                            let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
+                            let firstBad = report.firstViolation.map { String($0) } ?? "无"
+                            let firstMissing = report.firstMissing.map { String($0) } ?? "无"
+                            motionSummary = status+" · 骨尾相对首帧\n"+String(format:"最大漂移 %.3f px · F%d",report.maxDrift,report.maxDriftFrame)
+                                +"\n超差 \(report.violationCount) 帧 · 首次 F"+firstBad+"\n缺失 \(report.missingCount) 帧 · 首次 F"+firstMissing
+                                +"\n仅检查用户声明的锁地区间，不自动判断地面或画面接触。"
+                        }
+                    }.buttonStyle(.bordered).accessibilityIdentifier("curves.contactCheck")
+                }
+                Text("先选择已知脚掌应静止的区间，逐帧检查（最多121帧）。容差由你指定。")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             Text("含首尾；按区间全选只选可编辑通道。选帧会保留在放大窗口外。")
                 .font(.caption).foregroundStyle(.secondary)
