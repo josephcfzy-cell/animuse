@@ -24,7 +24,7 @@ struct StudioReview: Identifiable {
     }
 
     static func required(_ plan: PlanSpec, explicit: Bool, project: Project? = nil) -> Bool {
-        if explicit || plan.actions.contains(where: { $0.preset == "autorig" || StudioWork.presets.contains($0.preset) }) { return true }
+        if explicit || plan.actions.contains(where: { $0.preset == "cycle" || $0.preset == "autorig" || StudioWork.presets.contains($0.preset) }) { return true }
         // The original save_action command can also change shared action sources.
         // Never let a legacy planner silently change every use of a clip.
         guard let project, !project.actionInstanceList.isEmpty,
@@ -135,7 +135,14 @@ struct StudioReview: Identifiable {
             }
             let target = a.target.isEmpty ? "" : " · " + String(a.target.prefix(80))
             let global = StudioProduction.edits + ["audio_clip", "comp_save", "comp_apply", "comp_restore", "cel_layer", "cel_move"]
-            let timing = global.contains(a.preset) && !StudioProfessional.timed(a) && !(a.preset == "liquid_move" && ["key","radius","removeRadius"].contains(a.shape)) ? "" : String(format: " · %.3f 秒", at + a.start)
+            let timing: String
+            if a.preset == "cycle" {
+                let from = a.shape == "range" ? a.from : at + a.start
+                let to = a.shape == "range" ? a.to : from + a.duration
+                timing = a.shape == "whole" ? "" : String(format:" · %.3f–%.3f 秒",from,to)
+            } else {
+                timing = global.contains(a.preset) && !StudioProfessional.timed(a) && !(a.preset == "liquid_move" && ["key","radius","removeRadius"].contains(a.shape)) ? "" : String(format: " · %.3f 秒", at + a.start)
+            }
             return "\(label)\(target)\(timing)\n\(StudioWork.detail(a, fallback: item.status))"
         }
     }

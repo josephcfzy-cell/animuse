@@ -15,7 +15,7 @@ enum StudioBridge {
         "gradient":"color and color2 hex, value angle degrees.",
         "background":"color #RRGGBB solid background.",
         "dynamics":"target bone or tag; stiffness, value damping, wind and floorY, duration. Bakes motion.",
-        "cycle":"repeatCount 1..20 additional cycles.",
+        "cycle":"Explicit repeatCount 1..20 extra copies. shape whole for the current clip, range with absolute from/to seconds, or omit shape and give duration plus optional relative start. Repeat closed editable motion into a free tail. Standalone; refuses unsupported clocks and later keys. Not playback loop.",
         "svg":"svg inline vector or path, x,y,size, hint layers|rig|auto. No external resources.",
         "bind":"target exact layer, automatically bind to nearest bones.",
         "weights":"target layer, switchTo bone, from and to vertical band (0 top, 1 bottom).",

@@ -74,6 +74,19 @@ extension ActionSpec: Codable {
         // Frame zero and shape zero are valid, not defaults when the model
         // failed to specify an index. Preserve this distinction on the wire.
         let kind = try c.decodeIfPresent(String.self, forKey: .preset) ?? "raw"
+        if kind == "cycle" {
+            _ = try c.decode(Int.self,forKey:.repeatCount)
+            switch try c.decodeIfPresent(String.self,forKey:.shape) ?? "" {
+            case "whole": break
+            case "range": _ = try c.decode(Double.self,forKey:.from); _ = try c.decode(Double.self,forKey:.to)
+            case "": _ = try c.decode(Double.self,forKey:.duration)
+            default: throw DecodingError.dataCorruptedError(forKey:.shape,in:c,debugDescription:"Invalid timeline cycle mode")
+            }
+            let fields = try decoder.container(keyedBy:StudioField.self).allKeys
+            guard fields.allSatisfy({ CodingKeys(rawValue:$0.stringValue) != nil }) else {
+                throw DecodingError.dataCorruptedError(forKey:.preset,in:c,debugDescription:"Unknown timeline cycle field")
+            }
+        }
         if kind == "export", let format = try c.decodeIfPresent(String.self,forKey:.shape)?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),
            ["psd","png","pngsequence","exr","openexr","exrsequence"].contains(format) {
             let fields = try decoder.container(keyedBy: StudioField.self).allKeys
@@ -366,6 +379,20 @@ public enum ActionApplier {
 
     public static func apply(_ plan: PlanSpec, to project: inout Project, at start: Double, extendDuration: Bool = true) -> ApplyReport {
         var report = ApplyReport()
+        // The repeat has its own validated clock and is an atomic,
+        // whole-document edit. Do not clamp it, mix it with another action,
+        // or clear the scene before checking its ability to repeat.
+        if let cycle = plan.actions.first(where: { $0.preset == "cycle" }) {
+            guard plan.actions.count == 1, !plan.clearFirst else {
+                report.items = [.init(action:cycle,status:"bad cycle: " + (TimelineCycle.Problem.arguments.errorDescription ?? ""),endTime:start)]
+                return report
+            }
+            let result = applyCycle(cycle, project:&project, at:start, extendDuration:extendDuration)
+            let item = AppliedAction(action:cycle,status:result.status,endTime:result.end)
+            report.items = [item]
+            if item.isOK { report.end = result.end }
+            return report
+        }
         if let a = plan.actions.first(where: { StudioProduction.edits.contains($0.preset) }),
            plan.clearFirst || plan.actions.count > 8 || (plan.actions.count != 1 && plan.actions.contains(where: { $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") })) {
             report.items = [AppliedAction(action: a, status: "bad production arguments", endTime: start)]
@@ -691,7 +718,7 @@ Each action can use these fields (omit irrelevant ones): "start": seconds (numbe
 Presets (bone): wave, nod, shake, tilt, jump, walk, run, dance, bounce, spin, point, clap, breathe, squash, surprise, think, tailwag, enter, exit
 Presets (layer): talk (mouth), blink (eyes), look (eyes; use "hint": "left|right|up|down"), pop (scale-in; hint "out" to pop out at the end), float (gentle bobbing)
 Camera: camera_push (hint "out" to zoom out), camera_shake, camera_follow
-Scene presets: character (shape: blob|robot|cat, color = body, color2 = accent, x/y position), text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count up to 20), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping; bakes spring physics), save_action / apply_action ("text" = name), cycle (repeatCount = extra loops), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
+Scene presets: character (shape: blob|robot|cat, color = body, color2 = accent, x/y position), text ("text" content, size, color, x/y), prop (shape: star|heart|arrow|bubble|cloud|bolt|sparkle|dot|ring|drop|snowflake|flower|moon|note, color, x, y, size), particles (shape: rain|snow|stars|confetti|bubbles|hearts|fireflies, repeatCount = count up to 20), effect (shape: shadow|glow|outline|blur, target = layer or empty for all, color), gradient (color, color2, value = angle), dynamics (target = tag such as "tail" or "forearm", stiffness, value = damping; bakes spring physics), save_action / apply_action ("text" = name), cycle (explicit repeatCount 1–20 extra copies; shape whole for current footage, range with from/to absolute seconds, or explicit duration and optional relative start; repeat a closed editable range in a free tail; do not combine with other actions; clip hint loop is playback only), noise, svg ("svg" = inline SVG or "M..L..|M.." path data, x, y, size, optional target bone to bind; a document that animates its parts with CSS @keyframes, one <g id="g-part" data-role="part"> per part, is imported whole as an editable layered animation), bind (auto-bind target layer to nearest bones), remove (delete target layer/bone), background (color)
 "raw" writes direct keyframes on the target bone (rotate/moveX/moveY/scaleX/scaleY) or layer (opacity, switchTo); "ease":"bezier" uses cp1x/cp1y/cp2x/cp2y control points.
 Casting rule: never substitute cat, blob, robot or an unrelated scene template for a requested character. Only create a stock character when explicitly requested. For an unsupported original cast, return no actions and suggest 动画导演 for a layered drawing or user-supplied layers.
 Characters & places: character (shape blob|robot|cat, text = name, color, color2, x, y, size; hint = "hair=long|short|ponytail|bun|twintails|spiky|curly;hairColor=#hex or name;outfit=school|sailor|hoodie|suit|dress|scarf|bowtie|tshirt;outfitColor=…;hat=cap|beanie|crown|bow|witch|headband;glasses=round|square|sun;pos=left|center|right"),

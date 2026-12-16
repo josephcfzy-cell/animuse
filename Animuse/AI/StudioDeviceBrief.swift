@@ -263,7 +263,7 @@ struct StudioDeviceBrief {
         if selected.isEmpty {
             guide += """
 
-            Motions: \(MotionLibrary.names.joined(separator:", ")). raw=target bone and transform, hold in seconds. Scene tools: character(shape blob|robot|cat), text(text), prop(shape), particles(shape rain|snow|stars|confetti|bubbles|hearts|fireflies), effect(shape shadow|glow|outline|blur), gradient(color,color2), scene(text), speak(text), gesture(hint), dressup(hint), transform, recolor, save_action or apply_action(text name), dynamics, cycle, bind. Explicit app requests only: export(shape format), import(shape media type), project(text new|save|open), undo, redo, speed(value), clip(to seconds,value fps,hint loop|once), again, help. Never issue studio_tool.
+            Motions: \(MotionLibrary.names.joined(separator:", ")). raw=target bone and transform, hold in seconds. Scene tools: character(shape blob|robot|cat), text(text), prop(shape), particles(shape rain|snow|stars|confetti|bubbles|hearts|fireflies), effect(shape shadow|glow|outline|blur), gradient(color,color2), scene(text), speak(text), gesture(hint), dressup(hint), transform, recolor, save_action or apply_action(text name), dynamics, cycle(explicit repeatCount 1..20, shape whole or range with from/to seconds; closed range, free tail, standalone), bind. Explicit app requests only: export(shape format), import(shape media type), project(text new|save|open), undo, redo, speed(value), clip(to seconds,value fps,hint loop|once), again, help. Never issue studio_tool.
             """
         } else {
             for line in selected where guide.utf8.count + line.utf8.count + 1 <= instructionLimit {

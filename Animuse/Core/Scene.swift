@@ -1037,14 +1037,441 @@ public enum ActionLibrary {
         target = project
     }
 
-    /// Loops the whole clip [from, to] `times` extra times (Moho's "Cycle").
+    /// Repeat a tail range in one transaction. Refusal leaves all tracks,
+    /// timing, IDs and metadata in their original project.
     @discardableResult
-    public static func cycle(_ project: inout Project, from: Double, to: Double, times: Int) -> Double {
-        let f0 = min(from, to), f1 = max(from, to), len = max(0.05, f1 - f0)
-        let clip = save(project, name: "cycle", from: f0, to: f1)
-        for i in 1...max(1, times) { try? copyKeys(clip, to: &project, at: f0 + len * Double(i), cycling: true) }
-        return f0 + len * Double(max(1, times) + 1)
+    public static func cycle(_ project: inout Project, from: Double, to: Double, times: Int) throws -> Double {
+        try TimelineCycle.repeatTail(&project, from:from, to:to, times:times).end
     }
+}
+
+/// Repeat an authored, closed range into its unwritten tail. Unlike a
+/// reusable ActionClip, this edit sees every timed channel in the document;
+/// it must not silently return an incomplete copy, or move any later keys.
+enum TimelineCycle {
+    enum Problem: LocalizedError {
+        case arguments, range, empty, occupied, seam, unsupported, curve, limit
+        var errorDescription: String? {
+            switch self {
+            case .arguments:
+                return "请单独指定额外循环次数（1–20），例如「循环2次」或「循环 0到1秒 2次」。"
+            case .range:
+                return "请选工程内至少一帧的区间，且重复后总时长不超过 60 分钟。"
+            case .empty:
+                return "这段没有可重复的关键帧变化。若只想重复预览，请发「循环播放」。"
+            case .occupied:
+                return "循环区间结束后已有关键帧。为避免覆盖或改变其他动画，请选尾部区间，或先另存副本整理后续键。"
+            case .seam:
+                return "区间首尾的值不同。请先让两端回到相同的姿势、镜头或曝光；若只想重复预览，请发「循环播放」。"
+            case .unsupported:
+                return "这段含不能同步复制的驱动、音视频、动作引用或特殊轨道。请先分离这些内容，或改用「循环播放」。"
+            case .curve:
+                return "选区跨过无法无损截取的曲线，或关键帧太密。请改用明确的起止键。"
+            case .limit:
+                return "重复会超出可编辑关键帧或矢量点容量，请缩短范围或减少次数。"
+            }
+        }
+    }
+
+    struct Result {
+        let end: Double
+        let duration: Double
+        let repeats: Int
+        let channels: Int
+        let keys: Int
+        var summary: String {
+            "已额外循环 \(repeats) 次，复制 \(channels) 条轨道、增添 \(keys) 个键，片长 \(String(format:"%.3f",duration)) 秒"
+        }
+    }
+
+    static func repeatTail(_ target: inout Project, from: Double, to: Double, times: Int,
+                           extendDuration: Bool = true) throws -> Result {
+        let clock = target.frameClock
+        let end = canonical(to + (to - from) * Double(times), clock)
+        guard (1...20).contains(times), FrameClock.editingRates.contains(target.fps),
+              (0...3600).contains(from), (0...3600).contains(to),
+              (0...3600).contains(target.duration), to <= target.duration + 1e-9,
+              to - from >= clock.seconds(1) - 1e-9, (0...3600).contains(end),
+              extendDuration || end <= target.duration else { throw Problem.range }
+        // Document-wide clocks cannot be dropped from an otherwise
+        // successful multi-channel repeat. Static drawing and bind data are
+        // left alone; only actual time drivers are rejected here.
+        guard target.filmMaster == nil, target.audio == nil,
+              target.audioArrangement?.clips.isEmpty != false, target.voiceCues?.isEmpty != false,
+              target.linkedSceneList.isEmpty, target.localLayerReferences.isEmpty,
+              target.actionInstanceList.isEmpty, target.layerCompRestore == nil,
+              !target.rigSetList.contains(where: { !$0.switches.isEmpty }),
+              target.camera.subjectCues?.isEmpty != false, target.camera.exposure?.active != true
+        else { throw Problem.unsupported }
+        var draft = target
+        var edit = Copier(from: from, to: to, times: times, clock: clock)
+        do {
+            try ProjectFile.validate(target)
+            for i in draft.bones.indices {
+                var bone = draft.bones[i]
+                guard bone.fkFollow == nil, bone.parentCuts?.isEmpty != false, bone.ikChain?.cuts.isEmpty != false
+                else { throw Problem.unsupported }
+                for axis in BoneProperty.allCases { try edit.scalar(&bone.anim[axis]) }
+                if var chain = bone.ikChain {
+                    try edit.scalar(&chain.influence)
+                    bone.ikChain = chain
+                }
+                draft.bones[i] = bone
+            }
+            for i in draft.layers.indices {
+                var layer = draft.layers[i]
+                guard layer.particle == nil, layer.stageLane == nil, layer.meshStage == nil, layer.mediaSamples == nil,
+                      layer.art?.hasAnimatedInk != true
+                else { throw Problem.unsupported }
+                for axis in LayerProperty.allCases { try edit.scalar(&layer.anim[axis]) }
+                try edit.switchTrack(&layer.anim.switchIndex,interpolates:layer.switchChildInterpolation == true)
+                if var block = layer.timelineBlock {
+                    try edit.gates(&block)
+                    layer.timelineBlock = block
+                }
+                if var path = layer.pathFollow {
+                    try edit.scalar(&path.progress)
+                    layer.pathFollow = path
+                }
+                if var points = layer.pointAnimation {
+                    try edit.geometry(&points.keys)
+                    layer.pointAnimation = points
+                }
+                if var cage = layer.warpCage {
+                    try edit.geometry(&cage.keys)
+                    layer.warpCage = cage
+                }
+                if var curvers = layer.curvers {
+                    for j in curvers.indices {
+                        try edit.geometry(&curvers[j].keys)
+                        if var keys = curvers[j].axisKeys {
+                            try edit.geometry(&keys)
+                            curvers[j].axisKeys = keys
+                        }
+                    }
+                    layer.curvers = curvers
+                }
+                if var fx = layer.effects, let keys = fx.keys {
+                    var repeated = [LayerEffects.Key]()
+                    for slot in LayerEffects.Slot.allCases {
+                        var channel = keys.filter { $0.slot == slot }
+                        try edit.effects(&channel, base: fx.state(slot, at: from))
+                        repeated += channel
+                    }
+                    if Set(repeated) != Set(keys) { try fx.replaceKeys(repeated) }
+                    layer.effects = fx
+                }
+                if var art = layer.art {
+                    for j in art.shapes.indices {
+                        if var paint = art.shapes[j].paintStyle {
+                            try edit.paint(&paint)
+                            art.shapes[j].paintStyle = paint
+                        }
+                        if var values = art.shapes[j].liquidRadiusTrack {
+                            try edit.scalar(&values)
+                            art.shapes[j].liquidRadiusTrack = values
+                        }
+                        if var values = art.shapes[j].paintOrderTrack {
+                            try edit.scalar(&values)
+                            art.shapes[j].paintOrderTrack = values
+                        }
+                    }
+                    layer.art = art
+                }
+                draft.layers[i] = layer
+            }
+            try edit.scalar(&draft.camera.x)
+            try edit.scalar(&draft.camera.y)
+            try edit.scalar(&draft.camera.zoom)
+            if var lens = draft.camera.multiplane {
+                try edit.scalar(&lens.focus)
+                if var iris = lens.photoDefocus?.irisStops {
+                    try edit.scalar(&iris)
+                    lens.photoDefocus?.irisStops = iris
+                }
+                if var camera = lens.camera3D {
+                    for axis in Camera3DEdit.Channel.allCases { try edit.scalar(&camera[keyPath: axis.path]) }
+                    lens.camera3D = camera
+                }
+                draft.camera.multiplane = lens
+            }
+            guard edit.channels > 0, edit.added > 0 else { throw Problem.empty }
+            if end > draft.duration { draft.duration = end }
+            for layer in draft.layers where CelExposure.isTrack(layer) {
+                let track = layer.anim.switchIndex
+                guard track.isDiscrete, track.keys.count <= 4000, track.keys.first?.time == 0,
+                      track.keys.first?.value == track.defaultValue,
+                      track.keys.allSatisfy({ key in
+                          let f = key.time * draft.frameRate
+                          return abs(f - f.rounded()) <= 1e-8 &&
+                              Int(exactly:key.value).map(layer.childIDs.indices.contains) == true
+                      }) else { throw Problem.curve }
+            }
+            try ProjectFile.validate(draft)
+        } catch let problem as Problem {
+            throw problem
+        } catch let error as VectorPointError {
+            switch error { case .limit: throw Problem.limit; default: throw Problem.curve }
+        } catch { throw Problem.curve }
+
+        target = draft
+        return Result(end: end, duration: draft.duration, repeats: times, channels: edit.channels, keys: edit.added)
+    }
+
+    private static func canonical(_ t: Double, _ clock: FrameClock) -> Double {
+        guard let frame = Int(exactly: (clock.rate * t).rounded()) else { return t }
+        let candidate = clock.seconds(frame)
+        return abs(candidate - t) <= max(1e-12, 8*t.ulp) ? candidate : t
+    }
+
+    private struct Copier {
+        let from: Double
+        let to: Double
+        let times: Int
+        let clock: FrameClock
+        // Lower than file-wide geometry limits; taken before allocating arrays.
+        var capacity = 1_000_000
+        var channels = 0
+        var added = 0
+
+        private func same(_ a: Double, _ b: Double) -> Bool {
+            abs(a-b) <= max(1e-12, 8*max(a.ulp,b.ulp))
+        }
+
+        mutating func append<K, V: Equatable>(
+            _ keys: inout [K], time: (K) -> Double, value: (K) -> V, spacing: Double, weight: Int,
+            begin: (K?, K, Double) throws -> K, terminal: (K, Double) -> K,
+            copy: (K, Double) -> K, join: (K, K) -> K
+        ) throws {
+            guard let last = keys.last else { return }
+            guard time(last) < to || same(time(last),to) else { throw Problem.occupied }
+            var prior = -1.0
+            for key in keys {
+                let t = time(key)
+                guard (0..<1_000_000).contains(t), t - prior > spacing else { throw Problem.curve }
+                prior = t
+            }
+            guard let first = keys.firstIndex(where: { time($0) > from || same(time($0),from) }) else { return }
+            let initial = same(time(keys[first]),from) ? keys[first] :
+                try begin(first == 0 ? nil : keys[first-1], keys[first], from)
+            // Even many identical static keys are not a repeatable change.
+            guard keys[first...].contains(where: { value($0) != value(initial) }) else { return }
+            guard value(initial) == value(last) else { throw Problem.seam }
+            let internalStart = same(time(keys[first]),from) ? first + 1 : first
+            let endPresent = same(time(last),to)
+            let endKey = endPresent ? last : terminal(last,to)
+            let midCount = keys.count - internalStart - (endPresent ? 1 : 0)
+            let new = times * (midCount + 1) + (endPresent ? 0 : 1)
+            guard midCount >= 0, weight > 0, new <= capacity / weight,
+                  new + keys.count <= 65_536 else { throw Problem.limit }
+            // Keeping the source endpoint as a shared seam preserves its
+            // identity, sample and incoming segment. Its previous outgoing
+            // ease had no destination; give the new segment the first ease.
+            let middle = Array(keys[internalStart..<(keys.count - (endPresent ? 1 : 0))])
+            if endPresent { keys[keys.count - 1] = join(last,initial) }
+            else {
+                // Terminal hold already evaluated this same value. A new
+                // key at the held endpoint cannot change earlier samples.
+                guard time(endKey) - time(last) > spacing else { throw Problem.curve }
+                keys.append(join(endKey,initial))
+            }
+
+            for round in 1...times {
+                let shift = (to-from) * Double(round)
+                for source in middle {
+                    let next = Self.shift(time(source), by: shift, clock: clock)
+                    guard next - time(keys[keys.count-1]) > spacing else { throw Problem.curve }
+                    keys.append(copy(source,next))
+                }
+                let next = Self.shift(to, by: shift, clock: clock)
+                guard next - time(keys[keys.count-1]) > spacing else { throw Problem.curve }
+                let seam = copy(endKey,next)
+                keys.append(round < times ? join(seam,initial) : seam)
+            }
+            capacity -= new * weight
+            channels += 1; added += new
+        }
+
+        static func shift(_ t: Double, by delta: Double, clock: FrameClock) -> Double {
+            TimelineCycle.canonical(t + delta, clock)
+        }
+
+        private static func tailWindow(_ w: Vec2?, _ u: Double, _ f: (Double) -> Double) throws -> Vec2 {
+            let range = w ?? Vec2(0,1)
+            let start = range.x + (range.y - range.x) * u
+            guard (0...1).contains(range.x), (0...1).contains(range.y), start > range.x, start < range.y,
+                  abs(f(range.y) - f(start)) > 1e-9 else { throw Problem.curve }
+            return Vec2(start,range.y)
+        }
+
+        mutating func scalar(_ track: inout Track) throws {
+            guard !track.keys.isEmpty else { return }
+            guard track.modifier == nil, track.keys.allSatisfy({ $0.motion == nil }) else { throw Problem.unsupported }
+            guard track.defaultValue.isFinite, Set(track.keys.map(\.id)).count == track.keys.count,
+                  track.keys.allSatisfy({ key in
+                      key.value.isFinite && [key.cp1,key.cp2].compactMap { $0 }.allSatisfy { $0.x.isFinite && $0.y.isFinite } &&
+                      key.curveWindow.map { $0.x >= 0 && $0.y <= 1 && $0.x < $0.y &&
+                          abs(key.baseCurve($0.y)-key.baseCurve($0.x)) > 1e-9 } != false
+                  }) else { throw Problem.curve }
+            let original = track
+            func make(_ key: Keyframe, _ t: Double) -> Keyframe {
+                var result = key
+                result.id = UUID(); result.time = t
+                return result
+            }
+            try append(&track.keys, time: { $0.time }, value: { $0.value }, spacing: 1e-9, weight: 1,
+                       begin: { prior, next, t in
+                           let value = original.authoredValue(at:t)
+                           guard let prior, !original.isDiscrete else { return .init(time:t,value:value,easing:.linear) }
+                           var result = make(prior,t)
+                           result.value = value
+                           if prior.easing != .linear {
+                               let u = (t-prior.time)/(next.time-prior.time)
+                               result.curveWindow = try Self.tailWindow(prior.curveWindow,u,prior.baseCurve)
+                           }
+                           return result
+                       }, terminal: make, copy: make, join: { tail, head in
+                           var result = tail
+                           result.easing = head.easing; result.cp1 = head.cp1; result.cp2 = head.cp2
+                           result.curveWindow = head.curveWindow
+                           return result
+                       })
+        }
+
+        mutating func geometry<K: CycleGeometry>(_ keys: inout [K]) throws {
+            guard let first = keys.first else { return }
+            try append(&keys, time: { $0.time }, value: { $0.payload }, spacing: 1e-7, weight: first.weight,
+                       begin: { prior, next, t in
+                           guard let prior else { return next.retimed(t, renewing: true) }
+                           // Keyed deformer widths and shape controls can be
+                           // clamped between keys. Retain original segments
+                           // exactly rather than approximating a mid-curve cut.
+                           return try prior.starting(at:t,before:next)
+                       }, terminal: { $0.retimed($1,renewing:true) },
+                       copy: { $0.retimed($1,renewing:true) },
+                       join: { tail, head in
+                           var result = tail
+                           result.easing = head.easing; result.hold = head.hold; result.curveWindow = head.curveWindow
+                           return result
+                       })
+        }
+
+        mutating func switchTrack(_ track: inout Track, interpolates: Bool) throws {
+            if interpolates, from > 0,
+               let next = track.keys.first(where:{ $0.time > from && !same($0.time,from) }) {
+                let prior = track.keys.last(where:{ $0.time < from || same($0.time,from) })
+                if prior.map({ same($0.time,from) }) != true, (prior?.value ?? track.defaultValue) != next.value {
+                    // A discrete index is insufficient to reproduce the
+                    // already-interpolated geometry at a mid-transition cut.
+                    throw Problem.curve
+                }
+            }
+            try scalar(&track)
+        }
+
+        mutating func paint(_ paint: inout PaintStyle) throws {
+            let base = paint.base
+            try append(&paint.keys, time:{ $0.time }, value:{ $0.gradient }, spacing:1e-7,
+                       weight:base.stops?.count ?? 1,
+                       begin: { prior, next, t in
+                           let initial = prior?.gradient ?? base
+                           // An in-between color is quantized (and a linear
+                           // axis may be clamped). A sampled gradient is not
+                           // a lossless new anchor into that same segment.
+                           guard (prior == nil && t == 0) || initial == next.gradient else { throw Problem.curve }
+                           return .init(time:t,gradient:initial)
+                       }, terminal: { .init(time:$1,gradient:$0.gradient) }, copy: { .init(time:$1,gradient:$0.gradient) },
+                       join: { tail, _ in tail })
+            guard paint.keys.count <= 512 else { throw Problem.limit }
+        }
+
+        mutating func gates(_ block: inout TimelineBlock) throws {
+            guard block.start <= from || same(block.start,from) else { throw Problem.unsupported }
+            try append(&block.gates, time: { $0.time }, value: { $0.shown }, spacing: 1e-9, weight: 1,
+                       begin: { left, _, t in .init(time:t,shown:left?.shown ?? true) },
+                       terminal: { .init(time:$1,shown:$0.shown) }, copy: { .init(time:$1,shown:$0.shown) },
+                       join: { tail, _ in tail })
+            guard block.valid else { throw Problem.limit }
+        }
+
+        mutating func effects(_ keys: inout [LayerEffects.Key], base: LayerEffects.Key) throws {
+            func move(_ key: LayerEffects.Key, _ t: Double) -> LayerEffects.Key { var k = key; k.time = t; return k }
+            // Before the first keyed effect, the unkeyed effect is held.
+            // Do not introduce a ramp to the first key or re-quantize a
+            // partially sampled interpolated RGBA curve.
+            try append(&keys, time: { $0.time }, value: { FXValue($0) }, spacing: LayerEffects.epsilon, weight: 1,
+                       begin: { prior, next, t in
+                           guard prior == nil || prior?.mode == .hold else { throw Problem.curve }
+                           var k = move(prior ?? base,t); k.mode = .hold; k.arc = nil; return k
+                       }, terminal: move, copy: move, join: { tail, head in
+                           var k = tail; k.mode = head.mode; k.arc = head.arc; return k
+                       })
+        }
+    }
+
+    private struct FXValue: Equatable {
+        let enabled: Bool, radius: Double, color: String, offset: Vec2
+        init(_ k: LayerEffects.Key) { enabled=k.enabled; radius=k.radius; color=k.color; offset=k.offset }
+    }
+}
+
+private protocol CycleGeometry {
+    associatedtype Payload: Equatable
+    var time: Double { get }
+    var payload: Payload { get }
+    var weight: Int { get }
+    var easing: Easing { get set }
+    var hold: Bool { get set }
+    var curveWindow: Vec2? { get set }
+    func retimed(_ time: Double, renewing: Bool) -> Self
+    func starting(at time: Double, before next: Self) throws -> Self
+}
+
+private extension CycleGeometry {
+    func starting(at time: Double, before next: Self) throws -> Self {
+        guard hold || payload == next.payload else { throw TimelineCycle.Problem.curve }
+        return retimed(time,renewing:true)
+    }
+}
+
+extension VectorPointKey: CycleGeometry {
+    fileprivate var payload: [Vec2] { positions }
+    fileprivate var weight: Int { positions.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self {
+        var result = Self(id:renewing ? UUID() : id, time:t, positions:positions, easing:easing, hold:hold)
+        result.curveWindow = curveWindow
+        return result
+    }
+    fileprivate func starting(at t: Double, before next: Self) throws -> Self {
+        var result = retimed(t,renewing:true)
+        guard !hold else { return result }
+        let u = (t-time)/(next.time-time)
+        let w = curveWindow ?? Vec2(0,1)
+        let clipped = Vec2(w.x+(w.y-w.x)*u,w.y)
+        guard easing.valid(window:clipped) else { throw TimelineCycle.Problem.curve }
+        let factor = easing.phase(u,within:curveWindow)
+        result.positions = zip(positions,next.positions).map { $0.lerp($1,factor) }
+        result.curveWindow = easing == .linear ? nil : clipped
+        return result
+    }
+}
+
+extension WarpCageKey: CycleGeometry {
+    fileprivate var payload: [Vec2] { controls }
+    fileprivate var weight: Int { controls.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self { var k=self; k.time=t; return k }
+}
+
+private struct CurverCycleValue: Equatable { let points: [Vec2]; let widths: [Double] }
+extension CurverKey: CycleGeometry {
+    fileprivate var payload: CurverCycleValue { .init(points:controls,widths:widths) }
+    fileprivate var weight: Int { controls.count + widths.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self { var k=self; k.time=t; return k }
+}
+extension CurverAxisKey: CycleGeometry {
+    fileprivate var payload: CurverCycleValue { .init(points:points,widths:tensions) }
+    fileprivate var weight: Int { points.count + tensions.count }
+    fileprivate func retimed(_ t: Double, renewing: Bool) -> Self { var k=self; k.time=t; return k }
 }
 
 // MARK: - Live action instances

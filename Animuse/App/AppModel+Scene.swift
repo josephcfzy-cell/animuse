@@ -229,8 +229,12 @@ extension AppModel {
     }
 
     func cycleAll(times: Int) {
-        mutate { p in _ = ActionLibrary.cycle(&p, from: 0, to: p.duration, times: max(1, times)) }
-        showToast("已循环 \(times) 遍")
+        var draft = project
+        do {
+            let result = try TimelineCycle.repeatTail(&draft,from:0,to:project.duration,times:times)
+            mutate(label:"循环时间轴",coalesce:0) { $0 = draft }
+            showToast(result.summary)
+        } catch { showToast(error.localizedDescription,error:true) }
     }
 
     // MARK: - Audio playback & waveform

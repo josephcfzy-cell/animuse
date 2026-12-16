@@ -412,7 +412,8 @@ extension AppModel {
             rigLiteral = proposal
         } else { rigLiteral = nil }
         let direct = StudioBatchEdit.command(text) == nil ? nil : StudioWorkflow.parse("制作流程：" + text)
-        let literalBatch = rigLiteral ?? direct ?? StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
+        let literalBatch = rigLiteral ?? direct ?? ScenePlanner.cyclePlan(text) ??
+            StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
         let job = StudioBridge.automatic(text)
         if job == nil && literalBatch == nil && (text.hasPrefix("智能编排") || text.hasPrefix("工具调用")) {
             answered = true
@@ -707,7 +708,8 @@ extension AppModel {
             var reply = plan.reply
             if !inChat && prepared.editedProject != nil {
                 reply = "✓ " + (plan.title.isEmpty ? "已生成动画" : plan.title) + " · " + prepared.report.summary
-            } else if prepared.editedProject != nil && (reply.isEmpty || !prepared.effects.isEmpty) {
+            } else if prepared.editedProject != nil && (reply.isEmpty || !prepared.effects.isEmpty ||
+                                                         prepared.scene.actions.contains(where:{ $0.preset == "cycle" })) {
                 reply = ChatPlanner.summary(for: prepared.report)
             }
             // App-side results (save/export etc.) take precedence over model claims.

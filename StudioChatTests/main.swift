@@ -201,6 +201,7 @@ enum StudioChatTests {
 
     static func main() async throws {
         #if ANIMUSE_CONTROLLER_HOST
+        try await tailCycle()
         try await liveRigAtomicChat()
         try await liveRigCreationChat()
         try await liveRigBoneChat()

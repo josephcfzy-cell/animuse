@@ -81,6 +81,8 @@ struct PreparedPlan {
         let names = failed.prefix(4).map { ChatPlanner.labels[$0.action.preset] ?? $0.action.preset }
         let guidance: String
         switch failed.first?.status {
+        case let failure? where failure.hasPrefix("bad cycle: "):
+            guidance = String(failure.dropFirst("bad cycle: ".count))
         case let failure? where failure.hasPrefix("bad live rig: "):
             guidance = String(failure.dropFirst("bad live rig: ".count))
         case let failure? where failure.hasPrefix("bad matte removal: "):

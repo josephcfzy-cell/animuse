@@ -65,7 +65,7 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
-        if let dedicated = plan.actions.first(where: { $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
+        if let dedicated = plan.actions.first(where: { $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
         let editing = plan.actions.contains { setupPresets.contains($0.preset) }
         let exports = plan.actions.filter { $0.preset == "export" }
@@ -84,6 +84,15 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if let cycle = plan.actions.first(where: { $0.preset == "cycle" }) {
+            guard plan.actions.count == 1, !plan.clearFirst, TimelineCycle.accepts(cycle),
+                  ScenePlanner.requestsCycle(prompt) else {
+                return StudioToolScope.reply(TimelineCycle.Problem.arguments.localizedDescription + "工程没有改动。")
+            }
+            if let exact = ScenePlanner.cyclePlan(prompt), exact.actions != plan.actions {
+                return StudioToolScope.reply("循环次数或区间与输入不同，工程没有改动。")
+            }
+        }
         if StudioWorkspace.rigEditCommands.contains(where:prompt.hasPrefix) ||
            plan.actions.contains(where:{ StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true }) {
             guard !plan.clearFirst, let exact = StudioWorkspace.literalRigPlan(prompt), plan.actions == exact.actions

@@ -110,15 +110,8 @@ public enum ScenePlanner {
             var a = ActionSpec(); a.preset = "apply_action"; a.text = trailingText(text, after: r.upperBound, stop: ["，", "。", ",", "."]) ?? "action"; a.duration = 0
             out.append(SceneMatch(range: r, spec: a, advance: 1))
         } }
-        // Cycle
-        let cycleRegex = try! NSRegularExpression(pattern: "(循环|loop)\\s*([0-9一二两三四五六七八九十]+)?\\s*(遍|次|times|x)?")
-        for m in cycleRegex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) {
-            let r = Range(m.range, in: text)!
-            var a = ActionSpec(); a.preset = "cycle"; a.duration = 0
-            let num = Range(m.range, in: text).flatMap { numberWord(String(text[$0])) }
-            a.repeatCount = num ?? 2
-            out.append(SceneMatch(range: r, spec: a, advance: 0))
-        }
+        // A counted repeat is a dedicated range edit, never a loose
+        // keyword match embedded in unrelated motion, labels or playback.
         // Constraints / markers / scatter / weight painting
         for word in ["角度限制", "角度约束", "限制角度", "angle limit", "constraint"] { for r in all(word) {
             var a = ActionSpec(); a.preset = "constraint"; a.target = layerTarget.isEmpty ? (text.contains("头") || text.contains("head") ? "head" : "") : ""
@@ -286,6 +279,51 @@ public enum ScenePlanner {
         let w = String(text[a..<b])
         if let n = w.range(of: "[0-9]+", options: .regularExpression).flatMap({ Int(w[$0]) }), n > 0 { return n }
         return numberWord(w)
+    }
+
+    /// Local-only exact grammar. Capture the requested count and interval
+    /// before any planner is allowed to reinterpret them. No default range
+    /// or fallback for incomplete or combined cycle commands.
+    static func cyclePlan(_ prompt: String) -> PlanSpec? {
+        let s = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(.init(charactersIn:"。.!！")))
+        guard s.utf8.count <= 512 else { return nil }
+        let count = #"([0-9]{1,6}|[一二两三四五六七八九十]{1,3})"#
+        let number = #"([0-9]{1,6}(?:\.[0-9]{1,9})?)"#
+        let whole = #"(?:(?:请|帮我)\s*)?(?:(?:把|将)\s*)?(?:当前工程|当前动画|整段动画|整段|全片|整片)?\s*循环\s*"#
+        let unit = #"\s*(?:次|遍)(?:吧)?"#
+        let range = #"(?:(?:请|帮我)\s*)?循环(?:区间)?\s*"# + number + #"\s*秒?\s*(?:到|至|~|—|-)\s*"# + number + #"\s*秒\s*(?:，|,)?\s*"# + count + unit
+        func countValue(_ value: String) -> Int? {
+            if let n=Int(value) { return n }
+            if value.count == 1 { return numberWord(value) }
+            if value == "二十" { return 20 }
+            if value.count == 2, value.first == "十", let tail = value.last,
+               let n = numberWord(String(tail)), (1...9).contains(n) { return 10+n }
+            return nil
+        }
+        var a = ActionSpec()
+        a.preset = "cycle"
+        if let m = StudioPhrases.match(range,s) {
+            a.shape = "range"; a.from = Double(m[1]) ?? -1; a.to = Double(m[2]) ?? -1
+            a.repeatCount = countValue(m[3]) ?? 0
+        } else if let m = StudioPhrases.match(whole + count + unit,s) ??
+                              StudioPhrases.match(#"(?:please\s+)?loop\s+"# + count + #"\s*(?:times?|x)"#,s) {
+            a.shape = "whole"; a.repeatCount = countValue(m[1]) ?? 0
+        } else if s.hasPrefix("循环区间") || StudioPhrases.match(whole + #"[-+－＋0-9一二两三四五六七八九十].*"#,s) != nil {
+            return StudioToolScope.reply(TimelineCycle.Problem.arguments.localizedDescription + "工程没有改动。")
+        } else { return nil }
+        guard TimelineCycle.accepts(a) else {
+            return StudioToolScope.reply(TimelineCycle.Problem.arguments.localizedDescription + "工程没有改动。")
+        }
+        var plan = PlanSpec(); plan.title = "循环时间轴"; plan.actions = [a]; return plan
+    }
+
+    static func requestsCycle(_ prompt: String) -> Bool {
+        let t = prompt.lowercased()
+        let no = #"(?:不要|别|禁止|不许|不必|无需)\s*(?:把.{0,18})?\s*(?:循环|重复)|(?:do not|don't|never|no)\s+(?:loop|repeat)"#
+        guard t.range(of:no,options:.regularExpression) == nil,
+              !["循环播放","预览循环","检查循环","如何循环","怎么循环","how to repeat","how to loop"].contains(where:t.contains)
+        else { return false }
+        return ["循环","重复","loop","repeat"].contains(where:t.contains)
     }
 
     static func numberWord(_ s: String) -> Int? {

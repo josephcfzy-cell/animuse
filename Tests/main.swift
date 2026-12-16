@@ -208,8 +208,17 @@ do {
     ActionLibrary.apply(clip, to: &p3, at: 3)
     let fore = p3.bones.first { $0.name == "arm_l_fore" }!
     check(fore.anim.rotation.keys.contains { abs($0.time - 3.3) < 1e-6 }, "action clip applied at 3s")
-    let endCycle = ActionLibrary.cycle(&p3, from: 0, to: 1, times: 2)
-    check(endCycle == 3 && p3.duration <= 5, "cycle to \(endCycle)")
+    let beforeCycle = p3
+    do {
+        _ = try ActionLibrary.cycle(&p3, from:0, to:1, times:2)
+        check(false,"cycle must refuse a tail occupied by the placed wave")
+    } catch { check(p3 == beforeCycle,"failed cycle leaves the wave untouched") }
+    var cycleFixture = Project()
+    cycleFixture.duration = 1
+    for (t,v) in [(0.0,1.0),(0.5,2.0),(1.0,1.0)] { cycleFixture.camera.zoom.setKey(time:t,value:v,easing:.linear) }
+    let endCycle = try! ActionLibrary.cycle(&cycleFixture,from:0,to:1,times:2)
+    check(endCycle == 3 && cycleFixture.duration == 3 &&
+          cycleFixture.camera.zoom.value(at:2.5) == 2, "cycle repeats the editable camera to \(endCycle)")
     // Physics
     var p4 = SampleProject.character(.cat)
     MotionLibrary.apply(MotionRequest(preset: "dance", start: 0, duration: 2, intensity: 1), to: &p4)

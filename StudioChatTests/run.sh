@@ -49,7 +49,7 @@ sources+=(Animuse/IO/DocumentLibrary.swift Animuse/IO/FileDeskStorage.swift Anim
 sources+=(StudioChatTests/Web.swift StudioChatTests/FaceRetarget24.swift StudioChatTests/LiveRigAtomic.swift StudioChatTests/LiveRigCreation.swift StudioChatTests/LiveRigBoneChat.swift)
 sed '/^extension AppModel {/,$d' Animuse/App/AppModel+References.swift > "$scratch/ReferenceShelf.swift"
 sources+=("$scratch/ReferenceShelf.swift" Animuse/App/AppModel+StudioRun.swift Animuse/App/StudioDispatch.swift Animuse/App/StudioToolSession.swift StudioChatTests/StudioRun.swift StudioChatTests/DispatchTest.swift StudioChatTests/ToolSession26.swift StudioChatTests/AnimationAgent33.swift
-          Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift)
+          Animuse/Export/{BatchCheckpoint,BatchRenderQueue,BatchProjectInput}.swift StudioChatTests/Cycle.swift)
 if [[ "${ANIMUSE_STUDIO_RUN_MP4:-0}" == 1 ]]; then
   # Optional integration: same production queue and saved-project reader,
   # replacing only Apple Metal/AVFoundation with the repository's host worker.

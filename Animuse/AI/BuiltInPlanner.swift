@@ -130,7 +130,6 @@ public enum BuiltInPlanner {
             var a = item.action
             a.start = parallel ? Double(i) * 0.15 : cursor
             cursor += a.duration > 0 && item.advance > 0 ? item.advance : (item.advance > 0 ? item.advance : 0)
-            if a.preset == "cycle" { a.start = 0 }
             plan.actions.append(a)
         }
         return plan

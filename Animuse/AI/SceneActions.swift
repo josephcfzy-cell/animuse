@@ -1,5 +1,38 @@
 import Foundation
 
+extension TimelineCycle {
+    /// No implicit 0.2-second span, inferred count, partial patch or target.
+    static func accepts(_ spec: ActionSpec) -> Bool {
+        guard (1...20).contains(spec.repeatCount) else { return false }
+        var allowed = ActionSpec()
+        allowed.preset = "cycle"; allowed.repeatCount = spec.repeatCount; allowed.shape = spec.shape
+        switch spec.shape {
+        case "whole": break
+        case "range":
+            guard (0...3600).contains(spec.from), (0...3600).contains(spec.to), spec.from < spec.to else { return false }
+            allowed.from = spec.from; allowed.to = spec.to
+        case "":
+            guard (0...600).contains(spec.start), (0...3600).contains(spec.duration), spec.duration > 0 else { return false }
+            allowed.start = spec.start; allowed.duration = spec.duration
+        default: return false
+        }
+        return allowed == spec
+    }
+
+    static func apply(_ spec: ActionSpec, in p: inout Project, at base: Double, extendDuration: Bool = true) throws -> Result {
+        guard accepts(spec) else { throw Problem.arguments }
+        let range: (Double, Double)
+        switch spec.shape {
+        case "whole": range = (0, p.duration)
+        case "range": range = (spec.from, spec.to)
+        default:
+            let start = base + spec.start
+            range = (start, start + spec.duration)
+        }
+        return try repeatTail(&p, from: range.0, to: range.1, times: spec.repeatCount, extendDuration: extendDuration)
+    }
+}
+
 /// Colour words (zh/en) → hex, used by AI actions.
 public enum ColorNames {
     static let table: [(String, String)] = [
@@ -91,6 +124,14 @@ extension ActionApplier {
         }
     }
     static func isScene(_ name: String) -> Bool { scenePresets.contains(name) }
+
+    static func applyCycle(_ a: ActionSpec, project: inout Project, at base: Double,
+                           extendDuration: Bool = true) -> (end: Double, status: String) {
+        do {
+            let result = try TimelineCycle.apply(a,in:&project,at:base,extendDuration:extendDuration)
+            return (result.end, result.summary)
+        } catch { return (base, "bad cycle: " + error.localizedDescription) }
+    }
 
     static func applyScene(_ a: ActionSpec, project: inout Project, at t0: Double) -> (end: Double, status: String)? {
         let cx = project.canvasWidth / 2, cy = project.canvasHeight / 2
@@ -265,9 +306,6 @@ extension ActionApplier {
         case "smartbone":
             return (t0, StudioActions.smartBone(a, in: &project))
 
-        case "cycle":
-            let end = ActionLibrary.cycle(&project, from: t0, to: t0 + max(0.2, a.duration), times: max(1, a.repeatCount))
-            return (end, "looped")
 
         case "svg":
             let center = Vec2(a.x > 0 ? a.x : cx, a.y > 0 ? a.y : cy), size = a.size > 0 ? a.size : 400

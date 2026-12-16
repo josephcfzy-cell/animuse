@@ -18,6 +18,7 @@ enum StudioPhrases {
             // “刷新引用”. Do not classify those data as an external command.
             return StudioWorkspace.literalRigPlan(prompt) ?? StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt))
         }
+        if let cycle = ScenePlanner.cyclePlan(prompt) { return cycle }
         if let lookup = StudioDiscovery.localPlan(prompt) { return lookup }
         if let qc = StudioPictureQC.natural(prompt) { return qc }
         if let files = StudioFileDesk.freePlan(prompt) { return files }

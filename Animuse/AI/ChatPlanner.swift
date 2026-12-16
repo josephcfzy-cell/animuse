@@ -455,6 +455,9 @@ public enum ChatPlanner {
 
     /// "好了：挥手 ×3、跳跃 ×2。" – what the app says when the model gave no reply of its own.
     public static func summary(for report: ApplyReport) -> String {
+        if report.items.count == 1, let item = report.items.first, item.action.preset == "cycle", item.isOK {
+            return item.status + "。"
+        }
         var counts: [String: Int] = [:]
         var order: [String] = []
         var failed: [String] = []
