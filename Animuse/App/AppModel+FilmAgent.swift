@@ -904,8 +904,10 @@ extension AppModel {
                     for tag in root.tags where tag.hasPrefix(prefix) {
                         let fields = tag.dropFirst(prefix.count).split(separator:":")
                         guard fields.count == 2,let shot = Int(fields[0]) else { continue }
-                        if fields[1] == "ok" {
-                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 脚点逐帧复检通过")
+                        if fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 脚点复检通过（整数帧、半帧及默认正弦快门采样）")
+                        } else if fields[1] == "ok" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 整数帧复检通过，未通过或未执行加密采样")
                         } else if fields[1] == "fallback" {
                             filmAgent.steps.append("镜 \(shot) · \(role.name) · 未能锁定原画脚点，保留原表演")
                         }

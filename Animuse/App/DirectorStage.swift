@@ -452,14 +452,45 @@ enum DirectorStage {
         return (gap-maxGap)...(gap-minGap)
     }
 
+    /// Use the very same inverse-CDF shutter schedule as the movie renderer.
+    /// Also include integer and half-frame times; never write past the last
+    /// picture of this shot. The compiler holds that pose until the cut.
+    static func drawnWalkSampleTimes(_ cut:Range<Int>,in p:Project,shutter:Bool) throws -> [Double] {
+        guard cut.lowerBound>=0,cut.count>=3,cut.count<=1440,p.frameClock.rate == 24,
+              let total = p.frameClock.count(seconds:p.duration),cut.upperBound<=total else { return [] }
+        let clock = p.frameClock
+        let first = clock.seconds(cut.lowerBound),last = clock.seconds(cut.upperBound-1)
+        var times = Set(cut.map { clock.seconds($0) })
+        if shutter {
+            let recipe = FilmExposure(angle:180,samples:4,grain:0,profile:.sine)
+            for frame in cut {
+                try Task.checkCancellation()
+                let t = clock.seconds(frame)
+                for ray in try FilmExposureRenderer.times(project:p,time:t,recipe:recipe) {
+                    times.insert(max(first,min(last,ray)))
+                }
+                if frame < cut.upperBound-1 {
+                    times.insert((t+clock.seconds(frame+1))*0.5)
+                }
+            }
+        }
+        return times.sorted()
+    }
+
     /// Only newly generated, explicitly three-bone legs in an ordinary
     /// untranslated-in-bind-space drawing qualify. Stage targets are
     /// defined independently of the candidate pose. Commit all or none.
-    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project) throws -> Bool {
+    /// With shutter enabled, verify the actual default exposure rays too.
+    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project,shutter:Bool = false) throws -> Bool {
         guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
               let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
               near.count == 3,far.count == 3,Set(near+far).count == 6,
-              let nearLayer = rig.joints["近腿"],let farLayer = rig.joints["远腿"] else { return false }
+              let nearLayer = rig.joints["近腿"],let farLayer = rig.joints["远腿"],
+              [rig.base,nearLayer,farLayer].allSatisfy({ p.layers.indices.contains($0) }),
+              (near+far).allSatisfy({ p.bones.indices.contains($0) }) else { return false }
+        let times = try drawnWalkSampleTimes(cut,in:p,shutter:shutter)
+        guard !times.isEmpty,times.count<=8640,
+              !shutter || p.bones.count+p.layers.count<=1_500_000/times.count else { return false }
         let base = p.layers[rig.base], first = p.frameClock.seconds(cut.lowerBound)
         let last = p.frameClock.seconds(cut.upperBound-1)
         guard base.parentID == nil,base.pivot == .zero,rig.scale == 1 else { return false }
@@ -503,9 +534,8 @@ enum DirectorStage {
         var marks:[[Vec2]] = []
         var priorAngles = [[0.0,0,0],[0.0,0,0]]
         var previousProgress = 0.0
-        for frame in cut {
+        for time in times {
             try Task.checkCancellation()
-            let time = p.frameClock.seconds(frame)
             let x = base.anim.x.value(at:time)
             let q = (x-startX)/travel
             guard q.isFinite,q>=previousProgress-1e-9,q >= -1e-9,q<=1+1e-9,
@@ -519,7 +549,7 @@ enum DirectorStage {
                 return Vec2(startX+leg.toe.x+direction*(step.travelled+target.offset),
                             startY+leg.toe.y-target.lift)
             }
-            let endpoint = frame == cut.lowerBound || frame == cut.upperBound-1
+            let endpoint = time == first || time == last
             let baselineY = startY+step.bodyRise
             var lo = -limit, hi = limit
             if !endpoint {
@@ -559,9 +589,9 @@ enum DirectorStage {
             }
             marks.append(targets)
         }
-        for (i,frame) in cut.enumerated() {
+        for (i,time) in times.enumerated() {
             try Task.checkCancellation()
-            let pose = Pose(project:candidate,time:p.frameClock.seconds(frame))
+            let pose = Pose(project:candidate,time:time)
             for (j,leg) in legs.enumerated() {
                 let layer = candidate.layers[leg.layer]
                 guard let m = pose.layerTransform[layer.id],
@@ -1042,8 +1072,14 @@ enum DirectorStage {
             }
             for i in rigs.indices where DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
                 guard case .drawing = sources[i],passage[i] == nil else { continue }
-                let locked = try lockDrawnWalk(rigs[i],cut:cut,in:&p)
-                p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+(locked ? "ok" : "fallback"))
+                // Keep the old integer-only proof as a safe degradation
+                // when the denser solve is unreachable or over budget.
+                let dense = try lockDrawnWalk(rigs[i],cut:cut,in:&p,shutter:true)
+                let status:String
+                if dense { status = "shutter" }
+                else if try lockDrawnWalk(rigs[i],cut:cut,in:&p) { status = "ok" }
+                else { status = "fallback" }
+                p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

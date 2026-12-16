@@ -369,11 +369,49 @@ extension FilmAgentTests {
             }
             let loadedWalk = try ProjectFile.decode(JSONEncoder().encode(walking))
             check(loadedWalk == walking,"locked shot native tracks reopen")
+            // Independent oracle for the default sine shutter (not the
+            // scheduling helper used by the implementation).
+            var dense = baseline
+            let denseOK = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&dense,shutter:true)
+            check(denseOK,"same reachable walk locks at shutter and half-frame times")
+            var rays = Set<Double>()
+            for f in 0...48 {
+                let t = Double(f)/24
+                rays.insert(t)
+                if f<48 { rays.insert((Double(f)+0.5)/24) }
+                for i in 0..<4 {
+                    let u = (Double(i)+0.5)/4
+                    let ray = t+(acos(1-2*u)/Double.pi-0.5)/48
+                    rays.insert(max(0,min(2,ray)))
+                }
+            }
+            let actualTimes = try DirectorStage.drawnWalkSampleTimes(0..<49,in:baseline,shutter:true)
+            check(actualTimes.count == rays.count &&
+                  zip(actualTimes,rays.sorted()).allSatisfy { abs($0-$1)<1e-10 },
+                  "actual renderer schedule equals independent shutter oracle")
+            let denseBase = dense.layers[walker.base]
+            for t in rays.sorted() {
+                let pose = Pose(project:dense,time:t)
+                let fraction = (base.anim.x.value(at:t)-base.anim.x.value(at:0))/(direction*96)
+                let nearStance = fraction<0.5
+                let part = nearStance ? nearPart : farPart, toe = nearStance ? nearToe : farToe
+                let target = nearStance ? markNear : markFar
+                check(denseBase.anim.x.value(at:t)==base.anim.x.value(at:t) &&
+                      pose.layerTransform[part.id]!.apply(pose.boneTail(toe)).distance(to:target)<1e-5,
+                      "independent world foot mark at sine shutter or half frame")
+            }
+            check(denseBase.anim.y.keys.count>walking.layers[walker.base].anim.y.keys.count &&
+                  denseBase.anim.y.keys.allSatisfy { (0...2).contains($0.time) },
+                  "additional native keys stay inside the shot")
+            let denseRead = try ProjectFile.decode(JSONEncoder().encode(dense))
+            check(denseRead == dense,"dense shutter keys reopen")
             var impossible = baseline
             impossible.layers[walker.base].anim.x.setKey(time:1,value:5000,easing:.linear)
             let unchanged = impossible
             let rejected = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&impossible)
             check(!rejected && impossible == unchanged,"unreachable/nonmonotone trial never changes the baseline")
+            let rejectedDense = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&impossible,shutter:true)
+            check(!rejectedDense && impossible == unchanged,"failed dense trial also leaves baseline intact")
             for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2],
                                 [40*sign,-100,55*sign,-20,55*sign,-20],
                                 [40*sign,-100,55*sign,-20,240*sign,0],
