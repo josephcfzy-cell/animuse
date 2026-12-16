@@ -88,6 +88,45 @@ expect(checkedMidpoints > 0 && preview.report.midpointChecks == checkedMidpoints
 expect(abs(preview.report.maxMidpointDrift-peakDrift)<1e-8 && peakDrift > 1e-8,"midpoint detects actual FK interpolation drift")
 expect(abs(preview.report.maxMidpointFootAngle-peakYaw)<1e-8)
 expect(preview.report.worstMidpointAfterFrame.map { (0..<48).contains($0) } == true)
+// Midpoint repair must improve the actual authored pose without replacing
+// integer keys, root/arm tracks, artwork, camera or contact marks.
+var repairSpec = spec
+repairSpec.repairContact = true
+var fixedStride = original
+let fixedReport = try fixedStride.bakeGroundedGait(repairSpec)
+expect(fixedReport.repairedMidpoints > 0 && fixedReport.repairKeys > 0)
+expect(fixedReport.keys == preview.report.keys+fixedReport.repairKeys)
+expect(abs((fixedReport.driftBeforeRepair ?? -1)-peakDrift)<1e-8)
+expect(fixedReport.maxMidpointDrift <= 1e-5 && fixedReport.maxMidpointFootAngle <= 1e-5 &&
+       fixedReport.midpointChecks == checkedMidpoints && fixedReport.midpointMissing == 0)
+let fixedRead = try ProjectFile.decode(JSONEncoder().encode(fixedStride))
+expect(fixedRead == fixedStride && fixedRead.layers == original.layers && fixedRead.camera == original.camera)
+for name in ["Walker","NearArm","FarArm"] {
+    let before = reopened.bone(id(name,in:reopened))!, after = fixedRead.bone(id(name,in:fixedRead))!
+    for f in 0...48 {
+        let t = reopened.frameClock.seconds(f)
+        expect(before.anim.x.value(at:t) == after.anim.x.value(at:t) &&
+               before.anim.y.value(at:t) == after.anim.y.value(at:t) &&
+               before.anim.rotation.value(at:t) == after.anim.rotation.value(at:t))
+    }
+}
+for contact in preview.report.contacts where contact.last > contact.first {
+    let foot = fixedRead.bone(contact.near ? nearFoot : farFoot)!
+    for f in contact.first..<contact.last {
+        let t = (fixedRead.frameClock.seconds(f)+fixedRead.frameClock.seconds(f+1))/2
+        let pose = Pose(project:fixedRead,time:t)
+        expect(pose.boneHead(foot).distance(to:contact.position)<=1e-5 &&
+               pose.boneTail(foot).distance(to:contact.position+Vec2(20,0))<=1e-5)
+    }
+}
+for f in 0...48 {
+    let t = fixedRead.frameClock.seconds(f)
+    let a = Pose(project:reopened,time:t), b = Pose(project:fixedRead,time:t)
+    for bone in fixedRead.bones {
+        expect(a.boneHead(bone).distance(to:b.boneHead(bone))<1e-8 &&
+               a.boneTail(bone).distance(to:b.boneTail(bone))<1e-8)
+    }
+}
 try save(reopened, "Sole-Probe")
 
 // Swapped lead and easing share the same phase for feet, arms and root.
@@ -144,6 +183,16 @@ impossibleReach.ankleY = 230
 rejected(original,impossibleReach)
 impossibleReach = overextended; impossibleReach.distance = 1000
 rejected(original,impossibleReach)
+let fixCommand = pacedCommand+" 修复滑步"
+if let action = StudioPhrases.plan(fixCommand)?.actions.first {
+    expect(action.shape == "repairContact" && action.hint == "farLeadEase")
+    expect(StudioPerformance.gait.requiresExactRequest(action))
+    var viaAgent = original
+    let receipt = StudioPerformance.gait.apply(action,at:0,in:&viaAgent)
+    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("修复滑步"))
+} else { expect(false,"exact contact-repair command missing") }
+let combinedCommand = pacedCommand+" 自动调胯 修复滑步"
+expect(StudioPhrases.plan(combinedCommand)?.actions.first?.shape == "autoReachRepair")
 let reachCommand = pacedCommand.replacingOccurrences(of:"踝高169",with:"踝高180")+" 自动调胯"
 if let action = StudioPhrases.plan(reachCommand)?.actions.first {
     expect(action.shape == "autoReach" && action.hint == "farLeadEase")

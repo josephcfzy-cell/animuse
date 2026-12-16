@@ -18,7 +18,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         switch self {
         case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..120 (e.g. 120/1). Change sampling only, preserve seconds. No master edit list."
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
-        case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. Optional exact suffix 先远脚 and/or 缓起缓停 uses hint farLead|easeTravel|farLeadEase; default empty = near lead, uniform pace. Eased travel requires at least 6 frames per step. The entire gait shares the same phase clock. Only with exact suffix 自动调胯 set shape=autoReach; otherwise empty. Adjust root Y minimally inside both legs' reachable intervals, capped at 25% of shorter leg length. Never change foot marks or horizontal timing. FK profile only, never infer or redraw a side view. No conflicting keys."
+        case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. Optional exact suffix 先远脚 and/or 缓起缓停 uses hint farLead|easeTravel|farLeadEase; default empty = near lead, uniform pace. Eased travel requires at least 6 frames per step. The entire gait shares the same phase clock. Exact optional suffixes 自动调胯 and 修复滑步 (in that order) set shape=autoReach, repairContact or autoReachRepair respectively; otherwise empty. Repair inserts rotation keys only at sustained planted half-frames, rechecks them and rejects unsolved contacts. Adjust root Y minimally inside both legs' reachable intervals, capped at 25% of shorter leg length. Never change foot marks or horizontal timing. FK profile only, never infer or redraw a side view. No conflicting keys."
         case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. If asked to preserve pressure on a local pen, set hint=relative in width or both mode (0.01..512 px) or color mode (size 0). On a uniform imported Moho pen the local swatch also reaches its pressure knots. No topology/fill edits."
         case .shapeFill: return "target exact vector layer, from zero-based shape. Existing closed local solid fill. With no shape field: set color nontransparent #RRGGBB[AA], no existing fill keys; inspect_bucket. Only exact 调整填色键: shape=key, to=zero-based project frame >=1, color #RRGGBB[AA] including zero alpha. Inspect this shape/time with inspect_solid_fill before editing and read the same authored key after. Preserve stroke, shared width, opacity, paths, setup color and other keys. No gradient, shared fill, liquid, bucket or point colors."
         }
@@ -37,7 +37,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
     func requiresExactRequest(_ a:ActionSpec) -> Bool {
         self == .rate || (self == .outline && a.shape != "color" && a.size == 0)
             || (self == .lip && ["silence","shift"].contains(a.shape))
-            || (self == .shapeFill && a.shape == "key") || (self == .gait && (!a.hint.isEmpty || a.shape == "autoReach"))
+            || (self == .shapeFill && a.shape == "key") || (self == .gait && (!a.hint.isEmpty || !a.shape.isEmpty))
     }
     func prerequisite(in p:Project) -> String? {
         switch self {
@@ -92,7 +92,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                   names[0] != "-", names[1] != "-", (names[2] == "-") == (names[3] == "-"),
                   (names[4] == "-") == (names[5] == "-"), (names[4] == "-") == (a.rotate == 0),
                   StudioSuite.integer(a.from,0...(FrameClock.maxProductionFrames-1)), StudioSuite.integer(a.to,1...FrameClock.maxProductionFrames),
-                  ["","farLead","easeTravel","farLeadEase"].contains(a.hint), ["","autoReach"].contains(a.shape),
+                  ["","farLead","easeTravel","farLeadEase"].contains(a.hint), ["","autoReach","repairContact","autoReachRepair"].contains(a.shape),
                   StudioSuite.integer(a.value,1...128), a.to-a.from >= (["easeTravel","farLeadEase"].contains(a.hint) ? 6 : 4)*a.value,
                   a.to-a.from <= 2400,
                   (0.01...100000).contains(abs(a.x)), abs(a.y) <= 100000,
@@ -147,15 +147,16 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                 let report = try draft.bakeGroundedGait(root:root.id,nearShin:near,farShin:far,nearFoot:ids[2],farFoot:ids[3],
                     first:Int(a.from),last:Int(a.to),distance:a.x,ankleY:a.y,steps:Int(a.value),lift:a.size,bounce:a.moveY,
                     overlap:a.moveX,nearArm:ids[4],farArm:ids[5],swing:a.rotate,
-                    farLeads:["farLead","farLeadEase"].contains(a.hint),easedTravel:["easeTravel","farLeadEase"].contains(a.hint),autoReach:a.shape == "autoReach")
+                    farLeads:["farLead","farLeadEase"].contains(a.hint),easedTravel:["easeTravel","farLeadEase"].contains(a.hint),autoReach:["autoReach","autoReachRepair"].contains(a.shape),repairContact:["repairContact","autoReachRepair"].contains(a.shape))
                 description = "\(Int(a.from))–\(Int(a.to)) 帧（含首尾），\(Int(a.value)) 步，水平 \(a.x) px，脚踝 Y \(a.y)" +
                     "\n抬脚 \(a.size) · 起伏 \(a.moveY) · 重叠 \(a.moveX) · 摆臂 \(a.rotate)° · 小腿/脚/臂（近、远）：\(a.switchTo)" +
                     "\n起步支撑 " + (["farLead","farLeadEase"].contains(a.hint) ? "远脚" : "近脚") + " · " + (["easeTravel","farLeadEase"].contains(a.hint) ? "缓起缓停" : "匀速") +
                     "\n写入 \(report.keys) 个键 · 双支撑 \(report.doubleSupport) 帧 · 腾空 \(report.airborne) 帧" +
-                    (a.shape == "autoReach" ? "\n自动调胯 \(report.adjustedFrames) 帧 · 最大 Y 修正 \(String(format:"%.3f",report.maxRootAdjustment)) px" : "") +
+                    (["autoReach","autoReachRepair"].contains(a.shape) ? "\n自动调胯 \(report.adjustedFrames) 帧 · 最大 Y 修正 \(String(format:"%.3f",report.maxRootAdjustment)) px" : "") +
                     "\n支撑帧间中点抽检 \(report.midpointChecks) 脚次 · 缺失 \(report.midpointMissing) · 最大踝/趾漂移 \(String(format:"%.4f",report.maxMidpointDrift)) px" +
                     (report.worstMidpointAfterFrame.map { " @F\($0)+0.5" } ?? "") +
-                    " · 最大脚骨角误差 \(String(format:"%.4f",report.maxMidpointFootAngle))°"
+                    " · 最大脚骨角误差 \(String(format:"%.4f",report.maxMidpointFootAngle))°" +
+                    (report.driftBeforeRepair.map { "\n修复滑步 \(report.repairedMidpoints) 脚次 · 新增 \(report.repairKeys) 个半帧键 · 漂移 \(String(format:"%.4f",$0)) → \(String(format:"%.4f",report.maxMidpointDrift)) px" } ?? "")
             case .outline:
                 guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
                 let width = a.shape == "color" ? nil : a.size
@@ -235,7 +236,7 @@ extension StudioPerformance {
             let frames = #"\s+"# + f + "到" + f + #"帧\s+"# + f + "步"
             let foot = #"\s+距离\s*"# + d + #"\s+踝高\s*"# + d + #"\s+抬脚\s*"# + d
             let body = #"\s+起伏\s*"# + d + #"\s+重叠\s*"# + d + #"\s+摆臂\s*"# + d + "°?"
-            let style = #"(?:\s+先(近|远)脚)?(?:\s+(匀速|缓起缓停))?(?:\s+(自动调胯))?"#
+            let style = #"(?:\s+先(近|远)脚)?(?:\s+(匀速|缓起缓停))?(?:\s+(自动调胯))?(?:\s+(修复滑步))?"#
             guard let m = StudioPhrases.match(names + frames + foot + body + style,s) else { return nil }
             a.preset = gait.rawValue; a.target = m[1]; a.switchTo = m[2...7].joined(separator:",")
             a.from = Double(m[8]) ?? -1; a.to = Double(m[9]) ?? -1; a.value = Double(m[10]) ?? -1
@@ -243,7 +244,8 @@ extension StudioPerformance {
             a.moveY = Double(m[14]) ?? .nan; a.moveX = Double(m[15]) ?? .nan; a.rotate = Double(m[16]) ?? .nan
             if m[17] == "远" { a.hint = m[18] == "缓起缓停" ? "farLeadEase" : "farLead" }
             else if m[18] == "缓起缓停" { a.hint = "easeTravel" }
-            if m[19] == "自动调胯" { a.shape = "autoReach" }
+            if m[19] == "自动调胯" { a.shape = m[20] == "修复滑步" ? "autoReachRepair" : "autoReach" }
+            else if m[20] == "修复滑步" { a.shape = "repairContact" }
         } else if let m = StudioPhrases.match(#"调整填色键\s+"# + name + #"\s+形状\s*"# + f + #"\s+"# + f +
                   #"帧\s+(#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)"#,s) {
             a.preset = shapeFill.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1

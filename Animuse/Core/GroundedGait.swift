@@ -26,6 +26,8 @@ struct GroundedGaitSpec: Equatable {
     // Explicit opt-in: keep the shared foot targets and adjust only root Y
     // within a bounded reach envelope. No change to legacy gait clips.
     var autoReach: Bool = false
+    // Explicit opt-in; only insert keys inside sustained planted intervals.
+    var repairContact: Bool = false
 
     /// Reparameterize the entire performance, never the root alone.
     /// Cubic easing is monotonic with zero endpoint velocity; the peak
@@ -55,6 +57,9 @@ struct GroundedGaitReport {
     var maxMidpointDrift = 0.0
     var maxMidpointFootAngle = 0.0
     var worstMidpointAfterFrame: Int?
+    var repairedMidpoints = 0
+    var repairKeys = 0
+    var driftBeforeRepair: Double?
     struct Contact {
         let near: Bool
         let position: Vec2
@@ -66,7 +71,7 @@ struct GroundedGaitReport {
 
 enum GroundedGaitError: LocalizedError {
     case selection, timing, settings, flight, occupied(String), driven(String), direction, geometry(String)
-    case inactive(Int), unreachable(String, Int), mismatch(Int), stale
+    case inactive(Int), unreachable(String, Int), mismatch(Int), contactRepair(Int), stale
     var errorDescription: String? {
         switch self {
         case .selection: return "请选择同一根骨下两条独立的大腿和小腿链。脚骨应从小腿末端发出，臂骨需与腿链独立。"
@@ -80,6 +85,7 @@ enum GroundedGaitError: LocalizedError {
         case .inactive(let frame): return "第 \(frame) 帧骨链未启用。请先选择对应侧稿，或缩短区间。"
         case .unreachable(let name, let frame): return "第 \(frame) 帧「\(name)」够不到脚印。请缩小步距或起伏，或调整踝线与抬脚高度。"
         case .mismatch(let frame): return "重算第 \(frame) 帧后未达到预定姿态，可能存在角限或驱动冲突。未写入。"
+        case .contactRepair(let frame): return "第 \(frame) 帧后的支撑中点无法在现有根骨轨迹、缩放与角限内修复。未写入；请调整步距、起伏或关闭帧间修复。"
         case .stale: return "工程或参数已变化，请重新预演。"
         }
     }
@@ -92,11 +98,11 @@ extension Project {
                                    first: Int, last: Int, distance: Double, ankleY: Double,
                                    steps: Int, lift: Double, bounce: Double = 0, overlap: Double = 0.1,
                                    nearArm: UUID? = nil, farArm: UUID? = nil, swing: Double = 0,
-                                   farLeads:Bool = false,easedTravel:Bool = false,autoReach:Bool = false) throws -> GroundedGaitReport {
+                                   farLeads:Bool = false,easedTravel:Bool = false,autoReach:Bool = false,repairContact:Bool = false) throws -> GroundedGaitReport {
         try bakeGroundedGait(GroundedGaitSpec(root: root, nearShin: nearShin, farShin: farShin,
             nearFoot: nearFoot, farFoot: farFoot, first: first, last: last, distance: distance,
             ankleY: ankleY, steps: steps, lift: lift, bounce: bounce, overlap: overlap,
-            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach))
+            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact))
     }
 
     @discardableResult
@@ -134,7 +140,7 @@ private struct ProfileStride {
         guard (1...240).contains(p.fps), p.duration.isFinite, s.first >= 0, s.last > s.first,
               clock.seconds(s.last) <= p.duration.nextUp, clock.seconds(s.last) < 999_999,
               (1...128).contains(s.steps), (s.minimumFramesPerStep * s.steps ... 2400).contains(s.last - s.first),
-              p.bones.count <= 1_000_000 / (s.last - s.first + 1) else { throw Problem.timing }
+              p.bones.count <= (s.repairContact ? 500_000 : 1_000_000) / (s.last - s.first + 1) else { throw Problem.timing }
         guard (0.01...1_000_000).contains(abs(s.distance)), abs(s.ankleY) <= 1_000_000,
               (0.01...1_000_000).contains(s.lift), (0...1_000_000).contains(s.bounce),
               (-0.35...0.35).contains(s.overlap), (0...60).contains(s.swing),
@@ -443,53 +449,110 @@ private struct ProfileStride {
             report.frames += 1
         }
         if spec.overlap < 0 && report.airborne == 0 { throw Problem.flight }
-        // Linear FK angle interpolation is not linear in world space.
-        // Inspect the actual baked Pose at the middle of every sustained
-        // support interval, not another analytic goal or another bake.
-        // At most one additional pose per original output interval.
-        for index in 0..<(samples.count-1) {
-            try Task.checkCancellation()
-            let frame = spec.first+index
-            let candidates = legs.indices.filter { j in
-                let a = samples[index].1[j], b = samples[index+1].1[j]
-                return a.planted && b.planted && a.ankle.distance(to:b.ankle)<1e-6
-            }
-            guard !candidates.isEmpty else { continue }
-            let t = (clock.seconds(frame)+clock.seconds(frame+1))/2
-            let pose = Pose(project:stage,time:t)
-            for j in candidates {
-                let leg = legs[j], target = samples[index].1[j]
-                guard pose.boneWorld[leg.shin.id] != nil else {
-                    report.midpointMissing += 1; continue
-                }
-                let ankle = pose.boneTail(leg.shin).distance(to:target.ankle)
-                var drift = ankle, yawError = 0.0
-                if let foot = leg.foot {
-                    guard let world = pose.boneWorld[foot.id], let rest = pose.boneRest[foot.id],
-                          let base = initial.boneWorld[foot.id] else {
-                        report.midpointMissing += 1; continue
-                    }
-                    let mirror = base.a*base.d-base.b*base.c < 0
-                    guard mirror == (world.a*world.d-world.b*world.c < 0) else {
-                        report.midpointMissing += 1; continue
-                    }
-                    let yaw = mirror ? .pi-rest.rotation : rest.rotation
-                    yawError = abs(Angle.difference(world.rotation,yaw))*Angle.rad2deg
-                    let expectedToe = target.ankle+Vec2(cos(yaw),sin(yaw))*(foot.length*base.scaleX)
-                    drift = max(drift,pose.boneHead(foot).distance(to:target.ankle),
-                                pose.boneTail(foot).distance(to:expectedToe))
-                }
-                guard drift.isFinite, yawError.isFinite else {
-                    report.midpointMissing += 1; continue
-                }
-                report.midpointChecks += 1
-                if drift > report.maxMidpointDrift {
-                    report.maxMidpointDrift = drift
-                    report.worstMidpointAfterFrame = frame
-                }
-                report.maxMidpointFootAngle = max(report.maxMidpointFootAngle,yawError)
-            }
+        // Read the actual baked pose, not an analytic goal. A repair is
+        // staged in ordinary rotation keys, then independently re-evaluated.
+        // Root motion, arms, swing intervals and integer-frame keys stay put.
+        struct MidpointAudit {
+            var checks = 0
+            var missing = 0
+            var drift = 0.0
+            var angle = 0.0
+            var worst: Int?
+            var firstBad: Int?
         }
+        let tolerance = 1e-5
+        var inserted: [UUID:[Keyframe]] = [:]
+        let stagedBones = Dictionary(uniqueKeysWithValues:stage.bones.map { ($0.id,$0) })
+        func audit(_ document:Project,collect:Bool) throws -> MidpointAudit {
+            var result = MidpointAudit()
+            for index in 0..<(samples.count-1) {
+                try Task.checkCancellation()
+                let frame = spec.first+index
+                let candidates = legs.indices.filter { j in
+                    let a = samples[index].1[j], b = samples[index+1].1[j]
+                    return a.planted && b.planted && a.ankle.distance(to:b.ankle)<1e-6
+                }
+                guard !candidates.isEmpty else { continue }
+                let t = (clock.seconds(frame)+clock.seconds(frame+1))/2
+                let pose = Pose(project:document,time:t)
+                for j in candidates {
+                    let leg = legs[j], target = samples[index].1[j]
+                    func missing() {
+                        result.missing += 1
+                        if result.firstBad == nil { result.firstBad = frame }
+                    }
+                    guard pose.boneWorld[leg.thigh.id] != nil, pose.boneWorld[leg.shin.id] != nil else {
+                        missing(); continue
+                    }
+                    let ankle = pose.boneTail(leg.shin).distance(to:target.ankle)
+                    var drift = ankle, yawError = 0.0
+                    if let foot = leg.foot {
+                        guard let world = pose.boneWorld[foot.id], let rest = pose.boneRest[foot.id],
+                              let base = initial.boneWorld[foot.id] else {
+                            missing(); continue
+                        }
+                        let mirror = base.a*base.d-base.b*base.c < 0
+                        guard mirror == (world.a*world.d-world.b*world.c < 0) else {
+                            missing(); continue
+                        }
+                        let yaw = mirror ? .pi-rest.rotation : rest.rotation
+                        yawError = abs(Angle.difference(world.rotation,yaw))*Angle.rad2deg
+                        let expectedToe = target.ankle+Vec2(cos(yaw),sin(yaw))*(foot.length*base.scaleX)
+                        drift = max(drift,pose.boneHead(foot).distance(to:target.ankle),
+                                    pose.boneTail(foot).distance(to:expectedToe))
+                    }
+                    guard drift.isFinite, yawError.isFinite else { missing(); continue }
+                    result.checks += 1
+                    if drift > result.drift { result.drift = drift; result.worst = frame }
+                    result.angle = max(result.angle,yawError)
+                    guard drift > tolerance || yawError > tolerance else { continue }
+                    if result.firstBad == nil { result.firstBad = frame }
+                    guard collect else { continue }
+                    let values: [UUID:Double]
+                    do { values = try solve(leg,goal:target,at:pose,delta:.zero,frame:frame) }
+                    catch { throw Problem.contactRepair(frame) }
+                    // Unwrap against the interpolated authored angle, and
+                    // reject a branch flip relative to either adjacent key.
+                    for (id,value) in values {
+                        guard let bone = stagedBones[id],value.isFinite else { throw Problem.contactRepair(frame) }
+                        let track = bone.anim.rotation
+                        let prior = track.value(at:t)
+                        let v = prior+Angle.difference(value*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
+                        guard abs(v) <= 1e7, abs((bone.constraints?.clamp(v) ?? v)-v)<1e-6,
+                              abs(v-track.value(at:clock.seconds(frame)))<180,
+                              abs(v-track.value(at:clock.seconds(frame+1)))<180
+                        else { throw Problem.contactRepair(frame) }
+                        inserted[id,default:[]].append(Keyframe(time:t,value:v,easing:.linear))
+                    }
+                    report.repairedMidpoints += 1
+                }
+            }
+            return result
+        }
+        var checked = try audit(stage,collect:spec.repairContact)
+        if spec.repairContact {
+            report.driftBeforeRepair = checked.drift
+            guard checked.missing == 0 else { throw Problem.contactRepair(checked.firstBad ?? spec.first) }
+            for i in stage.bones.indices {
+                guard let extra = inserted[stage.bones[i].id] else { continue }
+                // setKey has a UI touch tolerance and can collapse subframe
+                // keys. The generated times are unique and strictly inside
+                // the new linear segments; preserve every original key ID.
+                stage.bones[i].anim.rotation.keys += extra
+                stage.bones[i].anim.rotation.keys.sort { $0.time < $1.time }
+                report.repairKeys += extra.count
+            }
+            report.keys += report.repairKeys
+            if report.repairKeys > 0 {
+                checked = try audit(stage,collect:false)
+            }
+            guard checked.firstBad == nil else { throw Problem.contactRepair(checked.firstBad ?? spec.first) }
+        }
+        report.midpointChecks = checked.checks
+        report.midpointMissing = checked.missing
+        report.maxMidpointDrift = checked.drift
+        report.maxMidpointFootAngle = checked.angle
+        report.worstMidpointAfterFrame = checked.worst
         var result = p
         result.bones = stage.bones
         try ProjectFile.validate(result)

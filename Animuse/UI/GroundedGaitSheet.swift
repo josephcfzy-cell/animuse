@@ -23,6 +23,7 @@ struct GroundedGaitSheet: View {
     @State private var farLeads = false
     @State private var easedTravel = false
     @State private var autoReach = false
+    @State private var repairContact = false
     @State private var review: GroundedGaitReview?
     @State private var job: Task<Void, Never>?
     @State private var problem = ""
@@ -51,7 +52,7 @@ struct GroundedGaitSheet: View {
                                 first: first, last: last, distance: left ? -distance : distance, ankleY: ankleY,
                                 steps: steps, lift: lift, bounce: bounce, overlap: overlap, nearArm: nearArm,
                                 farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing,
-                                farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach)
+                                farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach,repairContact:repairContact)
     }
 
     var body: some View {
@@ -159,6 +160,12 @@ struct GroundedGaitSheet: View {
                 .font(.caption2).foregroundStyle(.secondary)
             number("抬脚 · px", $lift)
             number("身体起伏 · px", $bounce)
+            Toggle("修复滑步 · 支撑半帧",isOn:$repairContact)
+                .accessibilityIdentifier("gait.repairContact")
+            if repairContact {
+                Text("仅为同一脚印的相邻支撑帧插入必要旋转键；复查不合格则拒绝写入，不改变走位与摆臂。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             Toggle("自动调胯 · 双腿可达域",isOn:$autoReach)
                 .accessibilityIdentifier("gait.autoReach")
             if autoReach {
@@ -196,6 +203,10 @@ struct GroundedGaitSheet: View {
                     LabeledContent("最大漂移位置",value:"F\(f)+0.5")
                 }
                 LabeledContent("最大脚骨角误差",value:String(format:"%.4f°",r.maxMidpointFootAngle))
+            }
+            if let before = r.driftBeforeRepair {
+                LabeledContent("修复滑步",value:"\(r.repairedMidpoints) 脚次 · \(r.repairKeys) 个半帧键")
+                LabeledContent("修复前 → 后",value:String(format:"%.4f → %.4f px",before,r.maxMidpointDrift))
             }
             if draft.spec.autoReach {
                 LabeledContent("自动调胯",value:String(format:"%d 帧 · %.3f px",r.adjustedFrames,r.maxRootAdjustment))
