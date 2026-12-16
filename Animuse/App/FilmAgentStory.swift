@@ -775,9 +775,29 @@ enum FilmAgentStory {
                   (take.active.map { !$0.isEmpty && $0.lowerBound >= 0 && $0.upperBound <= take.levels.count } ?? true)
               }) else { throw invalid }
         let shots = zip(cuts,cuts.dropFirst()).map { $0..<$1 }
-        func scan(_ takes: [Phonation], project: Project) throws -> (bad:Set<Int>,scale:[Int:Double]) {
+        // Intersect allowable constant camera offsets across all speaking
+        // frames, including mouths which were already inside the picture.
+        struct OffsetLimits {
+            var minX = -Double.infinity, maxX = Double.infinity
+            var minY = -Double.infinity, maxY = Double.infinity
+            mutating func intersect(_ x0:Double,_ x1:Double,_ y0:Double,_ y1:Double) {
+                minX = max(minX,x0); maxX = min(maxX,x1)
+                minY = max(minY,y0); maxY = min(maxY,y1)
+            }
+            var nearest:Vec2? {
+                guard [minX,maxX,minY,maxY].allSatisfy(\.isFinite),
+                      minX <= maxX,minY <= maxY else { return nil }
+                // Small interior slack avoids roundoff at the frame edge.
+                func axis(_ lo:Double,_ hi:Double) -> Double {
+                    let e = min(1e-6,(hi-lo)/2)
+                    return min(hi-e,max(lo+e,0))
+                }
+                return Vec2(axis(minX,maxX),axis(minY,maxY))
+            }
+        }
+        func scan(_ takes: [Phonation], project: Project) throws -> (bad:Set<Int>,scale:[Int:Double],offset:[Int:OffsetLimits]) {
             let resolved = try EvaluatedFraming.members(in:project)
-            var bad = Set<Int>(), scales = [Int:Double]()
+            var bad = Set<Int>(), scales = [Int:Double](), offsets = [Int:OffsetLimits]()
             for take in takes {
                 guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
                 for (i,value) in take.levels.enumerated() where value > 0 || take.active?.contains(i) == true {
@@ -793,6 +813,8 @@ enum FilmAgentStory {
                     guard z.isFinite,z > 0,center.x.isFinite,center.y.isFinite,
                           let b = EvaluatedFraming.bounds(active.id,pose:pose) else { throw outside }
                     let limit = Rect(minX:center.x-w/z,minY:center.y-h/z,maxX:center.x+w/z,maxY:center.y+h/z)
+                    offsets[shot,default:OffsetLimits()].intersect(b.maxX-limit.maxX,b.minX-limit.minX,
+                                                                   b.maxY-limit.maxY,b.minY-limit.minY)
                     if !limit.contains(Vec2(b.minX,b.minY)) || !limit.contains(Vec2(b.maxX,b.maxY)) {
                         bad.insert(shot)
                         // Uniform zoom reduction preserves the authored centre
@@ -805,7 +827,7 @@ enum FilmAgentStory {
                     }
                 }
             }
-            return (bad,scales)
+            return (bad,scales,offsets)
         }
         let initial = try scan(takes,project:p)
         let cropped = initial.bad
@@ -823,12 +845,9 @@ enum FilmAgentStory {
             track.setKey(time:t0,value:value,easing:.segmentStep)
             track.setKey(time:t1,value:value,easing:.segmentStep)
         }
-        // Prefer the smallest uniform reduction required by the speaking
-        // frames. Retain zoom key IDs, timing, labels and easing, as well as
-        // both centre tracks. Only operate on a bounded, independent shot.
-        func reducedZoom(_ track:Track, shot:Range<Int>, scale:Double) throws -> Track? {
-            guard scale.isFinite,scale > 0,scale < 1,
-                  !track.isDiscrete,!track.isMuted,track.modifier == nil,
+        // Only alter independent, ordinary generated camera segments.
+        func independentKeys(_ track:Track, shot:Range<Int>) -> ClosedRange<Int>? {
+            guard !track.isDiscrete,!track.isMuted,track.modifier == nil,
                   !track.keys.isEmpty,track.keys.allSatisfy({ $0.motion == nil }) else { return nil }
             let first = clock.seconds(shot.lowerBound), last = clock.seconds(shot.upperBound-1)
             guard let lo = track.keys.firstIndex(where:{ $0.time == first }),
@@ -837,8 +856,49 @@ enum FilmAgentStory {
                   (hi == track.keys.count-1 || track.keys[hi].easing == .segmentStep),
                   track.keys[lo...hi].allSatisfy({ $0.easing == .linear || $0.easing == .segmentStep })
             else { return nil }
+            return lo...hi
+        }
+        // Keep the authored zoom and relative movement. A single translation
+        // must be feasible for every speaking frame and every stage viewport.
+        func shiftedCentre(_ camera:CameraAnimation, shot:Range<Int>, limits:OffsetLimits) throws -> CameraAnimation? {
+            var feasible = limits
+            for frame in shot {
+                try Task.checkCancellation()
+                let time = clock.seconds(frame)
+                let z = camera.zoom.value(at:time)
+                let x = camera.x.value(at:time), y = camera.y.value(at:time)
+                guard z.isFinite,z >= 1,x.isFinite,y.isFinite else { return nil }
+                feasible.intersect(w/z-x,2*w-w/z-x,h/z-y,2*h-h/z-y)
+            }
+            guard let delta = feasible.nearest else { return nil }
+            var result = camera
+            if delta.x != 0 {
+                guard let keys = independentKeys(camera.x,shot:shot) else { return nil }
+                for i in keys { result.x.keys[i].value += delta.x }
+            }
+            if delta.y != 0 {
+                guard let keys = independentKeys(camera.y,shot:shot) else { return nil }
+                for i in keys { result.y.keys[i].value += delta.y }
+            }
+            for frame in shot {
+                try Task.checkCancellation()
+                let t = clock.seconds(frame), z = result.zoom.value(at:t)
+                let x = result.x.value(at:t),y = result.y.value(at:t)
+                guard [x,y,z].allSatisfy({ $0.isFinite }),
+                      abs(x-camera.x.value(at:t)-delta.x) < 1e-7,
+                      abs(y-camera.y.value(at:t)-delta.y) < 1e-7,
+                      x-w/z >= -1e-7,x+w/z <= 2*w+1e-7,
+                      y-h/z >= -1e-7,y+h/z <= 2*h+1e-7 else { return nil }
+            }
+            return result
+        }
+        // If translation cannot satisfy every constraint, try a uniform
+        // zoom reduction while retaining the original centre trajectory.
+        func reducedZoom(_ track:Track, shot:Range<Int>, scale:Double) throws -> Track? {
+            guard scale.isFinite,scale > 0,scale < 1,
+                  let keys = independentKeys(track,shot:shot) else { return nil }
             var result = track
-            for i in lo...hi { result.keys[i].value *= scale }
+            for i in keys { result.keys[i].value *= scale }
             for frame in shot {
                 try Task.checkCancellation()
                 let time = clock.seconds(frame)
@@ -855,8 +915,11 @@ enum FilmAgentStory {
         var candidate = p
         for shot in cropped.sorted() {
             try Task.checkCancellation()
-            if let scale = initial.scale[shot],
-               let reduced = try reducedZoom(candidate.camera.zoom,shot:shots[shot],scale:scale) {
+            if let limits = initial.offset[shot],
+               let shifted = try shiftedCentre(candidate.camera,shot:shots[shot],limits:limits) {
+                candidate.camera = shifted
+            } else if let scale = initial.scale[shot],
+                      let reduced = try reducedZoom(candidate.camera.zoom,shot:shots[shot],scale:scale) {
                 candidate.camera.zoom = reduced
             } else {
                 // Existing safe fallback for a shot that cannot expand at its

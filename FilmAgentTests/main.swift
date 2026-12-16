@@ -366,6 +366,35 @@ enum FilmAgentTests {
               "partial pullback preserves centre tracks and zoom key metadata")
         check(abs(localRepair.camera.zoom.value(at:p.frameClock.seconds(23))/corrected-1.05)<1e-8,
               "partial pullback preserves relative lens movement")
+        // When the centre track has independent shot keys, a constant
+        // translation can retain both the original magnification and pan.
+        var panRepair = dialogue
+        panRepair.camera.x.keys.removeAll()
+        panRepair.camera.x.setKey(time:0,value:240,easing:.linear)
+        panRepair.camera.x.setKey(time:p.frameClock.seconds(23),value:250,easing:.segmentStep)
+        let panLens = panRepair.camera
+        let panShots = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&panRepair)
+        let shift = panRepair.camera.x.value(at:0)-240
+        check(panShots == [0] && shift > 49.99 && shift < 50.01 &&
+              panRepair.camera.zoom == panLens.zoom && panRepair.camera.y == panLens.y,
+              "dialogue prefers constant centre offset with original magnification")
+        check(panRepair.camera.x.keys.map(\.id) == panLens.x.keys.map(\.id) &&
+              abs(panRepair.camera.x.value(at:p.frameClock.seconds(23))-250-shift)<1e-7,
+              "dialogue centre offset retains pan trajectory and key identities")
+        // The next speaking frame is initially inside on the opposite edge.
+        // Moving the camera to fix the first frame must not crop that frame.
+        var competing = dialogue
+        competing.camera = panLens
+        competing.camera.zoom.keys.removeAll()
+        competing.camera.zoom.setKey(time:0,value:2,easing:.linear)
+        competing.camera.zoom.setKey(time:p.frameClock.seconds(23),value:2,easing:.segmentStep)
+        competing.bones[0].anim.x.setKey(time:p.frameClock.seconds(1),value:-170)
+        let both = FilmAgentStory.Phonation(target:mouth.id,frame:0,levels:[1,1])
+        let competingLens = competing.camera
+        let competingShots = try FilmAgentStory.frameSpeech([both],cuts:[0,24],in:&competing)
+        check(competingShots == [0] && competing.camera.x == competingLens.x &&
+              competing.camera.zoom.value(at:0) > 1 && competing.camera.zoom.value(at:0) < 2,
+              "opposed speaking frames reject pan and fall back to pullback")
         let widened = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&dialogue)
         check(widened == [0] && dialogue.camera.zoom.value(at:0) == 1,
               "speech reframing uses skinned open-mouth geometry")
