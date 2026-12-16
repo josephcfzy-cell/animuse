@@ -1171,6 +1171,68 @@ extension StudioChatTests {
                       "Smart channel rejects malformed or out-of-range address")
             }
         }
+        do {
+            var p = Project(name:"Smart scalar write verification")
+            let driver = Bone(name:"ScalarDial",head:Vec2(20,20))
+            let follower = Bone(name:"ScalarFollower",head:Vec2(100,80))
+            p.bones = [driver,follower]
+            try p.setSmartChannel(target:follower.id,driver:driver.id,property:.boneX,angle:-60,delta:-10)
+            try p.setSmartChannel(target:follower.id,driver:driver.id,property:.boneY,angle:-60,delta:22)
+            let goal = "智能骨通道 ScalarFollower 驱动 ScalarDial 角度-60 boneX 增量-45 线性"
+            var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+            let args:Object = ["target":"ScalarFollower","driver":"ScalarDial","property":"boneX","angle":-60,"scope":""]
+            let proof = try call("inspect_smart_channel_stop",args)
+            check(stage.read(proof)["delta"] as? Double == -10,"exact scalar stop before edit")
+            let contract = stage.read(try call("describe_tool",["id":"smart_channel","page":1]))
+            if let pages = contract["pages"] as? Int,pages > 1 {
+                for page in 2...pages { _ = stage.read(try call("describe_tool",["id":"smart_channel","page":page])) }
+            }
+            let json = #"{"preset":"smart_channel","target":"ScalarFollower","switchTo":"ScalarDial","shape":"boneX","rotate":-60,"value":-45,"ease":"linear"}"#
+            if let requested = stage.prepare(try call("apply_edit",["action_json":json])) {
+                let receipt = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                check(receipt["ok"] as? Bool == true && receipt["verify_with_inspect_smart_channel_stop"] as? Object != nil,
+                      "scalar write gives exact readback address")
+                let finish = try call("finish_task",["outcome":"complete","note":"verified"])
+                var wrong = args; wrong["property"] = "boneY"
+                check(stage.read(try call("inspect_smart_channel_stop",wrong))["verified"] as? Bool == false,
+                      "a real but unrelated axis cannot verify scalar write")
+                wrong = args; wrong["angle"] = 60
+                check(stage.read(try call("inspect_smart_channel_stop",wrong))["verified"] as? Bool == false,
+                      "opposite branch cannot verify scalar write")
+                _ = stage.read(try call("inspect_project",["kind":"scene","page":1]))
+                check(stage.read(finish)["ok"] as? Bool == false && !stage.checkedAfterEdit,
+                      "generic project read cannot verify scalar write")
+                let read = stage.read(proof)
+                check(read["delta"] as? Double == -45 && read["verified"] as? Bool == true &&
+                      stage.read(finish)["completed"] as? Bool == true && stage.sealed() != nil,
+                      "exact signed scalar stop permits completion")
+            } else { check(false,"prepare scalar write") }
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:40,maxY:40)))])
+            let layer = Layer(name:"ScalarPaint",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+            p.layers = [layer]
+            try p.setSmartChannel(target:layer.id,driver:driver.id,property:.fillR,angle:60,delta:-30)
+            try p.setSmartChannel(target:layer.id,driver:driver.id,property:.fillR,angle:60,delta:-60,scope:SmartPaintScope(shape:0))
+            var removal = AnimationAgent.Stage(project:p,goal:"删除智能骨通道 ScalarPaint 驱动 ScalarDial 角度60 形状0 fillR",at:0)
+            let scoped:Object = ["target":"ScalarPaint","driver":"ScalarDial","property":"fillR","angle":60,"scope":"shape:0"]
+            let scopedRead = try call("inspect_smart_channel_stop",scoped)
+            check(removal.read(scopedRead)["delta"] as? Double == -60,"scoped paint stop exists")
+            let removeContract = removal.read(try call("describe_tool",["id":"smart_channel_remove","page":1]))
+            if let pages = removeContract["pages"] as? Int,pages > 1 {
+                for page in 2...pages { _ = removal.read(try call("describe_tool",["id":"smart_channel_remove","page":page])) }
+            }
+            let removeJSON = #"{"preset":"smart_channel_remove","target":"ScalarPaint","switchTo":"ScalarDial","shape":"fillR","rotate":60,"text":"shape:0"}"#
+            if let requested = removal.prepare(try call("apply_edit",["action_json":removeJSON])) {
+                let receipt = removal.receive(PreparedPlan(requested,project:removal.draft,at:0),requested:requested)
+                check(receipt["ok"] as? Bool == true,"native scoped paint removal")
+                var wrong = scoped; wrong["scope"] = ""
+                let other = removal.read(try call("inspect_smart_channel_stop",wrong))
+                check(other["delta"] as? Double == -30 && other["verified"] as? Bool == false && !removal.checkedAfterEdit,
+                      "whole-layer paint survives and cannot verify shape-scope deletion")
+                let deleted = removal.read(scopedRead)
+                check(deleted["present"] as? Bool == false && deleted["verified"] as? Bool == true &&
+                      removal.checkedAfterEdit,"exact missing scoped stop verifies deletion")
+            } else { check(false,"prepare scoped scalar deletion") }
+        }
         var rig = Project(name:"Agent pose readback")
         var controller = Bone(name:"Dial",head:Vec2(20,20))
         let follower = Bone(name:"Follower",head:Vec2(100,80))

@@ -898,6 +898,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_shape_point","Inspect one global zero-based vector control point and one corrective track from inspect_smart_shapes. Four signed stops per page; returns shape/command/role address, authored local coordinate, stored sparse delta, strength, easing and sampled weight, selected track contribution and native combined corrective offset before skinning and camera. Not pixels or edit verification.",
                ["target":["type":"string"],"track":["type":"integer"],"point":["type":"integer"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_channel_stop","Read one exact authored modern Smart Bone scalar stop by target, driver, property, signed angle and scope (empty for whole target; shape:2 or shape:2/stop:1 for scoped paint). Camera target must be camera. Reports presence and stored value/easing, not final property or pixels. After ordinary smart_channel or smart_channel_remove use the exact verify_with address and require verified=true. Imported Moho position and protected matte dial edits retain their specialized receipts.",
+               ["target":["type":"string"],"driver":["type":"string"],"property":["type":"string"],"angle":["type":"number"],"scope":["type":"string"]]),
         schema("inspect_smart_channels","List stored modern Smart Bone scalar tracks of one exact layer, bone or camera (empty target for camera), three per page. Each row includes the zero-based track index, property, paint scope, stop count, safe driver ID, actual evaluated driver angle and interpolated additive contribution at absolute time. This is not the final property value, legacy Smart Bone actions, shape offsets or rendered pixels. Diagnostic only.",
                ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_channel","Inspect one modern Smart Bone scalar track on an exact layer, bone or camera (empty target for camera). Use the zero-based track index from inspect_smart_channels, and a 1-based page of four signed stops. Returns angles, deltas, easing, imported hold/Bezier/window metadata and current interpolation weights; does not edit or prove pixels.",
@@ -1043,6 +1045,7 @@ enum AnimationAgent {
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     For smart_shape, smart_capture or smart_shape_remove, inspect_smart_shape_stop at the exact target, driver and signed angle before and after writing. After the write follow verify_with_inspect_smart_shape_stop and require verified=true before any later edit or finish. An unrelated project, pose or point inspection is not proof. This verifies authored corrective data, not pixels.
+    For ordinary smart_channel and smart_channel_remove use inspect_smart_channel_stop before and after writing, with exact target, driver, property, signed angle and scope. Require verified=true at the returned verify_with address before another edit or finish. Do not substitute an unscoped paint channel, a different axis or a sampled pose. For the protected matte dial and imported Moho position workflows use their existing specialized receipts.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
@@ -1286,6 +1289,60 @@ enum AnimationAgent {
         }
         private var latestSmartShape: SmartShapeCheck?
         private static let smartShapeWrites:Set<String> = ["smart_shape","smart_capture","smart_shape_remove"]
+
+        private struct SmartScalarAddress: Equatable {
+            let target: UUID?
+            let driver: UUID
+            let property: SmartProperty
+            let scope: SmartPaintScope?
+            let angle: Double
+
+            func tracks(in project:Project) -> [SmartChannelTrack]? {
+                if property.isCamera { return project.camera.smartChannels }
+                if property.isBone { return project.bone(target)?.smartChannels }
+                return project.layer(target)?.smartChannels
+            }
+        }
+        private struct SmartScalarCheck {
+            let address:SmartScalarAddress
+            let tracks:[SmartChannelTrack]?
+            let action:ActionSpec
+        }
+        private var latestSmartScalar:SmartScalarCheck?
+
+        private func smartScalarAddress(_ target:String,_ driver:String,_ raw:String,_ angle:Double,
+                                        _ scopeText:String,in project:Project) -> SmartScalarAddress? {
+            guard let property = SmartProperty(rawValue:raw),angle.isFinite,
+                  (0.01...180).contains(abs(angle)),
+                  [target,driver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                  let control = StudioActions.exactBone(driver,in:project),
+                  AnimationAgent.safeLabel(control.name,keys:keys) != nil else { return nil }
+            let scope:SmartPaintScope?
+            if scopeText.isEmpty { scope = nil }
+            else {
+                guard let parsed = StudioCraft.paintScope(scopeText),parsed.valid(for:property) else { return nil }
+                scope = parsed
+            }
+            let id:UUID?
+            if property.isCamera {
+                guard target == "camera",scope == nil else { return nil }
+                id = nil
+            } else if property.isBone {
+                guard let bone = StudioActions.exactBone(target,in:project),bone.id != control.id,
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,scope == nil else { return nil }
+                id = bone.id
+            } else {
+                guard let layer = StudioActions.exactLayer(target,in:project),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return nil }
+                if let scope {
+                    guard let art = layer.art,art.shapes.indices.contains(scope.shape) else { return nil }
+                    if let stop = scope.stop,art.shapes[scope.shape].gradient != nil,
+                       stop >= art.shapes[scope.shape].dialStopCount { return nil }
+                }
+                id = layer.id
+            }
+            return SmartScalarAddress(target:id,driver:control.id,property:property,scope:scope,angle:angle)
+        }
 
         private struct VisibilityKeyCheck:Hashable {
             let layer:UUID
@@ -2027,6 +2084,8 @@ enum AnimationAgent {
                          (matchesRingInspection(call) && output["ring_verified"] as? Bool == true)) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
                         (latestSmartShape == nil || (call.name == "inspect_smart_shape_stop" &&
+                            output["verified"] as? Bool == true)) &&
+                        (latestSmartScalar == nil || (call.name == "inspect_smart_channel_stop" &&
                             output["verified"] as? Bool == true)) &&
                         (latestCompUpdate == nil || (call.name == "inspect_layer_comp_update" &&
                             output["after_edit"] as? Bool == true && output["matches_current"] as? Bool == true)) &&
@@ -3317,6 +3376,37 @@ enum AnimationAgent {
                     if let weights { row["weight"] = weights[j] }
                     return row
                 }
+                return result
+            case "inspect_smart_channel_stop":
+                guard Set(a.keys) == ["target","driver","property","angle","scope"],
+                      let target = a["target"] as? String,let driver = a["driver"] as? String,
+                      let property = a["property"] as? String,let scope = a["scope"] as? String,
+                      let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      let address = smartScalarAddress(target,driver,property,angle,scope,in:draft) else {
+                    return error("Choose an exact scalar channel, driver, signed angle and paint scope.")
+                }
+                let tracks = address.tracks(in:draft) ?? []
+                let matches = tracks.filter { $0.driver == address.driver && $0.property == address.property && $0.scope == address.scope }
+                guard matches.count <= 1 else { return error("Ambiguous scalar driver track.") }
+                let stops = matches.first?.stops.filter { abs($0.angle-angle) <= 1e-7 } ?? []
+                guard stops.count <= 1 else { return error("Ambiguous signed scalar stop.") }
+                var result:Object = ["ok":true,"target_id":address.target?.uuidString ?? "camera",
+                                     "driver_id":address.driver.uuidString,"property":property,
+                                     "shape":address.scope?.shape ?? -1,"gradient_stop":address.scope?.stop ?? -1,
+                                     "requested_angle":angle,"present":!stops.isEmpty,
+                                     "track_count":tracks.count,"stop_count":matches.first?.stops.count ?? 0,
+                                     "verified":false,"space":"authored_scalar_stop_not_final_value_or_pixels"]
+                if let stop = stops.first {
+                    result["angle"] = stop.angle; result["delta"] = stop.delta; result["easing"] = stop.easing.rawValue
+                    result["hold"] = stop.incoming?.hold == true
+                    if let segment = stop.incoming {
+                        if let cp1 = segment.cp1,let cp2 = segment.cp2 { result["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
+                        if let window = segment.window { result["window"] = [window.x,window.y] }
+                    }
+                }
+                if let check = latestSmartScalar,check.address == address,check.action == plan.actions.last,
+                   check.tracks == address.tracks(in:draft) { result["verified"] = true }
                 return result
             case "inspect_smart_channels","inspect_smart_channel":
                 let detail = call.name == "inspect_smart_channel"
@@ -4736,7 +4826,7 @@ enum AnimationAgent {
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
-                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil && latestSmartShape == nil &&
+                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil && latestSmartShape == nil && latestSmartScalar == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -4971,6 +5061,28 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            var smartScalarCheck:SmartScalarCheck?
+            // Imported X/Y stops and protected matte dials already have exact
+            // specialized verification gates; do not require incompatible
+            // simultaneous inspection calls for those workflows.
+            if ["smart_channel","smart_channel_remove"].contains(id),
+               literalMatteDial == nil,mohoBoneStop(requested.actions[0],in:original) == nil {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],let op = StudioCraft(rawValue:id),
+                      let address = smartScalarAddress(edit.target,edit.switchTo,edit.shape,edit.rotate,edit.text,in:draft),
+                      smartScalarAddress(edit.target,edit.switchTo,edit.shape,edit.rotate,edit.text,in:result) == address,
+                      address.tracks(in:result) != address.tracks(in:draft) else {
+                    rejectedID = id; return error("The exact scalar driver, property or scope was not retained.")
+                }
+                var expected = draft
+                _ = op.apply(edit,at:at,in:&expected)
+                guard expected != draft,
+                      let reconciled = try? expected.reconcilingLiveRigEdit(from:draft),
+                      reconciled == result else {
+                    rejectedID = id; return error("Scalar edit differs from the exact native replay.")
+                }
+                smartScalarCheck = SmartScalarCheck(address:address,tracks:address.tracks(in:result),action:edit)
             }
             var smartShapeCheck:SmartShapeCheck?
             if Self.smartShapeWrites.contains(id) {
@@ -5263,6 +5375,7 @@ enum AnimationAgent {
                                      "shape":node.shape,"command":node.command,"role":node.role.rawValue,"frame":frame]
             }
             latestSmartShape = smartShapeCheck
+            latestSmartScalar = smartScalarCheck
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
             report.items += prepared.report.items
@@ -5270,6 +5383,11 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if let check = smartScalarCheck {
+                receipt["verify_with_inspect_smart_channel_stop"] = ["target":check.action.target,
+                    "driver":check.action.switchTo,"property":check.action.shape,"angle":check.address.angle,
+                    "scope":check.action.text] as Object
+            }
             if let check = smartShapeCheck {
                 receipt["verify_with_inspect_smart_shape_stop"] = ["target":check.action.target,
                     "driver":check.action.switchTo,"angle":check.angle] as Object
