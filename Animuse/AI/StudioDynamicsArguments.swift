@@ -148,7 +148,10 @@ extension StudioDynamics {
             case .mask:
                 if StudioDynamics.isMaskRevision(a) {
                     var local = [a.target,a.switchTo]
-                    if a.shape == "strength" {
+                    if a.shape == "plate" {
+                        guard [0.0,270].contains(a.rotate), a.hint == "normal" else { return nil }
+                        c.rotate = a.rotate; c.hint = a.hint
+                    } else if a.shape == "strength" {
                         guard (0...1).contains(a.opacity) else { return nil }
                         c.opacity = a.opacity
                     } else {

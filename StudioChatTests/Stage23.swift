@@ -63,6 +63,7 @@ extension StudioChatTests {
         try await pupilRoutedInkComposer()
         try await pupilPNGComposer()
         try await matteRevisionComposer()
+        try await plateRegistrationComposer()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1933,5 +1934,97 @@ extension StudioChatTests {
             }
         }
         if fail == failures.count { print("PASS \(total-start) named mask revision composer, exact two-page Agent before/after, reopen and undo.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func plateRegistrationComposer() async throws {
+        let totalBefore = total, failedBefore = failures.count
+        let original = try PupilPlateRegistrationFixture.base()
+        let goal = PupilPlateRegistrationFixture.command
+        let expected = PupilPlateRegistrationFixture.expected(original,angle:270,mirror:false)
+        let local = AppModel()
+        local.project = original
+        await local.sendChat("预演："+goal)
+        guard let review = local.pendingStudioReview else {
+            check(false,"plate orientation did not preview \(local.chatMessages.map(\.text))"); return
+        }
+        check(review.proposed == expected && local.project == original &&
+              review.proposed.assets == original.assets && local.exportRequests.isEmpty,
+              "change only the two native registration axes; no bitmap import or render")
+        local.finishStudioReview(review,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(local.project))
+        check(reopened == expected,"encoded fixed angle/flip and all XY keys remain editable")
+        local.undo()
+        check(local.project == original,"one undo retains original raw PNG, controls and stack")
+
+        typealias Obj = [String:Any]
+        var stage = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        func read(_ name:String,_ fields:Obj) throws -> Obj {
+            let call = try StudioToolCall(id:"pupil-plate-read",name:name,arguments:fields)
+            let report = stage.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:report)
+            return report
+        }
+        func write(_ json:String) throws -> StudioToolCall {
+            try StudioToolCall(id:"pupil-plate-write",name:"apply_edit",arguments:["action_json":json])
+        }
+        let scene:Obj = ["kind":"scene","page":1]
+        let stack:Obj = ["target":PupilPlateRegistrationFixture.target,"time":0,"page":1]
+        _ = try read("inspect_project",scene)
+        var script:[(String,Obj)] = [("inspect_project",scene)]
+        var page = 1,pages = 1, spec = ""
+        while page <= pages {
+            let fields:Obj = ["id":"mask_stack","page":page]
+            let r = try read("describe_tool",fields)
+            script.append(("describe_tool",fields))
+            spec += r["contract"] as? String ?? ""
+            pages = min(6,r["pages"] as? Int ?? 1); page += 1
+        }
+        check(spec.contains("hint normal (required)") && spec.contains("embedded bytes unchanged"),
+              "discover exact registration parameters and no destructive conversion")
+        let wire = PupilPlateRegistrationFixture.wire
+        let intended = try write(wire)
+        check(stage.prepare(intended) == nil && stage.draft == original,"read receiver before touching its hidden source")
+        let gotBefore = try read("inspect_mask_stack",stack)
+        let prior = (gotBefore["items"] as? [Obj])?.last
+        check(prior?["plate_degrees"] as? Int == 0 && prior?["plate_mirrored"] as? Bool == false,
+              "observe registered degrees and reflection separately from matte amount")
+        script.append(("inspect_mask_stack",stack))
+        let unsupported = try write(wire.replacingOccurrences(of:"270",with:"90"))
+        let missing = try write(wire.replacingOccurrences(of:#","rotate":270"#,with:""))
+        let flipped = try write(wire.replacingOccurrences(of:"normal",with:"mirror"))
+        let wrong = try write(wire.replacingOccurrences(of:"磨砂胶片",with:"两级窗蒙版"))
+        check([unsupported,missing,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
+              stage.draft == original,"reject unsupported angles, missing required fields, swapped reflection or source")
+        guard let ready = stage.prepare(intended) else { check(false,"Agent rejected exact reviewed register edit"); return }
+        let receipt = stage.receive(await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
+        guard let witness = receipt["verify_with_inspect_mask_stack"] as? Obj else {
+            check(false,"no addressed registration readback \(receipt)"); return
+        }
+        _ = try read("inspect_mask_stack",["target":"磨砂胶片","time":0,"page":1])
+        _ = try read("inspect_mask_stack",["target":PupilPlateRegistrationFixture.target,"time":1.0/24,"page":1])
+        let finish:Obj = ["outcome":"complete","note":"核验胶片方向"]
+        let premature = try read("finish_task",finish)
+        check(premature["ok"] as? Bool == false && stage.sealed() == nil,"old or wrong source/instant does not verify")
+        let gotAfter = try read("inspect_mask_stack",witness)
+        let edited = (gotAfter["items"] as? [Obj])?.last
+        check(edited?["plate_degrees"] as? Int == 270 && edited?["plate_mirrored"] as? Bool == false &&
+              prior?["opacity"] as? Double == edited?["opacity"] as? Double &&
+              edited?["source_display_gate"] as? Bool == false &&
+              edited?["source_id"] as? String == prior?["source_id"] as? String,
+              "read back actual orientation as well as unchanged source identity, optics and operand")
+        let done = try read("finish_task",finish)
+        check(done["completed"] as? Bool == true && stage.sealed()?.editedProject == reopened,
+              "seal only the same editable local project")
+        script += [("apply_edit",intended.arguments),("inspect_mask_stack",witness),("finish_task",finish)]
+        await pupilGrowthWire(source:original,expected:expected,goal:goal,script:script)
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_PLATE_REGISTER_AGENT"],
+           let p = stage.sealed()?.editedProject {
+            let url = URL(fileURLWithPath:path,isDirectory:true)
+            try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+            try JSONEncoder().encode(p).write(to:url.appendingPathComponent("register-three-quarter.animuse"))
+        }
+        if failedBefore == failures.count { print("PASS \(total-totalBefore) PNG registration composer, Agent receipt, undo and re-opening.") }
     }
 }

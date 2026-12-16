@@ -990,3 +990,32 @@ enum MatteRevisionFixture {
         return p
     }
 }
+
+enum PupilPlateRegistrationFixture {
+    static let target = PupilGrowFixture.growTarget
+    static let source = PupilPNGFixture.name
+    static let command = "蒙版胶片 远处红幕 磨砂胶片 旋转270度 正常"
+    static let wire = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"磨砂胶片","shape":"plate","rotate":270,"hint":"normal"}"#
+
+    static func base() throws -> Project {
+        var p = try PupilPNGFixture.base()
+        try PupilPNGFixture.apply(to:&p)
+        let i = p.layers.firstIndex { $0.name == source }!
+        p.layers[i].pivot = Vec2(43,48)
+        p.layers[i].anim.x.setKey(time:0,value:0,easing:.linear)
+        p.layers[i].anim.x.setKey(time:4.0/24,value:8,easing:.linear)
+        p.layers[i].anim.y.setKey(time:0,value:0,easing:.linear)
+        p.layers[i].anim.y.setKey(time:4.0/24,value:-4,easing:.linear)
+        return p
+    }
+
+    /// Independent authored result, no chat/controller calls and no new
+    /// bitmap. Geometry has an asymmetric 48×40 source and a stable pivot.
+    static func expected(_ original:Project,angle:Int,mirror:Bool) -> Project {
+        var next = original
+        let i = next.layers.firstIndex { $0.name == source }!
+        next.layers[i].anim.rotation = Track(defaultValue:Double(angle))
+        next.layers[i].anim.scaleX = Track(defaultValue:mirror ? -1 : 1)
+        return next
+    }
+}

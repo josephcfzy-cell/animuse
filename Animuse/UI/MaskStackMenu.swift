@@ -40,6 +40,8 @@ private struct MaskStackEditor: View {
     let layer: Layer
     @State private var epoch: UUID?
     @State private var entries: [MaskStencil] = []
+    @State private var baseRevision: Int?
+    @State private var registrations = [UUID:MaskStackEdit.PupilPlateRegistration]()
     @State private var original: [MaskStencil] = []
     @State private var hide = false
     @State private var error = ""
@@ -106,7 +108,9 @@ private struct MaskStackEditor: View {
                         .disabled(choices.isEmpty)
                         if choices.isEmpty { Text("没有可添加的本地矢量、未变形 PNG 或可合成的隔离组。").font(.footnote) }
                     }
-                    if !entries.isEmpty { Button("清空列表",role:.destructive) { entries.removeAll() } }
+                    if !entries.isEmpty {
+                        Button("清空列表",role:.destructive) { entries.removeAll(); registrations.removeAll() }
+                    }
                     if !error.isEmpty { Text(error).foregroundStyle(.red).font(.footnote) }
                 } footer: { Text("反相作用于源图层的 Alpha，之后按强度合成。需要动态效果时，编辑源图层的透明度和位置关键帧。") }
             }
@@ -115,12 +119,15 @@ private struct MaskStackEditor: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("保存") { save() }.disabled(epoch == nil || (entries == original && !hide))
+                    Button("保存") { save() }.disabled(epoch == nil || (entries == original && registrations.isEmpty && !hide))
                         .accessibilityIdentifier("mask.stack.save")
                 }
             }
             .onAppear {
-                if epoch == nil { epoch = vm.documentEpoch; original = layer.maskStencils; entries = original }
+                if epoch == nil {
+                    epoch = vm.documentEpoch; baseRevision = vm.revision
+                    original = layer.maskStencils; entries = original
+                }
             }
             .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
         }
@@ -149,7 +156,10 @@ private struct MaskStackEditor: View {
             Toggle("反相",isOn:binding(row,\.inverted))
             let expand = binding(row,\.expandPixel)
             Toggle("向外扩一像素",isOn:Binding(get:{ expand.wrappedValue == true },
-                                                 set:{ expand.wrappedValue = $0 ? true : nil }))
+                                                 set:{ on in
+                                                     expand.wrappedValue = on ? true : nil
+                                                     if !on { registrations[row.source] = nil }
+                                                 }))
                 .disabled(expand.wrappedValue != true && !mayExpand(row))
                 .accessibilityIdentifier("mask.stack.expandPixel." + row.source.uuidString)
             if row.composited == true {
@@ -164,6 +174,15 @@ private struct MaskStackEditor: View {
                     Text("仅采样填充，不会删除原画描边。无填充的线稿将得到透明蒙版。").font(.footnote)
                 }
             }
+            if row.expandPixel == true, let initial = MaskStackEdit.pupilPlateRegistration(target:layer.id,
+                    source:row.source,in:vm.project) {
+                let setting = registrations[row.source] ?? initial
+                Picker("胶片旋转",selection:Binding(get:{ setting.degrees },
+                    set:{ angle in requestRegistration(row.source,degrees:angle,mirrored:setting.mirrored,initial:initial) })) {
+                    ForEach([0,270],id:\.self) { Text("\($0)°").tag($0) }
+                }.accessibilityIdentifier("mask.stack.plateRotation." + row.source.uuidString)
+
+            }
             HStack {
                 Text("强度")
                 Slider(value:binding(row,\.opacity),in:0...1,step:0.01)
@@ -173,11 +192,20 @@ private struct MaskStackEditor: View {
                 Button("上移") { move(row.source, by:-1) }.disabled(i == 0)
                 Button("下移") { move(row.source, by:1) }.disabled(i == entries.count-1)
                 Spacer()
-                Button("移除",role:.destructive) { entries.removeAll { $0.source == row.source } }
+                Button("移除",role:.destructive) {
+                    entries.removeAll { $0.source == row.source }
+                    registrations[row.source] = nil
+                }
             }.buttonStyle(.borderless)
         } header: {
             Text("\(i+1). \(vm.project.layer(row.source)?.name ?? "素材缺失")" + (row.composited == true ? " · 组合成" : ""))
         }
+    }
+
+    private func requestRegistration(_ id:UUID,degrees:Int,mirrored:Bool,initial:MaskStackEdit.PupilPlateRegistration) {
+        guard let value = MaskStackEdit.PupilPlateRegistration(degrees:degrees,mirrored:mirrored) else { return }
+        registrations[id] = value == initial ? nil : value
+        error = ""
     }
 
     private func binding<T>(_ row: MaskStencil, _ key: WritableKeyPath<MaskStencil,T>) -> Binding<T> {
@@ -189,7 +217,8 @@ private struct MaskStackEditor: View {
         if let i = entries.firstIndex(where: { $0.source == id }), entries.indices.contains(i+delta) { entries.swapAt(i,i+delta) }
     }
     private func save() {
-        guard vm.documentEpoch == epoch, vm.project.layer(layer.id)?.maskStencils == original else {
+        guard vm.documentEpoch == epoch, vm.project.layer(layer.id)?.maskStencils == original,
+              registrations.isEmpty || vm.revision == baseRevision else {
             error = "图层已经更改，请取消后重新打开。"; return
         }
         var next = vm.project
@@ -199,6 +228,9 @@ private struct MaskStackEditor: View {
             if hide {
                 let ids = Set(entries.map(\.source))
                 for i in next.layers.indices where ids.contains(next.layers[i].id) { next.layers[i].visible = false }
+            }
+            for (source,setting) in registrations {
+                try MaskStackEdit.registerPupilPlate(target:layer.id,source:source,setting,in:&next)
             }
             vm.mutate(label:"组合蒙版",coalesce:0) { $0 = next }
             dismiss()

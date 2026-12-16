@@ -102,6 +102,10 @@ extension ActionSpec: Codable {
             _ = try c.decode(Double.self, forKey: .from)
             if ["x_sheet", "copy_sheet", "expose_drawing", "track_motion"].contains(kind) { _ = try c.decode(Double.self, forKey: .to) }
         }
+        if kind == "mask_stack", try c.decodeIfPresent(String.self,forKey:.shape) == "plate" {
+            _ = try c.decode(Double.self,forKey:.rotate)
+            _ = try c.decode(String.self,forKey:.hint)
+        }
         if kind == "point_key", try c.decodeIfPresent(String.self,forKey:.hint) == "frame" {
             _ = try c.decode(Double.self,forKey:.value)
             let shape = try c.decode(String.self,forKey:.shape)

@@ -71,7 +71,9 @@ extension StudioDynamics {
             case .mask where Self.isMaskRevision(a):
                 let target = try Self.reviseMask(a,in:&draft)
                 guard let row = draft.layer(target) else { return (t,bad) }
-                if a.shape == "strength" {
+                if a.shape == "plate" {
+                    status = "「\(a.switchTo)」固定旋转 \(Int(a.rotate))° · \(a.hint == "mirror" ? "水平镜像" : "无镜像")；不修改蒙版栈及原始图像"
+                } else if a.shape == "strength" {
                     status = "「\(a.switchTo)」强度 \(a.opacity)；其余 \(row.maskStencils.count-1) 项、顺序和来源不变"
                 } else {
                     status = "「\(a.switchTo)」移动到「\(a.text)」\(a.shape == "after" ? "之后" : "之前")；保留全部 \(row.maskStencils.count) 项和设置"

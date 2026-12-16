@@ -323,6 +323,75 @@ def check_revisions(chat=None):
           (" Both reopened Agent projects yield byte-identical RGBA." if chat else ""))
 
 
+def check_registration(chat=None):
+    doc=json.loads((models/"register-base.animuse").read_text())
+    png=base64.b64decode(doc["assets"][0]["pngBase64"])
+    plate=Image.open(io.BytesIO(png))
+    assert plate.mode=="RGBA" and plate.size==(48,40)
+    ink=np.asarray(plate,dtype=float)[:,:,3]/255
+    x,y=np.meshgrid(np.arange(-gutter,w+gutter)+.5,np.arange(-gutter,h+gutter)+.5)
+
+    def sample(t,tap,eye,angle,mirror,pivot=(43,48),motion=True,mirror_last=False):
+        z=6.7
+        radius=w*200**2/(2*(1.3+6.7*min(1,t/2))*16*(5000-200))*(1-5/z)
+        ox,oy=np.array(tap)*radius+np.array([w*math.sqrt(3)/2*eye*.19*(1/7-1/z),0])
+        if motion: ox,oy=ox+2*t,oy-t
+        u,v=x-ox-pivot[0],y-oy-pivot[1]
+        if mirror and mirror_last: u=-u
+        c,s=round(math.cos(math.radians(angle))),round(math.sin(math.radians(angle)))
+        u,v=c*u+s*v,-s*u+c*v
+        if mirror and not mirror_last: u=-u
+        u+=pivot[0]-19.5
+        v+=pivot[1]-28.5
+        ix,iy=np.floor(u).astype(int),np.floor(v).astype(int)
+        fx,fy=u-ix,v-iy
+        def texel(dx,dy):
+            px,py=ix+dx,iy+dy
+            legal=(0<=px)&(px<48)&(0<=py)&(py<40)
+            return np.where(legal,ink[np.clip(py,0,39),np.clip(px,0,47)],0)
+        return ((1-fx)*((1-fy)*texel(0,0)+fy*texel(0,1))+
+                fx*((1-fy)*texel(1,0)+fy*texel(1,1)))
+
+    n=0; peak=0; counter=np.zeros(4)
+    for key,angle,mirror in [("base",0,False),("three-quarter",270,False)]:
+        name="register-"+key
+        data=archive(name,4)
+        if chat and key=="three-quarter":
+            result=archive(name,4,source=chat)
+            assert all(np.array_equal(data[k],result[k]) for k in data),"Agent archive re-render does not match native registration"
+        for (frame,eye),rgba in data.items():
+            ref=np.zeros((5,h,w))
+            for t,weight in temporal("parallel",frame):
+                for k in taps:
+                    a=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,"parallel")
+                    a+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,"parallel")
+                    b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*t,"parallel")
+                    r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,"parallel")
+                    receiver=r*.9*grow(.7*.8*b*grow(a))
+                    opts=[{},{"mirror_last":True},{"pivot":(0,0)},{"motion":False}]
+                    valid=tuple(sample(t,k,eye,angle,mirror,**o) for o in opts)
+                    for j,alpha in enumerate(valid+(sample(t,k,eye,0,False),)):
+                        ref[j]+=(receiver*(1-.75*.83*grow(alpha)))[sy,sx]*weight[:,None]*(.85/len(taps))
+            d=np.max(abs(rgba[:,:,3]-ref*255),axis=(1,2))
+            assert d[0]<5,(key,frame,eye,d)
+            counter=np.maximum(counter,d[1:])
+            peak=max(peak,d[0]); n+=rgba[:,:,3].size
+    assert np.all(counter[1:]>8),counter
+    corrupt=json.loads((models/"register-three-quarter.animuse").read_text())
+    where=png.index(b"IDAT"); size=int.from_bytes(png[where-4:where],"big")
+    altered=b"IDAT"+bytes(size)
+    bad=png[:where]+altered+zlib.crc32(altered).to_bytes(4,"big")+png[where+size+8:]
+    corrupt["assets"][0]["pngBase64"]=base64.b64encode(bad).decode()
+    source=output/"register-invalid.animuse"
+    source.write_text(json.dumps(corrupt))
+    dest=output/"forbidden.zip"
+    denied=subprocess.run([str(stereo),str(source),str(dest),"--transparent"],capture_output=True,text=True)
+    assert denied.returncode!=0 and "蒙版源的 PNG 素材缺失或无效" in denied.stderr and not dest.exists()
+    print(f"PASS {n} quarter-turn PNG alpha samples, max {peak:.3f}/255; "+
+          ", ".join(f"{kind} {err:.1f}/255" for kind,err in zip(["wrong pivot","frozen XY","no orientation"],counter[1:]))+
+          "; rotated malformed PNG refused." + (" Agent reopened RGBA exact." if chat else ""))
+
+
 def verify_movie(compound_stack=False):
     manifest=models/("stack-movie.json" if compound_stack else "grow-movie.json")
     source="stack-pinhole.animuse" if compound_stack else "pinhole.animuse"
@@ -347,6 +416,11 @@ def verify_movie(compound_stack=False):
 if len(sys.argv)==6 and sys.argv[4]=="--compound-movie":
     mono=Path(sys.argv[5]).resolve()
     verify_movie(compound_stack=True)
+    sys.exit(0)
+
+
+if len(sys.argv)>4 and sys.argv[4]=="--registration":
+    check_registration(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None)
     sys.exit(0)
 
 

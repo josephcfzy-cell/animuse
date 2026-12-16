@@ -112,7 +112,7 @@ struct StudioDeviceBrief {
         ("吸附图层 网格吸附 角度吸附", "layer_snap"),
         ("吸附节点 节点吸附 笔柄吸附 point_snap", "point_snap"),
         ("沿径 路径跟随 沿路径 贴路径 弯曲路径 livefollow followpath", "live_follow follow_edit follow_key follow_key_remove follow_clear"),
-        ("蒙版堆栈 蒙版权重 蒙版顺序 多重蒙版 遮罩 反相蒙版 maskstack", "mask_stack mask_clear"),
+        ("蒙版堆栈 蒙版权重 蒙版顺序 蒙版胶片 多重蒙版 遮罩 反相蒙版 maskstack", "mask_stack mask_clear"),
         ("变形网格 网格面 网格边 网格钉 网格绑定 warpcage", "cage_key cage_split cage_flip cage_rebind cage_key_remove cage_clear"),
         ("曲线组 多轨曲线 批量曲线 曲线手柄 留格 同刻度 curvegroup", "curve_group curve_transform curve_handles curve_view curve_ease curve_value curve_hold_frames curve_remove"),
         ("动作循环 往返循环 循环动作 actioncycle", "action_cycle action_cycle_clear"),

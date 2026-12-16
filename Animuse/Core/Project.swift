@@ -4915,16 +4915,17 @@ enum CompositeMaskGraph {
     }
 
     // Restrict the private raster path to a static embedded alpha plate.
-    // No arbitrary visible bitmaps, APNG, remote lookup, mesh, rotation
-    // or stretching. Both light transports then sample an affine plane.
+    // No arbitrary visible bitmaps, APNG, remote lookup, mesh, or
+    // stretching. A fixed 270-degree turn preserves the
+    // original texel pitch; every other orientation remains out of scope.
     static func isPupilAlphaPNG(_ row:Layer,in p:Project) -> Bool {
         guard let lens = p.camera.multiplane, lens.enabled, lens.photoDefocus?.iris != nil,
               lens.camera3D?.enabled != true, lens.perspective == 0,
               row.kind == .image, row.parentID == nil, !row.visible,
               row.sourceSample == nil, row.stageLane == nil, row.jointPatch == nil, row.maskStencils.isEmpty,
               !row.hasVisualEffects, !row.hasPointRig, !row.hasCurvers, row.warpCage == nil, row.boundBoneIDs.isEmpty,
-              row.anim.scaleX == Track(defaultValue:1), row.anim.scaleY == Track(defaultValue:1),
-              row.anim.rotation == Track(), row.smartChannels?.isEmpty != false, row.pathFollow == nil,
+              MaskStackEdit.PupilPlateRegistration(layer:row) != nil,
+              row.smartChannels?.isEmpty != false, row.pathFollow == nil,
               p.camera.zoom == Track(defaultValue:1), p.camera.subjectCues?.isEmpty != false,
               p.camera.smartChannels?.contains(where:{ $0.property == .cameraZoom }) != true,
               !p.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains {
@@ -5114,6 +5115,57 @@ enum MaskStackEdit {
         case set(target: UUID, entries: [MaskStencil])
         case clear(target: UUID)
     }
+    struct PupilPlateRegistration: Hashable {
+        let degrees:Int
+        let mirrored:Bool
+
+        init?(degrees:Int,mirrored:Bool) {
+            guard [0,270].contains(degrees), !mirrored else { return nil }
+            self.degrees = degrees; self.mirrored = mirrored
+        }
+
+        init?(layer:Layer) {
+            guard layer.kind == .image,
+                  let degrees = Int(exactly:layer.anim.rotation.defaultValue),
+                  layer.anim.rotation == Track(defaultValue:Double(degrees)),
+                  layer.anim.scaleY == Track(defaultValue:1),
+                  layer.anim.scaleX == Track(defaultValue:1),
+                  layer.pivot.x.isFinite, layer.pivot.y.isFinite,
+                  abs(layer.pivot.x) <= 1_000_000, abs(layer.pivot.y) <= 1_000_000 else { return nil }
+            self.init(degrees:degrees,mirrored:layer.anim.scaleX.defaultValue < 0)
+        }
+    }
+
+    static func pupilPlateRegistration(target:UUID,source:UUID,in p:Project) -> PupilPlateRegistration? {
+        guard target != source, let receiver = p.layer(target), let plate = p.layer(source),
+              let stack = receiver.maskStack, stack.contains(where:{ $0.composited == true }),
+              stack.contains(where:{ $0.source == source && $0.composited != true && $0.expandPixel == true }),
+              CompositeMaskGraph.isPupilAlphaPNG(plate,in:p),
+              p.layers.allSatisfy({ $0.id == target || !$0.maskStencils.contains(where:{ $0.source == source }) }),
+              !p.layers.contains(where:{ $0.memberMask?.rules.contains(where:{ $0.child == source }) == true }),
+              !p.linkedSceneList.contains(where:{
+                  $0.groupID == target || $0.groupID == source ||
+                    $0.layers.values.contains(target) || $0.layers.values.contains(source)
+              }) else { return nil }
+        return PupilPlateRegistration(layer:plate)
+    }
+
+    /// Reorient an existing independent hidden alpha plate on its original
+    /// texel grid. Keep the pivot, plane, XY/opacity motion, image bytes and
+    /// every authored receiver row. Do not move a reused original.
+    @discardableResult static func registerPupilPlate(target:UUID,source:UUID,_ setting:PupilPlateRegistration,
+                                                      in p:inout Project) throws -> UUID {
+        guard let before = pupilPlateRegistration(target:target,source:source,in:p),
+              let i = p.layerIndex(source) else { throw Problem.plateRegistration }
+        guard before != setting else { throw Problem.unchanged }
+        var draft = p
+        draft.layers[i].anim.rotation = Track(defaultValue:Double(setting.degrees))
+        draft.layers[i].anim.scaleX = Track(defaultValue:setting.mirrored ? -1 : 1)
+        try ProjectFile.validate(draft)
+        p = draft
+        return target
+    }
+
     enum Revision {
         case strength(Double)
         case before(UUID)
@@ -5142,7 +5194,7 @@ enum MaskStackEdit {
     }
 
     enum Problem: LocalizedError {
-        case target, owner, settings, source, nested, png, fillOnly, unchanged
+        case target, owner, settings, source, nested, png, fillOnly, unchanged, plateRegistration
         var errorDescription: String? {
             switch self {
             case .target: return "选择图像、矢量、文字、隔离合成组或支持组合成的粒子作为受蒙版影响的内容。缝补层不支持。"
@@ -5151,6 +5203,7 @@ enum MaskStackEdit {
             case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"
             case .nested: return "普通蒙版不能以自身或另一层的蒙版结果为来源。请用无循环的组合成蒙版。"
             case .png: return "蒙版源的 PNG 素材缺失或无效。"
+            case .plateRegistration: return "请选择本层独用、隐藏、未绑定的平行有限光圈 RGBA 蒙版。仅支持固定旋转 270° 或恢复 0°；不支持镜像。"
             case .unchanged: return "指定蒙版的位置或强度没有变化。"
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
             }

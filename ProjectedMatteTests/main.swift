@@ -1025,3 +1025,44 @@ for pinhole in [false,true] {
     }
 }
 print("PASS \(checks-revisionStart) exact single-row mask strength/order, reload and atomic refusal.")
+
+let registrationStart = checks
+let plateOriginal = try PupilPlateRegistrationFixture.base()
+let plateSource = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.source }!
+let plateReceiver = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.target }!
+for (suffix,angle,mirror) in [("base",0,false),("three-quarter",270,false)] {
+    var p = plateOriginal
+    if angle != 0 {
+        let desired = MaskStackEdit.PupilPlateRegistration(degrees:angle,mirrored:mirror)!
+        try MaskStackEdit.registerPupilPlate(target:plateReceiver.id,source:plateSource.id,desired,in:&p)
+    }
+    let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+    try StandaloneSVG.checkRaster(saved)
+    prove(saved == PupilPlateRegistrationFixture.expected(plateOriginal,angle:angle,mirror:mirror),
+          "rotation/reflection never writes XY, alpha source bytes, cutoff, or another layer")
+    prove(MaskStackEdit.pupilPlateRegistration(target:plateReceiver.id,source:plateSource.id,in:saved)?.degrees == angle,
+          "eligibility after round-trip matches quarter-turn registration")
+    if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+        let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("register-"+suffix+".animuse")
+        try JSONEncoder().encode(saved).write(to:url)
+    }
+}
+var sharedPlate = plateOriginal
+var another = plateReceiver; another.id = UUID(); another.name = "另一个原始接收"; another.order += 100
+sharedPlate.layers.append(another)
+let unchangedPlate = sharedPlate
+do {
+    try MaskStackEdit.registerPupilPlate(target:plateReceiver.id,source:plateSource.id,
+        .init(degrees:270,mirrored:false)!,in:&sharedPlate)
+    fatalError("shared PNG geometry would move another receiver")
+} catch MaskStackEdit.Problem.plateRegistration { prove(sharedPlate == unchangedPlate,"shared source refusal is atomic") }
+for (angle,axis,keys) in [(90.0,1.0,false),(270.0,-1.2,false),(270.0,-1.0,false),(270.0,1.0,true)] {
+    var bad = plateOriginal
+    let i = bad.layerIndex(plateSource.id)!
+    bad.layers[i].anim.rotation.defaultValue = angle
+    bad.layers[i].anim.scaleX.defaultValue = axis
+    if keys { bad.layers[i].anim.rotation.setKey(time:0,value:270,easing:.linear) }
+    do { _ = try CompositeMaskGraph.plan(bad); fatalError("non-isometric or animated plate admitted") }
+    catch CompositeMaskGraph.Problem.expandedPupil { prove(true,"reject non-isometric or animated bitmap without fallback") }
+}
+print("PASS \(checks-registrationStart) PNG quarter-turn registration, exact source preservation and atomic refusal.")

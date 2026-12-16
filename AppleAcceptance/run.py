@@ -110,6 +110,7 @@ EXTRA = (
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilMixedInkStackPreservesEyeAndBothPagesInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilGroupInkSubtractsBeforeOuterExpansionInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPupilPNGUsesDecodedAlphaNotPigmentInMetal",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testFixedPlateTurnPreservesPupilPNGAlphaInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testMonoGaussianShutterRebuildsMatteAtEachRay",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testStereoGaussianMatteShutterKeepsIndependentEyeAndTime",
     "AnimuseNativeTests/ParticleMatteAcceptanceTests/testParticleSourcesAndReceiversCompositeOnceInMetal",

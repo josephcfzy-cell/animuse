@@ -740,7 +740,7 @@ enum AnimationAgent {
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
-    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重 or 蒙版顺序 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
+    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重, 蒙版顺序 or 蒙版胶片 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
     For master_insert_span preflight inspect_master_insert_span at the original anchor. Read it again with the same before/source/first/last. Verify linked source addresses, complete suffix advance and exact new reel length.
     For master_relocate read inspect_master_relocate with matching FIRST, LAST, and original LANDING before and after. Verify the moved window's exact phase and total length.
     For master_overwrite read inspect_master_overwrite with matching first/last and source/start before and after. Check both selected sound and picture, duration and unchanged outer addresses.
@@ -1208,7 +1208,7 @@ enum AnimationAgent {
         }
 
         private func matteRevisionWitness(_ action:ActionSpec,in result:Project) -> Layer? {
-            let names = [action.target,action.switchTo]+(action.shape == "strength" ? [] : [action.text])
+            let names = [action.target,action.switchTo]+(["before","after"].contains(action.shape) ? [action.text] : [])
             guard names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }) else { return nil }
             var expected = original
             guard let id = try? StudioDynamics.reviseMask(action,in:&expected), expected == result,
@@ -1244,6 +1244,11 @@ enum AnimationAgent {
                       item["expand_pixel"] as? Bool == (e.expandPixel == true),
                       item["composited"] as? Bool == (e.composited == true),
                       item["begins_product"] as? Bool == e.beginsProduct else { return false }
+                if action.shape == "plate", StudioActions.exactLayer(action.switchTo,in:draft)?.id == e.source {
+                    guard item["plate_degrees"] as? Int == Int(exactly:action.rotate),
+                          item["plate_mirrored"] as? Bool == (action.hint == "mirror"),
+                          item["source_display_gate"] as? Bool == false else { return false }
+                }
             }
             offered.insert("matte-revision-read:\(page)")
             return offered.contains("matte-revision-read:1") &&
@@ -1665,6 +1670,11 @@ enum AnimationAgent {
                                       "inverted":entry.inverted,"exclude_strokes":entry.excludeStrokes == true,
                                       "expand_pixel":entry.expandPixel == true,"composited":entry.composited == true,
                                       "begins_product":entry.beginsProduct,"source_display_gate":pose.effectiveOpacity(source) > 0.001]
+                    if safe, graph.usesProjectedMattes, entry.expandPixel == true, entry.composited != true,
+                       let registration = MaskStackEdit.PupilPlateRegistration(layer:original) {
+                        row["plate_degrees"] = registration.degrees
+                        row["plate_mirrored"] = registration.mirrored
+                    }
                     if entry.composited == true {
                         row["subtree_members"] = graph.members[source.id]?.count ?? 0
                         row["graph_order"] = graph.order.firstIndex(of:source.id) ?? -1
