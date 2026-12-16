@@ -1438,7 +1438,7 @@ enum FilmAgentStory {
     static func coordinatedSubjects(_ phrase:String) -> [String] {
         let parts = phrase.components(separatedBy:CharacterSet(charactersIn:"和与及"))
         guard parts.count >= 2 else { return [] }
-        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","握手","共同抬举","抬起","开口","说","看"]
+        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","握手","共同抬举","共同搬运","搬运","抬起","开口","说","看"]
         var actors = [String]()
         for part in parts.dropLast() {
             guard !actionWords.contains(where:part.contains), let actor = cast(part).first,
@@ -1849,6 +1849,13 @@ enum FilmAgentStory {
         return ["挥手","招手","wave","waving"].contains(where:cue.contains)
     }
 
+    static func requestsSharedCarry(_ brief:String) -> Bool {
+        let text = routingBrief(brief)
+        return text.contains("箱子") &&
+            ["共同搬运","一起搬运","合力搬运","两人搬运","一起抬着箱子走"].contains(where:text.contains) &&
+            !["不要搬","不搬","没有搬","并未搬","不用搬","不要共同搬","不要一起搬","不再搬","不要一起抬"].contains(where:text.contains)
+    }
+
     static func requestsSharedLift(_ brief:String) -> Bool {
         let text = routingBrief(brief)
         return text.contains("箱子") &&
@@ -1892,6 +1899,18 @@ enum FilmAgentStory {
                 let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]
                 let verb: String
                 if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
+                if requestsSharedCarry(phrase) {
+                    guard i>0,n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("共同") || phrase.contains("合力"),
+                          moves.allSatisfy({ $0 == "静候" || $0 == "表情" }),
+                          let direction = walkingDirection(phrase) else {
+                        throw DirectionFailure("共同搬运需要前镜就位，并明确两位演员一起搬运箱子向左或向右。")
+                    }
+                    let before = positions
+                    moveFormation(&positions,actors:[0,1],displacement:direction*5)
+                    guard positions != before else { throw DirectionFailure("共同搬运方向没有剩余舞台空间。") }
+                    moves = ["共同搬运","共同搬运"]
+                    continue
+                }
                 if requestsSharedLift(phrase) {
                     guard n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("共同") || phrase.contains("合力"),
                           moves.allSatisfy({ $0 == "静候" || $0 == "表情" }),
@@ -1975,7 +1994,7 @@ enum FilmAgentStory {
             }
             let action = moves[subject]
             let lens:String
-            if moves.contains("握手") || moves.contains("共同抬举") { lens = "全景" }
+            if moves.contains("握手") || moves.contains("共同抬举") || moves.contains("共同搬运") { lens = "全景" }
             else if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
             else if lensText.contains("推近") || lensText.contains("推进") { lens = "推进" }
             else if lensText.contains("双人") { lens = "双人" }
@@ -1989,7 +2008,7 @@ enum FilmAgentStory {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "中间角色"
             } else { lens = n == 2 ? "双人" : "推进" }
             let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : DirectorBoard.isWalk(action) ? 5 : 3
-            let prop = moves == ["共同抬举","共同抬举"] ? "crate" : carry?.prop ?? PropFactory.names.first { prop in
+            let prop = moves.contains("共同抬举") || moves.contains("共同搬运") ? "crate" : carry?.prop ?? PropFactory.names.first { prop in
                 guard let label = PropFactory.labels[prop] else { return false }
                 return beat.contains(label)
             }

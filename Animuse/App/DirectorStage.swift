@@ -630,8 +630,35 @@ enum DirectorStage {
         return Vec2(0,-24*pow(sin(.pi*(phase-0.35)/0.30),2))
     }
 
-    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil) throws -> Bool {
-        guard rigs.count == 2,cut.count>=12 else { return false }
+    /// Keep travel strictly inside the contact hold, including the
+    /// surrounding integer-key interpolation on shots of at least 48 frames.
+    static func sharedCarryProgress(_ phase:Double) -> Double {
+        let t = min(1,max(0,(phase-0.38)/0.24))
+        return t*t*(3-2*t)
+    }
+
+    /// All four leg chains must pass their dense audit before solving the
+    /// two arms against those actual root-height tracks. No partial writes.
+    static func lockDrawnCarry(_ rigs:[Rig],cut:Range<Int>,sharedProp:Int,in p:inout Project) throws -> Bool {
+        guard rigs.count == 2,cut.count>=48,
+              rigs.allSatisfy({ p.layers.indices.contains($0.base) }) else { return false }
+        let first = p.frameClock.seconds(cut.lowerBound),last = p.frameClock.seconds(cut.upperBound-1)
+        let travel = rigs.map { rig in
+            let x = p.layers[rig.base].anim.x
+            return x.value(at:last)-x.value(at:first)
+        }
+        guard abs(travel[0])>1,abs(travel[0])<=96+1e-6,abs(travel[0]-travel[1])<1e-6 else { return false }
+        var candidate = p
+        for rig in rigs {
+            guard try lockDrawnWalk(rig,cut:cut,in:&candidate,shutter:true) else { return false }
+        }
+        guard try lockDrawnHandshake(rigs,cut:cut,in:&candidate,sharedProp:sharedProp,moving:true) else { return false }
+        p = candidate
+        return true
+    }
+
+    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false) throws -> Bool {
+        guard rigs.count == 2,cut.count>=12,!moving || (sharedProp != nil && cut.count>=48) else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=8640,
               p.bones.count+p.layers.count<=1_500_000/times.count,
@@ -713,6 +740,7 @@ enum DirectorStage {
         }
         var previous = [[0.0,0,0],[0.0,0,0]]
         var targets:[[Vec2]] = [], headings:[[Double]] = [], centres:[Vec2] = []
+        var placements:[[AffineTransform]] = []
         var holdCount = 0
         for time in times {
             try Task.checkCancellation()
@@ -720,8 +748,30 @@ enum DirectorStage {
             let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
             let amount = t*t*(3-2*t)
             if amount==1 { holdCount += 1 }
-            let centre = contact+(prop == nil ? .zero : sharedLiftOffset(phase))
-            centres.append(centre)
+            var transforms = arms.map(\.placement)
+            var motion = Vec2.zero
+            if moving {
+                // Sample the already verified walking candidate. Only
+                // translations may vary; a reflection or shear needs a
+                // different orientation solver and is rejected.
+                let pose = Pose(project:p,time:time)
+                for (i,arm) in arms.enumerated() {
+                    guard let m = pose.layerTransform[arm.layer.id],
+                          abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7 else { return false }
+                    transforms[i] = m
+                }
+                let a = transforms[0].translation-arms[0].placement.translation
+                let b = transforms[1].translation-arms[1].placement.translation
+                guard abs(a.x-b.x)<1e-6 else { return false }
+                let endX = p.layers[rigs[0].base].anim.x.value(at:last)-p.layers[rigs[0].base].anim.x.value(at:first)
+                // Do not slide the crate during the approach or release.
+                if phase<0.35 { guard abs(a.x)<1e-6 else { return false } }
+                if phase>0.65 { guard abs(a.x-endX)<1e-6 else { return false } }
+                motion = Vec2((a.x+b.x)*0.5,(a.y+b.y)*0.5*amount)
+            }
+            let lift = prop == nil ? Vec2.zero : sharedLiftOffset(phase)
+            let centre = contact+motion+lift
+            centres.append(centre); placements.append(transforms)
             if let index = sharedProp,let prop {
                 let ease:Easing = time == last ? .segmentStep : .linear
                 candidate.layers[index].anim.x.setKey(time:time,value:centre.x-prop.pivot.x,easing:ease)
@@ -729,7 +779,8 @@ enum DirectorStage {
             }
             var points:[Vec2] = [], yaws:[Double] = []
             for (i,arm) in arms.enumerated() {
-                let wristGoal = arm.placement.inverted.apply(centre+offsets[i])-arm.palmVector
+                let placement = transforms[i]
+                let wristGoal = placement.inverted.apply(centre+offsets[i])-arm.palmVector
                 let wrist = arm.wrist.lerp(wristGoal,amount)
                 let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*amount
                 let endpoint = time==first || time==last
@@ -754,7 +805,7 @@ enum DirectorStage {
                     previous[i][j] = v
                     candidate.bones[index].anim.rotation.setKey(time:time,value:v,easing:.linear)
                 }
-                points.append(arm.placement.apply(wrist+Vec2(cos(yaw),sin(yaw))*arm.palm.length))
+                points.append(placement.apply(wrist+Vec2(cos(yaw),sin(yaw))*arm.palm.length))
                 yaws.append(yaw)
             }
             targets.append(points);headings.append(yaws)
@@ -766,7 +817,7 @@ enum DirectorStage {
             var measured:[Vec2] = []
             for (j,arm) in arms.enumerated() {
                 guard pose.isVisible(arm.layer),let m = pose.layerTransform[arm.layer.id],
-                      zip(m.array,arm.placement.array).allSatisfy({ abs($0-$1)<1e-6 }),
+                      zip(m.array,placements[i][j].array).allSatisfy({ abs($0-$1)<1e-6 }),
                       let palm = pose.boneWorld[arm.palm.id],!pose.inactiveBoneIDs.contains(arm.palm.id),
                       abs(Angle.difference(palm.rotation,headings[i][j]))<1e-6 else { return false }
                 let point = m.apply(pose.boneTail(arm.palm))
@@ -1100,7 +1151,14 @@ enum DirectorStage {
                 }
                 directions[i] = facing
             }
-            if let prop = shot.prop, !shot.moves.contains("共同抬举") {
+            let sharedCarry = shot.moves.contains("共同搬运")
+            if sharedCarry {
+                guard from.count == 2,end.count == 2,cut.count>=48,passage.isEmpty,matched[k] == nil,
+                      from[1]-from[0] == end[1]-end[0],(1...5).contains(abs(end[0]-from[0])) else {
+                    throw DirectionFailure("共同搬运需要至少两秒的独立镜头、同方向同位移且保持演员间距。")
+                }
+            }
+            if let prop = shot.prop, !shot.moves.contains("共同抬举"),!sharedCarry {
                 let sender = shot.moves.firstIndex(of:"抛出") ?? shot.carry
                 let receiver = shot.moves.firstIndex(of:"接住")
                 let label = PropFactory.labels[prop] ?? prop
@@ -1157,7 +1215,7 @@ enum DirectorStage {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
                 let u = Double(frame-cut.lowerBound)/Double(cut.count-1)
-                let eased = u*u*(3-2*u)
+                let eased = sharedCarry ? sharedCarryProgress(u) : u*u*(3-2*u)
                 var positions:[Double] = []
                 for i in rigs.indices {
                     let x = Double(from[i])+Double(end[i]-from[i])*eased
@@ -1265,7 +1323,7 @@ enum DirectorStage {
                         Double(frame)/24,&p,screenFacing:directions[i])
                 }
             }
-            for i in rigs.indices where DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
+            for i in rigs.indices where !sharedCarry && DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
                 guard case .drawing = sources[i],passage[i] == nil else { continue }
                 // Keep the old integer-only proof as a safe degradation
                 // when the denser solve is unreachable or over budget.
@@ -1284,20 +1342,24 @@ enum DirectorStage {
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
             }
-            if shot.moves.contains("共同抬举") {
-                guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
+            if shot.moves.contains("共同抬举") || sharedCarry {
+                guard (sharedCarry || from == end),possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }) else {
                     throw DirectionFailure("镜 \(k+1) 共同抬举只支持两位原地站立、未携带其他道具的原创角色。")
                 }
-                let crate = PropFactory.makeLayer(name:"箱子 · 共同抬举",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                let crate = PropFactory.makeLayer(name:sharedCarry ? "箱子 · 共同搬运" : "箱子 · 共同抬举",art:PropFactory.art("crate",colorHex:"#C99A63"),
                     position:.zero,size:125,order:220+k,tags:["prop","director:shared-lift"])
                 let index = p.layers.count
                 p.layers.append(crate)
-                guard try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index) else {
-                    throw DirectionFailure("镜 \(k+1) 共同抬举未通过双方手骨与箱子握点复检；请先调整角色间距、臂长或机位。")
+                let success = sharedCarry
+                    ? try lockDrawnCarry(rigs,cut:cut,sharedProp:index,in:&p)
+                    : try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index)
+                guard success else {
+                    throw DirectionFailure("镜 \(k+1) 双人道具交互未通过手骨、箱子握点或行走脚点复检；请调整站位、骨链或机位。")
                 }
-                p.layers[index].tags.append("director:shared-lift-proof:\(k+1):shutter")
+                let proof = sharedCarry ? "director:shared-carry-proof:" : "director:shared-lift-proof:"
+                p.layers[index].tags.append(proof+"\(k+1):shutter")
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

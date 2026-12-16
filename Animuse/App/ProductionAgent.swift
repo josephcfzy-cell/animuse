@@ -213,8 +213,8 @@ struct DirectorBoard: Codable, Equatable {
         default: return nil
         }
     }
-    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举"]
-    static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场"].contains(action) }
+    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运"]
+    static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
         Role(name:"武松",design:"赭红发带、靛青短褐、束腕布靴，迎风而立"),
@@ -325,6 +325,21 @@ struct DirectorBoard: Codable, Equatable {
                (!cast.indices.contains(carrier) || s.prop == nil || s.moves.contains("抛出") || s.moves.contains("接住")) {
                 throw DirectionFailure("\(shot) 的携带 carry 需要一个有效角色下标和道具 prop，不能与抛接同镜。")
             }
+            if s.moves.contains("共同搬运") {
+                guard cast.count == 2,s.moves == ["共同搬运","共同搬运"],s.prop == "crate",s.carry == nil,
+                      ["全景","双人"].contains(s.lens),
+                      FilmAgentStory.requestsSharedCarry(brief),
+                      shots.filter({ $0.prop == "crate" }).count == 1,
+                      i>0,s.end.count == 2,shots[i-1].end.count == 2,
+                      s.end.allSatisfy(Self.stage.contains),shots[i-1].end.allSatisfy(Self.stage.contains) else {
+                    throw DirectionFailure("\(shot) 的共同搬运需明确请求、两位原创演员、唯一一镜箱子、前镜就位、无单人持有。")
+                }
+                let a = s.end[0]-shots[i-1].end[0],b = s.end[1]-shots[i-1].end[1]
+                guard a == b,(1...5).contains(abs(a)),
+                      FilmAgentStory.walkingDirection(FilmAgentStory.routingBrief(brief)).map({ $0*a>0 }) ?? true else {
+                    throw DirectionFailure("\(shot) 的共同搬运需同方向同位移，距离为舞台宽度的 1–5%，保持间距。")
+                }
+            }
             if s.moves.contains("共同抬举") {
                 guard cast.count == 2,s.moves == ["共同抬举","共同抬举"],s.prop == "crate",s.carry == nil,
                       ["全景","双人"].contains(s.lens),
@@ -371,6 +386,7 @@ struct DirectorBoard: Codable, Equatable {
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
     Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.
     If the story explicitly asks two actors to lift a crate together (共同抬举/一起抬起箱子), use ["共同抬举","共同抬举"], prop:"crate", no carry, stationary 全景 or 双人, same end as preceding shot. The crate appears only in this shot. This action lifts and lowers in place; do not use it for walking or cross-shot possession. Both need three-bone near arms with palm endpoints.
+    For an explicitly requested shared crate carry (共同搬运箱子/一起搬运箱子), use ["共同搬运","共同搬运"], prop:"crate", no carry, 全景 or 双人. First establish both actors within reach in the preceding shot. In the carry shot move both end coordinates by the SAME signed 1–5 percentage points, in the requested direction. Allow at least two seconds. Requires original actors with explicit three-bone arms and both three-bone legs. It is a single-shot pick up, short walk and put down, not continuing ownership across shots.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.

@@ -115,6 +115,19 @@ extension FilmAgentTests {
         liftBoard = legalLift; liftBoard.shots[1].prop = "dot"
         check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject unsupported grip geometry")
 
+        let carryBrief = "剧情成片：林舟与阿洛一起搬运箱子向右。"
+        var carryBoard = legalLift
+        carryBoard.shots[1].moves = ["共同搬运","共同搬运"]
+        carryBoard.shots[1].end = [46,64]
+        carryBoard.shots[2].end = [46,64]
+        check((try? carryBoard.checked(brief:carryBrief)) != nil,"explicit equal short travel")
+        let legalCarry = carryBoard
+        carryBoard.shots[1].end = [46,65]
+        check((try? carryBoard.checked(brief:carryBrief)) == nil,"reject unequal shared travel")
+        carryBoard = legalCarry; carryBoard.shots[1].end = [35,53]
+        check((try? carryBoard.checked(brief:carryBrief)) == nil,"reject excessive or reversed travel")
+        check((try? legalCarry.checked(brief:"林舟与阿洛不要一起搬运箱子向右。")) == nil,"negated carry rejected")
+
         let endpoint = "https://example.invalid/board-fixture/v1"
         var reports: [Int] = []
         let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",

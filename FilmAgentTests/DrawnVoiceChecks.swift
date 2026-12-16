@@ -430,6 +430,59 @@ extension FilmAgentTests {
                 let u = Double(frame)/48, q = u*u*(3-2*u)
                 DirectorStage.act(walker,"前行",actorIndex,50+direction*5*q,u,Double(frame)/24,&walking,travel:direction*96)
             }
+            // Build both full three-bone leg rigs and one shared crate;
+            // keep a copy to verify rollback of all six contact chains.
+            var transport = Project(name:"Native shared carry")
+            transport.duration = 3; transport.fps = 24
+            transport.canvasWidth = 1920; transport.canvasHeight = 1080
+            let c0 = try DirectorStage.install(.drawing(walkingArt),name:"搬运甲",index:0,original:Project(),into:&transport)
+            let c1 = try DirectorStage.install(.drawing(walkingArt.map { $0.lookingLeft() }),name:"搬运乙",index:1,original:Project(),into:&transport)
+            for frame in 0...48 {
+                let u = Double(frame)/48,q = DirectorStage.sharedCarryProgress(u)
+                DirectorStage.act(c0,"共同搬运",0,41+direction*5*q,u,Double(frame)/24,&transport,travel:direction*96)
+                DirectorStage.act(c1,"共同搬运",1,59+direction*5*q,u,Double(frame)/24,&transport,travel:direction*96)
+            }
+            let cargo = PropFactory.makeLayer(name:"箱子",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                position:.zero,size:125,order:222,tags:["prop","director:shared-lift"])
+            let cargoIndex = transport.layers.count
+            transport.layers.append(cargo)
+            let transportBefore = transport
+            let transported = try DirectorStage.lockDrawnCarry([c0,c1],cut:0..<49,sharedProp:cargoIndex,in:&transport)
+            check(transported,"four native legs and two palms verified in one shared carry")
+            let carrySamples = try DirectorStage.drawnWalkSampleTimes(0..<49,in:transport,shutter:true)
+            let initialPose = Pose(project:transport,time:0)
+            let initialCargo = initialPose.layerTransform[cargo.id]!.apply(cargo.pivot)
+            let finalCargo = Pose(project:transport,time:2).layerTransform[cargo.id]!.apply(cargo.pivot)
+            check(abs(finalCargo.x-initialCargo.x-direction*96)<1e-5 && abs(finalCargo.y-initialCargo.y)<1e-5,
+                  "one rigid crate translated by the full formation distance")
+            for t in carrySamples {
+                let pose = Pose(project:transport,time:t),m = pose.layerTransform[cargo.id]!
+                for (i,rig) in [c0,c1].enumerated() {
+                    let q = (transport.layers[rig.base].anim.x.value(at:t)-transport.layers[rig.base].anim.x.value(at:0))/(direction*96)
+                    let near = q<0.5
+                    let leg = transport.layers[rig.joints[near ? "近腿" : "远腿"]!]
+                    let toe = transport.bone(leg.boundBoneIDs.last!)!
+                    let mark = initialPose.layerTransform[leg.id]!.apply(initialPose.boneTail(toe))+Vec2(near ? 0 : direction*96,0)
+                    check(pose.layerTransform[leg.id]!.apply(pose.boneTail(toe)).distance(to:mark)<1e-5,
+                          "both actors maintain independent fixed stance marks")
+                    if t>=0.7 && t<=1.3 {
+                        let hand = transport.layers[rig.joints["近臂"]!]
+                        let palm = transport.bone(hand.boundBoneIDs.last!)!
+                        let grip = Vec2(i==0 ? cargo.bounds.minX : cargo.bounds.maxX,cargo.bounds.center.y)
+                        check(pose.layerTransform[hand.id]!.apply(pose.boneTail(palm)).distance(to:m.apply(grip))<1e-5,
+                              "both palms remain on the moving crate")
+                    }
+                }
+            }
+            let transportedRead = try ProjectFile.decode(JSONEncoder().encode(transport))
+            check(transportedRead == transport,"shared carry reopens")
+            var rejectedTransport = transportBefore
+            // The second actor has no valid foot chain; the first may
+            // already have solved successfully, but neither may be committed.
+            var invalidRig = c1
+            invalidRig.drawnLimbs["远腿"] = nil
+            let carryFailed = try DirectorStage.lockDrawnCarry([c0,invalidRig],cut:0..<49,sharedProp:cargoIndex,in:&rejectedTransport)
+            check(!carryFailed && rejectedTransport == transportBefore,"atomic rollback after a second actor failure")
             let baseline = walking
             let locked = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&walking)
             check(locked,"eligible original dual-leg shot accepts a common reachable root height")
