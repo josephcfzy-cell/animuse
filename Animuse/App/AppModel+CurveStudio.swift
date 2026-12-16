@@ -128,10 +128,11 @@ struct CurveSession: Identifiable {
         }
     }
 
-    mutating func repairTransition(root:UUID,first:Int,last:Int,cut:Int,maxCrossing:Double,maxVelocityDelta:Double,maxShift:Double) throws {
+    mutating func repairTransition(root:UUID,first:Int,last:Int,cut:Int,maxCrossing:Double,maxVelocityDelta:Double,maxShift:Double,
+                                   feet:[UUID] = [],contactTolerance:Double = 0) throws {
         try change { state in
             try CurveStudio.repairTransition(root:root,first:first,last:last,cut:cut,maxCrossing:maxCrossing,
-                maxVelocityDelta:maxVelocityDelta,maxShift:maxShift,in:&state.project)
+                maxVelocityDelta:maxVelocityDelta,maxShift:maxShift,feet:feet,contactTolerance:contactTolerance,in:&state.project)
         }
     }
 

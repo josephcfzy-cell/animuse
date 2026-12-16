@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
-        ["多骨衔接修正","根骨衔接修正","支撑参照修正","道具骨交接","ik双手握持","ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
+        ["双脚衔接修正","多骨衔接修正","根骨衔接修正","支撑参照修正","道具骨交接","ik双手握持","ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
          "洋葱皮","曲线组","检查取色","闭环原线填色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
@@ -39,6 +39,7 @@ extension StudioDynamics {
     道具骨交接 道具骨 从 左手 到 右手 第48帧 容差2
     根骨衔接修正 髋 10到20帧 接缝15 位移10 速度差120 限移30
     多骨衔接修正 肩 其他 肘,腕 10到20帧 接缝15 角步15 角速差360 限角45
+    双脚衔接修正 髋 左脚 左踝 右脚 右踝 10到20帧 接缝15 位移10 速度差120 限移30 锁地0.5
     支撑参照修正 髋 左脚 左脚骨 0到18帧 右脚 右脚骨 6到24帧 地面100 半宽10 容差2 限移30
     曲线组缓动 轻摇 1到1秒 邻键平滑
     曲线组缓动 轻摇 2到2秒 回指循环 0.25到1.25秒
@@ -81,6 +82,12 @@ extension StudioPhrases {
         func easing(_ s: String) -> String { ["线性":"linear","缓入":"easeIn","缓出":"easeOut"][s] ?? "easeInOut" }
         var a = ActionSpec()
         let frames = #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧"#
+        if let m = match("双脚衔接修正" + target + #"\s+左脚\s+"# + name + #"\s+右脚\s+"# + name + frames + #"\s+接缝\s*([0-9]{1,10})\s+位移\s*"# + n + #"\s+速度差\s*"# + n + #"\s+限移\s*"# + n + #"\s+锁地\s*"# + n,t) {
+            a.preset = "transition_repair"; a.shape = "plantedRoot"; a.target = m[1]; a.text = m[2]; a.switchTo = m[3]
+            a.from = number(m[4]); a.to = number(m[5]); a.value = number(m[6])
+            a.x = number(m[7]); a.y = number(m[8]); a.size = number(m[9]); a.moveX = number(m[10])
+            return StudioDynamics.transition.valid(a) ? a : nil
+        }
         if let m = match("多骨衔接修正" + target + #"\s+其他"# + list + frames + #"\s+接缝\s*([0-9]{1,10})\s+角步\s*"# + n + #"\s+角速差\s*"# + n + #"\s+限角\s*"# + n,t) {
             a.preset = "transition_repair"; a.shape = "rotationGroup"; a.target = m[1]
             a.switchTo = m[2].replacingOccurrences(of:"，",with:",").replacingOccurrences(of:"、",with:",")

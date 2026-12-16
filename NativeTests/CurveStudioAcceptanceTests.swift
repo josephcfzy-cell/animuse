@@ -682,6 +682,49 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(stage.draft,original)
     }
 
+    func testPlantedRootTransitionKeepsBothIKContacts() throws {
+        var p = Project(name:"双脚衔接")
+        p.fps = 24; p.duration = 2
+        var root = Bone(name:"髋",head:Vec2(100,100),length:10)
+        root.anim.x.keys = (0...9).map { Keyframe(time:Double($0)/24,value:$0 < 5 ? 0 : 24,easing:.linear) }
+        let a = Bone(name:"左腿",parentID:root.id,head:Vec2(0,0),length:60,restAngle:90)
+        let b = Bone(name:"右腿",parentID:root.id,head:Vec2(0,0),length:60,restAngle:90)
+        let l = Bone(name:"左踝",parentID:a.id,head:Vec2(60,0),length:60)
+        let r = Bone(name:"右踝",parentID:b.id,head:Vec2(60,0),length:60)
+        let lh = Bone(name:"左柄",head:Vec2(80,180),isIKTarget:true)
+        let rh = Bone(name:"右柄",head:Vec2(145,180),isIKTarget:true)
+        p.bones = [root,a,b,l,r,lh,rh]
+        try IK.configureChain(tipID:l.id,count:2,targetID:lh.id,in:&p)
+        try IK.configureChain(tipID:r.id,count:2,targetID:rh.id,in:&p)
+        let original = p,feet = [l.id,r.id]
+        let before = try CurveStudio.inspectPlantedTransition(root:root.id,feet:feet,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,contactTolerance:0.5,in:p)
+        XCTAssertEqual(before.status,"outside_tolerance")
+        XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,maxShift:24,in:&p))
+        XCTAssertEqual(p,original)
+        XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,maxShift:1,feet:feet,contactTolerance:0.5,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,maxShift:24,feet:feet,contactTolerance:0.5,in:&p)
+        let after = try CurveStudio.inspectPlantedTransition(root:root.id,feet:feet,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,contactTolerance:0.5,in:p)
+        XCTAssertEqual(after.status,"within_tolerance")
+        var expected = original
+        expected.bones[0].anim.x = p.bones[0].anim.x; expected.bones[0].anim.y = p.bones[0].anim.y
+        XCTAssertEqual(p,expected)
+        let action = try XCTUnwrap(StudioPhrases.plan("双脚衔接修正 髋 左脚 左踝 右脚 右踝 1到8帧 接缝5 位移6 速度差100 限移24 锁地0.5")?.actions.first)
+        XCTAssertEqual(action.shape,"plantedRoot")
+        XCTAssertEqual(action.moveX,0.5)
+        var stage = AnimationAgent.Stage(project:original,goal:"检查双脚衔接",at:0)
+        let query:[String:Any] = ["target":"髋","left":"左踝","right":"右踝","first":1,"last":8,"frame":5,
+            "max_crossing_px":6,"max_velocity_delta_px_s":100,"contact_tolerance_px":0.5]
+        let receipt = stage.read(try StudioToolCall(id:"planted",name:"inspect_planted_transition",arguments:query))
+        XCTAssertEqual(receipt["status"] as? String,"outside_tolerance")
+        XCTAssertEqual(stage.draft,original)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

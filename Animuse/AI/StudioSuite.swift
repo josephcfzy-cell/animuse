@@ -56,6 +56,7 @@ enum StudioSuite {
     // and every discovery surface on the same per-shape exceptions.
     static let numberOverrides: [String: [String: [ActionSpec.CodingKeys]]] = [
         "ik_plant_repair":["dualGrip":[.from,.to,.value,.x,.y,.moveX,.moveY]],
+        "transition_repair":["plantedRoot":[.from,.to,.value,.x,.y,.size,.moveX]],
         "source_key":["mohoEndpoint":[.from,.value]],
         "shape_fill":["key":[.from,.to]],
         StudioMasterLift.id: ["two":[.from,.to,.x,.y]],

@@ -415,6 +415,33 @@ struct CurveStudioSheet: View {
                                     maxVelocityDelta:try number(transitionVelocityDelta),maxShift:try number(transitionMaxShift))
                             }
                         }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionRepair")
+                        DisclosureGroup("双脚锁地联合修正") {
+                            Text("整段必须为双脚已锁地的支撑阶段。选择两条独立 IK 链末端，原手柄不改动。")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            Picker("第一脚",selection:$supportLeft) {
+                                Text("请选择").tag(nil as UUID?)
+                                ForEach(p.bones.filter { $0.ikChain != nil && $0.id != root }) { b in Text(b.name).tag(Optional(b.id)) }
+                            }
+                            Picker("第二脚",selection:$supportRight) {
+                                Text("请选择").tag(nil as UUID?)
+                                ForEach(p.bones.filter { $0.ikChain != nil && $0.id != root }) { b in Text(b.name).tag(Optional(b.id)) }
+                            }
+                            field("接触容差 px",$contactTolerance,"transitionContactTolerance")
+                            Button("预演双脚锁地衔接") {
+                                attempt {
+                                    let range = try readRange()
+                                    guard let left = supportLeft,let right = supportRight,
+                                          let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                                          let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9)),
+                                          let cut = Int(exactly:(time*p.frameRate).rounded()),
+                                          abs(p.frameClock.seconds(cut)-time) <= 1e-8 else { throw CurveStudio.Problem.range }
+                                    try draft.repairTransition(root:root,first:first,last:last,cut:cut,maxCrossing:try number(transitionCrossing),
+                                        maxVelocityDelta:try number(transitionVelocityDelta),maxShift:try number(transitionMaxShift),
+                                        feet:[left,right],contactTolerance:try number(contactTolerance))
+                                }
+                            }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil || supportLeft == supportRight)
+                                .accessibilityIdentifier("curves.plantedTransitionRepair")
+                        }
                     }
                 }
                 Button("检查世界空间轨迹") {

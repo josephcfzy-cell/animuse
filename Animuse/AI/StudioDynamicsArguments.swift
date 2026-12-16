@@ -88,6 +88,9 @@ extension StudioDynamics {
                     guard (1...15).contains(rest.count),Self.unique([a.target]+rest),
                           (0...3600).contains(a.x),(0...1e6).contains(a.y),(0.001...3600).contains(a.size) else { return nil }
                     c.shape = a.shape; c.switchTo = a.switchTo
+                } else if a.shape == "plantedRoot" {
+                    guard Self.unique([a.target,a.text,a.switchTo]),(0.001...10000).contains(a.moveX) else { return nil }
+                    c.shape = a.shape; c.text = a.text; c.switchTo = a.switchTo; c.moveX = a.moveX
                 }
             case .support:
                 guard Self.unique([a.target,a.text,a.switchTo]),

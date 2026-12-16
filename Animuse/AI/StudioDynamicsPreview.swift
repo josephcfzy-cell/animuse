@@ -110,7 +110,8 @@ extension StudioDynamics {
             if a.shape == "rotationGroup" {
                 return "\(a.target),\(a.switchTo) · F\(Int(a.from))–\(Int(a.to)) · 接缝 F\(Int(a.value)) · 角步 \(a.x)° · 角速差 \(a.y)°/s · 限角 \(a.size)°\n"+result
             }
-            return "\(a.target) · F\(Int(a.from))–\(Int(a.to)) · 接缝 F\(Int(a.value)) · 位移 \(a.x) px · 速度差 \(a.y) px/s · 限移 \(a.size) px\n"+result
+            let feet = a.shape == "plantedRoot" ? " · 双脚 "+a.text+","+a.switchTo+" 锁地 \(a.moveX) px" : ""
+            return "\(a.target) · F\(Int(a.from))–\(Int(a.to)) · 接缝 F\(Int(a.value)) · 位移 \(a.x) px · 速度差 \(a.y) px/s · 限移 \(a.size) px"+feet+"\n"+result
         case .support: return "\(a.target) · 左 \(a.text) F\(Int(a.from))–\(Int(a.to)) · 右 \(a.switchTo) F\(Int(a.x))–\(Int(a.y)) · 地面 \(a.floorY) · 半宽 \(a.size) · 容差 \(a.value) · 最大修正 \(a.moveX) px\n"+result
         case .handoff: return "\(a.target) · \(a.text) → \(a.switchTo) · F\(Int(a.from)) · 双方容差 \(a.value) px · 世界矩阵保持\n"+result
         case .plant:

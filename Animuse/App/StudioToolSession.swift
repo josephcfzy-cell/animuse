@@ -700,6 +700,10 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_planted_transition","Read exact root bone head seam and both explicitly planted foot tails over inclusive first..last (2..120 intervals), exact cut and limits. Returns contact_failed if either foot is not already planted, incomplete for missing evidence. No inferred floor, force, pixel verification or edit.",
+               ["target":["type":"string"],"left":["type":"string"],"right":["type":"string"],
+                "first":["type":"integer"],"last":["type":"integer"],"frame":["type":"integer"],
+                "max_crossing_px":["type":"number"],"max_velocity_delta_px_s":["type":"number"],"contact_tolerance_px":["type":"number"]]),
         schema("inspect_rotation_transition","Read exact 2..16 comma-separated distinct bone names, four frames around F, evaluated unwrapped local rotation degrees; explicit max_step_deg and max_delta_deg_s. Ordered per-bone status, angular step and angular velocity changes; missing is incomplete. No world angle, pixel or planted-contact claim.",
                ["bones":["type":"string"],"frame":["type":"integer"],"max_step_deg":["type":"number"],"max_delta_deg_s":["type":"number"]]),
         schema("inspect_motion_transition","Read four consecutive evaluated pre-camera positions around an explicit cut frame F (F-2,F-1,F,F+1). F is the first new action frame. Exact target bone head/tail or layer affine pivot. Compare crossing distance and vector velocity change on both sides to explicit max_crossing_px and max_velocity_delta_px_s. Missing samples yield incomplete, never bridge gaps. Not automatic cut detection, pixel continuity or an edit.",
@@ -815,6 +819,7 @@ enum AnimationAgent {
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
     For exact 支撑参照修正 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
     For exact 落地步态 with optional 先远脚 or 缓起缓停, retain the exact lead and pace in gait_bake hint. Do not substitute uniform motion or swap foot identities. Eased gait uses at least six frames per step; verify native results with inspect_gait_candidates on the two named shin tails and explicit ankle floor. Candidate inspection is not rendered-pixel proof.
+    For exact 双脚衔接修正, use inspect_planted_transition with the literal root, both feet, interval, cut and thresholds. Require outside_tolerance before (both feet already planted) and within_tolerance afterward. Apply only transition_repair shape plantedRoot. Native solver verifies unchanged original foot anchors and sampled positions. Do not substitute ordinary root repair.
     For exact 多骨衔接修正 use inspect_rotation_transition with the literal ordered bones, cut and angular thresholds before (outside_tolerance) and after (within_tolerance). Apply only transition_repair shape rotationGroup; all native FK rotation edits are atomic, do not wrap authored angles or claim foot contact.
     For exact 根骨衔接修正, first inspect_motion_transition on the literal root boneHead at cut F with the exact thresholds. Require outside_tolerance; apply only transition_repair with the exact bridge interval and displacement limit. Inspect the same address afterward and require within_tolerance. Native repair checks every affected interval; do not claim foot contact or rendered continuity.
     For an explicitly named action transition, inspect_motion_transition at the literal cut frame for root/foot endpoints, with user-confirmed thresholds. Compare the same address before and after any authorized edit. A fast intended motion or reversal may exceed a threshold; do not infer a bad cut or claim seamless rendered pixels. Missing evidence is incomplete.
@@ -1072,7 +1077,7 @@ enum AnimationAgent {
 
         private var claimsTransitionRepair:Bool {
             let text = goal.trimmingCharacters(in:.whitespacesAndNewlines)
-            return text.hasPrefix("根骨衔接修正") || text.hasPrefix("多骨衔接修正")
+            return text.hasPrefix("根骨衔接修正") || text.hasPrefix("多骨衔接修正") || text.hasPrefix("双脚衔接修正")
         }
         private var literalTransitionRepair:PlanSpec? {
             guard claimsTransitionRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
@@ -1081,6 +1086,17 @@ enum AnimationAgent {
         }
         private func matchesTransition(_ call:StudioToolCall,output:Object) -> Bool {
             guard let a = literalTransitionRepair?.actions.first else { return false }
+            if a.shape == "plantedRoot" {
+                guard call.name == "inspect_planted_transition",
+                      let root = StudioActions.exactBone(a.target,in:draft),
+                      let left = StudioActions.exactBone(a.text,in:draft),let right = StudioActions.exactBone(a.switchTo,in:draft)
+                else { return false }
+                return output["target_id"] as? String == root.id.uuidString &&
+                    output["foot_ids"] as? [String] == [left.id.uuidString,right.id.uuidString] &&
+                    output["first"] as? Int == Int(a.from) && output["last"] as? Int == Int(a.to) &&
+                    output["frame"] as? Int == Int(a.value) && output["max_crossing_px"] as? Double == a.x &&
+                    output["max_velocity_delta_px_s"] as? Double == a.y && output["contact_tolerance_px"] as? Double == a.moveX
+            }
             if a.shape == "rotationGroup" {
                 let names = [a.target]+a.switchTo.components(separatedBy:",")
                 let ids = names.compactMap { StudioActions.exactBone($0,in:draft)?.id.uuidString }
@@ -2621,6 +2637,33 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_planted_transition":
+                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([T].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["target","left","right","first","last","frame","max_crossing_px","max_velocity_delta_px_s","contact_tolerance_px"],
+                      let name = a["target"] as? String,let l = a["left"] as? String,let r = a["right"] as? String,
+                      [name,l,r].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let root = StudioActions.exactBone(name,in:draft),let left = StudioActions.exactBone(l,in:draft),
+                      let right = StudioActions.exactBone(r,in:draft),
+                      [root.name,left.name,right.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let first = numeric("first",Int.self),let last = numeric("last",Int.self),let frame = numeric("frame",Int.self),
+                      let step = numeric("max_crossing_px",Double.self),let delta = numeric("max_velocity_delta_px_s",Double.self),
+                      let tolerance = numeric("contact_tolerance_px",Double.self),
+                      let report = try? CurveStudio.inspectPlantedTransition(root:root.id,feet:[left.id,right.id],first:first,last:last,
+                          cut:frame,maxCrossing:step,maxVelocityDelta:delta,contactTolerance:tolerance,in:draft)
+                else { return error("Specify distinct root and feet, valid bridge frames and contact threshold.") }
+                var output:Object = ["ok":true,"target_id":root.id.uuidString,"foot_ids":[left.id.uuidString,right.id.uuidString],
+                    "first":first,"last":last,"frame":frame,"max_crossing_px":step,"max_velocity_delta_px_s":delta,
+                    "contact_tolerance_px":tolerance,"status":report.status,"root_status":report.motion.status,
+                    "foot_max_drift_px":report.feet.map(\.maxDrift),"foot_missing_count":report.feet.map(\.missingCount),
+                    "foot_anchors_xy":report.feet.map { [$0.anchor.x,$0.anchor.y] },
+                    "scope":"stage_root_and_declared_bone_tail_contacts","read_only":true,"pixel_verified":false]
+                output["crossing_px"] = report.motion.crossing
+                output["incoming_delta_px_s"] = report.motion.incomingDelta
+                output["outgoing_delta_px_s"] = report.motion.outgoingDelta
+                return output
             case "inspect_rotation_transition":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
@@ -4202,6 +4245,10 @@ enum AnimationAgent {
                 if action.shape == "rotationGroup" {
                     receipt["verify_with_inspect_rotation_transition"] = ["bones":action.target+","+action.switchTo,
                         "frame":Int(action.value),"max_step_deg":action.x,"max_delta_deg_s":action.y] as Object
+                } else if action.shape == "plantedRoot" {
+                    receipt["verify_with_inspect_planted_transition"] = ["target":action.target,"left":action.text,"right":action.switchTo,
+                        "first":Int(action.from),"last":Int(action.to),"frame":Int(action.value),"max_crossing_px":action.x,
+                        "max_velocity_delta_px_s":action.y,"contact_tolerance_px":action.moveX] as Object
                 } else {
                     receipt["verify_with_inspect_motion_transition"] = ["target":action.target,"kind":"boneHead","frame":Int(action.value),
                         "max_crossing_px":action.x,"max_velocity_delta_px_s":action.y] as Object

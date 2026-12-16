@@ -30,6 +30,10 @@ extension StudioDynamics {
                     guard ids.count == rest.count else { return (t,bad) }
                     status = try CurveStudio.repairRotationTransition([root]+ids,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
                         maxStep:a.x,maxDelta:a.y,maxShift:a.size,in:&draft)
+                } else if a.shape == "plantedRoot" {
+                    guard let left = bone(a.text),let right = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                        maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,feet:[left,right],contactTolerance:a.moveX,in:&draft)
                 } else {
                     status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
                         maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,in:&draft)

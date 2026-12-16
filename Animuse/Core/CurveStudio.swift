@@ -1510,8 +1510,59 @@ enum CurveStudio {
         }
     }
 
+    struct PlantedTransitionReport {
+        let motion:TransitionReport
+        let feet:[ContactReport]
+        var status:String {
+            if motion.status == "incomplete" || feet.contains(where:{ $0.missingCount > 0 }) { return "incomplete" }
+            if feet.contains(where:{ $0.status != "within_tolerance" }) { return "contact_failed" }
+            return motion.status
+        }
+    }
+
+    static func inspectPlantedTransition(root:UUID,feet:[UUID],first:Int,last:Int,cut:Int,maxCrossing:Double,
+                                        maxVelocityDelta:Double,contactTolerance:Double,in p:Project) throws -> PlantedTransitionReport {
+        guard feet.count == 2,Set([root]+feet).count == 3,
+              first >= 1,last <= Int(Int32.max)-1,last > first,(2...120).contains(last-first),
+              cut > first,cut < last,p.bone(root)?.parentID == nil,
+              feet.allSatisfy({ p.bone($0)?.isIKTarget == false }) else { throw Problem.range }
+        let motion = try inspectTransition(.boneHead(root),frame:cut,maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,in:p)
+        let contacts = try feet.map { try contact(.boneTail($0),first:first,last:last,tolerance:contactTolerance,in:p) }
+        return PlantedTransitionReport(motion:motion,feet:contacts)
+    }
+
+    // Allow only the two explicitly declared IK chains, with independent
+    // world-space handles. The native solver, not a new FK approximation,
+    // must maintain the original contacts throughout the bridge.
+    private static func checkTransitionFeet(root:UUID,feet:[UUID],first:Int,last:Int,in p:Project) throws {
+        guard feet.count == 2,Set([root]+feet).count == 3 else { throw Problem.range }
+        let selected = Set(feet)
+        var joints = Set<UUID>(),handles = Set<UUID>()
+        for id in feet {
+            guard let tip = p.bone(id),let chain = tip.ikChain,chain.cuts.isEmpty,
+                  let handleID = tip.ikTargetID,let handle = p.bone(handleID),
+                  handle.isIKTarget,handle.parentID == nil,handle.ikChain == nil,
+                  handles.insert(handleID).inserted,
+                  (first...last).allSatisfy({ abs(chain.influence.value(at:p.frameClock.seconds($0))-1) <= 1e-10 })
+            else { throw Problem.drivenHold }
+            let chainIDs = Set(p.ikJoints(for:tip,length:chain.count).map(\.id))
+            guard chainIDs.count == chain.count,!chainIDs.contains(root),joints.isDisjoint(with:chainIDs)
+            else { throw Problem.drivenHold }
+            joints.formUnion(chainIDs)
+            var current = tip.parentID,seen:Set<UUID> = [tip.id]
+            while let next = current,next != root,seen.insert(next).inserted { current = p.bone(next)?.parentID }
+            guard current == root else { throw Problem.drivenHold }
+            guard !p.bones.contains(where:{ $0.id != id && ($0.ikHandles.contains(handleID) || $0.parentID == handleID) }),
+                  !p.layers.contains(where:{ $0.boundBoneIDs.contains(handleID) }) else { throw Problem.drivenHold }
+        }
+        guard p.bones.allSatisfy({ selected.contains($0.id) || ($0.ikTargetID == nil && $0.ikChain == nil) })
+        else { throw Problem.drivenHold }
+        try p.validateIKChains()
+    }
+
     static func repairTransition(root:UUID,first:Int,last:Int,cut:Int,maxCrossing:Double,
-                                 maxVelocityDelta:Double,maxShift:Double,in p:inout Project) throws -> String {
+                                 maxVelocityDelta:Double,maxShift:Double,feet:[UUID] = [],contactTolerance:Double = 0,
+                                 in p:inout Project) throws -> String {
         guard first >= 1,last <= Int(Int32.max)-1,last > first,last-first >= 2,last-first <= 120,
               cut > first,cut < last,p.frameClock.rate.isFinite,p.frameClock.rate > 0,
               p.frameClock.seconds(last+1) <= p.duration,
@@ -1520,9 +1571,20 @@ enum CurveStudio {
               TimelineEditing.canEdit(.bone(root,.x),in:p),TimelineEditing.canEdit(.bone(root,.y),in:p),
               p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
               p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
-              !p.bones.contains(where:{ $0.ikTargetID != nil || $0.ikChain != nil || $0.dynamics != nil ||
+              !p.bones.contains(where:{ $0.dynamics != nil ||
                   $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false })
         else { throw Problem.drivenHold }
+        let planted:PlantedTransitionReport?
+        if feet.isEmpty {
+            guard !p.bones.contains(where:{ $0.ikTargetID != nil || $0.ikChain != nil }) else { throw Problem.drivenHold }
+            planted = nil
+        } else {
+            try checkTransitionFeet(root:root,feet:feet,first:first-1,last:last+1,in:p)
+            let witness = try inspectPlantedTransition(root:root,feet:feet,first:first,last:last,cut:cut,
+                maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,contactTolerance:contactTolerance,in:p)
+            guard witness.status == "outside_tolerance" else { throw Problem.drivenHold }
+            planted = witness
+        }
         let before = try inspectTransition(.boneHead(root),frame:cut,maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,in:p)
         guard before.status == "outside_tolerance" else { throw Problem.unchanged }
         let clock = p.frameClock
@@ -1593,8 +1655,29 @@ enum CurveStudio {
         }
         let after = try inspectTransition(.boneHead(root),frame:cut,maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,in:draft)
         guard after.status == "within_tolerance" else { throw Problem.drivenHold }
+        if let planted {
+            try draft.validateIKChains()
+            let checked = try inspectPlantedTransition(root:root,feet:feet,first:first,last:last,cut:cut,
+                maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta,contactTolerance:contactTolerance,in:draft)
+            guard checked.status == "within_tolerance" else { throw Problem.drivenHold }
+            for (old,new) in zip(planted.feet,checked.feet) {
+                guard new.maxDrift+new.anchor.distance(to:old.anchor) <= contactTolerance else { throw Problem.drivenHold }
+            }
+            // At both guards preserve actual foot endpoints, not just the
+            // root pose. At every inner frame compare to the original pose.
+            let readers = try feet.map { try motionReader(.boneTail($0),in:p) }
+            for f in (first-1)...(last+1) {
+                let time = clock.seconds(f)
+                let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+                let limit = f == first-1 || f == last+1 ? 1e-6 : contactTolerance
+                for read in readers {
+                    guard let a = read(old),let b = read(new),a.distance(to:b) <= limit else { throw Problem.drivenHold }
+                }
+            }
+        }
         p = draft
         return String(format:"根骨衔接跨帧位移 %.3f → %.3f px；全区间速度变化已复检",before.crossing ?? 0,after.crossing ?? 0)
+            + (planted == nil ? "" : "；双脚原接触及相邻帧已复检")
     }
 
     // Evaluated local rotation deltas in degrees, not wrapped world yaw.
