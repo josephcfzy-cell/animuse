@@ -795,9 +795,14 @@ enum FilmAgentStory {
                 return Vec2(axis(minX,maxX),axis(minY,maxY))
             }
         }
-        func scan(_ takes: [Phonation], project: Project) throws -> (bad:Set<Int>,scale:[Int:Double],offset:[Int:OffsetLimits]) {
+        struct FrameBounds {
+            let frame:Int
+            let box:Rect
+        }
+        func scan(_ takes: [Phonation], project: Project) throws -> (bad:Set<Int>,scale:[Int:Double],offset:[Int:OffsetLimits],mouths:[Int:[FrameBounds]]) {
             let resolved = try EvaluatedFraming.members(in:project)
             var bad = Set<Int>(), scales = [Int:Double](), offsets = [Int:OffsetLimits]()
+            var mouths = [Int:[FrameBounds]]()
             for take in takes {
                 guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
                 for (i,value) in take.levels.enumerated() where value > 0 || take.active?.contains(i) == true {
@@ -813,6 +818,7 @@ enum FilmAgentStory {
                     guard z.isFinite,z > 0,center.x.isFinite,center.y.isFinite,
                           let b = EvaluatedFraming.bounds(active.id,pose:pose) else { throw outside }
                     let limit = Rect(minX:center.x-w/z,minY:center.y-h/z,maxX:center.x+w/z,maxY:center.y+h/z)
+                    mouths[shot,default:[]].append(.init(frame:frame,box:b))
                     offsets[shot,default:OffsetLimits()].intersect(b.maxX-limit.maxX,b.minX-limit.minX,
                                                                    b.maxY-limit.maxY,b.minY-limit.minY)
                     if !limit.contains(Vec2(b.minX,b.minY)) || !limit.contains(Vec2(b.maxX,b.maxY)) {
@@ -827,7 +833,7 @@ enum FilmAgentStory {
                     }
                 }
             }
-            return (bad,scales,offsets)
+            return (bad,scales,offsets,mouths)
         }
         let initial = try scan(takes,project:p)
         let cropped = initial.bad
@@ -851,17 +857,13 @@ enum FilmAgentStory {
             guard !leaves.isEmpty,leaves.count <= 256 else { throw invalid }
             return leaves
         }
-        struct PresenceWitness {
-            let frame:Int
-            let box:Rect
-        }
-        func intersection(_ box:Rect,centre:Vec2,zoom:Double) -> (Double,Double) {
+         func intersection(_ box:Rect,centre:Vec2,zoom:Double) -> (Double,Double) {
             (min(centre.x+w/zoom,box.maxX)-max(centre.x-w/zoom,box.minX),
              min(centre.y+h/zoom,box.maxY)-max(centre.y-h/zoom,box.minY))
         }
-        func witnesses(_ range:Range<Int>) throws -> [PresenceWitness] {
+        func witnesses(_ range:Range<Int>) throws -> [FrameBounds] {
             guard !castMembers.isEmpty else { return [] }
-            var evidence:[PresenceWitness] = []
+            var evidence:[FrameBounds] = []
             for frame in range {
                 try Task.checkCancellation()
                 let pose = Pose(project:p,time:clock.seconds(frame))
@@ -882,7 +884,7 @@ enum FilmAgentStory {
             }
             return evidence
         }
-        func preservesCast(_ camera:CameraAnimation,evidence:[PresenceWitness]) throws -> Bool {
+        func preservesCast(_ camera:CameraAnimation,evidence:[FrameBounds]) throws -> Bool {
             for item in evidence {
                 try Task.checkCancellation()
                 let t = clock.seconds(item.frame),z = camera.zoom.value(at:t)
@@ -965,33 +967,93 @@ enum FilmAgentStory {
             }
             return result
         }
+        // Third tier: expand the original view and translate it together.
+        // Search a bounded descending scale grid (not a global optimum).
+        // Each candidate intersects mouth, stage and cast-witness constraints
+        // before touching the authored keys. This keeps the original relative
+        // pan/zoom trajectory rather than replacing it with a static wide shot.
+        func combinedLens(_ camera:CameraAnimation,shot:Range<Int>,mouths:[FrameBounds],
+                          evidence:[FrameBounds]) throws -> CameraAnimation? {
+            guard !mouths.isEmpty,let zoomKeys = independentKeys(camera.zoom,shot:shot) else { return nil }
+            var lowest = Double.infinity
+            for frame in shot {
+                try Task.checkCancellation()
+                let z = camera.zoom.value(at:clock.seconds(frame))
+                guard z.isFinite,z >= 1 else { return nil }
+                lowest = min(lowest,z)
+            }
+            // The largest per-frame lower bound is 1/min(original zoom).
+            let minimum = 1/lowest
+            guard minimum.isFinite,minimum < 1 else { return nil }
+            for step in 1...24 {
+                try Task.checkCancellation()
+                let scale = 1-(1-minimum)*Double(step)/24
+                var lens = camera
+                for key in zoomKeys { lens.zoom.keys[key].value *= scale }
+                var limits = OffsetLimits()
+                func add(_ item:FrameBounds,margin:Double) {
+                    let t = clock.seconds(item.frame),z = lens.zoom.value(at:t)
+                    let x = camera.x.value(at:t),y = camera.y.value(at:t)
+                    let b = item.box
+                    if margin == 0 {
+                        // Full speaking mouth must be inside the viewport.
+                        limits.intersect(b.maxX-x-w/z,b.minX-x+w/z,
+                                         b.maxY-y-h/z,b.minY-y+h/z)
+                    } else {
+                        // Preserve strictly more than eight world units of
+                        // overlap on both axes for the original cast witness.
+                        limits.intersect(b.minX+margin-x-w/z,b.maxX-margin-x+w/z,
+                                         b.minY+margin-y-h/z,b.maxY-margin-y+h/z)
+                    }
+                }
+                for item in mouths { add(item,margin:0) }
+                for item in evidence { add(item,margin:8.000001) }
+                guard let shifted = try shiftedCentre(lens,shot:shot,limits:limits),
+                      try preservesCast(shifted,evidence:evidence) else { continue }
+                var safe = true
+                for item in mouths {
+                    let t = clock.seconds(item.frame),z = shifted.zoom.value(at:t)
+                    let x = shifted.x.value(at:t),y = shifted.y.value(at:t)
+                    let b = item.box
+                    if b.minX < x-w/z || b.maxX > x+w/z || b.minY < y-h/z || b.maxY > y+h/z {
+                        safe = false; break
+                    }
+                }
+                if safe { return shifted }
+            }
+            return nil
+        }
         // A failed reframe must not leave a partially rewritten camera.
         var candidate = p
+        var castEvidence = [Int:[FrameBounds]]()
         for shot in cropped.sorted() {
             try Task.checkCancellation()
             let evidence = try witnesses(shots[shot])
+            castEvidence[shot] = evidence
             if let limits = initial.offset[shot],
                let shifted = try shiftedCentre(candidate.camera,shot:shots[shot],limits:limits),
                try preservesCast(shifted,evidence:evidence) {
                 candidate.camera = shifted
-            } else if let scale = initial.scale[shot],
-                      let reduced = try reducedZoom(candidate.camera.zoom,shot:shots[shot],scale:scale) {
+                continue
+            }
+            if let scale = initial.scale[shot],
+               let reduced = try reducedZoom(candidate.camera.zoom,shot:shots[shot],scale:scale) {
                 var lens = candidate.camera
                 lens.zoom = reduced
                 if try preservesCast(lens,evidence:evidence) {
                     candidate.camera = lens
-                } else {
-                    widen(&candidate.camera.x,to:w,shot:shots[shot])
-                    widen(&candidate.camera.y,to:h,shot:shots[shot])
-                    widen(&candidate.camera.zoom,to:1,shot:shots[shot])
+                    continue
                 }
-            } else {
-                // Existing safe fallback for a shot that cannot expand at its
-                // original centre or does not have independently held keys.
-                widen(&candidate.camera.x,to:w,shot:shots[shot])
-                widen(&candidate.camera.y,to:h,shot:shots[shot])
-                widen(&candidate.camera.zoom,to:1,shot:shots[shot])
             }
+            if let combined = try combinedLens(candidate.camera,shot:shots[shot],
+                                               mouths:initial.mouths[shot] ?? [],evidence:evidence) {
+                candidate.camera = combined
+                continue
+            }
+            // Existing safe fallback when the bounded local search fails.
+            widen(&candidate.camera.x,to:w,shot:shots[shot])
+            widen(&candidate.camera.y,to:h,shot:shots[shot])
+            widen(&candidate.camera.zoom,to:1,shot:shots[shot])
         }
         // Check adjacent/unaffected picture frames using their authored camera
         // tracks: replacing a cut may otherwise change interpolation outside it.
@@ -1007,7 +1069,7 @@ enum FilmAgentStory {
         guard try scan(takes,project:candidate).bad.isEmpty else { throw outside }
         // Later camera edits must not invalidate an earlier repaired shot.
         for shot in cropped.sorted() {
-            guard try preservesCast(candidate.camera,evidence:witnesses(shots[shot])) else {
+            guard let evidence = castEvidence[shot],try preservesCast(candidate.camera,evidence:evidence) else {
                 throw DirectionFailure("对白构图返修会使原本入镜的演员出框，请调整分镜或素材。")
             }
         }

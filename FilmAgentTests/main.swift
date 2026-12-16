@@ -414,6 +414,28 @@ enum FilmAgentTests {
         check(competingShots == [0] && competing.camera.x == competingLens.x &&
               competing.camera.zoom.value(at:0) > 1 && competing.camera.zoom.value(at:0) < 2,
               "opposed speaking frames reject pan and fall back to pullback")
+        // A right-biased original camera cannot pull back in place without
+        // exposing the stage edge, and opposite mouths cannot fit by pan
+        // alone. Joint translation and scaling should avoid a wide reset.
+        var joint = dialogue
+        joint.camera.x.keys.removeAll()
+        joint.camera.x.setKey(time:0,value:320,easing:.linear)
+        joint.camera.x.setKey(time:p.frameClock.seconds(23),value:330,easing:.segmentStep)
+        joint.camera.zoom.keys.removeAll()
+        joint.camera.zoom.setKey(time:0,value:2,easing:.linear)
+        joint.camera.zoom.setKey(time:p.frameClock.seconds(23),value:2,easing:.segmentStep)
+        joint.bones[0].anim.x.setKey(time:0,value:-200)
+        joint.bones[0].anim.x.setKey(time:p.frameClock.seconds(1),value:80)
+        let jointOriginal = joint.camera
+        let jointShots = try FilmAgentStory.frameSpeech([both],cuts:[0,24],in:&joint)
+        let jointZoom = joint.camera.zoom.value(at:0)
+        let jointShift = joint.camera.x.value(at:0)-320
+        check(jointShots == [0] && jointZoom > 1.2 && jointZoom < 1.6 && jointShift < -40,
+              "combined dialogue pan and pullback avoids full-stage reset")
+        check(joint.camera.x.keys.map(\.id) == jointOriginal.x.keys.map(\.id) &&
+              joint.camera.zoom.keys.map(\.id) == jointOriginal.zoom.keys.map(\.id) &&
+              abs(joint.camera.x.value(at:p.frameClock.seconds(23))-330-jointShift)<1e-7,
+              "combined repair retains original camera key identities and pan movement")
         let widened = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&dialogue)
         check(widened == [0] && dialogue.camera.zoom.value(at:0) == 1,
               "speech reframing uses skinned open-mouth geometry")
