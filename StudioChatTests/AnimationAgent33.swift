@@ -1133,6 +1133,44 @@ extension StudioChatTests {
         let invalidSpan = try call("preflight_delivery",["id":"output.tiff","request":"导出 TIFF 序列 0 到 999999 帧"])
         check(invalidDelivery.read(invalidSpan)["ok"] as? Bool == false && !invalidDelivery.ended,
               "native preflight rejects out of range TIFF")
+        do {
+            var p = Project(name:"Smart channel inspection")
+            var driver = Bone(name:"AuditDial",head:Vec2(20,20))
+            driver.anim.rotation.setKey(time:0,value:-30,easing:.linear)
+            let follower = Bone(name:"AuditFollower",head:Vec2(100,80))
+            p.bones = [driver,follower]
+            try p.setSmartChannel(target:follower.id,driver:driver.id,property:.boneRotation,angle:-60,delta:-40)
+            try p.setSmartChannel(target:follower.id,driver:driver.id,property:.boneRotation,angle:60,delta:80)
+            var stage = AnimationAgent.Stage(project:p,goal:"检查智能骨",at:0)
+            let list = try call("inspect_smart_channels",["kind":"bone","target":"AuditFollower","time":0,"page":1])
+            let info = stage.read(list)
+            let rows = info["tracks"] as? [[String:Any]]
+            check(info["track_count"] as? Int == 1 && rows?.first?["driver_angle"] as? Double == -30 &&
+                  rows?.first?["additive_delta"] as? Double == -20,
+                  "Smart channels report native negative-branch sampled contribution")
+            let query = try call("inspect_smart_channel",["kind":"bone","target":"AuditFollower","track":0,"time":0,"page":1])
+            let evidence = stage.read(query)
+            _ = try StudioToolSession.Exchange(call:query,output:evidence)
+            let stops = evidence["stops"] as? [[String:Any]]
+            check(stops?.count == 2 && stops?.first?["angle"] as? Double == -60 &&
+                  stops?.first?["weight"] as? Double == 0.5 && stops?.last?["weight"] as? Double == 0 &&
+                  !stage.observed && !stage.checkedAfterEdit && stage.draft == p,
+                  "Smart channel stop evidence preserves branch, weights and read-only gate")
+            var audit = AnimationAgent.Stage(project:p,goal:"只读检查：智能骨",at:0)
+            check(AnimationAgent.inspectionNames.contains("inspect_smart_channel") &&
+                  audit.read(query)["ok"] as? Bool == true && audit.draft == p,
+                  "Smart channel detail available in read-only audit")
+            for args:[String:Any] in [
+                ["kind":"bone","target":"AuditFollower","track":true,"time":0,"page":1],
+                ["kind":"bone","target":"AuditFollower","track":1,"time":0,"page":1],
+                ["kind":"bone","target":"AuditFollower","track":0,"time":true,"page":1],
+                ["kind":"bone","target":"AuditFollower","track":0,"time":0,"page":2],
+                ["kind":"camera","target":"AuditFollower","track":0,"time":0,"page":1]
+            ] {
+                check(stage.read(try call("inspect_smart_channel",args))["ok"] as? Bool == false,
+                      "Smart channel rejects malformed or out-of-range address")
+            }
+        }
         var rig = Project(name:"Agent pose readback")
         var controller = Bone(name:"Dial",head:Vec2(20,20))
         let follower = Bone(name:"Follower",head:Vec2(100,80))

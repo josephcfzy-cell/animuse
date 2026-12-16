@@ -892,6 +892,10 @@ enum AnimationAgent {
                ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_channels","List stored modern Smart Bone scalar tracks of one exact layer, bone or camera (empty target for camera), three per page. Each row includes the zero-based track index, property, paint scope, stop count, safe driver ID, actual evaluated driver angle and interpolated additive contribution at absolute time. This is not the final property value, legacy Smart Bone actions, shape offsets or rendered pixels. Diagnostic only.",
+               ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_channel","Inspect one modern Smart Bone scalar track on an exact layer, bone or camera (empty target for camera). Use the zero-based track index from inspect_smart_channels, and a 1-based page of four signed stops. Returns angles, deltas, easing, imported hold/Bezier/window metadata and current interpolation weights; does not edit or prove pixels.",
+               ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"track":["type":"integer"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
@@ -1834,7 +1838,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -3162,6 +3166,86 @@ enum AnimationAgent {
                             }
                         }
                     }
+                }
+                return result
+            case "inspect_smart_channels","inspect_smart_channel":
+                let detail = call.name == "inspect_smart_channel"
+                let fields:Set<String> = detail ? ["kind","target","track","time","page"] : ["kind","target","time","page"]
+                guard Set(a.keys) == fields,let kind = a["kind"] as? String,
+                      let target = a["target"] as? String,let p = page(a),
+                      let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      time.isFinite,(0...draft.duration).contains(time) else {
+                    return error("Specify an exact Smart Bone target, absolute clip time and valid page.")
+                }
+                let tracks:[SmartChannelTrack],targetID:String
+                switch kind {
+                case "camera":
+                    guard target.isEmpty else { return error("Camera target must be empty.") }
+                    tracks = draft.camera.smartChannels ?? []; targetID = "camera"
+                case "bone":
+                    guard AnimationAgent.safeLabel(target,keys:keys) != nil,
+                          let bone = StudioActions.exactBone(target,in:draft),
+                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Choose one unique visible-to-agent bone.") }
+                    tracks = bone.smartChannels ?? []; targetID = bone.id.uuidString
+                case "layer":
+                    guard AnimationAgent.safeLabel(target,keys:keys) != nil,
+                          let layer = StudioActions.exactLayer(target,in:draft),
+                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Choose one unique visible-to-agent layer.") }
+                    tracks = layer.smartChannels ?? []; targetID = layer.id.uuidString
+                default: return error("Choose layer, bone or camera.")
+                }
+                let pose = Pose(project:draft,time:time)
+                // Use the same signed-branch interpolation as the native engine.
+                // A missing or inactive driver is not a neutral-angle sample.
+                func driverEvidence(_ track:SmartChannelTrack) -> (Object,[Double]?) {
+                    var row:Object = ["property":track.property.rawValue,"stop_count":track.stops.count,
+                                      "shape":track.scope?.shape ?? -1,"gradient_stop":track.scope?.stop ?? -1,
+                                      "driver_available":false]
+                    guard let driver = draft.bone(track.driver),
+                          AnimationAgent.safeLabel(driver.name,keys:keys) != nil else { return (row,nil) }
+                    row["driver_id"] = driver.id.uuidString
+                    guard !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
+                          let angle = pose.dialRotations[driver.id],angle.isFinite else { return (row,nil) }
+                    var amount = 0.0,weights = Array(repeating:0.0,count:track.stops.count)
+                    track.stops.sampleDial(at:angle) { stop,weight in
+                        amount += stop.delta*weight
+                        if let index = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { weights[index] += weight }
+                    }
+                    guard amount.isFinite,weights.allSatisfy(\.isFinite) else { return (row,nil) }
+                    row["driver_available"] = true; row["driver_angle"] = angle
+                    row["additive_delta"] = amount
+                    return (row,weights)
+                }
+                var result:Object = ["ok":true,"kind":kind,"target_id":targetID,"time":time,"page":p,
+                                     "track_count":tracks.count,"scope":"authored_stops_sampled_driver_contribution_not_final_property",
+                                     "pixel_verified":false]
+                if !detail {
+                    let start = (p-1)*3
+                    guard start < tracks.count || (p == 1 && tracks.isEmpty) else { return error("Track page out of range.") }
+                    result["page_size"] = 3
+                    result["tracks"] = tracks.indices.dropFirst(start).prefix(3).map { index -> Object in
+                        var row = driverEvidence(tracks[index]).0
+                        row["track"] = index
+                        return row
+                    }
+                    return result
+                }
+                guard !tracks.isEmpty,let index = number(a["track"],0...(tracks.count-1)) else { return error("Track index out of range.") }
+                let track = tracks[index],start = (p-1)*4
+                guard start < track.stops.count else { return error("Stop page out of range.") }
+                let (summary,weights) = driverEvidence(track)
+                result["track"] = index; result["channel"] = summary; result["page_size"] = 4
+                result["stops"] = track.stops.indices.dropFirst(start).prefix(4).map { i -> Object in
+                    let stop = track.stops[i]
+                    var row:Object = ["index":i,"angle":stop.angle,"delta":stop.delta,"easing":stop.easing.rawValue,
+                                      "hold":stop.incoming?.hold == true]
+                    if let segment = stop.incoming {
+                        if let cp1 = segment.cp1,let cp2 = segment.cp2 { row["bezier"] = [cp1.x,cp1.y,cp2.x,cp2.y] }
+                        if let window = segment.window { row["window"] = [window.x,window.y] }
+                    }
+                    if let weights { row["weight"] = weights[i] }
+                    return row
                 }
                 return result
             case "inspect_moho_bone_stop":
