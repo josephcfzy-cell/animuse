@@ -152,11 +152,14 @@ enum FilmWalkMatch {
 
     private static func heading(_ beat:String,actor:String) -> Int? {
         let phrases = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+        // The single staged attachment is named “角色 1” by the local
+        // director. This literal names it without guessing an unbound role.
+        let attached = actor == "角色 1"
         let qualified = phrases.compactMap { phrase -> Int? in
-            guard let name = phrase.range(of:actor), let walk = phrase.range(of:#"走|迈步|前行"#,options:.regularExpression),
+            guard let name = phrase.range(of:attached ? "附图人物" : actor), let walk = phrase.range(of:#"走|迈步|前行"#,options:.regularExpression),
                   name.upperBound <= walk.lowerBound,
                   !disallowed.contains(where:phrase.contains),
-                  FilmAgentStory.cast(phrase) == [actor] else { return nil }
+                  FilmAgentStory.cast(phrase) == (attached ? [] : [actor]) else { return nil }
             return FilmAgentStory.walkingDirection(phrase)
         }
         return qualified.count == 1 ? qualified[0] : nil

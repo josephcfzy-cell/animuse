@@ -261,7 +261,9 @@ enum DirectorStage {
             p.layers[i].order = 30+index*50
             let rigged = p.layers.dropFirst(count).compactMap { FilmReferenceRig.Motion($0,in:p,pose:pose) }
             let reference = rigged.count == 1 ? rigged.first : nil
-            p.layers[i].pivot = Vec2(box.center.x,reference?.floor ?? box.maxY)-shift
+            // The rendered box includes the transfer wrapper's shift;
+            // measured sole bones are already in the unshifted bind space.
+            p.layers[i].pivot = Vec2(box.center.x-shift.x,reference?.floor ?? (box.maxY-shift.y))
             p.layers[i].anim = LayerAnimation()
             return Rig(base:i,joints:[:],scale:min(510/box.height,580/box.width),shadow:shadow,reference:reference)
         }
@@ -470,8 +472,10 @@ enum DirectorStage {
         let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
         var walked = [Int:[Int:FilmWalkMatch.Run]]()
         for walk in walks {
-            guard case .profile = sources[walk.actor] else {
-                throw DirectionFailure("行走接切需要已验证的内置侧身角色，不改造上传素材或云端原画。")
+            switch sources[walk.actor] {
+            case .profile: break
+            case .branch where board.cast.count == 1: break
+            default: throw DirectionFailure("行走接切支持内置侧身角色或一位本机已建立侧身骨架的附件演员，不接受未验证原画或附件合走。")
             }
             for shot in walk.shots { walked[shot,default:[:]][walk.actor] = walk }
         }
@@ -499,10 +503,21 @@ enum DirectorStage {
             matched[pair.incoming-1] = pair
             matched[pair.incoming] = pair
         }
+        var profilePlates = [Int:Layer]()
         for walk in walks {
             let rig = rigs[walk.actor]
-            guard rig.joints["近腿"] != nil, rig.joints["远腿"] != nil else {
-                throw DirectionFailure("行走接切需要可编辑的近腿和远腿。")
+            if case .branch = sources[walk.actor] {
+                guard !board.shots.contains(where:{ $0.carry == walk.actor || ["抛出","接住"].contains($0.moves[walk.actor]) }) else {
+                    throw DirectionFailure("附件行走接切暂不复用手持或抛接道具，请先去掉该演员的道具动作。")
+                }
+                guard let skin = rig.reference?.continuousLayer(group:p.layers[rig.base],in:p) else {
+                    throw DirectionFailure("附件尚未确认单人侧身、可见双脚和干净的本机绑定，不能用于行走接切。")
+                }
+                profilePlates[walk.actor] = skin
+            } else {
+                guard rig.joints["近腿"] != nil, rig.joints["远腿"] != nil else {
+                    throw DirectionFailure("行走接切需要可编辑的近腿和远腿。")
+                }
             }
         }
         for i in rigs.indices where board.shots.contains(where:{ $0.moves[i] == "前行挥手" }) {
@@ -623,8 +638,12 @@ enum DirectorStage {
                               (i == rigs.count-1 || otherX(i+1)-sample.x >= separation) else {
                             throw DirectionFailure("行走接切会让两位演员在帧 \(frame) 过于接近。请缩短步行或分开站位。")
                         }
-                        act(rigs[i],shot.moves[i],i,sample.x/19.2,sample.acting,t,&p,travel:walk.direction*walk.distance,
-                            screenFacing:walk.direction,profileProgress:sample.leg,alternateCadence:walk.alternateCadence)
+                        if let reference = rigs[i].reference, profilePlates[i] != nil {
+                            try actReferenceWalk(rigs[i],reference:reference,actor:i,walk:walk,sample:sample,time:t,in:&p)
+                        } else {
+                            act(rigs[i],shot.moves[i],i,sample.x/19.2,sample.acting,t,&p,travel:walk.direction*walk.distance,
+                                screenFacing:walk.direction,profileProgress:sample.leg,alternateCadence:walk.alternateCadence)
+                        }
                     } else {
                         act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(end[i]-from[i])*19.2,
                             screenFacing:directions[i])
@@ -745,15 +764,41 @@ enum DirectorStage {
         try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,handSeams:handSeams,into:&p)
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
-        try checkWalkFraming(walks,rigs:rigs,project:p)
+        try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
         return p
+    }
+
+    private static func actReferenceWalk(_ rig:Rig,reference:FilmReferenceRig.Motion,actor:Int,walk:FilmWalkMatch.Run,
+                                         sample:(x:Double,leg:Double,acting:Double),time:Double,in p:inout Project) throws {
+        let dip:Double
+        do {
+            dip = try reference.continuousPose(progress:sample.leg,time:time,travel:walk.distance,scale:rig.scale,in:&p)
+        } catch {
+            throw DirectionFailure("附件演员的腿部跨度不支持这一段连续步行。请缩短步行或使用双脚更清楚的侧身素材。")
+        }
+        let floor = 869.0+Double(actor)*11, pivot = p.layers[rig.base].pivot
+        var a = p.layers[rig.base].anim
+        a.x.setKey(time:time,value:sample.x-pivot.x,easing:.linear)
+        a.y.setKey(time:time,value:floor-pivot.y+dip*rig.scale,easing:.linear)
+        a.rotation.setKey(time:time,value:0,easing:.linear)
+        a.scaleX.setKey(time:time,value:rig.scale*walk.direction*reference.facing,easing:.linear)
+        a.scaleY.setKey(time:time,value:rig.scale,easing:.linear)
+        p.layers[rig.base].anim = a
+        p.layers[rig.shadow].anim.x.setKey(time:time,value:sample.x,easing:.linear)
+        p.layers[rig.shadow].anim.y.setKey(time:time,value:floor,easing:.linear)
+        p.layers[rig.shadow].anim.scaleX.setKey(time:time,value:1,easing:.linear)
+        p.layers[rig.shadow].anim.opacity.setKey(time:time,value:1,easing:.linear)
     }
 
     // This operator guarantees a readable profile and contacts through the
     // cut. A tight authored lens stays unchanged or stops the installation.
-    private static func checkWalkFraming(_ walks:[FilmWalkMatch.Run],rigs:[Rig],project p:Project) throws {
+    private static func checkWalkFraming(_ walks:[FilmWalkMatch.Run],rigs:[Rig],profilePlates:[Int:Layer],project p:Project) throws {
         for walk in walks {
             let rig = rigs[walk.actor]
+            if let image = profilePlates[walk.actor], let reference = rig.reference {
+                try checkReferenceWalk(walk,skin:image,reference:reference,project:p)
+                continue
+            }
             guard let h = rig.joints["头"], let l = rig.joints["近腿"], let r = rig.joints["远腿"] else {
                 throw DirectionFailure("行走接切需要独立的侧脸和双腿。")
             }
@@ -774,6 +819,55 @@ enum DirectorStage {
                     throw DirectionFailure("第 \(frame) 帧的机位裁掉行走接切的脸或双脚。请改用较宽景别；未自动重构镜头。")
                 }
             }
+        }
+    }
+
+    private static func checkReferenceWalk(_ walk:FilmWalkMatch.Run,skin:Layer,reference:FilmReferenceRig.Motion,
+                                           project p:Project) throws {
+        guard let head = reference.head else { throw DirectionFailure("附件演员缺少侧脸标记。") }
+        let start = walk.times[0], end = walk.times[walk.times.count-1]
+        let ground = 869.0+Double(walk.actor)*11
+        let seams = Set(walk.times.dropFirst().dropLast())
+        var previous = [Vec2](), priorTexture = [Vec2]()
+        for f in start...end {
+            try Task.checkCancellation()
+            let pose = Pose(project:p,time:p.frameClock.seconds(f))
+            guard let m = pose.layerTransform[skin.id], pose.isVisible(skin) else {
+                throw DirectionFailure("附件演员在行走接切中不可见。")
+            }
+            let c = pose.camera.center, z = pose.camera.zoom
+            let viewport = Rect(minX:c.x-952/z,minY:c.y-532/z,maxX:c.x+952/z,maxY:c.y+532/z)
+            let anchors = reference.legs.map { m.apply(pose.boneHead(p.bones[$0.sole])) }
+            let bone = p.bones[head], neck = pose.boneHead(bone), nose = pose.boneTail(bone)
+            let caps = [Vec2(skin.bounds.minX,skin.bounds.minY-6),Vec2(skin.bounds.maxX,skin.bounds.minY-6)]
+            guard (m.apply(nose).x-m.apply(neck).x)*walk.direction > 10,
+                  (anchors + [m.apply(nose),m.apply(neck)] + caps.map(m.apply)).allSatisfy(viewport.contains) else {
+                throw DirectionFailure("第 \(f) 帧的镜头裁掉附件演员的脸或脚，或侧身方向不可靠。请改用宽景别。")
+            }
+            let tolerance = 0.005
+            guard abs(anchors.map(\.y).max()!-ground) <= tolerance else {
+                throw DirectionFailure("第 \(f) 帧不能保持附件演员的原生脚底接触。")
+            }
+            let textureFailure = DirectionFailure("第 \(f) 帧附件演员的纹理未可靠绑定到脚底。请用原图重新建立侧身骨架。")
+            guard let sampled = try? reference.textureContacts(skin:skin,pose:pose),
+                  sampled.count == anchors.count else { throw textureFailure }
+            let texture = sampled.map(m.apply)
+            guard zip(texture,anchors).allSatisfy({ $0.distance(to:$1) <= 0.25 }) else { throw textureFailure }
+            if f > start {
+                var support = 0
+                for i in anchors.indices where abs(previous[i].y-ground) <= tolerance && abs(anchors[i].y-ground) <= tolerance {
+                    support += 1
+                    guard previous[i].distance(to:anchors[i]) <= 0.08,
+                          priorTexture[i].distance(to:texture[i]) <= 0.40 else {
+                        throw DirectionFailure("第 \(f) 帧检测到附件演员支撑脚或脚底纹理滑动。请缩短这段步行。")
+                    }
+                }
+                guard !seams.contains(f) || support > 0 else {
+                    throw DirectionFailure("第 \(f) 帧切点未保留可验证的支撑脚。请调整分镜长度。")
+                }
+            }
+            previous = anchors
+            priorTexture = texture
         }
     }
 

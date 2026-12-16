@@ -373,3 +373,39 @@ extension Project {
         self = draft
     }
 }
+
+
+extension Project {
+    /// Ripple-insert one synchronized, already staged A/V segment at an
+    /// exact *master frame*, not just an existing cut boundary. The suffix
+    /// shifts intact; this does not overwrite or alter either real source.
+    mutating func masterInsertSpan(before anchor:Int, source:Int, range:Range<Int>) throws {
+        guard let original = filmMaster, !original.cuts.isEmpty, (0...original.frames).contains(anchor),
+              (0...original.sources.count).contains(source), !range.isEmpty,
+              range.lowerBound >= 0, range.upperBound <= FrameClock.maxProductionFrames
+        else { throw FilmMaster.Problem.range }
+        try original.validate(in:self)
+        let capacity = try FilmMaster.soundCapacity(source,in:self)
+        guard range.upperBound <= capacity else { throw FilmMaster.Problem.mix }
+
+        var left = [FilmMaster.Cut](), right = [FilmMaster.Cut]()
+        if anchor == 0 { right = original.cuts }
+        else if anchor == original.frames { left = original.cuts }
+        else {
+            var a = self, b = self
+            try a.masterExtract(anchor..<original.frames)
+            try b.masterExtract(0..<anchor)
+            guard let before = a.filmMaster, let after = b.filmMaster,
+                  before.frames == anchor, after.frames == original.frames-anchor else { throw FilmMaster.Problem.range }
+            left = before.cuts; right = after.cuts
+        }
+        guard FilmMaster.protectsSectionEdges(left,head:true,tail:false),
+              FilmMaster.protectsSectionEdges(right,head:false,tail:true) else { throw FilmMaster.Problem.audio }
+        guard let scene = right.first?.scene ?? left.last?.scene else { throw FilmMaster.Problem.range }
+        var inserted = FilmMaster.Cut(source:source,start:range.lowerBound,count:range.count,scene:scene)
+        // The common mixer verifies the decoded, locked span instead of
+        // treating a genuinely short source as legacy silence.
+        inserted.soundTake = .init(source:source,offset:0,limit:capacity)
+        try editFilmMaster { $0.cuts = left + [inserted] + right }
+    }
+}

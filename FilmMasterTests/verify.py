@@ -362,6 +362,43 @@ def prove(tool,root):
     relocate_audio=base.pcm(relocate,len(relocate_pcm)//2)
     relocate_corr=[base.correlation(relocate_audio[i::2],relocate_pcm[i::2]) for i in [0,1]]
     base.check(min(relocate_corr)>.995,('relocate AAC after transplanting marked range',relocate_corr))
+    insert_span,insert_span_rows=invoke('insert_span',source='InsertSpan')
+    base.check([x['frame'] for x in insert_span_rows[:-1]] == [0,22,31,36,52,57,75],'insert_span inserted take preserves all original frames')
+    base.check([x['source'] for x in insert_span_rows[:-1]] == [0,2,2,2,2,1,0],'insert_span source identity')
+    base.check([x['sourceFrame'] for x in insert_span_rows[:-1]] == [4,11,20,44,25,8,34],'insert_span source phase')
+    base.check(base.timing(insert_span,91,29)==(w,h),'insert_span format and new duration')
+    art=base.decode(insert_span,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    insert_span_errors=[]
+    for j,(source,local) in enumerate([(source,k) for source,lo,n in [(0,4,22),(2,11,9),(2,20,5),(2,44,16),(2,25,5),(1,8,18),(0,34,16)]
+                                       for k in range(lo,lo+n)]):
+        at=j*w*h*3
+        rgb=art[at:at+3]
+        base.check(rgb[source]>max(rgb[(source+1)%3],rgb[(source+2)%3])+45,('insert_span source',j))
+        row=art[at+(h//2)*w*3:at+(h//2+1)*w*3]
+        stamp=[x for x in range(w) if min(row[x*3:x*3+3])>210]
+        base.check(len(stamp)>6,('insert_span decoded stamp',j))
+        insert_span_errors.append(abs(sum(stamp)/len(stamp)+.5-(20+(w-40)*local/63)))
+    base.check(max(insert_span_errors)<2.0,('insert_span source phase',max(insert_span_errors)))
+    insert_span_pcm=array.array('h')
+    with wave.open(str(root/'InsertSpan.wav'),'rb') as snd:
+        insert_span_pcm.frombytes(snd.readframes(f(91)))
+    if sys.byteorder != 'little': insert_span_pcm.byteswap()
+    base.check(len(insert_span_pcm)==f(91)*2,'insert_span PCM length')
+    insert_span_oracle=[0]*len(insert_span_pcm)
+    for out,count,src,gain,j,l,fi,fo,ch,tone in [
+        (0,22,4,.65,0,4,3,7,0,440),(22,9,11,.42,3,0,7,0,1,880),
+        (31,5,20,.42,0,0,0,0,1,880),(36,16,44,1,0,0,0,0,1,880),(52,5,25,.42,0,5,0,5,1,880),(75,16,34,.75,2,0,3,2,0,440)]:
+        lo,hi=f(out-j),f(out+count+l)
+        attack,release=f(out-j+fi),f(out+count+l-fo)
+        shift=f(abs(src-out))*(1 if src>=out else -1)
+        for sample in range(lo,hi):
+            weight=min(1,(sample-lo)/(attack-lo-1) if fi else 1,(hi-sample-1)/(hi-release-1) if fo else 1)
+            insert_span_oracle[sample*2+ch]+=base.sine(sample+shift,tone)*gain*weight
+    insert_span_peak=max(abs(sample16(a)-b) for a,b in zip(insert_span_oracle,insert_span_pcm))
+    base.check(insert_span_peak<=1,('insert_span independent J/L and A/V phase',insert_span_peak))
+    insert_span_audio=base.pcm(insert_span,len(insert_span_pcm)//2)
+    insert_span_corr=[base.correlation(insert_span_audio[i::2],insert_span_pcm[i::2]) for i in [0,1]]
+    base.check(min(insert_span_corr)>.995,('insert_span AAC after inserting staged range',insert_span_corr))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -389,7 +426,9 @@ def prove(tool,root):
                 overwriteFrames=75,overwriteMarkerErrorPx=round(max(overwrite_errors),4),overwritePCMMaxDelta=overwrite_peak,
                 overwriteAACCorrelation=[round(x,6) for x in overwrite_corr],relocateCutFrames=[0,22,31,36,43,59,64],
                 relocateFrames=75,relocateMarkerErrorPx=round(max(relocate_errors),4),relocatePCMMaxDelta=relocate_peak,
-                relocateAACCorrelation=[round(x,6) for x in relocate_corr],videoSHA256=base.sha(movie),
+                relocateAACCorrelation=[round(x,6) for x in relocate_corr],insertSpanCutFrames=[0,22,31,36,52,57,75],
+                insertSpanFrames=91,insertSpanMarkerErrorPx=round(max(insert_span_errors),4),insertSpanPCMMaxDelta=insert_span_peak,
+                insertSpanAACCorrelation=[round(x,6) for x in insert_span_corr],videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

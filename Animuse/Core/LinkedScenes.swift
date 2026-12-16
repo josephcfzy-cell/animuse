@@ -1393,6 +1393,118 @@ extension LinkedScenes {
         try installRigOverride(replacement,at:index,in:&p)
     }
 
+    enum RigDiscreteAxis: String, Hashable {
+        case visibility, drawing
+
+        var title:String { self == .visibility ? "显隐" : "换画" }
+
+        func keyCount(_ source:UUID, in link:LinkedScene) -> Int {
+            switch self {
+            case .visibility: return link.rigVisibilityChannelList.first { $0.source == source }?.keys.count ?? 0
+            case .drawing: return link.rigDrawingChannelList.first { $0.source == source }?.keys.count ?? 0
+            }
+        }
+    }
+
+    struct RigStepSpan: Hashable {
+        let first:Int
+        let last:Int
+        let destination:Int
+        var placedLast:Int { destination + last - first }
+        var resume:Int { placedLast + 1 }
+
+        init?(first:Int, last:Int, destination:Int) {
+            let valid = 0..<7_000_000
+            guard valid.contains(first), valid.contains(last), valid.contains(destination),
+                  last >= first, valid.contains(destination+last-first) else { return nil }
+            self.first = first; self.last = last; self.destination = destination
+        }
+    }
+
+    /// Scatter only the selected right-continuous interval onto another
+    /// already-author-owned step track. Unlike a scalar segment splice, a
+    /// step can restore a recipient's exact state at the first exterior frame.
+    private static func pasteRigSteps<T>(_ input:[LinkedScene.RigStepKey<T>],
+                                          replacing target:[LinkedScene.RigStepKey<T>],
+                                          source:UUID, axis:RigDiscreteAxis, span:RigStepSpan,
+                                          clock:FrameClock, duration:Double, owner:UUID) throws -> [LinkedScene.RigStepKey<T>] {
+        guard let a = input.first, let b = target.first else { throw RigFailure.channelValue }
+        let lo = clock.seconds(span.first), hi = clock.seconds(span.last+1)
+        let start = clock.seconds(span.destination), resume = clock.seconds(span.resume)
+        let token = "step-paste/\(axis.rawValue)/\(span.first):\(span.last):\(span.destination)"
+        func key(_ phase:String,_ t:Double,_ v:T) -> LinkedScene.RigStepKey<T> {
+            .init(id:scoped(source,in:owner,domain:token+"/"+phase),time:t,value:v)
+        }
+        // Original metadata keys outside the overwritten interval survive.
+        var result = target.filter { $0.time < start }
+        if result.isEmpty && start > 0 {
+            // A private step holds its first value even before its first key.
+            result.append(key("before",0,b.value))
+        }
+        result.append(key("entry",start,input.last(where:{ $0.time <= lo })?.value ?? a.value))
+        for original in input where original.time > lo && original.time < hi && original.time <= duration {
+            let f = Int((original.time*clock.rate).rounded())
+            let t = clock.seconds(f) == original.time ?
+                clock.seconds(span.destination + (f-span.first)) : start + (original.time-lo)
+            guard t > start, t < resume else { throw RigFailure.channelValue }
+            if t <= duration {
+                result.append(key("copied/"+original.id.uuidString,t,original.value))
+            }
+        }
+        let tail = target.filter { $0.time >= resume }
+        if resume <= duration && tail.first?.time != resume {
+            result.append(key("resume",resume,target.last(where:{ $0.time <= resume })?.value ?? b.value))
+        }
+        result += tail
+        guard result.count <= LinkedScene.rigChannelKeyLimit,
+              zip(result,result.dropFirst()).allSatisfy({ $0.1.time-$0.0.time > 1e-8 }),
+              Set(result.map(\.id)).count == result.count else { throw RigFailure.channelValue }
+        return result
+    }
+
+    static func rigStepSpanPasted(from donor:LinkedScene, to target:LinkedScene, source:UUID,
+                                  axis:RigDiscreteAxis, span:RigStepSpan, in p:Project) throws -> LinkedScene {
+        guard mayTransferRigTake(donor,to:target), p.layerCompRestore == nil,
+              donor.layers[source] != nil, target.layers[source] != nil,
+              let count = p.frameClock.count(seconds:p.duration), span.last < count, span.placedLast < count
+        else { throw RigFailure.changed }
+        var replacement = target
+        switch axis {
+        case .visibility:
+            let rows = target.rigVisibilityChannelList
+            guard let input = donor.rigVisibilityChannelList.first(where:{ $0.source == source })?.keys,
+                  let slot = rows.firstIndex(where:{ $0.source == source }) else { throw RigFailure.channelValue }
+            let keys = try pasteRigSteps(input,replacing:rows[slot].keys,source:source,axis:axis,span:span,
+                                        clock:p.frameClock,duration:p.duration,owner:target.id)
+            replacement.rigVisibilityChannels?[slot].keys = keys
+        case .drawing:
+            let rows = target.rigDrawingChannelList
+            guard let original = p.layer(source), VectorSwitchInterpolation.ordinary(original),
+                  let input = donor.rigDrawingChannelList.first(where:{ $0.source == source })?.keys,
+                  let slot = rows.firstIndex(where:{ $0.source == source }),
+                  input.allSatisfy({ original.childIDs.contains($0.value) && target.layers[$0.value] != nil })
+            else { throw RigFailure.drawing }
+            let keys = try pasteRigSteps(input,replacing:rows[slot].keys,source:source,axis:axis,span:span,
+                                        clock:p.frameClock,duration:p.duration,owner:target.id)
+            replacement.rigDrawingChannels?[slot].keys = keys
+        }
+        return replacement
+    }
+
+    static func pasteRigStepSpan(from donor:UUID, to target:UUID, source:UUID,
+                                axis:RigDiscreteAxis, span:RigStepSpan, in p:inout Project) throws {
+        guard let from = p.liveRigReferences.first(where:{ $0.groupID == donor }),
+              let index = p.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == target }) else {
+            throw RigFailure.changed
+        }
+        let to = p.linkedSceneList[index]
+        try validateOwnership(from,in:p)
+        try validateOwnership(to,in:p)
+        let replacement = try rigStepSpanPasted(from:from,to:to,source:source,axis:axis,span:span,in:p)
+        guard replacement != to else { throw RigFailure.changed }
+        try installRigOverride(replacement,at:index,in:&p)
+    }
+
     private static func installRigOverride(_ link:LinkedScene, at index:Int, in p:inout Project) throws {
         var draft = p
         draft.linkedScenes?[index] = link

@@ -569,3 +569,36 @@ do {
           original != moved,"same length, retained prefix unchanged")
     print("PASS master relocate: \(assertions-begin) checks; real ordered source phases, interior L-cut and exact atomic protection.")
 }
+
+do {
+    let begin = assertions
+    var staged = again
+    try staged.masterInsertSpan(before:36,source:2,range:44..<60)
+    let old = again.filmMaster!, m = staged.filmMaster!
+    check(m.frames == 91 && m.cuts.map(\.count) == [22,9,5,16,5,18,16] && m.sources == old.sources)
+    check(m.cuts[3].pictureStart == 44 && m.cuts[3].soundStart == 44 && m.cuts[3].soundTake?.limit == 64 &&
+          m.cuts[4].tail == 5 && m.cuts[4].fadeOut == 5 && m.cuts[6] == old.cuts[4])
+    for frame in 0..<91 {
+        let b = m.index(at:frame)!
+        if (36..<52).contains(frame) {
+            check(b.source == 2 && b.frame == 44+frame-36)
+        } else {
+            let a = old.index(at:frame < 36 ? frame : frame-16)!
+            check(a.source == b.source && a.frame == b.frame,"every original frame retained")
+        }
+    }
+    for (anchor,source,range) in [(36,1,44..<60),(36,2,49..<65),(41,2,44..<60),(22,2,44..<60),
+                                   (76,2,44..<60),(-1,2,44..<60),(36,2,60..<60)] {
+        var unchanged = again
+        reject { try unchanged.masterInsertSpan(before:anchor,source:source,range:range) }
+        check(unchanged == again,"atomic refusal of invalid splice or short source")
+    }
+    try ProjectPack.save(staged,audioURL:url("cue.wav"),to:url("InsertSpan.animuse-pack"))
+    check(try ProjectPack.load(data("InsertSpan.animuse-pack")).0 == staged)
+    let rendered = try plan(staged)
+    try FilmMasterMedia.mix(rendered,pcm:pcm,to:url("InsertSpan.wav"))
+    let first = 44+rendered.spec.samples(36)*4
+    let a = try data("Mixed.wav"), b = try data("InsertSpan.wav")
+    check(b.count == 44+rendered.spec.samples(91)*4 && a[44..<first] == b[44..<first],"old prefix audio unchanged")
+    print("PASS master insert span: \(assertions-begin) checks; exact linked source range, old prefix and shifted suffix, archived.")
+}

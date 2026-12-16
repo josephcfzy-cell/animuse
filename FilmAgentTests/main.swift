@@ -302,6 +302,11 @@ enum FilmAgentTests {
             print("PASS Dialogue first: \(checks) checks")
             return
         }
+        if ProcessInfo.processInfo.environment["ANIMUSE_REFERENCE_WALK_ONLY"] == "1" {
+            try await referenceWalkChecks()
+            print("PASS Reference walking: \(checks) checks")
+            return
+        }
         if ProcessInfo.processInfo.environment["ANIMUSE_DUET_WALK_ONLY"] == "1" {
             try await duetWalkChecks()
             print("PASS Duet walking: \(checks) checks")
@@ -327,6 +332,7 @@ enum FilmAgentTests {
         try await actionMatchChecks()
         try await walkMatchChecks()
         try await duetWalkChecks()
+        try await referenceWalkChecks()
         try await sceneContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
             print("PASS Scene recall: \(checks) checks")

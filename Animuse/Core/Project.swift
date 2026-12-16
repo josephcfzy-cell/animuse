@@ -6027,25 +6027,9 @@ extension Project {
         let target = landing > range.upperBound ? landing-range.count : landing
         let before = try solo(rest,from:0,to:target)
         let after = try solo(rest,from:target,to:original.frames-range.count)
-        // An envelope clipped by the original reel's head/tail would
-        // otherwise become newly audible when that edge moves inside. Check
-        // the complete cue window for every cut, including non-edge cuts
-        // whose long handle can extend outside their segment.
-        func protects(_ cuts:[FilmMaster.Cut],head:Bool,tail:Bool) -> Bool {
-            let total = cuts.reduce(0) { $0+$1.count }
-            var start = 0
-            for c in cuts {
-                let end = start+c.count
-                if c.gain > 0 && ((!head && start-c.lead < 0) || (!tail && end+c.tail > total)) {
-                    return false
-                }
-                start = end
-            }
-            return true
-        }
-        guard protects(before,head:true,tail:false),
-              protects(moved,head:before.isEmpty,tail:after.isEmpty),
-              protects(after,head:false,tail:true) else { throw FilmMaster.Problem.audio }
+        guard FilmMaster.protectsSectionEdges(before,head:true,tail:false),
+              FilmMaster.protectsSectionEdges(moved,head:before.isEmpty,tail:after.isEmpty),
+              FilmMaster.protectsSectionEdges(after,head:false,tail:true) else { throw FilmMaster.Problem.audio }
         let cuts = before + moved + after
         guard cuts.reduce(0,{ $0+$1.count }) == original.frames else { throw FilmMaster.Problem.range }
         try editFilmMaster { $0.cuts = cuts }
@@ -6069,6 +6053,22 @@ extension Project {
 }
 
 extension FilmMaster {
+    /// Preserve a previously clipped reel edge: authored audio must not
+    /// appear once that edge becomes a splice. Check every cut, not only
+    /// the edge cut, because a long J/L can reach through shorter neighbors.
+    static func protectsSectionEdges(_ cuts:[Cut], head:Bool, tail:Bool) -> Bool {
+        let total = cuts.reduce(0) { $0+$1.count }
+        var start = 0
+        for c in cuts {
+            let end = start+c.count
+            if c.gain > 0 && ((!head && start-c.lead < 0) || (!tail && end+c.tail > total)) {
+                return false
+            }
+            start = end
+        }
+        return true
+    }
+
     /// Adjacent shots with the same title form one scene; a later return to
     /// that set is a separate scene and is not moved accidentally.
     func sceneBounds(at index: Int) throws -> Range<Int> {

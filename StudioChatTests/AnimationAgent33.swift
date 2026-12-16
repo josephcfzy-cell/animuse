@@ -3447,3 +3447,252 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterInsertSpanProof() async throws -> Set<String> {
+        typealias Step = (String,Agent33Transport.Object)
+        let start = total, before = failures.count
+        let id = StudioMasterInsertSpan.id, goal = StudioMasterInsertSpan.example
+        let command = #"{"preset":"master_insert_span","target":"master","from":31,"to":22,"x":1,"y":13}"#
+        let wire = try StudioBridge.scopedPlan("{\"actions\":["+command+"]}")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:home) }
+        func fixture(_ rate:(Int,Int)) throws -> Project {
+            var p = try editorialFixture()
+            try p.setFrameRate(numerator:rate.0,denominator:rate.1)
+            p.duration = p.frameClock.seconds(144)
+            var q = p; q.name = "PRIVATE_INSERT_BANK"; q.backgroundHex = "#365692"
+            let pack = home.appendingPathComponent("bank-\(rate.0)-\(rate.1).animuse-pack")
+            let voice = home.appendingPathComponent("fixture-\(rate.0)-\(rate.1).wav")
+            let frames = Int((q.duration*48_000).rounded(.up))
+            let samples = (0..<(frames*2)).map { Float(sin(2*Double.pi*384*Double($0/2)/48_000))*0.1 }
+            try VoiceSamples.writeWAV(voice,samples:samples,sampleRate:48_000,channels:2)
+            q.audio = .init(fileName:voice.lastPathComponent,displayName:"PRIVATE_INSERT_SOUND",duration:q.duration)
+            try ProjectPack.save(q,audioURL:voice,to:pack)
+            try FilmMasterMedia.add(Data(contentsOf:pack),to:&p)
+            for (i,row) in [(3,12),(20,22),(48,20),(80,14)].enumerated() {
+                try p.masterInsert(source:i == 3 ? 1 : 0,start:row.0,count:row.1,at:i,scene:"PRIVATE_INSERT_SCENE")
+            }
+            try p.masterReplacePicture(at:1,source:1,start:31)
+            try p.masterSound(at:1,gain:0.5,lead:2,tail:0,fadeIn:2,fadeOut:3)
+            try p.masterSound(at:2,gain:0.7,lead:1,tail:3,fadeIn:2,fadeOut:3)
+            return p
+        }
+        let p = try fixture((24,1)), exact = try await builtin(goal,p)
+        check(wire.actions == exact.actions && StudioActions.checkedModelPlan(wire,prompt:goal).actions == exact.actions,
+              "insert exact local and cloud contract")
+        check(StudioDirectory.items.contains { $0.id == id && $0.group == .edit && $0.prompt == goal },"insert discoverable")
+        for bad in ["母片插入声画 第31帧前 源1 第22–13帧","母片插入声画 第31帧前 源1 第14–22帧",
+                    "母片插入声画 第31帧前 源1 第13–22帧；清空画布","母片插镜 镜2 源1 入13 长10 场次 片段"] {
+            check(StudioActions.checkedModelPlan(wire,prompt:bad).actions.isEmpty,"insert bound to master anchor and each source frame")
+        }
+        for bad in [command.replacingOccurrences(of:",\"to\":22",with:""),
+                    command.replacingOccurrences(of:"\"from\":31",with:"\"from\":true"),
+                    command.replacingOccurrences(of:"\"to\":22",with:"\"to\":22.5")] {
+            let decoded = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(decoded.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,"insert malformed wire refused")
+        }
+        var expected:Project?
+        for rate in [(24,1),(30_000,1001),(120,1)] {
+            let base = rate == (24,1) ? p : try fixture(rate)
+            let result = PreparedPlan(exact,project:base,at:0)
+            guard let changed = result.editedProject, let a = base.filmMaster, let b = changed.filmMaster else {
+                check(false,"insert missing \(rate) proposal: \(result.failure ?? "")");continue
+            }
+            if rate == (24,1) { expected = changed }
+            let c = b.cuts[2]
+            check(b.frames == 78 && a.sources == b.sources && b.cuts.map(\.count) == [12,19,10,3,20,14] &&
+                  b.cuts[0] == a.cuts[0] && b.cuts[4] == a.cuts[2] && b.cuts[5] == a.cuts[3] &&
+                  c.pictureSource == 1 && c.soundSource == 1 && c.pictureStart == 13 && c.soundStart == 13 &&
+                  c.soundTake?.offset == 0 && c.soundTake?.limit == 144 &&
+                  b.cuts[1].fadeOut == 0 && b.cuts[3].fadeOut == 3,"insert linked A/V, kept independent J/L and later cuts")
+            for frame in 0..<b.frames {
+                let got = b.index(at:frame)
+                if (31..<41).contains(frame) {
+                    check(got?.source == 1 && got?.frame == 13+frame-31,"insert synchronized A/V \(rate) \(frame)")
+                } else {
+                    let old = a.index(at:frame < 31 ? frame : frame-10)
+                    check(old?.source == got?.source && old?.frame == got?.frame,"insert keeps all original picture phases")
+                }
+            }
+        }
+        for (anchor,source,span) in [(31,0,13..<23),(31,1,136..<146),(31,1,(-1)..<9),
+                                     (31,2,13..<23),(69,1,13..<23),(12,1,13..<23),(32,1,13..<23),
+                                     (34,1,13..<23),(31,1,20..<20)] {
+            var q = p
+            check((try? q.masterInsertSpan(before:anchor,source:source,range:span)) == nil && q == p,
+                  "insert rejects missing/short source or unsafe splice without touching the master")
+        }
+        var forged = p
+        forged.filmMaster?.sources[0] = FilmMaster.Source(name:"Fake",frames:144,hasAudio:true,pack:Data([1]))
+        let untrusted = forged
+        check((try? forged.masterInsertSpan(before:31,source:1,range:13..<23)) == nil &&
+              forged == untrusted,"insert rejects forged staged sound metadata")
+        for anchor in [0,68] {
+            var edge = p
+            try edge.masterInsertSpan(before:anchor,source:1,range:13..<14)
+            check(edge.filmMaster?.frames == 69 && edge.filmMaster?.index(at:anchor)?.frame == 13,
+                  "single-frame native insertion at a protected reel edge")
+        }
+        var head = p; try head.masterSound(at:0,gain:0.8,lead:2,tail:0,fadeIn:0,fadeOut:0)
+        var tail = p; try tail.masterSound(at:3,gain:0.8,lead:0,tail:4,fadeIn:0,fadeOut:0)
+        for (master,anchor) in [(head,0),(tail,68)] {
+            var copy = master
+            check((try? copy.masterInsertSpan(before:anchor,source:1,range:13..<23)) == nil && copy == master,
+                  "insert cannot expose a previously clipped head or tail")
+        }
+        let local = AppModel(); local.plannerKind = .cloud; local.project = p
+        await local.sendChat("检查母片插入 第31帧前 源1 第13–22帧")
+        check(local.chatMessages.last?.text.contains("68 → 78帧") == true && local.lookupCount == 0,"insert local numeric inspection")
+        await local.sendChat(goal+"；导出MP4")
+        check(local.pendingStudioReview == nil && local.project == p && local.lookupCount == 0,"insert mixed goal cannot fall back")
+        await local.sendChat(goal)
+        guard let proposal = local.pendingStudioReview, let expected else {
+            check(false,"insert local preview missing: \(local.chatMessages.map(\.text))");return []
+        }
+        check(proposal.proposed == expected && proposal.masterInsertedSpan == 31..<41 &&
+              proposal.initialTime == p.frameClock.seconds(35) && local.project == p,"local correct insert preview")
+        local.finishStudioReview(proposal,apply:false)
+        check(local.project == p && !local.history.canUndo,"insert cancel")
+        await local.sendChat(goal)
+        if let stale = local.pendingStudioReview {
+            local.mutate(label:"Later unrelated edit") { $0.name = "Changed later" }
+            let changed = local.project; local.finishStudioReview(stale,apply:true)
+            check(local.project == changed && local.lastStudioReceipt == nil,"insert stale review refused")
+        } else { check(false,"insert stale review absent") }
+
+        let inspect:Step = ("inspect_master_insert_span",["before":31,"source":1,"first":13,"last":22])
+        let another:Step = ("inspect_master_insert_span",["before":31,"source":1,"first":14,"last":22])
+        let edit:Step = ("apply_edit",["action_json":command])
+        let wrong:Step = ("apply_edit",["action_json":command.replacingOccurrences(of:"\"y\":13",with:"\"y\":14")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"Verified exact inserted take and intact suffix"])
+        let steps:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                           ("find_capabilities",["query":id,"page":1]),("describe_tool",["id":id,"page":1]),
+                           another,edit,inspect,wrong,edit,another,finish,inspect,finish]
+        var proven = Set<String>()
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_INSERT_BANK","PRIVATE_INSERT_SCENE","PRIVATE_INSERT_SOUND"],reviewScript:steps)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == steps.count-1 else {
+                check(false,"insert Agent \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [4,6,9],
+                  "insert Agent exact span before and after")
+            let row = trace[10]["selected"] as? Agent33Transport.Object
+            func address(_ x:[Int]?) -> [Int] { Array((x ?? []).dropFirst()) }
+            check(trace[5]["total_frames"] as? Int == 68 && trace[10]["total_frames"] as? Int == 78 &&
+                  address(trace[5]["left"] as? [Int]) == address(trace[10]["left"] as? [Int]) &&
+                  address(trace[5]["right"] as? [Int]) == address(trace[10]["right"] as? [Int]) &&
+                  trace[5]["sound_right"] as? [Int] == [0,39] && trace[10]["sound_right"] as? [Int] == [0,39] &&
+                  row?["first"] as? Int == 31 && row?["count"] as? Int == 10 &&
+                  row?["picture_source"] as? Int == 1 && row?["picture_start"] as? Int == 13 &&
+                  row?["sound_source"] as? Int == 1 && row?["sound_start"] as? Int == 13,
+                  "insert Agent verified both new sources plus unchanged old source addresses")
+            check(vm.project == p && review.proposed == expected && vm.exportRequests.isEmpty,
+                  "insert exact native proposal, never implicit apply or export")
+            vm.finishStudioReview(review,apply:true)
+            let file = home.appendingPathComponent("insert-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            check(try ProjectPack.load(Data(contentsOf:file)).0 == expected &&
+                  vm.lastStudioReceipt?.tools == [id] && vm.history.undoStack.count == 1,"insert readable single commit")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.undo(); check(vm.project == p,"insert one undo")
+        }
+        if let a = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let b = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterInsertSpanFilm(URL(fileURLWithPath:a),candidate:URL(fileURLWithPath:b),home:home)
+        }
+        if failures.count == before { print("PASS master_insert_span: \(total-start) checks; explicit Agent proof and native archive edit.") }
+        return proven
+    }
+
+    @MainActor static func masterInsertSpanFilm(_ film:URL,candidate two:URL,home:URL) async throws {
+        var p = try ProjectPack.stageAudio(Data(contentsOf:film),in:home).project
+        guard let audio = p.audio, let count = p.frameClock.count(seconds:p.duration) else { check(false,"insert real audio");return }
+        let starts = p.markersList.map { Int(($0.time*p.frameRate).rounded()) }
+        guard starts.count == 5, count == 192 else { check(false,"insert real fixture");return }
+        let cuts = starts + [count]
+        try FilmMasterMedia.add(Data(contentsOf:two),to:&p)
+        for i in starts.indices { try p.masterInsert(source:0,start:cuts[i],count:cuts[i+1]-cuts[i],at:i,scene:"Scene") }
+        try p.masterReplacePicture(at:1,source:1,start:35)
+        try p.masterReplaceSound(at:1,source:1,start:40,limit:try FilmMaster.soundCapacity(1,in:p))
+        try p.masterSound(at:0,gain:0.6,lead:0,tail:4,fadeIn:2,fadeOut:4)
+        try p.masterSound(at:1,gain:0.7,lead:4,tail:5,fadeIn:3,fadeOut:4)
+        try p.masterSound(at:2,gain:0.8,lead:5,tail:3,fadeIn:4,fadeOut:3)
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat("母片插入声画 第56帧前 源1 第112–154帧")
+        guard let review = vm.pendingStudioReview, review.masterInsertedSpan == 56..<99 else {
+            check(false,"insert real preview: \(vm.chatMessages.map(\.text))");return
+        }
+        vm.finishStudioReview(review,apply:true)
+        let active = home.appendingPathComponent(audio.fileName)
+        let archive = home.appendingPathComponent("inserted-film.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:active,to:archive,sourceDirectory:home)
+        let open = try ProjectPack.loadSources(Data(contentsOf:archive))
+        check(open.project == vm.project && open.sources.count == 3,"insert real archive and original dry stems")
+        let old = try FilmMasterMedia.Plan(project:p,currentAudio:active,scratch:home,settings:.init())
+        let new = try FilmMasterMedia.Plan(project:open.project,currentAudio:active,scratch:home,settings:.init())
+        check(new.spec.frames == 235 && new.master.sources == old.master.sources,"insert 43 frames; all 192 old frames retained")
+        for frame in 0..<235 {
+            guard let b = new.master.index(at:frame), let right = new.shots[b.source]?.picture else {
+                check(false,"insert missing real frame");return
+            }
+            let got = try StandaloneSVG.encode(right,time:right.frameClock.seconds(b.frame))
+            if (56..<99).contains(frame) {
+                let source = old.shots[1]!.picture
+                let replacement = try StandaloneSVG.encode(source,time:source.frameClock.seconds(112+frame-56))
+                check(b.source == 1 && b.frame == 112+frame-56 && got == replacement,"insert exact new picture")
+            } else {
+                guard let a = old.master.index(at:frame < 56 ? frame : frame-43),
+                      let source = old.shots[a.source]?.picture else { check(false,"original frame missing");return }
+                let before = try StandaloneSVG.encode(source,time:source.frameClock.seconds(a.frame))
+                check(a.source == b.source && a.frame == b.frame && before == got,"insert preserves every earlier source frame")
+            }
+        }
+        func mix(_ s:FilmMasterMedia.Plan,_ tag:String) throws -> Data {
+            var pcm = [Int:URL]()
+            for id in s.audioSources {
+                let bytes = try s.shots[id]?.sound.map { try Data(contentsOf:$0) } ?? Data()
+                guard bytes.count > 44, String(decoding:bytes[36..<40],as:UTF8.self) == "data"
+                else { throw FilmMaster.Problem.mix }
+                let url = home.appendingPathComponent("\(tag)-\(id).s16")
+                try bytes.dropFirst(44).write(to:url); pcm[id] = url
+            }
+            let url = home.appendingPathComponent("\(tag).wav")
+            try FilmMasterMedia.mix(s,pcm:pcm,to:url)
+            return try Data(contentsOf:url)
+        }
+        let a = try mix(old,"pre"), b = try mix(new,"inserted")
+        let lo = 44+old.spec.samples(56)*4
+        let newSource = try Data(contentsOf:new.shots[1]!.sound!)
+        let sourceA = 44+new.spec.samples(112)*4, sourceB = 44+new.spec.samples(155)*4
+        let expected = a[44..<lo] + newSource[sourceA..<sourceB] + a[lo...]
+        check(b.dropFirst(44) == expected,"470,000 mixed stereo frames match old prefix, inserted PCM, and full old suffix")
+        let voice = new.cues.first { $0.begin == new.spec.samples(56) }
+        check(voice?.source == 1 && voice?.offset == new.spec.samples(56) &&
+              voice?.end == new.spec.samples(99),"insert sound phase independently matches source In")
+        // A packet can advertise enough duration yet decode short. At
+        // render/audition refuse the selected take, not silence-pad it.
+        let sourceBegin = new.spec.samples(112), sourceStop = sourceBegin + new.spec.samples(99)-new.spec.samples(56)
+        let target = home.appendingPathComponent("truncated-selected.s16")
+        try Data(repeating:0,count:(sourceStop-sourceBegin-1)*4).write(to:target)
+        let incomplete = FilmMasterMedia.PCMSpan(file:target,start:sourceBegin)
+        let refused = home.appendingPathComponent("must-not-write.wav")
+        let span = new.spec.samples(56)..<new.spec.samples(99)
+        check((try? FilmMasterMedia.mixWindow(new,pcm:[1:incomplete],samples:span,to:refused)) == nil &&
+              !FileManager.default.fileExists(atPath:refused.path),
+              "real decoded span one sample short fails atomically rather than padding")
+        vm.undo(); check(vm.project == p,"insert real undo")
+        print("ARCHIVE master_insert_span: 192→235 SVG frames; old 192 retained plus 43 inserted, all 470,000 stereo sample frames exact versus the published source splice.")
+    }
+}
+#endif

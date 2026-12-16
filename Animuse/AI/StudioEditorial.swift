@@ -938,3 +938,63 @@ struct StudioMasterRelocate: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// The in-point may split an existing master slot; retain absolutely
+/// every old frame and route the rear section to the shifted clock.
+struct StudioMasterInsertSpan: StudioOperation {
+    static let id = "master_insert_span"
+    static let example = "母片插入声画 第31帧前 源1 第13–22帧"
+    static let help = "请单独说「母片插入声画 第31帧前 源1 第13–22帧」。插入位置按原母片从第0帧起；源帧含首尾。已暂存音源要有已发布声音。先用「检查母片插入 第31帧前 源1 第13–22帧」，遇跨镜或淡化切点会拒绝。"
+    let rawValue = Self.id
+    let title = "母片插入声画"
+    let spec = "Exact standalone 母片插入声画 第31帧前 源1 第13–22帧. target=master; from=ORIGINAL master insertion frame; x=staged source; y/to=inclusive source first/last. Read inspect_master_insert_span(before,source,first,last) before and after. Insert linked A/V, keep every old frame, move only suffix; preserve boundary audio and add exactly the requested length. Review only."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.x,.y,.to]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ text:String) -> Bool {
+        text.filter { !$0.isWhitespace }.hasPrefix("母片插入声画")
+    }
+    static func command(_ prompt:String,prefix:String = "母片插入声画") -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(prefix + #"\s+第?\s*(0|[1-9][0-9]{0,5})\s*帧前\s+源\s*(0|[1-9][0-9]?)\s+第?\s*(0|[1-9][0-9]{0,5})\s*(?:–|-|到|至)\s*(0|[1-9][0-9]{0,5})\s*帧"#,t),
+              let anchor = Double(m[1]), let source = Double(m[2]),
+              let first = Double(m[3]), let last = Double(m[4]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"
+        a.from = anchor; a.x = source; a.y = first; a.to = last
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        let frames = 0...(FrameClock.maxProductionFrames-1)
+        guard StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames),
+              StudioSuite.integer(a.x,0...FilmMaster.maxSources),
+              StudioSuite.integer(a.y,frames), StudioSuite.integer(a.to,frames), a.y <= a.to else { return false }
+        var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
+        expected.from = a.from; expected.x = a.x; expected.y = a.y; expected.to = a.to
+        return a == expected
+    }
+    func prerequisite(in p:Project) -> String? { p.filmMaster?.cuts.isEmpty == false ? nil : "needs_master_cut" }
+
+    static func read(_ a:ActionSpec,in p:Project) -> String {
+        var edit = a; edit.preset = id; edit.shape = ""
+        guard Self().valid(edit), let old = p.filmMaster else { return help }
+        let anchor = Int(a.from), id = Int(a.x), first = Int(a.y), last = Int(a.to)
+        var copy = p
+        do {
+            try copy.masterInsertSpan(before:anchor,source:id,range:first..<(last+1))
+            return "拟在原第\(anchor)帧前插入源\(id)的第\(first)–\(last)帧，共\(last-first+1)帧。片长 \(old.frames) → \(copy.filmMaster?.frames ?? 0)帧。尚未改动。"
+        } catch { return "无法安全插入：" + error.localizedDescription + " 没有改动母片。" }
+    }
+    func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), let old = p.filmMaster else { return (time,"bad "+rawValue) }
+        let anchor = Int(a.from), source = Int(a.x), first = Int(a.y), last = Int(a.to)
+        var draft = p
+        do {
+            try draft.masterInsertSpan(before:anchor,source:source,range:first..<(last+1))
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,"在原第\(anchor)帧前插入源\(source)第\(first)–\(last)帧，声画同步。片长 \(old.frames) → \(draft.filmMaster?.frames ?? 0) 帧；原片没有少一帧。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

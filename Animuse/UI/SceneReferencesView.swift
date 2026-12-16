@@ -1073,6 +1073,21 @@ private struct LiveRigDiscreteSheet: View {
     private struct Row: Identifiable {
         let id:UUID; let time:Double; let title:String
     }
+    @State private var spanRecipient:UUID?
+    @State private var spanFirst = ""
+    @State private var spanLast = ""
+    @State private var spanStart = ""
+    @State private var reviewingSpan:SpanReview?
+
+    private struct SpanReview {
+        let target:UUID
+        let name:String
+        let source:UUID
+        let axis:LinkedScenes.RigDiscreteAxis
+        let span:LinkedScenes.RigStepSpan
+        let epoch:UUID
+        let revision:Int
+    }
     @State private var mode:Mode = .visibility
     @State private var source:UUID?
     @State private var child:UUID?
@@ -1112,6 +1127,62 @@ private struct LiveRigDiscreteSheet: View {
             layer.name + " · " + layer.id.uuidString.prefix(8) : layer.name
     }
 
+    @ViewBuilder private var spanPaste:some View {
+        if let donor = link, let source, !rows.isEmpty {
+            let axis:LinkedScenes.RigDiscreteAxis = mode == .visibility ? .visibility : .drawing
+            let links = vm.project.liveRigReferences
+            let candidates = links.filter {
+                LinkedScenes.mayTransferRigTake(donor,to:$0) && axis.keyCount(source,in:$0) > 0
+            }
+            Section {
+                DisclosureGroup("只粘贴选中的阶跃帧段") {
+                    if candidates.isEmpty {
+                        Text("接收角色必须和这里同源，且已有同层的私有\(axis.title)键。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Picker("同源接收实例",selection:$spanRecipient) {
+                            Text("选择接收实例").tag(Optional<UUID>.none)
+                            ForEach(candidates) { target in
+                                let label = vm.project.layer(target.groupID)?.name ?? "实例"
+                                let n = (links.firstIndex(where:{ $0.id == target.id }) ?? 0) + 1
+                                Text(label+" · 实例 \(n)").tag(Optional(target.groupID))
+                            }
+                        }
+                        TextField("源起始帧（0–\(maxFrame)）",text:$spanFirst).keyboardType(.numberPad)
+                        TextField("源结束帧（含，可同帧）",text:$spanLast).keyboardType(.numberPad)
+                        TextField("接收起始帧",text:$spanStart).keyboardType(.numberPad)
+                        Button("审阅阶跃帧段") {
+                            guard let id = spanRecipient, candidates.contains(where:{ $0.groupID == id }),
+                                  let first = Int(spanFirst), let last = Int(spanLast), let placed = Int(spanStart),
+                                  let span = LinkedScenes.RigStepSpan(first:first,last:last,destination:placed),
+                                  span.last <= maxFrame, span.placedLast <= maxFrame
+                            else { problem = "请选择已有私有轨的同源实例和片长内的接收帧段。"; return }
+                            reviewingSpan = .init(target:id,name:vm.project.layer(id)?.name ?? "实例",source:source,
+                                                  axis:axis,span:span,epoch:vm.documentEpoch,revision:vm.revision)
+                        }
+                        .accessibilityIdentifier("references.liveRig.pasteStepSpan")
+                        .disabled(spanRecipient == nil)
+                    }
+                }
+            }
+            .confirmationDialog("覆盖接收实例的这段阶跃关键帧？",
+                                isPresented:Binding(get:{ reviewingSpan != nil },set:{ if !$0 { reviewingSpan = nil } }),
+                                titleVisibility:.visible,presenting:reviewingSpan) { review in
+                Button("粘贴帧段，保留段外",role:.destructive) {
+                    do {
+                        try vm.pasteRigStepSpan(from:wrapper,to:review.target,source:review.source,
+                                              axis:review.axis,span:review.span,epoch:review.epoch,revision:review.revision)
+                        revision = vm.revision; problem = ""
+                        vm.showToast("已粘贴阶跃帧段，可撤销")
+                    } catch { problem = error.localizedDescription }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { review in
+                Text("「\(review.name)」的\(review.axis.title) F\(review.span.destination)–F\(review.span.placedLast) 将替换为供体 F\(review.span.first)–F\(review.span.last)。段外、摆放和其他轨不变。")
+            }
+        }
+    }
+
     var body:some View {
         NavigationStack {
             Form {
@@ -1140,6 +1211,7 @@ private struct LiveRigDiscreteSheet: View {
                          "显隐是原生阶跃控制，不改不透明度。父层、出场时间和蒙版仍有各自的规则。" :
                          "按原稿身份换画，不因排序变化选错。此实例所选层的来源换画动作暂停，其他通道继续更新。")
                 }
+                spanPaste
                 Section(rows.isEmpty ? "跟随来源" : "本地阶跃关键帧") {
                     ForEach(rows) { row in
                         HStack {

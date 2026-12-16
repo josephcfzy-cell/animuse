@@ -499,7 +499,187 @@ extension StudioChatTests {
         if failures.count == failed { print("PASS scalar span: "+String(total-start)+" checks, 1371 native fractional-clock samples, 3 intercepted Agent wires, exact pack/review/undo") }
     }
 
+    /// Check native display at every quarter frame; don't use the splice
+    /// implementation as the oracle for where a blink/stroke starts and ends.
+    @MainActor static func liveRigStepSpanChat() async throws {
+        let begin = total, beforeFailures = failures.count
+        var p = Project(name:"替身对口型"); try p.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = p.frameClock; p.duration = clock.seconds(120)
+        var root = Layer(name:"演员",kind:.group)
+        let arm = Bone(name:"前臂",head:.zero,length:20)
+        let art = VectorArt(shapes:[.init(fillHex:"#F28775",commands:Shapes.rect(.init(minX:0,minY:0,maxX:20,maxY:10)))])
+        let scarf = Layer(name:"围巾",kind:.vector,parentID:root.id,order:1,art:art,bounds:art.bounds,
+                          boundBoneIDs:[arm.id],bindingMode:.rigid)
+        var mouth = Layer(name:"嘴形",kind:.switchLayer,parentID:root.id,order:2)
+        let shut = Layer(name:"闭嘴",kind:.vector,parentID:mouth.id,order:3,art:art)
+        let half = Layer(name:"半开",kind:.vector,parentID:mouth.id,order:4,art:art)
+        let open = Layer(name:"张嘴",kind:.vector,parentID:mouth.id,order:5,art:art)
+        mouth.childIDs = [shut.id,half.id,open.id]; root.childIDs = [scarf.id,mouth.id]
+        p.layers = [root,scarf,mouth,shut,half,open]; p.bones = [arm]
+        let donor = try p.makeRigReference(to:root.id), target = try p.makeRigReference(to:root.id)
+        let observer = try p.makeRigReference(to:root.id)
+        let a = p.liveRigReferences[0], b = p.liveRigReferences[1], c = p.liveRigReferences[2]
+        let aMouth = a.layers[mouth.id]!, bMouth = b.layers[mouth.id]!, cMouth = c.layers[mouth.id]!
+        let aScarf = a.layers[scarf.id]!, bScarf = b.layers[scarf.id]!, cScarf = c.layers[scarf.id]!
+        for (f,cel) in [(0,shut.id),(10,half.id),(14,open.id),(21,shut.id),(22,half.id)] {
+            try p.editRigReferenceDrawing(donor,sourceLayer:mouth.id,edit:.key(frame:f,sourceChild:cel))
+        }
+        // Simulate a key imported between whole frames, on the original
+        // fractional project clock. Relocation must not round this switch.
+        p.linkedScenes![0].rigDrawingChannels![0].keys[2].time = 14.5/clock.rate
+        try p.refreshRigReferences()
+        for (f,cel) in [(0,open.id),(36,shut.id),(50,half.id),(63,open.id),(90,half.id)] {
+            try p.editRigReferenceDrawing(target,sourceLayer:mouth.id,edit:.key(frame:f,sourceChild:cel))
+        }
+        for (f,show) in [(7,false),(8,true)] {
+            try p.editRigReferenceVisibility(donor,sourceLayer:scarf.id,edit:.key(frame:f,visible:show))
+        }
+        try p.editRigReferenceVisibility(target,sourceLayer:scarf.id,edit:.key(frame:80,visible:true))
+        let zero = p.liveRigReferences[1].rigVisibilityChannelList[0].keys[0].id
+        try p.editRigReferenceVisibility(target,sourceLayer:scarf.id,edit:.deleteKey(zero))
+        try p.editRigReferenceLayerChannel(target,sourceLayer:scarf.id,channel:.opacity,edit:.key(frame:0,value:0.67))
+        try LinkedScenes.place(a.id,at:0,x:14,y:6,scale:1,rotation:0,opacity:1,in:&p)
+        try LinkedScenes.place(b.id,at:0,x:120,y:-8,scale:1,rotation:0,opacity:1,in:&p)
+        for (wrapper,alias) in [(donor,"领舞"),(target,"替身"),(observer,"旁观")] {
+            p.layers[p.layerIndex(wrapper)!].name = alias
+        }
+        let drawSpan = LinkedScenes.RigStepSpan(first:10,last:21,destination:51)!
+        let visSpan = LinkedScenes.RigStepSpan(first:7,last:7,destination:55)!
+        var nativeDraw = p, nativeVis = p
+        try LinkedScenes.pasteRigStepSpan(from:donor,to:target,source:mouth.id,axis:.drawing,span:drawSpan,in:&nativeDraw)
+        try LinkedScenes.pasteRigStepSpan(from:donor,to:target,source:scarf.id,axis:.visibility,span:visSpan,in:&nativeVis)
+        let oldDraw = p.liveRigReferences[1].rigDrawingChannelList[0].keys
+        let newDraw = nativeDraw.liveRigReferences[1].rigDrawingChannelList[0].keys
+        let oldVis = p.liveRigReferences[1].rigVisibilityChannelList[0].keys
+        let newVis = nativeVis.liveRigReferences[1].rigVisibilityChannelList[0].keys
+        check(newDraw.count == 8 && newDraw.filter({$0.time < clock.seconds(51) || $0.time >= clock.seconds(63)}) == oldDraw &&
+              abs(newDraw[4].time-55.5/clock.rate) < 1e-12 && newDraw[4].value == open.id,
+              "exact untouched IDs, original UUID and relocated authored subframe")
+        check(newVis.count == 4 && newVis.map(\.time) == [0,55,56,80].map(clock.seconds) &&
+              newVis.map(\.value) == [true,false,true,true] && newVis.last == oldVis.last,
+              "one frame only, synthesized left first-value seed and restoration")
+        var terminal = p
+        try LinkedScenes.pasteRigStepSpan(from:donor,to:target,source:scarf.id,axis:.visibility,
+                                         span:.init(first:7,last:7,destination:119)!,in:&terminal)
+        check(!Pose(project:terminal,time:clock.seconds(119)).isVisible(terminal.layer(bScarf)!) &&
+              Pose(project:terminal,time:p.duration).isVisible(terminal.layer(bScarf)!),
+              "next-frame boundary is restored even at the exact end of the timeline")
+        let vm = AppModel(); vm.project = p
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        func provider(_ kind:CloudProvider, responses:Bool = false) {
+            vm.cloudProvider = kind; vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:kind,session:session)
+        }
+        provider(.openAI)
+        do {
+            _ = try vm.pasteRigStepSpan(from:donor,to:target,source:mouth.id,axis:.drawing,span:drawSpan,
+                                       epoch:UUID(),revision:vm.revision)
+            check(false,"stale native paste applied")
+        } catch { check(vm.project == p && !vm.history.canUndo,"stale native confirmation refusal") }
+        _ = try vm.pasteRigStepSpan(from:donor,to:target,source:mouth.id,axis:.drawing,span:drawSpan,
+                                   epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == nativeDraw && vm.history.canUndo,"native exact one-range replacement")
+        vm.undo()
+        check(vm.project == p && !vm.history.canUndo,"native range undo")
+        let prefix = "粘贴实例阶跃 《领舞》 到《替身》 原层"
+        let drawGoal = prefix + "《嘴形》 换画 第10帧至第21帧 放到第51帧 保留段外"
+        let visGoal = prefix + "《围巾》 显隐 第7帧至第7帧 放到第55帧 保留段外"
+        await vm.sendChat(drawGoal)
+        guard let literal = vm.pendingStudioReview else { check(false,"literal drawing splice approval missing");return }
+        check(vm.project == p && literal.proposed == nativeDraw,"literal proposes only reviewed native splice")
+        vm.finishStudioReview(literal,apply:false)
+        LiveRigCreationTransport.packets = []
+        for request in [drawGoal.replacingOccurrences(of:"《替身》",with:"《旁观》"),
+                        drawGoal.replacingOccurrences(of:"保留段外",with:""),
+                        drawGoal.replacingOccurrences(of:"放到第51帧",with:"放到第115帧"),
+                        visGoal.replacingOccurrences(of:"《围巾》",with:"《嘴形》")] {
+            await vm.sendChat(request)
+            check(vm.pendingStudioReview == nil && vm.project == p && !vm.history.canUndo &&
+                  LiveRigCreationTransport.packets.isEmpty,"invalid, inherited or unsafe range refused without network")
+        }
+        let exact = ("inspect_rig_take",["donor":"领舞","recipient":"替身"] as [String:Any])
+        let wrong = ("inspect_rig_take",["donor":"替身","recipient":"领舞"] as [String:Any])
+        let generic = ("inspect_project",["kind":"scene","page":1] as [String:Any])
+        let finish = ("finish_task",["outcome":"complete","note":"已验证显隐或换画"] as [String:Any])
+        let stop = ("finish_task",["outcome":"blocked","note":"拒绝未经完整验证的接收范围"] as [String:Any])
+        for i in 0..<3 {
+            let draw = i != 1, span = draw ? drawSpan : visSpan
+            provider(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            let goal = draw ? drawGoal : visGoal
+            let fields:[String:Any] = ["preset":"link_live_rig","shape":"paste_step_span","target":"领舞","switchTo":"替身",
+                                       "text":draw ? "嘴形":"围巾","hint":draw ? "drawing":"visibility",
+                                       "from":span.first,"to":span.last,"value":span.destination]
+            let script = try LiveRigCreationTransport.agentScript("link_live_rig",fields)
+            let lead = Array(script.dropLast(2))
+            if i == 0 {
+                LiveRigCreationTransport.agentSteps = lead+[generic,finish,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == p,"same-pair witness required before native edit")
+            }
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = [exact]+lead+[generic,finish,wrong,finish,exact,finish]
+            await vm.sendChat("Agent："+goal)
+            let output = try LiveRigCreationTransport.lastResults()
+            let verify = output.filter { $0["verified"] != nil }
+            check(verify.count == 2 && verify.first?["verified"] as? Bool == false &&
+                  verify.last?["verified"] as? Bool == true &&
+                  verify.last?["resume_frame"] as? Int == span.resume &&
+                  verify.last?["destination_keys"] as? Int == (draw ? 8:4) &&
+                  output.filter({$0["ok"] as? Bool == false}).count == 3,
+                  "only same exact pair and source range verify, not a scene read")
+            guard let review = vm.pendingStudioReview else {
+                check(false,"step span Agent review missing "+(vm.chatMessages.last?.text ?? "")); return
+            }
+            let native = draw ? nativeDraw : nativeVis
+            check(review.proposed == native && vm.project == p && !vm.history.canUndo,"Agent staged exact review without early writes")
+            vm.finishStudioReview(review,apply:true)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("steps-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:file) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            let saved = try ProjectPack.load(Data(contentsOf:file)).0
+            check(saved == native && saved.liveRigReferences[0] == p.liveRigReferences[0] &&
+                  saved.liveRigReferences[2] == p.liveRigReferences[2] && saved.layer(target) == p.layer(target) &&
+                  saved.layer(mouth.id) == p.layer(mouth.id) && saved.layer(scarf.id) == p.layer(scarf.id) &&
+                  saved.layer(bScarf)!.anim.opacity == p.layer(bScarf)!.anim.opacity,
+                  "pack reopen preserves donor, observer, originals, wrapper and unrelated opacity")
+            for j in 0...480 {
+                let f = Double(j)/4, t = j%4 == 0 ? clock.seconds(j/4) : f/clock.rate
+                let pose = Pose(project:saved,time:t)
+                let oldCel = f < 36 ? open.id : f < 50 ? shut.id : f < 63 ? half.id : f < 90 ? open.id : half.id
+                let pastedCel = f < 51 || f >= 63 ? oldCel : f < 55.5 ? half.id : f < 62 ? open.id : shut.id
+                let donorCel = f < 10 ? shut.id : f < 14.5 ? half.id : f < 21 ? open.id : f < 22 ? shut.id : half.id
+                check(pose.activeSwitchChild(saved.layer(bMouth)!)?.id == b.layers[draw ? pastedCel : oldCel] &&
+                      pose.activeSwitchChild(saved.layer(aMouth)!)?.id == a.layers[donorCel] &&
+                      pose.activeSwitchChild(saved.layer(cMouth)!)?.id == c.layers[shut.id] &&
+                      pose.activeSwitchChild(saved.layer(mouth.id)!)?.id == shut.id,
+                      "exact current and exterior drawing ID")
+                check(pose.isVisible(saved.layer(bScarf)!) == (draw || f < 55 || f >= 56) &&
+                      pose.isVisible(saved.layer(aScarf)!) == (f < 7 || f >= 8) &&
+                      pose.isVisible(saved.layer(cScarf)!) && pose.isVisible(saved.layer(scarf.id)!),
+                      "recipient blink one frame, donor/source/observer independent")
+                check((pose.layerTransform[bScarf]?.apply(.zero).distance(to:Vec2(120,-8)) ?? .infinity) < 1e-7,
+                      "skinned companion stays in its own stage placement")
+            }
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,"single undo restores pre-existing cuts")
+        }
+        var reorder = nativeDraw
+        reorder.layers[reorder.layerIndex(mouth.id)!].childIDs = [open.id,shut.id,half.id]
+        try reorder.refreshRigReferences(previous:nativeDraw)
+        let pose = Pose(project:reorder,time:clock.seconds(56))
+        check(pose.activeSwitchChild(reorder.layer(bMouth)!)?.id == b.layers[open.id],"source reorder keeps pasted drawing identity")
+        if failures.count == beforeFailures {
+            print("PASS step splice: "+String(total-begin)+" checks, 1443 native fractional-clock poses, exact outside and one-frame blink, three intercepted Agent protocols")
+        }
+    }
+
     @MainActor static func liveRigCreationChat() async throws {
+        try await liveRigStepSpanChat()
         try await liveRigScalarSpanChat()
         try await liveRigTakeChat()
         let start = total, beforeFailures = failures.count

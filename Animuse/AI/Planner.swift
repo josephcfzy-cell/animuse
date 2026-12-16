@@ -124,7 +124,7 @@ extension ActionSpec: Codable {
         if kind == "link_live_rig" {
             _ = try c.decode(String.self,forKey:.target)
             let shape = try c.decodeIfPresent(String.self,forKey:.shape)
-            if shape == "copy_span" {
+            if shape == "copy_span" || shape == "paste_step_span" {
                 for field in [CodingKeys.from,.to,.value] { _ = try c.decode(Double.self,forKey:field) }
             }
             if shape == "place" {

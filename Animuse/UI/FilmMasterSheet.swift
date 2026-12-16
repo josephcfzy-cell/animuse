@@ -16,6 +16,9 @@ struct FilmMasterSheet: View {
     @State private var extractLast = 0
     @State private var overwriteIn = 0
     @State private var moveBefore = 0
+    @State private var insertBefore = 0
+    @State private var insertSourceFirst = 0
+    @State private var insertSourceLast = 0
     @State private var cursor = 0
     @State private var edit: FilmCutDraft?
     @State private var replacing: Int?
@@ -339,6 +342,38 @@ struct FilmMasterSheet: View {
                     Text("落点使用修改前的母片帧号。输入总帧数可移动到片尾。只在安全切点移动，片长不变。")
                         .font(.caption)
                     Text("保留原素材。影响保留段的跨镜声音或淡化时会拒绝。正式应用前可在母片草稿内撤销。")
+                        .font(.caption)
+                }
+            }
+            if master.frames > 0 {
+                DisclosureGroup("插入一段同步声画") {
+                    HStack {
+                        TextField("插在原第几帧前",value:$insertBefore,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.insertSpan.before")
+                        Button("用播放头") { insertBefore = cursor }.buttonStyle(.borderless)
+                    }
+                    HStack {
+                        Text("源\(source)")
+                        TextField("起始帧",value:$insertSourceFirst,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.insertSpan.first")
+                        TextField("最后一帧",value:$insertSourceLast,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.insertSpan.last")
+                    }
+                    let ready = (0...master.frames).contains(insertBefore) &&
+                        insertSourceFirst >= 0 && insertSourceFirst <= insertSourceLast && insertSourceLast < frames(source)
+                    if ready { Text("增加 \(insertSourceLast-insertSourceFirst+1) 帧。原片全部保留。").font(.caption) }
+                    Button("在草稿插入声画") {
+                        guard ready else { return }
+                        var next = draft
+                        do {
+                            try next.masterInsertSpan(before:insertBefore,source:source,range:insertSourceFirst..<(insertSourceLast+1))
+                            update(next); jump(insertBefore)
+                        } catch { problem = error.localizedDescription }
+                    }.disabled(!ready).accessibilityIdentifier("master.insertSpan")
+                    Text("使用上方已选的有声源，含首尾。插入位置是原母片的帧号；输入总帧数可接到片尾。")
                         .font(.caption)
                 }
             }

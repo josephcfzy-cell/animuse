@@ -476,4 +476,16 @@ extension AppModel {
         selection = .layer(target)
         return target
     }
+
+    @discardableResult func pasteRigStepSpan(from donor:UUID, to target:UUID, source:UUID,
+                                             axis:LinkedScenes.RigDiscreteAxis, span:LinkedScenes.RigStepSpan,
+                                             epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.pasteRigStepSpan(from:donor,to:target,source:source,axis:axis,span:span,in:&draft)
+        pause()
+        mutate(label:"粘贴实例阶跃",coalesce:0) { $0 = draft }
+        selection = .layer(target)
+        return target
+    }
 }

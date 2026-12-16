@@ -256,6 +256,113 @@ enum FilmReferenceRig {
             height = layer.bounds.height
         }
 
+        /// Admit only the neutral, single-layer profile skin created from
+        /// the measured cutout contract. Existing animation, additional
+        /// controls, handmade constraints or a multi-piece rig stay untouched.
+        func continuousLayer(group:Layer,in p:Project) -> Layer? {
+            guard group.childIDs.count == 1, let image = p.layer(group.childIDs[0]),
+                  image.kind == .image, image.parentID == group.id, image.anim.isEmpty,
+                  !image.tags.contains(FilmReferenceRig.flat), !image.hasVisualEffects,
+                  image.maskStencils.isEmpty, image.timelineBlock == nil,
+                  image.bindingMode == .smooth, image.assetID != nil,
+                  image.warpCage == nil, image.pathFollow == nil, image.smartChannels == nil, !image.hasCurvers,
+                  image.weightOverrides?.count ?? 0 > 45, let head,
+                  (48...8192).contains(height), image.boundBoneIDs.count == 11+arms.count*2 else { return nil }
+            let members = Set(image.boundBoneIDs)
+            let bones = p.bones.filter { members.contains($0.id) }
+            let ids = Set(bones.map(\.id))
+            guard ids.count == members.count, bones.allSatisfy({ bone in
+                bone.anim.isEmpty && bone.ikTargetID == nil && bone.ikChain == nil && !bone.isIKTarget &&
+                bone.constraints == nil && bone.dynamics == nil && bone.fkFollow == nil &&
+                bone.smartChannels == nil && bone.squashStretch == nil && bone.parentCuts == nil &&
+                (bone.parentID.map(ids.contains) ?? true)
+            }), p.actionList.isEmpty, p.actionInstanceList.isEmpty, p.smartBoneList.isEmpty, p.rigSets?.isEmpty != false else { return nil }
+            let rest = Pose(project:p,time:0)
+            let headBone = p.bones[head]
+            let neck = rest.restHead(headBone)
+            let headDirection = (rest.boneTail(headBone).x-neck.x)*facing
+            guard headDirection > height*0.035, legs[0].contact.x < legs[1].contact.x-height*0.05,
+                  abs(legs[1].contact.y-legs[0].contact.y) < height*0.10,
+                  legs.allSatisfy({ leg in
+                    let reach = leg.hip.distance(to:leg.knee)+leg.knee.distance(to:leg.ankle)
+                    return (0.23...0.66).contains(reach/height) && leg.contact.y > leg.ankle.y
+                  }) else { return nil }
+            return image
+        }
+
+        /// Read the actual triangle mesh at each measured *texture* point.
+        /// A sole-labeled bone alone is not proof that its pixels are pinned.
+        func textureContacts(skin:Layer,pose:Pose) throws -> [Vec2] {
+            let mesh = try CurverImageGrid(layer:skin,pose:pose)
+            return try legs.map { leg in
+                guard mesh.bounds.contains(leg.contact) else { throw Failure.invalidRig }
+                let u = (leg.contact.x-mesh.bounds.minX)/mesh.bounds.width*Double(mesh.columns)
+                let v = (leg.contact.y-mesh.bounds.minY)/mesh.bounds.height*Double(mesh.rows)
+                let x = min(mesh.columns-1,max(0,Int(u))), y = min(mesh.rows-1,max(0,Int(v)))
+                let a = u-Double(x), b = v-Double(y), row = mesh.columns+1, i = y*row+x
+                let p = mesh.vertices
+                if a+b <= 1 { return p[i]*(1-a-b)+p[i+1]*a+p[i+row]*b }
+                return p[i+1]*(1-b)+p[i+row]*(1-a)+p[i+row+1]*(a+b-1)
+            }
+        }
+
+        /// Solve the complete passage on one distance clock. The planted sole
+        /// cancels *all* root travel on that interval, including at hard cuts.
+        /// A stance can be a double-support touchdown, not a speed reset.
+        func continuousPose(progress:Double,time:Double,travel:Double,scale:Double,in p:inout Project) throws -> Double {
+            let distance = abs(travel)/scale
+            let lengths = legs.map { ($0.hip.distance(to:$0.knee),$0.knee.distance(to:$0.ankle)) }
+            guard distance.isFinite, (1...12_000).contains(distance),
+                  let shortest = lengths.map({ $0.0+$0.1 }).min(), shortest > 0 else { throw Failure.invalidRig }
+            let steps = max(2,Int(ceil(distance/(shortest*0.40))))
+            guard steps <= 48 else { throw Failure.invalidRig }
+            let phase = min(1,max(0,progress))*Double(steps)
+            let stance = min(steps-1,Int(phase)), u = phase-Double(stance)
+            let advance = progress*distance
+            let ease = u*u*(3-2*u), bounce = pow(sin(.pi*u),2)
+            func anchor(_ i:Int) -> Double {
+                if i <= 0 { return 0 }
+                if i >= steps-1 { return distance }
+                return (Double(i)+0.5)*distance/Double(steps)
+            }
+            let targets = legs.enumerated().map { i,leg -> Vec2 in
+                let footDown = i == stance%2
+                let base = footDown ? anchor(stance) : anchor(stance-1)+(anchor(stance+1)-anchor(stance-1))*ease
+                let lift = footDown ? 0 : bounce*min(height*0.049,0.42*distance/Double(steps))
+                return Vec2(leg.ankle.x+facing*(base-advance),floor-(leg.contact.y-leg.ankle.y)-lift)
+            }
+            var dip = height*0.016*bounce
+            for i in legs.indices {
+                let radius = (lengths[i].0+lengths[i].1)*0.992, dx = targets[i].x-legs[i].hip.x
+                guard abs(dx) < radius else { throw Failure.invalidRig }
+                dip = max(dip,targets[i].y-legs[i].hip.y-sqrt(radius*radius-dx*dx))
+            }
+            guard dip <= height*0.14 else { throw Failure.invalidRig }
+            func set(_ bone:Int,_ degrees:Double) {
+                p.bones[bone].anim.rotation.setKey(time:time,value:degrees,easing:.linear)
+            }
+            for i in legs.indices {
+                let leg = legs[i], (l1,l2) = lengths[i]
+                let target = targets[i]-Vec2(0,dip)
+                let length = target.distance(to:leg.hip)
+                guard length > abs(l1-l2)+1e-4, length < l1+l2-1e-4 else { throw Failure.invalidRig }
+                let a = (leg.knee-leg.hip).angle, b = (leg.ankle-leg.knee).angle
+                let bend = Angle.normalize(a-(leg.ankle-leg.hip).angle)
+                let angles = IK.solve(root:leg.hip,l1:l1,l2:l2,target:target,bend:abs(bend) > 0.08 ? bend : -facing)
+                let upper = Angle.normalize(angles.a-a)*Angle.rad2deg
+                let lower = Angle.normalize(angles.b-b)*Angle.rad2deg
+                set(leg.thigh,upper); set(leg.shin,lower-upper); set(leg.foot,-lower)
+            }
+            let swing = sin(phase * .pi)
+            for (i,arm) in arms.enumerated() {
+                let side = i == 0 ? 1.0 : -1.0
+                set(arm.upper,-side*facing*13*swing)
+                set(arm.lower,side*facing*5*swing)
+            }
+            if let head { set(head,facing*2*swing) }
+            return dip
+        }
+
         /// Write ordinary FK keys using the native analytic IK solver.
         /// During the middle of each gait, stance targets cancel actual eased
         /// travel, not just a timer. Plant each measured sole at stage height.
