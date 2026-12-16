@@ -381,6 +381,25 @@ enum FilmAgentTests {
         check(panRepair.camera.x.keys.map(\.id) == panLens.x.keys.map(\.id) &&
               abs(panRepair.camera.x.value(at:p.frameClock.seconds(23))-250-shift)<1e-7,
               "dialogue centre offset retains pan trajectory and key identities")
+        // A silent performer on the opposite edge was visible before repair.
+        // Protect that performer even though their mouth is not in takes.
+        var ensemble = dialogue
+        ensemble.camera = panLens
+        ensemble.camera.zoom.keys.removeAll()
+        ensemble.camera.zoom.setKey(time:0,value:2,easing:.linear)
+        ensemble.camera.zoom.setKey(time:p.frameClock.seconds(23),value:2,easing:.segmentStep)
+        let silentBounds = Rect(minX:125,minY:100,maxX:150,maxY:140)
+        var silent = DirectorStage.vector("Silent body",[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(silentBounds))],4)
+        let silentRoot = Layer(name:"Silent",kind:.group,order:3,childIDs:[silent.id])
+        silent.parentID = silentRoot.id
+        ensemble.layers += [silentRoot,silent]
+        let ensembleLens = ensemble.camera
+        let ensembleShots = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],protectedRoots:[silentRoot.id],in:&ensemble)
+        check(ensembleShots == [0] && ensemble.camera.x == ensembleLens.x &&
+              ensemble.camera.zoom.value(at:0) > 1 && ensemble.camera.zoom.value(at:0) < 2,
+              "silent cast presence rejects a pan that crops the other actor")
+        check(ensemble.layers.contains(silent) && ensemble.layers.contains(silentRoot),
+              "cast-aware repair does not edit the silent actor")
         // The next speaking frame is initially inside on the opposite edge.
         // Moving the camera to fix the first frame must not crop that frame.
         var competing = dialogue

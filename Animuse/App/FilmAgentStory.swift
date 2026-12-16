@@ -759,7 +759,7 @@ enum FilmAgentStory {
     /// that actor's branch. A tight lens may intentionally exclude the other
     /// actor; retain cuts and staging but widen only those shots for dialogue.
     static func frameSpeech(_ takes: [Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage = .init(),
-                            in p: inout Project) throws -> [Int] {
+                            protectedRoots:[UUID] = [], in p: inout Project) throws -> [Int] {
         guard !takes.isEmpty else { return [] }
         let invalid = DirectionFailure("说话角色的口型不可见或被其他动作覆盖，请检查素材。")
         let outside = DirectionFailure("说话角色超出画框，请调整素材后重试。")
@@ -839,6 +839,60 @@ enum FilmAgentStory {
         // camera, subject-follow rig or multi-plane lens. Never reset those.
         guard p.camera.useTrackCenter, p.camera.multiplane == nil,
               p.camera.smartChannels == nil, p.camera.subjectCues == nil else { throw outside }
+        // Keep evidence of every cast member that was actually in frame
+        // before repair, including silent actors. A close-up need not reveal
+        // actors intentionally outside its original composition.
+        guard protectedRoots.count <= 3,Set(protectedRoots).count == protectedRoots.count else { throw invalid }
+        let resolved = try EvaluatedFraming.members(in:p)
+        let castMembers = try protectedRoots.map { root -> [UUID] in
+            guard let group = p.layer(root),group.parentID == nil,group.kind == .group else { throw invalid }
+            let ids = Set(p.descendants(ofLayer:root))
+            let leaves = p.layers.filter { ids.contains($0.id) && $0.isRenderable }.map(\.id)
+            guard !leaves.isEmpty,leaves.count <= 256 else { throw invalid }
+            return leaves
+        }
+        struct PresenceWitness {
+            let frame:Int
+            let box:Rect
+        }
+        func intersection(_ box:Rect,centre:Vec2,zoom:Double) -> (Double,Double) {
+            (min(centre.x+w/zoom,box.maxX)-max(centre.x-w/zoom,box.minX),
+             min(centre.y+h/zoom,box.maxY)-max(centre.y-h/zoom,box.minY))
+        }
+        func witnesses(_ range:Range<Int>) throws -> [PresenceWitness] {
+            guard !castMembers.isEmpty else { return [] }
+            var evidence:[PresenceWitness] = []
+            for frame in range {
+                try Task.checkCancellation()
+                let pose = Pose(project:p,time:clock.seconds(frame))
+                let c = pose.camera.center,z = pose.camera.zoom
+                guard pose.depthPlanes == nil,c.x.isFinite,c.y.isFinite,z.isFinite,z > 0 else { throw outside }
+                for members in castMembers {
+                    var best:Rect?,area = 0.0
+                    for id in members {
+                        guard let layer = resolved[id],pose.isVisible(layer) else { continue }
+                        guard let box = EvaluatedFraming.bounds(id,pose:pose) else { throw outside }
+                        let (dx,dy) = intersection(box,centre:c,zoom:z)
+                        if dx > 8,dy > 8,dx*dy > area {
+                            best = box; area = dx*dy
+                        }
+                    }
+                    if let best { evidence.append(.init(frame:frame,box:best)) }
+                }
+            }
+            return evidence
+        }
+        func preservesCast(_ camera:CameraAnimation,evidence:[PresenceWitness]) throws -> Bool {
+            for item in evidence {
+                try Task.checkCancellation()
+                let t = clock.seconds(item.frame),z = camera.zoom.value(at:t)
+                let c = Vec2(camera.x.value(at:t),camera.y.value(at:t))
+                guard z.isFinite,z > 0,c.x.isFinite,c.y.isFinite else { return false }
+                let (dx,dy) = intersection(item.box,centre:c,zoom:z)
+                guard dx > 8,dy > 8 else { return false }
+            }
+            return true
+        }
         func widen(_ track: inout Track, to value: Double, shot: Range<Int>) {
             let t0 = clock.seconds(shot.lowerBound), t1 = clock.seconds(shot.upperBound-1)
             track.keys.removeAll { t0 <= $0.time && $0.time <= t1 }
@@ -915,12 +969,22 @@ enum FilmAgentStory {
         var candidate = p
         for shot in cropped.sorted() {
             try Task.checkCancellation()
+            let evidence = try witnesses(shots[shot])
             if let limits = initial.offset[shot],
-               let shifted = try shiftedCentre(candidate.camera,shot:shots[shot],limits:limits) {
+               let shifted = try shiftedCentre(candidate.camera,shot:shots[shot],limits:limits),
+               try preservesCast(shifted,evidence:evidence) {
                 candidate.camera = shifted
             } else if let scale = initial.scale[shot],
                       let reduced = try reducedZoom(candidate.camera.zoom,shot:shots[shot],scale:scale) {
-                candidate.camera.zoom = reduced
+                var lens = candidate.camera
+                lens.zoom = reduced
+                if try preservesCast(lens,evidence:evidence) {
+                    candidate.camera = lens
+                } else {
+                    widen(&candidate.camera.x,to:w,shot:shots[shot])
+                    widen(&candidate.camera.y,to:h,shot:shots[shot])
+                    widen(&candidate.camera.zoom,to:1,shot:shots[shot])
+                }
             } else {
                 // Existing safe fallback for a shot that cannot expand at its
                 // original centre or does not have independently held keys.
@@ -941,6 +1005,12 @@ enum FilmAgentStory {
             }
         }
         guard try scan(takes,project:candidate).bad.isEmpty else { throw outside }
+        // Later camera edits must not invalidate an earlier repaired shot.
+        for shot in cropped.sorted() {
+            guard try preservesCast(candidate.camera,evidence:witnesses(shots[shot])) else {
+                throw DirectionFailure("对白构图返修会使原本入镜的演员出框，请调整分镜或素材。")
+            }
+        }
         p = candidate
         return cropped.sorted()
     }

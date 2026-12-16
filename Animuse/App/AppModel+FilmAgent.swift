@@ -1220,11 +1220,13 @@ extension AppModel {
                             (dubbing?.pcm[approved[i].key] == nil ? "小米 MiMo · " : "复用本机已合成 · ") + approved[i].voice
                         filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · \(choice)")
                     }
-                    let revised = try await worker.frameSpeech(performance,cuts:starts,overlap:overlap,film:film)
+                    let protectedCast = deviceDraft == nil && !script.scenic ? board.cast.map(\.name) : []
+                    let revised = try await worker.frameSpeech(performance,cuts:starts,overlap:overlap,
+                                                               cast:protectedCast,film:film)
                     try check()
                     film = revised.project
                     if !revised.wide.isEmpty {
-                        filmAgent.steps.append("镜 \(revised.wide.map { String($0+1) }.joined(separator:"、")) 调整为全景，保留说话角色")
+                        filmAgent.steps.append("镜 \(revised.wide.map { String($0+1) }.joined(separator:"、")) 已返修对白构图并复检入镜")
                     }
                     filmAgent.steps.append("独立音轨与逐帧口型已校对")
                     if let first = performance.first,
@@ -1451,10 +1453,20 @@ private actor FilmAgentWorker {
         try FilmDialogueMix.arrange(mix,dry:dry,duration:duration)
     }
 
-    func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage,film: Project) throws
-        -> (project: Project, wide: [Int]) {
+    func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage,
+                     cast:[String],film: Project) throws -> (project: Project, wide: [Int]) {
         var p = film
-        let wide = try FilmAgentStory.frameSpeech(takes,cuts:cuts,overlap:overlap,in:&p)
+        // Match the exact director-installed roots, never a same-named prop
+        // or a nested imported group. Non-director projects retain prior scope.
+        let roots = try cast.enumerated().map { index,name -> UUID in
+            let matches = p.layers.filter { $0.parentID == nil && $0.kind == .group &&
+                $0.name == name && $0.order == 30+index*50 }
+            guard matches.count == 1,let root = matches.first else {
+                throw DirectionFailure("无法核对对白返修的演员根组。")
+            }
+            return root.id
+        }
+        let wide = try FilmAgentStory.frameSpeech(takes,cuts:cuts,overlap:overlap,protectedRoots:roots,in:&p)
         return (p,wide)
     }
 
