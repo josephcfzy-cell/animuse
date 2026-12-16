@@ -1000,6 +1000,18 @@ enum AnimationAgent {
         private static func visibilityEdit(_ a:ActionSpec) -> Bool {
             a.preset == StudioTimeline.sequence.rawValue && ["hide","show","remove"].contains(a.shape)
         }
+        // An explicitly selected collision boundary is part of the user's
+        // physical setup, not a cosmetic parameter the model may drop.
+        private var claimsRigidBoundary:Bool {
+            goal.hasPrefix("刚体碰撞") && goal.contains("边界")
+        }
+        private var literalRigidBoundary:PlanSpec? {
+            guard claimsRigidBoundary, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  exact.actions.count == 1, exact.actions.first?.preset == StudioDynamics.rigid.rawValue
+            else { return nil }
+            return exact
+        }
+
         private var literalVisibility:PlanSpec? {
             guard goal.hasPrefix("时间块 "), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
                   !exact.actions.isEmpty, exact.actions.allSatisfy(Self.visibilityEdit) else { return nil }
@@ -3082,6 +3094,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
+                        return error("Complete the exact rigid bake with the requested canvas boundary.")
+                    }
                     guard !claimsCompUpdate || (exactCompUpdate != nil && latestCompUpdate == exactCompUpdate) else {
                         return error("Update and read back the exact requested layer visibility preset.")
                     }
@@ -3237,7 +3252,12 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if claimsCompUpdate || id == StudioLayerCompUpdate.id {
+            if claimsRigidBoundary {
+                guard plan.actions.isEmpty, let exact = literalRigidBoundary, exact.actions == parsed.actions,
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
+                else { return nil }
+                checked = parsed
+            } else if claimsCompUpdate || id == StudioLayerCompUpdate.id {
                 guard plan.actions.isEmpty, let a = exactCompUpdate, parsed.actions == [a],
                       let row = StudioLayerCompUpdate.Row(a,in:draft), !row.matches,
                       offered.contains("comp-update-before:" + row.comp.id.uuidString),

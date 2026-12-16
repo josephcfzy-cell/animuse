@@ -48,6 +48,40 @@ final class PhysicsBakeAcceptanceTests: XCTestCase {
         XCTAssertEqual(StudioDynamics.Arguments(.rigid,floor)?.rigidBoundary,.floor)
     }
 
+    func testAgentCannotSubstituteRigidBoundary() throws {
+        var p = Project(name:"Boundary policy")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        let c = Vec2(290,80)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.circle(center:c,r:10))])
+        p.layers = [Layer(name:"飞球",kind:.vector,art:art,pivot:c,bounds:art.bounds)]
+        let request = "刚体碰撞 飞球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:120:0 边界开放舞台"
+        var agent = AnimationAgent.Stage(project:p,goal:request,at:0)
+        func call(_ id:String,_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try StudioToolCall(id:id,name:name,arguments:args)
+        }
+        _ = agent.read(try call("inspect","inspect_project",["kind":"scene","page":1]))
+        let description = agent.read(try call("describe1","describe_tool",["id":"rigid_bake","page":1]))
+        let pages = try XCTUnwrap(description["pages"] as? Int)
+        if pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try call("describe"+String(page),"describe_tool",["id":"rigid_bake","page":page]))
+            }
+        }
+        let common:[String:Any] = ["preset":"rigid_bake","target":"飞球","from":0,"to":24,
+            "x":0,"y":0,"value":1,"moveX":0,"text":"circle:1:120:0"]
+        func apply(_ id:String,_ object:[String:Any]) throws -> StudioToolCall {
+            let json = try JSONSerialization.data(withJSONObject:object)
+            return try call(id,"apply_edit",["action_json":String(decoding:json,as:UTF8.self)])
+        }
+        XCTAssertNil(agent.prepare(try apply("closed",common)))
+        var wrong = common; wrong["side"] = "floor"
+        XCTAssertNil(agent.prepare(try apply("floor",wrong)))
+        var exact = common; exact["side"] = "open"
+        let accepted = try XCTUnwrap(agent.prepare(try apply("open",exact)))
+        XCTAssertEqual(accepted.actions.first?.side,"open")
+        XCTAssertEqual(agent.draft,p)
+    }
+
     func testCollisionPromptPackAndMetal() async throws {
         var p = Project(name:"Rigid test")
         p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
