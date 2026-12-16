@@ -9,14 +9,29 @@ struct DirectorPart {
     struct Limb {
         let hinge:Vec2
         let tip:Vec2
+        // Optional palm or toe endpoint, beyond the wrist or ankle.
+        let end:Vec2?
+        init(hinge:Vec2,tip:Vec2,end:Vec2? = nil) {
+            self.hinge = hinge; self.tip = tip; self.end = end
+        }
 
         // A bounded, monotone skin transition across the authored hinge.
         // Reject reversed/overfolded bind axes instead of guessing anatomy.
         func valid(from pivot:Vec2,in bounds:Rect) -> Bool {
             let a = hinge-pivot,b = tip-hinge
-            return [hinge.x,hinge.y,tip.x,tip.y].allSatisfy(\.isFinite) &&
-                bounds.contains(hinge) && bounds.contains(tip) &&
-                a.length >= 8 && b.length >= 8 && a.normalized.dot(b.normalized)>=0
+            guard [hinge.x,hinge.y,tip.x,tip.y].allSatisfy(\.isFinite),
+                  bounds.contains(hinge),bounds.contains(tip),
+                  a.length >= 8,b.length >= 8,a.normalized.dot(b.normalized)>=0 else { return false }
+            guard let end else { return true }
+            let c = end-tip
+            // Permit a right-angle ankle in the bind pose, but not a
+            // backwards terminal segment or overlapping transition gates.
+            guard end.x.isFinite,end.y.isFinite,bounds.contains(end),
+                  c.length >= 8,b.normalized.dot(c.normalized)>=0 else { return false }
+            return distalWeight(at:tip,from:pivot)>=1-1e-9 &&
+                distalWeight(at:end,from:pivot)>=1-1e-9 &&
+                terminalWeight(at:pivot)<=1e-9 && terminalWeight(at:hinge)<=1e-9 &&
+                terminalWeight(at:end)>=1-1e-9
         }
         func distalWeight(at point:Vec2,from pivot:Vec2) -> Double {
             let a = hinge-pivot,b = tip-hinge
@@ -25,8 +40,25 @@ struct DirectorPart {
             let t = max(0,min(1,0.5+(point-hinge).dot(axis)/(2*radius)))
             return t*t*(3-2*t)
         }
+        private func terminalWeight(at point:Vec2) -> Double {
+            guard let end else { return 0 }
+            let a = tip-hinge,b = end-tip
+            let axis = (a.normalized+b.normalized).normalized
+            let radius = max(2,min(a.length,b.length)*0.25)
+            let t = max(0,min(1,0.5+(point-tip).dot(axis)/(2*radius)))
+            return t*t*(3-2*t)
+        }
+        /// Ordered conditional gates: a terminal bone never acquires
+        /// weight from the proximal part of the chain independently.
+        func weights(at point:Vec2,from pivot:Vec2) -> [Double] {
+            let lower = distalWeight(at:point,from:pivot)
+            guard end != nil else { return [1-lower,lower] }
+            let terminal = terminalWeight(at:point)
+            return [1-lower,lower*(1-terminal),lower*terminal]
+        }
         var mirrored:Limb {
-            Limb(hinge:Vec2(-hinge.x,hinge.y),tip:Vec2(-tip.x,tip.y))
+            Limb(hinge:Vec2(-hinge.x,hinge.y),tip:Vec2(-tip.x,tip.y),
+                 end:end.map { Vec2(-$0.x,$0.y) })
         }
     }
     let limb:Limb?
@@ -58,7 +90,7 @@ struct DirectorDrawing:Decodable {
         let x:Int
         let y:Int
         let paths:[String]
-        // Optional exact elbow/knee and wrist/ankle in absolute art coordinates.
+        // Optional elbow/knee, wrist/ankle, and palm/toe endpoint in absolute art coordinates.
         let limb:[Int]?
     }
     var pieces:[Piece]
@@ -66,7 +98,7 @@ struct DirectorDrawing:Decodable {
     static let instructions = """
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
-    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
     /// A planner may supply vector artwork, never the line/voice or permission.
@@ -177,15 +209,18 @@ struct DirectorDrawing:Decodable {
             }
             if let coordinates = p.limb {
                 guard ["近臂","远臂","近腿","远腿"].contains(p.part),
-                      coordinates.count == 4,
+                      [4,6].contains(coordinates.count),
                       (-240...240).contains(coordinates[0]),(-520...0).contains(coordinates[1]),
-                      (-240...240).contains(coordinates[2]),(-520...0).contains(coordinates[3]) else {
+                      coordinates.enumerated().allSatisfy({ i,v in
+                          (i%2 == 0 ? -240...240 : -520...0).contains(v)
+                      }) else {
                     throw DirectionFailure("原画肢体关节描述无效，请修正或省略 limb。")
                 }
                 let limb = DirectorPart.Limb(hinge:Vec2(Double(coordinates[0]),Double(coordinates[1])),
-                                            tip:Vec2(Double(coordinates[2]),Double(coordinates[3])))
+                                            tip:Vec2(Double(coordinates[2]),Double(coordinates[3])),
+                                            end:coordinates.count == 6 ? Vec2(Double(coordinates[4]),Double(coordinates[5])) : nil)
                 guard limb.valid(from:part.pivot,in:bounds) else {
-                    throw DirectionFailure("原画「\(p.part)」的肘膝与腕踝必须在自身范围内且形成有效的两段骨链。")
+                    throw DirectionFailure("原画「\(p.part)」的肘膝、腕踝及可选手掌脚掌端点必须在自身范围内且形成有效的骨链。")
                 }
                 result.append(part.withLimb(limb))
             } else {

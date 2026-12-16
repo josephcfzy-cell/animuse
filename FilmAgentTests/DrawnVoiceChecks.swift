@@ -235,7 +235,66 @@ extension FilmAgentTests {
             try ProjectFile.validate(articulatedProject)
             let loaded = try ProjectFile.decode(JSONEncoder().encode(articulatedProject))
             check(loaded == articulatedProject,"two-segment weighted rig survives project reopen")
-            for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2]] {
+            // Upgrade both a leg and an arm without changing any contour or
+            // adding a guessed hand to the other limbs.
+            articulated[0]["limb"] = [40*sign,-100,55*sign,-20,95*sign,-10]
+            let armIndex = articulated.firstIndex { $0["part"] as? String == "近臂" }!
+            articulated[armIndex]["limb"] = [-40*sign,-228,-40*sign,-164,-35*sign,-132]
+            json["pieces"] = articulated
+            let fullData = try JSONSerialization.data(withJSONObject:json)
+            let full = try JSONDecoder().decode(DirectorDrawing.self,from:fullData).parts()
+            let fullSpeaking = try JSONDecoder().decode(Drawing.self,from:fullData).checked()
+            check(fullSpeaking.parts.filter { $0.limb?.end != nil }.count == 2,
+                  "speaking route preserves palm and toe landmarks")
+            var fullProject = Project(name:"Three segment original")
+            fullProject.duration = 2; fullProject.fps = 24
+            let fullRig = try DirectorStage.install(.drawing(full),name:"手脚",index:0,original:Project(),into:&fullProject)
+            check(fullProject.bones.count == full.count+4,"two independent three-bone limbs")
+            for part in full where part.limb?.end != nil {
+                let chain = part.limb!, endpoint = chain.end!
+                let mirror = part.lookingLeft()
+                check(mirror.limb?.end == Vec2(-endpoint.x,endpoint.y),"mirror terminal landmark")
+                let l = fullProject.layers[fullRig.joints[part.joint]!]
+                check(l.art == part.art && l.bindingMode == .smooth && l.boundBoneIDs.count == 3,
+                      "native three-bone skin preserves authored layer")
+                let upper = fullProject.bone(l.boundBoneIDs[0])!
+                let lower = fullProject.bone(l.boundBoneIDs[1])!
+                let terminal = fullProject.bone(l.boundBoneIDs[2])!
+                let neutral = Pose(project:fullProject,time:0)
+                check(lower.parentID == upper.id && terminal.parentID == lower.id &&
+                      neutral.restTail(lower).distance(to:chain.tip)<1e-7 &&
+                      neutral.restHead(terminal).distance(to:chain.tip)<1e-7 &&
+                      neutral.restTail(terminal).distance(to:endpoint)<1e-7,"exact wrist/ankle and palm/toe chain")
+                let sample = [part.pivot,chain.hinge,chain.tip,endpoint].map { chain.weights(at:$0,from:part.pivot) }
+                check(zip(sample,[[1.0,0,0],[0.5,0.5,0],[0,0.5,0.5],[0,0,1]]).allSatisfy { pair in
+                    zip(pair.0,pair.1).allSatisfy { abs($0-$1)<1e-9 }
+                },"isolated ordered hinge transitions")
+                let grid = l.meshSpec(), weights = l.weightOverrides ?? [:]
+                check(weights.count == (grid.columns+1)*(grid.rows+1) &&
+                      weights.values.allSatisfy { Set($0.keys)==Set(l.boundBoneIDs) &&
+                          $0.values.allSatisfy { (0...1).contains($0) } &&
+                          abs($0.values.reduce(0,+)-1)<1e-12 } &&
+                      weights.values.contains { ($0[terminal.id] ?? 0)>0 },"editable normalized three-bone grid")
+                guard let beforeInk = VectorPointPose(layer:l,pose:neutral) else { throw DirectionFailure("missing rest ink") }
+                let points = PointEditing.points(in:part.art).map(\.position)
+                check(zip(PointEditing.points(in:beforeInk.posed).map(\.position),points).allSatisfy { $0.distance(to:$1)<1e-7 },
+                      "rest pose artwork unchanged")
+                fullProject.bones[fullProject.boneIndex(terminal.id)!].anim.rotation.setKey(time:1,value:25,easing:.linear)
+                let moved = Pose(project:fullProject,time:1)
+                guard let afterInk = VectorPointPose(layer:l,pose:moved) else { throw DirectionFailure("missing terminal ink") }
+                check(moved.boneHead(terminal).distance(to:chain.tip)<1e-7 &&
+                      moved.boneHead(lower).distance(to:chain.hinge)<1e-7 &&
+                      zip(PointEditing.points(in:afterInk.posed).map(\.position),points).contains { $0.distance(to:$1)>1 },
+                      "terminal bone bends artwork without moving knee/elbow or wrist/ankle")
+            }
+            try ProjectFile.validate(fullProject)
+            let fullRead = try ProjectFile.decode(JSONEncoder().encode(fullProject))
+            check(fullRead == fullProject,"three-segment weighted actors survive project reopen")
+            for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2],
+                                [40*sign,-100,55*sign,-20,55*sign,-20],
+                                [40*sign,-100,55*sign,-20,240*sign,0],
+                                [40*sign,-100,55*sign,-20,40*sign,-100],
+                                [40*sign,-100,55*sign,-20,95*sign]] {
                 articulated[0]["limb"] = invalidLimb
                 json["pieces"] = articulated
                 let bad = try JSONSerialization.data(withJSONObject:json)

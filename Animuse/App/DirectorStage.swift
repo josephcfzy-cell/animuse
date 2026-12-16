@@ -218,7 +218,7 @@ enum DirectorStage {
 
     /// Build the native bind graph from the provider's validated attachment
     /// pivots, rather than reclassifying a named part from its bounding box.
-    /// Only explicit validated limb landmarks create a two-segment chain.
+    /// Only explicit validated limb landmarks create two- or three-segment chains.
     /// Otherwise bone tails remain editor handles. All skin matrices are
     /// identity in bind pose, so legacy director layer tracks
     /// and rendering remain unchanged until a user edits a bone.
@@ -230,7 +230,9 @@ enum DirectorStage {
         let labels = Set(parts.map(\.joint))
         guard labels.count == parts.count, (4...9).contains(parts.count),
               let torso = parts.first(where:{ $0.joint == "躯干" }), labels.contains("头"),
-              p.bones.count <= 8192-parts.count-parts.filter({ $0.limb != nil }).count,
+              p.bones.count <= 8192-parts.count-parts.reduce(0,{ count,part in
+                  count+(part.limb.map { $0.end == nil ? 1 : 2 } ?? 0)
+              }),
               parts.allSatisfy({ !$0.art.isEmpty && !$0.art.bounds.isEmpty && $0.art.bounds.contains($0.pivot) &&
                   $0.pivot.x.isFinite && $0.pivot.y.isFinite }) else {
             throw DirectionFailure("原画部件或轴点不完整，不能建立原生绑定。")
@@ -268,6 +270,14 @@ enum DirectorStage {
                              restAngle:Angle.difference(lower.angle,upper.angle)*Angle.rad2deg,
                              tags:tags+["director:limb:lower"])
                 bones += [a,d]; ids[part.joint] = [a.id,d.id]
+                if let end = limb.end {
+                    let terminal = end-limb.tip
+                    let e = Bone(name:unique(part.joint+(isArm ? " · 手掌" : " · 脚掌")),
+                                 parentID:d.id,head:Vec2(d.length,0),length:terminal.length,
+                                 restAngle:Angle.difference(terminal.angle,lower.angle)*Angle.rad2deg,
+                                 tags:tags+["director:limb:terminal",isArm ? "director:hand" : "director:foot"])
+                    bones.append(e); ids[part.joint]?.append(e.id)
+                }
                 continue
             }
             var axis = b.center-part.pivot
@@ -322,15 +332,15 @@ enum DirectorStage {
                 layer.pivot = part.pivot
                 if let ids = bind?.ids[part.joint] {
                     layer.boundBoneIDs = ids
-                    layer.bindingMode = ids.count == 2 ? .smooth : .rigid
-                    if ids.count == 2,let limb = part.limb {
+                    layer.bindingMode = ids.count > 1 ? .smooth : .rigid
+                    if ids.count > 1,let limb = part.limb {
                         // Native brush/grid indices, the same weights used
                         // by vector pose, export and the renderer.
                         let grid = layer.meshSpec()
                         let points = MeshBuilder.grid(bounds:grid.bounds,columns:grid.columns,rows:grid.rows).positions
                         layer.weightOverrides = Dictionary(uniqueKeysWithValues:points.enumerated().map { i,point in
-                            let w = limb.distalWeight(at:point,from:part.pivot)
-                            return (i,[ids[0]:1-w,ids[1]:w])
+                            let weights = limb.weights(at:point,from:part.pivot)
+                            return (i,Dictionary(uniqueKeysWithValues:zip(ids,weights)))
                         })
                     }
                 }
