@@ -260,6 +260,9 @@ enum DirectorStage {
             guard !box.isEmpty else { throw DirectionFailure("所选素材在首帧不可见。请选择有内容的顶层组。") }
             let shift = Vec2(p.layers[i].anim.x.value(at:0),p.layers[i].anim.y.value(at:0))
             p.layers[i].order = 30+index*50
+            // This bit belongs to a freshly authored and verified passage,
+            // not any provenance metadata in the imported document.
+            p.layers[i].tags.removeAll { $0 == FilmFootstepFoley.profileTag || $0 == FilmFootstepFoley.referenceTag }
             let rigged = p.layers.dropFirst(count).compactMap { FilmReferenceRig.Motion($0,in:p,pose:pose) }
             let reference = rigged.count == 1 ? rigged.first : nil
             // The rendered box includes the transfer wrapper's shift;
@@ -766,6 +769,9 @@ enum DirectorStage {
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         try checkWalkFraming(walks,rigs:rigs,profilePlates:profilePlates,project:p)
+        for actor in profilePlates.keys {
+            p.layers[rigs[actor].base].tags.append(FilmFootstepFoley.referenceTag)
+        }
         return p
     }
 
@@ -1032,7 +1038,9 @@ enum FilmPropFoley {
         var gain: Double { prop == FilmFootstepFoley.key ? 0.52 : 0.74 }
         var frames: Int { prop == FilmFootstepFoley.key ? FilmFootstepFoley.length : FilmPropFoley.count }
         func pcm() -> [Float] {
-            if prop == FilmFootstepFoley.key { return FilmFootstepFoley.samples(frame:frame,near:name == "近脚") }
+            if prop == FilmFootstepFoley.key {
+                return FilmFootstepFoley.samples(frame:frame,near:name == "近脚" || name == "脚一")
+            }
             return FilmPropFoley.samples(prop)
         }
     }
@@ -1179,14 +1187,69 @@ struct FilmFoleyRequest {
 /// deliberately silent; never infer uniform beats from shot duration.
 enum FilmFootstepFoley {
     static let profileTag = "film-stock-profile"
+    static let referenceTag = "film-verified-reference-walk"
     static let key = "animuse-footstep"
     static let length = 7_680  // 160 ms, dry short impact.
     private static let epsilon = 0.000001
     private static let maximum = 32
-    private static let failure = DirectionFailure("脚步拟音需要本机内置侧身角色，以及已验证的同场行走接切。")
+    private static let failure = DirectionFailure("脚步拟音需要本机内置侧身角色或一位已验证的侧身附件演员，以及同场行走接切。")
 
     static func checkRequest(_ brief:String,attachedActors:Int) throws {
-        guard attachedActors == 0, FilmWalkMatch.hasRequest(brief) else { throw failure }
+        guard FilmWalkMatch.hasRequest(brief), attachedActors == 0 ||
+              (attachedActors == 1 && brief.contains("附图人物")) else { throw failure }
+    }
+
+    private enum Feet {
+        case vectors([Layer])
+        case skin(Layer,FilmReferenceRig.Motion)
+
+        var labels: [String] {
+            switch self {
+            case .vectors: return ["近脚","远脚"]
+            case .skin: return ["脚一","脚二"] // Immutable binder slots, not screen left/right.
+            }
+        }
+
+        func positions(_ p:Project,pose:Pose,frame:Int) throws -> [Vec2] {
+            switch self {
+            case .vectors(let feet):
+                let mapped = feet.compactMap { foot -> Vec2? in
+                    guard pose.isVisible(foot), let m = pose.layerTransform[foot.id] else { return nil }
+                    return m.apply(Vec2(foot.bounds.center.x,foot.bounds.maxY))
+                }
+                guard mapped.count == 2 else { throw FilmFootstepFoley.failure }
+                return mapped
+            case .skin(let image,let reference):
+                let invalid = DirectionFailure("第 \(frame) 帧附件脚底纹理未与校准接点保持一致，未加入脚步拟音。请用原侧身图重新绑定。")
+                guard pose.isVisible(image), let m = pose.layerTransform[image.id],
+                      let texture = try? reference.textureContacts(skin:image,pose:pose), texture.count == 2 else { throw invalid }
+                let soles = texture.map(m.apply)
+                let bones = reference.legs.map { m.apply(pose.boneHead(p.bones[$0.sole])) }
+                // Proof is stricter than "roughly intact visual gait":
+                // a discrepancy below a pixel can still be a frame early.
+                guard zip(soles,bones).allSatisfy({ $0.distance(to:$1) <= FilmFootstepFoley.epsilon }) else { throw invalid }
+                return soles
+            }
+        }
+    }
+
+    private static func feet(_ role:String,in p:Project) throws -> Feet {
+        let roots = p.layers.filter { $0.parentID == nil && $0.name == role &&
+            ($0.tags.contains(profileTag) || $0.tags.contains(referenceTag)) }
+        guard roots.count == 1, let root = roots.first, root.tags.contains(profileTag) != root.tags.contains(referenceTag)
+        else { throw failure }
+        if root.tags.contains(referenceTag) {
+            guard root.childIDs.count == 1, let image = p.layer(root.childIDs[0]), image.parentID == root.id,
+                  image.kind == .image, image.bindingMode == .smooth, image.assetID != nil,
+                  image.anim.isEmpty, !image.hasVisualEffects, image.maskStencils.isEmpty,
+                  image.pathFollow == nil, !image.hasCurvers, image.warpCage == nil,
+                  let reference = FilmReferenceRig.Motion(image,in:p,pose:Pose(project:p,time:0))
+            else { throw failure }
+            return .skin(image,reference)
+        }
+        let feet = ["近","远"].compactMap { label in p.layers.first { $0.parentID == root.id && $0.name == role+" · "+label+"腿" } }
+        guard feet.count == 2 else { throw failure }
+        return .vectors(feet)
     }
 
     static func plan(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [FilmPropFoley.Cue] {
@@ -1200,11 +1263,8 @@ enum FilmFootstepFoley {
         var out = [FilmPropFoley.Cue]()
         for walk in walks {
             let role = board.cast[walk.actor].name
-            let roots = p.layers.filter { $0.parentID == nil && $0.name == role && $0.tags.contains(profileTag) }
-            guard roots.count == 1, let root = roots.first else { throw failure }
-            let labels = ["近","远"]
-            let feet = labels.compactMap { label in p.layers.first { $0.parentID == root.id && $0.name == role+" · "+label+"腿" } }
-            guard feet.count == 2 else { throw failure }
+            let feet = try feet(role,in:p)
+            let labels = feet.labels
             let first = walk.times[0], last = walk.times[walk.times.count-1]
             let ground = 869.0+Double(walk.actor)*11
             var samples = [[Vec2]](), projections = [[Vec2]]()
@@ -1212,11 +1272,7 @@ enum FilmFootstepFoley {
             for f in first...min(seconds*24-1,last+1) {
                 try Task.checkCancellation()
                 let pose = Pose(project:p,time:p.frameClock.seconds(f))
-                let points = feet.compactMap { foot -> Vec2? in
-                    guard pose.isVisible(foot), let m = pose.layerTransform[foot.id] else { return nil }
-                    return m.apply(Vec2(foot.bounds.center.x,foot.bounds.maxY))
-                }
-                guard points.count == 2 else { throw failure }
+                let points = try feet.positions(p,pose:pose,frame:f)
                 if f <= last {
                     guard abs(points.map(\.y).max()!-ground) <= epsilon else {
                         throw DirectionFailure("第 \(f) 帧没有可靠的贴地脚点，未添加拟音。")
@@ -1231,7 +1287,7 @@ enum FilmFootstepFoley {
             var maxLift = [0.0,0.0], added = 0
             for i in 1..<(samples.count-1) {
                 let f = first+i
-                for leg in feet.indices {
+                for leg in labels.indices {
                     let foot = samples[i][leg], lift = ground-foot.y
                     if lift > epsilon {
                         maxLift[leg] = max(maxLift[leg],lift)
@@ -1246,7 +1302,7 @@ enum FilmFootstepFoley {
                           let shot = cuts.firstIndex(where:{ $0.contains(f) }) else {
                         throw DirectionFailure("第 \(f) 帧脚点不在可见镜头或拟音尾音超出片尾。")
                     }
-                    out.append(.init(prop:key,name:labels[leg]+"脚",receiver:role,shot:shot,frame:f,pan:view.x*0.68))
+                    out.append(.init(prop:key,name:labels[leg],receiver:role,shot:shot,frame:f,pan:view.x*0.68))
                     added += 1
                 }
             }

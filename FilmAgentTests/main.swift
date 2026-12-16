@@ -312,6 +312,11 @@ enum FilmAgentTests {
             print("PASS Prop foley: \(checks) checks")
             return
         }
+        if ProcessInfo.processInfo.environment["ANIMUSE_REFERENCE_FOOTSTEP_ONLY"] == "1" {
+            try await referenceFootstepChecks()
+            print("PASS Reference footsteps: \(checks) checks")
+            return
+        }
         if ProcessInfo.processInfo.environment["ANIMUSE_REFERENCE_WALK_ONLY"] == "1" {
             try await referenceWalkChecks()
             print("PASS Reference walking: \(checks) checks")
@@ -345,6 +350,7 @@ enum FilmAgentTests {
         try await referenceWalkChecks()
         try await propFoleyChecks()
         try await footstepFoleyChecks()
+        try await referenceFootstepChecks()
         try await sceneContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
             print("PASS Scene recall: \(checks) checks")

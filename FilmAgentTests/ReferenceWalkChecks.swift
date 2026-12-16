@@ -1,7 +1,7 @@
 import Foundation
 
 extension FilmAgentTests {
-    static func referenceWalkChecks() async throws {
+    private static func referenceWalkFixture() throws -> (source:Project,front:Project,image:Layer,asset:Asset) {
         let repo = URL(fileURLWithPath:"FilmAgentTests/fixtures/reference-walk",isDirectory:true)
         let sample = try Data(contentsOf:repo.appendingPathComponent("profile.png"))
         let matte = try Data(contentsOf:repo.appendingPathComponent("profile.alpha"))
@@ -25,6 +25,11 @@ extension FilmAgentTests {
         source.layers = [image]
         let front = source
         try FilmReferenceRig.bind(plan,to:image.id,in:&source)
+        return (source,front,image,asset)
+    }
+
+    static func referenceWalkChecks() async throws {
+        let (source,front,image,asset) = try referenceWalkFixture()
         let original = source
 
         func brief(_ side:String) -> String {
@@ -151,6 +156,175 @@ extension FilmAgentTests {
         let dark = try await run(brief("右").replacingOccurrences(of:"镜头横移",with:"附图人物特写"),source:source)
         check(dark.commits == 0 && dark.filmAgent.failure?.contains("裁掉附件") == true,"unsafe authored lens refused, not widened")
         print("PASS verified uploaded profile walking · \(results)")
+    }
+
+    static func referenceFootstepChecks() async throws {
+        let (source,unbound,image,asset) = try referenceWalkFixture()
+        let target = ProcessInfo.processInfo.environment["ANIMUSE_REFERENCE_FOOTSTEP_EXPORT"].map {
+            URL(fileURLWithPath:$0,isDirectory:true)
+        }
+        let home = ProjectStore.audioDirectory
+        func plot(_ direction:String,foley:Bool) -> String {
+            let option = foley ? "脚步拟音，" : ""
+            return "剧情成片：8秒，\(option)对白优先混音，【暮色竹林】固定机位附图人物向\(direction)侧身走。行走接切，附图人物继续向\(direction)侧身走，镜头横移。固定机位附图人物回望。【灯塔湾】旁白说：“听见了”。"
+        }
+        func run(_ text:String,source:Project,ids:[UUID],output:URL? = nil) async throws -> AppModel {
+            guard let brief = DirectorRequest.agentFilmBrief("Agent："+text) else { throw DirectionFailure("missing Agent route") }
+            let vm = AppModel()
+            vm.plannerKind = .cloud
+            vm.outputFolder = output
+            await vm.runConversationFilm(.init(brief:brief),assets:.init(source:source,actorIDs:ids),protocolClass:FilmFixture.self)
+            return vm
+        }
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        let story = plot("右",foley:true)
+        let right = try await run(story,source:source,ids:[image.id],output:target)
+        guard right.commits == 1, let mix = right.project.audioArrangement, let master = right.project.audio else {
+            throw DirectionFailure("reference Foley route failed: \(right.notes) \(right.filmAgent.steps)")
+        }
+        let control = try await run(plot("右",foley:false),source:source,ids:[image.id])
+        let left = try await run(plot("左",foley:true),source:source,ids:[image.id])
+        guard let ordinary = control.project.audioArrangement,
+              let other = left.project.audioArrangement, let otherBus = other.busList.last,
+              control.commits == 1, left.commits == 1 else {
+            throw DirectionFailure("control or mirrored entry failed: \(control.notes) \(left.notes)")
+        }
+        check(FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+              (target == nil || (right.filmAgent.outputURL != nil && right.filmAgent.failure == nil)),
+              "real Agent imports calibrated local portrait without sending it to a configured cloud: \(right.notes)")
+        let p = right.project
+        let pack = home.appendingPathComponent("refstep-reopened.animuse-pack")
+        try ProjectPack.save(p,audioURL:home.appendingPathComponent(master.fileName),to:pack,sourceDirectory:home)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:pack))
+        let imported = p.layers.first(where:{ $0.kind == .image && $0.boundBoneIDs.count == 15 })!
+        let rig = FilmReferenceRig.Motion(imported,in:p,pose:Pose(project:p,time:0))!
+        let bus = mix.busList.last!
+        let foley = mix.fileClips.filter{ $0.busID == bus.id }
+        func weightMap(_ skin:Layer,_ p:Project) -> [Int:[String:Double]] {
+            (skin.weightOverrides ?? [:]).mapValues { weights in
+                Dictionary(uniqueKeysWithValues:weights.map { (p.bone($0.key)!.tags[0],$0.value) })
+            }
+        }
+        check(reopened.project == p && mix.isPublished(in:p) && mix.busList.map(\.name) == ["对白","配乐","环境","拟音"] &&
+              reopened.sources.count == foley.count+1 && p.bones.count == 15 &&
+              p.assets.first(where:{ $0.id == imported.assetID })?.pngBase64 == asset.pngBase64 &&
+              weightMap(imported,p) == weightMap(source.layers[0],source) &&
+              mix.busList.dropLast().map(\.automation) == ordinary.busList.map(\.automation),
+              "same source PNG, exact mesh weights, approved camera/voice automation and independent footsteps reopen")
+        let markers = p.markersList.map { Int(($0.time*24).rounded()) }
+        let cut = markers[1], last = markers[2]-1
+        let alternate = other.fileClips.filter { $0.busID == otherBus.id }
+        check(foley.count >= 5 && alternate.count >= 5 &&
+              Set(foley.map(\.pan)) != Set(alternate.map(\.pan)),
+              "the alternate direction is independently staged, not copied stereo placement")
+        let lp = left.project, ls = lp.layers.first(where:{ $0.kind == .image && $0.boundBoneIDs.count == 15 })!
+        let lr = FilmReferenceRig.Motion(ls,in:lp,pose:Pose(project:lp,time:0))!
+        for clip in alternate {
+            let pose = Pose(project:lp,time:clip.start), m = pose.layerTransform[ls.id]!
+            let mesh = try CurverImageGrid(layer:ls,pose:pose)
+            let leg = clip.source.displayName.contains("脚一") ? 0 : 1
+            let point = m.apply(texture(lr.legs[leg].contact,mesh))
+            let head = lp.bones[lr.head!]
+            let eyeLine = m.apply(pose.boneTail(head)).x - m.apply(pose.boneHead(head)).x
+            let expectedPan = (point.x-pose.camera.center.x)*pose.camera.zoom/960*0.68
+            check(eyeLine < -20 && abs(point.y-869) <= 1e-6 && abs(clip.pan-expectedPan) < 1e-11,
+                  "left-facing textured portrait also uses every exact planted sole with final camera pan")
+        }
+        var pts = [[Vec2]](), bones = [[Vec2]](), insides = [[Vec2]]()
+        for f in 0...(last+1) {
+            let pose = Pose(project:p,time:p.frameClock.seconds(f)), m = pose.layerTransform[imported.id]!
+            let mesh = try CurverImageGrid(layer:imported,pose:pose)
+            bones.append(rig.legs.map { m.apply(pose.boneHead(p.bones[$0.sole])) })
+            pts.append(rig.legs.map { m.apply(texture($0.contact,mesh)) })
+            insides.append(rig.legs.map { m.apply(texture($0.contact-Vec2(0,8),mesh)) })
+        }
+        var expected = [Int:[Int]](), peak = 0.0, maximumDrift = 0.0
+        for frame in 1...last {
+            for leg in 0..<2 {
+                let planted = pts[frame][leg]
+                let difference = planted.distance(to:bones[frame][leg])
+                peak = max(peak,difference)
+                let drift = planted.distance(to:pts[frame+1][leg])
+                guard abs(planted.y-869) <= 1e-6, drift <= 1e-6, pts[frame-1][leg].y < 869-1e-6 else { continue }
+                var maxLift = 0.0, i = frame-1
+                while i >= 0 && pts[i][leg].y < 869-1e-6 {
+                    maxLift = max(maxLift,869-pts[i][leg].y)
+                    i -= 1
+                }
+                if maxLift >= 4 {
+                    expected[frame,default:[]].append(leg)
+                    maximumDrift = max(maximumDrift,drift)
+                }
+            }
+        }
+        check(expected.values.map(\.count).reduce(0,+) == foley.count &&
+              peak <= 1e-6 && foley.contains(where:{ $0.start < Double(cut)/24 }) &&
+              foley.contains(where:{ $0.start > Double(cut)/24 }),
+              "each clip measures a real moving image sole, distinct from merely finding a named bone")
+        var witness = [[String:Any]]()
+        for (i,clip) in foley.enumerated() {
+            let frame = Int((clip.start*24).rounded()), leg = clip.source.displayName.contains("脚一") ? 0 : 1
+            let pose = Pose(project:p,time:p.frameClock.seconds(frame))
+            let foot = pts[frame][leg], pad = insides[frame][leg]
+            let z = pose.camera.zoom, cam = pose.camera.center
+            let expectedPan = (foot.x-cam.x)*z/960*0.68
+            check(expected[frame]?.contains(leg) == true && abs(clip.pan-expectedPan) < 1e-11 &&
+                  abs(foot.y-869) <= 1e-6 && pts[frame-1][leg].y < 869-1e-6 && clip.playbackFrames == 7680,
+                  "exact post-skin contact/subsequent support, native clip start, final camera and 160ms tail")
+            let file = "Strike\(i).wav", data = reopened.sources[clip.source.fileName]!
+            if let target { try data.write(to:target.appendingPathComponent(file)) }
+            let next = Pose(project:p,time:p.frameClock.seconds(frame+1)).camera, nextPad = insides[frame+1][leg]
+            witness.append(["frame":frame,"foot":leg,"x":960+(pad.x-cam.x)*z,"y":540+(pad.y-cam.y)*z,
+                            "padNextX":960+(nextPad.x-next.center.x)*next.zoom,
+                            "padNextY":540+(nextPad.y-next.center.y)*next.zoom,
+                            "camX":cam.x,"camY":cam.y,"z":z,"nextCamX":next.center.x,"nextCamY":next.center.y,"nextZ":next.zoom,
+                            "soleX":foot.x,"soleY":foot.y,"previousY":pts[frame-1][leg].y,"nextX":pts[frame+1][leg].x,
+                            "nextY":pts[frame+1][leg].y,"pan":clip.pan,"gain":clip.gain,"file":file])
+        }
+        func render(_ mix:AudioArrangement) throws -> AudioMixEngine.Output {
+            try AudioMixEngine.render(mix,duration:p.duration) { source,window,append in
+                let mono = VoiceSamples.readWAV(home.appendingPathComponent(source.fileName),sampleRate:48_000)!
+                try append(mono[window].flatMap{ [$0,$0] })
+            }
+        }
+        var muted = mix
+        try muted.editBus(.update(bus.id,.muted(true)))
+        let original = try render(ordinary), mutedRender = try render(muted)
+        check(original.samples == mutedRender.samples && original.scale == 1 &&
+              p.markersList.map(\.time) == control.project.markersList.map(\.time) &&
+              [p.camera.x,p.camera.y,p.camera.zoom].map{ $0.keys.map(\.value) } ==
+              [control.project.camera.x,control.project.camera.y,control.project.camera.zoom].map{ $0.keys.map(\.value) },
+              "all pre-existing PCM and original picture/camera survive muting the Foley bus")
+        if let target {
+            try original.write(to:target.appendingPathComponent("OriginalMix.wav"))
+            try JSONSerialization.data(withJSONObject:witness,options:[.prettyPrinted,.sortedKeys])
+                .write(to:target.appendingPathComponent("reference-footstep-witness.json"))
+        }
+        let voice = try FilmAgentStory.VoicePlan.parse(story)
+        let spec = FilmFoleyRequest(FilmDialogueMix.directive(voice.story).story)
+        let board = voice.paced(try FilmAgentStory.local(spec.story,actorIDs:[image.id],hasBackdrop:false).board)
+        var cropped = p
+        cropped.camera.x.setKey(time:foley[0].start,value:-2100,easing:.segmentStep)
+        check((try? FilmFootstepFoley.plan(board,brief:spec.story,seconds:8,in:cropped)) == nil,
+              "recheck final lens, rather than reuse a pre-reframe stereo position")
+        var counterfeit = p
+        let i = counterfeit.layerIndex(imported.id)!, hip = p.bones.first{ $0.tags.contains(FilmReferenceRig.tag+"hips") }!.id
+        let feet = Set(rig.legs.map { p.bones[$0.foot].id })
+        counterfeit.layers[i].weightOverrides = imported.weightOverrides?.mapValues { row in
+            guard row.count == 1, let id = row.keys.first, feet.contains(id) else { return row }
+            return [id:0.999995,hip:0.000005]
+        }
+        let failure = Result { try FilmFootstepFoley.plan(board,brief:spec.story,seconds:8,in:counterfeit) }
+        if case .failure(let issue) = failure {
+            check((issue as? DirectionFailure)?.message.contains("纹理未与校准接点") == true,
+                  "reject subpixel changed skin even though calibrated bones remain correctly named and positioned")
+        } else { check(false,"fake texture was allowed to drive sound") }
+        for (data,ids) in [(unbound,[image.id]),(source,[image.id,UUID()])] {
+            let blocked = try await run(story,source:data,ids:ids)
+            check(blocked.commits == 0 && blocked.filmAgent.failure != nil && FilmFixture.calls.isEmpty,
+                  "unbound image or multiple attachments are not treated as measured dual soles")
+        }
+        print("PASS reference footstep Foley · \(foley.count) image contacts around F\(cut), authored geometry drift \(maximumDrift) px, greatest mesh-to-sole discrepancy \(peak) px, \(original.frames) restored PCM samples")
     }
 
     /// Independently evaluate the textured triangle at the original opaque

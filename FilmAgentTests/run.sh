@@ -94,6 +94,12 @@ if [[ -n "${ANIMUSE_FOOTSTEP_FOLEY_EXPORT:-}" ]]; then
     echo "Use a fresh, empty ANIMUSE_FOOTSTEP_FOLEY_EXPORT directory." >&2; exit 1
   fi
 fi
+if [[ -n "${ANIMUSE_REFERENCE_FOOTSTEP_EXPORT:-}" ]]; then
+  mkdir -p -- "$ANIMUSE_REFERENCE_FOOTSTEP_EXPORT"
+  if [[ -n "$(ls -A -- "$ANIMUSE_REFERENCE_FOOTSTEP_EXPORT")" ]]; then
+    echo "Use a fresh, empty ANIMUSE_REFERENCE_FOOTSTEP_EXPORT directory." >&2; exit 1
+  fi
+fi
 sw="${SWIFTC:-swiftc}"
 sources=()
 if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
@@ -222,4 +228,9 @@ fi
 
 if [[ -n "${ANIMUSE_FOOTSTEP_FOLEY_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-footstep-foley.py "$ANIMUSE_FOOTSTEP_FOLEY_EXPORT"
+fi
+
+
+if [[ -n "${ANIMUSE_REFERENCE_FOOTSTEP_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-reference-footsteps.py "$ANIMUSE_REFERENCE_FOOTSTEP_EXPORT"
 fi
