@@ -84,11 +84,18 @@ video, audio = probe["streams"]
 assert (video["avg_frame_rate"], int(video["nb_frames"]), audio["sample_rate"], audio["channels"]) == (
     "24000/1001", 48, "48000", 2
 )
+pictures = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(movie),
+                                    "-map", "0:v:0", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+pixels = np.frombuffer(pictures, dtype=np.uint8).reshape(-1, 80, 120, 3)
+assert len(pixels) == 48, len(pixels)
+for i in range(3, 12):
+    expected_color = np.array((36, 104, 250) if i < 7 else (250, 104, 36))
+    assert np.max(np.abs(pixels[i, 40, 30].astype(np.int16) - expected_color)) <= 12, i
 decoded = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(movie),
                                    "-map", "0:a:0", "-f", "f32le", "-"])
 dec = np.frombuffer(decoded, dtype="<f4").reshape(-1, 2)
 n = min(len(dec), len(master))
 correlation = np.corrcoef(dec[:n, 0], master[:n, 0])[0, 1]
 assert n == 96000 and correlation > 0.99, (n, correlation)
-print(f"PASS 96 Chromium frames, unedited frames and second role pixel-exact; 48 encoded {video['avg_frame_rate']} pictures, "
+print(f"PASS 96 Chromium frames, unedited frames and second role pixel-exact; 48 decoded {video['avg_frame_rate']} pictures, "
       f"192,000 exact archived master samples, AAC correlation {correlation:.6f}")
