@@ -13,6 +13,7 @@ struct CurveStudioSheet: View {
     @State private var add = false
     @State private var compare = true
     @State private var showEvaluated = false
+    @State private var motionSummary:String?
     @State private var snap = true
     @State private var showChannels = false
     @State private var askReplace = false
@@ -314,6 +315,28 @@ struct CurveStudioSheet: View {
                     }
                 }
             }.buttonStyle(.bordered).font(.subheadline)
+            if let active,let target = CurveStudio.MotionTarget(row:active) {
+                Button("检查世界空间轨迹") {
+                    attempt {
+                        let range = try readRange()
+                        guard let first = Int(exactly:ceil(range.lowerBound*p.frameRate)),
+                              let last = Int(exactly:floor(range.upperBound*p.frameRate)),
+                              first >= 0,last > first,last <= Int(Int32.max) else { throw CurveStudio.Problem.range }
+                        let step = max(1,(last-first+10)/11)
+                        let report = try CurveStudio.motion(target,first:first,last:last,step:step,in:p)
+                        let points = report.samples.map { sample in
+                            if let pt = sample.position { return String(format:"F%d: %.2f, %.2f",sample.frame,pt.x,pt.y) }
+                            return "F\(sample.frame): 不可用"
+                        }
+                        let peak = report.peakSpeed.map { String(format:"%.2f px/s",$0) } ?? "不可用"
+                        let accel = report.peakAcceleration.map { String(format:"%.2f px/s²",$0) } ?? "不可用"
+                        motionSummary = CurveStudio.title(active,in:p)+"\n"+(report.scope == "stage_bone_endpoint" ? "骨尾" : "图层仿射轴心（非蒙皮点）")+" · 投影前\n"+points.joined(separator:"\n")+"\n采样峰值速度 "+peak+" · 加速度 "+accel+"\n仅为离散运动测量，不判断画面质量。"
+                    }
+                }.buttonStyle(.bordered).accessibilityIdentifier("curves.worldMotion")
+                .alert("世界空间轨迹",isPresented:Binding(get:{ motionSummary != nil },set:{ if !$0 { motionSummary = nil } })) {
+                    Button("关闭",role:.cancel) { motionSummary = nil }
+                } message: { Text(motionSummary ?? "") }
+            }
             Text("含首尾；按区间全选只选可编辑通道。选帧会保留在放大窗口外。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(12).animuseGlass(cornerRadius: 16)

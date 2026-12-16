@@ -591,6 +591,128 @@ enum CurveStudio {
         }
     }
 
+    // Bounded, read-only world-space motion measurements. Use the native
+    // unprojected pose, not scalar tracks or a decomposed affine matrix.
+    enum MotionTarget {
+        case layerPivot(UUID), boneHead(UUID), boneTail(UUID)
+        case vectorPoint(UUID,shape:Int,point:Int)
+        var scope:String {
+            switch self {
+            case .layerPivot: return "stage_affine_pivot_before_skinning"
+            case .boneHead,.boneTail: return "stage_bone_endpoint"
+            case .vectorPoint: return "stage_deformed_vector_control_point"
+            }
+        }
+
+        init?(row:TimelineChannel) {
+            switch row {
+            case .layer(let id,_),.switchLayer(let id): self = .layerPivot(id)
+            case .bone(let id,_): self = .boneTail(id)
+            default: return nil
+            }
+        }
+    }
+
+    struct MotionSample {
+        let frame:Int
+        let position:Vec2?
+    }
+    struct MotionReport {
+        let samples:[MotionSample]
+        let scope:String
+        let distance:Double
+        let peakSpeed:Double?
+        let peakSpeedFrame:Int?
+        let peakAcceleration:Double?
+        let peakAccelerationFrame:Int?
+        let intervals:Int
+    }
+
+    static func motionFrames(first:Int,last:Int,step:Int) throws -> [Int] {
+        // Explicit frames include both boundaries; no silent decimation.
+        guard first >= 0,last > first,last <= Int(Int32.max),step > 0,step <= Int(Int32.max),
+              (last-first-1)/step+2 <= 12 else { throw Problem.range }
+        var frames = [first]
+        var next = first+step
+        while next < last { frames.append(next); next += step }
+        frames.append(last)
+        return frames
+    }
+
+    static func motion(_ target:MotionTarget,first:Int,last:Int,step:Int,in p:Project) throws -> MotionReport {
+        let clock = p.frameClock
+        let frames = try motionFrames(first:first,last:last,step:step)
+        guard clock.rate.isFinite,clock.rate > 0,clock.seconds(last) <= p.duration else { throw Problem.range }
+        let position:(Pose)->Vec2?
+        switch target {
+        case .layerPivot(let id):
+            guard let layer = p.layer(id) else { throw Problem.missing }
+            position = { pose in
+                guard !pose.inactiveRigLayers.contains(id),let matrix = pose.layerTransform[id] else { return nil }
+                return matrix.apply(layer.pivot)
+            }
+        case .boneHead(let id),.boneTail(let id):
+            guard let bone = p.bone(id) else { throw Problem.missing }
+            position = { pose in
+                guard !pose.inactiveBoneIDs.contains(id),pose.boneWorld[id] != nil else { return nil }
+                if case .boneHead = target { return pose.boneHead(bone) }
+                return pose.boneTail(bone)
+            }
+        case .vectorPoint(let id,let shape,let point):
+            guard let layer = p.layer(id),layer.kind == .vector,layer.warpCage == nil,layer.jointPatch == nil,
+                  let art = layer.art,art.shapes.indices.contains(shape),art.shapes[shape].commands.count <= 4096
+            else { throw Problem.missing }
+            let base = PointEditing.points(in:VectorArt(shapes:[art.shapes[shape]]))
+            guard base.indices.contains(point) else { throw Problem.missing }
+            position = { pose in
+                guard !pose.inactiveRigLayers.contains(id),let evaluated = VectorPointPose(layer:layer,pose:pose),
+                      evaluated.local.pointTopology == art.pointTopology,
+                      evaluated.posed.pointTopology == art.pointTopology else { return nil }
+                let stage = evaluated.canvas
+                guard stage.pointTopology == art.pointTopology else { return nil }
+                let points = PointEditing.points(in:VectorArt(shapes:[stage.shapes[shape]]))
+                guard points.indices.contains(point),points[point].ref == base[point].ref else { return nil }
+                return points[point].position
+            }
+        }
+        let samples = frames.map { frame -> MotionSample in
+            let value = position(Pose.unprojected(project:p,time:clock.seconds(frame)))
+            let valid = value.flatMap { pt in
+                pt.x.isFinite && pt.y.isFinite && abs(pt.x) <= 1e8 && abs(pt.y) <= 1e8 ? pt : nil
+            }
+            return MotionSample(frame:frame,position:valid)
+        }
+        return summarizeMotion(samples,clock:clock,scope:target.scope)
+    }
+
+    static func summarizeMotion(_ samples:[MotionSample],clock:FrameClock,scope:String) -> MotionReport {
+        var distance = 0.0, intervals = 0
+        var speed:Double?,speedFrame:Int?,acceleration:Double?,accelerationFrame:Int?
+        var previous:(velocity:Vec2,midpoint:Double)?
+        for (a,b) in zip(samples,samples.dropFirst()) {
+            guard let x = a.position,let y = b.position,b.frame > a.frame else {
+                previous = nil; continue // never bridge an inactive or unknown sample
+            }
+            let dt = clock.seconds(b.frame-a.frame)
+            guard dt.isFinite,dt > 0 else { previous = nil; continue }
+            let delta = y-x,velocity = delta * (1/dt)
+            let magnitude = velocity.length
+            guard magnitude.isFinite else { previous = nil; continue }
+            intervals += 1; distance += delta.length
+            if speed == nil || magnitude > speed! { speed = magnitude; speedFrame = b.frame }
+            let midpoint = clock.seconds(a.frame)+dt*0.5
+            if let prior = previous,midpoint > prior.midpoint {
+                let change = (velocity-prior.velocity).length/(midpoint-prior.midpoint)
+                if change.isFinite,acceleration == nil || change > acceleration! {
+                    acceleration = change; accelerationFrame = b.frame
+                }
+            }
+            previous = (velocity,midpoint)
+        }
+        return MotionReport(samples:samples,scope:scope,distance:distance,peakSpeed:speed,peakSpeedFrame:speedFrame,
+                            peakAcceleration:acceleration,peakAccelerationFrame:accelerationFrame,intervals:intervals)
+    }
+
     static func inspect(_ p: Project, at time: Double) -> String {
         guard time.isFinite, time >= 0, time <= p.duration else { return "" }
         func label(_ name: String) -> String {

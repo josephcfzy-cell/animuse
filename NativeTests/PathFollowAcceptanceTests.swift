@@ -18,6 +18,14 @@ final class PathFollowAcceptanceTests: XCTestCase {
         p.layers = [obj, rail]
         try p.setPathFollow(target: obj.id, guide: rail.id, shape: 0, orientation: true, offset: 0,
                             normal: 0, start: 0, end: 2, from: 0, to: 1, ease: .linear)
+        let track = try CurveStudio.motion(.layerPivot(obj.id),first:0,last:48,step:12,in:p)
+        XCTAssertEqual(track.samples.map(\.frame),[0,12,24,36,48])
+        let midpoint = try XCTUnwrap(track.samples[2].position)
+        XCTAssertEqual(midpoint.x,160,accuracy:1e-6)
+        XCTAssertEqual(midpoint.y,87,accuracy:1e-6)
+        let point = try CurveStudio.motion(.vectorPoint(obj.id,shape:0,point:0),first:0,last:48,step:12,in:p)
+        XCTAssertEqual(point.samples.compactMap(\.position).count,5)
+        XCTAssertEqual(point.scope,"stage_deformed_vector_control_point")
         let gpu = try XCTUnwrap(Renderer.make())
         XCTAssertNil(gpu.setupError)
         let reopened = try ProjectFile.decode(JSONEncoder().encode(p))

@@ -700,6 +700,9 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_motion_path","Read at most 12 samples of an actual pre-camera stage trajectory, including first and last zero-based project frame. kind layerPivot|boneHead|boneTail|vectorPoint; shape and point must be -1 except for vectorPoint (use inspect_vector_pose first for zero-based shape/point). step is positive integer frames. Returns missing frames, sampled travel, peak interval speed and finite-difference acceleration; not pixel coverage or continuous motion proof. Layer pivot is affine, not a skinned control point.",
+               ["target":["type":"string"],"kind":["type":"string","enum":["layerPivot","boneHead","boneTail","vectorPoint"]],
+                "shape":["type":"integer"],"point":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"],"step":["type":"integer"]]),
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
         schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
@@ -781,6 +784,7 @@ enum AnimationAgent {
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
+    Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
     Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
@@ -2421,6 +2425,45 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_motion_path":
+                func integer(_ name:String) -> Int? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([Int].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["target","kind","shape","point","first","last","step"],
+                      let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                      let kind = a["kind"] as? String,let shape = integer("shape"),let point = integer("point"),
+                      let first = integer("first"),let last = integer("last"),let step = integer("step")
+                else { return error("Specify a unique target and exact integer frame sampling range.") }
+                let target:CurveStudio.MotionTarget
+                if kind == "layerPivot" || kind == "vectorPoint" {
+                    guard let layer = StudioActions.exactLayer(name,in:draft),
+                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Layer unavailable.") }
+                    if kind == "vectorPoint",shape >= 0,point >= 0 { target = .vectorPoint(layer.id,shape:shape,point:point) }
+                    else if kind == "layerPivot",shape == -1,point == -1 { target = .layerPivot(layer.id) }
+                    else { return error("Invalid point address.") }
+                } else {
+                    guard ["boneHead","boneTail"].contains(kind),shape == -1,point == -1,
+                          let bone = StudioActions.exactBone(name,in:draft),
+                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Bone or point address unavailable.") }
+                    target = kind == "boneHead" ? .boneHead(bone.id) : .boneTail(bone.id)
+                }
+                guard let report = try? CurveStudio.motion(target,first:first,last:last,step:step,in:draft) else {
+                    return error("Invalid motion range or unsupported geometry. Use 2..12 samples within clip time.")
+                }
+                let valid = report.samples.compactMap { s -> [Double]? in
+                    guard let pt = s.position else { return nil }; return [Double(s.frame),pt.x,pt.y]
+                }
+                var output:Object = ["ok":true,"scope":report.scope,"first":first,"last":last,"step":step,
+                    "fps":draft.frameClock.rate,"samples_frame_xy":valid,
+                    "missing_frames":report.samples.filter{$0.position == nil}.map(\.frame),
+                    "valid_intervals":report.intervals,"sampled_distance_px":report.distance,
+                    "read_only":true,"pixel_verified":false]
+                output["peak_speed_px_s"] = report.peakSpeed
+                output["peak_speed_end_frame"] = report.peakSpeedFrame
+                output["peak_acceleration_px_s2"] = report.peakAcceleration
+                output["peak_acceleration_end_frame"] = report.peakAccelerationFrame
+                return output
             case "inspect_curve_value":
                 guard Set(a.keys) == ["channel","time"],
                       let channel = a["channel"] as? String,AnimationAgent.safeLabel(channel,keys:keys) != nil,

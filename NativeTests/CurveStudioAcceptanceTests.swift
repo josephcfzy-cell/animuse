@@ -80,6 +80,40 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertTrue(plain.series.first?.evaluated.isEmpty == true)
     }
 
+    func testWorldMotionUsesParentAndExactRationalClock() throws {
+        var p = Project(name:"世界轨迹")
+        try p.setFrameRate(numerator:24000,denominator:1001)
+        p.duration = 2
+        let clock = p.frameClock
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(20,30),r:7))])
+        var parent = Layer(name:"父组",kind:.group)
+        var child = Layer(name:"点",kind:.vector,art:art,bounds:art.bounds)
+        child.parentID = parent.id; parent.childIDs = [child.id]
+        parent.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:200)]
+        p.layers = [parent,child]
+        let original = p
+        let report = try CurveStudio.motion(.layerPivot(child.id),first:0,last:10,step:2,in:p)
+        XCTAssertEqual(report.samples.map(\.frame),[0,2,4,6,8,10])
+        XCTAssertEqual(report.intervals,5)
+        XCTAssertEqual(try XCTUnwrap(report.peakSpeed),100,accuracy:1e-7)
+        XCTAssertEqual(try XCTUnwrap(report.peakAcceleration),0,accuracy:1e-6)
+        XCTAssertEqual(report.distance,clock.seconds(10)*100,accuracy:1e-7)
+        for sample in report.samples {
+            let pose = Pose.unprojected(project:p,time:clock.seconds(sample.frame))
+            XCTAssertEqual(sample.position,pose.layerTransform[child.id]?.apply(child.pivot))
+        }
+        XCTAssertEqual(p,original)
+        XCTAssertThrowsError(try CurveStudio.motion(.layerPivot(child.id),first:0,last:12,step:1,in:p))
+        XCTAssertThrowsError(try CurveStudio.motion(.layerPivot(child.id),first:0,last:100,step:10,in:p))
+        let gap = CurveStudio.summarizeMotion([
+            .init(frame:0,position:.zero),.init(frame:1,position:Vec2(1,0)),
+            .init(frame:2,position:nil),.init(frame:3,position:Vec2(100,0)),
+            .init(frame:4,position:Vec2(101,0))],clock:clock,scope:"fixture")
+        XCTAssertEqual(gap.intervals,2)
+        XCTAssertEqual(gap.distance,2)
+        XCTAssertNil(gap.peakAcceleration)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24
