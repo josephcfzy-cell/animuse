@@ -704,6 +704,74 @@ final class MohoOverlay {
         return !vals.isEmpty && vals.allSatisfy { $0 == expected }
     }
 
+    /// Activating native effects must not also enable an unrelated
+    /// dormant blur, opacity ramp, noise, action branch, or unknown effect.
+    private func canActivateVisibility(_ effects:Obj) -> Bool {
+        let neutral:[String:Double] = ["alpha":1,"blur":0,"ambient_occlusion":0,
+                                      "threshold":0,"noise":0,"pixelation":0]
+        return effects.allSatisfy { name,raw in
+            if name == "visibility" { return true }
+            guard let expected = neutral[name], let track = raw as? Obj, track["type"] as? String == "Val",
+                  Self.staticPenChannel(track), let values = track["val"] as? [NSNumber], values.count == 1,
+                  CFGetTypeID(values[0]) != CFBooleanGetTypeID() else { return false }
+            return values[0].doubleValue == expected
+        }
+    }
+
+    private func layerVisibility(_ i:Int,old:Layer,new:Layer,raw:Obj,effects:Obj,path:Path) throws {
+        guard old.kind == .vector, raw["type"] as? String == "MeshLayer", Self.independent(raw),
+              Self.integer(raw["masking"]) == 0, Self.integer(raw["blend_mode"]) == 0,
+              new.timelineBlock?.start ?? 0 == 0,
+              let tape = MohoReader.VisibilityTape(effects["visibility"]),
+              tape.frames.dropFirst().allSatisfy({ (start...sourceEnd).contains($0) }),
+              MohoReader.styleFlag(raw["animated_layer_effects"],true) ||
+                  (MohoReader.styleFlag(raw["animated_layer_effects"],false) &&
+                   tape.frames.count == 1 && canActivateVisibility(effects))
+        else { throw Failure.dependency }
+        let clock = p.frameClock, count = frameCount
+        let requested = new.timelineBlock ?? TimelineBlock()
+        guard requested.valid, requested.gates.count <= 2048 else { throw Failure.budget }
+        var frames = [Int](), values = [Bool]()
+        for gate in requested.gates {
+            let n = gate.time * clock.rate
+            guard n.isFinite, n >= 0, n.rounded() < Double(count), abs(n.rounded()-n) < 1e-6
+            else { throw Failure.time }
+            frames.append(start + Int(n.rounded()))
+            values.append(gate.shown)
+        }
+        // A hidden native setup is left untouched. If the native editor
+        // removed its opening hidden gate, playback needs a show at start.
+        if tape.values[0] == false, frames.first != start {
+            frames.insert(start,at:0)
+            values.insert(true,at:0)
+        }
+        guard zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.time }
+        let target = path+["layer_effects","visibility"]
+        if tape.frames.dropFirst().elementsEqual(frames) {
+            for (j,value) in values.enumerated() where value != tape.values[j+1] {
+                try splice.replace(target+["val",String(j+1)],value)
+            }
+        } else {
+            try splice.replaceArrayTail(target+["when"],frames.map { $0 as Any })
+            try splice.replaceArrayTail(target+["val"],values.map { $0 as Any })
+            try splice.replaceArrayTail(target+["interp"],Array(repeating:interp as Any,count:frames.count))
+        }
+        try reserve(count)
+        let priorOpacity = new.anim.opacity, eye = new.visible
+        checks.append { copy in
+            let row = copy.layers[i], returned = row.timelineBlock ?? TimelineBlock()
+            guard row.visible == eye else { throw Failure.verification }
+            for f in 0..<count {
+                let t = clock.seconds(f), subframe = t + 0.5/clock.rate
+                guard returned.shown(at:t) == requested.shown(at:t),
+                      returned.shown(at:subframe) == requested.shown(at:subframe),
+                      abs(row.anim.opacity.value(at:t)-priorOpacity.value(at:t)) <= 1e-6
+                else { throw Failure.verification }
+            }
+        }
+        changes.append("图层 \(i+1) · 原生显隐切点 \(frames.count) 键")
+    }
+
     private func layer(_ i: Int, old: inout Layer, new: Layer) throws {
         guard let (raw,path,driven) = sourceLayers[new.id] else { throw Failure.structure }
         guard !driven else { throw Failure.dependency }
@@ -754,9 +822,18 @@ final class MohoOverlay {
             try sample([b.rotation],into:xf["rotation_z"],kind:"Val",path:path+["transforms","rotation_z"],
                        label:prefix+"平面旋转",read:{ [$0.layers[i].anim.rotation] }) { -b.rotation.value(at:$0)*Angle.deg2rad }
         }
+        let visibilityChanged = old.timelineBlock != new.timelineBlock
+        if visibilityChanged {
+            try layerVisibility(i,old:old,new:new,raw:raw,effects:fx,path:path)
+            old.timelineBlock = new.timelineBlock
+        }
+        if (visibilityChanged || a.opacity != b.opacity) && raw["animated_layer_effects"] as? Bool != true {
+            try splice.replace(path+["animated_layer_effects"],true)
+        }
         if a.opacity != b.opacity {
-            guard safeChannel(fx["visibility"],true) else { throw Failure.dependency }
-            if raw["animated_layer_effects"] as? Bool != true { try splice.replace(path+["animated_layer_effects"],true) }
+            guard safeChannel(fx["visibility"],true) ||
+                  MohoReader.VisibilityTape(fx["visibility"]) != nil && MohoReader.styleFlag(raw["animated_layer_effects"],true)
+            else { throw Failure.dependency }
             try sample([b.opacity],into:fx["alpha"],kind:"Val",path:path+["layer_effects","alpha"],
                        label:prefix+"透明度",read:{ [$0.layers[i].anim.opacity] }) { b.opacity.value(at:$0) }
         }

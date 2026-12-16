@@ -59,9 +59,9 @@ final class MohoSplice {
     /// original setup entry (an arbitrary valid JSON scalar or object).
     func replaceArrayTail(_ path:[String], _ entries:[Any]) throws {
         let node = try locate(path)
-        guard node.children.isEmpty, !entries.isEmpty else { throw Failure.collision }
+        guard node.children.isEmpty else { throw Failure.collision }
         let encoded = try JSONSerialization.data(withJSONObject:entries,options:[.sortedKeys,.withoutEscapingSlashes])
-        var tail = Data([44])
+        var tail = entries.isEmpty ? Data() : Data([44])
         tail.append(contentsOf:encoded.dropFirst().dropLast())
         bytesReserved += tail.count
         guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
