@@ -639,10 +639,7 @@ enum CurveStudio {
         return frames
     }
 
-    static func motion(_ target:MotionTarget,first:Int,last:Int,step:Int,in p:Project) throws -> MotionReport {
-        let clock = p.frameClock
-        let frames = try motionFrames(first:first,last:last,step:step)
-        guard clock.rate.isFinite,clock.rate > 0,clock.seconds(last) <= p.duration else { throw Problem.range }
+    private static func motionReader(_ target:MotionTarget,in p:Project) throws -> (Pose)->Vec2? {
         let position:(Pose)->Vec2?
         switch target {
         case .layerPivot(let id):
@@ -675,6 +672,14 @@ enum CurveStudio {
                 return points[point].position
             }
         }
+        return position
+    }
+
+    static func motion(_ target:MotionTarget,first:Int,last:Int,step:Int,in p:Project) throws -> MotionReport {
+        let clock = p.frameClock
+        let frames = try motionFrames(first:first,last:last,step:step)
+        guard clock.rate.isFinite,clock.rate > 0,clock.seconds(last) <= p.duration else { throw Problem.range }
+        let position = try motionReader(target,in:p)
         let samples = frames.map { frame -> MotionSample in
             let value = position(Pose.unprojected(project:p,time:clock.seconds(frame)))
             let valid = value.flatMap { pt in
@@ -798,9 +803,50 @@ enum CurveStudio {
         return PlantRepair(before:before,after:after,handle:handleID)
     }
 
-    static func summarizeContact(_ samples:[MotionSample],tolerance:Double) throws -> ContactReport {
+    /// Compare the selected bone endpoint with a moving reference in the
+    /// SAME unprojected pose. A declared coincident contact must be close
+    /// from the first frame, rather than hiding an initial separation.
+    struct RelativeContactReport {
+        let contact:ContactReport
+        let referenceScope:String
+        let firstSeparation:Double
+    }
+
+    static func relativeContact(_ endpoint:MotionTarget,reference:MotionTarget,first:Int,last:Int,
+                                tolerance:Double,in p:Project) throws -> RelativeContactReport {
+        guard first >= 0,last > first,last <= Int(Int32.max),last-first <= 120,
+              tolerance.isFinite,(0.001...10000).contains(tolerance),
+              p.frameClock.rate.isFinite,p.frameClock.rate > 0,p.frameClock.seconds(last) <= p.duration
+        else { throw Problem.range }
+        switch endpoint {
+        case .boneHead,.boneTail: break
+        default: throw Problem.missing
+        }
+        // Require an explicitly selected drawing point or layer pivot.
+        // Do not silently substitute the pivot for a deformed point.
+        switch reference {
+        case .layerPivot,.vectorPoint: break
+        default: throw Problem.missing
+        }
+        let readEndpoint = try motionReader(endpoint,in:p),readReference = try motionReader(reference,in:p)
+        let samples = (first...last).map { frame -> MotionSample in
+            let pose = Pose.unprojected(project:p,time:p.frameClock.seconds(frame))
+            guard let a = readEndpoint(pose),let b = readReference(pose),
+                  [a.x,a.y,b.x,b.y].allSatisfy({ $0.isFinite && abs($0) <= 1e8 })
+            else { return MotionSample(frame:frame,position:nil) }
+            let d = a-b
+            return MotionSample(frame:frame,position:d)
+        }
+        guard let initial = samples.first?.position else { throw Problem.missing }
+        let report = try summarizeContact(samples,tolerance:tolerance,referenceAnchor:.zero)
+        return RelativeContactReport(contact:report,referenceScope:reference.scope,firstSeparation:initial.length)
+    }
+
+    static func summarizeContact(_ samples:[MotionSample],tolerance:Double,referenceAnchor:Vec2? = nil) throws -> ContactReport {
         guard (2...121).contains(samples.count),tolerance.isFinite,(0.001...10000).contains(tolerance),
-              let first = samples.first,let last = samples.last,let anchor = first.position,
+              let first = samples.first,let last = samples.last,let initial = first.position,
+              initial.x.isFinite,initial.y.isFinite,abs(initial.x) <= 1e8,abs(initial.y) <= 1e8,
+              let anchor = Optional(referenceAnchor ?? initial),
               first.frame >= 0,last.frame <= Int(Int32.max),
               last.frame-first.frame == samples.count-1,
               anchor.x.isFinite,anchor.y.isFinite,abs(anchor.x) <= 1e8,abs(anchor.y) <= 1e8

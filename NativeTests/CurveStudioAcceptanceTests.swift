@@ -210,6 +210,42 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(invalid,snapshot)
     }
 
+    func testMovingContactDoesNotSubtractInitialError() throws {
+        var p = Project(name:"移动握持")
+        p.fps = 24; p.duration = 2
+        var hand = Bone(name:"手",head:Vec2(20,40),length:30)
+        hand.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:1,value:48,easing:.linear)]
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(50,40),r:7))])
+        var prop = Layer(name:"道具",kind:.vector,art:art,pivot:Vec2(50,40),bounds:art.bounds)
+        prop.anim.x = hand.anim.x
+        p.bones = [hand]; p.layers = [prop]
+        let original = p
+        let report = try CurveStudio.relativeContact(.boneTail(hand.id),reference:.layerPivot(prop.id),
+                                                      first:0,last:24,tolerance:0.01,in:p)
+        XCTAssertEqual(report.contact.status,"within_tolerance")
+        XCTAssertEqual(report.contact.maxDrift,0,accuracy:1e-7)
+        var offset = p
+        offset.layers[0].anim.y.defaultValue = 5
+        // Use keys: the renderer's unkeyed XY fallback is setup zero.
+        offset.layers[0].anim.y.keys = [.init(time:0,value:5)]
+        let displaced = try CurveStudio.relativeContact(.boneTail(hand.id),reference:.layerPivot(prop.id),
+                                                         first:0,last:24,tolerance:2,in:offset)
+        XCTAssertEqual(displaced.firstSeparation,5,accuracy:1e-7)
+        XCTAssertEqual(displaced.contact.firstViolation,0)
+        XCTAssertEqual(displaced.contact.violationCount,25)
+        var agent = AnimationAgent.Stage(project:offset,goal:"检查手与道具移动接触",at:0)
+        let args:[String:Any] = ["target":"手","kind":"boneTail","reference":"道具","reference_kind":"layerPivot",
+            "shape":-1,"point":-1,"first":0,"last":24,"tolerance_px":2]
+        let result = agent.read(try StudioToolCall(id:"moving",name:"inspect_moving_contact",arguments:args))
+        XCTAssertEqual(result["ok"] as? Bool,true)
+        XCTAssertEqual(result["first_violation_frame"] as? Int,0)
+        XCTAssertEqual(result["pixel_verified"] as? Bool,false)
+        XCTAssertEqual(agent.draft,offset)
+        XCTAssertEqual(p,original)
+        XCTAssertThrowsError(try CurveStudio.relativeContact(.boneTail(hand.id),reference:.layerPivot(prop.id),
+                                                              first:0,last:121,tolerance:2,in:p))
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

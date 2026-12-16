@@ -15,6 +15,7 @@ struct CurveStudioSheet: View {
     @State private var showEvaluated = false
     @State private var motionSummary:String?
     @State private var contactTolerance = "2"
+    @State private var contactReference:UUID? = nil
     @State private var snap = true
     @State private var showChannels = false
     @State private var askReplace = false
@@ -370,6 +371,27 @@ struct CurveStudioSheet: View {
                 .disabled(p.bone(id)?.ikChain == nil)
                 Text("仅支持独占单手柄、全权重、线性轨的现有 IK 链。相邻帧保护，复检不合格则整批拒绝；应用后才写入工程。")
                     .font(.caption2).foregroundStyle(.secondary)
+                Picker("移动接触参照（图层轴心）",selection:$contactReference) {
+                    Text("请选择图层").tag(nil as UUID?)
+                    ForEach(p.layers.filter { $0.kind == .vector || $0.kind == .image }) { layer in
+                        Text(layer.name).tag(Optional(layer.id))
+                    }
+                }.accessibilityIdentifier("curves.contactReference")
+                Button("检查骨尾与道具轴心接触") {
+                    attempt {
+                        let range = try readRange()
+                        guard let reference = contactReference,
+                              let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                              let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9))
+                        else { throw CurveStudio.Problem.range }
+                        let result = try CurveStudio.relativeContact(.boneTail(id),reference:.layerPivot(reference),
+                            first:first,last:last,tolerance:try number(contactTolerance),in:p)
+                        let r = result.contact
+                        motionSummary = (r.status == "within_tolerance" ? "容差内" : r.status == "incomplete" ? "样本不完整" : "超出容差")
+                            +String(format:"\n首帧距离 %.3f px\n最大距离 %.3f px · F%d",result.firstSeparation,r.maxDrift,r.maxDriftFrame)
+                            +"\n超差 \(r.violationCount) 帧 · 缺失 \(r.missingCount) 帧\n仿射轴心仅为几何参照，不代表实际握持像素。"
+                    }
+                }.buttonStyle(.bordered).disabled(contactReference == nil).accessibilityIdentifier("curves.movingContact")
                 Text("先选择已知脚掌应静止的区间，逐帧检查（最多121帧）。容差由你指定。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
