@@ -1822,7 +1822,15 @@ struct FilmExposure: Codable, Hashable {
         try validate()
         let next: FilmExposure? = active ? self : nil
         guard project.camera.exposure != next else { return false }
-        project.camera.exposure = next
+        var candidate = project
+        candidate.camera.exposure = next
+        if candidate.camera.multiplane?.enabled == true,
+           !CompositeMaskGraph.sources(in:candidate.layers).isEmpty {
+            // The preview renderer samples clean snapshots; reject a
+            // combination it cannot represent before storing the recipe.
+            _ = try CompositeMaskGraph.plan(candidate)
+        }
+        project = candidate
         return true
     }
 }
@@ -2574,6 +2582,16 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var rigDrawingChannels: [RigStepChannel<UUID>]?
     var rigVisibilityChannelList: [RigStepChannel<Bool>] { rigVisibilityChannels ?? [] }
     var rigDrawingChannelList: [RigStepChannel<UUID>] { rigDrawingChannels ?? [] }
+    /// Private relative anchor controls. The contour witness uses ordered
+    /// original rest endpoints, not array offsets or sampled positions.
+    struct RigPointOverride: Codable, Hashable, Identifiable {
+        var id = UUID()
+        let source: UUID
+        let address: LinkedScenes.RigPointAddress
+        var delta: Vec2
+    }
+    var rigPointOverrides: [RigPointOverride]?
+    var rigPointOverrideList: [RigPointOverride] { rigPointOverrides ?? [] }
     static let rigChannelLimit = 128
     static let rigChannelKeyLimit = 1024
 
@@ -2583,7 +2601,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var ownerTag: String { "animuse:linked:" + id.uuidString }
 
     enum LiveRigFailure: LocalizedError {
-        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing
+        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing, point, pointIdentity
         var errorDescription: String? {
             switch self {
             case .source: return "请选择含已绑定画稿的顶层角色组。引用组和外部工程不能作为实时角色来源。"
@@ -2594,6 +2612,8 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .channelValue: return "请选择片长内的帧号、有效来源和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
             case .channelRemoved: return "这次编辑会移除含本地轨道的来源骨骼、图层或正在使用的原稿。请先让该轨恢复跟随，或解除角色引用。"
             case .drawing: return "请选择来源普通切换组的直接子图层；不能用外部工程、列表索引或引用副本。"
+            case .point: return "请选择来源中可区分的普通矢量锚点。局部偏移每轴限 ±4096 像素，不支持共用节点、控制柄和混合蒙皮。"
+            case .pointIdentity: return "来源轮廓或锚点发生无法唯一对应的变化。请先让该实例锚点恢复跟随，或解除实例，再编辑来源。"
             }
         }
     }
@@ -2633,13 +2653,13 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         let local = p.liveRigReferences
         guard !local.isEmpty || all.contains(where:{
             $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil || $0.rigLayerChannels != nil ||
-                $0.rigVisibilityChannels != nil || $0.rigDrawingChannels != nil
+                $0.rigVisibilityChannels != nil || $0.rigDrawingChannels != nil || $0.rigPointOverrides != nil
         }) else { return }
         guard local.count <= liveRigLimit, all.count <= 32,
               Set(all.map(\.id)).count == all.count,
               Set(all.map(\.groupID)).count == all.count,
               p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) && $0.rigBoneChannels == nil && $0.rigLayerChannels == nil &&
-                  $0.rigVisibilityChannels == nil && $0.rigDrawingChannels == nil &&
+                  $0.rigVisibilityChannels == nil && $0.rigDrawingChannels == nil && $0.rigPointOverrides == nil &&
                   $0.dependencyList.allSatisfy { !$0.sourceID.hasPrefix(liveRigPrefix) } })
         else { throw LiveRigFailure.invalid }
         let owned = Set(all.flatMap { [$0.groupID] + Array($0.layers.values) })
@@ -2678,13 +2698,21 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
 
             let boneOverrides = edge.rigBoneChannelList, layerOverrides = edge.rigLayerChannelList
             let visOverrides = edge.rigVisibilityChannelList, drawingOverrides = edge.rigDrawingChannelList
+            let pointOverrides = edge.rigPointOverrideList
             let scalarKeys = boneOverrides.reduce(0,{ $0 + $1.track.keys.count }) +
                 layerOverrides.reduce(0,{ $0 + $1.track.keys.count })
             let steppedKeys = visOverrides.reduce(0,{ $0 + $1.keys.count }) +
                 drawingOverrides.reduce(0,{ $0 + $1.keys.count })
-            guard boneOverrides.count + layerOverrides.count + visOverrides.count + drawingOverrides.count <= rigChannelLimit,
-                  scalarKeys + steppedKeys <= 8192
+            guard boneOverrides.count + layerOverrides.count + visOverrides.count + drawingOverrides.count +
+                    pointOverrides.count <= rigChannelLimit,
+                  scalarKeys + steppedKeys + pointOverrides.count <= 8192,
+                  pointOverrides.count <= 32, pointOverrides.reduce(0, { $0 + $1.address.contour.count }) <= 4096,
+                  Set(pointOverrides.map(\.id)).count == pointOverrides.count
             else { throw LiveRigFailure.channelValue }
+            for (id, controls) in Dictionary(grouping:pointOverrides,by:\.source) {
+                guard edge.layers[id] != nil, let original = rows[id] else { throw LiveRigFailure.channelRemoved }
+                _ = try LinkedScenes.resolveRigPointControls(controls, layer:original)
+            }
             var authoredBones: [UUID:Set<BoneProperty>] = [:]
             for row in boneOverrides {
                 guard edge.bones[row.source] != nil, authoredBones[row.source,default:[]].insert(row.channel).inserted
@@ -4028,8 +4056,12 @@ enum CompositeMaskGraph {
         /// Sharp atlases use the current eye's camera on each source sheet,
         /// not the project center, or a planar approximation of their Z.
         let usesProjectedMattes: Bool
+        /// Detached alpha stays sharp. The receiving sheet integrates
+        /// after clipping, in a centered shared overscan viewport.
+        let usesGaussianMatte: Bool
 
-        static let empty = Plan(order:[],layers:[:],members:[:],particleLayers:[],usesProjectedMattes:false)
+        static let empty = Plan(order:[],layers:[:],members:[:],particleLayers:[],
+                                usesProjectedMattes:false,usesGaussianMatte:false)
     }
 
     enum Problem: LocalizedError {
@@ -4044,7 +4076,7 @@ enum CompositeMaskGraph {
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "多平面组合成蒙版仅支持清晰的平面画稿。请关闭景深、快门、粒子蒙版、像素外扩和真三维网格。立体模式也必须遵守这些限制。"
+            case .depth: return "多平面组合成蒙版支持清晰平面画稿和单眼传统高斯景深。请关闭快门、摄影景深、粒子蒙版、像素外扩和真三维网格；左右眼模式必须关闭虚化。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4300,12 +4332,12 @@ enum CompositeMaskGraph {
         guard !plan.usesProjectedMattes else { throw Problem.projectedPortable }
     }
 
-    /// Per-eye sharp surfaces cannot replace a padded aperture pupil,
-    /// clip exposure or integrated/external-depth camera assets.
+    /// Gaussian is applied only after clipping each receiving sheet.
+    /// It is not a padded aperture pupil, clip exposure or mesh-depth gather.
     private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
         if let stereo = lens.stereo { try stereo.validate() }
-        guard lens.aperture == 0, lens.photoDefocus == nil,
-              project.camera.exposure?.active != true,
+        guard MultiplaneCamera.apertureRange.contains(lens.aperture), lens.photoDefocus == nil,
+              lens.stereo == nil || lens.aperture == 0, project.camera.exposure?.active != true,
               project.camera.smartChannels?.contains(where:{ $0.property == .cameraBlur }) != true,
               !resolved.contains(where:{ l in
                   l.meshStage != nil || l.tags.contains("animuse:mesh-frame") ||
@@ -4388,7 +4420,8 @@ enum CompositeMaskGraph {
             try addParticle(row)
         }
         guard !projected || particleLayers.isEmpty else { throw Problem.depth }
-        return Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers,usesProjectedMattes:projected)
+        return Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers,
+                    usesProjectedMattes:projected,usesGaussianMatte:projected && (project.camera.multiplane?.aperture ?? 0) > 0)
     }
 }
 

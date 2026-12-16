@@ -34,6 +34,9 @@ extension StudioWorkspace {
     角色引用换画键 《小狐狸分身》 原层《嘴形》 第24帧 子稿《张嘴》
     角色引用换画恢复跟随 《小狐狸分身》 原层《嘴形》
     角色引用换画删键 《小狐狸分身》 原层《嘴形》 第24帧
+    角色引用节点偏移 《小狐狸分身》 原层《围巾》 形状0 锚点1 偏移10,-4
+    角色引用节点恢复跟随 《小狐狸分身》 原层《围巾》 形状0 锚点1
+    检查角色引用节点 《小狐狸分身》 原层《围巾》 形状0 锚点1 第24帧
     吸附图层 云,星 1秒 grid16
     吸附节点 云 1秒 形状0 命令1 锚点 grid16；吸附节点 云 1秒 形状0 命令1 入柄 angle15
     延长片长 1440帧；分段恢复 10秒；清除分段恢复
@@ -46,13 +49,16 @@ extension StudioWorkspace {
     static let rigLayerFollowCommand = "角色引用图层恢复跟随"
     static let rigSteppedTools = allCases.filter { $0.rigStepKind != nil }
     static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
-        rigSteppedTools.map(\.title)
+        rigSteppedTools.map(\.title) + rigPointTools.map(\.title)
+    static let rigPointTools: [Self] = [.rigPointOffset,.rigPointFollow]
+    static let rigPointHelp = "例如「角色引用节点偏移 《分身》 原层《围巾》 形状0 锚点1 偏移10,-4」或用「角色引用节点恢复跟随」加同一实例、原层和锚点。数字是从 0 开始的源形状与路径命令编号；不是第几个可见锚点。只设置该实例图层内的相对像素偏移，不建立关键帧、不修改原稿。重名请填 UUID。"
     static let rigStepHelp = "例如「角色引用显隐键 《分身》 原层《围巾》 第24帧 隐藏」或「角色引用换画键 《分身》 原层《嘴形》 第24帧 子稿《张嘴》」。发送「角色引用显隐恢复跟随」或「角色引用换画恢复跟随」加实例和原层，可解除该条局部覆盖。「角色引用显隐删键」或「角色引用换画删键」加第几帧，仅移除该帧的私有键。帧号从 0 开始；子稿须是来源切换层的直接子稿。重名可用本机命令或指定工具填 UUID。"
     static let rigLayerHelp = "例如「角色引用图层键 《分身》 原层《围巾》 第24帧 不透明度 0.5」或「角色引用图层恢复跟随 《分身》 原层《围巾》 不透明度」。支持横移、纵移、旋转、横向缩放、纵向缩放、不透明度。帧号从 0 开始，重名请填实例组和原层 UUID。"
 
     static func rigEditHelp(_ prompt:String, attempted:PlanSpec? = nil) -> String {
         let operations = attempted?.actions.compactMap { StudioWorkspace(rawValue:$0.preset) } ?? []
         if prompt.hasPrefix(rigCommand) || operations.contains(.rig) { return rigCommandHelp }
+        if rigPointTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigPointHelp }
         if rigSteppedTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigStepHelp }
         if [rigLayerKeyCommand,rigLayerFollowCommand].contains(where:prompt.hasPrefix) ||
            operations.contains(.rigLayerKey) || operations.contains(.rigLayerFollow) { return rigLayerHelp }
@@ -147,6 +153,16 @@ extension StudioPhrases {
         }
         let placement = "定位引用组" + target + at + #"\s+位移\s*"# + pair
         let appearance = #"\s+缩放\s*"# + n + #"\s+旋转\s*"# + n + #"(?:°|度)?\s+不透明度\s*"# + n
+        if let tool = StudioWorkspace.rigPointTools.first(where:{ source.hasPrefix($0.title) }) {
+            let address = #"\s+《([^《》/\\;；\n\r]{1,160})》\s+原(?:图)?层\s*《([^《》/\\;；\n\r]{1,160})》"#
+            let anchor = #"\s+形状\s*([0-9]{1,4})\s+锚点\s*([0-9]{1,4})"#
+            let suffix = tool == .rigPointOffset ? #"\s+偏移\s*"# + pair : ""
+            guard let m = match(tool.title + address + anchor + suffix,source) else { return nil }
+            a.preset=tool.rawValue; a.target=m[1]; a.switchTo=m[2]
+            a.to=number(m[3]); a.value=number(m[4])
+            if tool == .rigPointOffset { a.x=number(m[5]); a.y=number(m[6]) }
+            return a
+        }
         if let tool = StudioWorkspace.rigSteppedTools.first(where:{ source.hasPrefix($0.title) }) {
             let address = #"\s+《([^《》/\\;；\n\r]{1,160})》\s+原(?:图)?层\s*《([^《》/\\;；\n\r]{1,160})》"#
             let frame = #"\s+第([0-9]{1,7})帧"#

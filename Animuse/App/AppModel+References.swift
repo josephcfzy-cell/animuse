@@ -336,6 +336,7 @@ extension AppModel {
         case rigLayerChannel(UUID, sourceLayer: UUID, channel: LayerProperty, edit: LinkedScenes.LiveRigChannelEdit)
         case rigVisibility(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigVisibilityEdit)
         case rigDrawing(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigDrawingEdit)
+        case rigPoint(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigPointEdit)
 
         var label: String {
             switch self {
@@ -358,6 +359,7 @@ extension AppModel {
                 }
             case .rigVisibility: return "编辑引用实例显隐"
             case .rigDrawing: return "编辑引用实例换画"
+            case .rigPoint: return "编辑引用实例锚点"
             }
         }
     }
@@ -391,6 +393,9 @@ extension AppModel {
             focus = wrapper
         case .rigDrawing(let wrapper, let sourceLayer, let edit):
             try draft.editRigReferenceDrawing(wrapper,sourceLayer:sourceLayer,edit:edit)
+            focus = wrapper
+        case .rigPoint(let wrapper, let sourceLayer, let edit):
+            try draft.editRigReferencePoint(wrapper,sourceLayer:sourceLayer,edit:edit)
             focus = wrapper
         }
         try ProjectFile.validate(draft)

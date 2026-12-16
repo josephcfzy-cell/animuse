@@ -114,6 +114,7 @@ for (label,op,invert,grow) in [("plain",MaskStencil.Operation.add,false,false),
         } catch MaskStackEdit.Problem.fillOnly { expect(draft == copy,"reject unsupported group stroke exclusion") }
         draft.camera.multiplane = MultiplaneCamera()
         draft.camera.multiplane?.enabled = true
+        draft.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:4,sensorMM:36)
         do {
             _ = try CompositeMaskGraph.plan(draft)
             fatalError("unsupported depth accepted")

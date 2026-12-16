@@ -140,8 +140,23 @@ int main() {
     if(std::abs(coverage*prior-.4*(.5+.5*.3))>1e-7) return 3;
     ++checked;
     if(peak>0.000015 || b[38*W+131]<.15f || b[14*W+52]>.0001f) return 1;
+    // Atlas in its real fixed-size blur viewport, then center-cropped
+    // recipient. Compare to direct lookup, including non-symmetric row data.
+    raster(a,[](int x,int y){return ((x*43+y*67)%127)/126.f;});
+    for(int margin:{0,8,24,40}){
+        StencilUniforms over{{},{-float(margin),-float(margin),W,H},{0,0,1,1},{},{1,0,0,0}};
+        for(int y=0;y<H-2*margin;++y) for(int x=0;x<W-2*margin;++x){
+            auto p=float2(x+.5f,y+.5f);
+            float preserved=1;
+            auto sample=applyStencil(0,preserved,p+float2(141,-98),p,over,{&a},{});
+            auto exact=a[(y+margin)*W+x+margin];
+            auto error=std::abs(sample-exact);
+            if(error>0.000015f) return 4;
+            peak=max(peak,double(error)); ++checked;
+        }
+    }
     std::cout << "PASS " << checked << " CPU shade-kernel alpha samples; peak " << peak
-              << "; two nested sources, orientation, offset, inverted dilation, random seek. Metal runtime not exercised.\n";
+              << "; two nested sources, orientation, padded viewport crop, inverted dilation, random seek. Metal runtime not exercised.\n";
 }
 """
 

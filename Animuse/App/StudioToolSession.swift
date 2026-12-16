@@ -705,6 +705,8 @@ enum AnimationAgent {
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
+        schema("inspect_rig_point","Read an explicitly indexed original vector anchor of one live instance. Shape, path command and sample frame are zero-based. Returns the native private offset and one pre-skin layer-local source/instance point pair, not pixels.",
+               ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],"frame":["type":"integer"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -727,6 +729,7 @@ enum AnimationAgent {
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
+    For a live-instance anchor offset/restoration, verify with inspect_rig_point using the exact native verify_with_inspect_rig_point address returned by the write. A generic inspection, a copied layer or a different node does not verify this edit. Only use explicit original path-command indices.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
@@ -749,11 +752,14 @@ enum AnimationAgent {
         private struct RigStepCheck: Hashable {
             let instance: UUID
             let source: UUID
-            let kind: StudioWorkspace.RigStepKind
-            let frame: Int
+            let address: Address
+            enum Address: Hashable {
+                case step(StudioWorkspace.RigStepKind,Int)
+                case anchor(PointRef)
+            }
         }
         private enum RigStepExpectation {
-            case visibility(Bool), drawing(UUID), noKey, follows
+            case visibility(Bool), drawing(UUID), noKey, follows, anchorOffset(Vec2), anchorFollows
             func matches(_ output:Object) -> Bool {
                 switch self {
                 case .visibility(let state):
@@ -762,7 +768,18 @@ enum AnimationAgent {
                     return output["key_drawing_id"] as? String == sourceID.uuidString
                 case .noKey: return output["has_key"] as? Bool == false
                 case .follows: return output["private_track"] as? Bool == false
+                case .anchorOffset(let delta):
+                    return output["offset_x"] as? Double == delta.x && output["offset_y"] as? Double == delta.y &&
+                        Self.anchorSample(output,delta)
+                case .anchorFollows:
+                    return output["has_offset"] as? Bool == false && Self.anchorSample(output,Vec2(0,0))
                 }
+            }
+            private static func anchorSample(_ output:Object,_ delta:Vec2) -> Bool {
+                guard let sx = output["source_x"] as? Double, let sy = output["source_y"] as? Double,
+                      let ix = output["instance_x"] as? Double, let iy = output["instance_y"] as? Double
+                else { return false }
+                return abs(ix - sx - delta.x) <= 1e-7 && abs(iy - sy - delta.y) <= 1e-7
             }
         }
         private var unreadRigSteps = [RigStepCheck:RigStepExpectation]()
@@ -836,13 +853,20 @@ enum AnimationAgent {
                         unreadFaceKeys.remove(key)
                     }
                 }
-                if call.name == "inspect_rig_step", let instance = output["instance_id"] as? String,
-                   let original = output["source_id"] as? String,
-                   let instanceID = UUID(uuidString:instance), let sourceID = UUID(uuidString:original),
-                   let kind = (output["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
-                   let frame = output["frame"] as? Int {
-                    let check = RigStepCheck(instance:instanceID,source:sourceID,kind:kind,frame:frame)
-                    if unreadRigSteps[check]?.matches(output) == true { unreadRigSteps[check] = nil }
+                if let instance = output["instance_id"] as? String, let original = output["source_id"] as? String,
+                   let instanceID = UUID(uuidString:instance), let sourceID = UUID(uuidString:original) {
+                    let address: RigStepCheck.Address?
+                    if call.name == "inspect_rig_step",
+                       let kind = (output["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
+                       let frame = output["frame"] as? Int { address = .step(kind,frame) }
+                    else if call.name == "inspect_rig_point", let shape = output["shape"] as? Int,
+                            let command = output["command"] as? Int,
+                            let node = StudioWorkspace.rigPoint(Double(shape),Double(command)) { address = .anchor(node) }
+                    else { address = nil }
+                    if let address {
+                        let check = RigStepCheck(instance:instanceID,source:sourceID,address:address)
+                        if unreadRigSteps[check]?.matches(output) == true { unreadRigSteps[check] = nil }
+                    }
                 }
                 checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty
             }
@@ -859,10 +883,15 @@ enum AnimationAgent {
                     var scene:Object = ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
                             "fps":draft.frameRate,"playhead":at,"layers":draft.layers.count,"bones":draft.bones.count,
                             "actions":draft.actionList.count,"transparent":draft.transparentBackground,"edits":report.items.count]
-                    if let lens = draft.camera.multiplane, let settings = lens.stereo {
-                        scene["stereo"] = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
-                                           "convergence_m":settings.convergenceM,"layout":settings.layout.rawValue,
-                                           "swap_eyes":settings.swapEyes]
+                    if let lens = draft.camera.multiplane {
+                        scene["multiplane"] = ["enabled":lens.enabled,"legacy_blur":lens.aperture,
+                                               "authored_focus_m":lens.focusDistance(at:at),
+                                               "photographic":lens.photoDefocus != nil]
+                        if let settings = lens.stereo {
+                            scene["stereo"] = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
+                                               "convergence_m":settings.convergenceM,"layout":settings.layout.rawValue,
+                                               "swap_eyes":settings.swapEyes]
+                        }
                     }
                     return scene
                 }
@@ -1316,6 +1345,28 @@ enum AnimationAgent {
                 let entries:[Object] = slice.map { ["time":$0.time,"value":$0.value,"easing":$0.easing.rawValue] }
                 return ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
                         "time":time,"sample":track.value(at:time),"muted":track.isMuted]
+            case "inspect_rig_point":
+                guard Set(a.keys) == ["instance","source","shape","command","frame"],
+                      let wrapper = a["instance"] as? String, let original = a["source"] as? String,
+                      AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
+                      AnimationAgent.safeLabel(original,keys:keys) != nil,
+                      let shape = a["shape"], let command = a["command"], let sample = a["frame"],
+                      let encoded = try? JSONSerialization.data(withJSONObject:[shape,command,sample]),
+                      let indices = try? JSONDecoder().decode([Int].self,from:encoded), indices.count == 3,
+                      let node = StudioWorkspace.rigPoint(Double(indices[0]),Double(indices[1])),
+                      let count = draft.frameClock.count(seconds:draft.duration), (0..<count).contains(indices[2]),
+                      let hit = StudioWorkspaceReadback.RigPointSample(wrapper:wrapper,original:original,point:node,
+                                    time:draft.frameClock.seconds(indices[2]),in:draft),
+                      AnimationAgent.safeLabel(hit.ownerName,keys:keys) != nil,
+                      AnimationAgent.safeLabel(hit.sourceName,keys:keys) != nil
+                else { return error("Unknown instance, original vector anchor or sample frame.") }
+                var receipt:Object = ["ok":true,"instance_id":hit.wrapperID.uuidString,"source_id":hit.sourceID.uuidString,
+                                      "shape":node.shape,"command":node.command,"frame":indices[2],
+                                      "has_offset":hit.offset != nil,"source_x":hit.source.x,"source_y":hit.source.y,
+                                      "instance_x":hit.instance.x,"instance_y":hit.instance.y]
+                receipt["offset_x"] = hit.offset?.x
+                receipt["offset_y"] = hit.offset?.y
+                return receipt
             case "inspect_rig_step":
                 guard Set(a.keys) == ["instance","source","kind","frame","page"], let p = page(a),
                       let wrapper = a["instance"] as? String, let source = a["source"] as? String,
@@ -1552,7 +1603,7 @@ enum AnimationAgent {
                 keyReceipt = ["kind":"layer","target":address,"channel":channel.rawValue,"time":time,"page":1]
             }
             let action = requested.actions[0]
-            var stepVerification:Object = [:]
+            var stepVerification:Object = [:], pointVerification:Object = [:]
             if let op = StudioWorkspace(rawValue:id), let kind = op.rigStepKind {
                 guard let link = StudioActions.exactLiveRig(action.target,in:result),
                       let source = StudioActions.exactLiveRigSourceLayer(action.switchTo,of:link,in:result),
@@ -1573,9 +1624,24 @@ enum AnimationAgent {
                 case .rigVisibilityDelete,.rigDrawingDelete: expected = .noKey
                 default: expected = .follows
                 }
-                unreadRigSteps[.init(instance:link.groupID,source:source,kind:kind,frame:frame)] = expected
+                unreadRigSteps[.init(instance:link.groupID,source:source,address:.step(kind,frame))] = expected
                 stepVerification = ["instance":action.target,"source":action.switchTo,
                                     "kind":kind.rawValue,"frame":frame,"page":1]
+            }
+            if let op = StudioWorkspace(rawValue:id), op.isRigPointEdit {
+                guard let link = StudioActions.exactLiveRig(action.target,in:result),
+                      let source = StudioActions.exactLiveRigSourceLayer(action.switchTo,of:link,in:result),
+                      AnimationAgent.safeLabel(action.target,keys:keys) != nil,
+                      AnimationAgent.safeLabel(action.switchTo,keys:keys) != nil,
+                      let node = StudioWorkspace.rigPoint(action.to,action.value)
+                else {
+                    rejectedID = id
+                    return error("The native edit did not identify exactly one source anchor.")
+                }
+                let expected:RigStepExpectation = op == .rigPointOffset ? .anchorOffset(Vec2(action.x,action.y)) : .anchorFollows
+                unreadRigSteps[.init(instance:link.groupID,source:source,address:.anchor(node))] = expected
+                pointVerification = ["instance":action.target,"source":action.switchTo,
+                                     "shape":node.shape,"command":node.command,"frame":0]
             }
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
@@ -1586,6 +1652,7 @@ enum AnimationAgent {
                                   "edits":report.items.count]
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
+            if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
             return receipt
         }
 

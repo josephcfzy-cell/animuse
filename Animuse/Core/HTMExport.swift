@@ -7,10 +7,11 @@ import Foundation
 enum ProjectedMatteOutput {
     enum Format { case svg, web }
     enum Problem: LocalizedError {
-        case webPinhole, vectorScope
+        case webPinhole, webGaussianMatte, vectorScope
         var errorDescription: String? {
             switch self {
             case .webPinhole: return "网页暂不支持三维透视下的组合成蒙版。可改用单眼原生图片或视频；纯矢量工程也可导出 SVG。"
+            case .webGaussianMatte: return "网页暂不能保持多平面组合蒙版的高斯扩边。请用原生图片、视频或受支持的纯矢量 SVG。"
             case .vectorScope: return "多平面组合成蒙版的网页与 SVG 目前只支持正常混合、无图层特效、无自定义深度排序的纯矢量。请改用原生图片或视频。"
             }
         }
@@ -18,6 +19,7 @@ enum ProjectedMatteOutput {
 
     static func check(_ project:Project, plan:CompositeMaskGraph.Plan, format:Format) throws {
         guard plan.usesProjectedMattes else { return }
+        if format == .web && plan.usesGaussianMatte { throw Problem.webGaussianMatte }
         if format == .web && project.isPerspectiveCamera { throw Problem.webPinhole }
         guard project.camera.multiplane?.trueDistanceSort != true,
               project.layers.allSatisfy({ row in
@@ -1780,11 +1782,16 @@ struct MaskSVG {
     private var products = [String]()
     private let expansionBounds: String
 
-    init(id: String, width: Double, height: Double, optical: Bool = false) {
+    init(id: String, width: Double, height: Double, optical: Bool = false, margin: Int = 0) {
         self.id = id
-        let size = "x=\"0\" y=\"0\" width=\"\(HTMExport.n(width))\" height=\"\(HTMExport.n(height))\""
+        // Keep original geometry coordinates. Only the mask's support
+        // expands so an off-canvas source can contribute to a later blur.
+        let pad = Double(margin)
+        let origin = margin == 0 ? "0" : HTMExport.n(-pad)
+        let expanded = HTMExport.n(-pad-2)
+        let size = "x=\"\(origin)\" y=\"\(origin)\" width=\"\(HTMExport.n(width+2*pad))\" height=\"\(HTMExport.n(height+2*pad))\""
         expansionBounds = optical ? "x=\"-100%\" y=\"-100%\" width=\"300%\" height=\"300%\""
-            : "filterUnits=\"userSpaceOnUse\" x=\"-2\" y=\"-2\" width=\"\(HTMExport.n(width+4))\" height=\"\(HTMExport.n(height+4))\""
+            : "filterUnits=\"userSpaceOnUse\" x=\"\(expanded)\" y=\"\(expanded)\" width=\"\(HTMExport.n(width+2*pad+4))\" height=\"\(HTMExport.n(height+2*pad+4))\""
         bounds = optical ? "maskUnits=\"objectBoundingBox\" x=\"-10%\" y=\"-10%\" width=\"120%\" height=\"120%\""
                          : "maskUnits=\"userSpaceOnUse\" " + size
         // Perspective planes may extend far beyond the screen-space viewport.

@@ -77,6 +77,7 @@ EXTRA = (
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testNestedGroupsMaskAndOpacityInMetal",
     "AnimuseNativeTests/CompositedMatteAcceptanceTests/testHiddenNestedMatteUsesChildEffectsAndIndependentAlpha",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSharpNestedProjectedAlphaInMetalAndReview",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSharpMatteOverscanAffectsReceiverGaussianOnly",
     "AnimuseNativeTests/ParticleMatteAcceptanceTests/testParticleSourcesAndReceiversCompositeOnceInMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testCrossPlaneIsolationOcclusionAndRackInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testNestedRefreshRoundTripAndPixels",

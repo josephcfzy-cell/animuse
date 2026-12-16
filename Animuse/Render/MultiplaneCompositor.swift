@@ -36,12 +36,15 @@ final class MultiplaneCompositor {
         pipeline = state
     }
 
-    private func prepare(width: Int, height: Int, required: Int) -> Bool {
+    private func prepare(width:Int,height:Int,required:Int,fixed:Int?) -> Bool {
+        let exact = fixed ?? DepthOverscan.allocation(for:required)
+        guard exact >= required else { return false }
         let sameSize = source?.width == width + padding * 2 && source?.height == height + padding * 2
-        if sameSize, blurred != nil, required <= padding { return true }
-        // Quantise allocation, never the focal position. Avoid reallocating on each
-        // frame of a focus pull. Margin includes artwork just outside the aperture.
-        padding = [8, 24, 64, 128, 192, 256].first(where: { $0 >= required }) ?? required
+        // Legacy frames can reuse a previous larger margin. A receiving
+        // layer that samples a shared matte atlas must use this frame's
+        // declared fixed margin, not the allocation from a previous focus pull.
+        if sameSize, blurred != nil, required <= padding, fixed == nil || padding == exact { return true }
+        padding = exact
         source = nil; blurred = nil
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: width + 2 * padding, height: height + 2 * padding, mipmapped: false)
@@ -111,11 +114,11 @@ final class MultiplaneCompositor {
     /// through a blurred pass. Failure consumes the active encoder.
     func composite(_ bands: [DepthPlanes.Band], into initial: MTLRenderCommandEncoder,
                    destination: MTLRenderPassDescriptor, command: MTLCommandBuffer,
-                   transform: Renderer.ViewTransform,
+                   transform: Renderer.ViewTransform, fixedPadding:Int? = nil,
                    draw: (Range<Int>, Renderer.ViewTransform, MTLRenderCommandEncoder, MTLRenderPassDescriptor) -> MTLRenderCommandEncoder?) -> MTLRenderCommandEncoder? {
         guard let attachment = destination.colorAttachments[0], let target = attachment.texture,
               let maxPadding = bands.map({ $0.padding }).max(),
-              prepare(width: target.width, height: target.height, required: maxPadding),
+              prepare(width:target.width,height:target.height,required:maxPadding,fixed:fixedPadding),
               let source, let blurred else {
             initial.endEncoding()
             return nil

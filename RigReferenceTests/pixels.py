@@ -277,3 +277,31 @@ for state in ("stepsRigInsert","stepsRigDelete","stepsRigJoin"):
             ripple_pixels += block.shape[0]*block.shape[1]
 if ripple_pixels:
     print(f"Cross-cut live rigs: {ripple_pixels} exact decoded SVG pixels covering visibility, Switch and alternate rig across insert/delete.")
+
+
+if (root / "pointOverrideBase").exists():
+    cases = ["pointOverrideBase","pointOverrideEdited","pointOverrideDetached","pointOverrideLater"]
+    target = np.array([86,85,255],dtype=np.uint8)
+    point_pictures = {}
+    for name in cases:
+        folder = root / name
+        path = folder / "puppet.html"
+        _, svg, _ = render.extract(path)
+        for frame, raw in render.frames(path,svg,620,224,1,[120,0,60]):
+            for mode, picture in [("HTML",rgb(raw)),("SVG",standalone(folder / f"{frame}.svg"))]:
+                point_pictures[name,mode,frame] = picture
+                for slot,(ox,oy) in enumerate(placements):
+                    # The analytically known original right edge is at most
+                    # 140 pixels (148 after changing the source). A alone has
+                    # a +24 px top corner. This rectangle lies strictly within
+                    # its extended fill at all tested times, not on an AA edge.
+                    block = picture[21+oy:24+oy,149+ox:153+ox]
+                    painted = np.all(block == target,axis=2)
+                    assert np.all(painted) if slot == 1 and name != cases[0] else not np.any(painted), (
+                        "owned anchor pixel",name,mode,frame,slot,block.tolist())
+    for mode in ["HTML","SVG"]:
+        for frame in [0,60,120]:
+            ref = point_pictures[cases[1],mode,frame][:,205:405]
+            assert np.array_equal(point_pictures[cases[2],mode,frame][:,205:405],ref), ("detach moves private anchor",mode,frame)
+            assert np.array_equal(point_pictures[cases[3],mode,frame][:,205:405],ref), ("detached anchor follows new source key",mode,frame)
+    print("Instance anchor controls: 864 analytic HTML/SVG color samples; detached A region exact after a new source key.")

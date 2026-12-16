@@ -307,6 +307,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // for subsequent preview, onion-skin, eye and export passes.
     private var compositeMaskPool = [MTLTexture]()
     private var compositeMasks = [UUID:MTLTexture]()
+    private var matteDefocusPadding: Int?
     private var compositeParticleIDs = Set<UUID>()
     private var particleSurface: MTLTexture?
     private struct MatteScope {
@@ -568,7 +569,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                     return nil
                 }
                 let result = compositor.composite([band],into:canvas,destination:destination,
-                                                  command:command,transform:transform) { range, view, encoder, pass in
+                                                  command:command,transform:transform,
+                                                  fixedPadding:matteDefocusPadding) { range, view, encoder, pass in
                     self.drawStack(pose:pose,transform:view,range:range,into:encoder,destination:pass,
                                    command:command,spans:spans,level:level,tint:tint,matte:matte)
                 }
@@ -594,8 +596,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func prepareCompositeMasks(pose:Pose, transform:ViewTransform,
                                        initial:MTLRenderCommandEncoder, destination:MTLRenderPassDescriptor,
                                        command:MTLCommandBuffer, spans:[GroupCompositeEdit.Span],
-                                       layout:DepthPlanes.Stack?) -> MTLRenderCommandEncoder? {
+                                       layout:DepthPlanes.Stack?, defocus:Bool = true) -> MTLRenderCommandEncoder? {
         compositeMasks.removeAll(keepingCapacity:true)
+        matteDefocusPadding = nil
         compositeParticleIDs.removeAll(keepingCapacity:true)
         let plan: CompositeMaskGraph.Plan
         do {
@@ -612,19 +615,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         compositeParticleIDs = plan.particleLayers
         if compositeParticleIDs.isEmpty { particleSurface = nil }
-        // Refuse independent plates and recheck the evaluated optics. A
-        // clamped pose-time lens must not substitute a parallel projection,
-        // padded aperture ray or another eye for an authored sharp view.
-        // This pass clears every atlas and evaluates the current eye's
-        // layout before the final draw consumes any alpha.
+        // Draw every detached matte sharply in the same (possibly
+        // enlarged) viewport as the receiving sheet. No aperture ray,
+        // cropped source, or another eye can substitute for this view.
         if plan.usesProjectedMattes {
-            guard let depth = pose.depthPlanes, layout != nil, depth.resolvedLens.aperture == 0,
+            guard let depth = pose.depthPlanes, let layout,
                   depth.resolvedLens.photoDefocus == nil,
                   depth.resolvedLens.stereo == pose.project.camera.multiplane?.stereo,
+                  plan.usesGaussianMatte == (depth.resolvedLens.aperture > 0),
+                  !plan.usesGaussianMatte || depth.resolvedLens.stereo == nil,
                   depth.resolvedLens.camera3D?.enabled != true || depth.frame != nil else {
                 initial.endEncoding()
-                setupError = "合成蒙版：当前视图的清晰多平面投影不可用。"
+                setupError = "合成蒙版：当前视图的清晰或高斯多平面投影不可用。"
                 return nil
+            }
+            if plan.usesGaussianMatte && defocus {
+                let margin = layout.sheets.map { depth.band($0,pixelScale:transform.scale).padding }.max() ?? 0
+                if margin > 0 { matteDefocusPadding = DepthOverscan.allocation(for:margin) }
             }
         }
         guard soloPlate == nil, plan.usesProjectedMattes == (layout != nil),
@@ -633,10 +640,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             setupError = "合成蒙版：暂不能分层读取，或镜头投影不可用。"
             return nil
         }
-        let width = target.width, height = target.height
+        let margin = matteDefocusPadding ?? 0
+        let width = target.width+2*margin, height = target.height+2*margin
         let budget = 192 * 1024 * 1024
-        let surfaceCount = plan.order.count + (compositeParticleIDs.isEmpty ? 0 : 1)
-        guard width > 0, height > 0, width <= budget / 4 / height / surfaceCount else {
+        let surfaceCount = plan.order.count + (compositeParticleIDs.isEmpty ? 0 : 1) + (margin > 0 ? 2 : 0)
+        guard (1...16_384).contains(width), (1...16_384).contains(height), width <= budget / 4 / height / surfaceCount else {
             initial.endEncoding()
             setupError = "合成蒙版表面超过 192 MiB。请降低导出分辨率或减少来源。"
             return nil
@@ -660,6 +668,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         let indices = Dictionary(uniqueKeysWithValues:spans.map { ($0.layer.id,$0) })
+        var atlasView = transform
+        atlasView.width = Double(width); atlasView.height = Double(height)
         initial.endEncoding()
         for (i,id) in plan.order.enumerated() {
             guard let span = indices[id] else {
@@ -673,7 +683,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             pass.colorAttachments[0].clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:0)
             pass.colorAttachments[0].storeAction = .store
             guard let encoder = command.makeRenderCommandEncoder(descriptor:pass),
-                  let filled = drawStack(pose:pose,transform:transform,range:span.range,into:encoder,
+                  let filled = drawStack(pose:pose,transform:atlasView,range:span.range,into:encoder,
                       destination:pass,command:command,spans:spans,level:span.level,layout:layout,defocus:false,
                       matte:MatteScope(root:id,layers:plan.layers)) else { return nil }
             filled.endEncoding()
@@ -738,7 +748,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let id = entry.source
             if entry.composited == true {
                 guard let texture = compositeMasks[id], entry.excludeStrokes != true,
-                      Double(texture.width) == view.width, Double(texture.height) == view.height else { return nil }
+                      let offset = DepthOverscan.offset(atlasWidth:texture.width,atlasHeight:texture.height,
+                          viewWidth:view.width,viewHeight:view.height) else { return nil }
                 var axes = SIMD4<Float>.zero
                 if entry.expandPixel == true {
                     let step = view.scale / max(0.01,pose.camera.zoom)
@@ -746,7 +757,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     axes = SIMD4(x,y,-y,x)
                 }
                 let item = StencilUniforms(matrix:matrix_identity_float4x4,
-                    rect:SIMD4(0,0,Float(texture.width),Float(texture.height)),
+                    rect:SIMD4(-Float(offset.x),-Float(offset.y),Float(texture.width),Float(texture.height)),
                     settings:SIMD4(entry.shaderOperation,entry.inverted ? 1 : 0,Float(entry.opacity),1),
                     pixelAxes:axes,screenSample:SIMD4(1,0,0,0))
                 result.uniforms.append(item)
@@ -1002,7 +1013,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             ghost.center = v.center; ghost.scale = v.scale; ghost.rotation = v.rotation
             let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:drawOrder,spans:spans) }
             guard let canvas = prepareCompositeMasks(pose:pose,transform:ghost,initial:active,
-                                  destination:destination,command:command,spans:spans,layout:layout) else { return nil }
+                                  destination:destination,command:command,spans:spans,layout:layout,defocus:false) else { return nil }
             let next: MTLRenderCommandEncoder?
             if let depth = pose.depthPlanes, let layout {
                 next = drawScope(depth:depth,layout:layout,parent:nil,pose:pose,transform:ghost,into:canvas,

@@ -73,6 +73,12 @@ extension StudioChatTests {
         """#),
         ("rig-drawing-follow","角色引用换画恢复跟随 《狐影》 原层《嘴形》",#"""
         {"actions":[{"preset":"link_rig_drawing_follow","target":"狐影","switchTo":"嘴形"}]}
+        """#),
+        ("rig-point-offset","角色引用节点偏移 《狐影》 原层《狐爪》 形状0 锚点1 偏移10,-4",#"""
+        {"actions":[{"preset":"link_rig_point_offset","target":"狐影","switchTo":"狐爪","to":0,"value":1,"x":10,"y":-4}]}
+        """#),
+        ("rig-point-follow","角色引用节点恢复跟随 《狐影》 原层《狐爪》 形状0 锚点1",#"""
+        {"actions":[{"preset":"link_rig_point_follow","target":"狐影","switchTo":"狐爪","to":0,"value":1}]}
         """#)
     ]
     static func workspaceReply(_ request:URLRequest) -> String {
@@ -123,7 +129,7 @@ extension StudioChatTests {
         leg.anim.rotation.setKey(time:0,value:11)
         var fox = Layer(name:"狐狸骨架",kind:.group,order:4)
         var paw = circle("狐爪",212,137,"#EF9748",5)
-        paw.parentID = fox.id; paw.boundBoneIDs = [leg.id]
+        paw.parentID = fox.id; paw.boundBoneIDs = [leg.id]; paw.bindingMode = .rigid
         paw.anim.opacity.setKey(time:0,value:0.8)
         var mouth = Layer(name:"嘴形",kind:.switchLayer,parentID:fox.id,order:6)
         var closed = circle("闭嘴",206,105,"#9D6271",7)
@@ -287,6 +293,21 @@ extension StudioChatTests {
                   old.rigVisibilityChannelList.count == (keyed ? 0 : 1) &&
                   link.rigVisibilityChannelList.count == (keyed ? 1 : 0),
                   "only the mapped private layer steps off at frame 24 and resumes the original")
+        case "rig-point-offset","rig-point-follow":
+            let ref=PointRef(shape:0,command:1,role:.anchor)
+            guard let link=p.liveRigReferences.first, let old=prior.liveRigReferences.first,
+                  let source=link.layers.keys.first(where:{p.layer($0)?.name=="狐爪"}),
+                  let copy=link.layers[source], let vector=p.layer(source)?.art, let replica=p.layer(copy)?.art,
+                  let a=PointEditing.points(in:vector).first(where:{$0.ref==ref})?.position,
+                  let b=PointEditing.points(in:replica).first(where:{$0.ref==ref})?.position
+            else { check(false,"missing reviewed live rig source anchor");return }
+            let offset=id=="rig-point-offset"
+            check(p.layer(source)==prior.layer(source) && p.layer(link.groupID)==prior.layer(link.groupID) &&
+                  LinkedScenes.liveRigPointOffset(link.groupID,sourceLayer:source,point:ref,in:p) == (offset ? Vec2(10,-4) : nil) &&
+                  (a+(offset ? Vec2(10,-4) : Vec2(0,0))).distance(to:b)<1e-8 &&
+                  old.rigBoneChannelList==link.rigBoneChannelList && old.rigLayerChannelList==link.rigLayerChannelList &&
+                  old.rigDrawingChannelList==link.rigDrawingChannelList && old.rigVisibilityChannelList==link.rigVisibilityChannelList,
+                  "only the requested anchor offset is applied or restored; prior link tracks remain intact")
         case "rig-drawing-delete":
             check(p.liveRigReferences.first?.rigDrawingChannelList.first?.keys.count == 1,
                   "delete keeps the authoritative frame-zero drawing exposure")

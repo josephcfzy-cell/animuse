@@ -319,6 +319,22 @@ enum ChildPlaneOrder: String, Codable, CaseIterable {
     }
 }
 
+/// One camera center and pixel grid for every pass. A padded sheet
+/// translates only its raster origin, never its world transform or zoom.
+enum DepthOverscan {
+    static func allocation(for required:Int) -> Int {
+        [8,24,64,128,192,256].first(where:{ $0 >= required }) ?? required
+    }
+
+    static func offset(atlasWidth:Int,atlasHeight:Int,viewWidth:Double,viewHeight:Double) -> Vec2? {
+        guard let w = Int(exactly:viewWidth), let h = Int(exactly:viewHeight), w > 0, h > 0,
+              atlasWidth >= w, atlasHeight >= h else { return nil }
+        let dx = atlasWidth-w, dy = atlasHeight-h
+        guard dx == dy, dx % 2 == 0 else { return nil }
+        return Vec2(Double(dx/2),Double(dy/2))
+    }
+}
+
 /// Resolved for one pose, shared by the editor, Metal export and SVG playback.
 public struct DepthPlanes {
     public struct Plane {

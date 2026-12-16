@@ -17,6 +17,8 @@ artifacts for five states in the requested proof directory.
 The instance-track fixture also verifies independently keyed X while the inherited Action Y remains live, bitmap layer properties, adjacent 120-fps keys, undo/redo/reset, and lossless detach.
 The discrete fixture adds true editable visibility gates, stable UUID drawing remaps, same-channel action filtering, and an independently decoded stepped image/cel sequence. With ripple enabled, a separate scene holds visibility, drawing, alternate skeleton and compensated parent cuts through exact insertion and both kinds of deletion joins. It reopens the resulting packs and compares independently decoded standalone SVG before and after each splice.
 
+The vector fixture uses a real two-shape, single-bone rigid vector with inherited point animation. It verifies private relative anchors, stable addresses through line/cubic subdivision and painter reordering, ambiguous rest geometry refusal, follow/undo, native pack reopen, and detached HTML/SVG comparisons after continuing to edit the source.
+
 The pixel checker draws both the native standalone SVG sequence and the
 shipped interactive HTML renderer out of order. It compares discrete Switch
 appearance, analytic bone/weight/Smart motion, new vs old colors, and

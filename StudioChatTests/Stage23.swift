@@ -54,6 +54,7 @@ extension StudioChatTests {
         try await maskExpand28()
         try await compositedMask39()
         try await sharpStereoMatte()
+        try await monoGaussianMatte()
         try await textMatteAgent()
         try await particleMatte42()
         try await curveParticleMatte420()
@@ -619,8 +620,17 @@ extension StudioChatTests {
         blur.camera.multiplane?.aperture = 8
         vm.project = blur
         await vm.sendChat(sharpPrompt)
+        if let gaussian = vm.pendingStudioReview {
+            let graph = try CompositeMaskGraph.plan(gaussian.proposed)
+            check(graph.usesGaussianMatte && graph.order == [inner,outer] && vm.project == blur,
+                  "new Gaussian depth mask chain previews without document changes")
+            vm.finishStudioReview(gaussian,apply:false)
+        } else { check(false,"legacy Gaussian aperture should allow a composed matte") }
+        blur.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:4,sensorMM:36)
+        vm.project = blur
+        await vm.sendChat(sharpPrompt)
         check(vm.project == blur && vm.pendingStudioReview == nil && !vm.history.canUndo,
-              "out-of-scope aperture fails closed before review")
+              "photographic aperture still fails closed before review")
     }
 }
 
@@ -987,7 +997,7 @@ extension StudioChatTests {
         vw.project = incompatible
         await vw.sendChat(request)
         check(vw.pendingStudioReview == nil && vw.project == incompatible && !vw.history.canUndo &&
-              vw.chatMessages.last?.text.contains("请关闭景深、快门") == true,
+              vw.chatMessages.last?.text.contains("左右眼模式必须关闭虚化") == true,
               "enabling stereo rejects defocus rather than clearing the camera or mask")
         var denied = AnimationAgent.Stage(project:incompatible,goal:request,at:0)
         _ = denied.read(read)
@@ -995,9 +1005,96 @@ extension StudioChatTests {
         if let plan = denied.prepare(edit) {
             let draft = await PreparedPlan.prepareForEditor(plan,project:denied.draft,at:0)
             let rejected = denied.receive(draft,requested:plan)
-            check(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("请关闭景深、快门") == true &&
+            check(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("左右眼模式必须关闭虚化") == true &&
                   denied.draft == incompatible && denied.sealed() == nil,"Agent returns exact native refusal, no failed change")
         } else { check(false,"Agent didn't reach native compatibility check") }
         if failures.count == initialFailures { print("PASS sharp stereo matte: \(total-start) checks across actual chat and Agent, center save, per-eye projection and atomic refusal.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func monoGaussianMatte() async throws {
+        let start = total, failed = failures.count
+        let rect = Rect(minX:31,minY:20,maxX:112,maxY:78)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#AA3344",commands:Shapes.rect(rect))])
+        var original = Project(name:"Gaussian scoped optical tools")
+        original.canvasWidth = 160; original.canvasHeight = 96; original.fps = 24; original.duration = 1
+        original.camera.multiplane = MultiplaneCamera(aperture:0,perspective:0.8)
+        original.layers = [6.0,15,13].enumerated().map { row in
+            var l = Layer(name:"画稿\(row.offset)",kind:.vector,order:row.offset,art:art,bounds:rect)
+            l.planeDistance = row.element
+            return l
+        }
+        let ids = original.layers.map(\.id)
+        let group = try GroupCompositeEdit.create(name:"锐利源",members:Array(ids.prefix(2)),in:&original)
+        try MaskStackEdit.apply(.set(target:ids[2],entries:[.init(source:group,composited:true)]),in:&original)
+        let request = "景深强度设为12"
+        let prompt = "仅用工具 多平面镜头：" + request
+        let vm = AppModel(); vm.project = original
+        await vm.sendChat(prompt)
+        guard let draft = vm.pendingStudioReview else { check(false,"Gaussian camera did not stage in real chat"); return }
+        let preview = try CompositeMaskGraph.plan(draft.proposed)
+        check(vm.project == original && preview.usesGaussianMatte && preview.order == [group] &&
+              draft.proposed.layers == original.layers,"sharp Alpha chain untouched in Gaussian proposal")
+        vm.finishStudioReview(draft,apply:true)
+        let authored = vm.project
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(authored))
+        check(reopened == authored && authored.camera.multiplane?.aperture == 12 && vm.history.undoStack.count == 1 &&
+              vm.lastStudioReceipt?.tools == ["multiplane"],"exact reviewed lens change persists")
+        let svg = try StandaloneSVG.encode(reopened,time:0)
+        let xml = String(decoding:svg,as:UTF8.self)
+        check(xml.contains("feGaussianBlur") && xml.contains("matte0") && xml.contains("maskUnits=\"userSpaceOnUse\" x=\"-"),
+              "pure-vector output uses enlarged masks, not a baked substitute")
+        do { try HTMExport.checkMatteOutput(for:authored); check(false,"HTML prematurely admitted Gaussian matte") }
+        catch ProjectedMatteOutput.Problem.webGaussianMatte { check(true,"HTML unsupported with distinct reason") }
+        for (action,detail) in [("摄影快门 90度 采样4 颗粒0","请关闭快门"),("物理景深 焦距50 光圈4 感光面36","摄影景深"),
+                                  ("立体相机 基线64 会聚10 独立 正常","左右眼模式必须关闭虚化")] {
+            await vm.sendChat(action)
+            check(vm.project == authored && vm.pendingStudioReview == nil && vm.history.undoStack.count == 1 &&
+                  vm.chatMessages.last?.text.contains(detail) == true,"unsupported optical combination refuses atomically: " + action)
+        }
+        var stereo = original
+        try StereoEdit.set(baselineMM:64,convergenceM:10,layout:.pair,swapEyes:false).apply(to:&stereo)
+        let vm2 = AppModel(); vm2.project = stereo
+        await vm2.sendChat(prompt)
+        check(vm2.project == stereo && vm2.pendingStudioReview == nil && !vm2.history.canUndo &&
+              vm2.chatMessages.last?.text.contains("左右眼模式必须关闭虚化") == true,
+              "setting Gaussian after enabling stereo also refuses")
+        var unsupported = authored
+        do {
+            try FilmExposure(angle:90,samples:4,grain:0).apply(to:&unsupported)
+            check(false,"direct shutter editor admitted masked Gaussian")
+        } catch CompositeMaskGraph.Problem.depth { check(unsupported == authored,"native shutter rejection preserves all state") }
+        do {
+            try PhotographicDepthEdit.apply(.lens(focalMM:50,fNumber:4,sensorMM:36),in:&unsupported)
+            check(false,"direct photographic editor admitted masked Gaussian")
+        } catch CompositeMaskGraph.Problem.depth { check(unsupported == authored,"native lens rejection preserves all state") }
+
+        var agent = AnimationAgent.Stage(project:original,goal:request,at:0)
+        let inspect = try StudioToolCall(id:"optics",name:"inspect_project",arguments:["kind":"scene","page":1])
+        _ = agent.read(inspect)
+        var pages = 1, n = 1
+        while n <= pages {
+            let describe = try StudioToolCall(id:"optic-tool\(n)",name:"describe_tool",arguments:["id":"multiplane","page":n])
+            let receipt = agent.read(describe)
+            _ = try StudioToolSession.Exchange(call:describe,output:receipt)
+            pages = min(6,receipt["pages"] as? Int ?? 1)
+            n += 1
+        }
+        let apply = try StudioToolCall(id:"optic-edit",name:"apply_edit",arguments:[
+            "action_json":#"{"preset":"multiplane","shape":"aperture","value":12}"#])
+        if let plan = agent.prepare(apply) {
+            let edited = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0)
+            let result = agent.receive(edited,requested:plan)
+            let observed = agent.read(inspect)["multiplane"] as? [String:Any]
+            let done = try StudioToolCall(id:"optic-done",name:"finish_task",arguments:[
+                "outcome":"complete","note":"核对传统景深、未设置摄影光圈"])
+            check(result["ok"] as? Bool == true && observed?["legacy_blur"] as? Double == 12 &&
+                  observed?["photographic"] as? Bool == false && agent.read(done)["completed"] as? Bool == true &&
+                  agent.sealed()?.editedProject == authored,"Agent configures and verifies same native optics without export")
+        } else { check(false,"Agent was unable to use explicit multiplane contract") }
+        vm.undo()
+        check(vm.project == original && !vm.history.canUndo,"original sharp artwork when undoing Gaussian setup")
+        if failures.count == failed { print("PASS mono Gaussian matte: \(total-start) exact checks, actual chat and Agent + serialized optics and refusal.") }
     }
 }

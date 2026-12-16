@@ -622,8 +622,8 @@ enum StudioDirector: String, CaseIterable {
                 try PortableMedia.detach(in:&draft,slot:slot)
             }
         } catch {
-            if self == .stereo, error is CompositeMaskGraph.Problem {
-                return (t,"bad stereo_set: " + error.localizedDescription)
+            if [.stereo,.shutter].contains(self), error is CompositeMaskGraph.Problem {
+                return (t,"bad " + rawValue + ": " + error.localizedDescription)
             }
             return (t,"bad " + rawValue)
         }

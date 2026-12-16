@@ -16,6 +16,7 @@ struct SceneReferencesView: View {
     @State private var rigTrackEditor: LinkedScene?
     @State private var rigLayerEditor: LinkedScene?
     @State private var rigStepEditor: LinkedScene?
+    @State private var rigPointEditor: LinkedScene?
     @State private var shots: LinkedScene?
     @State private var editingLight = false
     @State private var pendingLocal: LocalChange?
@@ -76,6 +77,7 @@ struct SceneReferencesView: View {
         .sheet(item:$rigTrackEditor) { link in LiveRigTracksSheet(wrapper:link.groupID).environmentObject(vm) }
         .sheet(item:$rigLayerEditor) { link in LiveRigTracksSheet(wrapper:link.groupID,layerTracks:true).environmentObject(vm) }
         .sheet(item:$rigStepEditor) { link in LiveRigDiscreteSheet(wrapper:link.groupID).environmentObject(vm) }
+        .sheet(item:$rigPointEditor) { link in LiveRigPointSheet(wrapper:link.groupID).environmentObject(vm) }
         .sheet(item:$shots) { link in PlateEditingSheet(link:link).environmentObject(vm) }
         .sheet(isPresented:$editingLight) { PlateEditingSheet(link:nil).environmentObject(vm) }
         .onDisappear { stop() }
@@ -139,6 +141,8 @@ struct SceneReferencesView: View {
                         .accessibilityIdentifier("references.liveRig.layerTracks")
                     Button("编辑实例显隐与换画") { rigStepEditor = link }
                         .accessibilityIdentifier("references.liveRig.stepTracks")
+                    Button("编辑实例锚点偏移") { rigPointEditor = link }
+                        .accessibilityIdentifier("references.liveRig.pointOffsets")
                     Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
                 }
                 .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
@@ -626,6 +630,120 @@ private struct LiveRigTracksSheet: View {
             start = vm.revision; problem = ""
             return true
         } catch { problem = error.localizedDescription; return false }
+    }
+}
+
+/// A rest-anchor lease edits only the selected live instance. Source artwork
+/// remains read-only even when the referenced poses have editable point keys.
+private struct LiveRigPointSheet: View {
+    @EnvironmentObject private var vm:AppModel
+    @Environment(\.dismiss) private var dismiss
+    let wrapper:UUID
+    @State private var source:UUID?
+    @State private var shape:Int?
+    @State private var point:PointRef?
+    @State private var choices = [ArtPoint]()
+    @State private var x = "0"
+    @State private var y = "0"
+    @State private var problem = ""
+    @State private var epoch:UUID?
+    @State private var revision = 0
+    @State private var confirmFollow = false
+
+    private var layers:[Layer] {
+        guard let link = vm.project.liveRigReferences.first(where: { $0.groupID == wrapper }) else { return [] }
+        return vm.project.sortedLayers.filter { link.layers[$0.id] != nil && LinkedScenes.canEditLiveRigPoints($0) }
+    }
+    private var shapes:[Int] { Set(choices.map { $0.ref.shape }).sorted() }
+    private var anchors:[ArtPoint] { choices.filter { $0.ref.shape == shape } }
+    private var current:Vec2? {
+        guard let source, let point else { return nil }
+        return LinkedScenes.liveRigPointOffset(wrapper,sourceLayer:source,point:point,in:vm.project)
+    }
+
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if layers.isEmpty { Text("这个角色没有可单独修改的普通矢量层。") }
+                    else {
+                        Picker("来源矢量层",selection:$source) {
+                            ForEach(layers) { row in
+                                let name = layers.filter { $0.name == row.name }.count > 1 ?
+                                    row.name + " · " + row.id.uuidString.prefix(8) : row.name
+                                Text(name).tag(Optional(row.id))
+                            }
+                        }
+                        if shapes.isEmpty { Text("这个图层没有可唯一定位的锚点。") }
+                        else {
+                            Picker("形状",selection:$shape) {
+                                ForEach(shapes,id:\.self) { n in Text("形状 \(n+1)").tag(Optional(n)) }
+                            }
+                            Picker("来源锚点",selection:$point) {
+                                ForEach(anchors,id:\.ref) { anchor in
+                                    Text("节点 \(anchor.ref.command) · \(anchor.position.x.formatted()), \(anchor.position.y.formatted())")
+                                        .tag(Optional(anchor.ref))
+                                }
+                            }
+                            TextField("水平偏移（像素）",text:$x).keyboardType(.numbersAndPunctuation)
+                            TextField("垂直偏移（像素）",text:$y).keyboardType(.numbersAndPunctuation)
+                            Button("应用实例偏移") { applyOffset() }.disabled(point == nil)
+                                .accessibilityIdentifier("references.liveRig.pointApply")
+                            if current != nil {
+                                Button("此锚点恢复跟随",role:.destructive) { confirmFollow = true }
+                                    .accessibilityIdentifier("references.liveRig.pointFollow")
+                            }
+                        }
+                    }
+                } header: {
+                    Text(vm.project.layer(wrapper)?.name ?? "实时角色实例")
+                } footer: {
+                    Text("只移动此实例的锚点。偏移随来源点动画保留，不移动控制柄或改动原画。若原轮廓变化后无法唯一匹配，先恢复跟随，再编辑来源。")
+                }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
+            }
+            .navigationTitle("实例锚点偏移")
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .onAppear {
+                epoch = vm.documentEpoch; revision = vm.revision
+                source = layers.first?.id; selectLayer()
+            }
+            .onChange(of:source) { _,_ in selectLayer() }
+            .onChange(of:shape) { _,_ in point = anchors.first?.ref; readOffset() }
+            .onChange(of:point) { _,_ in readOffset() }
+            .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
+            .confirmationDialog("移除此实例选中锚点的偏移？",isPresented:$confirmFollow) {
+                Button("恢复跟随",role:.destructive) { if let point { apply(.followSource(point:point)) } }
+                Button("取消",role:.cancel) {}
+            }
+        }
+    }
+
+    private func selectLayer() {
+        choices = source.flatMap { vm.project.layer($0) }.map(LinkedScenes.editableLiveRigPoints) ?? []
+        shape = shapes.first; point = anchors.first?.ref; readOffset()
+    }
+
+    private func readOffset() {
+        x = String(current?.x ?? 0); y = String(current?.y ?? 0)
+    }
+
+    private func applyOffset() {
+        func number(_ s:String) -> Double? { Double(s.replacingOccurrences(of:",",with:".")) }
+        guard let point, let dx = number(x), let dy = number(y) else {
+            problem = "请选择锚点，并输入有效的像素偏移。"; return
+        }
+        apply(.offset(point:point,delta:Vec2(dx,dy)))
+    }
+
+    private func apply(_ edit:LinkedScenes.LiveRigPointEdit) {
+        guard let source, let epoch else { return }
+        do {
+            try vm.editLocalReference(.rigPoint(wrapper,sourceLayer:source,edit:edit),epoch:epoch,revision:revision)
+            revision = vm.revision; problem = ""; readOffset()
+        } catch { problem = error.localizedDescription }
     }
 }
 

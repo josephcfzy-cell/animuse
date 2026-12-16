@@ -21,7 +21,8 @@ enum PhotographicDepthEdit {
             }
         }
     }
-    static func apply(_ edit:Edit,in p:inout Project) throws {
+    static func apply(_ edit:Edit,in project:inout Project) throws {
+        var p = project
         switch edit {
         case let .lens(focal,aperture,sensor):
             let optical=PhotographicDefocus(focalMM:focal,fNumber:aperture,sensorMM:sensor, iris:p.camera.multiplane?.photoDefocus?.iris,irisStops:p.camera.multiplane?.photoDefocus?.irisStops)
@@ -67,5 +68,11 @@ enum PhotographicDepthEdit {
         case .legacy:
             p.camera.multiplane?.photoDefocus=nil
         }
+        if !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+            // The same capability check applies to the native inspector as
+            // to model proposals. An unsupported lens must not be stored.
+            try GroupCompositeEdit.validate(p)
+        }
+        project = p
     }
 }

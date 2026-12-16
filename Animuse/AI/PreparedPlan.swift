@@ -134,6 +134,8 @@ struct PreparedPlan {
         case "bad link_rig_visibility_key","bad link_rig_visibility_follow","bad link_rig_drawing_key","bad link_rig_drawing_follow",
              "bad link_rig_visibility_delete","bad link_rig_drawing_delete":
             guidance = "请指定唯一的实例、原层和直接子稿，不能使用复制层或下标。 " + StudioWorkspace.rigStepHelp
+        case "bad link_rig_point_offset","bad link_rig_point_follow":
+            guidance = "请选择唯一实例与原矢量层中的现有锚点。当前节点、绑定或拓扑不能安全编辑时不写入。 " + StudioWorkspace.rigPointHelp
         case "bad link_live_rig":
             guidance = "请指定唯一的顶层角色组或它的 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个实例。 " + StudioWorkspace.rigCommandHelp
         case "bad link_place","bad link_local":
@@ -216,8 +218,9 @@ struct PreparedPlan {
             guidance = "请从「检查曲线变形」核对绑定轴、控制点和从 0 开始的编号。删除帧需给出准确时间。"
         case "bad patch_create", "bad patch_adjust", "bad patch_remove":
             guidance = "请从「检查关节补片」核对图层、骨骼与半径。源层需为未遮罩、无特效的不透明本地矢量画稿。"
-        case let failure? where failure.hasPrefix("bad stereo_set: "):
-            guidance = String(failure.dropFirst("bad stereo_set: ".count))
+        case let failure? where ["bad stereo_set: ", "bad shutter_set: ", "bad depth_lens: ", "bad depth_legacy: ", "bad lens: "].contains(where:failure.hasPrefix):
+            let prefixes = ["bad stereo_set: ", "bad shutter_set: ", "bad depth_lens: ", "bad depth_legacy: ", "bad lens: "]
+            guidance = String(failure.dropFirst(prefixes.first(where:failure.hasPrefix)?.count ?? 0))
         case "bad shutter_set", "bad stereo_set", "bad stereo_clear":
             guidance = "请先发送「检查摄影设置」核对快门参数与立体布局。"
         case "bad media_detach":

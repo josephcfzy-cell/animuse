@@ -439,20 +439,21 @@ extension StudioActions {
 
     static func plane(_ a: ActionSpec, in p: inout Project) -> String {
         guard a.start == 0 else { return "bad static setting" }
+        var draft = p
         var lens = p.camera.multiplane ?? MultiplaneCamera()
         if a.preset == "plane_depth" {
             guard let l = layer(a.target, in: p), let i = p.layerIndex(l.id) else { return "no unique layer" }
             if a.shape == "inherit", a.value == 0 {
-                p.layers[i].planeDistance = nil
+                draft.layers[i].planeDistance = nil
             } else if a.shape.isEmpty, MultiplaneCamera.range.contains(a.value) {
-                p.layers[i].planeDistance = a.value
+                draft.layers[i].planeDistance = a.value
             } else { return "bad plane depth" }
             lens.enabled = true
         } else if !a.target.isEmpty {
             guard a.value == 0, let folder = layer(a.target,in:p),
                   ChildPlaneOrder.editable(folder,in:p), let index = p.layerIndex(folder.id),
                   a.shape == "inherit" || ChildPlaneOrder(rawValue:a.shape) != nil else { return "bad child order" }
-            p.layers[index].childPlaneOrder = ChildPlaneOrder(rawValue:a.shape)
+            draft.layers[index].childPlaneOrder = ChildPlaneOrder(rawValue:a.shape)
             lens.enabled = true
         } else {
             lens.enabled = true
@@ -466,7 +467,10 @@ extension StudioActions {
             default: return "bad lens"
             }
         }
-        p.camera.multiplane = lens
+        draft.camera.multiplane = lens
+        do { try GroupCompositeEdit.validate(draft) }
+        catch { return "bad lens: " + error.localizedDescription }
+        p = draft
         return a.preset == "plane_depth" ? "plane depth" : "multiplane \(a.shape)"
     }
 

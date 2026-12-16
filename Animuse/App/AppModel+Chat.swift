@@ -192,11 +192,12 @@ extension AppModel {
         // This small readout belongs in the conversation and must not open a
         // modal or fall through to film, file or cloud routing.
         let stepInspection = DirectorRequest.explicitAgentGoal(text) ?? text
-        if StudioWorkspaceReadback.isStepInspection(stepInspection) {
+        let pointInspection = stepInspection.hasPrefix(StudioWorkspaceReadback.pointInspectionCommand)
+        if pointInspection || StudioWorkspaceReadback.isStepInspection(stepInspection) {
             answered = true
             let request = StudioDiscovery.localPlan(stepInspection)
             let reply = request?.actions.first.map { StudioDiscovery.answer($0,in:project,at:playhead) } ??
-                request?.reply ?? StudioWorkspaceReadback.stepInspectionHelp
+                request?.reply ?? (pointInspection ? StudioWorkspaceReadback.pointInspectionHelp : StudioWorkspaceReadback.stepInspectionHelp)
             if inChat { assistantNote(reply) } else { showToast(reply) }
             return
         }

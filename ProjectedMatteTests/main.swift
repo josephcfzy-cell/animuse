@@ -72,7 +72,8 @@ for pinhole in [false,true] {
     }
     var highAperture = freeze
     highAperture.camera.multiplane?.aperture = 1
-    try reject(highAperture,"aperture rejected")
+    let highPlan = try CompositeMaskGraph.plan(highAperture)
+    prove(highPlan.usesGaussianMatte,"legacy Gaussian is accepted in mono")
     var withStereo = freeze
     try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&withStereo)
     let sourceOpacity = withStereo.layer(s.cover)?.anim.opacity
@@ -103,7 +104,9 @@ for pinhole in [false,true] {
         prove(withExpansion == copy,"expansion refuses atomically")
     }
     MultiplaneEdit.aperture(6).apply(to:&s.project,at:0)
-    prove(s.project == freeze,"unavailable camera edit cannot leave unsavable scene")
+    let admitted = try CompositeMaskGraph.plan(s.project)
+    prove(admitted.usesGaussianMatte,
+          "compatible Gaussian setting remains in the document")
     let lensPose = Pose(project:s.project,time:0.5)
     if pinhole {
         prove(lensPose.perspectiveLayer(at:Vec2(96,64),in:s.project) != s.cover,
@@ -111,3 +114,135 @@ for pinhole in [false,true] {
     }
 }
 print("PASS \(checks) real source checks: \(projected) projected-sheet coordinate samples, \(verifiedPixels) alpha-oracle samples, peak \(geometryPeak)px homogeneous precision. iOS Metal not run.")
+
+// Checked against an analytic screen rectangle, not a texture from the
+// same sampler. CPU convolution exercises the support and placement; MPS
+// kernel behavior is separately checked by the registered Apple fixture.
+var blurChecks = 0, peakBlurError = 0.0, leastExteriorSpill = Double.infinity
+for pinhole in [false,true] {
+    let shot = try GaussianMatteFixture.make(pinhole:pinhole)
+    let scene = try ProjectFile.decode(JSONEncoder().encode(shot.project))
+    let plan = try CompositeMaskGraph.plan(scene)
+    prove(plan.usesGaussianMatte && plan.order.count == 2,"Gaussian stages retained after reopen")
+    let order = scene.renderOrder, spans = try GroupCompositeEdit.spans(scene,order:order)
+    let width = GaussianMatteFixture.width, height = GaussianMatteFixture.height
+    let nearSource = scene.layers.first(where:{ $0.name == "画面外的深度蒙版" })!
+    let farSource = scene.layers.first(where:{ $0.name == "画面内的深度蒙版" })!
+    let middle = scene.layers.first(where:{ $0.name == "中间接收层" })!
+    let cover = scene.layer(shot.cover)!
+    // Selection bounds have a deliberate one-world-pixel gutter.
+    // The optical oracle must use the authored shape, not that UI gutter.
+    let fillBounds = Dictionary(uniqueKeysWithValues:[nearSource,farSource,middle,cover].map { l in
+        let commands = l.art!.shapes[0].commands
+        let points = commands.compactMap { command -> Vec2? in
+            switch command {
+            case .move(let p), .line(let p): return p
+            case .close: return nil
+            default: fatalError("Gaussian fixture must remain a straight rectangle")
+            }
+        }
+        precondition(points.count == 4)
+        return (l.id,Rect.bounding(points:points))
+    })
+    var firstFrame = [Double]()
+    for f in [0,12,6,0] {
+        let t = scene.frameClock.seconds(f)
+        let pose = Pose(project:scene,time:t), depth = pose.depthPlanes!
+        let stack = DepthPlanes.Stack(depth:depth,order:order,spans:spans)
+        let coverBand = depth.band(stack.sheets.first(where:{ $0.id == cover.id })!,pixelScale:1)
+        let required = stack.sheets.map{ depth.band($0,pixelScale:1).padding }.max()!
+        let pad = required > 0 ? DepthOverscan.allocation(for:required) : 0
+        let aw = width+2*pad, ah = height+2*pad
+        prove(pad >= coverBand.padding && DepthOverscan.offset(atlasWidth:aw,atlasHeight:ah,
+            viewWidth:Double(width),viewHeight:Double(height)) == Vec2(Double(pad),Double(pad)),
+            "same pixel center after padding, not a screen zoom")
+        prove(DepthOverscan.offset(atlasWidth:aw,atlasHeight:ah,viewWidth:Double(aw),viewHeight:Double(ah)) == .zero,
+              "padded Gaussian sheet uses the entire sharp atlas")
+        prove(DepthOverscan.offset(atlasWidth:aw,atlasHeight:ah-1,viewWidth:Double(width),viewHeight:Double(height)) == nil,
+              "mismatched or cropped surface must not sample")
+        func inside(_ l:Layer,_ x:Int,_ y:Int) -> Bool {
+            let screen = Vec2(Double(x)+0.5,Double(y)+0.5)
+            let q:Vec2
+            if let h = depth[l.id]?.pinhole {
+                guard let w = h.unproject(screen) else { return false }
+                q = w
+            } else { q = screen }
+            return fillBounds[l.id]!.contains(pose.layerTransform[l.id]!.inverted.apply(q))
+        }
+        let y = 64
+        let atlas:(Int) -> Double = { index in
+            let x = index-pad
+            let parts:Double = inside(nearSource,x,y) || inside(farSource,x,y) ? 0.8 : 0
+            return parts*0.75*(inside(middle,x,y) ? 0.7 : 0)*0.8*(inside(cover,x,y) ? 0.8 : 0)*0.9
+        }
+        let oracle:(Int) -> Double = { x in
+            let p = Vec2(Double(x)+0.5,Double(y)+0.5)
+            return GaussianMatteFixture.exterior.contains(p) || GaussianMatteFixture.interior.contains(p) ?
+                GaussianMatteFixture.alpha : 0
+        }
+        let radius = coverBand.padding, sigma = coverBand.sigma
+        let taps = (-radius...radius).map { d in sigma == 0 ? 1 : exp(-Double(d*d)/(2*sigma*sigma)) }
+        let norm = taps.reduce(0,+)
+        var signals = [Double]()
+        for x in 0..<width {
+            var expected = 0.0, observed = 0.0, cropped = 0.0
+            for (i,w) in taps.enumerated() {
+                let j = x+i-radius
+                let sample = atlas(j+pad)
+                expected += oracle(j)*w
+                observed += sample*w
+                if (0..<width).contains(j) { cropped += sample*w }
+            }
+            let error = abs(expected-observed)/norm
+            peakBlurError = max(peakBlurError,error); blurChecks += 1
+            precondition(error < 1e-12,"pinhole=\(pinhole) f=\(f) x=\(x) pad=\(pad) sigma=\(sigma) expected=\(expected/norm) actual=\(observed/norm); alpha=\(GaussianMatteFixture.alpha); expected interior=\(oracle(70)) actual interior=\(atlas(70+pad)); exterior=\(atlas(-10+pad)); cover plane=\(depth[cover.id]!.distance), near=\(depth[nearSource.id]!.distance), far=\(depth[farSource.id]!.distance), zoom=\(pose.camera.zoom), center=\(pose.camera.center)")
+            signals.append(observed/norm)
+            if x == 1 && f == 12 {
+                let spill = (observed-cropped)/norm
+                leastExteriorSpill = min(leastExteriorSpill,spill)
+                prove(spill > 0.04,"offscreen treatment matters, not an accidental visual crop")
+            }
+        }
+        if f == 0 {
+            if firstFrame.isEmpty { firstFrame = signals }
+            else { prove(signals == firstFrame,"focus seek restores exact initial padded sampling") }
+            prove(signals[1] == 0,"no sharp source drawing bleeds inside")
+        }
+        if f == 12 {
+            prove(sigma > 20 && signals[1] > 0.04,"focus rack executes native defocus math")
+        }
+    }
+}
+print("PASS \(checks) source state checks cumulative, \(blurChecks) Gaussian overscan pulse samples, max oracle error \(peakBlurError), smallest offscreen contribution \(leastExteriorSpill). MPS/Metal unrun.")
+
+
+if let root = ProcessInfo.processInfo.environment["ANIMUSE_GAUSSIAN_EVIDENCE"] {
+    let out = URL(fileURLWithPath:root,isDirectory:true)
+    try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
+    for (label,pinhole) in [("parallel",false),("pinhole",true)] {
+        let fixture = try GaussianMatteFixture.make(pinhole:pinhole)
+        try ProjectPack.save(fixture.project,audioURL:nil,
+            to:out.appendingPathComponent(label+".animuse-pack"))
+        try StandaloneSVG.check(fixture.project)
+        for exact in [false,true] {
+            prove(HTMExport.encode(project:fixture.project,audio:nil,options:.init(everySourceFrame:exact)).isEmpty,
+                  "HTML fails closed for unreproduced alpha overscan")
+        }
+        for (kind,project) in [("deep",fixture.project),("equiv",fixture.equivalent),("cropped",fixture.clipped)] {
+            try StandaloneSVG.check(project)
+            for frame in [0,6,12] {
+                let time = project.frameClock.seconds(frame)
+                let f = try StandaloneSVG.encode(project,time:time)
+                try f.write(to:out.appendingPathComponent("\(label)-\(kind)-\(frame).svg"))
+            }
+        }
+        let sequence = FrameDeliveryRecipe(format:.svg,sequence:true,from:0,through:12)
+        let batch = out.appendingPathComponent(label+"-frames.zip")
+        let exported = try sequence.write(project:fixture.project,playhead:0,to:batch,prepare:{ _ in
+            fatalError("pure vectors unexpectedly prepared raster")
+        },render:{ _,_,_,_ in fatalError("pure vectors unexpectedly rendered raster") },progress:{ _ in })
+        prove(exported == 13 && FileManager.default.fileExists(atPath:batch.path),
+              "deep Gaussian SVG frames publish as an exact source-clock archive")
+    }
+    print("PASS Gaussian still, sequence, editable pack and explicit HTML refusal")
+}

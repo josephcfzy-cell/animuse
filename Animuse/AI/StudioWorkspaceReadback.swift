@@ -126,6 +126,62 @@ enum StudioWorkspaceReadback {
         }
     }
 
+    static let pointInspectionCommand = "检查角色引用节点"
+    static let pointInspectionExample = "检查角色引用节点 《分身》 原层《围巾》 形状0 锚点1 第24帧"
+    static let pointInspectionHelp = "请发送「" + pointInspectionExample + "」。帧号可省略；偏移是图层局部坐标，不是屏幕位置。"
+
+    struct PointInspection {
+        let wrapper:String, original:String
+        let point:PointRef
+        let frame:Int?
+
+        init?(_ text:String) {
+            let literal = #"《([^《》/\\;；\n\r]{1,160})》"#
+            guard text.utf8.count <= 512, let m = StudioPhrases.match(
+                StudioWorkspaceReadback.pointInspectionCommand + #"\s+"# + literal +
+                #"\s+原(?:图)?层\s*"# + literal +
+                #"\s+形状\s*([0-9]{1,4})\s+锚点\s*([0-9]{1,4})(?:\s+第([0-9]{1,7})帧)?"#,text),
+                StudioSuite.validName(m[1]), StudioSuite.validName(m[2]),
+                let a = Double(m[3]), let b = Double(m[4]), let point = StudioWorkspace.rigPoint(a,b)
+            else { return nil }
+            wrapper=m[1]; original=m[2]; self.point=point; frame=Int(m[5])
+        }
+
+        func report(in p:Project,at time:Double) -> String {
+            let sampled=frame.map(p.frameClock.seconds) ?? time
+            guard frame.map({ f in p.frameClock.count(seconds:p.duration).map { (0..<$0).contains(f) } ?? false }) != false,
+                  (0...p.duration).contains(sampled) else { return "帧号超出当前工程。" }
+            guard let info = RigPointSample(wrapper:wrapper,original:original,point:point,time:sampled,in:p)
+            else { return "找不到该实例中能安全识别的原始矢量锚点。请核对图层绑定、形状与命令编号；重名可在本机填 UUID。" }
+            func xy(_ q:Vec2) -> String { String(format:"(%.3f, %.3f)",q.x,q.y) }
+            let state = info.offset.map { "私有偏移 " + xy($0) } ?? "跟随来源（无私有偏移）"
+            return "「\(StudioDiscovery.label(info.ownerName))」 · 原层「\(StudioDiscovery.label(info.sourceName))」 · 形状 \(point.shape) 锚点命令 \(point.command) · \(state)\n" +
+                "来源 \(xy(info.source))，实例 \(xy(info.instance))。这是变形和投影前的图层局部坐标。"
+        }
+    }
+
+    /// Only one explicitly addressed node; no other geometry or file data.
+    struct RigPointSample {
+        let wrapperID:UUID, sourceID:UUID
+        let ownerName:String, sourceName:String
+        let offset:Vec2?, source:Vec2, instance:Vec2
+
+        init?(wrapper:String,original:String,point:PointRef,time:Double,in p:Project) {
+            guard let link = StudioActions.exactLiveRig(wrapper,in:p), let owner = p.layer(link.groupID),
+                  let id = StudioActions.exactLiveRigSourceLayer(original,of:link,in:p),
+                  let original = p.layer(id), LinkedScenes.canEditLiveRigPoints(original),
+                  let copy = p.layer(link.layers[id]), copy.kind == .vector,
+                  let srcArt = original.vectorArt(at:time,samplingPaint:false),
+                  let dstArt = copy.vectorArt(at:time,samplingPaint:false),
+                  let q = PointEditing.points(in:srcArt).first(where:{ $0.ref == point })?.position,
+                  let r = PointEditing.points(in:dstArt).first(where:{ $0.ref == point })?.position
+            else { return nil }
+            wrapperID=link.groupID; sourceID=id; ownerName=owner.name; sourceName=original.name
+            offset=LinkedScenes.liveRigPointOffset(link.groupID,sourceLayer:id,point:point,in:p)
+            source=q; instance=r
+        }
+    }
+
     static func answer(_ a:ActionSpec,in p:Project,at time:Double) -> String? {
         switch a.shape {
         case "bone_labels":
@@ -141,6 +197,8 @@ enum StudioWorkspaceReadback {
         case "isolation":
             let all = p.layers.filter { $0.kind == .group && $0.stageLane == nil }
             return (["文件夹 \(all.count) 个，显示前 64 个 · \(time)s"] + all.prefix(64).map { group($0,at:time) + " · " + GroupCompositeEdit.depthSummary(for:$0.id,in:p) }).joined(separator:"\n")
+        case "rig_point":
+            return PointInspection(a.target)?.report(in:p,at:time) ?? pointInspectionHelp
         case "rig_steps":
             return StepInspection(a.target)?.report(in:p,at:time) ?? stepInspectionHelp
         case "references":

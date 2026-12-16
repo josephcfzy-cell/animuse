@@ -12,6 +12,7 @@ struct StandaloneSVG {
     private let mattePlan: CompositeMaskGraph.Plan
     private var sequence = 0
     private var stencilBytesRemaining = 64 * 1024 * 1024
+    private var matteMargin = 0
 
     private var projectedCommandsRemaining = 240_000
     private var projectedFieldsRemaining = 8_192
@@ -114,6 +115,17 @@ struct StandaloneSVG {
                 spans = try GroupCompositeEdit.spans(p, order:order)
             }
         }
+        let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
+        if mattePlan.usesGaussianMatte, let layout, let depth = pose.depthPlanes {
+            let maxPadding = layout.sheets.map { depth.band($0,pixelScale:max(0.01,pose.camera.zoom)).padding }.max() ?? 0
+            matteMargin = maxPadding > 0 ? DepthOverscan.allocation(for:maxPadding) : 0
+            let paddedWidth = p.canvasWidth + Double(2*matteMargin), paddedHeight = p.canvasHeight + Double(2*matteMargin)
+            let surfaces = Double(mattePlan.order.count + 2)
+            guard (1...16_384).contains(paddedWidth), (1...16_384).contains(paddedHeight),
+                  paddedWidth*paddedHeight*surfaces*4 <= 192*1024*1024 else {
+                throw FrameDeliveryProblem.unsupported("扩边蒙版大于 192 MiB；请降低画幅或减少来源")
+            }
+        }
         for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
         for id in mattePlan.order {
             let value = try compositeSource(id,plan:mattePlan,order:order,spans:spans)
@@ -125,7 +137,6 @@ struct StandaloneSVG {
         }
         let starts = Dictionary(grouping:spans.indices, by:{ spans[$0].range.lowerBound })
         let ends = Dictionary(grouping:spans.indices, by:{ spans[$0].range.upperBound })
-        let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
         let contexts = layout?.mixed ?? []
         var open = [Int:String](), close = Set<Int>()
         if let layout, let depth = pose.depthPlanes {
@@ -265,7 +276,7 @@ struct StandaloneSVG {
         if !entries.isEmpty {
             guard entries.count <= MaskStencil.limit else { throw MaskStackEdit.Problem.settings }
             let project = pose.project
-            var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight)
+            var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight, margin:matteMargin)
             for (j, entry) in entries.enumerated() {
                 let mid = entry.source
                 let name = id + "Stencil" + String(j)

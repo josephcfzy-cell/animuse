@@ -422,7 +422,12 @@ extension StudioCraft {
             }
         } catch SmartDialError.paintAddress {
             return (t,bad + ": " + SmartDialError.paintAddress.localizedDescription)
-        } catch { return (t,bad) }
+        } catch {
+            if [.lens,.legacy].contains(self), error is CompositeMaskGraph.Problem {
+                return (t,bad + ": " + error.localizedDescription)
+            }
+            return (t,bad)
+        }
         guard draft != p else { return (t,"bad unchanged edit") }
         p = draft
         // Never let the old playhead re-extend a shortened timeline.

@@ -18,11 +18,13 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     case rigVisibilityDelete = "link_rig_visibility_delete"
     case rigDrawingKey = "link_rig_drawing_key", rigDrawingFollow = "link_rig_drawing_follow"
     case rigDrawingDelete = "link_rig_drawing_delete"
+    case rigPointOffset = "link_rig_point_offset", rigPointFollow = "link_rig_point_follow"
     case segment = "render_checkpoint", whole = "render_checkpoint_clear"
 
     var alwaysReviewsLiveRig: Bool {
         [.rig,.rigBoneKey,.rigBoneFollow,.rigLayerKey,.rigLayerFollow,.rigVisibilityKey,
-         .rigVisibilityFollow,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete].contains(self)
+         .rigVisibilityFollow,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete,
+         .rigPointOffset,.rigPointFollow].contains(self)
     }
 
     enum RigStepKind: String {
@@ -35,6 +37,13 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete: return .drawing
         default: return nil
         }
+    }
+
+    var isRigPointEdit: Bool { self == .rigPointOffset || self == .rigPointFollow }
+
+    static func rigPoint(_ shape:Double, _ command:Double) -> PointRef? {
+        guard StudioSuite.integer(shape,0...4095), StudioSuite.integer(command,0...4095) else { return nil }
+        return PointRef(shape:Int(shape),command:Int(command),role:.anchor)
     }
 
     var hasRigStepFrame: Bool {
@@ -69,6 +78,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigDrawingKey: return "角色引用换画键"
         case .rigDrawingFollow: return "角色引用换画恢复跟随"
         case .rigDrawingDelete: return "角色引用换画删键"
+        case .rigPointOffset: return "角色引用节点偏移"
+        case .rigPointFollow: return "角色引用节点恢复跟随"
         case .segment: return "分段恢复"
         case .whole: return "清除分段恢复"
         }
@@ -102,6 +113,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigDrawingKey: return "Explicit 角色引用换画键 only. target is the exact live instance wrapper; switchTo is its original Switch layer; text is the exact direct source child, never an index or a materialized copy. Unique names or UUIDs. from is a zero-based absolute frame. Select this instance's drawing as a step without changing the source, siblings or shape artwork. Always requires review."
         case .rigDrawingFollow: return "Explicit 角色引用换画恢复跟随 only. target is the exact live instance wrapper; switchTo its original Switch layer. Unique names or UUIDs. Clear that private drawing sequence and resume the source. Never change other channels or instances. Always requires review."
         case .rigDrawingDelete: return "Explicit 角色引用换画删键 only. exact instance target, original Switch layer switchTo, from zero-based absolute frame of the existing private key. Delete only that key, never a source drawing; removing the last resumes source inheritance. Always requires review."
+        case .rigPointOffset: return "Explicit 角色引用节点偏移 only. target exact live instance wrapper; switchTo exact original vector layer, not its copy. to and value are explicitly requested zero-based source shape and anchor command indices, respectively. x and y are the static layer-local XY offset in pixels (each −4096...4096), not a canvas coordinate, delta from a prior offset or keyframe. Changes only that instance; inherited shape animation remains. Requires review and matching native anchor readback."
+        case .rigPointFollow: return "Explicit 角色引用节点恢复跟随 only. target exact live instance wrapper; switchTo its original vector layer. to and value are zero-based source shape and anchor command indices. Remove only that anchor's existing local offset. Do not alter the source, other anchors or instances. Requires review and matching native anchor readback."
         case .segment: return "target project, value integer checkpoint duration in seconds 1..600. Save a recovery recipe only. Does not queue, render, overwrite or export."
         case .whole: return "target project, only on 清除分段恢复. Clear checkpoint recipe only, not queue files, media or completed frames."
         }
@@ -111,6 +124,8 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         switch self {
         case .group: return [.from,.opacity]
         case .rigBoneKey,.rigLayerKey: return [.from,.value]
+        case .rigPointOffset: return [.to,.value,.x,.y]
+        case .rigPointFollow: return [.to,.value]
         case .rigVisibilityKey,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingDelete: return [.from]
         case .iris: return [.value,.rotate,.scaleX]
         case .place: return [.from,.x,.y,.scaleX,.rotate,.opacity]
@@ -145,6 +160,12 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return p.layers.contains { $0.production != nil } ? nil : "needs_artist_metadata"
         case .place,.local: return p.linkedSceneList.isEmpty ? "needs_existing_local_reference" : nil
         case .rigBoneKey,.rigLayerKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
+        case .rigPointOffset:
+            return p.liveRigReferences.contains { link in
+                link.layers.keys.contains { p.layer($0).map(LinkedScenes.canEditLiveRigPoints) == true }
+            } ? nil : "needs_live_rig_source_vector"
+        case .rigPointFollow:
+            return p.liveRigReferences.contains { !$0.rigPointOverrideList.isEmpty } ? nil : "needs_live_rig_source_anchor_override"
         case .rigVisibilityKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
         case .rigVisibilityFollow,.rigVisibilityDelete: return p.liveRigReferences.contains { !$0.rigVisibilityChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_visibility_override"
@@ -228,6 +249,14 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             if self == .rigDrawingKey {
                 guard StudioSuite.validName(a.text) else { return false }
                 c.text = a.text
+            }
+        case .rigPointOffset,.rigPointFollow:
+            guard StudioSuite.validName(a.switchTo), Self.rigPoint(a.to,a.value) != nil else { return false }
+            c.switchTo=a.switchTo; c.to=a.to; c.value=a.value
+            if self == .rigPointOffset {
+                guard a.x.isFinite, a.y.isFinite, LinkedScenes.liveRigPointRange.contains(a.x), LinkedScenes.liveRigPointRange.contains(a.y),
+                      a.x != 0 || a.y != 0 else { return false }
+                c.x=a.x; c.y=a.y
             }
         case .pass,.local: break
         case .rig:
@@ -412,6 +441,24 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                     try draft.editRigReferenceDrawing(link.groupID,sourceLayer:layerID,edit:.deleteKey(key.id))
                     result = label + " · 删除第 \(frame) 帧的本地换画键" + (row.keys.count == 1 ? "，恢复跟随来源" : "")
                 default: return (t,bad)
+                }
+            case .rigPointOffset,.rigPointFollow:
+                guard let link = StudioActions.exactLiveRig(a.target,in:p),
+                      let layerID = StudioActions.exactLiveRigSourceLayer(a.switchTo,of:link,in:p),
+                      let original = p.layer(layerID), let point = Self.rigPoint(a.to,a.value),
+                      LinkedScenes.canEditLiveRigPoints(original), let art = original.art,
+                      PointEditing.points(in:art).contains(where:{ $0.ref == point })
+                else { return (t,bad) }
+                let label = "「\(p.layer(link.groupID)?.name ?? a.target)」的原层「\(original.name)」 · 形状 \(point.shape) 锚点命令 \(point.command)"
+                if self == .rigPointOffset {
+                    let delta=Vec2(a.x,a.y)
+                    try draft.editRigReferencePoint(link.groupID,sourceLayer:layerID,edit:.offset(point:point,delta:delta))
+                    result = label + " · 局部偏移 \(a.x), \(a.y) px；保留来源形状动画"
+                } else {
+                    guard LinkedScenes.liveRigPointOffset(link.groupID,sourceLayer:layerID,point:point,in:p) != nil
+                    else { return (t,bad) }
+                    try draft.editRigReferencePoint(link.groupID,sourceLayer:layerID,edit:.followSource(point:point))
+                    result = label + " · 只解除该锚点偏移，恢复跟随原件"
                 }
             case .rig:
                 guard let source = StudioActions.exactRigSource(a.target,in:p),
