@@ -934,7 +934,7 @@ extension AppModel {
                     for tag in root.tags where tag.hasPrefix(embrace) {
                         let fields = tag.dropFirst(embrace.count).split(separator:":")
                         if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
-                            filmAgent.steps.append("镜 \(shot) · 双人拥抱 · 四臂与对方躯干标记复检通过（默认快门采样，运动学）")
+                            filmAgent.steps.append("镜 \(shot) · 双人拥抱 · 四臂接触及对方躯干核心骨段避让复检通过（默认快门采样，二维运动学代理）")
                         }
                     }
                     let handshake = "director:drawn-handshake:"

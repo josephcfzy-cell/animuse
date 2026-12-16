@@ -979,9 +979,75 @@ enum DirectorStage {
         return wrist
     }
 
+    /// Length of a segment inside a rectangle, using a clipped parameter
+    /// interval. A mere tangency has zero penetration. Invalid geometry is
+    /// conservatively rejected by returning infinity.
+    static func torsoPenetration(_ a:Vec2,_ b:Vec2,in box:Rect) -> Double {
+        guard [a.x,a.y,b.x,b.y,box.minX,box.minY,box.maxX,box.maxY].allSatisfy(\.isFinite),
+              !box.isEmpty else { return .infinity }
+        let delta = b-a
+        var lo = 0.0,hi = 1.0
+        for (origin,d,minV,maxV) in [(a.x,delta.x,box.minX,box.maxX),(a.y,delta.y,box.minY,box.maxY)] {
+            if abs(d)<1e-12 {
+                if origin<=minV || origin>=maxV { return 0 }
+            } else {
+                let t0 = (minV-origin)/d,t1 = (maxV-origin)/d
+                lo = max(lo,min(t0,t1)); hi = min(hi,max(t0,t1))
+                if hi<=lo { return 0 }
+            }
+        }
+        return (hi-lo)*delta.length
+    }
+
+    /// Exclude the outer 15% on each side of the opposite torso. This
+    /// conservative proxy screens deep upper/forearm intrusion without
+    /// treating the intentionally touching palm as an illegal collision.
+    static func embraceTorsoCore(_ bounds:Rect) -> Rect {
+        bounds.insetBy(bounds.width*0.15,bounds.height*0.15)
+    }
+
+    /// Choose one fixed palm heading and elbow side for the entire shot.
+    /// A bent authored rest pose keeps its original elbow side: changing
+    /// it at the first nonzero sample would introduce an angle jump.
+    static func chooseEmbraceRoute(shoulder:Vec2,restWrist:Vec2,contact:Vec2,palm:Double,
+                                   upper:Double,lower:Double,restYaw:Double,preferredYaw:Double,
+                                   bend:Double,straight:Bool,core:Rect,amounts:[Double],
+                                   accepts:([Double],Double,Double)->Bool = { _,_,_ in true })
+        -> (wrist:Vec2,yaw:Double,bend:Double)? {
+        guard !amounts.isEmpty else { return nil }
+        for offset in [0.0,-30,30,-60,60] {
+            let yaw = preferredYaw+offset*Angle.deg2rad
+            guard let target = embraceWrist(shoulder:shoulder,contact:contact,palm:palm,
+                                             yaw:yaw,upper:upper,lower:lower) else { continue }
+            for side in straight ? [bend,-bend] : [bend] {
+                var rotations:[Double] = []
+                var valid = true
+                for amount in amounts {
+                    let wrist = restWrist.lerp(target,amount)
+                    let heading = restYaw+Angle.difference(yaw,restYaw)*amount
+                    let d = wrist.distance(to:shoulder)
+                    guard d.isFinite,d>abs(upper-lower)+1e-6,d<=upper+lower+1e-9 else {
+                        valid = false; break
+                    }
+                    let sol = IK.solve(root:shoulder,l1:upper,l2:lower,target:wrist,bend:side)
+                    let elbow = shoulder+Vec2(cos(sol.a),sin(sol.a))*upper
+                    if torsoPenetration(shoulder,elbow,in:core)>1e-6 ||
+                       torsoPenetration(elbow,wrist,in:core)>1e-6 {
+                        valid = false; break
+                    }
+                    let values = [sol.a,sol.b-sol.a,heading-sol.b]
+                    if !accepts(values,amount,side) { valid = false; break }
+                    rotations.append(amount)
+                }
+                if valid && rotations.count==amounts.count { return (target,yaw,side) }
+            }
+        }
+        return nil
+    }
+
     /// Four independent authored arms, two torso anchors per actor. A
     /// single transaction preserves both neutral endpoints and all
-    /// unrelated channels. No automatic anatomical or collision inference.
+    /// unrelated channels. The opposite torso core is a 2D proxy only.
     static func lockDrawnEmbrace(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws -> Bool {
         guard rigs.count==2,cut.count>=48 else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
@@ -1034,6 +1100,11 @@ enum DirectorStage {
         }
         // Avoid forcing the rigid torso envelopes into each other.
         guard torsos[0].bounds.maxX<=torsos[1].bounds.minX+1e-6 else { return false }
+        let amounts = times.map { time -> Double in
+            let phase = (time-first)/(last-first)
+            let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
+            return t*t*(3-2*t)
+        }
         var arms:[Arm] = []
         for (actor,rig) in rigs.enumerated() {
             for (slot,label) in ["近臂","远臂"].enumerated() {
@@ -1053,12 +1124,29 @@ enum DirectorStage {
                 guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
                       rest.restTail(b).distance(to:wrist)<1e-7 else { return false }
                 let goalYaw = actor==0 ? 0.0 : Double.pi
-                guard let target = embraceWrist(shoulder:shoulder,
-                    contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,yaw:goalYaw,
-                    upper:a.length,lower:b.length) else { return false }
                 let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor==0 ? 1.0 : -1.0)
+                let core = embraceTorsoCore(torsos[1-actor].bounds)
+                let localCore = Rect.bounding(points:[m.inverted.apply(Vec2(core.minX,core.minY)),
+                                                       m.inverted.apply(Vec2(core.maxX,core.maxY))])
+                let bones = [a,b,d]
+                guard let route = chooseEmbraceRoute(shoulder:shoulder,restWrist:wrist,
+                    contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,
+                    upper:a.length,lower:b.length,restYaw:yaw,preferredYaw:goalYaw,
+                    bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,
+                    accepts:{ values,amount,_ in
+                        // Use neutral authored keys at both ends. Check
+                        // every candidate's local rotation limits before
+                        // selecting a branch; final unwrapped keys are
+                        // independently checked during the write.
+                        if amount==0 { return true }
+                        return zip(bones,values).allSatisfy { bone,v in
+                            let degrees = Angle.difference(v,bone.restAngle*Angle.deg2rad)*Angle.rad2deg
+                            return abs((bone.constraints?.clamp(degrees) ?? degrees)-degrees)<1e-6
+                        }
+                    }) else { return false }
                 arms.append(.init(indices:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
-                                  shoulder:shoulder,wrist:wrist,target:target,restYaw:yaw,goalYaw:goalYaw,bend:bend))
+                                  shoulder:shoulder,wrist:wrist,target:route.wrist,restYaw:yaw,
+                                  goalYaw:route.yaw,bend:route.bend))
             }
         }
         guard arms.count==4,Set(arms.flatMap(\.indices)).count==12 else { return false }
@@ -1116,7 +1204,14 @@ enum DirectorStage {
                       !pose.inactiveBoneIDs.contains(arm.palm.id),
                       abs(Angle.difference(palm.rotation,yaws[i][j]))<1e-6 else { return false }
                 let hand = m.apply(pose.boneTail(arm.palm))
-                guard hand.distance(to:expected[i][j])<1e-5 else { return false }
+                let core = embraceTorsoCore(torsos[1-j/2].bounds)
+                let shoulder = m.apply(pose.boneHead(arm.upper))
+                let elbow = m.apply(pose.boneHead(arm.lower))
+                let wrist = m.apply(pose.boneHead(arm.palm))
+                guard hand.distance(to:expected[i][j])<1e-5,
+                      !pose.inactiveBoneIDs.contains(arm.upper.id),!pose.inactiveBoneIDs.contains(arm.lower.id),
+                      torsoPenetration(shoulder,elbow,in:core)<=1e-6,
+                      torsoPenetration(elbow,wrist,in:core)<=1e-6 else { return false }
                 if phase>=0.35 && phase<=0.65 {
                     let target = torsos[1-j/2].world[j%2],camera = pose.camera
                     guard hand.distance(to:target)<1e-5,camera.zoom.isFinite,camera.zoom>0,
@@ -1643,7 +1738,7 @@ enum DirectorStage {
                       rigs.count==2,sources.allSatisfy({ source in
                           if case .drawing = source { return true }; return false
                       }),try lockDrawnEmbrace(rigs,cut:cut,in:&p) else {
-                    throw DirectionFailure("镜 \(k+1) 拥抱未通过四臂及躯干标记复检；请使用双方完整三骨手臂、两个有效躯干标记及可达的近距离站位。")
+                    throw DirectionFailure("镜 \(k+1) 拥抱未通过四臂、躯干标记或对方躯干核心穿入复检；请调整站位、手臂长度或接触标记。")
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-embrace:\(k+1):shutter")
             }

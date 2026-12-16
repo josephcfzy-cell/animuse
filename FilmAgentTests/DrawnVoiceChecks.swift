@@ -366,6 +366,21 @@ extension FilmAgentTests {
                 DirectorStage.act(h1,"拥抱",1,54,u,t,&hug)
             }
             let hugBefore = hug
+            let core = Rect(minX:10,minY:10,maxX:30,maxY:30)
+            check(abs(DirectorStage.torsoPenetration(Vec2(0,20),Vec2(40,20),in:core)-20)<1e-9 &&
+                  DirectorStage.torsoPenetration(Vec2(0,10),Vec2(40,10),in:core)==0 &&
+                  DirectorStage.torsoPenetration(Vec2(0,0),Vec2(5,5),in:core)==0,
+                  "segment clipping measures deep crossing, not tangency")
+            let route = DirectorStage.chooseEmbraceRoute(shoulder:.zero,restWrist:Vec2(0,80),
+                contact:Vec2(70,0),palm:10,upper:40,lower:40,restYaw:0,preferredYaw:0,
+                bend:1,straight:true,core:Rect(minX:15,minY:10,maxX:45,maxY:35),
+                amounts:[0,1])
+            check(route?.bend == -1,"straight rest chain switches elbow side to avoid foreign torso")
+            let blocked = DirectorStage.chooseEmbraceRoute(shoulder:.zero,restWrist:Vec2(0,80),
+                contact:Vec2(70,0),palm:10,upper:40,lower:40,restYaw:0,preferredYaw:0,
+                bend:1,straight:true,core:Rect(minX:-100,minY:-100,maxX:100,maxY:100),
+                amounts:[0,1])
+            check(blocked==nil,"unavoidable core crossing rejects all candidate routes")
             let hugged = try DirectorStage.lockDrawnEmbrace([h0,h1],cut:0..<49,in:&hug)
             check(hugged,"four native palm chains meet four authored torso targets")
             let hugTimes = try DirectorStage.drawnWalkSampleTimes(0..<49,in:hug,shutter:true)
@@ -379,6 +394,20 @@ extension FilmAgentTests {
                         let arm = hug.layers[rig.joints[label]!],palm = hug.bone(arm.boundBoneIDs.last!)!
                         let hand = pose.layerTransform[arm.id]!.apply(pose.boneTail(palm))
                         check(hand.distance(to:m.apply(target.embraceMarks[slot]))<1e-5,"actual four separate torso contacts")
+                        let corners = [Vec2(body.bounds.minX,body.bounds.minY),Vec2(body.bounds.maxX,body.bounds.maxY)]
+                        let foreign = Rect.bounding(points:corners.map { m.apply($0) })
+                        let inner = foreign.insetBy(foreign.width*0.15,foreign.height*0.15)
+                        let chain = rig.drawnLimbs[label]!,placement = pose.layerTransform[arm.id]!
+                        let shoulder = placement.apply(pose.boneHead(hug.bones[chain[0]]))
+                        let elbow = placement.apply(pose.boneHead(hug.bones[chain[1]]))
+                        let wrist = placement.apply(pose.boneHead(palm))
+                        // Independent dense sampling along both native bone
+                        // segments, not the solver's clipping routine.
+                        let probes = (0...128).flatMap { n in
+                            [shoulder.lerp(elbow,Double(n)/128),elbow.lerp(wrist,Double(n)/128)]
+                        }
+                        check(!probes.contains { v in v.x>inner.minX+1e-6 && v.x<inner.maxX-1e-6 &&
+                              v.y>inner.minY+1e-6 && v.y<inner.maxY-1e-6 },"native upper and lower arm avoid foreign torso core")
                     }
                 }
             }
