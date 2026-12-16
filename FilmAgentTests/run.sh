@@ -88,6 +88,12 @@ if [[ -n "${ANIMUSE_PROP_FOLEY_EXPORT:-}" ]]; then
     echo "Use a fresh, empty ANIMUSE_PROP_FOLEY_EXPORT directory." >&2; exit 1
   fi
 fi
+if [[ -n "${ANIMUSE_FOOTSTEP_FOLEY_EXPORT:-}" ]]; then
+  mkdir -p -- "$ANIMUSE_FOOTSTEP_FOLEY_EXPORT"
+  if [[ -n "$(ls -A -- "$ANIMUSE_FOOTSTEP_FOLEY_EXPORT")" ]]; then
+    echo "Use a fresh, empty ANIMUSE_FOOTSTEP_FOLEY_EXPORT directory." >&2; exit 1
+  fi
+fi
 sw="${SWIFTC:-swiftc}"
 sources=()
 if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
@@ -114,7 +120,7 @@ sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
     "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
     Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,FilmSceneContinuity,FilmActionMatch,FilmDialogueOverlap,FilmDialogueMix,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,main}.swift -o "$scratch/tests"
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,ActionMatchChecks,DialogueOverlapChecks,DialogueMixChecks,WalkMatchChecks,DuetWalkChecks,ReferenceWalkChecks,PropFoleyChecks,FootstepFoleyChecks,main}.swift -o "$scratch/tests"
 "$scratch/tests"
 
 # SVG container metadata includes a serial frame number. Verify actual decoded
@@ -211,4 +217,9 @@ fi
 
 if [[ -n "${ANIMUSE_PROP_FOLEY_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-prop-foley.py "$ANIMUSE_PROP_FOLEY_EXPORT"
+fi
+
+
+if [[ -n "${ANIMUSE_FOOTSTEP_FOLEY_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-footstep-foley.py "$ANIMUSE_FOOTSTEP_FOLEY_EXPORT"
 fi

@@ -302,6 +302,11 @@ enum FilmAgentTests {
             print("PASS Dialogue first: \(checks) checks")
             return
         }
+        if ProcessInfo.processInfo.environment["ANIMUSE_FOOTSTEP_FOLEY_ONLY"] == "1" {
+            try await footstepFoleyChecks()
+            print("PASS Footstep foley: \(checks) checks")
+            return
+        }
         if ProcessInfo.processInfo.environment["ANIMUSE_PROP_FOLEY_ONLY"] == "1" {
             try await propFoleyChecks()
             print("PASS Prop foley: \(checks) checks")
@@ -339,6 +344,7 @@ enum FilmAgentTests {
         try await duetWalkChecks()
         try await referenceWalkChecks()
         try await propFoleyChecks()
+        try await footstepFoleyChecks()
         try await sceneContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
             print("PASS Scene recall: \(checks) checks")

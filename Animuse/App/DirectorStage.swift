@@ -226,7 +226,8 @@ enum DirectorStage {
             guard !bounds.isEmpty,parts.allSatisfy({ !$0.art.isEmpty }) else { throw DirectionFailure("角色缺少有效轮廓。") }
             let root = p.layers.count
             let order = 30+index*50
-            let group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
+            var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
+            if case .profile = source { group.tags.append(FilmFootstepFoley.profileTag) }
             p.layers.append(group)
             var joints:[String:Int] = [:]
             for part in parts {
@@ -1023,17 +1024,31 @@ enum FilmPropFoley {
         let shot: Int
         let frame: Int
         let pan: Double
-        var title: String { "拟音 · \(name)接住 · 镜\(shot+1)" }
+        var title: String {
+            if prop == FilmFootstepFoley.key { return "拟音 · \(receiver)\(name) · 脚步 · 镜\(shot+1)" }
+            return "拟音 · \(name)接住 · 镜\(shot+1)"
+        }
         var time: Double { Double(frame)/24 }
+        var gain: Double { prop == FilmFootstepFoley.key ? 0.52 : 0.74 }
+        var frames: Int { prop == FilmFootstepFoley.key ? FilmFootstepFoley.length : FilmPropFoley.count }
+        func pcm() -> [Float] {
+            if prop == FilmFootstepFoley.key { return FilmFootstepFoley.samples(frame:frame,near:name == "近脚") }
+            return FilmPropFoley.samples(prop)
+        }
     }
 
     static func directive(_ story:String) -> (story:String, enabled:Bool) {
+        directive(story,option:"接住拟音")
+    }
+
+    static func directive(_ story:String,option:String) -> (story:String, enabled:Bool) {
         guard let body = FilmAgentStory.storyBody(story) else { return (story,false) }
         // Only a standalone option before the first dramatic clause. Neither
         // a line the actor reads nor a phrase inside later shots can opt in.
-        let option = #"^(?:\s*(?:[0-9一二两三四五六七八九十]+秒|对白优先混音|无配乐|无环境音)\s*[，,]\s*)*(接住拟音)\s*[，,]"#
-        guard let hit = body.range(of:option,options:.regularExpression),
-              let token = body[hit].range(of:#"接住拟音\s*[，,]\s*"#,options:.regularExpression),
+        let word = NSRegularExpression.escapedPattern(for:option) + #"\s*[，,]\s*"#
+        let prefix = #"^(?:\s*(?:[0-9一二两三四五六七八九十]+\s*秒|对白优先混音|无配乐|不要配乐|无环境音|静音|无声|接住拟音|脚步拟音)\s*[，,]\s*)*?"#
+        guard let hit = body.range(of:prefix + word,options:.regularExpression),
+              let token = body[hit].range(of:word,options:.regularExpression),
               let bodyRange = story.range(of:body,options:.backwards) else { return (story,false) }
         let start = story.index(bodyRange.lowerBound,offsetBy:body.distance(from:body.startIndex,to:token.lowerBound))
         let end = story.index(bodyRange.lowerBound,offsetBy:body.distance(from:body.startIndex,to:token.upperBound))
@@ -1134,6 +1149,128 @@ enum FilmPropFoley {
             let ringing = modes.reduce(0.0) { $0 + $1.1*sin(2*Double.pi*$1.0*t)*exp(-$1.2*t) }
             let window = min(1,Double(n)/48)*min(1,Double(count-1-n)/1440)
             return Float((click+ringing)*window*0.38)
+        }
+    }
+}
+
+struct FilmFoleyRequest {
+    let story: String
+    let catching, stepping: Bool
+    var enabled: Bool { catching || stepping }
+
+    init(_ story:String) {
+        let prop = FilmPropFoley.directive(story)
+        let steps = FilmPropFoley.directive(prop.story,option:"脚步拟音")
+        self.story = steps.story
+        catching = prop.enabled
+        stepping = steps.enabled
+    }
+
+    func cues(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [FilmPropFoley.Cue] {
+        var out = catching ? try FilmPropFoley.plan(board,seconds:seconds,in:film) : []
+        if stepping { out += try FilmFootstepFoley.plan(board,brief:story,seconds:seconds,in:film) }
+        return out.sorted { a,b in (a.frame,a.receiver,a.name) < (b.frame,b.receiver,b.name) }
+    }
+}
+
+/// A stroke begins only when the actual visible sole returns to the floor
+/// after a measured lift and stays on the same world-space plant at F+1.
+/// Cuts do not reset this detector. A half-step with no evidenced plant is
+/// deliberately silent; never infer uniform beats from shot duration.
+enum FilmFootstepFoley {
+    static let profileTag = "film-stock-profile"
+    static let key = "animuse-footstep"
+    static let length = 7_680  // 160 ms, dry short impact.
+    private static let epsilon = 0.000001
+    private static let maximum = 32
+    private static let failure = DirectionFailure("脚步拟音需要本机内置侧身角色，以及已验证的同场行走接切。")
+
+    static func checkRequest(_ brief:String,attachedActors:Int) throws {
+        guard attachedActors == 0, FilmWalkMatch.hasRequest(brief) else { throw failure }
+    }
+
+    static func plan(_ board:DirectorBoard,brief:String,seconds:Int,in p:Project) throws -> [FilmPropFoley.Cue] {
+        guard p.camera.multiplane?.enabled != true, p.frameClock.rate == 24,
+              p.duration == Double(seconds), FilmWalkMatch.hasRequest(brief) else { throw failure }
+        let places = try FilmAgentStory.locations(brief,board:board)
+        let staging = try FilmSceneContinuity.plan(board,brief:brief,places:places)
+        let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:staging,places:places)
+        guard !walks.isEmpty else { throw failure }
+        let cuts = board.cuts(seconds)
+        var out = [FilmPropFoley.Cue]()
+        for walk in walks {
+            let role = board.cast[walk.actor].name
+            let roots = p.layers.filter { $0.parentID == nil && $0.name == role && $0.tags.contains(profileTag) }
+            guard roots.count == 1, let root = roots.first else { throw failure }
+            let labels = ["近","远"]
+            let feet = labels.compactMap { label in p.layers.first { $0.parentID == root.id && $0.name == role+" · "+label+"腿" } }
+            guard feet.count == 2 else { throw failure }
+            let first = walk.times[0], last = walk.times[walk.times.count-1]
+            let ground = 869.0+Double(walk.actor)*11
+            var samples = [[Vec2]](), projections = [[Vec2]]()
+            let w = Double(p.canvasWidth)/2, h = Double(p.canvasHeight)/2
+            for f in first...min(seconds*24-1,last+1) {
+                try Task.checkCancellation()
+                let pose = Pose(project:p,time:p.frameClock.seconds(f))
+                let points = feet.compactMap { foot -> Vec2? in
+                    guard pose.isVisible(foot), let m = pose.layerTransform[foot.id] else { return nil }
+                    return m.apply(Vec2(foot.bounds.center.x,foot.bounds.maxY))
+                }
+                guard points.count == 2 else { throw failure }
+                if f <= last {
+                    guard abs(points.map(\.y).max()!-ground) <= epsilon else {
+                        throw DirectionFailure("第 \(f) 帧没有可靠的贴地脚点，未添加拟音。")
+                    }
+                }
+                samples.append(points)
+                projections.append(points.map { point in
+                    let d = (point-pose.camera.center)*pose.camera.zoom
+                    return Vec2(d.x/w,d.y/h)
+                })
+            }
+            var maxLift = [0.0,0.0], added = 0
+            for i in 1..<(samples.count-1) {
+                let f = first+i
+                for leg in feet.indices {
+                    let foot = samples[i][leg], lift = ground-foot.y
+                    if lift > epsilon {
+                        maxLift[leg] = max(maxLift[leg],lift)
+                        continue
+                    }
+                    defer { maxLift[leg] = 0 }
+                    guard f <= last, maxLift[leg] >= 4,
+                          abs(lift) <= epsilon, samples[i+1][leg].distance(to:foot) <= epsilon else { continue }
+                    let view = projections[i][leg]
+                    guard abs(view.x) <= 0.975, abs(view.y) <= 0.975,
+                          f*2000+length <= seconds*FilmPropFoley.rate,
+                          let shot = cuts.firstIndex(where:{ $0.contains(f) }) else {
+                        throw DirectionFailure("第 \(f) 帧脚点不在可见镜头或拟音尾音超出片尾。")
+                    }
+                    out.append(.init(prop:key,name:labels[leg]+"脚",receiver:role,shot:shot,frame:f,pan:view.x*0.68))
+                    added += 1
+                }
+            }
+            guard added >= 2 else { throw DirectionFailure("未测得足够的抬脚和稳定落地，未按镜头长度猜测脚步。") }
+        }
+        guard out.count <= maximum else { throw DirectionFailure("脚步拟音最多 32 个已验证落点，请缩短步行或分段制作。") }
+        return out
+    }
+
+    /// Short soft impact + filtered granular shoe noise, not a music pulse.
+    /// Repeat of the same scene is stable, but individual strikes never loop.
+    static func samples(frame:Int,near:Bool) -> [Float] {
+        var rng = SeededRandom(seed:frame*173+(near ? 9 : 61))
+        var low = 0.0, grit = 0.0
+        let bass = near ? 113.0 : 99.0
+        return (0..<length).map { n in
+            let t = Double(n)/Double(FilmPropFoley.rate)
+            let white = 2*rng.next()-1
+            low += 0.07*(white-low)
+            grit += 0.24*(white-grit)
+            let strike = 0.42*sin(2*Double.pi*bass*t)*exp(-51*t)
+            let scuff = (grit-low)*0.36*exp(-24*t) + 0.15*(white-grit)*exp(-96*t)
+            let ramp = min(1,Double(n)/32)*min(1,Double(length-1-n)/980)
+            return Float((strike+scuff)*ramp*0.69)
         }
     }
 }

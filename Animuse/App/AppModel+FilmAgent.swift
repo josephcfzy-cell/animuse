@@ -581,11 +581,14 @@ extension AppModel {
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
             let duck = FilmAgentStory.storyBody(voicePlan.story) == nil ? (voicePlan.story,false) :
                 FilmDialogueMix.directive(voicePlan.story)
-            let foley = FilmPropFoley.directive(duck.0)
+            let foley = FilmFoleyRequest(duck.0)
             let brief = foley.story, dialogueFirst = duck.1
             voicePlan.story = brief
             if foley.enabled && FilmAgentStory.muted(brief) {
-                throw DirectionFailure("接住拟音与静音冲突，请只保留其中一项。")
+                throw DirectionFailure("拟音与静音冲突，请只保留其中一项。")
+            }
+            if foley.stepping {
+                try FilmFootstepFoley.checkRequest(brief,attachedActors:assets.actorIDs.count)
             }
             guard !brief.isEmpty else { throw DirectionFailure("请写一句故事，再附台词。") }
             let spoken = voicePlan.line
@@ -974,10 +977,10 @@ extension AppModel {
             }
             if foley.enabled {
                 phase = "核对拟音接触点"
-                let contacts = try await worker.foleyContacts(board,seconds:seconds,film:film)
+                let contacts = try await worker.foleyContacts(foley,board:board,seconds:seconds,film:film)
                 try check()
                 if assets.previewOnly {
-                    filmAgent.steps.append("接住拟音 · 已核对 \(contacts.count) 个接触点 · 仅预演，不写音轨")
+                    filmAgent.steps.append("拟音 · 已核对 \(contacts.count) 个接触点 · 仅预演，不写音轨")
                 }
             }
             phase = "检查镜头"
@@ -1227,8 +1230,8 @@ extension AppModel {
                 if foley.enabled {
                     // Re-read the final camera after dialogue coverage. Foley
                     // does not enter the dry-speech envelope above.
-                    update("对齐道具接住拟音",0.605)
-                    let contacts = try await worker.foleyContacts(board,seconds:seconds,film:film)
+                    update("对齐画面接触拟音",0.605)
+                    let contacts = try await worker.foleyContacts(foley,board:board,seconds:seconds,film:film)
                     let added = try await FilmAgentAudio.foley(contacts,addingTo:mix)
                     scratch.append(contentsOf:added.files)
                     try check()
@@ -1417,8 +1420,8 @@ private actor FilmAgentWorker {
         try FilmDialogueOverlap.verify(edits,board:board,roles:roles,mouths:mouths,project:film)
     }
 
-    func foleyContacts(_ board:DirectorBoard,seconds:Int,film:Project) throws -> [FilmPropFoley.Cue] {
-        try FilmPropFoley.plan(board,seconds:seconds,in:film)
+    func foleyContacts(_ request:FilmFoleyRequest,board:DirectorBoard,seconds:Int,film:Project) throws -> [FilmPropFoley.Cue] {
+        try request.cues(board,seconds:seconds,film:film)
     }
 
     func placeDialogue(_ edit:FilmDialogueOverlap.Edit,dry:URL) throws -> FilmDialogueOverlap.Placement {
@@ -1694,13 +1697,13 @@ private enum FilmAgentAudio {
         for cue in cues {
             try Task.checkCancellation()
             let url = ProjectStore.audioDirectory.appendingPathComponent("agent-foley-"+UUID().uuidString+".wav")
-            let samples = FilmPropFoley.samples(cue.prop)
+            let samples = cue.pcm()
             created.append(url)
             try VoiceSamples.writeWAV(url,samples:samples,sampleRate:rate)
-            guard let file = VoiceSamples.readWAV(url,sampleRate:rate), file.count == FilmPropFoley.count,
+            guard let file = VoiceSamples.readWAV(url,sampleRate:rate), file.count == cue.frames,
                   file.contains(where:{ abs($0) > 0.1 }) else { throw DirectionFailure("拟音文件不完整，未保存。") }
             let track = AudioTrack(fileName:url.lastPathComponent,displayName:cue.title,duration:Double(file.count)/rate)
-            var clip = AudioArrangement.Clip(source:track,start:cue.time,gain:0.74,pan:cue.pan)
+            var clip = AudioArrangement.Clip(source:track,start:cue.time,gain:cue.gain,pan:cue.pan)
             clip.busID = bus.id
             mix.clips.append(clip)
         }
