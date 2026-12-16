@@ -21,6 +21,41 @@ func rejected(_ input: Project, _ spec: GroundedGaitSpec, line: Int = #line) {
     catch { expect(draft == input, "atomic rejection \(line)") }
 }
 func id(_ name: String, in p: Project) -> UUID { p.bones.first { $0.name == name }!.id }
+// Independent scalar oracles: weighted COM, mirrored support and
+// extrapolated position. Flight and missing samples are not failures.
+do {
+    let center = GroundedBalance.center([
+        .init(head:.zero,tail:Vec2(10,0),weight:10),
+        .init(head:Vec2(10,0),tail:Vec2(10,20),weight:20)
+    ])
+    expect(abs((center?.x ?? -1)-250.0/30)<1e-9 &&
+           abs((center?.y ?? -1)-200.0/30)<1e-9)
+    expect(GroundedBalance.center([]) == nil)
+    expect(GroundedBalance.center([.init(head:.zero,tail:.zero,weight:0)]) == nil)
+    expect(GroundedBalance.support([10,-5,5]) == (-5...10))
+    expect(GroundedBalance.support([.infinity]) == nil)
+    expect(GroundedBalance.signedMargin(4,in:0...10) == 4)
+    expect(GroundedBalance.signedMargin(12,in:0...10) == -2)
+    expect(GroundedBalance.signedMargin(5,in:5...5) == 0)
+    let frames = [
+        GroundedBalance.Frame(frame:10,time:0,center:Vec2(0,0),hasSupport:true,support:0...10),
+        .init(frame:11,time:0.1,center:Vec2(2,0),hasSupport:true,support:0...10),
+        .init(frame:12,time:0.2,center:Vec2(4,0),hasSupport:false,support:nil)
+    ]
+    let b = GroundedBalance.report(frames,ankleY:600,segmentCount:2)
+    expect(b.supportedFrames == 2 && b.staticChecks == 2 && b.dynamicChecks == 2)
+    expect(b.staticOutside == 0 && b.dynamicOutside == 2)
+    expect(b.worstDynamic?.frame == 11 && abs((b.worstDynamic?.value ?? 0)+12)<1e-9)
+    let missing = GroundedBalance.report([frames[0],
+        .init(frame:11,time:0.1,center:nil,hasSupport:true,support:0...10),frames[2]],
+        ankleY:600,segmentCount:2)
+    expect(missing.missingCenters == 1 && missing.staticChecks == 1 && missing.dynamicChecks == 0)
+    expect(GroundedBalance.report(frames,ankleY:0,segmentCount:2).dynamicChecks == 0)
+    let reverse = frames.map { f in GroundedBalance.Frame(frame:f.frame,time:f.time,
+        center:f.center.map { Vec2(-$0.x,$0.y) },hasSupport:f.hasSupport,
+        support:f.support.map { (-$0.upperBound)...(-$0.lowerBound) }) }
+    expect(GroundedBalance.report(reverse,ankleY:600,segmentCount:2).worstDynamic?.value == b.worstDynamic?.value)
+}
 let original = try StudioChatTests.gaitFixture()
 let walker = id("Walker", in: original)
 let near = id("NearShin", in: original), far = id("FarShin", in: original)
@@ -48,8 +83,43 @@ expect(vm.history.undo(current: output, time: 0)?.0 == original)
 expect(vm.history.redo(current: original, time: 0)?.0 == output)
 expect(original.layers == output.layers && original.camera == output.camera)
 expect(preview.report.frames == 49 && preview.report.doubleSupport == 5 && preview.report.airborne == 0)
+let balance = preview.report.balance
+expect(balance.segmentCount == original.bones.count && balance.missingCenters == 0)
+expect(balance.supportedFrames == 49 && balance.staticChecks == 49 && balance.dynamicChecks == 49)
 expect(preview.report.maxError < 1e-8)
 let reopened = try ProjectFile.decode(JSONEncoder().encode(output))
+// Recompute the balance proxy directly from the reopened bone poses and
+// the recorded contact intervals. No dependency on GroundedBalance helpers.
+var centers: [Vec2] = [], supports: [ClosedRange<Double>] = []
+for f in 0...48 {
+    let pose = Pose(project:reopened,time:reopened.frameClock.seconds(f))
+    let weighted = reopened.bones.reduce(Vec2.zero) { value,bone in
+        value+(pose.boneHead(bone)+pose.boneTail(bone))*(bone.length/2)
+    }
+    centers.append(weighted/reopened.bones.reduce(0.0) { $0+$1.length })
+    let xs = preview.report.contacts.filter { ($0.first...$0.last).contains(f) }.flatMap { contact in
+        let foot = reopened.bone(contact.near ? nearFoot : farFoot)!
+        return [contact.position.x,pose.boneTail(foot).x]
+    }
+    expect(!xs.isEmpty)
+    supports.append(xs.min()!...xs.max()!)
+}
+var staticMin = Double.infinity, dynamicMin = Double.infinity
+var staticOutside = 0, dynamicOutside = 0
+for f in 0...48 {
+    let range = supports[f], x = centers[f].x
+    let staticMargin = min(x-range.lowerBound,range.upperBound-x)
+    let a = max(0,f-1), b = min(48,f+1)
+    let velocity = (centers[b].x-centers[a].x)/(reopened.frameClock.seconds(b)-reopened.frameClock.seconds(a))
+    let xc = x+velocity*sqrt((spec.ankleY-centers[f].y)/600)
+    let dynamicMargin = min(xc-range.lowerBound,range.upperBound-xc)
+    staticMin = min(staticMin,staticMargin); dynamicMin = min(dynamicMin,dynamicMargin)
+    if staticMargin < -1e-6 { staticOutside += 1 }
+    if dynamicMargin < -1e-6 { dynamicOutside += 1 }
+}
+expect(abs((balance.worstStatic?.value ?? 0)-staticMin)<1e-8 &&
+       abs((balance.worstDynamic?.value ?? 0)-dynamicMin)<1e-8)
+expect(balance.staticOutside == staticOutside && balance.dynamicOutside == dynamicOutside)
 for f in 0...48 {
     let t = Double(f) / 24
     let pose = Pose(project: reopened, time: t)
@@ -189,7 +259,8 @@ if let action = StudioPhrases.plan(fixCommand)?.actions.first {
     expect(StudioPerformance.gait.requiresExactRequest(action))
     var viaAgent = original
     let receipt = StudioPerformance.gait.apply(action,at:0,in:&viaAgent)
-    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("修复滑步"))
+    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("修复滑步") &&
+           receipt.status.contains("骨段重心代理"))
 } else { expect(false,"exact contact-repair command missing") }
 let combinedCommand = pacedCommand+" 自动调胯 修复滑步"
 expect(StudioPhrases.plan(combinedCommand)?.actions.first?.shape == "autoReachRepair")

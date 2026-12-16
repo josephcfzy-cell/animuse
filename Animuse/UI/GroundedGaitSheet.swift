@@ -225,6 +225,23 @@ struct GroundedGaitSheet: View {
         } footer: {
             Text("已核对整数帧骨骼坐标，并抽检同一脚印相邻帧的中点；不是连续零滑步证明。自绘鞋底、蒙版、图层动画与摄影机仍需在画布复查。")
         }
+        Section {
+            let b = r.balance
+            LabeledContent("参与骨段 / 重心缺失帧",value:"\(b.segmentCount) / \(b.missingCenters)")
+            LabeledContent("支撑帧",value:"\(b.supportedFrames)")
+            LabeledContent("静态越界 / 有效帧",value:"\(b.staticOutside) / \(b.staticChecks)")
+            if let m = b.worstStatic {
+                LabeledContent("静态最小余量",value:String(format:"%+.3f px",m.value)+" @F\(m.frame)")
+            }
+            LabeledContent("外推越界 / 有效帧",value:"\(b.dynamicOutside) / \(b.dynamicChecks)")
+            if let m = b.worstDynamic {
+                LabeledContent("外推最小余量",value:String(format:"%+.3f px",m.value)+" @F\(m.frame)")
+            }
+        } header: {
+            Text("侧面重心代理 · 支撑评估")
+        } footer: {
+            Text("等线密度骨段，支撑区取着地踝至趾的水平范围；缺少脚骨时取踝点。外推参考重力 600 px/s²，负余量仅提示越界，不判定跌倒、不改变动画，也不是人体动力学验收。")
+        }
         Section("着地帧 · 世界脚印") {
             ForEach(r.contacts.indices, id: \.self) { i in
                 let c = r.contacts[i]

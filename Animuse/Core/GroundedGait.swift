@@ -41,6 +41,102 @@ struct GroundedGaitSpec: Equatable {
     func leads(near:Bool) -> Bool { near != farLeads }
 }
 
+/// Read-only side-view balance proxy. Constant authored-length weights
+/// approximate equal linear density; this is not an anatomical mass model.
+enum GroundedBalance {
+    static let referenceGravity = 600.0 // stage px/s²; not calibrated SI gravity
+    struct Segment {
+        let head: Vec2
+        let tail: Vec2
+        let weight: Double
+    }
+    struct Frame {
+        let frame: Int
+        let time: Double
+        let center: Vec2?
+        let hasSupport: Bool
+        let support: ClosedRange<Double>?
+    }
+    struct Margin {
+        let frame: Int
+        let value: Double // positive inside, negative outside
+    }
+    struct Report {
+        var segmentCount = 0
+        var missingCenters = 0
+        var supportedFrames = 0
+        var staticChecks = 0
+        var dynamicChecks = 0
+        var staticOutside = 0
+        var dynamicOutside = 0
+        var worstStatic: Margin?
+        var worstDynamic: Margin?
+        var summary: String {
+            func detail(_ margin: Margin?) -> String {
+                guard let margin else { return "未评估" }
+                return String(format:"%+.3f px",margin.value)+" @F\(margin.frame)"
+            }
+            return "骨段重心代理 \(segmentCount) 段 · 缺失重心 \(missingCenters) 帧 · 支撑 \(supportedFrames) 帧" +
+                " · 静态越界 \(staticOutside)/\(staticChecks) · 最小余量 \(detail(worstStatic))" +
+                " · 外推越界 \(dynamicOutside)/\(dynamicChecks) · 最小余量 \(detail(worstDynamic))" +
+                " · 参考重力 600 px/s²（非动力学验收）"
+        }
+    }
+    static func center(_ segments:[Segment]) -> Vec2? {
+        var sum = Vec2.zero, total = 0.0
+        for segment in segments {
+            guard segment.weight.isFinite, segment.weight > 0,
+                  segment.head.x.isFinite, segment.head.y.isFinite,
+                  segment.tail.x.isFinite, segment.tail.y.isFinite else { return nil }
+            sum += (segment.head*0.5+segment.tail*0.5)*segment.weight
+            total += segment.weight
+        }
+        guard total.isFinite, total > 0 else { return nil }
+        let value = sum/total
+        return value.x.isFinite && value.y.isFinite ? value : nil
+    }
+    static func support(_ xs:[Double]) -> ClosedRange<Double>? {
+        guard xs.allSatisfy(\.isFinite),let low = xs.min(),let high = xs.max() else { return nil }
+        return low...high
+    }
+    static func signedMargin(_ x:Double,in range:ClosedRange<Double>) -> Double {
+        min(x-range.lowerBound,range.upperBound-x)
+    }
+    /// Linear inverted pendulum extrapolation, only when above the
+    /// supplied ankle plane. No heel shape, friction or acceleration model.
+    static func report(_ frames:[Frame], ankleY:Double, segmentCount:Int) -> Report {
+        var result = Report(segmentCount:segmentCount)
+        for i in frames.indices {
+            let f = frames[i]
+            if f.center == nil { result.missingCenters += 1 }
+            guard f.hasSupport else { continue } // flight is not a failed support test
+            result.supportedFrames += 1
+            guard let center = f.center,let range = f.support else { continue }
+            let margin = signedMargin(center.x,in:range)
+            guard margin.isFinite else { continue }
+            result.staticChecks += 1
+            if margin < -1e-6 { result.staticOutside += 1 }
+            if margin < (result.worstStatic?.value ?? .infinity) {
+                result.worstStatic = Margin(frame:f.frame,value:margin)
+            }
+            let a = frames[max(0,i-1)], b = frames[min(frames.count-1,i+1)]
+            let dt = b.time-a.time, height = ankleY-center.y
+            guard let ca = a.center,let cb = b.center, dt.isFinite,dt > 0,
+                  height.isFinite,height > 1e-6 else { continue }
+            let velocity = (cb.x-ca.x)/dt
+            let extrapolated = center.x+velocity*sqrt(height/referenceGravity)
+            let dynamic = signedMargin(extrapolated,in:range)
+            guard dynamic.isFinite else { continue }
+            result.dynamicChecks += 1
+            if dynamic < -1e-6 { result.dynamicOutside += 1 }
+            if dynamic < (result.worstDynamic?.value ?? .infinity) {
+                result.worstDynamic = Margin(frame:f.frame,value:dynamic)
+            }
+        }
+        return result
+    }
+}
+
 struct GroundedGaitReport {
     var frames = 0
     var keys = 0
@@ -60,6 +156,7 @@ struct GroundedGaitReport {
     var repairedMidpoints = 0
     var repairKeys = 0
     var driftBeforeRepair: Double?
+    var balance = GroundedBalance.Report()
     struct Contact {
         let near: Bool
         let position: Vec2
@@ -407,6 +504,36 @@ private struct ProfileStride {
                 report.keys += try splice(keys, into: &stage.bones[i].anim.rotation, name: b.name)
             }
         }
+        // The original bind subtree determines the mass proxy, not other
+        // actors or the moving carrier. Freeze active segment membership at
+        // entry; a switch or unreadable member invalidates that sample.
+        let children = Dictionary(grouping:p.bones,by:\.parentID)
+        var members: Set<UUID> = [root.id], frontier = [root.id]
+        while let parent = frontier.popLast() {
+            for child in children[parent] ?? [] where members.insert(child.id).inserted {
+                frontier.append(child.id)
+            }
+        }
+        let massCandidates = p.bones.filter {
+            members.contains($0.id) && !$0.isIKTarget && $0.length.isFinite && $0.length > 0 &&
+            !$0.tags.contains("local-rig:anchor") && !$0.tags.contains("local-rig:pin") &&
+            !$0.tags.contains("turn:bridge")
+        }
+        let initialMass = Set(massCandidates.filter {
+            !initial.inactiveBoneIDs.contains($0.id) && initial.boneWorld[$0.id] != nil
+        }.map(\.id))
+        func massCenter(_ pose:Pose) -> Vec2? {
+            var segments: [GroundedBalance.Segment] = []
+            for bone in massCandidates {
+                let active = !pose.inactiveBoneIDs.contains(bone.id) && pose.boneWorld[bone.id] != nil
+                guard active == initialMass.contains(bone.id) else { return nil }
+                if active {
+                    segments.append(.init(head:pose.boneHead(bone),tail:pose.boneTail(bone),weight:bone.length))
+                }
+            }
+            return GroundedBalance.center(segments)
+        }
+        var balanceFrames: [GroundedBalance.Frame] = []
         var contacts: [UUID: Int] = [:]
         for (index, sample) in samples.enumerated() {
             try Task.checkCancellation()
@@ -415,6 +542,7 @@ private struct ProfileStride {
             guard controlled.allSatisfy({ pose.boneWorld[$0] != nil }),
                   pose.boneHead(root).distance(to: sample.0) < 1e-5 else { throw Problem.mismatch(frame) }
             var supported = 0
+            var supportXs: [Double] = []
             for (leg, target) in zip(legs, sample.1) {
                 let error = pose.boneTail(leg.shin).distance(to: target.ankle)
                 guard error < 1e-5 else { throw Problem.mismatch(frame) }
@@ -435,6 +563,8 @@ private struct ProfileStride {
                 }
                 if target.planted {
                     supported += 1
+                    supportXs.append(pose.boneTail(leg.shin).x)
+                    if let foot = leg.foot { supportXs.append(pose.boneTail(foot).x) }
                     if let i = contacts[leg.shin.id], report.contacts[i].last == frame - 1,
                        report.contacts[i].position.distance(to: target.ankle) < 1e-6 {
                         report.contacts[i].last = frame
@@ -444,11 +574,14 @@ private struct ProfileStride {
                     }
                 }
             }
+            balanceFrames.append(.init(frame:frame,time:clock.seconds(frame),center:massCenter(pose),
+                                       hasSupport:supported>0,support:GroundedBalance.support(supportXs)))
             if supported == 2 { report.doubleSupport += 1 }
             if supported == 0 { report.airborne += 1 }
             report.frames += 1
         }
         if spec.overlap < 0 && report.airborne == 0 { throw Problem.flight }
+        report.balance = GroundedBalance.report(balanceFrames,ankleY:spec.ankleY,segmentCount:initialMass.count)
         // Read the actual baked pose, not an analytic goal. A repair is
         // staged in ordinary rotation keys, then independently re-evaluated.
         // Root motion, arms, swing intervals and integer-frame keys stay put.
