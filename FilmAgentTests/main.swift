@@ -217,7 +217,79 @@ enum FilmAgentTests {
         print("Stock profile contact · \(total) planted pairs, max drift \(worstDrift) px, max swing \(highestLift) px · 3 fixed-camera walk/hold seams")
     }
 
+    static func propContinuityChecks() async throws {
+        let brief = "剧情成片：14秒，【海边日落】固定机位小狐狸拿着星星向右走。固定机位小狐狸拿着星星点头。【灯塔湾】固定机位小狐狸把星星抛给小兔。固定机位小兔拿着星星向左走。【海边日落】固定机位小兔把星星抛给小狐狸。固定机位小狐狸拿着星星点头。"
+        let script = try FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false)
+        let board = script.board
+        let readback = try JSONDecoder().decode(DirectorBoard.self,from:JSONEncoder().encode(board))
+        check(readback == board && board.shots.map(\.carry) == [0,0,nil,1,nil,0],"explicit possession survives board serialization")
+        var invalid = board
+        invalid.shots[3].carry = 0
+        check((try? DirectorStage.compile(invalid,brief:brief,seconds:14,sources:script.sources,original:Project())) == nil,"reject acquiring a prop that is held by the other actor")
+        invalid.shots[3].carry = 2
+        check((try? invalid.checked(brief:brief)) == nil,"reject out-of-range carrier")
+        let vm = AppModel()
+        vm.plannerKind = .cloud
+        FilmFixture.reset()
+        if let out = ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_EXPORT"] {
+            vm.outputFolder = URL(fileURLWithPath:out,isDirectory:true)
+        }
+        await vm.runConversationFilm(.init(brief:brief,localOnly:true),protocolClass:FilmFixture.self)
+        check(vm.commits == 1 && FilmFixture.calls.isEmpty,"offline carry film completes without a cloud call: \(vm.notes)")
+        if vm.outputFolder != nil {
+            check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"carry film verified from editable pack and real MP4")
+        }
+        let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        check(p == vm.project && p.duration == 14 && p.audioArrangement?.isPublished(in:p) == true,"reopened editable film and soundtrack")
+        let visibleProps = p.layers.filter { $0.tags.contains("prop") }
+        let stars = visibleProps.filter{$0.tags.contains("film-prop:star")}
+        check(visibleProps.count == 1 && stars.count == 1,"one physical star in the entire editable timeline")
+        let star = stars[0]
+        check(star.tags.contains("film-transfer") && star.anim.x.keys.count == 336,"complete native prop timeline")
+        let arm = ["小狐狸","小兔"].map { name in p.layers.first{$0.name == name+" · 近臂"}! }
+        let cuts = board.cuts(14)
+        let settings = ["海边日落","海边日落","灯塔湾","灯塔湾","海边日落","海边日落"]
+        var measured = 0, arc = 0, heldPosition:[Int:Vec2] = [:]
+        for (i,cut) in cuts.enumerated() {
+            let span = cut.count-1
+            let release = cut.lowerBound+Int((0.22*Double(span)).rounded())
+            let catchFrame = cut.upperBound-1-(release-cut.lowerBound)
+            let flying = i == 2 || i == 4
+            let ends = i < 2 ? (0,0) : i == 2 ? (0,1) : i == 3 ? (1,1) : i == 4 ? (1,0) : (0,0)
+            for f in cut {
+                let t = Double(f)/24, pose = Pose(project:p,time:Double(f)/24)
+                check(pose.isVisible(star) && star.anim.opacity.value(at:t) == 1,"star is not dropped at frame \(f)")
+                let point = pose.layerTransform[star.id]!.apply(star.pivot)
+                heldPosition[f] = point
+                if flying && f > release && f < catchFrame {
+                    arc += 1
+                    continue
+                }
+                let holder = !flying || f <= release ? ends.0 : ends.1
+                let part = arm[holder]
+                let hand = pose.layerTransform[part.id]!.apply(Vec2(part.bounds.center.x,part.bounds.maxY+22))
+                check(point.distance(to:hand) < 1e-6,"carried star remains at the actual hand on frame \(f)")
+                measured += 1
+            }
+            let pose = Pose(project:p,time:Double(cut.lowerBound)/24)
+            let sets = Set(p.layers.filter{pose.isVisible($0)}.flatMap(\.tags).filter{$0.hasPrefix("film-set:")})
+            check(sets == ["film-set:"+settings[i]],"correct set at cut \(i)")
+            if i > 0 {
+                let f = cut.lowerBound, t = Double(f)/24
+                check(heldPosition[f]!.distance(to:heldPosition[f-1]!) < 1e-6,"hand-to-hand world position is continuous across cut \(i)")
+                check(star.anim.rotation.value(at:t) == star.anim.rotation.value(at:t-1/24),"star keeps orientation across cut \(i)")
+            }
+        }
+        check(measured > 250 && arc > 40,"checked actual grips and both animated flights")
+        print("Prop continuity · \(measured) held frames, \(arc) flight frames, five exact cut seams, two set changes · one native prop")
+    }
+
     static func main() async throws {
+        try await propContinuityChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_ONLY"] == "1" {
+            print("PASS Film carry: \(checks) assertions")
+            return
+        }
         try stockGaitChecks()
         try await directionalFilmChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_ONLY"] == "1" {
@@ -426,10 +498,14 @@ enum FilmAgentTests {
         let returned = try DirectorStage.compile(back.board,brief:relay,seconds:6,sources:back.sources,original:Project())
         let stars = returned.layers.filter { $0.tags.contains("film-transfer") }
         let returnAt = returned.markersList[1].time
-        for t in [returnAt-1.0/24,returnAt,5.9] {
-            let lit = stars.filter { $0.anim.opacity.value(at:t) == 1 }
-            check(stars.count == 2 && lit.count == 1 && lit.first?.id == stars[t < returnAt ? 0 : 1].id,
-                  "reverse throw has one visible star")
+        check(stars.count == 1,"reverse throw retains the same editable star layer")
+        if let star = stars.first {
+            for t in [returnAt-1.0/24,returnAt,5.9] {
+                check(star.anim.opacity.value(at:t) == 1,"reverse throw never blinks or fades")
+            }
+            check(star.anim.rotation.value(at:returnAt-1.0/24) == 288 &&
+                  star.anim.rotation.value(at:returnAt) == 288 &&
+                  star.anim.rotation.value(at:5.9) == 0,"reverse throw retains angular phase at the seam")
         }
         let unavailable = "剧情成片：小狐狸把星星抛给小兔。小狐狸把星星抛给小兔。小兔点头。"
         let invalidThrow = try FilmAgentStory.local(unavailable,actorIDs:[],hasBackdrop:false)

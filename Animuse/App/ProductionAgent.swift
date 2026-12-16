@@ -171,6 +171,9 @@ struct DirectorBoard: Codable, Equatable {
         var end:[Int]
         var weight:Int
         var prop:String? = nil
+        // Zero-based actor holding prop from the start of this shot. Absent
+        // on old boards and on shots that show a throw rather than a hold.
+        var carry:Int? = nil
     }
     var title:String
     var setting:String
@@ -292,6 +295,10 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if let carrier = s.carry,
+               (!cast.indices.contains(carrier) || s.prop == nil || s.moves.contains("抛出") || s.moves.contains("接住")) {
+                throw DirectionFailure("\(shot) 的携带 carry 需要一个有效角色下标和道具 prop，不能与抛接同镜。")
+            }
             if s.moves.contains("抛出") || s.moves.contains("接住") {
                 guard s.prop != nil, s.moves.filter({ $0 == "抛出" }).count == 1,
                       s.moves.filter({ $0 == "接住" }).count == 1, s.lens == "全景" else {
@@ -308,7 +315,7 @@ struct DirectorBoard: Codable, Equatable {
                 throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 18%，如 \(sample)。")
             }
         }
-        guard shots.contains(where:{ $0.moves.contains(where:{ $0 != "静候" }) }) else {
+        guard shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) else {
             throw DirectionFailure("分镜中没有表演动作，请补充动作。")
         }
         return self
@@ -321,7 +328,7 @@ struct DirectorBoard: Codable, Equatable {
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
-    Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors.
+    Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
     """

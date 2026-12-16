@@ -692,7 +692,7 @@ extension AppModel {
                   exportResult == url else { throw CancellationError() }
             filmAgent.outputURL = url
             let reviewShots = Set(pictureFindings.map(\.shot)).count
-            let pictureNote = pictureFindings.isEmpty ? "逐帧低分辨率检查未发现镜头内部近单色异常，静止抽样也未见异常。" :
+            let pictureNote = pictureFindings.isEmpty ? "未发现本次检查覆盖的镜内闪帧或异常停顿信号。" :
                 "成片检出 \(reviewShots) 镜、\(pictureFindings.count) 条待复核提示（可能是有意停格、淡入淡出等）。"
             let shownFindings = pictureFindings.prefix(16).map(\.label)
             let remainingFindings = pictureFindings.count - shownFindings.count
@@ -701,7 +701,7 @@ extension AppModel {
             update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound) · \(pictureNote)")
             assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(pictureNote)" +
                 (findingLabels.isEmpty ? "" : "\n" + findingLabels.joined(separator:"\n")))
-            trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐帧近单色复核与静止抽样 · 音轨=\(options.includeAudio)")
+            trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐帧闪帧与镜内停顿复核 · 音轨=\(options.includeAudio)")
         } catch {
             guard documentEpoch == (committed ?? start) else {
                 filmAgent = FilmAgentState()
@@ -937,13 +937,13 @@ struct FilmDeliveryAudit {
     }
 }
 
-/// Technical signals, not artistic judgements. Solid-frame excursions are
-/// classified on every thumbnail; near-still comparison remains sampled.
+/// Technical signals, not artistic judgements. Interior flashes and holds
+/// are reviewed on every presentation frame; whole-shot near-still is sampled.
 enum FilmShotPictureAudit {
     static let width = 64, height = 36
     static let byteCount = width*height*4
     enum Kind: String {
-        case black, white, clear, flat, still
+        case black, white, clear, flat, still, motionHold
         var title: String {
             switch self {
             case .black: return "抽样近黑"
@@ -951,6 +951,7 @@ enum FilmShotPictureAudit {
             case .clear: return "抽样近透明"
             case .flat: return "抽样近单色"
             case .still: return "抽样近静止"
+            case .motionHold: return "运动中近静止"
             }
         }
     }
@@ -962,7 +963,7 @@ enum FilmShotPictureAudit {
         var sampled = true
         var label: String {
             let frames = first == last ? "F\(first)" : "F\(first)–\(last)"
-            let signal = sampled ? kind.title : "逐帧" + kind.title.dropFirst(2)
+            let signal = sampled || kind == .motionHold ? kind.title : "逐帧" + kind.title.dropFirst(2)
             return "镜 \(shot) · \(frames) · \(signal)（待复核）"
         }
     }
@@ -1007,12 +1008,99 @@ enum FilmShotPictureAudit {
         return changed*200 <= n && sum <= n
     }
 
+    /// 4×4 block-averaged RGB spatial signature (432 bytes for a frame).
+    /// Comparing retained coarse signatures tolerates minor encode noise
+    /// without storing full or even thumbnail frame buffers for every time.
+    struct MotionSignature {
+        fileprivate let tiles:[UInt8]
+        static func make(_ p:[UInt8]) -> Self? {
+            guard p.count == FilmShotPictureAudit.byteCount else { return nil }
+            let w = FilmShotPictureAudit.width, h = FilmShotPictureAudit.height
+            var tiles = [UInt8](); tiles.reserveCapacity(w*h*3/16)
+            for y in stride(from:0,to:h,by:4) {
+                for x in stride(from:0,to:w,by:4) {
+                    var r = 0, g = 0, b = 0
+                    for yy in y..<(y+4) {
+                        for xx in x..<(x+4) {
+                            let i = (yy*w+xx)*4
+                            r += Int(p[i]); g += Int(p[i+1]); b += Int(p[i+2])
+                        }
+                    }
+                    tiles.append(UInt8((r+8)/16))
+                    tiles.append(UInt8((g+8)/16))
+                    tiles.append(UInt8((b+8)/16))
+                }
+            }
+            return Self(tiles:tiles)
+        }
+
+        fileprivate func delta(_ other:Self) -> (sum:Int, visible:Int, large:Int, count:Int) {
+            var total = 0, visible = 0, large = 0
+            let n = tiles.count/3
+            for i in stride(from:0,to:tiles.count,by:3) {
+                let d = max(abs(Int(tiles[i])-Int(other.tiles[i])),
+                            abs(Int(tiles[i+1])-Int(other.tiles[i+1])),
+                            abs(Int(tiles[i+2])-Int(other.tiles[i+2])))
+                total += d
+                if d >= 5 { visible += 1 }
+                if d >= 10 { large += 1 }
+            }
+            return (total,visible,large,n)
+        }
+    }
+
+    // Do not call a scene static merely because adjacent frames differ
+    // little. Compare the entire candidate run to its first frame, as well
+    // as adjacent frames, and require clear motion immediately on both sides
+    // of the run within the same shot. A warning may still be an intended
+    // stylized hold. Edge pauses and whole-shot holds are not this finding.
+    private static func motionHolds(_ signals:[MotionSignature?],solids:[Kind?],
+                                    first:Int,end:Int,shot:Int) -> [Finding] {
+        func near(_ a:MotionSignature,_ b:MotionSignature) -> Bool {
+            let d = a.delta(b)
+            return d.sum <= d.count && d.visible*50 <= d.count
+        }
+        func moves(_ a:MotionSignature,_ b:MotionSignature) -> Bool {
+            let d = a.delta(b)
+            return d.sum >= 2*d.count && d.large*25 >= d.count
+        }
+        var firstOfRun = first
+        var results = [Finding]()
+        while firstOfRun < end {
+            guard solids[firstOfRun] == nil, let anchor = signals[firstOfRun]
+            else { firstOfRun += 1; continue }
+            var j = firstOfRun+1
+            var previous = anchor
+            while j < end, solids[j] == nil, let next = signals[j],
+                  near(anchor,next), near(previous,next) {
+                previous = next; j += 1
+            }
+            if j-firstOfRun >= 6, firstOfRun > first, j < end,
+               solids[firstOfRun-1] == nil, solids[j] == nil,
+               let before = signals[firstOfRun-1], let after = signals[j],
+               moves(anchor,before), moves(previous,after) {
+                results.append(.init(shot:shot,first:firstOfRun,last:j-1,kind:.motionHold,sampled:false))
+            }
+            // A frame inside this run cannot be preceded by a strong motion
+            // boundary: each adjacent pair was near. Advance in linear time.
+            firstOfRun = j
+        }
+        return results
+    }
+
     static func review(audit:FilmDeliveryAudit,starts:[Int],pictures:[Int:[UInt8]],
-                       allSolids:[Kind?]? = nil) throws -> [Finding] {
+                       allSolids:[Kind?]? = nil,
+                       motion:[MotionSignature?]? = nil) throws -> [Finding] {
         let expected = try audit.samples(starts:starts)
         guard Set(pictures.keys) == Set(expected),
-              allSolids.map({ $0.count == audit.frameCount && !$0.contains(.still) }) ?? true
+              allSolids.map({ $0.count == audit.frameCount && !$0.contains(.still) && !$0.contains(.motionHold) }) ?? true,
+              motion.map({ $0.count == audit.frameCount && allSolids != nil }) ?? true
         else { throw FilmDeliveryAudit.Problem.shots }
+        if let motion, let allSolids {
+            for frame in motion.indices where allSolids[frame] == nil && motion[frame] == nil {
+                throw FilmDeliveryAudit.Problem.decode(frame)
+            }
+        }
         for frame in expected {
             guard pictures[frame]?.count == byteCount else { throw FilmDeliveryAudit.Problem.decode(frame) }
         }
@@ -1040,7 +1128,9 @@ enum FilmShotPictureAudit {
                         }
                     }
                 }
-                if end-first >= 12, images.count >= 3, allSolids[first..<end].allSatisfy({ $0 == nil }),
+                let holds = motion.map { motionHolds($0,solids:allSolids,first:first,end:end,shot:i+1) } ?? []
+                findings.append(contentsOf:holds)
+                if holds.isEmpty, end-first >= 12, images.count >= 3, allSolids[first..<end].allSatisfy({ $0 == nil }),
                    allPairsNearlyStill(images) {
                     findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still))
                 }
@@ -1181,6 +1271,7 @@ private final class FilmAgentMedia {
         let w = FilmShotPictureAudit.width, h = FilmShotPictureAudit.height
         let bounds = CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h))
         var allSolids = Array<FilmShotPictureAudit.Kind?>(repeating:nil,count:audit.frameCount)
+        var motion = Array<FilmShotPictureAudit.MotionSignature?>(repeating:nil,count:audit.frameCount)
         var pictures = [Int:[UInt8]]()
         while try autoreleasepool(invoking: { () throws -> Bool in
             try Task.checkCancellation()
@@ -1196,13 +1287,14 @@ private final class FilmAgentMedia {
             guard let thumbnail = context.createCGImage(image,from:bounds,format:.RGBA8,colorSpace:space),
                   let pixels = auditPixels(thumbnail) else { throw FilmDeliveryAudit.Problem.decode(frame) }
             allSolids[frame] = FilmShotPictureAudit.solid(pixels)
+            if allSolids[frame] == nil { motion[frame] = FilmShotPictureAudit.MotionSignature.make(pixels) }
             if samples.contains(frame) { pictures[frame] = pixels }
             return true
         }) {}
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? DirectionFailure("视频帧读取未完整结束。") }
         try audit.finish()
-        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids)
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids,motion:motion)
     }
 }
 #endif

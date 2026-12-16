@@ -22,6 +22,12 @@ if [[ -n "${ANIMUSE_FILM_DIRECTION_EXPORT:-}" ]]; then
     echo "Use a fresh, empty ANIMUSE_FILM_DIRECTION_EXPORT directory." >&2; exit 1
   fi
 fi
+if [[ -n "${ANIMUSE_FILM_CARRY_EXPORT:-}" ]]; then
+  mkdir -p -- "$ANIMUSE_FILM_CARRY_EXPORT"
+  if [[ -n "$(ls -A -- "$ANIMUSE_FILM_CARRY_EXPORT")" ]]; then
+    echo "Use a fresh, empty ANIMUSE_FILM_CARRY_EXPORT directory." >&2; exit 1
+  fi
+fi
 sw="${SWIFTC:-swiftc}"
 sources=()
 if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
@@ -75,4 +81,8 @@ fi
 
 if [[ -n "${ANIMUSE_PERFORMANCE_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-performance.py "$ANIMUSE_PERFORMANCE_EXPORT"
+fi
+
+if [[ -n "${ANIMUSE_FILM_CARRY_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-carry.py "$ANIMUSE_FILM_CARRY_EXPORT"
 fi

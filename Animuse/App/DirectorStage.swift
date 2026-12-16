@@ -484,8 +484,7 @@ enum DirectorStage {
         }
         var from = rigs.count == 1 ? [34] : rigs.count == 2 ? [19,84] : [16,50,84]
         var directions = rigs.map(\.authoredFacing)
-        var transfers = [(shot:Int,layer:Int,sender:Int,receiver:Int)]()
-        var held = Set<String>()
+        var possessions: [String: PropContinuity] = [:]
         let cuts = board.cuts(seconds)
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
@@ -507,24 +506,38 @@ enum DirectorStage {
                 }
                 directions[i] = facing
             }
-            if let prop = shot.prop, !held.contains(prop) || shot.moves.contains("抛出") {
-                if held.contains(prop), let previous = transfers.last(where:{ board.shots[$0.shot].prop == prop }),
-                   shot.moves[previous.receiver] != "抛出" {
-                    throw DirectionFailure("连续抛接同一道具时，请让上一镜的接收者抛出。")
-                }
-                let art = PropFactory.art(prop,colorHex:"#FFDB73")
+            if let prop = shot.prop {
+                let sender = shot.moves.firstIndex(of:"抛出") ?? shot.carry
+                let receiver = shot.moves.firstIndex(of:"接住")
                 let label = PropFactory.labels[prop] ?? prop
-                var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
-                let start = Double(cut.lowerBound)/24, end = Double(cut.upperBound-1)/24
-                layer.anim.opacity.setKey(time:start,value:0)
-                layer.anim.opacity.setKey(time:start+(end-start)*0.18,value:1)
-                layer.anim.opacity.setKey(time:start+(end-start)*0.85,value:1)
-                layer.anim.opacity.setKey(time:end,value:0)
-                if let sender = shot.moves.firstIndex(of:"抛出"), let receiver = shot.moves.firstIndex(of:"接住") {
-                    transfers.append((k,p.layers.count,sender,receiver))
-                    held.insert(prop)
-                    layer.tags.append("film-transfer")
-                } else {
+                if let sender {
+                    if let current = possessions[prop], current.owner != sender {
+                        throw DirectionFailure("当前道具在上一镜的持有人手中。请让原持有人抛出，再换人携带。")
+                    }
+                    if possessions[prop] == nil {
+                        let art = PropFactory.art(prop,colorHex:"#FFDB73")
+                        let layer = PropFactory.makeLayer(name:label,art:art,position:.zero,size:125,order:220+k,
+                                                         tags:["prop","film-prop:"+prop])
+                        possessions[prop] = PropContinuity(layer:p.layers.count)
+                        p.layers.append(layer)
+                    }
+                    let layer = possessions[prop]!.layer
+                    if receiver != nil && !p.layers[layer].tags.contains("film-transfer") {
+                        p.layers[layer].tags.append("film-transfer")
+                    }
+                    if possessions[prop]!.moments.isEmpty || receiver != nil {
+                        possessions[prop]!.moments.append(.init(shot:k,holder:sender,receiver:receiver))
+                    }
+                } else if possessions[prop] == nil {
+                    // Decorative props keep the old fleeting reveal. An
+                    // existing physical prop never spawns a decorative duplicate.
+                    let art = PropFactory.art(prop,colorHex:"#FFDB73")
+                    var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
+                    let start = Double(cut.lowerBound)/24, end = Double(cut.upperBound-1)/24
+                    layer.anim.opacity.setKey(time:start,value:0)
+                    layer.anim.opacity.setKey(time:start+(end-start)*0.18,value:1)
+                    layer.anim.opacity.setKey(time:start+(end-start)*0.85,value:1)
+                    layer.anim.opacity.setKey(time:end,value:0)
                     let target = DirectorBoard.focusIndex(shot.lens,count:rigs.count) ?? 0
                     let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
                     layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
@@ -533,8 +546,8 @@ enum DirectorStage {
                     layer.anim.y.setKey(time:end,value:285)
                     layer.anim.rotation.setKey(time:start,value:-12)
                     layer.anim.rotation.setKey(time:end,value:12)
+                    p.layers.append(layer)
                 }
-                p.layers.append(layer)
             }
             let isTravel = shot.moves.contains(where:DirectorBoard.isWalk)
             let gestures = shot.moves.contains { ["挥手","点头","摇头","鞠躬"].contains($0) }
@@ -639,56 +652,99 @@ enum DirectorStage {
             }
             from = shot.end
         }
-        // Sample the completed rig, including jumps and bows. Bake only
-        // the prop, leaving the caster and receiver animation editable.
-        for (k,index,sender,receiver) in transfers {
-            let next = transfers.first { $0.shot > k && board.shots[$0.shot].prop == board.shots[k].prop }
-            let stop = next.map { cuts[$0.shot].lowerBound } ?? seconds*24
-            var layer = p.layers[index]
-            let first = cuts[k].lowerBound, span = cuts[k].count-1
-            let release = first+Int((0.22*Double(span)).rounded())
-            let catchFrame = first+span-(release-first)
-            let sign:Double = receiver > sender ? 1 : -1
-            func grip(_ i:Int,_ frame:Int) throws -> Vec2 {
-                let time = Double(frame)/24
-                let pose = Pose(project:p,time:time)
-                if let arm = rigs[i].joints["近臂"] {
-                    let part = p.layers[arm]
-                    if let m = pose.layerTransform[part.id] {
-                        return m.apply(Vec2(part.bounds.center.x,part.bounds.maxY+22))
-                    }
-                }
-                let base = p.layers[rigs[i].base]
-                guard let m = pose.layerTransform[base.id] else { throw DirectionFailure("无法读取抛接角色位置。") }
-                return m.apply(base.pivot) + Vec2((i == sender ? sign : -sign)*146,-214)
-            }
-            let left = try grip(sender,release), right = try grip(receiver,catchFrame)
-            let rise = min(278,max(160,abs(right.x-left.x)*0.44))
-            layer.anim.opacity.keys.removeAll()
-            if first > 0 { layer.anim.opacity.setKey(time:Double(first-1)/24,value:0,easing:.segmentStep) }
-            layer.anim.opacity.setKey(time:Double(first)/24,value:1,easing:.segmentStep)
-            if next != nil { layer.anim.opacity.setKey(time:Double(stop)/24,value:0,easing:.segmentStep) }
-            layer.anim.rotation.setKey(time:Double(release)/24,value:0,easing:.linear)
-            layer.anim.rotation.setKey(time:Double(catchFrame)/24,value:sign*288,easing:.linear)
-            for frame in first..<stop {
-                try Task.checkCancellation()
-                let t = Double(frame)/24
-                let point:Vec2
-                if frame < release { point = try grip(sender,frame) }
-                else if frame > catchFrame { point = try grip(receiver,frame) }
-                else {
-                    let f = Double(frame-release)/Double(catchFrame-release)
-                    point = left+(right-left)*f-Vec2(0,4*rise*f*(1-f))
-                }
-                let ease:Easing = cuts.contains(where:{ $0.upperBound == frame+1 }) ? .segmentStep : .linear
-                layer.anim.x.setKey(time:t,value:point.x,easing:ease)
-                layer.anim.y.setKey(time:t,value:point.y,easing:ease)
-            }
-            p.layers[index] = layer
-        }
+        try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,into:&p)
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
         return p
+    }
+
+    private struct PropContinuity {
+        struct Moment {
+            let shot:Int
+            let holder:Int
+            let receiver:Int?
+        }
+        let layer:Int
+        var moments:[Moment] = []
+        var owner:Int? { moments.last.flatMap { $0.receiver ?? $0.holder } }
+    }
+
+    /// One layer and one angular phase for a physical prop, from its first
+    /// ownership cue to the closing frame. Each cut reuses the actual hand
+    /// transform, including articulated poses and the actor's current facing.
+    private static func bakeProps(_ props:[PropContinuity],cuts:[Range<Int>],rigs:[Rig],into p:inout Project) throws {
+        guard let first = props.compactMap({ $0.moments.first?.shot }).min(),
+              let end = cuts.last?.upperBound else { return }
+        let start = cuts[first].lowerBound
+        let cutEnds = Set(cuts.map { $0.upperBound-1 })
+        var hands = [[Vec2]]()
+        hands.reserveCapacity(end-start)
+        for frame in start..<end {
+            try Task.checkCancellation()
+            let pose = Pose(project:p,time:Double(frame)/24)
+            hands.append(try rigs.enumerated().map { actor,rig in
+                if let arm = rig.joints["近臂"] {
+                    let layer = p.layers[arm]
+                    if let transform = pose.layerTransform[layer.id] {
+                        return transform.apply(Vec2(layer.bounds.center.x,layer.bounds.maxY+22))
+                    }
+                }
+                if let arm = rig.reference?.arms.first {
+                    let bone = p.bones[arm.lower]
+                    if let m = pose.boneWorld[bone.id] { return m.apply(Vec2(bone.length,0)) }
+                }
+                // Old unrigged material still gets a stable stage-relative
+                // anchor. Do not infer a hidden pose or a different hand.
+                let base = p.layers[rig.base]
+                guard let m = pose.layerTransform[base.id] else { throw DirectionFailure("无法读取道具持有者位置。") }
+                let facing = rig.authoredFacing.map { $0*(base.anim.scaleX.value(at:Double(frame)/24) < 0 ? -1 : 1) } ??
+                    (actor == 0 ? 1.0 : -1.0)
+                return m.apply(base.pivot) + Vec2(facing*146,-214)
+            })
+        }
+        func hand(_ actor:Int,_ frame:Int) -> Vec2 { hands[frame-start][actor] }
+        for prop in props {
+            var layer = p.layers[prop.layer]
+            let firstFrame = cuts[prop.moments[0].shot].lowerBound
+            if firstFrame > 0 {
+                layer.anim.opacity.setKey(time:Double(firstFrame-1)/24,value:0,easing:.segmentStep)
+            }
+            layer.anim.opacity.setKey(time:Double(firstFrame)/24,value:1,easing:.segmentStep)
+            var angle = 0.0
+            for (i,cue) in prop.moments.enumerated() {
+                let cut = cuts[cue.shot]
+                let stop = i+1 < prop.moments.count ? cuts[prop.moments[i+1].shot].lowerBound : end
+                let span = cut.count-1
+                let windup = Int((0.22*Double(span)).rounded())
+                let release = cut.lowerBound+windup, catchFrame = cut.upperBound-1-windup
+                var flight:(a:Vec2,b:Vec2,rise:Double)?
+                if let receiver = cue.receiver {
+                    let a = hand(cue.holder,release), b = hand(receiver,catchFrame)
+                    flight = (a,b,min(278,max(160,abs(b.x-a.x)*0.44)))
+                    layer.anim.rotation.setKey(time:Double(release)/24,value:angle,easing:.linear)
+                    angle += receiver > cue.holder ? 288 : -288
+                    layer.anim.rotation.setKey(time:Double(catchFrame)/24,value:angle,easing:.segmentStep)
+                }
+                for frame in cut.lowerBound..<stop {
+                    try Task.checkCancellation()
+                    let point:Vec2
+                    if let f = flight, let receiver = cue.receiver, frame >= release {
+                        if frame >= catchFrame { point = hand(receiver,frame) }
+                        else {
+                            let u = Double(frame-release)/Double(catchFrame-release)
+                            point = f.a+(f.b-f.a)*u-Vec2(0,4*f.rise*u*(1-u))
+                        }
+                    } else {
+                        point = hand(cue.holder,frame)
+                    }
+                    let ease:Easing = cutEnds.contains(frame) ? .segmentStep : .linear
+                    let t = Double(frame)/24
+                    layer.anim.x.setKey(time:t,value:point.x,easing:ease)
+                    layer.anim.y.setKey(time:t,value:point.y,easing:ease)
+                }
+            }
+            p.layers[prop.layer] = layer
+        }
     }
 
     /// A camera can deliberately exclude a supporting actor in a close-up.

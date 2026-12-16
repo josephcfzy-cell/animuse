@@ -98,13 +98,15 @@ final class FilmAgentMedia {
         guard pixels.count == audit.frameCount*stride else { throw FilmDeliveryAudit.Problem.shots }
         var pictures = [Int:[UInt8]]()
         var allSolids = Array<FilmShotPictureAudit.Kind?>(repeating:nil,count:audit.frameCount)
+        var motion = Array<FilmShotPictureAudit.MotionSignature?>(repeating:nil,count:audit.frameCount)
         for frame in presentation {
             try Task.checkCancellation()
             let thumbnail = Array(pixels[(frame*stride)..<((frame+1)*stride)])
             allSolids[frame] = FilmShotPictureAudit.solid(thumbnail)
+            if allSolids[frame] == nil { motion[frame] = FilmShotPictureAudit.MotionSignature.make(thumbnail) }
             if samples.contains(frame) { pictures[frame] = thumbnail }
         }
-        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids)
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids,motion:motion)
     }
 
     static func export(_ film:Project, to folder:URL) async throws -> URL {

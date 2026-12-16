@@ -688,8 +688,10 @@ enum FilmAgentStory {
                 let tilt:Double = sad ? -23 : angry ? 21 : joy ? -6 : 0
                 let gaze:Double = cue.contains("抬眼") ? -7 : cue.contains("垂眼") || sad ? 6 : 0
                 let tracking = shot.moves[actor] == "抛出" || shot.moves[actor] == "接住"
-                let prop = tracking ? p.layers.first { $0.tags.contains("film-transfer") &&
-                    $0.anim.opacity.value(at:Double(beat)/24) > 0.5 } : nil
+                let prop = tracking ? shot.prop.flatMap { key in
+                    p.layers.first { $0.tags.contains("film-prop:"+key) &&
+                        $0.anim.opacity.value(at:Double(beat)/24) > 0.5 }
+                } : nil
                 var samples = Set([first,first+3,beat,last-3,last])
                 if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
                 if tracking || recipient != nil { samples.formUnion(stride(from:first,through:last,by:3)) }
@@ -786,6 +788,7 @@ enum FilmAgentStory {
         var shots = [DirectorBoard.Shot]()
         for (i,beat) in beats.enumerated() {
             var moves = Array(repeating:"静候",count:n)
+            var carry:(actor:Int,prop:String)?
             for phrase in beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
                 let actors = cast(phrase).compactMap { names.firstIndex(of:$0) }
                 if let actor = actors.first { subject = actor }
@@ -799,6 +802,20 @@ enum FilmAgentStory {
                     moves[actors[0]] = "抛出"; moves[actors[1]] = "接住"
                     subject = actors[1]
                     continue
+                }
+                if let holding = ["拿着","握着","捧着","提着","抱着","手持","带着"].compactMap({ phrase.range(of:$0) }).min(by:{ $0.lowerBound < $1.lowerBound }) {
+                    let object = phrase[holding.upperBound...]
+                    let props = PropFactory.names.filter { PropFactory.labels[$0].map(object.contains) ?? false }
+                    if !props.isEmpty {
+                        guard targets.count == 1, props.count == 1 else {
+                            throw DirectionFailure("每镜只指定一位持有人和一种道具，例如小狐狸拿着星星向右走。")
+                        }
+                        let actor = targets[0], prop = props[0]
+                        if let old = carry, old.actor != actor || old.prop != prop {
+                            throw DirectionFailure("请将两个不同的道具携带动作分开写。")
+                        }
+                        carry = (actor,prop)
+                    }
                 }
                 let walk = ["走","跑","奔","前行","靠近","追","散步","迈步","walk","run"].contains(where:phrase.contains)
                 let wave = wantsWave(phrase)
@@ -856,7 +873,7 @@ enum FilmAgentStory {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "中间角色"
             } else { lens = n == 2 ? "双人" : "推进" }
             let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : DirectorBoard.isWalk(action) ? 5 : 3
-            let prop = PropFactory.names.first { prop in
+            let prop = carry?.prop ?? PropFactory.names.first { prop in
                 guard let label = PropFactory.labels[prop] else { return false }
                 return beat.contains(label)
             }
@@ -865,9 +882,9 @@ enum FilmAgentStory {
                     throw DirectionFailure("请把一次抛接写成独立的一句，并指定内置道具，例如小狐狸把星星抛给小兔。")
                 }
             }
-            shots.append(.init(beat:String(beat.prefix(90)),lens:lens,moves:moves,end:positions,weight:weight,prop:prop))
+            shots.append(.init(beat:String(beat.prefix(90)),lens:lens,moves:moves,end:positions,weight:weight,prop:prop,carry:carry?.actor))
         }
-        if !shots.contains(where:{ $0.moves.contains(where:{ $0 != "静候" }) }) {
+        if !shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) {
             throw DirectionFailure("未识别到可表演的动作。请写明走、跑、跳、挥手、点头、摇头、鞠躬或回望，或使用云端分镜。")
         }
         return shots
