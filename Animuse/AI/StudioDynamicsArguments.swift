@@ -78,6 +78,10 @@ extension StudioDynamics {
             }
             if [.curves,.removeGroup,.handles,.transform,.easeGroup,.values,.view,.holdFrames].contains(kind), !CurveDeck.validName(a.target) { return nil }
             switch kind {
+            case .handoff:
+                guard Self.unique([a.target,a.text,a.switchTo]),
+                      StudioSuite.integer(a.from,0...Int(Int32.max)),(0.001...10000).contains(a.value) else { return nil }
+                c.from = a.from; c.value = a.value; c.text = a.text; c.switchTo = a.switchTo
             case .plant:
                 guard StudioSuite.integer(a.from,0...Int(Int32.max)),StudioSuite.integer(a.to,0...Int(Int32.max)),
                       a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),

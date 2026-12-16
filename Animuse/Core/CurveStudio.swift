@@ -900,6 +900,70 @@ enum CurveStudio {
         return RelativeContactReport(contact:report,referenceScope:reference.scope,firstSeparation:initial.length)
     }
 
+    /// A prop control bone's head is the declared grip point. Both hands
+    /// must be near it at the exact cut frame. No pixel contact is inferred.
+    struct HandoffWitness {
+        let parent:UUID?
+        let grip:Vec2
+        let giverError:Double
+        let receiverError:Double
+        let matrix:AffineTransform
+        let tolerance:Double
+        var contactReady:Bool { giverError <= tolerance && receiverError <= tolerance }
+    }
+
+    static func handoffWitness(prop:UUID,giver:UUID,receiver:UUID,frame:Int,tolerance:Double,in p:Project) throws -> HandoffWitness {
+        guard Set([prop,giver,receiver]).count == 3,frame >= 0,frame <= Int(Int32.max),
+              tolerance.isFinite,(0.001...10000).contains(tolerance),
+              p.frameClock.rate.isFinite,p.frameClock.rate > 0,
+              p.frameClock.seconds(frame) <= p.duration else { throw Problem.range }
+        guard let control = p.bone(prop),let a = p.bone(giver),let b = p.bone(receiver),
+              !control.isIKTarget,!a.isIKTarget,!b.isIKTarget else { throw Problem.missing }
+        let time = p.frameClock.seconds(frame),pose = Pose.unprojected(project:p,time:time)
+        guard [prop,giver,receiver].allSatisfy({ !pose.inactiveBoneIDs.contains($0) && pose.boneWorld[$0] != nil }),
+              let matrix = pose.boneWorld[prop],BoneParentCut.stable(matrix) else { throw Problem.drivenHold }
+        let grip = pose.boneHead(control),from = pose.boneTail(a),to = pose.boneTail(b)
+        guard [grip.x,grip.y,from.x,from.y,to.x,to.y].allSatisfy({ $0.isFinite && abs($0) <= 1e8 })
+        else { throw Problem.drivenHold }
+        return HandoffWitness(parent:control.activeParentID(at:time),grip:grip,giverError:grip.distance(to:from),
+                              receiverError:grip.distance(to:to),matrix:matrix,tolerance:tolerance)
+    }
+
+    static func handoff(prop:UUID,giver:UUID,receiver:UUID,frame:Int,tolerance:Double,in p:inout Project) throws -> String {
+        let before = try handoffWitness(prop:prop,giver:giver,receiver:receiver,frame:frame,tolerance:tolerance,in:p)
+        let time = p.frameClock.seconds(frame)
+        guard before.parent == giver,before.contactReady,
+              let control = p.bone(prop),let index = p.boneIndex(prop),
+              control.ikChain == nil,control.ikTargetID == nil,control.fkFollow == nil,
+              control.smartChannels?.isEmpty != false,
+              !(control.parentCuts ?? []).contains(where:{ $0.time >= time-1e-8 }),
+              !p.bones.contains(where:{ $0.id != prop && ($0.parentID == prop || $0.switchedParentIDs.contains(prop) || $0.ikHandles.contains(prop)) }),
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,
+              p.smartBoneList.isEmpty,p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.fkFollow != nil || $0.smartChannels?.isEmpty == false })
+        else { throw Problem.drivenHold }
+        var draft = p
+        try IK.parentCut(boneID:prop,parentID:receiver,at:time,in:&draft)
+        try ProjectFile.validate(draft)
+        let after = try handoffWitness(prop:prop,giver:giver,receiver:receiver,frame:frame,tolerance:tolerance,in:draft)
+        guard after.parent == receiver,after.contactReady,
+              after.grip.distance(to:before.grip) <= 1e-6,
+              zip(before.matrix.array,after.matrix.array).allSatisfy({ abs($0.0-$0.1) <= 1e-6 })
+        else { throw Problem.drivenHold }
+        // Ensure only the declared controller's parent-cut list changed.
+        var expected = p
+        expected.bones[index].parentCuts = draft.bones[index].parentCuts
+        guard expected == draft else { throw Problem.drivenHold }
+        if frame > 0 {
+            let previous = p.frameClock.seconds(frame-1)
+            let old = Pose.unprojected(project:p,time:previous),new = Pose.unprojected(project:draft,time:previous)
+            guard let a = old.boneWorld[prop],let b = new.boneWorld[prop],
+                  zip(a.array,b.array).allSatisfy({ abs($0.0-$0.1) <= 1e-6 }) else { throw Problem.drivenHold }
+        }
+        p = draft
+        return String(format:"道具交接 · 第%d帧 · 双方误差 %.3f / %.3f px · 世界矩阵保持",frame,before.giverError,before.receiverError)
+    }
+
     struct DualGripReport {
         let left:ContactReport
         let right:ContactReport

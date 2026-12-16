@@ -700,6 +700,9 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_prop_handoff","Read exact prop controller head, giver/receiver bone-tail separation and active parent at one zero-based project frame. Explicit prop, giver, receiver, frame, tolerance_px; includes world affine matrix. Not a pixel or collision test.",
+               ["target":["type":"string"],"giver":["type":"string"],"receiver":["type":"string"],
+                "frame":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_dual_grip","Read two distinct named bone tails against two distinct affine local offsets from the same prop pivot, inclusive frame range 2..121. Explicit x1,y1,x2,y2, tolerance_px; no pixel or contact inference. Returns each endpoint error and combined status.",
                ["target":["type":"string"],"second":["type":"string"],"reference":["type":"string"],
                 "x1":["type":"number"],"y1":["type":"number"],"x2":["type":"number"],"y2":["type":"number"],
@@ -797,6 +800,7 @@ enum AnimationAgent {
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
+    For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
     For exact IK双手握持, first use inspect_dual_grip with both literal tips, same prop and four local offsets, exact frame range and tolerance. Require outside_tolerance and no missing frames. Apply only ik_plant_repair shape dualGrip, then inspect exactly the same pair with within_tolerance. Do not replace with two separately approved edits.
     For exact IK握持修正, use inspect_moving_contact before and after with the literal tip boneTail, exact independent layer reference, reference_kind layerPivot, shape=-1, point=-1, same first/last/tolerance. Require outside_tolerance before and within_tolerance after, no missing samples. Apply only ik_plant_repair with switchTo set to the exact reference. Never substitute stationary contact.
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
@@ -1034,6 +1038,29 @@ enum AnimationAgent {
                   exact.actions.count == 1, exact.actions.first?.preset == StudioDynamics.rigid.rawValue
             else { return nil }
             return exact
+        }
+
+        private var claimsPropHandoff:Bool {
+            goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("道具骨交接")
+        }
+        private var literalPropHandoff:PlanSpec? {
+            guard claimsPropHandoff,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+                  exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.handoff.rawValue else { return nil }
+            return exact
+        }
+        private var handoffMatrix:[Double]?
+        private func matchesHandoff(_ call:StudioToolCall,output:Object) -> Bool {
+            guard call.name == "inspect_prop_handoff",let a = literalPropHandoff?.actions.first,
+                  let prop = StudioActions.exactBone(a.target,in:draft),let giver = StudioActions.exactBone(a.text,in:draft),
+                  let receiver = StudioActions.exactBone(a.switchTo,in:draft),
+                  output["bone_id"] as? String == prop.id.uuidString,
+                  output["giver_id"] as? String == giver.id.uuidString,
+                  output["receiver_id"] as? String == receiver.id.uuidString,
+                  output["frame"] as? Int == Int(a.from),output["tolerance_px"] as? Double == a.value,
+                  output["contact_ready"] as? Bool == true,
+                  output["active_parent_id"] as? String == (plan.actions.isEmpty ? giver.id.uuidString : receiver.id.uuidString)
+            else { return false }
+            return true
         }
 
         private var claimsPlantRepair:Bool {
@@ -1398,6 +1425,14 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if matchesHandoff(call,output:output),let matrix = output["world_matrix"] as? [Double],matrix.count == 6 {
+                    if plan.actions.isEmpty {
+                        handoffMatrix = matrix; offered.insert("handoff-before")
+                    } else if plan.actions == literalPropHandoff?.actions,let before = handoffMatrix,
+                              zip(before,matrix).allSatisfy({ abs($0.0-$0.1) <= 1e-6 }) {
+                        offered.insert("handoff-after")
+                    }
+                }
                 if matchesPlantInspection(call,output:output) {
                     if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
                         offered.insert("plant-before")
@@ -1524,7 +1559,8 @@ enum AnimationAgent {
                     let address = VisibilityKeyCheck(layer:id,time:time)
                     if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
                 }
-                checkedAfterEdit = (plan.actions.isEmpty || !claimsPlantRepair || offered.contains("plant-after")) &&
+                checkedAfterEdit = (plan.actions.isEmpty || !claimsPropHandoff || offered.contains("handoff-after")) &&
+                    (plan.actions.isEmpty || !claimsPlantRepair || offered.contains("plant-after")) &&
                     (plan.actions.isEmpty || literalSources == nil ||
                     offered.contains("source-checked:\(plan.actions.count)")) &&
                     (plan.actions.isEmpty || literalLatePlacements == nil || offered.contains("placement-checked:\(plan.actions.count)")) &&
@@ -2489,6 +2525,24 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_prop_handoff":
+                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([T].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["target","giver","receiver","frame","tolerance_px"],
+                      let target = a["target"] as? String,let giver = a["giver"] as? String,let receiver = a["receiver"] as? String,
+                      [target,giver,receiver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let prop = StudioActions.exactBone(target,in:draft),let from = StudioActions.exactBone(giver,in:draft),
+                      let to = StudioActions.exactBone(receiver,in:draft),
+                      [prop.name,from.name,to.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let frame = numeric("frame",Int.self),let tolerance = numeric("tolerance_px",Double.self),
+                      let r = try? CurveStudio.handoffWitness(prop:prop.id,giver:from.id,receiver:to.id,frame:frame,tolerance:tolerance,in:draft)
+                else { return error("Specify three distinct bones, exact project frame and numeric tolerance.") }
+                return ["ok":true,"bone_id":prop.id.uuidString,"giver_id":from.id.uuidString,"receiver_id":to.id.uuidString,
+                    "active_parent_id":r.parent?.uuidString ?? "world","frame":frame,"tolerance_px":tolerance,
+                    "giver_error_px":r.giverError,"receiver_error_px":r.receiverError,"contact_ready":r.contactReady,
+                    "world_matrix":r.matrix.array,"grip_stage_xy":[r.grip.x,r.grip.y],"read_only":true,"pixel_verified":false]
             case "inspect_dual_grip":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
@@ -3313,6 +3367,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsPropHandoff || (literalPropHandoff?.actions == plan.actions && offered.contains("handoff-after")) else {
+                        return error("Complete the exact prop handoff and verify the same world matrix.")
+                    }
                     guard !claimsPlantRepair || (literalPlantRepair?.actions == plan.actions && offered.contains("plant-after")) else {
                         return error("Complete and inspect the exact planted contact repair before finishing.")
                     }
@@ -3477,7 +3534,12 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if claimsPlantRepair || id == StudioDynamics.plant.rawValue {
+            if claimsPropHandoff || id == StudioDynamics.handoff.rawValue {
+                guard plan.actions.isEmpty,let exact = literalPropHandoff,exact.actions == parsed.actions,
+                      offered.contains("handoff-before"),
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
+                checked = parsed
+            } else if claimsPlantRepair || id == StudioDynamics.plant.rawValue {
                 guard plan.actions.isEmpty,let exact = literalPlantRepair,exact.actions == parsed.actions,
                       offered.contains("plant-before"),
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
@@ -3614,6 +3676,16 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            if id == StudioDynamics.handoff.rawValue {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],let prop = StudioActions.exactBone(edit.target,in:draft),
+                      let index = draft.boneIndex(prop.id),let repaired = result.bone(prop.id) else {
+                    rejectedID = id; return error("The handoff controller was not retained.")
+                }
+                var expected = draft
+                expected.bones[index].parentCuts = repaired.parentCuts
+                guard expected == result else { rejectedID = id; return error("Handoff modified more than the parent-cut list.") }
             }
             if id == StudioDynamics.plant.rawValue {
                 let edit = requested.actions[0]
@@ -3851,6 +3923,10 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if id == StudioDynamics.handoff.rawValue {
+                receipt["verify_with_inspect_prop_handoff"] = ["target":action.target,"giver":action.text,"receiver":action.switchTo,
+                    "frame":Int(action.from),"tolerance_px":action.value] as Object
+            }
             if id == StudioDynamics.plant.rawValue {
                 var contact:Object = ["target":action.target,"kind":"boneTail","first":Int(action.from),
                     "last":Int(action.to),"tolerance_px":action.value]

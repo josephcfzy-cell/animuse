@@ -121,6 +121,12 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func handoff(prop:UUID,giver:UUID,receiver:UUID,frame:Int,tolerance:Double) throws {
+        try change { state in
+            try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:frame,tolerance:tolerance,in:&state.project)
+        }
+    }
+
     mutating func repairDualGrip(_ firstTip:UUID,_ secondTip:UUID,reference:UUID,firstOffset:Vec2,secondOffset:Vec2,
                                  first:Int,last:Int,tolerance:Double) throws {
         try change { state in

@@ -22,6 +22,9 @@ extension StudioDynamics {
         func bone(_ name: String) -> UUID? { StudioActions.exactBone(name,in:p)?.id }
         do {
             switch self {
+            case .handoff:
+                guard let prop = bone(a.target),let giver = bone(a.text),let receiver = bone(a.switchTo) else { return (t,bad) }
+                status = try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:Int(a.from),tolerance:a.value,in:&draft)
             case .plant:
                 guard let id = bone(a.target) else { return (t,bad) }
                 let reference = a.switchTo.isEmpty ? nil : layer(a.switchTo)

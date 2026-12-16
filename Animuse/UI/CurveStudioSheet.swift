@@ -17,6 +17,7 @@ struct CurveStudioSheet: View {
     @State private var contactTolerance = "2"
     @State private var contactReference:UUID? = nil
     @State private var secondGripTip:UUID? = nil
+    @State private var handoffReceiver:UUID? = nil
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -408,6 +409,28 @@ struct CurveStudioSheet: View {
                     }
                 }.buttonStyle(.bordered).disabled(contactReference == nil || p.bone(id)?.ikChain == nil)
                     .accessibilityIdentifier("curves.movingContactRepair")
+                DisclosureGroup("道具骨交接（当前帧）") {
+                    let giver = p.bone(id)?.activeParentID(at:time)
+                    Text("当前所选骨骼必须是道具控制骨；骨头为握点，原父骨与接收骨的骨尾均需在容差内。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Text("原父骨："+(giver.flatMap { p.bone($0)?.name } ?? "无"))
+                    Picker("接收骨",selection:$handoffReceiver) {
+                        Text("请选择").tag(nil as UUID?)
+                        ForEach(p.bones.filter { $0.id != id && $0.id != giver && !$0.isIKTarget }) { bone in
+                            Text(bone.name).tag(Optional(bone.id))
+                        }
+                    }
+                    Button("预演交接并保持世界位置") {
+                        attempt {
+                            guard let giver,let receiver = handoffReceiver,
+                                  let frame = Int(exactly:(time*p.frameRate).rounded()),
+                                  abs(p.frameClock.seconds(frame)-time) <= 1e-8
+                            else { throw CurveStudio.Problem.range }
+                            try draft.handoff(prop:id,giver:giver,receiver:receiver,frame:frame,tolerance:try number(contactTolerance))
+                        }
+                    }.buttonStyle(.bordered).disabled(giver == nil || handoffReceiver == nil)
+                        .accessibilityIdentifier("curves.propHandoff")
+                }
                 DisclosureGroup("双手协同握持") {
                     Picker("第二条 IK 链末端",selection:$secondGripTip) {
                         Text("请选择").tag(nil as UUID?)

@@ -373,6 +373,44 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(agent.draft,original)
     }
 
+    func testVerifiedPropHandoffKeepsWorldPose() throws {
+        var p = Project(name:"交接")
+        p.fps = 24; p.duration = 2
+        let giver = Bone(name:"左手",head:Vec2(40,80),length:40)
+        var receiver = Bone(name:"右手",head:Vec2(120,80),length:40,restAngle:180)
+        receiver.anim.x.keys = [.init(time:1,value:0,easing:.linear),.init(time:2,value:30,easing:.linear)]
+        let prop = Bone(name:"道具骨",parentID:giver.id,head:Vec2(40,0),length:15)
+        p.bones = [giver,receiver,prop]
+        let original = p
+        let before = try CurveStudio.handoffWitness(prop:prop.id,giver:giver.id,receiver:receiver.id,frame:24,tolerance:0.01,in:p)
+        XCTAssertTrue(before.contactReady)
+        XCTAssertEqual(before.parent,giver.id)
+        _ = try CurveStudio.handoff(prop:prop.id,giver:giver.id,receiver:receiver.id,frame:24,tolerance:0.01,in:&p)
+        let after = try CurveStudio.handoffWitness(prop:prop.id,giver:giver.id,receiver:receiver.id,frame:24,tolerance:0.01,in:p)
+        XCTAssertEqual(after.parent,receiver.id)
+        for (a,b) in zip(before.matrix.array,after.matrix.array) { XCTAssertEqual(a,b,accuracy:1e-6) }
+        XCTAssertEqual(p.bones[0],giver)
+        XCTAssertEqual(p.bones[1],receiver)
+        XCTAssertEqual(Pose.unprojected(project:p,time:2).boneHead(prop).x,110,accuracy:1e-6)
+        let prompt = "道具骨交接 道具骨 从 左手 到 右手 第24帧 容差0.01"
+        let action = try XCTUnwrap(StudioPhrases.plan(prompt)?.actions.first)
+        XCTAssertEqual(action.preset,"prop_handoff")
+        var replay = original
+        _ = StudioDynamics.handoff.apply(action,at:0,in:&replay)
+        XCTAssertEqual(replay,p)
+        var separated = original
+        separated.bones[1].head.y += 20
+        let snapshot = separated
+        XCTAssertThrowsError(try CurveStudio.handoff(prop:prop.id,giver:giver.id,receiver:receiver.id,frame:24,tolerance:0.01,in:&separated))
+        XCTAssertEqual(separated,snapshot)
+        var stage = AnimationAgent.Stage(project:original,goal:prompt,at:0)
+        let query:[String:Any] = ["target":"道具骨","giver":"左手","receiver":"右手","frame":24,"tolerance_px":0.01]
+        let receipt = stage.read(try StudioToolCall(id:"handoff",name:"inspect_prop_handoff",arguments:query))
+        XCTAssertEqual(receipt["contact_ready"] as? Bool,true)
+        XCTAssertEqual(receipt["active_parent_id"] as? String,giver.id.uuidString)
+        XCTAssertEqual(stage.draft,original)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24
