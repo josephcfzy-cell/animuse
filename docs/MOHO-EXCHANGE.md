@@ -26,6 +26,8 @@
 
 再次回写必须重选本次编辑所基于的同一份源文件。例如先打开 13.5 像素的回写副本，再编辑为 3.375，导出时重选该 13.5 像素副本。只有源图形具有同一单槽 UUID、本地线宽已开启、原压力轨足以验证比例且只改线宽时才按此路径回写。不是重新绑定样式，也不交换独立重绘的压力曲线、未知的第二槽、被限幅的压力或混合描边色修改。
 
+只换某个轮廓的颜色时，保留它的共享线宽。例如 Kusi 中发「调整轮廓 nose 形状0 描边#FF0000 宽保留」，或在「编辑形状描边」只改颜色。与原描边同色的压感节点随色样换色，压力宽度、填色、控制点和 Line1 链接不变。原件只有一个提供线宽但不提供描边色的 UUID 样式、且本地色样为静态单键时，保留式回写可单独写入本地描边色。不是任意继承色、笔刷、双色压力、动画线色或多槽样式的互转。
+
 依据：[官方可变线宽教程](https://www.lostmarble.com/manual/13.5/Moho%20Tutorial%20Manual.pdf#page=68)、[官方样式窗口说明](https://www.lostmarble.com/moho/manual/stylewnd.html)与[公开课程](https://moho.lostmarble.com/products/learning-moho-from-beginner-to-expert-free-course)随附的固定散列 `Kusi.moho`。字段由实际工程验证，并非厂商承诺的稳定文件 API。
 
 ## 星潮 Helio：路径、变色与局部线条

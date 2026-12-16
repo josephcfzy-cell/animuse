@@ -44,6 +44,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     check(p.sharedStyles.count == 1 && w.id == styleID && w.name == "Line1" && w.mohoLineWidth == true)
     try localWidthChecks(source:src,project:p,styleID:styleID)
     try selectedMohoWidthChecks(source:src,project:p,styleID:styleID)
+    try isolatedMohoStrokeChecks(source:src,project:p,styleID:styleID)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -443,4 +444,121 @@ func repeatedMohoWidthChecks(source:URL,original:URL,project p:Project,styleID:U
     near(back.output.preview.project.layers[n].art!.shapes[0].strokeWidth,p.sharedStyles.first!.values.width!)
     try back.output.bytes.write(to:work.appendingPathComponent("Private-Moho-RepeatedWidth-Restored.moho"))
     print("PASS Kusi repeats 13.5→3.375 px on a reopened local override; 3 ratios and 47 linked users retained; mismatched pressure, color, original, clipping, or second slot refused")
+}
+
+
+// The official Kusi primary style provides width but no outline color.
+// Support the documented separate color override, not a synthesized
+// attachment, arbitrary animated colors, or shared-color interchange.
+func isolatedMohoStrokeChecks(source:URL,project p:Project,styleID:UUID) throws {
+    let bytes = try MohoExchange.readSource(source)
+    let n = p.layers.firstIndex(where:{ $0.name == "nose" })!
+    let layer = p.layers[n], targetColor = "#FF0000"
+    let shape = layer.art!.shapes[0]
+    guard shape.strokeHex == "#000000", shape.styleLinks?.width == styleID,
+          let pressure = shape.ink?.stops, pressure.count == 3,
+          pressure.allSatisfy({ $0.hex == shape.strokeHex }) else { fatalError("Kusi stroke override fixture drifted") }
+    var q = p
+    try VectorOutlineEdit.apply(layer:layer.id,shape:0,colorHex:targetColor,strokeWidth:nil,in:&q)
+    var wanted = shape
+    wanted.strokeHex = targetColor
+    for i in pressure.indices { wanted.ink!.stops[i].hex = targetColor }
+    check(q.layers[n].art?.shapes[0] == wanted && q.layers[n].bounds == layer.bounds
+          && q.sharedStyles == p.sharedStyles && StyleBook.counts(in:q)[styleID] == 48)
+    var elsewhere = q
+    elsewhere.layers[n] = p.layers[n]
+    check(elsewhere == p)
+    let pack = work.appendingPathComponent("Private-Moho-StrokeColor.animuse-pack")
+    try ProjectPack.save(q,audioURL:nil,to:pack)
+    let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+    check(reopened == q)
+    let shown = try MohoOverlay.preview(reopened,original:source)
+    check(shown.receipt.changedValues == 2 && shown.receipt.changes.count == 1
+          && shown.receipt.changes[0].contains("继承线宽不变"))
+    let path = work.appendingPathComponent("Private-Moho-StrokeColor.moho")
+    try shown.output.bytes.write(to:path)
+    try JSONEncoder().encode(shown.receipt).write(to:work.appendingPathComponent("Private-Moho-StrokeColor.json"))
+    let read = try MohoExchange.load(path).project
+    check(read.layers[n].art?.shapes[0] == wanted && read.sharedStyles == p.sharedStyles)
+    let stillOriginal = try MohoExchange.readSource(source)
+    check(stillOriginal == bytes)
+
+    // A separately authored chromatic knot isn't the static base swatch.
+    // Keep it in the native edit, but don't claim that it can be written
+    // into the original source's uniform-color pressure path.
+    var nativeKnots = p
+    nativeKnots.layers[n].art!.shapes[0].ink!.stops[1].hex = "#1177BB"
+    try VectorOutlineEdit.apply(layer:layer.id,shape:0,colorHex:targetColor,strokeWidth:nil,in:&nativeKnots)
+    check(nativeKnots.layers[n].art?.shapes[0].ink?.stops.map(\.hex) == [targetColor,"#1177BB",targetColor])
+    rejected { _ = try MohoOverlay.preview(nativeKnots,original:source) }
+    var equivalent = p
+    do {
+        try VectorOutlineEdit.apply(layer:layer.id,shape:0,colorHex:"#000000FF",strokeWidth:nil,in:&equivalent)
+        fatalError("aliased original stroke swatch triggered an override")
+    } catch VectorOutlineEdit.Failure.noChange {}
+    check(equivalent == p)
+    var timed = q
+    timed.layers[n].art!.shapes[0].ink!.stops[0].width += 0.25
+    rejected { _ = try MohoOverlay.preview(timed,original:source) }
+
+    // Color separation from the linked width must survive a subsequent
+    // shared-width edit, even when both are reviewed against one original.
+    var both = q
+    let report = try StyleBook.apply(.update(styleID,StyleValues(width:6.75)),in:&both)
+    check(report.changed == 48)
+    let bothProof = try MohoOverlay.preview(both,original:source)
+    check(bothProof.receipt.changedValues == 3)
+    let two = bothProof.output.preview.project.layer(layer.id)!.art!.shapes[0]
+    check(two.strokeHex == targetColor && two.styleLinks?.width == styleID &&
+          two.ink?.stops.map(\.hex) == [targetColor,targetColor,targetColor])
+    near(two.strokeWidth,6.75)
+    for (old,new) in zip(pressure,two.ink!.stops) { near(old.width/shape.strokeWidth,new.width/6.75) }
+    try bothProof.output.bytes.write(to:work.appendingPathComponent("Private-Moho-StrokeColor-AndWidth.moho"))
+    if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+        try saveHTML(p,"Private-Moho-StrokeColorSource")
+        try saveHTML(q,"Private-Moho-StrokeColorTarget")
+        try saveHTML(read,"Private-Moho-StrokeColorReadback")
+    }
+
+    // A source that supplies its own inherited color, an ambiguous second
+    // selector, or an animated local color is intentionally outside scope.
+    typealias Raw = MohoExchange.Object
+    func changeMesh(_ rows:[Raw],_ modify:(inout Raw)->Void) -> [Raw] {
+        rows.map { input in
+            var row = input
+            if (row["uuid"] as? String).flatMap(UUID.init(uuidString:)) == layer.id, var mesh = row["mesh"] as? Raw {
+                modify(&mesh); row["mesh"] = mesh
+            } else if let children = row["layers"] as? [Raw] {
+                row["layers"] = changeMesh(children,modify)
+            }
+            return row
+        }
+    }
+    for variant in 0...2 {
+        var raw = try MohoExchange.prepared(bytes).1
+        if variant == 0 {
+            var styles = raw["styles"] as! [Raw]
+            styles[0]["define_line_col"] = true
+            raw["styles"] = styles
+        } else {
+            raw["layers"] = changeMesh(raw["layers"] as! [Raw]) { mesh in
+                var shapes = mesh["shapes"] as! [Raw]
+                if variant == 1 { shapes[0]["inherited_style2_name"] = "Unverified second style" }
+                else {
+                    var style = shapes[0]["style"] as! Raw
+                    var channel = style["line_color"] as! Raw
+                    let values = channel["val"] as! [Raw], modes = channel["interp"] as! [Raw]
+                    channel["when"] = [0,1]; channel["val"] = values + values; channel["interp"] = modes + modes
+                    style["line_color"] = channel; shapes[0]["style"] = style
+                }
+                mesh["shapes"] = shapes
+            }
+        }
+        let altered = work.appendingPathComponent("Private-Moho-StrokeColor-Refused-\(variant).moho")
+        try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw)).write(to:altered)
+        var bad = try MohoExchange.load(altered).project
+        try VectorOutlineEdit.apply(layer:layer.id,shape:0,colorHex:targetColor,strokeWidth:nil,in:&bad)
+        rejected { _ = try MohoOverlay.preview(bad,original:altered) }
+    }
+    print("PASS Kusi stroke override: black→red; active shared width and 3 pressure widths retained; source color owner, second selector and color tracks rejected")
 }

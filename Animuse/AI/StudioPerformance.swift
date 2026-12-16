@@ -18,7 +18,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..120 (e.g. 120/1). Change sampling only, preserve seconds. No master edit list."
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
         case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
-        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios automatically. For a local width, set hint=relative only when asked to preserve pressure ratios (width mode, 0.01..512 px). No topology or fill edits."
+        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. For a local width, set hint=relative only when asked to preserve pressure ratios (width mode, 0.01..512 px). No topology or fill edits."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -138,14 +138,14 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                 let width = a.shape == "color" ? nil : a.size
                 let index = Int(a.from)
                 let inherited = layer.art.flatMap { art in art.shapes.indices.contains(index) ? art.shapes[index] : nil }
-                let localMohoWidth = inherited.map { source in
-                    width != nil && width != source.strokeWidth && VectorOutlineEdit.inheritsMohoWidth(source,in:p)
-                } ?? false
+                let hasMohoWidth = inherited.map { VectorOutlineEdit.inheritsMohoWidth($0,in:p) } ?? false
+                let localMohoWidth = hasMohoWidth && width != nil && width != inherited?.strokeWidth
                 try VectorOutlineEdit.apply(layer:layer.id,shape:index,colorHex:a.shape == "width" ? nil : a.color,
                                             strokeWidth:width,preservingPressureRatio:a.hint == "relative",in:&draft)
                 description = "形状 \(Int(a.from)) · 描边 \(a.color.isEmpty ? "保留" : a.color) · 宽 " +
                     (width.map { "\($0) px" } ?? "保留") + " · 不改填色或控制点"
                     + (localMohoWidth ? " · 只覆盖此形状的共享线宽，保留压力比例"
+                       : hasMohoWidth && a.shape == "color" ? " · 继承线宽和压力宽度不变"
                        : a.hint == "relative" ? " · 原有压力节点按比例缩放" : "")
             }
             guard draft != p else { return (t,bad) }

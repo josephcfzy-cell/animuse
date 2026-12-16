@@ -1189,17 +1189,19 @@ extension StudioChatTests {
 extension StudioChatTests {
     /// Pinned real artwork: the intercepted provider must read the authored
     /// pen before and after, rather than claim a visible match from a receipt.
-    @MainActor static func selectedOutlineAgent(original:Project,expected:Project,source:URL,scratch:URL,repeated:Bool = false) async throws {
+    @MainActor static func selectedOutlineAgent(original:Project,expected:Project,source:URL,scratch:URL,repeated:Bool = false,colored:Bool = false) async throws {
         typealias Object = [String:Any]
         typealias Step = (String,Object)
         guard let nose = StudioActions.exactLayer("nose",in:original), let old = nose.art?.shapes.first,
               let new = expected.layer(nose.id)?.art?.shapes.first else { check(false,"Kusi Agent outline missing"); return }
-        let goal = "只把 nose 图层的第一个形状线宽改为 \(repeated ? "3.375" : "13.5") 像素，保留描边色和压力比例。"
-        let stage = repeated ? "RepeatedWidth" : "SelectedWidth"
+        let goal = colored ? "只把 nose 图层的第一个轮廓改成红色 #FF0000，保留 Line1 线宽、压力和填色。"
+            : "只把 nose 图层的第一个形状线宽改为 \(repeated ? "3.375" : "13.5") 像素，保留描边色和压力比例。"
+        let stage = colored ? "StrokeColor" : repeated ? "RepeatedWidth" : "SelectedWidth"
         let id = StudioPerformance.outline.rawValue
         let read:Step = ("inspect_ink",["target":"nose","shape":0,"time":0,"page":1])
-        let action = repeated
-            ? #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":3.375,"hint":"relative"}"#
+        let action = colored
+            ? ##"{"preset":"shape_outline","target":"nose","from":0,"shape":"color","size":0,"color":"#FF0000"}"##
+            : repeated ? #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":3.375,"hint":"relative"}"#
             : #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":13.5}"#
         let script:[Step] = [("inspect_project",["kind":"scene","page":1]),
                              ("find_capabilities",["query":id,"page":1]),
@@ -1237,6 +1239,14 @@ extension StudioChatTests {
                   zip(before,after).allSatisfy { a,b in
                       a.0 == b.0 && abs(a.1/old.strokeWidth - b.1/new.strokeWidth) <= 1e-8
                   },mode+" Kusi Agent exact pen scope and pressure checks")
+            if colored {
+                let oldColors = (trace[3]["stops"] as? [Object] ?? []).compactMap { $0["color"] as? String }
+                let newColors = (trace[5]["stops"] as? [Object] ?? []).compactMap { $0["color"] as? String }
+                check(oldColors.count >= 3 && oldColors.count == newColors.count &&
+                      oldColors.allSatisfy({ $0 == "#000000" }) && newColors.allSatisfy({ $0 == "#FF0000" }) &&
+                      zip(before,after).allSatisfy({ $0.1 == $1.1 }),
+                      mode+" Kusi Agent exact recolored pressure knots and unchanged widths")
+            }
             check(vm.project == original && !vm.history.canUndo && review.proposed == expected,
                   mode+" Kusi Agent draft equals manual inspector")
             vm.finishStudioReview(review,apply:true)

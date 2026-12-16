@@ -55,6 +55,7 @@ final class MohoOverlay {
     private var changes = [String]()
     private var sampledFrames = 0
     private var sourceLayers = [UUID:(Obj,Path,Bool)]()
+    private var sourceWidthOnlyStyles = Set<UUID>()
     private var sourceBones = [(Obj,Path,Bool)]()
     private var skeletons = [UUID:Range<Int>]()
     private var pointSources = [UUID:[[Int]]]()
@@ -567,6 +568,19 @@ final class MohoOverlay {
               base.frameClock == p.frameClock, base.layers.map(\.id) == p.layers.map(\.id),
               base.bones.count == p.bones.count, let rows = doc["layers"] as? [Obj] else { throw Failure.structure }
         try collect(rows, path: ["layers"])
+        if let styles = doc["styles"] as? [Obj] {
+            let keyed = styles.compactMap { row -> (UUID,Obj)? in
+                guard let id = (row["uuid"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+                return (id,row)
+            }
+            for (id,records) in Dictionary(grouping:keyed,by:{ $0.0 }) where records.count == 1 {
+                let row = records[0].1
+                if MohoReader.primaryWidthStyle(row,height:p.canvasHeight)?.id == id,
+                   MohoReader.styleFlag(row["define_line_col"],false) {
+                    sourceWidthOnlyStyles.insert(id)
+                }
+            }
+        }
         guard sourceBones.count == p.bones.count else { throw Failure.structure }
         var before = try canonical(base)
         let after = try canonical(p)
@@ -1011,10 +1025,16 @@ final class MohoOverlay {
             guard let style = shapes[j]["style"] as? Obj else { throw Failure.unsupported }
             let changedFill = before.fillHex != after.fillHex || before.gradient != after.gradient || before.paintStyle != after.paintStyle
             if before.strokeHex != after.strokeHex || before.strokeWidth != after.strokeWidth {
-                try outline(i, j, prior: before, next: after, raw: shapes[j], style: style, path: path)
-                changedWidth = changedWidth || before.strokeWidth != after.strokeWidth
-                before.strokeHex = after.strokeHex
-                before.strokeWidth = after.strokeWidth
+                if let id = before.styleLinks?.width, id == after.styleLinks?.width,
+                   before.strokeWidth == after.strokeWidth, sourceWidthOnlyStyles.contains(id) {
+                    try outlineColorWithInheritedWidth(i,j,owner:id,prior:&before,next:after,
+                                                       raw:shapes[j],style:style,path:path)
+                } else {
+                    try outline(i, j, prior: before, next: after, raw: shapes[j], style: style, path: path)
+                    changedWidth = changedWidth || before.strokeWidth != after.strokeWidth
+                    before.strokeHex = after.strokeHex
+                    before.strokeWidth = after.strokeWidth
+                }
             }
             if changedFill {
                 guard shapes[j]["has_fill"] as? Bool == true,
@@ -1080,6 +1100,57 @@ final class MohoOverlay {
             guard art.bounds == target.bounds else { throw Failure.unsupported }
         }
         old.art = art
+    }
+
+    /// A color swatch is independent of the selected primary Moho width
+    /// style. Validate both existing channels; never guess a color owner or
+    /// emit authored per-node colors as if they belonged to the swatch.
+    private func outlineColorWithInheritedWidth(_ i:Int,_ j:Int,owner:UUID,prior:inout VectorShape,
+                                                next:VectorShape,raw:Obj,style:Obj,path:Path) throws {
+        guard MohoReader.primaryWidthOwner(raw) == owner, prior.strokeWidth > 0,
+              prior.opacity == 1, next.opacity == 1,
+              let oldColor = prior.strokeHex, let base = VectorOutlineEdit.rgba(oldColor),
+              let color = next.strokeHex, let rgba = VectorOutlineEdit.rgba(color), base != rgba,
+              MohoReader.styleFlag(style["define_line_col"],true) || MohoReader.styleFlag(style["define_line_col"],false),
+              let channel = style["line_color"] as? Obj, channel["type"] as? String == "Color",
+              channel["ref"] as? Bool != true, channel["mute"] as? Bool != true,
+              channel["actions"] == nil, channel["when"] as? [Int] == [0],
+              let values = channel["val"] as? [Obj], values.count == 1,
+              ["r","g","b","a"].allSatisfy({ values[0][$0] is Double }),
+              VectorOutlineEdit.rgba(try MohoReader.color(values[0])) == base,
+              (prior.ink?.stops ?? []).allSatisfy({ VectorOutlineEdit.rgba($0.hex) == base })
+        else { throw Failure.dependency }
+        let ink = VectorOutlineEdit.recoloredPressure(prior.ink,from:oldColor,to:color)
+        guard ink == next.ink else { throw Failure.dependency }
+        let key = path+["mesh","shapes",String(j),"style"]
+        if MohoReader.styleFlag(style["define_line_col"],false) {
+            try splice.replace(key+["define_line_col"],true)
+        }
+        for (component,value) in [("r",rgba.r),("g",rgba.g),("b",rgba.b),("a",rgba.a)]
+            where values[0][component] as? Double != value {
+            try splice.replace(key+["line_color","val","0",component],value)
+        }
+        prior.ink = ink
+        prior.strokeHex = color
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 本地描边色，继承线宽不变")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  let actual = shapes[j].strokeHex, VectorOutlineEdit.rgba(actual) == rgba,
+                  shapes[j].styleLinks?.width == owner, abs(shapes[j].strokeWidth-next.strokeWidth) <= 1e-7
+            else { throw Failure.verification }
+            // A parallel edit of the shared width may change the order of
+            // normalized-scalar multiplication by a rounding unit only.
+            var actualInk = shapes[j].ink
+            if var actual = actualInk, let ink {
+                guard actual.stops.count == ink.stops.count else { throw Failure.verification }
+                for k in actual.stops.indices {
+                    guard abs(actual.stops[k].width-ink.stops[k].width) <= 1e-7 else { throw Failure.verification }
+                    actual.stops[k].width = ink.stops[k].width
+                }
+                actualInk = actual
+            }
+            guard actualInk == ink else { throw Failure.verification }
+        }
     }
 
     private func outline(_ i: Int, _ j: Int, prior: VectorShape, next: VectorShape,

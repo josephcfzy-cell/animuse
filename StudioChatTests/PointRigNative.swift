@@ -13,6 +13,7 @@ extension StudioChatTests {
         try await inheritedWidthInChat(course:course,scratch:scratch)
         try await selectedOutlineInChat(course:course,scratch:scratch)
         try await repeatedOutlineInChat(source:scratch.appendingPathComponent("Private-Moho-SelectedWidth-Chat.moho"),scratch:scratch)
+        try await isolatedStrokeInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
@@ -306,6 +307,53 @@ extension StudioChatTests {
         check(vm.project == original && !vm.history.canUndo,"Kusi repeated width: exact chat undo")
         try await selectedOutlineAgent(original:original,expected:expected,source:source,scratch:scratch,repeated:true)
         if failures.count == first { print("PASS local width re-edit: inspector opt-in + local chat + three Agent protocols, 13.5→3.375 proportional, save/reopen and undo") }
+    }
+
+
+    @MainActor static func isolatedStrokeInChat(source:URL,scratch:URL) async throws {
+        let first = failures.count
+        let original = try MohoExchange.load(source).project
+        guard let nose = StudioActions.exactLayer("nose",in:original), let drawing = nose.art?.shapes.first,
+              drawing.strokeHex == "#000000", let style = drawing.styleLinks?.width,
+              drawing.ink?.stops.count == 3 else { check(false,"Kusi color fixture missing"); return }
+        let native = AppModel(); native.project = original
+        try native.editVectorOutline(layer:nose.id,shape:0,colorHex:"#FF0000",strokeWidth:drawing.strokeWidth,
+                                     epoch:native.documentEpoch,revision:native.revision)
+        let expected = native.project
+        let sh = expected.layer(nose.id)!.art!.shapes[0]
+        check(sh.strokeHex == "#FF0000" && sh.strokeWidth == drawing.strokeWidth &&
+              sh.styleLinks == drawing.styleLinks && sh.fillHex == drawing.fillHex && sh.commands == drawing.commands &&
+              sh.ink?.stops.map(\.hex) == ["#FF0000","#FF0000","#FF0000"] &&
+              sh.ink?.stops.map(\.width) == drawing.ink?.stops.map(\.width) &&
+              StyleBook.counts(in:expected)[style] == 48,"Kusi color: manual swatch keeps pressure and inherited width")
+        native.undo()
+        check(native.project == original && !native.history.canUndo,"Kusi color: manual undo")
+        let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+        let exact = "调整轮廓 nose 形状0 描边#FF0000 宽保留"
+        for use in [false,true] {
+            await vm.sendChat(exact)
+            guard let review = vm.pendingStudioReview else {
+                check(false,"Kusi color: review missing \(vm.chatMessages.map(\.text))"); return
+            }
+            check(vm.project == original && vm.lookupCount == 0 && !vm.history.canUndo &&
+                  review.plan.actions.first?.shape == "color" && review.proposed == expected &&
+                  review.summary.first?.contains("继承线宽和压力宽度不变") == true,"Kusi color: scoped staged review")
+            vm.finishStudioReview(review,apply:use)
+            check(vm.project == (use ? expected : original) && vm.history.undoStack.count == (use ? 1 : 0) &&
+                  vm.imported.isEmpty && vm.exportRequests.isEmpty,"Kusi color: one cancel/accept")
+        }
+        let pack = scratch.appendingPathComponent("Private-Moho-StrokeColor-Chat.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        check(reopened == expected,"Kusi color: native pack reopens color and original width")
+        let result = try MohoOverlay.preview(reopened,original:source)
+        check(result.receipt.changedValues == 2 && result.output.preview.project.sharedStyles == original.sharedStyles,
+              "Kusi color: exact local override flag and native red component")
+        try result.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-StrokeColor-Chat.moho"))
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,"Kusi color: single undo")
+        try await selectedOutlineAgent(original:original,expected:expected,source:source,scratch:scratch,colored:true)
+        if failures.count == first { print("PASS Kusi local stroke color: native inspector, local chat and three Agent protocols, no shared width or pressure change") }
     }
 
     /// Keep the existing exact command grammars. The model stages project

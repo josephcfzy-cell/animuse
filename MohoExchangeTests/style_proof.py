@@ -93,6 +93,30 @@ def repeated_width_payload(prior):
     return prior[:lo] + "0.003125" + prior[hi:], len(prior.encode()) - (hi - lo)
 
 
+def isolated_stroke_payload(original):
+    doc = json.loads(original)
+    owner, = [style for style in doc["styles"] if style["uuid"].lower() == UUID]
+    assert owner["name"] == "Line1" and owner["define_line_col"] is False
+    assert owner["define_line_width"] is True
+    nose = doc["layers"][0]["layers"][6]["layers"][2]
+    assert nose["name"] == "nose"
+    shape = nose["mesh"]["shapes"][0]
+    assert shape["inherited_style_uuid"].lower() == UUID
+    style = shape["style"]
+    assert shape["has_outline"] is True
+    assert style["define_line_col"] is False and style["define_line_width"] is False
+    assert style["line_color"]["when"] == [0]
+    assert style["line_color"]["val"] == [{"r": 0, "g": 0, "b": 0, "a": 1}]
+    key = ("layers", 0, "layers", 6, "layers", 2, "mesh", "shapes", 0, "style")
+    paths = [(key + ("define_line_col",), "true"), (key + ("line_color", "val", 0, "r"), "1")]
+    edits = [(*scalar_span(original, path), token) for path, token in paths]
+    expected, preserved = original, len(original.encode())
+    for lo, hi, token in sorted(edits, reverse=True):
+        preserved -= len(original[lo:hi].encode())
+        expected = expected[:lo] + token + expected[hi:]
+    return expected, preserved
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
@@ -194,6 +218,15 @@ def verify(work):
     restored = raw(work / "Private-Moho-RepeatedWidth-Restored.moho", True)
     assert restored == repeated[:lo] + "false" + repeated[hi:]
     print(f"PASS re-edit 13.5→3.375 px: exactly one existing source scalar, {preserved:,} other bytes retained; restore only clears flag")
+    paint, preserved = isolated_stroke_payload(original)
+    assert raw(work / "Private-Moho-StrokeColor.moho", True) == paint
+    receipt = json.loads((work / "Private-Moho-StrokeColor.json").read_text())
+    assert receipt["changedValues"] == 2 and receipt["preservedJSONBytes"] == preserved
+    assert not receipt["verifiedInDesktopMoho"]
+    lo, hi = scalar_span(paint, ("styles", pos, "line_width"))
+    assert raw(work / "Private-Moho-StrokeColor-AndWidth.moho", True) == paint[:lo] + TOKEN + paint[hi:]
+    print(f"PASS stroke red swatch: original color flag + red scalar only; {preserved:,} bytes retained; shared width separately editable")
+
 
 
 
@@ -238,3 +271,8 @@ def pixels(work, render):
     assert len(repeated) == 6 and repeated == picture(work / "Private-Moho-RepeatedWidthReadback.html")
     assert all(a != b for a, b in zip(repeated, numeric))
     print("PASS repeated width 3.375 px: six 960×540 frames match exact reread; all differ from prior override")
+
+    colored = picture(work / "Private-Moho-StrokeColorTarget.html")
+    assert len(colored) == 6 and colored == picture(work / "Private-Moho-StrokeColorReadback.html")
+    assert all(a != b for a, b in zip(colored, picture(work / "Private-Moho-StrokeColorSource.html")))
+    print("PASS stroke color: six 960×540 frames match exact reread; all differ from prior color")

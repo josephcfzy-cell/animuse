@@ -28,6 +28,18 @@ enum VectorOutlineEdit {
         return project.sharedStyles.contains { $0.id == id && $0.mohoLineWidth == true }
     }
 
+    /// Moho pressure knots carry one uniform base color but may have
+    /// independently authored widths. Do not repaint separately colored
+    /// Animuse stops when the base swatch changes.
+    static func recoloredPressure(_ ink: InkProfile?, from oldColor: String?, to color: String) -> InkProfile? {
+        guard var value = ink, let oldColor, let base = rgba(oldColor), let replacement = rgba(color), base != replacement
+        else { return ink }
+        for i in value.stops.indices where rgba(value.stops[i].hex) == base {
+            value.stops[i].hex = color
+        }
+        return value
+    }
+
     static func apply(layer: UUID, shape: Int, colorHex: String?, strokeWidth: Double?, in project: inout Project) throws {
         try apply(layer:layer,shape:shape,colorHex:colorHex,strokeWidth:strokeWidth,preservingPressureRatio:false,in:&project)
     }
@@ -41,13 +53,13 @@ enum VectorOutlineEdit {
               strokeWidth.map({ (0...512).contains($0) }) ?? true,
               colorHex.map({ rgba($0) != nil }) ?? true else { throw Failure.settings }
         let old = art.shapes[shape]
-        if let colorHex { art.shapes[shape].strokeHex = colorHex.uppercased() }
+        let inheritsWidth = inheritsMohoWidth(old,in:project)
         if let strokeWidth, strokeWidth != old.strokeWidth {
             // Imported Moho knots are percentages of the base pen. Apply
             // the new base to every saved knot before the width observer
             // creates the selected shape's override. An already-local shape
             // needs explicit opt-in; ordinary ink otherwise keeps absolute widths.
-            if preservingPressureRatio || inheritsMohoWidth(old,in:project) {
+            if preservingPressureRatio || inheritsWidth {
                 guard old.strokeWidth > 0, (0.01...512).contains(strokeWidth) else { throw Failure.relativeWidth }
                 if var ink = old.ink, !ink.stops.isEmpty {
                     let scale = strokeWidth / old.strokeWidth
@@ -60,6 +72,16 @@ enum VectorOutlineEdit {
                 }
             }
             art.shapes[shape].strokeWidth = strokeWidth
+        }
+        if let color = colorHex?.uppercased() {
+            if inheritsWidth {
+                if old.strokeHex.flatMap(rgba) != rgba(color) {
+                    art.shapes[shape].ink = recoloredPressure(art.shapes[shape].ink,from:old.strokeHex,to:color)
+                    art.shapes[shape].strokeHex = color
+                }
+            } else {
+                art.shapes[shape].strokeHex = color
+            }
         }
         let value = art.shapes[shape]
         guard value.strokeWidth == 0 || value.strokeHex != nil else { throw Failure.settings }
