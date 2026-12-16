@@ -55,6 +55,15 @@ func proof(_ q:Project, _ title:String) throws {
     let html = HTMExport.encode(project:restored,audio:nil,options:.init(fps:12))
     try html.write(to:out.appendingPathComponent(title+".html"),atomically:true,encoding:.utf8)
 }
+var replacedMotion = p
+_ = try CurveStudio.apply(.neighborSmooth,name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].motion != nil)
+try CurveStudio.handles(name,from:1,to:1,cp1:Vec2(0.3,0),cp2:Vec2(0.7,1),in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].motion == nil && replacedMotion.layers[1].anim.x.keys[1].easing == .bezier)
+_ = try CurveStudio.apply(.neighborSmooth,name,from:1,to:1,in:&replacedMotion)
+_ = try CurveStudio.apply(.easing(.linear),name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].motion == nil && replacedMotion.layers[1].anim.x.keys[1].easing == .linear)
+check(replacedMotion.layers[1].anim.x.keys[0] == p.layers[1].anim.x.keys[0])
 try proof(p,"Before")
 let vm = AppModel(); vm.project = p
 let rows = CurveStudio.available(p)

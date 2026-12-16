@@ -315,10 +315,10 @@ enum CurveStudio {
                     k.motion = .cycle(back:k.time-from,gap:k.time-to)
                 case .handles(let a, let b):
                     guard i + 1 < track.keys.count else { report.terminal += 1; continue }
-                    k.easing = .bezier; k.cp1 = a; k.cp2 = b; k.curveWindow = nil
+                    k.easing = .bezier; k.cp1 = a; k.cp2 = b; k.curveWindow = nil; k.motion = nil
                 case .easing(let easing):
                     guard i + 1 < track.keys.count || k.motion != nil else { report.terminal += 1; continue }
-                    k.easing = easing; k.curveWindow = nil
+                    k.easing = easing; k.curveWindow = nil; k.motion = nil
                     if easing == .bezier {
                         k.cp1 = k.cp1 ?? CubicBezier.smooth.cp1
                         k.cp2 = k.cp2 ?? CubicBezier.smooth.cp2
