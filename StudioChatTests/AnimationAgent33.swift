@@ -1244,6 +1244,43 @@ extension StudioChatTests {
                           "Smart shape rejects invalid address or boolean time")
                 }
             }
+            do {
+                var editable = rig
+                editable.layers[0].name = "ControlledLine"
+                let goal = "智能骨形变 ControlledLine 驱动 Dial 角度60 强度1 线性 节点 1,0,55"
+                var stage = AnimationAgent.Stage(project:editable,goal:goal,at:0)
+                let args:Object = ["target":"ControlledLine","driver":"Dial","angle":60]
+                let proof = try call("inspect_smart_shape_stop",args)
+                let before = stage.read(proof)
+                check(before["present"] as? Bool == true && before["verified"] as? Bool == false,
+                      "corrective stop exists before edit, not yet verified")
+                let contract = stage.read(try call("describe_tool",["id":"smart_shape","page":1]))
+                if let pages = contract["pages"] as? Int,pages > 1 {
+                    for page in 2...pages { _ = stage.read(try call("describe_tool",["id":"smart_shape","page":page])) }
+                }
+                let json = #"{"preset":"smart_shape","target":"ControlledLine","switchTo":"Dial","rotate":60,"value":1,"ease":"linear","text":"1,0,55"}"#
+                let write = try call("apply_edit",["action_json":json])
+                if let requested = stage.prepare(write) {
+                    let prepared = PreparedPlan(requested,project:stage.draft,at:0)
+                    let receipt = stage.receive(prepared,requested:requested)
+                    check(receipt["ok"] as? Bool == true &&
+                          receipt["verify_with_inspect_smart_shape_stop"] as? Object != nil,
+                          "corrective write returns exact native verification address")
+                    let finish = try call("finish_task",["outcome":"complete","note":"verified"])
+                    _ = stage.read(try call("inspect_project",["kind":"scene","page":1]))
+                    check(!stage.checkedAfterEdit && stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,
+                          "generic inspection cannot seal corrective write")
+                    let wrong = try call("inspect_smart_shape_stop",["target":"ControlledLine","driver":"Dial","angle":-60])
+                    check(stage.read(wrong)["verified"] as? Bool == false && !stage.checkedAfterEdit,
+                          "opposite signed stop cannot verify edit")
+                    let after = stage.read(proof)
+                    check(after["verified"] as? Bool == true && after["point_count"] as? Int == 1 &&
+                          stage.draft.layer(layer.id)?.smartShapes?.first?.stops.first?.deltas == [Vec2(0,55)],
+                          "exact signed stop verifies complete native corrective data")
+                    check(stage.read(finish)["completed"] as? Bool == true && stage.sealed() != nil,
+                          "corrective edit seals only after its exact receipt")
+                } else { check(false,"prepare exact corrective write") }
+            }
             var editedRig = rig
             _ = try VectorAuthoring.apply(layerID:layer.id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&editedRig)
             var afterSplit = AnimationAgent.Stage(project:editedRig,goal:"检查细分后图形",at:0)

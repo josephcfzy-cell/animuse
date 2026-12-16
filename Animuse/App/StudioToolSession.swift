@@ -892,6 +892,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_shape_stop","Read one exact authored signed Smart Bone shape stop by vector target, driver and angle. Reports presence, point count, strength and easing. After smart_shape, smart_capture or smart_shape_remove use the exact verify_with address from the write receipt; verified means the complete staged corrective tracks match the independently replayed edit. Not evaluated pixels.",
+               ["target":["type":"string"],"driver":["type":"string"],"angle":["type":"number"]]),
         schema("inspect_smart_shapes","List modern Smart Bone corrective shape tracks on one exact vector layer at absolute clip time. Four tracks per page; includes zero-based track index, driver ID and native angle when available, positive/negative stop counts and topology compatibility. Global point indices use PointEditing order, not per-shape point numbers. Diagnostic only.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_shape_point","Inspect one global zero-based vector control point and one corrective track from inspect_smart_shapes. Four signed stops per page; returns shape/command/role address, authored local coordinate, stored sparse delta, strength, easing and sampled weight, selected track contribution and native combined corrective offset before skinning and camera. Not pixels or edit verification.",
@@ -1040,6 +1042,7 @@ enum AnimationAgent {
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
+    For smart_shape, smart_capture or smart_shape_remove, inspect_smart_shape_stop at the exact target, driver and signed angle before and after writing. After the write follow verify_with_inspect_smart_shape_stop and require verified=true before any later edit or finish. An unrelated project, pose or point inspection is not proof. This verifies authored corrective data, not pixels.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
@@ -1273,6 +1276,16 @@ enum AnimationAgent {
         }
         private var faceKeys = [FaceKeyCheck:Double]()
         private var unreadFaceKeys = Set<FaceKeyCheck>()
+
+        private struct SmartShapeCheck {
+            let layer: UUID
+            let driver: UUID
+            let angle: Double
+            let tracks: [SmartShapeTrack]?
+            let action: ActionSpec
+        }
+        private var latestSmartShape: SmartShapeCheck?
+        private static let smartShapeWrites:Set<String> = ["smart_shape","smart_capture","smart_shape_remove"]
 
         private struct VisibilityKeyCheck:Hashable {
             let layer:UUID
@@ -2013,6 +2026,8 @@ enum AnimationAgent {
                         (plan.actions.last?.shape != "ring" ||
                          (matchesRingInspection(call) && output["ring_verified"] as? Bool == true)) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
+                        (latestSmartShape == nil || (call.name == "inspect_smart_shape_stop" &&
+                            output["verified"] as? Bool == true)) &&
                         (latestCompUpdate == nil || (call.name == "inspect_layer_comp_update" &&
                             output["after_edit"] as? Bool == true && output["matches_current"] as? Bool == true)) &&
                         (newCurverRig == nil || (call.name == "inspect_rig_curvers" && output["verified"] as? Bool == true)) &&
@@ -3170,6 +3185,37 @@ enum AnimationAgent {
                             }
                         }
                     }
+                }
+                return result
+            case "inspect_smart_shape_stop":
+                guard Set(a.keys) == ["target","driver","angle"],
+                      let target = a["target"] as? String,let name = a["driver"] as? String,
+                      [target,name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let layer = StudioActions.exactLayer(target,in:draft),layer.kind == .vector,layer.art != nil,
+                      let driver = StudioActions.exactBone(name,in:draft),
+                      [layer.name,driver.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      angle.isFinite,(0.01...180).contains(abs(angle)) else {
+                    return error("Choose an exact vector layer, driver and signed corrective angle.")
+                }
+                let tracks = layer.smartShapes ?? []
+                let matches = tracks.filter { $0.driver == driver.id }
+                guard matches.count <= 1 else { return error("Ambiguous corrective driver track.") }
+                let stops = matches.first?.stops.filter { abs($0.angle-angle) <= 1e-7 } ?? []
+                guard stops.count <= 1 else { return error("Ambiguous corrective angle.") }
+                var result:Object = ["ok":true,"layer_id":layer.id.uuidString,"driver_id":driver.id.uuidString,
+                                     "requested_angle":angle,"present":!stops.isEmpty,"track_count":tracks.count,
+                                     "stop_count":matches.first?.stops.count ?? 0,"verified":false,
+                                     "scope":"authored_corrective_stop_not_pixels"]
+                if let stop = stops.first {
+                    result["angle"] = stop.angle; result["point_count"] = stop.indices.count
+                    result["strength"] = stop.strength; result["easing"] = stop.easing.rawValue
+                }
+                if let check = latestSmartShape,check.layer == layer.id,check.driver == driver.id,
+                   check.angle == angle,check.action == plan.actions.last,
+                   check.tracks == layer.smartShapes {
+                    result["verified"] = true
                 }
                 return result
             case "inspect_smart_shapes","inspect_smart_shape_point":
@@ -4690,7 +4736,7 @@ enum AnimationAgent {
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
-                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil &&
+                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil && latestSmartShape == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -4925,6 +4971,28 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            var smartShapeCheck:SmartShapeCheck?
+            if Self.smartShapeWrites.contains(id) {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],let op = StudioCraft(rawValue:id),
+                      let layer = StudioActions.exactLayer(edit.target,in:draft),
+                      let driver = StudioActions.exactBone(edit.switchTo,in:draft),
+                      [edit.target,edit.switchTo,layer.name,driver.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let changed = result.layer(layer.id),changed.smartShapes != layer.smartShapes else {
+                    rejectedID = id; return error("The requested corrective layer or driver was not retained.")
+                }
+                // Replay the deterministic native operation independently of
+                // the provider and compare the whole project, not a point count.
+                var expected = draft
+                _ = op.apply(edit,at:at,in:&expected)
+                guard expected != draft,
+                      let reconciled = try? expected.reconcilingLiveRigEdit(from:draft),
+                      reconciled == result else {
+                    rejectedID = id; return error("Corrective edit differs from the exact native replay.")
+                }
+                smartShapeCheck = SmartShapeCheck(layer:layer.id,driver:driver.id,angle:edit.rotate,
+                                                  tracks:changed.smartShapes,action:edit)
             }
             if id == StudioDynamics.transition.rawValue {
                 let edit = requested.actions[0]
@@ -5194,6 +5262,7 @@ enum AnimationAgent {
                 pointVerification = ["instance":action.target,"source":action.switchTo,
                                      "shape":node.shape,"command":node.command,"role":node.role.rawValue,"frame":frame]
             }
+            latestSmartShape = smartShapeCheck
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
             report.items += prepared.report.items
@@ -5201,6 +5270,10 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if let check = smartShapeCheck {
+                receipt["verify_with_inspect_smart_shape_stop"] = ["target":check.action.target,
+                    "driver":check.action.switchTo,"angle":check.angle] as Object
+            }
             if id == StudioDynamics.transform.rawValue, action.shape == "smoothValues" {
                 receipt["verify_with_inspect_curve_smoothing"] = ["group":action.target]
                 if let request = motionAcceptance {
