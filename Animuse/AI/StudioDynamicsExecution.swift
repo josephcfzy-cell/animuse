@@ -26,7 +26,13 @@ extension StudioDynamics {
                 guard let id = bone(a.target) else { return (t,bad) }
                 let reference = a.switchTo.isEmpty ? nil : layer(a.switchTo)
                 guard a.switchTo.isEmpty || reference != nil else { return (t,bad) }
-                status = try CurveStudio.repairPlant(tipID:id,referenceID:reference,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
+                if a.shape == "dualGrip" {
+                    guard let reference,let second = bone(a.text) else { return (t,bad) }
+                    status = try CurveStudio.repairDualGrip(id,second,reference:reference,firstOffset:Vec2(a.x,a.y),
+                        secondOffset:Vec2(a.moveX,a.moveY),first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
+                } else {
+                    status = try CurveStudio.repairPlant(tipID:id,referenceID:reference,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
+                }
             case .cloth:
                 guard let settings = args.clothSettings, let id = layer(a.target) else { return (t,bad) }
                 let circle = a.switchTo.isEmpty ? nil : layer(a.switchTo)

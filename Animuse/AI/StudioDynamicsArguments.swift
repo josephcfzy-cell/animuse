@@ -83,6 +83,13 @@ extension StudioDynamics {
                       a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),
                       a.switchTo.isEmpty || StudioSuite.validName(a.switchTo) else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value; c.switchTo = a.switchTo
+                if a.shape == "dualGrip" {
+                    guard !a.switchTo.isEmpty,Self.unique([a.target,a.text]),
+                          [a.x,a.y,a.moveX,a.moveY].allSatisfy({ $0.isFinite && abs($0) <= 1e6 }),
+                          Vec2(a.x,a.y) != Vec2(a.moveX,a.moveY) else { return nil }
+                    c.shape = a.shape; c.text = a.text
+                    c.x = a.x; c.y = a.y; c.moveX = a.moveX; c.moveY = a.moveY
+                }
             case .cloth:
                 guard let first = Int(exactly:a.from), let last = Int(exactly:a.to),
                       let columns = Int(exactly:a.x), let rows = Int(exactly:a.y), let seam = Int(exactly:a.size),

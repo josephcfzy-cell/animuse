@@ -595,10 +595,12 @@ enum CurveStudio {
     // unprojected pose, not scalar tracks or a decomposed affine matrix.
     enum MotionTarget {
         case layerPivot(UUID), boneHead(UUID), boneTail(UUID)
+        case layerAnchor(UUID,offset:Vec2)
         case vectorPoint(UUID,shape:Int,point:Int)
         var scope:String {
             switch self {
             case .layerPivot: return "stage_affine_pivot_before_skinning"
+            case .layerAnchor: return "stage_affine_local_anchor_before_skinning"
             case .boneHead,.boneTail: return "stage_bone_endpoint"
             case .vectorPoint: return "stage_deformed_vector_control_point"
             }
@@ -647,6 +649,13 @@ enum CurveStudio {
             position = { pose in
                 guard !pose.inactiveRigLayers.contains(id),let matrix = pose.layerTransform[id] else { return nil }
                 return matrix.apply(layer.pivot)
+            }
+        case .layerAnchor(let id,let offset):
+            guard let layer = p.layer(id),offset.x.isFinite,offset.y.isFinite,
+                  abs(offset.x) <= 1e6,abs(offset.y) <= 1e6 else { throw Problem.range }
+            position = { pose in
+                guard !pose.inactiveRigLayers.contains(id),let matrix = pose.layerTransform[id] else { return nil }
+                return matrix.apply(layer.pivot+offset)
             }
         case .boneHead(let id),.boneTail(let id):
             guard let bone = p.bone(id) else { throw Problem.missing }
@@ -749,7 +758,7 @@ enum CurveStudio {
         }
     }
 
-    static func repairPlant(tipID:UUID,referenceID:UUID? = nil,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
+    static func repairPlant(tipID:UUID,referenceID:UUID? = nil,referenceOffset:Vec2 = .zero,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
         // A moving reference must be an independent root prop. Do not chase
         // a grip that is itself driven by the chain being edited.
         if let id = referenceID {
@@ -760,7 +769,7 @@ enum CurveStudio {
         }
         func measure(_ project:Project) throws -> ContactReport {
             if let id = referenceID {
-                return try relativeContact(.boneTail(tipID),reference:.layerPivot(id),first:first,last:last,
+                return try relativeContact(.boneTail(tipID),reference:.layerAnchor(id,offset:referenceOffset),first:first,last:last,
                                            tolerance:tolerance,in:project).contact
             }
             return try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:project)
@@ -787,7 +796,7 @@ enum CurveStudio {
         let times = (first...last).map { clock.seconds($0) }
         let desired:[Vec2]
         if let id = referenceID {
-            let read = try motionReader(.layerPivot(id),in:p)
+            let read = try motionReader(.layerAnchor(id,offset:referenceOffset),in:p)
             desired = try times.map { t in
                 guard let value = read(Pose.unprojected(project:p,time:t)),
                       value.x.isFinite,value.y.isFinite else { throw Problem.drivenHold }
@@ -831,7 +840,7 @@ enum CurveStudio {
         let after = try measure(draft)
         guard after.status == "within_tolerance" else { throw Problem.drivenHold }
         if let id = referenceID {
-            let read = try motionReader(.layerPivot(id),in:draft)
+            let read = try motionReader(.layerAnchor(id,offset:referenceOffset),in:draft)
             for (t,expected) in zip(times,desired) {
                 guard let actual = read(Pose.unprojected(project:draft,time:t)),
                       actual.distance(to:expected) <= 1e-6 else { throw Problem.drivenHold }
@@ -874,7 +883,7 @@ enum CurveStudio {
         // Require an explicitly selected drawing point or layer pivot.
         // Do not silently substitute the pivot for a deformed point.
         switch reference {
-        case .layerPivot,.vectorPoint: break
+        case .layerPivot,.layerAnchor,.vectorPoint: break
         default: throw Problem.missing
         }
         let readEndpoint = try motionReader(endpoint,in:p),readReference = try motionReader(reference,in:p)
@@ -889,6 +898,78 @@ enum CurveStudio {
         guard let initial = samples.first?.position else { throw Problem.missing }
         let report = try summarizeContact(samples,tolerance:tolerance,referenceAnchor:.zero)
         return RelativeContactReport(contact:report,referenceScope:reference.scope,firstSeparation:initial.length)
+    }
+
+    struct DualGripReport {
+        let left:ContactReport
+        let right:ContactReport
+        var missingCount:Int { left.missingCount+right.missingCount }
+        var status:String {
+            if left.violationCount+right.violationCount > 0 { return "outside_tolerance" }
+            return missingCount > 0 ? "incomplete" : "within_tolerance"
+        }
+        var maximum:Double { max(left.maxDrift,right.maxDrift) }
+    }
+
+    static func dualGrip(_ firstTip:UUID,_ secondTip:UUID,reference:UUID,firstOffset:Vec2,secondOffset:Vec2,
+                         first:Int,last:Int,tolerance:Double,in p:Project) throws -> DualGripReport {
+        guard firstTip != secondTip,firstOffset != secondOffset else { throw Problem.duplicate }
+        let left = try relativeContact(.boneTail(firstTip),reference:.layerAnchor(reference,offset:firstOffset),
+                                       first:first,last:last,tolerance:tolerance,in:p).contact
+        let right = try relativeContact(.boneTail(secondTip),reference:.layerAnchor(reference,offset:secondOffset),
+                                        first:first,last:last,tolerance:tolerance,in:p).contact
+        return DualGripReport(left:left,right:right)
+    }
+
+    /// Two disjoint IK chains may share an unedited torso ancestor, but
+    /// neither solved joint may be an ancestor of the other tip. All edits
+    /// occur on one draft; a failed second chain never publishes the first.
+    static func repairDualGrip(_ firstTip:UUID,_ secondTip:UUID,reference:UUID,firstOffset:Vec2,secondOffset:Vec2,
+                               first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> String {
+        let before = try dualGrip(firstTip,secondTip,reference:reference,firstOffset:firstOffset,secondOffset:secondOffset,
+                                  first:first,last:last,tolerance:tolerance,in:p)
+        guard before.missingCount == 0,before.status == "outside_tolerance",
+              let a = p.bone(firstTip),let b = p.bone(secondTip),let ac = a.ikChain,let bc = b.ikChain,
+              let ah = a.ikTargetID,let bh = b.ikTargetID,ah != bh,ac.cuts.isEmpty,bc.cuts.isEmpty,
+              let ref = p.layer(reference),[.vector,.image].contains(ref.kind),ref.parentID == nil,
+              ref.boundBoneIDs.isEmpty,ref.pathFollow == nil,ref.warpCage == nil,ref.jointPatch == nil,
+              ref.smartChannels?.isEmpty != false,ref.mediaSamples == nil,ref.meshStage == nil
+        else { throw Problem.drivenHold }
+        let aj = Set(p.ikJoints(for:a,length:ac.count).map(\.id))
+        let bj = Set(p.ikJoints(for:b,length:bc.count).map(\.id))
+        func ancestors(_ bone:Bone) -> Set<UUID> {
+            var result:Set<UUID> = [bone.id],cursor = bone.parentID
+            while let id = cursor,result.insert(id).inserted { cursor = p.bone(id)?.parentID }
+            return result
+        }
+        guard aj.count == ac.count,bj.count == bc.count,
+              aj.isDisjoint(with:ancestors(b)),bj.isDisjoint(with:ancestors(a)) else { throw Problem.drivenHold }
+        var draft = p
+        if before.left.violationCount > 0 {
+            _ = try repairPlant(tipID:firstTip,referenceID:reference,referenceOffset:firstOffset,
+                                first:first,last:last,tolerance:tolerance,in:&draft)
+        }
+        if before.right.violationCount > 0 {
+            _ = try repairPlant(tipID:secondTip,referenceID:reference,referenceOffset:secondOffset,
+                                first:first,last:last,tolerance:tolerance,in:&draft)
+        }
+        let after = try dualGrip(firstTip,secondTip,reference:reference,firstOffset:firstOffset,secondOffset:secondOffset,
+                                 first:first,last:last,tolerance:tolerance,in:draft)
+        guard after.status == "within_tolerance",after.missingCount == 0 else { throw Problem.drivenHold }
+        // Verify both endpoints against the original at the exterior guard
+        // frames, including the chain that initially required no change.
+        let end = p.frameClock.seconds(last),next = p.frameClock.seconds(last+1)
+        let guards = (first > 0 ? [p.frameClock.seconds(first-1)] : []) + (end < p.duration ? [min(next,p.duration)] : [])
+        for time in guards {
+            let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+            for bone in [a,b] {
+                guard !old.inactiveBoneIDs.contains(bone.id),!new.inactiveBoneIDs.contains(bone.id),
+                      old.boneWorld[bone.id] != nil,new.boneWorld[bone.id] != nil,
+                      old.boneTail(bone).distance(to:new.boneTail(bone)) <= 1e-6 else { throw Problem.drivenHold }
+            }
+        }
+        p = draft
+        return String(format:"双手最大接触误差 %.3f → %.3f px，双链逐帧复检",before.maximum,after.maximum)
     }
 
     static func summarizeContact(_ samples:[MotionSample],tolerance:Double,referenceAnchor:Vec2? = nil) throws -> ContactReport {

@@ -16,6 +16,11 @@ struct CurveStudioSheet: View {
     @State private var motionSummary:String?
     @State private var contactTolerance = "2"
     @State private var contactReference:UUID? = nil
+    @State private var secondGripTip:UUID? = nil
+    @State private var gripAX = "-20"
+    @State private var gripAY = "0"
+    @State private var gripBX = "20"
+    @State private var gripBY = "0"
     @State private var snap = true
     @State private var showChannels = false
     @State private var askReplace = false
@@ -403,6 +408,32 @@ struct CurveStudioSheet: View {
                     }
                 }.buttonStyle(.bordered).disabled(contactReference == nil || p.bone(id)?.ikChain == nil)
                     .accessibilityIdentifier("curves.movingContactRepair")
+                DisclosureGroup("双手协同握持") {
+                    Picker("第二条 IK 链末端",selection:$secondGripTip) {
+                        Text("请选择").tag(nil as UUID?)
+                        ForEach(p.bones.filter { $0.id != id && $0.ikChain != nil }) { bone in
+                            Text(bone.name).tag(Optional(bone.id))
+                        }
+                    }
+                    HStack { field("第一手 X",$gripAX,"gripAX"); field("Y",$gripAY,"gripAY") }
+                    HStack { field("第二手 X",$gripBX,"gripBX"); field("Y",$gripBY,"gripBY") }
+                    Text("两点坐标相对道具原始轴心；随道具旋转、缩放。两条链独立，失败整批撤回。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Button("预演双手修正") {
+                        attempt {
+                            let range = try readRange()
+                            guard let ref = contactReference,let second = secondGripTip,
+                                  let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                                  let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9))
+                            else { throw CurveStudio.Problem.range }
+                            try draft.repairDualGrip(id,second,reference:ref,
+                                firstOffset:Vec2(try number(gripAX),try number(gripAY)),
+                                secondOffset:Vec2(try number(gripBX),try number(gripBY)),
+                                first:first,last:last,tolerance:try number(contactTolerance))
+                        }
+                    }.buttonStyle(.bordered).disabled(contactReference == nil || secondGripTip == nil || p.bone(id)?.ikChain == nil)
+                        .accessibilityIdentifier("curves.dualGripRepair")
+                }
                 Text("移动修正仅支持独立根图层轴心，原道具不改动。骨骼绑定、沿径、网格等参照拒绝修正。")
                     .font(.caption2).foregroundStyle(.secondary)
                 Text("先选择已知脚掌应静止的区间，逐帧检查（最多121帧）。容差由你指定。")

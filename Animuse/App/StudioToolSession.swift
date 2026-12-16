@@ -700,6 +700,10 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_dual_grip","Read two distinct named bone tails against two distinct affine local offsets from the same prop pivot, inclusive frame range 2..121. Explicit x1,y1,x2,y2, tolerance_px; no pixel or contact inference. Returns each endpoint error and combined status.",
+               ["target":["type":"string"],"second":["type":"string"],"reference":["type":"string"],
+                "x1":["type":"number"],"y1":["type":"number"],"x2":["type":"number"],"y2":["type":"number"],
+                "first":["type":"integer"],"last":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_moving_contact","Check explicitly declared coincident contact of a bone head/tail with a moving layer pivot or stable deformed vector control point, every project frame (2..121). target=bone, reference=layer, reference_kind layerPivot|vectorPoint, shape/point=-1 for pivot or exact zero-based vector indices. tolerance_px is absolute separation, including the first frame. Not pixel contact, automatic grip recognition or a repair.",
                ["target":["type":"string"],"kind":["type":"string","enum":["boneHead","boneTail"]],
                 "reference":["type":"string"],"reference_kind":["type":"string","enum":["layerPivot","vectorPoint"]],
@@ -793,6 +797,7 @@ enum AnimationAgent {
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
+    For exact IK双手握持, first use inspect_dual_grip with both literal tips, same prop and four local offsets, exact frame range and tolerance. Require outside_tolerance and no missing frames. Apply only ik_plant_repair shape dualGrip, then inspect exactly the same pair with within_tolerance. Do not replace with two separately approved edits.
     For exact IK握持修正, use inspect_moving_contact before and after with the literal tip boneTail, exact independent layer reference, reference_kind layerPivot, shape=-1, point=-1, same first/last/tolerance. Require outside_tolerance before and within_tolerance after, no missing samples. Apply only ik_plant_repair with switchTo set to the exact reference. Never substitute stationary contact.
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
@@ -1033,7 +1038,7 @@ enum AnimationAgent {
 
         private var claimsPlantRepair:Bool {
             let text = goal.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-            return text.hasPrefix("ik锁地修正") || text.hasPrefix("ik握持修正")
+            return text.hasPrefix("ik锁地修正") || text.hasPrefix("ik握持修正") || text.hasPrefix("ik双手握持")
         }
         private var literalPlantRepair:PlanSpec? {
             guard claimsPlantRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
@@ -1042,8 +1047,20 @@ enum AnimationAgent {
         }
 
         private func matchesPlantInspection(_ call:StudioToolCall,output:Object) -> Bool {
-            guard let action = literalPlantRepair?.actions.first,
-                  let bone = StudioActions.exactBone(action.target,in:draft),
+            guard let action = literalPlantRepair?.actions.first else { return false }
+            if action.shape == "dualGrip" {
+                guard call.name == "inspect_dual_grip",
+                      let a = StudioActions.exactBone(action.target,in:draft),let b = StudioActions.exactBone(action.text,in:draft),
+                      let layer = StudioActions.exactLayer(action.switchTo,in:draft),
+                      output["bone_id"] as? String == a.id.uuidString,output["second_id"] as? String == b.id.uuidString,
+                      output["layer_id"] as? String == layer.id.uuidString,
+                      output["offsets"] as? [Double] == [action.x,action.y,action.moveX,action.moveY],
+                      output["first"] as? Int == Int(action.from),output["last"] as? Int == Int(action.to),
+                      output["tolerance_px"] as? Double == action.value,output["missing_count"] as? Int == 0
+                else { return false }
+                return true
+            }
+            guard let bone = StudioActions.exactBone(action.target,in:draft),
                   output["bone_id"] as? String == bone.id.uuidString,
                   output["kind"] as? String == "boneTail",
                   output["first"] as? Int == Int(action.from),output["last"] as? Int == Int(action.to),
@@ -2472,6 +2489,31 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_dual_grip":
+                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([T].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["target","second","reference","x1","y1","x2","y2","first","last","tolerance_px"],
+                      let target = a["target"] as? String,let second = a["second"] as? String,let ref = a["reference"] as? String,
+                      [target,second,ref].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let left = StudioActions.exactBone(target,in:draft),let right = StudioActions.exactBone(second,in:draft),
+                      let layer = StudioActions.exactLayer(ref,in:draft),
+                      [left.name,right.name,layer.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let x1 = numeric("x1",Double.self),let y1 = numeric("y1",Double.self),
+                      let x2 = numeric("x2",Double.self),let y2 = numeric("y2",Double.self),
+                      let first = numeric("first",Int.self),let last = numeric("last",Int.self),
+                      let tolerance = numeric("tolerance_px",Double.self),
+                      let report = try? CurveStudio.dualGrip(left.id,right.id,reference:layer.id,
+                          firstOffset:Vec2(x1,y1),secondOffset:Vec2(x2,y2),first:first,last:last,tolerance:tolerance,in:draft)
+                else { return error("Specify distinct tips and exact local prop offsets, inclusive frames and tolerance.") }
+                return ["ok":true,"bone_id":left.id.uuidString,"second_id":right.id.uuidString,"layer_id":layer.id.uuidString,
+                    "offsets":[x1,y1,x2,y2],"first":first,"last":last,"tolerance_px":tolerance,
+                    "status":report.status,"missing_count":report.missingCount,
+                    "first_max_error_px":report.left.maxDrift,"second_max_error_px":report.right.maxDrift,
+                    "first_max_error_frame":report.left.maxDriftFrame,"second_max_error_frame":report.right.maxDriftFrame,
+                    "first_violation_count":report.left.violationCount,"second_violation_count":report.right.violationCount,
+                    "scope":"stage_affine_local_anchors_before_skinning","read_only":true,"pixel_verified":false]
             case "inspect_moving_contact":
                 func integer(_ name:String) -> Int? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
@@ -3584,6 +3626,14 @@ enum AnimationAgent {
                 var expected = draft
                 expected.bones[index].anim.x = repaired.anim.x
                 expected.bones[index].anim.y = repaired.anim.y
+                if edit.shape == "dualGrip" {
+                    guard let second = StudioActions.exactBone(edit.text,in:draft),
+                          let secondHandle = second.ikTargetID,secondHandle != handle,
+                          let slot = draft.boneIndex(secondHandle),let repairedSecond = result.bone(secondHandle)
+                    else { rejectedID = id; return error("The second IK handle was not retained.") }
+                    expected.bones[slot].anim.x = repairedSecond.anim.x
+                    expected.bones[slot].anim.y = repairedSecond.anim.y
+                }
                 guard expected == result else {
                     rejectedID = id; return error("The repair would change another object or non-handle track.")
                 }
@@ -3804,7 +3854,13 @@ enum AnimationAgent {
             if id == StudioDynamics.plant.rawValue {
                 var contact:Object = ["target":action.target,"kind":"boneTail","first":Int(action.from),
                     "last":Int(action.to),"tolerance_px":action.value]
-                if action.switchTo.isEmpty {
+                if action.shape == "dualGrip" {
+                    contact.removeValue(forKey:"kind")
+                    contact["second"] = action.text; contact["reference"] = action.switchTo
+                    contact["x1"] = action.x; contact["y1"] = action.y
+                    contact["x2"] = action.moveX; contact["y2"] = action.moveY
+                    receipt["verify_with_inspect_dual_grip"] = contact
+                } else if action.switchTo.isEmpty {
                     receipt["verify_with_inspect_planted_contact"] = contact
                 } else {
                     contact["reference"] = action.switchTo; contact["reference_kind"] = "layerPivot"

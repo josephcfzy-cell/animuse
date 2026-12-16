@@ -121,6 +121,14 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func repairDualGrip(_ firstTip:UUID,_ secondTip:UUID,reference:UUID,firstOffset:Vec2,secondOffset:Vec2,
+                                 first:Int,last:Int,tolerance:Double) throws {
+        try change { state in
+            try CurveStudio.repairDualGrip(firstTip,secondTip,reference:reference,firstOffset:firstOffset,secondOffset:secondOffset,
+                                           first:first,last:last,tolerance:tolerance,in:&state.project)
+        }
+    }
+
     mutating func stepFrames(from first: Int, to last: Int, step: Int, phase: Int) throws {
         try change { draft in
             draft.selected = try CurveStudio.holdFrames(draft.lanes.map(\.row),from:first,to:last,

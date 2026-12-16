@@ -327,6 +327,52 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertNotNil(stage.sealed())
     }
 
+    func testDualGripAtomicAndDistinctOffsets() throws {
+        var p = Project(name:"双手")
+        p.fps = 24; p.duration = 2
+        let a = Bone(name:"左臂",head:Vec2(80,100),length:60)
+        let b = Bone(name:"右臂",head:Vec2(240,100),length:60,restAngle:180)
+        let l = Bone(name:"左手",parentID:a.id,head:Vec2(60,0),length:60)
+        let r = Bone(name:"右手",parentID:b.id,head:Vec2(60,0),length:60)
+        let lh = Bone(name:"左柄",head:Vec2(145,125),isIKTarget:true)
+        let rh = Bone(name:"右柄",head:Vec2(175,125),isIKTarget:true)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(160,120),r:20))])
+        var prop = Layer(name:"道具",kind:.vector,art:art,pivot:Vec2(160,120),bounds:art.bounds)
+        prop.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:8,easing:.linear)]
+        p.bones = [a,l,b,r,lh,rh]; p.layers = [prop]
+        try IK.configureChain(tipID:l.id,count:2,targetID:lh.id,in:&p)
+        try IK.configureChain(tipID:r.id,count:2,targetID:rh.id,in:&p)
+        let original = p
+        let left = Vec2(-20,0),right = Vec2(20,0)
+        let before = try CurveStudio.dualGrip(l.id,r.id,reference:prop.id,firstOffset:left,secondOffset:right,
+            first:12,last:24,tolerance:0.5,in:p)
+        XCTAssertEqual(before.status,"outside_tolerance")
+        _ = try CurveStudio.repairDualGrip(l.id,r.id,reference:prop.id,firstOffset:left,secondOffset:right,
+            first:12,last:24,tolerance:0.5,in:&p)
+        let after = try CurveStudio.dualGrip(l.id,r.id,reference:prop.id,firstOffset:left,secondOffset:right,
+            first:12,last:24,tolerance:0.5,in:p)
+        XCTAssertEqual(after.status,"within_tolerance")
+        XCTAssertEqual(p.layers,original.layers)
+        XCTAssertEqual(p.bone(l.id),original.bone(l.id))
+        XCTAssertEqual(p.bone(r.id),original.bone(r.id))
+        var unreachable = original
+        let snapshot = unreachable
+        XCTAssertThrowsError(try CurveStudio.repairDualGrip(l.id,r.id,reference:prop.id,firstOffset:left,secondOffset:Vec2(900,0),
+            first:12,last:24,tolerance:0.5,in:&unreachable))
+        XCTAssertEqual(unreachable,snapshot)
+        let action = try XCTUnwrap(StudioPhrases.plan("IK双手握持 左手 右手 跟随 道具 接触 -20,0 20,0 12到24帧 容差0.5")?.actions.first)
+        XCTAssertEqual(action.shape,"dualGrip")
+        XCTAssertEqual(action.text,"右手")
+        XCTAssertEqual(action.x,-20)
+        XCTAssertEqual(action.moveX,20)
+        var agent = AnimationAgent.Stage(project:original,goal:"检查双手接触",at:0)
+        let query:[String:Any] = ["target":"左手","second":"右手","reference":"道具","x1":-20,"y1":0,"x2":20,"y2":0,
+            "first":12,"last":24,"tolerance_px":0.5]
+        let receipt = agent.read(try StudioToolCall(id:"dual",name:"inspect_dual_grip",arguments:query))
+        XCTAssertEqual(receipt["status"] as? String,"outside_tolerance")
+        XCTAssertEqual(agent.draft,original)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24
