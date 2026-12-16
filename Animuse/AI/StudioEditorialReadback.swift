@@ -71,6 +71,15 @@ extension StudioEditorial {
         return lines.joined(separator:"\n")
     }
 
+    /// This reads the staged EDL only. Actual disk parts are inspected by
+    /// the native renderer after the user chooses recovery in the panel.
+    static func masterRecovery(_ p:Project) -> (FilmMaster,[Range<Int>])? {
+        guard let master = p.filmMaster, (try? master.validate(in:p)) != nil,
+              let ranges = try? MasterCutRecovery.ranges(master.cuts.map(\.count),through:master.frames)
+        else { return nil }
+        return (master,ranges)
+    }
+
     static func inspect(_ a:ActionSpec,in p:Project,at time:Double) -> String? {
         switch a.shape {
         case "canvas": return CanvasFormat.summary(p) + "。画布尺寸并非渲染能力或输出认证。"
@@ -85,6 +94,11 @@ extension StudioEditorial {
             }
             let next = cuts.count > offset+24 ? ["继续查看：检查母时间轴 镜\(offset+25)"] : []
             return ([p.masterSummary(start:offset)] + lines + next).joined(separator:"\n")
+        case "master_recovery":
+            guard let (master,ranges) = masterRecovery(p) else { return "当前没有有效母片，无法制定恢复计划。没有开始渲染。" }
+            let first = ranges.prefix(6).enumerated().map { i,r in "镜\(i+1) 第\(r.lowerBound)–\(r.upperBound-1)帧" }
+            return "母片可按\(ranges.count)镜检查恢复 · \(master.frames)帧 · " + first.joined(separator:"；") +
+                "。尚未检查本机缓存，也没有开始渲染。打开母时间轴，可启用「保留已验镜头，可恢复导出」。声音在输出前重混。"
         case "master_lift": return StudioMasterLift.read(a,in:p)
         case "master_insert_span": return StudioMasterInsertSpan.read(a,in:p)
         case "master_relocate": return StudioMasterRelocate.read(a,in:p)

@@ -126,7 +126,14 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
         return match
     }
 
-    private func sourceEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
+    static func isSource(_ id:String) -> Bool {
+        id == Self.key.rawValue || id == Self.track.rawValue
+    }
+
+    /// Inspection and editing must use the same unique clip, channel, and
+    /// Switch eligibility. Source time is independent of the main playhead.
+    func sourceRow(_ a:ActionSpec, in p:Project) throws -> (ActionClip, SourceActionRow) {
+        guard Self.isSource(rawValue), valid(a) else { throw ActionInstanceError.invalidKey }
         let source = try Self.unique(p.actionList,a.target) { $0.name }
         let row: TimelineChannel
         if a.side == "bone", let property = BoneProperty(rawValue:a.switchTo) {
@@ -140,6 +147,12 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
             else { throw ActionInstanceError.invalidKey }
         }
         guard let line = source.editableRows(in:p).first(where:{ $0.channel == row }) else { throw ActionInstanceError.missing }
+        return (source,line)
+    }
+
+    private func sourceEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
+        let (source,line) = try sourceRow(a,in:p)
+        let row = line.channel
         let edit: SourceActionEdit, description: String
         if self == .key {
             let time = " · 源内 \(a.from) 秒"
@@ -194,6 +207,33 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
         try p.editActionTrack(source.id,row:row,edit:edit)
         let count = p.actionInstanceList.filter({ $0.clipID == source.id }).count
         return line.title + description + " · 同步 \(count) 处引用，独立副本不变"
+    }
+
+    /// Reproduce just the selected native source operation on the pre-edit
+    /// state. Inserts mint a fresh UUID; normalize that ID alone. This also
+    /// checks untouched keys, mainline, other clips, placements and duration.
+    func verifiedSourceChange(_ a:ActionSpec, before:Project, after:Project) -> Bool {
+        var expected = before
+        guard (try? sourceEdit(a,in:&expected)) != nil, expected != before else { return false }
+        if a.shape == "insert" || a.shape == "insertDrawing" {
+            guard let (source,actual) = try? sourceRow(a,in:after),
+                  let (baseline,line) = try? sourceRow(a,in:expected), source.id == baseline.id,
+                  actual.channel == line.channel,
+                  let key = actual.track.keys.first(where:{ $0.time == a.from }),
+                  let index = line.track.keys.firstIndex(where:{ $0.time == a.from }),
+                  !line.track.keys.contains(where:{ $0.time != a.from && $0.id == key.id })
+            else { return false }
+            var clip = baseline, track = line.track
+            track.keys[index].id = key.id
+            switch line.channel {
+            case .bone(let id,let property): clip.bones[id]?[property] = track
+            case .layer(let id,let property): clip.layers[id]?[property] = track
+            case .switchLayer(let id): clip.layers[id]?.switchIndex = track
+            case .camera: return false
+            }
+            guard (try? expected.replaceActionSource(clip)) != nil else { return false }
+        }
+        return expected == after
     }
 
     private func placementEdit(_ a: ActionSpec, in p: inout Project) throws -> String {

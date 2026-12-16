@@ -52,6 +52,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try mohoVisibilityChecks(root)
     try mohoFillAnimationChecks(root)
     try mohoInkEdgeChecks(root)
+    try mohoSmartPositionChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -1301,4 +1302,71 @@ func mohoInkEdgeChecks(_ root:URL) throws {
         }
     }
     print("PASS Moho hidden edge scope: actual ordinary line, cubic and straight close, their inverse patches, shared/empty edge refusals")
+}
+
+func mohoSmartPositionChecks(_ root:URL) throws {
+    let original = root.appendingPathComponent("combi.moho")
+    let bytes = try MohoExchange.readSource(original), json = try MohoExchange.prepared(bytes).0
+    let base = try MohoExchange.load(original).project
+    let i = base.bones.firstIndex(where:{ $0.name == "B2" })!, d = base.bones.firstIndex(where:{ $0.name == "Rotation" })!
+    let driver = base.bones[d], target = base.bones[i]
+    func stop(_ p:Project,_ prop:SmartProperty,_ index:Int) -> SmartChannelStop {
+        p.bones[i].smartChannels!.first { $0.driver == p.bones[d].id && $0.property == prop }!.stops[index]
+    }
+    let x = stop(base,.boneX,0), y = stop(base,.boneY,1)
+    check(x.angle < 0 && y.angle > 0 && x.angle != y.angle)
+    var draft = base
+    try draft.setSmartChannel(target:target.id,driver:driver.id,property:.boneX,
+                              angle:(x.angle*1e7).rounded()/1e7,delta:x.delta+28.8)
+    try draft.setSmartChannel(target:target.id,driver:driver.id,property:.boneY,
+                              angle:(y.angle*1e7).rounded()/1e7,delta:y.delta+10.8)
+    let output = try MohoOverlay.preview(draft,original:original)
+    check(output.receipt.changedValues == 2 && output.receipt.originalJSONBytes == 840149 &&
+          output.receipt.preservedJSONBytes == 840131)
+    let saved = work.appendingPathComponent("Private-Moho-SmartPosition-Changed.moho")
+    try output.output.bytes.write(to:saved)
+    var reread = try MohoExchange.load(saved).project
+    check(stop(reread,.boneX,0).angle == x.angle && stop(reread,.boneY,1).angle == y.angle)
+    check(stop(reread,.boneX,1) == stop(base,.boneX,1) && stop(reread,.boneY,0) == stop(base,.boneY,0))
+    check(abs(stop(reread,.boneX,0).delta-x.delta-28.8) < 1e-8 && abs(stop(reread,.boneY,1).delta-y.delta-10.8) < 1e-8)
+    check(base.bones[d] == draft.bones[d] && base.layers == draft.layers)
+    try reread.setSmartChannel(target:reread.bones[i].id,driver:reread.bones[d].id,property:.boneX,angle:x.angle,delta:x.delta)
+    try reread.setSmartChannel(target:reread.bones[i].id,driver:reread.bones[d].id,property:.boneY,angle:y.angle,delta:y.delta)
+    let restored = try MohoOverlay.preview(reread,original:saved)
+    let restoredJSON = try MohoExchange.prepared(restored.output.bytes).0
+    check(restoredJSON == json)
+    try restored.output.bytes.write(to:work.appendingPathComponent("Private-Moho-SmartPosition-Restored.moho"))
+    for mode in ["add","delete","ease","axis"] {
+        var q = base
+        switch mode {
+        case "add": try q.setSmartChannel(target:target.id,driver:driver.id,property:.boneX,angle:-30,delta:-2)
+        case "delete": try q.removeSmartChannel(target:target.id,driver:driver.id,property:.boneX,angle:x.angle)
+        case "ease": try q.setSmartChannel(target:target.id,driver:driver.id,property:.boneX,angle:x.angle,delta:280,easing:.easeInOut)
+        default: try q.setSmartChannel(target:target.id,driver:driver.id,property:.boneScaleX,angle:x.angle,delta:0.1)
+        }
+        check((try? MohoOverlay.preview(q,original:original)) == nil,"reject unsupported source action \(mode)")
+    }
+    typealias Raw = [String:Any]
+    for gate in ["ref","mute","clock","curve"] {
+        var raw = try MohoExchange.prepared(bytes).1
+        var roots = raw["layers"] as! [Raw], skeleton = roots[0]["skeleton"] as! Raw, bones = skeleton["bones"] as! [Raw]
+        var position = bones[i]["anim_pos"] as! Raw, actions = position["actions"] as! [Raw], pose = actions[0]["pose"] as! Raw
+        switch gate {
+        case "ref","mute": pose[gate] = true
+        case "clock": pose["when"] = [0,95]
+        default:
+            var interp = pose["interp"] as! [Raw]; interp[1]["im"] = 2; pose["interp"] = interp
+        }
+        actions[0]["pose"] = pose; position["actions"] = actions; bones[i]["anim_pos"] = position
+        skeleton["bones"] = bones; roots[0]["skeleton"] = skeleton; raw["layers"] = roots
+        let mutant = work.appendingPathComponent(UUID().uuidString+".mohoproj")
+        try JSONSerialization.data(withJSONObject:raw).write(to:mutant)
+        defer { try? FileManager.default.removeItem(at:mutant) }
+        var q = try MohoExchange.load(mutant).project
+        let t = stop(q,.boneX,0)
+        try q.setSmartChannel(target:q.bones[i].id,driver:q.bones[d].id,property:.boneX,
+                              angle:gate == "mute" ? x.angle : t.angle,delta:-45)
+        check((try? MohoOverlay.preview(q,original:mutant)) == nil,"reject unproved native action data \(gate)")
+    }
+    print("PASS official combi opposite signed XY source stops, untouched complementary channel, exact inverse and eight refused mutations")
 }

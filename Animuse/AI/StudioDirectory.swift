@@ -20,6 +20,7 @@ enum StudioDirectory {
 
     static let inspectionExamples = [
         "shot_camera":"检查单镜构图 第2镜",
+        "master_recovery":"检查母片恢复",
         "master_picture":"检查母片画面 镜2",
         "master_sound_take":"检查母片声音 镜2",
         "master_roll":"检查母片切点 镜2",

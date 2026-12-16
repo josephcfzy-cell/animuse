@@ -21,6 +21,7 @@ extension StudioChatTests {
         try await mohoVisibilityInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
         try await mohoFillKeysInChat(source:course.appendingPathComponent("Cans.moho"),scratch:scratch)
         try await mohoInkEdgeInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
+        try await mohoSmartPositionInChat(source:course.appendingPathComponent("combi.moho"),scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),

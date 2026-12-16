@@ -328,6 +328,30 @@ def visibility_payload(original, label):
     return out,key
 
 
+def verify_smart_position(work, root):
+    source = root / "combi.moho"
+    assert sha256(source.read_bytes()).hexdigest() == DOCUMENTS[source.name][1]
+    original = raw(source)
+    k = ("layers",0,"skeleton","bones",1,"anim_pos","actions")
+    patches = []
+    for branch,axis,old,new in ((0,"x","-0.019785","0.060215"),(1,"y","-0.492907","-0.522907")):
+        lo,hi = scalar_span(original,k+(branch,"pose","val",1,axis))
+        assert original[lo:hi] == old
+        patches.append((lo,hi,new))
+    expected = original
+    for lo,hi,new in sorted(patches,reverse=True):
+        expected = expected[:lo]+new+expected[hi:]
+    assert raw(work/"Private-Moho-SmartPosition-Changed.moho",True)==expected
+    assert raw(work/"Private-Moho-SmartPosition-Restored.moho",True)==original
+    lo,hi,new = patches[0]
+    native = original[:lo]+new+original[hi:]
+    for tag in ("Chat","completions","messages","responses"):
+        target = work/f"Private-Moho-SmartPosition-{tag}.moho"
+        if target.is_file():
+            assert raw(target,True)==native
+    print("PASS official combi selected signed Smart Bone XY: two numeric leaves, 840,131 bytes untouched, inverse byte-exact")
+
+
 def verify_ink_edges(work, root):
     source_track = {
         "Kusi":("Kusi.moho", ("layers",0,"layers",6,"layers",2,"mesh","curves",0,"points",2,"segments_on"),"false","true"),
@@ -451,6 +475,7 @@ def verify(work):
     verify_visibility(work,Path(root))
     verify_fill_animation(work,Path(root))
     verify_ink_edges(work,Path(root))
+    verify_smart_position(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]

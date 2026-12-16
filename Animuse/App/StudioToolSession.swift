@@ -697,9 +697,14 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
+               ["target":["type":"string"],"driver":["type":"string"],
+                "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
         schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
         schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
+        schema("inspect_action_source","For explicit 动作源键/动作源轨 inspect the requested stored clip row before and after editing. Use clip name, kind bone|layer, object target, channel, and clip-local time in seconds (0 for a track; destination after a move). Not the mainline or an evaluated pose.",
+               ["clip":["type":"string"],"kind":["type":"string","enum":["bone","layer"]],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity, switchIndex, or held visibility), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -730,6 +735,7 @@ enum AnimationAgent {
         schema("inspect_master_roll","Inspect adjacent master cut pair. shot is the one-based left slot. Inspect this same slot before and after rolling; numeric picture and sound sources, timing, handles and fades only.",["shot":["type":"integer"]]),
         schema("inspect_master_sound_take","Inspect a one-based master cut and exactly selected candidate source. Numeric sound/picture addresses, lead, tail, gain, fades and candidate availability only.",["shot":["type":"integer"],"candidate":["type":"integer"]]),
         schema("inspect_master_picture","Inspect one master cut and a pre-staged candidate. shot one-based, candidate 0=current project or 1..64. Returns numeric picture and original sound address, timing, available candidate frames.",["shot":["type":"integer"],"candidate":["type":"integer"]]),
+        schema("inspect_master_recovery","Read only the staged master cut recovery plan by page. Reports exact frame ranges, not file/cache verification. User must start a native export.",["page":["type":"integer"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -762,8 +768,10 @@ enum AnimationAgent {
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
+    To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
+    For exact 动作源键/动作源轨 use inspect_action_source before each source_key/source_track, then repeat it with verify_with_inspect_action_source. The clip clock starts at zero even past 600 seconds on the reel. Track noise seed is not a time. Do not substitute a placement or mainline edit.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For exact 时间块 visibility keys, apply only the stated layer, operation and frame in order. Read the returned verify_with_inspect_track (layer visibility) before the next edit or finish; the saved eye, opacity and ancestor visibility are independent.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
@@ -986,6 +994,60 @@ enum AnimationAgent {
             return exact
         }
 
+        private var literalSources:PlanSpec? {
+            guard goal.hasPrefix("动作源键") || goal.hasPrefix("动作源轨"),
+                  let exact = StudioPhrases.plan(goal), !exact.clearFirst, !exact.actions.isEmpty,
+                  exact.actions.allSatisfy({ StudioActionEdit.isSource($0.preset) }) else { return nil }
+            return exact
+        }
+        private static func sourceTime(_ action:ActionSpec, after:Bool) -> Double {
+            if action.preset == StudioActionEdit.track.rawValue { return 0 }
+            return after && action.shape == "move" ? action.to : action.from
+        }
+        private func inspectActionSource(_ args:Object) -> Object {
+            let invalid = error("Inspect only the exact requested action clip, owner, channel and clip-local seconds.")
+            let after = !plan.actions.isEmpty && !offered.contains("source-checked:\(plan.actions.count)")
+            let step = plan.actions.count - (after ? 1 : 0)
+            guard let literal = literalSources, literal.actions.indices.contains(step),
+                  literal.actions.starts(with:plan.actions) else { return invalid }
+            let a = literal.actions[step]
+            guard Set(args.keys) == ["clip","kind","target","channel","time"],
+                  args["clip"] as? String == a.target, args["kind"] as? String == a.side,
+                  args["target"] as? String == a.text, args["channel"] as? String == a.switchTo,
+                  let raw = args["time"], let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                  let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                  time == Self.sourceTime(a,after:after), let op = StudioActionEdit(rawValue:a.preset),
+                  AnimationAgent.safeLabel(a.target,keys:keys) != nil, AnimationAgent.safeLabel(a.text,keys:keys) != nil,
+                  let (clip,row) = try? op.sourceRow(a,in:draft), (0...clip.duration).contains(time)
+            else { return invalid }
+            let keysAtTime = row.track.keys.filter { abs($0.time-time) <= 1e-9 }
+            guard keysAtTime.count <= 1 else { return invalid }
+            let key = keysAtTime.first
+            var output:Object = ["ok":true,"step":step+1,"after_edit":after,"clip_id":clip.id.uuidString,
+                                 "row":row.channel.id,"kind":a.side,"channel":a.switchTo,"time":time,
+                                 "duration":clip.duration,"uses":draft.actionInstanceList.filter({ $0.clipID == clip.id }).count,
+                                 "muted":row.track.isMuted,"key_count":row.track.keys.count,"has_key":key != nil]
+            if let key {
+                output["key_id"] = key.id.uuidString; output["key_time"] = key.time
+                output["key_value"] = key.value; output["ease"] = key.easing.rawValue
+                output["label"] = key.editorialLabel?.rawValue ?? "clear"
+                if key.easing == .bezier, let c = key.cp1, let d = key.cp2 { output["handles"] = [c.x,c.y,d.x,d.y] }
+                if case .switchLayer(let id) = row.channel, let layer = draft.layer(id),
+                   let slot = Int(exactly:key.value), layer.childIDs.indices.contains(slot) {
+                    output["drawing_id"] = layer.childIDs[slot].uuidString
+                }
+            }
+            switch row.track.modifier {
+            case .some(.smooth): output["modifier"] = "smooth"
+            case .some(.oscillate): output["modifier"] = "oscillate"
+            case .some(.bounce(let decay)): output["modifier"] = "bounce"; output["decay"] = decay
+            case .some(.noise(let amplitude,let seed)):
+                output["modifier"] = "noise"; output["amplitude"] = amplitude; output["seed"] = seed
+            case nil: output["modifier"] = "none"
+            }
+            return output
+        }
+
         private static func solidFillKey(_ a:ActionSpec) -> Bool {
             a.preset == StudioPerformance.shapeFill.rawValue && a.shape == "key"
         }
@@ -1042,6 +1104,51 @@ enum AnimationAgent {
             return hidden == (latestInkEdge.hint == "hide")
         }
 
+        private struct MohoBoneStopAddress {
+            let target,driver:UUID
+            let channel:String
+            let stop:SmartChannelStop
+            var witness:String { "moho-bone-stop:\(target.uuidString):\(driver.uuidString):\(channel):\(stop.angle.bitPattern)" }
+        }
+
+        private func mohoBoneStop(_ target:String,_ driver:String,_ name:String,_ angle:Double,
+                                  in project:Project) -> MohoBoneStopAddress? {
+            guard project.mohoOrigin != nil, let property = SmartProperty(rawValue:name),
+                  property == .boneX || property == .boneY, angle.isFinite,
+                  AnimationAgent.safeLabel(target,keys:keys) != nil, AnimationAgent.safeLabel(driver,keys:keys) != nil,
+                  let bone = StudioActions.exactBone(target,in:project), let control = StudioActions.exactBone(driver,in:project),
+                  AnimationAgent.safeLabel(bone.name,keys:keys) != nil, AnimationAgent.safeLabel(control.name,keys:keys) != nil,
+                  bone.id != control.id,
+                  let tracks = bone.smartChannels?.filter({ $0.driver == control.id && $0.property == property && $0.scope == nil }),
+                  tracks.count == 1, let track = tracks.first else { return nil }
+            let stops = track.stops.filter { abs($0.angle-angle) <= 1e-7 }
+            guard stops.count == 1, let stop = stops.first, stop.easing == .linear, stop.incoming == nil else { return nil }
+            return MohoBoneStopAddress(target:bone.id,driver:control.id,channel:name,stop:stop)
+        }
+
+        private func mohoBoneStop(_ a:ActionSpec,in project:Project) -> MohoBoneStopAddress? {
+            guard a.preset == "smart_channel", a.text.isEmpty else { return nil }
+            return mohoBoneStop(a.target,a.switchTo,a.shape,a.rotate,in:project)
+        }
+        private var latestMohoBoneStop:ActionSpec? {
+            plan.actions.last.flatMap { mohoBoneStop($0,in:original) != nil ? $0 : nil }
+        }
+        private var literalMohoBoneStops:PlanSpec? {
+            guard goal.hasPrefix("智能骨通道"), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  !exact.actions.isEmpty, exact.actions.allSatisfy({ mohoBoneStop($0,in:original) != nil }) else { return nil }
+            return exact
+        }
+        private func verifiesLatestMohoBoneStop(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let edit = latestMohoBoneStop else { return true }
+            guard call.name == "inspect_moho_bone_stop", let actual = mohoBoneStop(edit,in:draft),
+                  output["target_id"] as? String == actual.target.uuidString,
+                  output["driver_id"] as? String == actual.driver.uuidString,
+                  output["channel"] as? String == actual.channel,
+                  output["angle"] as? Double == actual.stop.angle,
+                  output["delta"] as? Double == edit.value, actual.stop.delta == edit.value else { return false }
+            return true
+        }
+
         init(project:Project,goal:String,at:Double,keys:[String] = []) {
             original = project; draft = project; self.goal = goal; self.at = at; self.keys = keys
             plan.title = "动画 Agent"
@@ -1080,6 +1187,10 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if call.name == "inspect_action_source", let step = output["step"] as? Int {
+                    let tag = output["after_edit"] as? Bool == true ? "source-checked:" : "source-before:"
+                    offered.insert(tag+String(step))
+                }
                 if call.name == "inspect_mask_stack", plan.actions.isEmpty,
                    output["time"] as? Double == at, output["inherited_or_routed"] as? Bool == false,
                    let layer = output["layer"] as? String, let p = output["page"] as? Int {
@@ -1139,6 +1250,10 @@ enum AnimationAgent {
                         }
                     }
                 }
+                if call.name == "inspect_moho_bone_stop", let target = call.arguments["target"] as? String,
+                   let driver = call.arguments["driver"] as? String,
+                   let channel = output["channel"] as? String, let angle = output["angle"] as? Double,
+                   let address = mohoBoneStop(target,driver,channel,angle,in:draft) { offered.insert(address.witness) }
                 // For face_key a generic project inspection or unrelated
                 // track cannot prove the authored value. Absolute time and
                 // stable layer identity come from the native write receipt.
@@ -1179,7 +1294,9 @@ enum AnimationAgent {
                     let address = VisibilityKeyCheck(layer:id,time:time)
                     if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
                 }
-                checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty && unreadVisibility.isEmpty &&
+                checkedAfterEdit = (plan.actions.isEmpty || literalSources == nil ||
+                    offered.contains("source-checked:\(plan.actions.count)")) &&
+                    unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty && unreadVisibility.isEmpty &&
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
                         verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
                         verifiesLatestPupilGrowth(call,output:output) &&
@@ -1187,6 +1304,7 @@ enum AnimationAgent {
                         verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
                         (newCurverRig == nil || (call.name == "inspect_rig_curvers" && output["verified"] as? Bool == true)) &&
+                        verifiesLatestMohoBoneStop(call,output:output) &&
                         (!StudioWorkspace.rigCopyShapes.contains(plan.actions.last?.shape ?? "") ||
                          (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
@@ -1632,6 +1750,7 @@ enum AnimationAgent {
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
+            case "inspect_action_source": return inspectActionSource(a)
             case "inspect_project":
                 guard Set(a.keys) == Set(["kind","page"]),let p = page(a), let kind = a["kind"] as? String else { return error("Invalid inspection.") }
                 if kind == "scene" {
@@ -2068,6 +2187,16 @@ enum AnimationAgent {
                     }
                 }
                 return result
+            case "inspect_moho_bone_stop":
+                guard Set(a.keys) == ["target","driver","channel","angle"],
+                      let target = a["target"] as? String, let driver = a["driver"] as? String, let channel = a["channel"] as? String,
+                      let raw = a["angle"], let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      let read = mohoBoneStop(target,driver,channel,angle,in:draft)
+                else { return error("Choose one exact existing imported Smart Bone X/Y stop at its signed angle.") }
+                return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
+                        "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
+                        "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
             case "inspect_bone_pose":
                 guard Set(a.keys) == ["target","time"],
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
@@ -2535,6 +2664,18 @@ enum AnimationAgent {
                         "first":row.start,"count":c.count,"fps":draft.frameRate,
                         "sound_source":c.soundSource,"sound_start":c.soundStart,"gain":c.gain,
                         "lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
+            case "inspect_master_recovery":
+                guard Set(a.keys) == ["page"], let p = page(a),
+                      let (master,ranges) = StudioEditorial.masterRecovery(draft)
+                else { return error("A valid staged master and a numeric recovery page are required.") }
+                let start = (p-1)*5
+                guard start < ranges.count else { return error("Recovery page out of range.") }
+                let rows = ranges.enumerated().dropFirst(start).prefix(5).map { i,r in
+                    ["cut":i+1,"first":r.lowerBound,"until":r.upperBound,"span":r.count]
+                }
+                return ["ok":true,"total_frames":master.frames,"cuts":ranges.count,
+                        "cache_checked":false,"video_only":true,"remix_original_audio":true,
+                        "render_started":false,"page":p,"rows":rows]
             case "inspect_master_timeline":
                 guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
                 let cuts = draft.filmMaster?.cuts ?? []
@@ -2666,6 +2807,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard literalSources.map({ $0.actions == plan.actions }) ?? true else {
+                        return error("Finish and verify every requested action source row in order.")
+                    }
                     guard completeRigRequest else { return error("Complete all requested live-rig edits in exact order before finishing.") }
                     guard completeMatteDial else { return error("Finish the exact camera-blur control and every requested key before completing.") }
                     guard completePupilCapture else { return error("Finish and read back every exact optical and shutter action before completing.") }
@@ -2674,6 +2818,9 @@ enum AnimationAgent {
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
                     guard unreadRigSteps.isEmpty
                     else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
+                    guard literalMohoBoneStops.map({ $0.actions == plan.actions }) ?? true else {
+                        return error("Finish and verify each authored imported Smart Bone position stop.")
+                    }
                     guard literalInkEdges.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and read back each requested stroke segment in exact order.")
                     }
@@ -2731,7 +2878,7 @@ enum AnimationAgent {
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
-                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil &&
+                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -2803,13 +2950,28 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if StudioDynamics.claimsMaskRevision(goal) || StudioDynamics.isMaskRevision(parsed.actions[0]) {
+            if literalSources != nil || (at > 600 && StudioActionEdit.isSource(id)) {
+                guard let literal = literalSources, plan.actions.isEmpty || checkedAfterEdit,
+                      literal.actions.starts(with:plan.actions + parsed.actions),
+                      offered.contains("source-before:\(plan.actions.count+1)"),
+                      StudioBridge.allowed(literal),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
+                else { return nil }
+                checked = parsed
+            } else if StudioDynamics.claimsMaskRevision(goal) || StudioDynamics.isMaskRevision(parsed.actions[0]) {
                 let a = parsed.actions[0]
                 guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
                       exact.actions == parsed.actions, StudioDynamics.isMaskRevision(a),
                       let owner = StudioActions.exactLayer(a.target,in:original), let entries = owner.maskStack,
                       offered.contains("authored-mask:\(owner.id.uuidString):1"),
                       entries.count <= 4 || offered.contains("authored-mask:\(owner.id.uuidString):2")
+                else { return nil }
+                checked = parsed
+            } else if mohoBoneStop(parsed.actions[0],in:original) != nil || literalMohoBoneStops != nil {
+                let edit = parsed.actions[0]
+                guard let literal = literalMohoBoneStops, literal.actions.starts(with:plan.actions+parsed.actions),
+                      let address = mohoBoneStop(edit,in:draft), offered.contains(address.witness),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
                 checked = parsed
             } else if let literal = literalInkEdges {
@@ -2890,6 +3052,13 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            if StudioActionEdit.isSource(id), literalSources != nil || at > 600 {
+                guard let op = StudioActionEdit(rawValue:id), prepared.scene.actions == requested.actions,
+                      op.verifiedSourceChange(requested.actions[0],before:draft,after:result) else {
+                    rejectedID = id
+                    return error("The stored source edit was not isolated to the requested clip row.")
+                }
             }
             var keyReceipt: Object?
             if Self.visibilityEdit(requested.actions[0]) {
@@ -3088,11 +3257,19 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_master_picture"] = ["shot":Int(action.from),"candidate":Int(action.to)]
             }
             if id == StudioShotFraming.id { receipt["verify_with_inspect_shot_camera"] = ["shot":Int(action.from)] }
+            if let read = mohoBoneStop(action,in:draft), mohoBoneStop(action,in:original) != nil {
+                receipt["verify_with_inspect_moho_bone_stop"] = [
+                    "target":action.target,"driver":action.switchTo,"channel":action.shape,"angle":read.stop.angle] as Object
+            }
             if action.preset == "ink_edge", let (_,shape,command) = inkEdgeAddress(action,in:draft) {
                 receipt["verify_with_inspect_ink"] = ["target":action.target,"shape":shape,"page":command/6+1,"time":at] as Object
             }
             if Self.solidFillKey(action), let (_,index,frame) = solidFillAddress(action,in:draft) {
                 receipt["verify_with_inspect_solid_fill"] = ["target":action.target,"shape":index,"frame":frame] as Object
+            }
+            if StudioActionEdit.isSource(id), literalSources != nil {
+                receipt["verify_with_inspect_action_source"] = ["clip":action.target,"kind":action.side,
+                    "target":action.text,"channel":action.switchTo,"time":Self.sourceTime(action,after:true)] as Object
             }
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }

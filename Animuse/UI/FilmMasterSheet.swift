@@ -29,6 +29,8 @@ struct FilmMasterSheet: View {
     @State private var progress = 0.0
     @State private var sound = true
     @State private var half = false
+    @State private var recover = false
+    @State private var recoveredCut:BatchSliceCache.Event?
     @State private var output: BatchMovie?
     @State private var player: AVPlayer?
     @State private var clearing = false
@@ -91,15 +93,17 @@ struct FilmMasterSheet: View {
     private func render() {
         guard !busy, !stale else { return }
         let snapshot = draft, id = UUID(), settings = BatchRenderSettings(includeAudio:sound,halfSize:half)
-        token = id; progress = 0; resetPreview()
+        let useRecovery = recover
+        token = id; progress = 0; recoveredCut = nil; resetPreview()
         task = Task { @MainActor in
             defer { if token == id { task = nil } }
             do {
                 let movie = try await NativeFilmMaster.render(project:snapshot,settings:settings,
-                                                              directory:ProjectStore.exportsDirectory) { value in
-                    Task { @MainActor in
-                        if token == id { progress = max(progress,value) }
-                    }
+                                                              directory:ProjectStore.exportsDirectory,
+                                                              recoverCuts:useRecovery,onCut:{ cut in
+                    Task { @MainActor in if token == id { recoveredCut = cut } }
+                }) { value in
+                    Task { @MainActor in if token == id { progress = max(progress,value) } }
                 }
                 guard token == id, !Task.isCancelled, !stale else { return }
                 output = movie; player = AVPlayer(url:movie.url)
@@ -428,6 +432,16 @@ struct FilmMasterSheet: View {
         Section {
             Toggle("包含声音",isOn:$sound)
             Toggle("半尺寸",isOn:$half)
+            Toggle("保留已验镜头，可恢复导出",isOn:$recover).accessibilityIdentifier("master.recoverCuts")
+            if let cut = recoveredCut {
+                Text("已验证 \(cut.completed)/\(cut.total) 镜 · 已复用 \(cut.reused) 镜")
+                    .font(.caption.monospacedDigit())
+                    .accessibilityIdentifier("master.recoveredCuts")
+            }
+            if recover {
+                Text("中断后使用相同草稿、声音与尺寸重新导出。只复用已核实镜头，声音会重新混合。")
+                    .font(.caption)
+            }
             Button { render() } label: { Label("将当前草稿导出为 MP4",systemImage:"film") }
                 .disabled(master.cuts.isEmpty).accessibilityIdentifier("master.export")
             if let movie = output, let player {

@@ -4,6 +4,13 @@ import Foundation
 /// Explicit native export of the saved (or currently previewed) edit. Each
 /// shot is rendered using the normal Metal movie pipeline over the original
 /// videoSpan. No active-project swap, intermediate keyframe rebake or retime.
+private actor NativeMasterCutLease {
+    static let shared = NativeMasterCutLease()
+    private var active = Set<String>()
+    func begin(_ path:String) -> Bool { active.insert(path).inserted }
+    func end(_ path:String) { active.remove(path) }
+}
+
 enum NativeFilmMaster {
     typealias Media = FilmMasterMedia
 
@@ -126,8 +133,44 @@ enum NativeFilmMaster {
         return try await withTaskCancellationHandler(operation:{ try await work.value },onCancel:{ work.cancel() })
     }
 
-    static func render(project:Project, settings:BatchRenderSettings, directory:URL,
+    private struct CutResume {
+        let cache:BatchSliceCache, source:String, engine:String, audioDigest:String?
+    }
+
+    static func render(project:Project,settings:BatchRenderSettings,directory:URL,recoverCuts:Bool = false,
+                       onCut:@escaping @Sendable (BatchSliceCache.Event)->Void = { _ in },
                        progress:@escaping @Sendable (Double)->Void) async throws -> BatchMovie {
+        guard recoverCuts else {
+            return try await render(project:project,settings:settings,directory:directory,resume:nil,progress:progress)
+        }
+        try Task.checkCancellation()
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        let hasLive = settings.includeAudio && project.filmMaster?.cuts.contains(where:{ $0.soundSource == 0 && $0.gain > 0 }) == true
+        let audio = hasLive ? project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) } : nil
+        let audioDigest = try audio.map(BatchCheckpoint.digest)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let projectHash = PortableMedia.fingerprint(try encoder.encode(project)).sha256
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let engine = "master-v1-apple-metal-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        let material = [projectHash,audioDigest ?? "no-live-audio",engine,
+                        settings.halfSize ? "half" : "full",settings.includeAudio ? "sound" : "mute"]
+        let identity = PortableMedia.fingerprint(Data(material.joined(separator:"|").utf8)).sha256
+        let cache = BatchSliceCache(parent:directory,job:try MasterCutRecovery.job(identity),report:onCut)
+        let claim = cache.folder.standardizedFileURL.path
+        guard await NativeMasterCutLease.shared.begin(claim) else { throw BatchRenderProblem.checkpoint }
+        do {
+            let result = try await render(project:project,settings:settings,directory:directory,
+                           resume:.init(cache:cache,source:identity,engine:engine,audioDigest:audioDigest),progress:progress)
+            await NativeMasterCutLease.shared.end(claim)
+            return result
+        } catch {
+            await NativeMasterCutLease.shared.end(claim)
+            throw error
+        }
+    }
+
+    private static func render(project:Project,settings:BatchRenderSettings,directory:URL,resume:CutResume?,
+                               progress:@escaping @Sendable (Double)->Void) async throws -> BatchMovie {
         try Task.checkCancellation()
         let fm = FileManager.default
         try fm.createDirectory(at:directory,withIntermediateDirectories:true)
@@ -136,7 +179,16 @@ enum NativeFilmMaster {
         defer { try? fm.removeItem(at:scratch) }
         let usesCurrentSound = settings.includeAudio &&
             project.filmMaster?.cuts.contains(where:{ $0.soundSource == 0 && $0.gain > 0 }) == true
-        let current = usesCurrentSound ? project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) } : nil
+        var current = usesCurrentSound ? project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) } : nil
+        if let resume, let original = current {
+            let ext = original.pathExtension.lowercased()
+            guard (1...12).contains(ext.utf8.count), ext.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) })
+            else { throw FilmMaster.Problem.mix }
+            let pinned = scratch.appendingPathComponent("recover-audio."+ext)
+            try fm.copyItem(at:original,to:pinned)
+            guard try BatchCheckpoint.digest(pinned) == resume.audioDigest else { throw FilmMaster.Problem.mix }
+            current = pinned
+        }
         let plan = try Media.Plan(project:project,currentAudio:current,scratch:scratch,settings:settings)
         let spec = plan.spec
         let mix = scratch.appendingPathComponent("master.wav")
@@ -156,25 +208,48 @@ enum NativeFilmMaster {
         var options = ExportOptions()
         options.fps = spec.fps; options.scale = settings.halfSize ? 0.5 : 1
         options.includeAudio = false; options.completeLastFrame = true; options.highQualityMP4 = true
-        var parts = [BatchMovie](), cursor = 0
-        for cut in plan.master.cuts {
-            try Task.checkCancellation()
+        let ranges = try MasterCutRecovery.ranges(plan.master.cuts.map(\.count),through:spec.frames)
+        let byStart = Dictionary(uniqueKeysWithValues:ranges.enumerated().map { ($0.element.lowerBound,$0.offset) })
+        func make(_ span:Range<Int>,_ chunk:BatchMovieSpec) async throws -> BatchMovie {
+            guard let index = byStart[span.lowerBound] else { throw FilmMaster.Problem.range }
+            let cut = plan.master.cuts[index]
             guard let input = plan.shots[cut.pictureSource] else { throw FilmMaster.Problem.source }
-            let shot = input.picture, start = cursor
-            let (w,h) = try Exporter.dimensions(project:shot,options:options)
+            let (w,h) = try Exporter.dimensions(project:input.picture,options:options)
             guard w == spec.width, h == spec.height else { throw FilmMaster.Problem.format }
-            let output = try await Exporter().export(project:shot,options:options,workingDirectory:scratch,
+            let output = try await Exporter().export(project:input.picture,options:options,workingDirectory:scratch,
                                                     videoSpan:cut.pictureStart..<(cut.pictureStart+cut.count)) { amount in
-                progress(0.10 + 0.68*(Double(start) + amount * Double(cut.count))/Double(spec.frames))
+                progress(0.10+0.68*(Double(span.lowerBound)+amount*Double(cut.count))/Double(spec.frames))
             }
             guard output.frameCount == cut.count else { throw BatchRenderProblem.badMedia }
-            let part = BatchMovie(url:output.url,spec:.init(width:w,height:h,fps:spec.fps,frames:cut.count,hasAudio:false,frameRateDenominator:spec.frameRateDenominator))
-            try await NativeBatchReel.verify(part)
-            parts.append(part); cursor += cut.count
+            return BatchMovie(url:output.url,spec:chunk)
         }
-        guard cursor == spec.frames, let first = parts.first else { throw FilmMaster.Problem.empty }
+        let parts:[BatchMovie]
+        if let resume {
+            parts = try await resume.cache.collect(spec:spec,ranges:ranges,source:resume.source,engine:resume.engine,
+                  scratch:scratch,progress:{ progress(0.10+0.85*$0) },
+                  verify:{ try await NativeBatchReel.verify($0) }) { span,chunk,dest in
+                let output = try await make(span,chunk)
+                try fm.moveItem(at:output.url,to:dest)
+            }
+        } else {
+            var movies = [BatchMovie]()
+            for range in ranges {
+                try Task.checkCancellation()
+                let chunk = BatchMovieSpec(width:spec.width,height:spec.height,fps:spec.fps,frames:range.count,
+                                           hasAudio:false,frameRateDenominator:spec.frameRateDenominator)
+                let movie = try await make(range,chunk)
+                try await NativeBatchReel.verify(movie)
+                movies.append(movie)
+            }
+            parts = movies
+        }
+        guard let first = parts.first else { throw FilmMaster.Problem.empty }
         let silent:URL
-        if parts.count == 1 { silent = first.url }
+        if parts.count == 1, resume != nil, !spec.hasAudio {
+            // Commit via a scratch file, not by consuming the only saved part.
+            silent = scratch.appendingPathComponent("single-master.mp4")
+            try fm.copyItem(at:first.url,to:silent)
+        } else if parts.count == 1 { silent = first.url }
         else {
             silent = scratch.appendingPathComponent("assembly.mp4")
             try await NativeBatchReel.assembleSlices(parts,to:silent) { progress(0.78+0.11*$0) }
@@ -190,6 +265,7 @@ enum NativeFilmMaster {
         try Task.checkCancellation()
         let target = directory.appendingPathComponent("Animuse-Master-"+UUID().uuidString+".mp4")
         try fm.moveItem(at:staged,to:target)
+        resume?.cache.discard()
         progress(1)
         return BatchMovie(url:target,spec:spec)
     }

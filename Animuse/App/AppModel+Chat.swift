@@ -202,6 +202,13 @@ extension AppModel {
             return
         }
 
+        if stepInspection == "检查母片恢复" {
+            answered = true
+            let query = StudioDiscovery.localPlan(stepInspection)
+            let note = query?.actions.first.map { StudioDiscovery.answer($0,in:project,at:playhead) } ?? "当前没有母片恢复计划。"
+            if inChat { assistantNote(note) } else { showToast(note) }
+            return
+        }
         if stepInspection.hasPrefix("检查母片留黑") {
             answered = true
             let query = StudioDiscovery.localPlan(stepInspection)

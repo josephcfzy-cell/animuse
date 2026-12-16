@@ -886,6 +886,7 @@ extension StudioChatTests {
     }
 
     @MainActor static func animationAgent33() async throws {
+        try await lateSource439()
         let totalBefore = total, failedBefore = failures.count
         var baseline = Project(name:"Agent 原生控制")
         baseline.canvasWidth = 160; baseline.canvasHeight = 120
@@ -4086,6 +4087,288 @@ extension StudioChatTests {
             vm.undo(); check(vm.project == p,mode+" exact editor undo")
         }
         if failures.count == before { print("PASS official Kusi stroke edge selected control: \(total-start) exact Chat and three provider Agent checks") }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterRecoveryReadProof() async throws {
+        let start = total, before = failures.count
+        var p = try editorialFixture()
+        p.duration = p.frameClock.seconds(144)
+        let values = [9,8,10,12,7,11]
+        for (i,count) in values.enumerated() {
+            try p.masterInsert(source:0,start:3+i*14,count:count,at:i,scene:"PRIVATE_RECOVERY_SCENE")
+        }
+        let ranges = try MasterCutRecovery.ranges(values,through:57)
+        check(ranges == [0..<9,9..<17,17..<27,27..<39,39..<46,46..<57],"explicit irregular cut ranges")
+        for pair in [([9,0],9),([9,-1],8),([9,11],19),([9,11],21),([],1)] {
+            check((try? MasterCutRecovery.ranges(pair.0,through:pair.1)) == nil,"reject incomplete/unordered master cut partitions")
+        }
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat("检查母片恢复")
+        check(local.chatMessages.last?.text.contains("6镜检查恢复 · 57帧") == true &&
+              local.chatMessages.last?.text.contains("尚未检查本机缓存，也没有开始渲染") == true &&
+              local.project == p && local.lookupCount == 0 && local.exportRequests.isEmpty,"local recovery plan does not launch output")
+        var direct = AnimationAgent.Stage(project:p,goal:"核对母片恢复计划",at:0)
+        let malformed = try StudioToolCall(id:"bad",name:"inspect_master_recovery",arguments:["page":1,"path":"/private"])
+        let beyond = try StudioToolCall(id:"beyond",name:"inspect_master_recovery",arguments:["page":3])
+        check(direct.read(malformed)["ok"] as? Bool == false && direct.read(beyond)["ok"] as? Bool == false,
+              "Agent rejects private paths and out-of-range pages")
+        typealias Step = (String,Agent33Transport.Object)
+        let goal = "核对母片恢复计划，并打开母时间轴供我核对"
+        let steps:[Step] = [("inspect_project",["kind":"scene","page":1]),
+            ("inspect_master_recovery",["page":1]),("inspect_master_recovery",["page":2]),
+            ("find_capabilities",["query":"panel.film_master","page":1]),
+            ("request_native_review",["id":"panel.film_master"])]
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_RECOVERY_SCENE"],reviewScript:steps)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard trace.count == 4, Agent33Transport.state?.errors.isEmpty == true else {
+                check(false,"recovery provider \(mode) \(Agent33Transport.state?.errors ?? [])");continue
+            }
+            let rows = trace[2]["rows"] as? [[String:Int]]
+            check(trace[1]["cuts"] as? Int == 6 && trace[1]["total_frames"] as? Int == 57 &&
+                  trace[1]["cache_checked"] as? Bool == false && trace[1]["render_started"] as? Bool == false &&
+                  rows?.first == ["cut":6,"first":46,"until":57,"span":11],"Agent reports staged ranges without promising recovered output")
+            let panelSelected:Bool
+            if case .tool(.master)? = vm.pendingStudioHandoff?.kind { panelSelected = true }
+            else { panelSelected = false }
+            check(vm.project == p && vm.exportRequests.isEmpty && vm.pendingStudioReview == nil &&
+                  panelSelected,"Agent only stages native review, no file write")
+        }
+        if failures.count == before { print("PASS master_recovery: \(total-start) checks; local and three provider readback routes.") }
+    }
+
+    @MainActor static func lateSource439() async throws {
+        let begin = total, failed = failures.count
+        var p = Project(name:"长片动作源")
+        p.duration = 720; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 180
+        var arm = Bone(name:"左臂",head:Vec2(40,80),length:48)
+        arm.anim.rotation.setKey(time:0,value:0,easing:.linear)
+        arm.anim.rotation.setKey(time:1,value:40,easing:.linear)
+        arm.anim.x.setKey(time:0,value:0,easing:.linear)
+        arm.anim.x.setKey(time:1,value:10,easing:.linear)
+        p.bones = [arm,Bone(name:"右臂",head:Vec2(210,80),length:48)]
+        let clip = try ActionLibrary.capture(p,name:"摇摆",from:0,to:1)
+        try p.storeAction(clip)
+        try p.storeAction(ActionLibrary.capture(p,name:"备用",from:0,to:1))
+        try p.linkAction(clipID:clip.id,name:"早段",start:3,duration:1)
+        try p.linkAction(clipID:clip.id,name:"晚段",start:601,duration:1)
+        try ActionLibrary.copyKeys(clip,to:&p,at:612)
+        try ProjectFile.validate(p)
+        let keyGoal = "动作源键 摇摆 骨骼 左臂 旋转 1秒 设为 80"
+        let trackGoal = "动作源轨 摇摆 骨骼 左臂 X 静音"
+        let goal = keyGoal + "；" + trackGoal
+        guard let batch = StudioPhrases.plan(goal), batch.actions.count == 2,
+              let old = clip.bones[arm.id]?.rotation.keys.last else { check(false,"late source setup"); return }
+        let native = AppModel(); native.project = p; native.scrub(to:601)
+        var key = old; key.value = 80
+        try native.applyActionPlacement(.sourceKey(clip:clip.id,row:.bone(arm.id,.rotation),key:key))
+        let changedKey = native.project
+        try native.applyActionPlacement(.editTrack(clip:clip.id,row:.bone(arm.id,.x),edit:.mute(true)))
+        let expected = native.project
+        check(expected.duration == 720 && expected.bones == p.bones && expected.actionInstanceList == p.actionInstanceList &&
+              expected.actionList[1] == p.actionList[1],"only the named stored action changed")
+        for clock in [0.0,599.999,600,600.001,601,720] {
+            let prepared = await PreparedPlan.prepareForEditor(batch,project:p,at:clock)
+            let review = StudioReview(prepared,original:p,epoch:UUID(),revision:0,request:goal,at:clock,inChat:true,wasPlaying:false)
+            check(review?.proposed == expected,"source edit independent of playhead at \(clock) \(prepared.report.items.map(\.status))")
+        }
+        for clock in [720.1,3600.1] {
+            let prepared = PreparedPlan(batch,project:p,at:clock)
+            check(StudioReview(prepared,original:p,epoch:UUID(),revision:0,request:goal,at:clock,inChat:true,wasPlaying:false) == nil,
+                  "playhead outside current reel is refused")
+        }
+        var invalid = batch
+        invalid.actions[0].from = 1.1
+        check(PreparedPlan(invalid,project:p,at:601).editedProject == nil,"out-of-source local time cannot spill onto the reel")
+        for op in ["instance_action","retarget_action","save_action","link_action","refresh_action","apply_action","camera_move"] {
+            check(!StudioRegistry.supportsLongReel(op),"late source exception cannot grant "+op)
+        }
+        var mixed = batch
+        mixed.actions.append(try PlanParser.parse(#"[{"preset":"camera_move","duration":1,"moveX":20,"moveY":0,"size":1}]"#).actions[0])
+        check(PreparedPlan(mixed,project:p,at:601).editedProject == nil,"late mixed motion cannot commit an edited prefix")
+        var dirty = changedKey; dirty.duration += 1
+        check(!StudioActionEdit.key.verifiedSourceChange(batch.actions[0],before:p,after:dirty),"source witness fails on timeline expansion")
+        dirty = changedKey; dirty.actionInstances?[0].muted = true
+        check(!StudioActionEdit.key.verifiedSourceChange(batch.actions[0],before:p,after:dirty),"source witness fails on collateral placement edits")
+        for text in ["动作源键 摇摆 骨骼 左臂 旋转 0.5秒 插入 42","动作源键 摇摆 骨骼 左臂 旋转 1秒 移至 0.75秒",
+                     "动作源键 摇摆 骨骼 左臂 旋转 1秒 删除","动作源轨 摇摆 骨骼 左臂 X 噪声 2 种子17"] {
+            guard let action = StudioActionEdit.command(text), let op = StudioActionEdit(rawValue:action.preset) else {
+                check(false,"parse "+text); continue
+            }
+            var q = p
+            _ = op.apply(action,at:601,in:&q)
+            check(q != p && op.verifiedSourceChange(action,before:p,after:q),text+" local native witness")
+        }
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        func read(_ time:Double,_ channel:String = "rotation",_ name:String = "摇摆",_ owner:String = "左臂") -> Step {
+            ("inspect_action_source",["clip":name,"kind":"bone","target":owner,"channel":channel,"time":time])
+        }
+        let set:Step = ("apply_edit",["action_json":#"{"preset":"source_key","target":"摇摆","side":"bone","text":"左臂","switchTo":"rotation","from":1,"shape":"set","value":80}"#])
+        let mute:Step = ("apply_edit",["action_json":#"{"preset":"source_track","target":"摇摆","side":"bone","text":"左臂","switchTo":"x","shape":"mute"}"#])
+        let other:Step = ("apply_edit",["action_json":#"{"preset":"source_key","target":"备用","side":"bone","text":"左臂","switchTo":"rotation","from":1,"shape":"set","value":80}"#])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"只更新动作内的两条轨"])
+        let sequence:[Step] = [scene,("describe_tool",["id":"source_key","page":1]),("describe_tool",["id":"source_track","page":1]),
+            read(1,"rotation","备用"),set,read(1),other,set,scene,read(0),read(1,"rotation","摇摆","右臂"),finish,
+            read(1),finish,read(0,"x"),mute,scene,read(1,"x"),finish,read(0,"x"),finish]
+        defer { Agent33Transport.state = nil }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:scratch) }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.scrub(to:601); vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat("预演："+goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == p && !vm.history.canUndo,mode+" source staging stays private")
+                },expectedGoal:goal,reviewScript:sequence)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == sequence.count-1 else {
+                    check(false,mode+" late source script \(trace.count): \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))"); continue
+                }
+                let rejected = trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset)
+                check(rejected == [3,4,6,9,10,11,13,17,18],mode+" source rejects before/after wrong owner, time and partial: \(rejected)")
+                check(trace[5]["key_value"] as? Double == 40 && trace[12]["key_value"] as? Double == 80 &&
+                      trace[12]["uses"] as? Int == 2 && trace[5]["key_id"] as? String == old.id.uuidString &&
+                      trace[12]["key_id"] as? String == old.id.uuidString && trace[12]["clip_id"] as? String == clip.id.uuidString,
+                      mode+" source identity and exact local key values")
+                let witness = trace[7]["verify_with_inspect_action_source"] as? Object
+                check(witness?["clip"] as? String == "摇摆" && witness?["time"] as? Double == 1 &&
+                      witness?["channel"] as? String == "rotation" && witness?["target"] as? String == "左臂",
+                      mode+" exact clip-local readback address")
+                check(trace[14]["muted"] as? Bool == false && trace[19]["muted"] as? Bool == true,
+                      mode+" authored track mute, not placement")
+            }
+            guard let review = vm.pendingStudioReview, review.proposed == expected, vm.project == p, !vm.history.canUndo else {
+                check(false,mode+" exact source review absent \(vm.chatMessages.map(\.text))"); continue
+            }
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,mode+" one approved edit")
+            let pack = scratch.appendingPathComponent(mode+".animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let saved = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(saved == expected,mode+" saved and reopened")
+            for t in [3.5,601.5,612.5] {
+                let pose = Pose(project:saved,time:t)
+                check(nearly(pose.boneWorldAngle(arm)*Angle.rad2deg,t < 612 ? 40 : 20),mode+" both references changed, separate copy preserved at \(t)")
+            }
+            vm.undo(); check(vm.project == p,mode+" exact single undo")
+        }
+        if failures.count == failed { print("PASS action-source late playhead: \(total-begin) native, Chat, three Agent wires, private row readbacks, archive and copy checks") }
+    }
+}
+#endif
+
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoSmartPositionInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let start = total, previous = failures.count
+        let p = try MohoExchange.load(source).project
+        let bi = p.bones.firstIndex(where:{ $0.name == "B2" })!, di = p.bones.firstIndex(where:{ $0.name == "Rotation" })!
+        let bone = p.bones[bi], driver = p.bones[di]
+        guard let track = bone.smartChannels?.first(where:{ $0.driver == driver.id && $0.property == .boneX }),
+              let negative = track.stops.first, let positive = track.stops.last,
+              negative.angle < 0, positive.angle > 0 else { check(false,"official signed combi bone target");return }
+        let angle = -44.9999906, delta = -72.31428
+        let goal = "智能骨通道 B2 驱动 Rotation 角度-44.9999906 boneX 增量-72.31428 线性", id = "smart_channel"
+        var expected = p
+        try expected.setSmartChannel(target:bone.id,driver:driver.id,property:.boneX,angle:angle,delta:delta)
+        check(expected.bones[bi].smartChannels?.first?.stops.first?.angle == negative.angle,
+              "typed display angle resolves one existing exact source stop")
+        func read(_ ch:String="boneX",_ a:Double=angle) -> Step {
+            ("inspect_moho_bone_stop",["target":"B2","driver":"Rotation","channel":ch,"angle":a])
+        }
+        let edit:Step = ("apply_edit",["action_json":#"{"preset":"smart_channel","target":"B2","switchTo":"Rotation","shape":"boneX","rotate":-44.9999906,"value":-72.31428,"ease":"linear"}"#])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对原有负角骨骼 X 档位"])
+        // Provider JSON transports can re-round a floating point number
+        // by a serialization unit. The native Stage checks the exact
+        // stored Double and stable ids before it can finish an edit.
+        func sameWireNumber(_ value:Any?,_ expected:Double) -> Bool {
+            guard let n = value as? Double else { return false }
+            return abs(n-expected) <= 1e-12
+        }
+        let contract = StudioToolScope.contracts[id]!
+        var pages = 1, bytes = 0
+        for scalar in contract.unicodeScalars {
+            let n = String(scalar).utf8.count
+            if bytes+n > 620 { pages += 1; bytes = 0 }
+            bytes += n
+        }
+        var calls:[Step] = [("inspect_project",["kind":"scene","page":1]),("find_capabilities",["query":id,"page":1])]
+        calls += (1...pages).map { ("describe_tool",["id":id,"page":$0]) }
+        let k = calls.count
+        calls += [read("boneY"),edit,read(),edit,read("boneX",positive.angle),finish,read(),finish]
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let cancel = vm.pendingStudioReview else { check(false,"local signed stop draft missing: \(vm.chatMessages.map(\.text))");continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"cancel signed stop draft")
+                await vm.sendChat(goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == p && !vm.history.canUndo,mode+" no pre-approval changes")
+                },expectedGoal:goal,excluded:[".moho",p.mohoOrigin!.sha256],reviewScript:calls)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == calls.count-1 else {
+                    check(false,mode+" signed stop trace \(trace.count)/\(calls.count-1): \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))")
+                    continue
+                }
+                let errors = trace.enumerated().compactMap { i,row in (row["error"] as? String).map { "\(i):\($0)" } }
+                check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [k+1,k+5],
+                      mode+" rejects wrong axis before and opposite signed branch after "+errors.joined(separator:"; "))
+                let witness = trace[k+3]["verify_with_inspect_moho_bone_stop"] as? Object
+                check(witness?["target"] as? String == "B2" && witness?["driver"] as? String == "Rotation" &&
+                      witness?["channel"] as? String == "boneX" && sameWireNumber(witness?["angle"],negative.angle),
+                      mode+" witness identifies actual exact signed source stop")
+                check(sameWireNumber(trace[k+2]["delta"],negative.delta) && sameWireNumber(trace[k+6]["delta"],delta) &&
+                      trace[k+6]["target_id"] as? String == bone.id.uuidString && trace[k+6]["driver_id"] as? String == driver.id.uuidString &&
+                      sameWireNumber(trace[k+6]["angle"],negative.angle) && sameWireNumber(trace[k+4]["delta"],positive.delta),
+                      mode+" selected axis and opposite branch read back independently")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" exact Smart Bone proposal absent");continue }
+            check(review.proposed == expected && vm.project == p && vm.lookupCount == 0,mode+" exact native staged result only")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,
+                  mode+" one native commit, no model export")
+            let pack = scratch.appendingPathComponent("Private-Moho-SmartPosition-"+mode+".animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let edited = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(edited == expected,mode+" exact editable Animuse archive")
+            let proof = try MohoOverlay.preview(edited,original:source)
+            try proof.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-SmartPosition-"+mode+".moho"))
+            check(proof.receipt.changedValues == 1,mode+" one native Vec2 leaf")
+            vm.undo(); check(vm.project == p,mode+" exact whole-project undo")
+        }
+        if failures.count == previous { print("PASS combi signed bone stop: \(total-start) exact Chat and three provider Agent checks") }
     }
 }
 #endif

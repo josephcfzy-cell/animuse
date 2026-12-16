@@ -13,6 +13,7 @@ enum StudioDiscovery {
         "检查帧率":"sampling","inspect frame rate":"sampling","检查口型轨":"mouth_tracks","inspect mouth tracks":"mouth_tracks",
         "检查图层效果":"layer_effects","inspect layer effects":"layer_effects",
         "检查步态":"gait_pose","inspect gait":"gait_pose","检查轮廓":"outlines","inspect outlines":"outlines",
+        "检查母片恢复":"master_recovery",
         "检查母时间轴":"master","检查母片":"master","inspect master":"master",
         "检查骨架朝向":"rig_directions","检查视角方向":"rig_directions","inspect rig directions":"rig_directions",
         "检查画布":"canvas","检查画幅":"canvas","inspect canvas":"canvas",
