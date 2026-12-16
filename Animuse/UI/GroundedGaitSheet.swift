@@ -20,6 +20,8 @@ struct GroundedGaitSheet: View {
     @State private var bounce = 2.0
     @State private var overlap = 0.1
     @State private var swing = 20.0
+    @State private var farLeads = false
+    @State private var easedTravel = false
     @State private var review: GroundedGaitReview?
     @State private var job: Task<Void, Never>?
     @State private var problem = ""
@@ -42,12 +44,13 @@ struct GroundedGaitSheet: View {
     }
 
     private var spec: GroundedGaitSpec? {
-        guard let root, let near, let far, near != far, last <= limit, last - first >= 4 * steps,
+        guard let root, let near, let far, near != far, last <= limit, last - first >= (easedTravel ? 6 : 4) * steps,
               distance > 0, lift > 0, bounce >= 0 else { return nil }
         return GroundedGaitSpec(root: root, nearShin: near, farShin: far, nearFoot: nearFoot, farFoot: farFoot,
                                 first: first, last: last, distance: left ? -distance : distance, ankleY: ankleY,
                                 steps: steps, lift: lift, bounce: bounce, overlap: overlap, nearArm: nearArm,
-                                farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing)
+                                farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing,
+                                farLeads:farLeads,easedTravel:easedTravel)
     }
 
     var body: some View {
@@ -71,7 +74,7 @@ struct GroundedGaitSheet: View {
                             .accessibilityIdentifier("gait.review")
                     }
                 } footer: {
-                    Text("每步至少 4 帧。只在所选骨骼的空白通道区间生成普通关键帧。没有后续键时保留离场姿势。")
+                    Text("匀速每步至少 4 帧；缓起缓停至少 6 帧。只在所选骨骼的空白通道区间生成普通关键帧。没有后续键时保留离场姿势。")
                 }
             }
             if !problem.isEmpty { Text(problem).foregroundStyle(Theme.red) }
@@ -143,6 +146,16 @@ struct GroundedGaitSheet: View {
 
     private var style: some View {
         Section {
+            Picker("起步前支撑脚",selection:$farLeads) {
+                Text("近脚").tag(false)
+                Text("远脚").tag(true)
+            }.pickerStyle(.segmented).accessibilityIdentifier("gait.lead")
+            Picker("步态节奏",selection:$easedTravel) {
+                Text("匀速").tag(false)
+                Text("缓起缓停").tag(true)
+            }.pickerStyle(.segmented).accessibilityIdentifier("gait.pacing")
+            Text("节奏统一作用于根骨位移、落脚、摆臂和起伏，保持落脚点不滑移。")
+                .font(.caption2).foregroundStyle(.secondary)
             number("抬脚 · px", $lift)
             number("身体起伏 · px", $bounce)
             LabeledContent("两脚交接", value: overlap.formatted(.percent.precision(.fractionLength(0))))
@@ -169,6 +182,9 @@ struct GroundedGaitSheet: View {
             LabeledContent("已验证", value: "\(r.frames) 帧 · \(r.keys) 个新键")
             LabeledContent("双支撑 / 腾空", value: "\(r.doubleSupport) / \(r.airborne) 帧")
             LabeledContent("最大踝点误差", value: String(format: "%.5f px", r.maxError))
+            LabeledContent("起步支撑 / 节奏",value:(draft.spec.farLeads ? "远脚" : "近脚")+" / "+(draft.spec.easedTravel ? "缓起缓停" : "匀速"))
+            let elapsed = draft.result.frameClock.seconds(draft.spec.last)-draft.result.frameClock.seconds(draft.spec.first)
+            LabeledContent("平均步频 / 步距",value:String(format:"%.1f 步/秒 · %.1f px",Double(draft.spec.steps)/elapsed,abs(draft.spec.distance)/Double(draft.spec.steps)))
             Button("确认写入") {
                 do {
                     guard let spec else { throw GroundedGaitError.stale }

@@ -26,6 +26,17 @@ final class GroundedGaitAcceptanceTests: XCTestCase {
                                            distance: 160, ankleY: 169, steps: 4, lift: 12, bounce: 2)
         XCTAssertEqual(result.airborne, 0)
         XCTAssertEqual(result.doubleSupport, 5)
+        // Pure phase checks complement the existing rendered walk fixture.
+        var spec = GroundedGaitSpec(root:root.id,nearShin:shins[0],farShin:shins[1],
+            first:0,last:48,distance:160,ankleY:169,steps:4,lift:12)
+        XCTAssertEqual(spec.minimumFramesPerStep,4)
+        spec.farLeads = true; spec.easedTravel = true
+        XCTAssertFalse(spec.leads(near:true)); XCTAssertTrue(spec.leads(near:false))
+        XCTAssertEqual(spec.minimumFramesPerStep,6)
+        XCTAssertEqual(spec.phase(at:0),0)
+        XCTAssertEqual(spec.phase(at:12),0.625,accuracy:1e-12)
+        XCTAssertEqual(spec.phase(at:24),2,accuracy:1e-12)
+        XCTAssertEqual(spec.phase(at:48),4)
         p = try ProjectFile.decode(JSONEncoder().encode(p))
         let renderer = try XCTUnwrap(Renderer.make())
         renderer.prepare(project: p)

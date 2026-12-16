@@ -20,6 +20,20 @@ struct GroundedGaitSpec: Equatable {
     var nearArm: UUID? = nil
     var farArm: UUID? = nil
     var swing: Double = 0
+    // Defaults preserve existing clips and literal commands.
+    var farLeads: Bool = false
+    var easedTravel: Bool = false
+
+    /// Reparameterize the entire performance, never the root alone.
+    /// Cubic easing is monotonic with zero endpoint velocity; the peak
+    /// derivative is 1.5, so reserve six rather than four frames per step.
+    var minimumFramesPerStep:Int { easedTravel ? 6 : 4 }
+    func phase(at frame:Int) -> Double {
+        let u = min(1,max(0,Double(frame-first)/Double(last-first)))
+        let progress = easedTravel ? u*u*(3-2*u) : u
+        return Double(steps)*progress
+    }
+    func leads(near:Bool) -> Bool { near != farLeads }
 }
 
 struct GroundedGaitReport {
@@ -43,7 +57,7 @@ enum GroundedGaitError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .selection: return "请选择同一根骨下两条独立的大腿和小腿链。脚骨应从小腿末端发出，臂骨需与腿链独立。"
-        case .timing: return "帧率 1–240；片长内选 1–128 步，每步至少 4 帧，总计最多 2400 帧。复杂骨架请分段处理。"
+        case .timing: return "帧率 1–240；片长内选 1–128 步，匀速每步至少 4 帧、缓起缓停至少 6 帧，总计最多 2400 帧。复杂骨架请分段处理。"
         case .settings: return "需要非零水平位移和正抬脚高度。交接比例 −35%…35%，摆臂 0°…60°；摆臂时选臂骨。"
         case .flight: return "跑步需要至少两步，且帧率和交接比例能捕捉腾空。请增加帧数或调高腾空比例。"
         case .occupied(let name): return "「\(name)」在区间内已有动画，或不能无损分割相邻曲线。请改选空段，或保留手势而不选臂骨。"
@@ -64,11 +78,12 @@ extension Project {
                                    nearFoot: UUID? = nil, farFoot: UUID? = nil,
                                    first: Int, last: Int, distance: Double, ankleY: Double,
                                    steps: Int, lift: Double, bounce: Double = 0, overlap: Double = 0.1,
-                                   nearArm: UUID? = nil, farArm: UUID? = nil, swing: Double = 0) throws -> GroundedGaitReport {
+                                   nearArm: UUID? = nil, farArm: UUID? = nil, swing: Double = 0,
+                                   farLeads:Bool = false,easedTravel:Bool = false) throws -> GroundedGaitReport {
         try bakeGroundedGait(GroundedGaitSpec(root: root, nearShin: nearShin, farShin: farShin,
             nearFoot: nearFoot, farFoot: farFoot, first: first, last: last, distance: distance,
             ankleY: ankleY, steps: steps, lift: lift, bounce: bounce, overlap: overlap,
-            nearArm: nearArm, farArm: farArm, swing: swing))
+            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel))
     }
 
     @discardableResult
@@ -105,7 +120,7 @@ private struct ProfileStride {
         clock = p.frameClock
         guard (1...240).contains(p.fps), p.duration.isFinite, s.first >= 0, s.last > s.first,
               clock.seconds(s.last) <= p.duration.nextUp, clock.seconds(s.last) < 999_999,
-              (1...128).contains(s.steps), (4 * s.steps ... 2400).contains(s.last - s.first),
+              (1...128).contains(s.steps), (s.minimumFramesPerStep * s.steps ... 2400).contains(s.last - s.first),
               p.bones.count <= 1_000_000 / (s.last - s.first + 1) else { throw Problem.timing }
         guard (0.01...1_000_000).contains(abs(s.distance)), abs(s.ankleY) <= 1_000_000,
               (0.01...1_000_000).contains(s.lift), (0...1_000_000).contains(s.bounce),
@@ -204,7 +219,7 @@ private struct ProfileStride {
     /// parked at the centre of stride k. Ease both ends of the lift; even
     /// with a flight phase, start and end the clip with both feet down.
     private func goal(leg: Leg, phase q: Double, x: Double) -> Goal {
-        let offset: Double = leg.near ? 0 : 1
+        let offset: Double = spec.leads(near:leg.near) ? 0 : 1
         let half = spec.overlap / 2
         let k = offset + 2 * floor((q + half - offset) / 2)
         let start = max(0, k + 1 + half)
@@ -269,7 +284,8 @@ private struct ProfileStride {
             let time = clock.seconds(f)
             let pose = Pose(project: stage, time: time)
             guard controlled.allSatisfy({ pose.boneWorld[$0] != nil }) else { throw Problem.inactive(f) }
-            let q = Double(f - spec.first) * Double(spec.steps) / Double(spec.last - spec.first)
+            // Preserve the legacy arithmetic for the default cadence.
+            let q = spec.easedTravel ? spec.phase(at:f) : Double(f - spec.first) * Double(spec.steps) / Double(spec.last - spec.first)
             let progress = q / Double(spec.steps)
             // Walk: vault over the planted leg. Run: compression in
             // stance, apex at the flight beat. Enter and exit on the ground.
@@ -297,7 +313,7 @@ private struct ProfileStride {
                 local.merge(values) { _, b in b }
             }
             for arm in arms {
-                let angle = direction * spec.swing * cos(.pi * q) * (arm.id == spec.nearArm ? 1 : -1)
+                let angle = direction * spec.swing * cos(.pi * q) * (spec.leads(near:arm.id == spec.nearArm) ? 1 : -1)
                 let basis = pose.parentBasis(of: arm)
                 let sign = basis.a * basis.d - basis.b * basis.c < 0 ? -1.0 : 1.0
                 local[arm.id] = arm.anim.rotation.value(at: start) + sign * angle

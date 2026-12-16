@@ -68,6 +68,36 @@ for f in 0...48 {
     }
 }
 try save(reopened, "Sole-Probe")
+
+// Swapped lead and easing share the same phase for feet, arms and root.
+// All native solver samples must still match the planned ankles.
+var alternate = original
+var alternateSpec = spec
+alternateSpec.farLeads = true; alternateSpec.easedTravel = true
+let alternateReport = try alternate.bakeGroundedGait(alternateSpec)
+expect(alternateReport.frames == 49 && alternateReport.maxError < 1e-5)
+expect(alternateReport.airborne == 0)
+let firstPose = Pose(project:alternate,time:0)
+expect(firstPose.boneHead(alternate.bone(farFoot)!).distance(to:Vec2(120,169)) < 1e-5)
+expect(firstPose.boneHead(alternate.bone(nearFoot)!).distance(to:Vec2(80,169)) < 1e-5)
+for f in 0...48 {
+    let time = Double(f)/24
+    let phase = alternateSpec.phase(at:f)
+    let pose = Pose(project:alternate,time:time)
+    expect(abs(pose.boneHead(alternate.bone(walker)!).x-100-phase*40) < 1e-5)
+    expect(abs(alternate.bone(nearArm)!.anim.rotation.value(at:time)+20*cos(.pi*phase)) < 1e-5)
+}
+var short = alternateSpec; short.last = 20
+rejected(original,short)
+let pacedCommand = "落地步态 Walker 小腿 NearShin,FarShin 脚 NearFoot,FarFoot 臂 NearArm,FarArm 0到48帧 4步 距离160 踝高169 抬脚12 起伏2 重叠0.1 摆臂20 先远脚 缓起缓停"
+let pacedAction = StudioPhrases.plan(pacedCommand)?.actions.first
+expect(pacedAction?.hint == "farLeadEase")
+if let pacedAction {
+    var replay = original
+    let receipt = StudioPerformance.gait.apply(pacedAction,at:0,in:&replay)
+    expect(!receipt.status.hasPrefix("bad"))
+    expect(abs(Pose(project:replay,time:0.25).boneHead(replay.bone(walker)!).x-Pose(project:alternate,time:0.25).boneHead(alternate.bone(walker)!).x)<1e-5)
+}
 var harbor = HarborRun()
 try harbor.exportedStride()
 print("PASS controller review, stale source and input, history, independent ankle, toe and arm checks", count)
