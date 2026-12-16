@@ -550,3 +550,69 @@ do {
     }
 }
 print("PASS \(checks-startStereoTemporal) stereo temporal native output checks: real writer drives independent raw rays, cut-safe field weave, bounded peer retention and no partial publication.")
+
+let beforeDial = checks
+for (label,pinhole) in [("parallel",false),("pinhole",true)] {
+    let original = try DialMatteFixture.base(pinhole:pinhole)
+    let fixedGraph = try CompositeMaskGraph.plan(original)
+    prove(!fixedGraph.usesGaussianMatte,"a static sharp graph remains sharp")
+    for closing in [false,true] {
+        let source = try DialMatteFixture.project(pinhole:pinhole,closing:closing)
+        let master = try ProjectFile.decode(JSONEncoder().encode(source))
+        let graph = try CompositeMaskGraph.plan(master)
+        prove(master == source && graph.usesGaussianMatte && graph.order.count == 2,"driver survives document reopen")
+        prove(HTMExport.encode(project:master,audio:nil).isEmpty,"HTML cannot freeze a dial at its initially sharp base")
+        let order = master.renderOrder, spans = try GroupCompositeEdit.spans(master,order:order)
+        var margins = Set<Int>()
+        for side in [StereoEye.left,.right] {
+            let eye = try master.stereoView(side)
+            for tick in [0,48,24,7,1,45,0] {
+                let t = Double(tick)/96
+                let gain = Double(closing ? 48-tick : tick)*0.5
+                let depth = Pose(project:eye,time:t).depthPlanes!
+                let stack = DepthPlanes.Stack(depth:depth,order:order,spans:spans)
+                let margin = try graph.projectedMargin(depth:depth,layout:stack,eye:eye.camera.multiplane?.stereo,pixelScale:1)
+                let sigma = depth[master.layers.first { $0.planeDistance == 16 }!.id]!.sigma
+                prove(abs(depth.resolvedLens.aperture-gain) < 1e-9 && abs(sigma-gain*0.625) < 1e-9,
+                      "per-eye gain and off-focus sigma follow authored dial at exact subframe")
+                prove((gain == 0) == (margin == 0),"including resolution to zero from a positive base")
+                margins.insert(margin)
+                if gain > 0 {
+                    do {
+                        _ = try fixedGraph.projectedMargin(depth:depth,layout:stack,eye:eye.camera.multiplane?.stereo,pixelScale:1)
+                        fatalError("a sharp-only plan accepted blurred artwork")
+                    } catch CompositeMaskGraph.Problem.depth { prove(true,"stale sharp-only graph rejects defocus") }
+                }
+                let svg = String(decoding:try StandaloneSVG.encode(master,time:t),as:UTF8.self)
+                prove(svg.contains("<feGaussianBlur") == (gain > 0),"SVG retains the resolved aperture, not only its authored value")
+            }
+        }
+        prove(margins.count >= 3,"a moving aperture cannot reuse one fixed unpadded atlas")
+        var broken = master
+        broken.camera.smartChannels?[0].driver = UUID()
+        do { _ = try CompositeMaskGraph.plan(broken); fatalError("orphan driver accepted") }
+        catch SmartDialError.driver { prove(true,"invalid driver refuses even before rendering") }
+        broken = master
+        broken.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:4,sensorMM:36)
+        try reject(broken,"no implicit replacement of photographic pupil by blur driver")
+        var temporal = master
+        temporal.camera.exposure = FilmExposure(angle:360,samples:8,grain:0,seed:0,phase:0)
+        var gains = [Double]()
+        _ = try FilmExposureRenderer.render(project:temporal,time:0.25,width:1,height:1) { ray,t,_,_ in
+            let lens = Pose(project:ray,time:t).depthPlanes!.resolvedLens
+            let expected = closing ? 24-48*t : 48*t
+            prove(abs(lens.aperture-expected) < 1e-8,"each shutter ray evaluates the control bone at its own time")
+            gains.append(lens.aperture)
+            return [0,0,127,127]
+        }
+        prove(Set(gains).count == 8,"no fixed aperture during exposure")
+        if let root = ProcessInfo.processInfo.environment["ANIMUSE_DIAL_MATTE_EVIDENCE"] {
+            let out = URL(fileURLWithPath:root,isDirectory:true)
+            try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
+            let stem = label + (closing ? "-close" : "-open")
+            try ProjectPack.save(master,audioURL:nil,to:out.appendingPathComponent(stem+".animuse-pack"))
+            try ProjectPack.save(temporal,audioURL:nil,to:out.appendingPathComponent(stem+"-shutter.animuse-pack"))
+        }
+    }
+}
+print("PASS \(checks-beforeDial) Smart Bone camera-blur matte checks: independent eye, open/close, sharp boundary, subframe, overscan, SVG and shutter.")

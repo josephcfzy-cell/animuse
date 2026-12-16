@@ -269,7 +269,7 @@ struct StereoDelivery {
         // Before preparing Metal, opening the soundtrack or creating a
         // temporary output, validate the first actual eye pair. Later focus
         // and camera keys are checked again in the renderer before allocation.
-        if (p.camera.multiplane?.aperture ?? 0) > 0, !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+        if CompositeMaskGraph.mayUseGaussian(p), !CompositeMaskGraph.sources(in:p.layers).isEmpty {
             let graph = try CompositeMaskGraph.plan(p)
             let order = p.renderOrder, spans = try GroupCompositeEdit.spans(p,order:order)
             for eye in [l,r] {

@@ -494,3 +494,62 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+/// Optical calibration: a stationary 16 m receiver and fixed 8 m focus.
+/// Every change in projected Gaussian support must come from the dial, not
+/// a copied gain, a focus track, zoom, or a moving silhouette.
+enum DialMatteFixture {
+    static let request = "智能骨通道 相机 驱动 光斑 角度60 虚化强度 增量24 线性；智能骨转盘 光斑 0.5秒 角度60 线性"
+
+    static func base(pinhole:Bool) throws -> Project {
+        var p = try GaussianMatteFixture.make(pinhole:pinhole).project
+        p.camera.multiplane?.aperture = 0
+        p.camera.multiplane?.focus = Track(defaultValue:8)
+        p.bones = [Bone(name:"光斑",head:Vec2(38,87)),Bone(name:"不相关",head:Vec2(83,74))]
+        try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&p)
+        return p
+    }
+
+    /// Direct document fixture kept independent of the two Agent actions.
+    static func project(pinhole:Bool, closing:Bool = false) throws -> Project {
+        var p = try base(pinhole:pinhole)
+        p.camera.multiplane?.aperture = closing ? 24 : 0
+        p.camera.smartChannels = [SmartChannelTrack(driver:p.bones[0].id,property:.cameraBlur,
+            stops:[SmartChannelStop(angle:60,delta:closing ? -24 : 24,easing:.linear)])]
+        p.bones[0].anim.rotation.keys = [Keyframe(time:0,value:0,easing:.linear),
+                                         Keyframe(time:0.5,value:60,easing:.linear)]
+        return p
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testSmartBlurMatteReallocatesOnZeroCrossingInMetal() throws {
+        let w = GaussianMatteFixture.width, h = GaussianMatteFixture.height
+        let dial = try XCTUnwrap(Renderer.make()), fixed = try XCTUnwrap(Renderer.make())
+        for pinhole in [false,true] {
+            for closing in [false,true] {
+                let source = try DialMatteFixture.project(pinhole:pinhole,closing:closing)
+                let master = try ProjectFile.decode(JSONEncoder().encode(source))
+                dial.prepare(project:master,streamingShotAssets:true)
+                for frame in [0,12,3,9,0] {
+                    let t = master.frameClock.seconds(frame)
+                    var reference = master
+                    reference.camera.smartChannels = nil
+                    let gain = Double(closing ? 12-frame : frame)*2
+                    reference.camera.multiplane?.aperture = gain
+                    fixed.prepare(project:reference,streamingShotAssets:true)
+                    for side in [StereoEye.left,.right] {
+                        let actual = try dial.renderStereoBGRA(project:master.stereoView(side),time:t,width:w,height:h)
+                        let expected = try fixed.renderStereoBGRA(project:reference.stereoView(side),time:t,width:w,height:h)
+                        XCTAssertEqual(actual,expected,"the dial must match a fresh static lens at this same eye")
+                        let spill = actual[4*(64*w+1)+3]
+                        if gain == 0 { XCTAssertEqual(spill,0) }
+                        if gain == 24 { XCTAssertGreaterThan(spill,6) }
+                    }
+                }
+            }
+        }
+    }
+}
+#endif

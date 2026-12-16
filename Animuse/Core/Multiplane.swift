@@ -346,9 +346,12 @@ extension CompositeMaskGraph.Plan {
                          pixelScale:Double, defocus:Bool = true) throws -> Int {
         let lens = depth.resolvedLens
         guard usesProjectedMattes, lens.stereo == eye, lens.photoDefocus == nil,
-              usesGaussianMatte == (lens.aperture > 0), pixelScale.isFinite,
+              MultiplaneCamera.apertureRange.contains(lens.aperture),
+              usesGaussianMatte || lens.aperture == 0, pixelScale.isFinite,
               lens.camera3D?.enabled != true || depth.frame != nil else { throw CompositeMaskGraph.Problem.depth }
-        guard defocus && usesGaussianMatte else { return 0 }
+        // Respect the pose-local aperture, not the authored base. A dial
+        // can increase or cancel the base independently on every shutter ray.
+        guard defocus && lens.aperture > 0 else { return 0 }
         let support = layout.sheets.map { depth.band($0,pixelScale:pixelScale).padding }.max() ?? 0
         return support > 0 ? DepthOverscan.allocation(for:support) : 0
     }
