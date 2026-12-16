@@ -1427,6 +1427,72 @@ enum CurveStudio {
                              maxHorizontal:maxX,maxVertical:maxY)
     }
 
+    /// A cut at F is the edge F-1 -> F. Compare this interval with
+    /// F-2 -> F-1 and F -> F+1 on the actual project clock.
+    struct TransitionReport {
+        let frame:Int
+        let missing:[Int]
+        let crossing:Double?
+        let beforeVelocity:Vec2?
+        let crossingVelocity:Vec2?
+        let afterVelocity:Vec2?
+        let incomingDelta:Double?
+        let outgoingDelta:Double?
+        let maxCrossing:Double
+        let maxVelocityDelta:Double
+        var status:String {
+            guard missing.isEmpty,let crossing,let incomingDelta,let outgoingDelta else { return "incomplete" }
+            return crossing > maxCrossing || max(incomingDelta,outgoingDelta) > maxVelocityDelta
+                ? "outside_tolerance" : "within_tolerance"
+        }
+    }
+
+    static func summarizeTransition(_ samples:[MotionSample],frame:Int,clock:FrameClock,
+                                    maxCrossing:Double,maxVelocityDelta:Double) throws -> TransitionReport {
+        guard frame >= 2,frame < Int(Int32.max),samples.count == 4,
+              samples.map(\.frame) == Array((frame-2)...(frame+1)),
+              (0...1e8).contains(maxCrossing),(0...1e10).contains(maxVelocityDelta),
+              clock.rate.isFinite,clock.rate > 0 else { throw Problem.range }
+        let points = samples.map { sample -> Vec2? in
+            guard let p = sample.position,p.x.isFinite,p.y.isFinite,
+                  abs(p.x) <= 1e8,abs(p.y) <= 1e8 else { return nil }
+            return p
+        }
+        let missing = zip(samples,points).compactMap { sample,point in point == nil ? sample.frame : nil }
+        let dt = clock.seconds(1)
+        guard dt.isFinite,dt > 0 else { throw Problem.range }
+        func velocity(_ i:Int) -> Vec2? {
+            guard let a = points[i],let b = points[i+1] else { return nil }
+            let v = (b-a)/dt
+            return v.x.isFinite && v.y.isFinite && v.length.isFinite ? v : nil
+        }
+        let before = velocity(0),cross = velocity(1),after = velocity(2)
+        func difference(_ a:Vec2?,_ b:Vec2?) -> Double? {
+            guard let a,let b else { return nil }
+            let d = a.distance(to:b)
+            return d.isFinite ? d : nil
+        }
+        let distance:Double?
+        if let a = points[1],let b = points[2] { distance = a.distance(to:b) }
+        else { distance = nil }
+        return TransitionReport(frame:frame,missing:missing,crossing:distance,beforeVelocity:before,
+            crossingVelocity:cross,afterVelocity:after,incomingDelta:difference(before,cross),
+            outgoingDelta:difference(cross,after),maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta)
+    }
+
+    static func inspectTransition(_ target:MotionTarget,frame:Int,maxCrossing:Double,maxVelocityDelta:Double,
+                                  in p:Project) throws -> TransitionReport {
+        guard frame >= 2,frame < Int(Int32.max),p.frameClock.rate.isFinite,p.frameClock.rate > 0,
+              p.frameClock.seconds(frame+1) <= p.duration,
+              (0...1e8).contains(maxCrossing),(0...1e10).contains(maxVelocityDelta) else { throw Problem.range }
+        let read = try motionReader(target,in:p)
+        let samples = ((frame-2)...(frame+1)).map { f in
+            MotionSample(frame:f,position:read(Pose.unprojected(project:p,time:p.frameClock.seconds(f))))
+        }
+        return try summarizeTransition(samples,frame:frame,clock:p.frameClock,
+            maxCrossing:maxCrossing,maxVelocityDelta:maxVelocityDelta)
+    }
+
     static func summarizeMotion(_ samples:[MotionSample],clock:FrameClock,scope:String) -> MotionReport {
         var distance = 0.0, intervals = 0
         var speed:Double?,speedFrame:Int?,acceleration:Double?,accelerationFrame:Int?

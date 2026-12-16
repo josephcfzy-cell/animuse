@@ -554,6 +554,56 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertTrue(stage.plan.actions.isEmpty)
     }
 
+    func testTransitionFourFramesUsesVectorVelocityAndRejectsMissing() throws {
+        let clock = try FrameClock(numerator:24000,denominator:1001)
+        let dt = clock.seconds(1)
+        func measure(_ positions:[Vec2?],maxDistance:Double = 2,maxDelta:Double = 1) throws -> CurveStudio.TransitionReport {
+            try CurveStudio.summarizeTransition(positions.enumerated().map {
+                .init(frame:10+$0.offset,position:$0.element)
+            },frame:12,clock:clock,maxCrossing:maxDistance,maxVelocityDelta:maxDelta)
+        }
+        let straight = try measure([Vec2(0,0),Vec2(1,0),Vec2(2,0),Vec2(3,0)])
+        XCTAssertEqual(straight.status,"within_tolerance")
+        XCTAssertEqual(straight.crossing ?? -1,1,accuracy:1e-9)
+        XCTAssertEqual(straight.incomingDelta ?? -1,0,accuracy:1e-9)
+        let reversal = try measure([Vec2(0,0),Vec2(1,0),Vec2(0,0),Vec2(-1,0)])
+        XCTAssertEqual(reversal.status,"outside_tolerance")
+        XCTAssertEqual(reversal.incomingDelta ?? -1,2/dt,accuracy:1e-9)
+        XCTAssertEqual(reversal.outgoingDelta ?? -1,0,accuracy:1e-9)
+        let missing = try measure([Vec2(0,0),nil,Vec2(2,0),Vec2(3,0)])
+        XCTAssertEqual(missing.status,"incomplete")
+        XCTAssertEqual(missing.missing,[11])
+        XCTAssertNil(missing.crossing)
+        XCTAssertNil(missing.incomingDelta)
+        XCTAssertThrowsError(try measure([Vec2(0,0),Vec2(1,0),Vec2(2,0)]))
+        XCTAssertThrowsError(try measure([Vec2(0,0),Vec2(1,0),Vec2(2,0),Vec2(3,0)],maxDistance:-1))
+    }
+
+    func testNativeTransitionAgentReadOnly() throws {
+        var p = Project(name:"动作衔接")
+        p.fps = 24; p.duration = 1
+        var bone = Bone(name:"髋",head:Vec2(100,100),length:10)
+        bone.anim.x.keys = [0.0,1,21,22].enumerated().map {
+            Keyframe(time:Double($0.offset)/24,value:$0.element,easing:.linear)
+        }
+        p.bones = [bone]
+        let report = try CurveStudio.inspectTransition(.boneHead(bone.id),frame:2,maxCrossing:10,maxVelocityDelta:100,in:p)
+        XCTAssertEqual(report.status,"outside_tolerance")
+        XCTAssertEqual(report.crossing ?? -1,20,accuracy:1e-8)
+        XCTAssertEqual(report.incomingDelta ?? -1,456,accuracy:1e-8)
+        XCTAssertEqual(report.outgoingDelta ?? -1,456,accuracy:1e-8)
+        var agent = AnimationAgent.Stage(project:p,goal:"检查动作衔接",at:0)
+        let query:[String:Any] = ["target":"髋","kind":"boneHead","frame":2,
+            "max_crossing_px":10,"max_velocity_delta_px_s":100]
+        let result = agent.read(try StudioToolCall(id:"transition",name:"inspect_motion_transition",arguments:query))
+        XCTAssertEqual(result["ok"] as? Bool,true)
+        XCTAssertEqual(result["status"] as? String,"outside_tolerance")
+        XCTAssertEqual(result["crossing_px"] as? Double,20)
+        XCTAssertEqual(agent.draft,p)
+        XCTAssertTrue(agent.plan.actions.isEmpty)
+        XCTAssertThrowsError(try CurveStudio.inspectTransition(.boneHead(bone.id),frame:1,maxCrossing:10,maxVelocityDelta:100,in:p))
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

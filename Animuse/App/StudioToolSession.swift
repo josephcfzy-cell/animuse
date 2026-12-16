@@ -700,6 +700,9 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_motion_transition","Read four consecutive evaluated pre-camera positions around an explicit cut frame F (F-2,F-1,F,F+1). F is the first new action frame. Exact target bone head/tail or layer affine pivot. Compare crossing distance and vector velocity change on both sides to explicit max_crossing_px and max_velocity_delta_px_s. Missing samples yield incomplete, never bridge gaps. Not automatic cut detection, pixel continuity or an edit.",
+               ["target":["type":"string"],"kind":["type":"string","enum":["boneHead","boneTail","layerPivot"]],
+                "frame":["type":"integer"],"max_crossing_px":["type":"number"],"max_velocity_delta_px_s":["type":"number"]]),
         schema("inspect_gait_candidates","Read-only candidate gait phases from two named bone tails over 2..121 consecutive project frames. Explicit floor_y, floor_tolerance_px, max_speed_px_s, min_run_frames (2..30), drift_tolerance_px. Code strings per frame: foot P planted candidate, A above floor, M moving near floor, B below floor, U uncertain, ? missing; phase L/R/D/F left/right/double/flight candidate, U uncertain, ? missing. Start masks mark each candidate's first frame with 1 even across adjacent P runs; fast-edge end frames identify observed rapid near-floor movement. Never infer a physical contact, floor or approved edit.",
                ["left":["type":"string"],"right":["type":"string"],"first":["type":"integer"],"last":["type":"integer"],
                 "floor_y":["type":"number"],"floor_tolerance_px":["type":"number"],"max_speed_px_s":["type":"number"],
@@ -810,6 +813,7 @@ enum AnimationAgent {
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
     For exact 支撑参照修正 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
     For exact 落地步态 with optional 先远脚 or 缓起缓停, retain the exact lead and pace in gait_bake hint. Do not substitute uniform motion or swap foot identities. Eased gait uses at least six frames per step; verify native results with inspect_gait_candidates on the two named shin tails and explicit ankle floor. Candidate inspection is not rendered-pixel proof.
+    For an explicitly named action transition, inspect_motion_transition at the literal cut frame for root/foot endpoints, with user-confirmed thresholds. Compare the same address before and after any authorized edit. A fast intended motion or reversal may exceed a threshold; do not infer a bad cut or claim seamless rendered pixels. Missing evidence is incomplete.
     To suggest stance windows in existing motion, inspect_gait_candidates with explicit foot names, frame interval, floor and thresholds. Treat P as a geometric candidate only, report missing/uncertain and cumulative drift; do not automatically turn candidate windows into an authorized support_repair or infer a physical contact.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
@@ -2577,6 +2581,42 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_motion_transition":
+                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([T].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["target","kind","frame","max_crossing_px","max_velocity_delta_px_s"],
+                      let name = a["target"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                      let kind = a["kind"] as? String,let frame = numeric("frame",Int.self),
+                      let distance = numeric("max_crossing_px",Double.self),
+                      let velocity = numeric("max_velocity_delta_px_s",Double.self)
+                else { return error("Specify an exact target, endpoint kind, cut frame and two thresholds.") }
+                let target:CurveStudio.MotionTarget
+                let id:UUID
+                switch kind {
+                case "boneHead","boneTail":
+                    guard let bone = StudioActions.exactBone(name,in:draft),
+                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Unknown bone.") }
+                    id = bone.id; target = kind == "boneHead" ? .boneHead(id) : .boneTail(id)
+                case "layerPivot":
+                    guard let layer = StudioActions.exactLayer(name,in:draft),
+                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("Unknown layer.") }
+                    id = layer.id; target = .layerPivot(id)
+                default: return error("Unsupported transition endpoint.")
+                }
+                guard let r = try? CurveStudio.inspectTransition(target,frame:frame,maxCrossing:distance,maxVelocityDelta:velocity,in:draft)
+                else { return error("Four exact project frames and finite nonnegative thresholds are required.") }
+                var output:Object = ["ok":true,"target_id":id.uuidString,"kind":kind,"frame":frame,"status":r.status,
+                    "max_crossing_px":distance,"max_velocity_delta_px_s":velocity,"missing_frames":r.missing,
+                    "fps":draft.frameClock.rate,"scope":target.scope,"read_only":true,"pixel_verified":false]
+                output["crossing_px"] = r.crossing
+                output["incoming_delta_px_s"] = r.incomingDelta
+                output["outgoing_delta_px_s"] = r.outgoingDelta
+                output["before_velocity_xy"] = r.beforeVelocity.map { [$0.x,$0.y] }
+                output["crossing_velocity_xy"] = r.crossingVelocity.map { [$0.x,$0.y] }
+                output["after_velocity_xy"] = r.afterVelocity.map { [$0.x,$0.y] }
+                return output
             case "inspect_gait_candidates":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }

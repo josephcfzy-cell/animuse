@@ -30,6 +30,8 @@ struct CurveStudioSheet: View {
     @State private var gaitSpeed = "30"
     @State private var gaitMinRun = "3"
     @State private var gaitDrift = "2"
+    @State private var transitionCrossing = "10"
+    @State private var transitionVelocityDelta = "120"
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -336,6 +338,29 @@ struct CurveStudioSheet: View {
                 }
             }.buttonStyle(.bordered).font(.subheadline)
             if let active,let target = CurveStudio.MotionTarget(row:active) {
+                DisclosureGroup("动作衔接检查（当前帧）") {
+                    field("跨帧最大位移 px",$transitionCrossing,"transitionCrossing")
+                    field("最大速度变化 px/s",$transitionVelocityDelta,"transitionVelocityDelta")
+                    Text("当前帧 F 为新动作首帧，读取 F−2 至 F+1。检查跨帧距离及前后速度向量变化，不把正常转向自动认定为错误。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Button("检查衔接") {
+                        attempt {
+                            guard let frame = Int(exactly:(time*p.frameRate).rounded()),
+                                  abs(p.frameClock.seconds(frame)-time) <= 1e-8
+                            else { throw CurveStudio.Problem.range }
+                            let report = try CurveStudio.inspectTransition(target,frame:frame,
+                                maxCrossing:try number(transitionCrossing),maxVelocityDelta:try number(transitionVelocityDelta),in:p)
+                            func fmt(_ value:Double?) -> String { value.map { String(format:"%.3f",$0) } ?? "不可用" }
+                            let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
+                            motionSummary = "衔接 F\(frame) · "+status
+                                +"\n跨帧位移 "+fmt(report.crossing)+" px"
+                                +"\n入段速度变化 "+fmt(report.incomingDelta)+" px/s"
+                                +"\n出段速度变化 "+fmt(report.outgoingDelta)+" px/s"
+                                +"\n缺失帧："+report.missing.map(String.init).joined(separator:",")
+                                +"\n仅为所选骨尾/图层轴心的离散几何检查，不验证最终像素。"
+                        }
+                    }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionCheck")
+                }
                 Button("检查世界空间轨迹") {
                     attempt {
                         let range = try readRange()
