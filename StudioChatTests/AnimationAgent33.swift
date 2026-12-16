@@ -514,6 +514,67 @@ extension StudioChatTests {
         }
     }
 
+    @MainActor static func checkAutomaticSmoothing() throws {
+        var p = Project()
+        p.duration = 2; p.fps = 24
+        var root = Bone(name:"RepairRoot",head:Vec2(100,100),length:40)
+        root.anim.x.keys = [Keyframe(time:0,value:0,easing:.linear),
+                            Keyframe(time:p.frameClock.seconds(1),value:10,easing:.linear),
+                            Keyframe(time:p.frameClock.seconds(2),value:0,easing:.linear)]
+        let anchor = Bone(name:"ProtectedAnchor",head:Vec2(250,100),length:40)
+        p.bones = [root,anchor]
+        try CurveStudio.group("RepairGroup",channels:["bone:RepairRoot:x"],in:&p)
+        let goal = "曲线组数值平滑 RepairGroup 0到1秒 强度 自动；运动验收 RepairRoot head 0 3 偏差上限 6 保护骨骼 ProtectedAnchor"
+        var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+        func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try .init(id:"smooth",name:name,arguments:args)
+        }
+        let candidates = try call("inspect_curve_smoothing_candidates",["group":"RepairGroup"])
+        let choice = stage.read(candidates)
+        check(choice["selected_strength"] as? Double == 0.5 && stage.draft == p,
+              "trajectory cap selects strongest admissible candidate without mutating draft")
+        let first = stage.read(try call("describe_tool",["id":"curve_transform","page":1]))
+        guard let pages = first["pages"] as? Int, pages >= 1 else {
+            check(false,"smoothing contract discovery"); return
+        }
+        if pages > 1 {
+            for page in 2...pages {
+                check(stage.read(try call("describe_tool",["id":"curve_transform","page":page]))["ok"] as? Bool == true,
+                      "discover complete smoothing contract")
+            }
+        }
+        let wrong = #"{"preset":"curve_transform","target":"RepairGroup","shape":"smoothValues","from":0,"to":1,"x":0,"y":1,"moveX":1,"moveY":0}"#
+        check(stage.prepare(try call("apply_edit",["action_json":wrong])) == nil && stage.draft == p,
+              "cannot substitute stronger rejected candidate")
+        let json = #"{"preset":"curve_transform","target":"RepairGroup","shape":"smoothValues","from":0,"to":1,"x":0,"y":1,"moveX":0.5,"moveY":0}"#
+        guard let requested = stage.prepare(try call("apply_edit",["action_json":json])) else {
+            check(false,"prepare selected smoothing candidate"); return
+        }
+        let prepared = PreparedPlan(requested,project:stage.draft,at:0)
+        let result = stage.receive(prepared,requested:requested)
+        check(result["ok"] as? Bool == true && stage.draft.bone(root.id)?.anim.x.keys[1].value == 5,
+              "selected candidate changes actual authored bone key")
+        let finish = try call("finish_task",["outcome":"complete","note":"verified"])
+        check(stage.read(finish)["ok"] as? Bool == false && stage.sealed() == nil,
+              "cannot finish before verification")
+        let proof = try call("inspect_curve_smoothing",["group":"RepairGroup"])
+        check(stage.read(proof)["verified"] as? Bool == true,"exact smoothing replay")
+        check(stage.read(finish)["ok"] as? Bool == false,"replay alone cannot satisfy motion acceptance")
+        let comparison = try call("inspect_bone_motion_comparison",["target":"RepairRoot","endpoint":"head","first_frame":0,"count":3])
+        let measured = stage.read(comparison)
+        check((measured["comparison"] as? [String:Any])?["status"] as? String == "improved" &&
+              measured["max_position_deviation"] as? Double == 5 &&
+              measured["protected_max_deviation"] as? Double == 0,"actual motion and protected endpoints verified")
+        check(stage.read(finish)["ok"] as? Bool == true && stage.sealed() != nil,"verified candidate seals")
+        check(stage.draft.bone(anchor.id) == p.bone(anchor.id) &&
+              stage.draft.bone(root.id)?.anim.x.keys.map(\.id) == root.anim.x.keys.map(\.id),
+              "protected bone and authored key identities retained")
+        var blocked = AnimationAgent.Stage(project:p,goal:goal.replacingOccurrences(of:"偏差上限 6",with:"偏差上限 0"),at:0)
+        let noWinner = blocked.read(candidates)
+        check(noWinner["status"] as? String == "no_improved_candidate" && blocked.draft == p && blocked.sealed() == nil,
+              "zero deviation excludes every nontrivial candidate")
+    }
+
     @MainActor static func checkFaceKeys() throws {
         var p = Project()
         var eyes = DirectorStage.vector("小兔 · 眼神",[VectorShape(fillHex:"#102030",commands:Shapes.circle(center:Vec2(70,70),r:10))],1)
@@ -610,6 +671,7 @@ extension StudioChatTests {
         await native.sendChat("预演：仅本机，Agent：导出 MP4")
         check(native.pendingStudioHandoff == nil && native.exportRequests.isEmpty,"native preview never delivers")
         try checkFaceKeys()
+        try checkAutomaticSmoothing()
         var stage = AnimationAgent.Stage(project:native.project,goal:"工具",at:0)
         func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall { try .init(id:"test",name:name,arguments:args) }
         let query = try call("inspect_track",["kind":"camera","target":"","channel":"zoom","time":0,"page":1])
