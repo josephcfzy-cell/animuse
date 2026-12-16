@@ -614,7 +614,7 @@ extension AppModel {
             let seconds = try FilmAgentStory.checkedLength(request)
             if let shotTiming {
                 guard shotTiming.total == seconds else { throw DirectionFailure("锁定镜头时长与片长不一致。") }
-                update("锁定逐镜时长",0.025,"\(shotTiming.seconds.count) 镜 · \(seconds) 秒 · 24 fps")
+                update("锁定逐镜时长",0.025,"\(shotTiming.frames.count) 镜 · \(seconds) 秒 · 24 fps · \(shotTiming.frames.reduce(0,+)) 帧")
             }
             var slots = voicePlan.speakingBeats.isEmpty ? try voicePlan.slots(seconds:seconds) : []
             let hasSpeech = spoken != nil || !voicePlan.cues.isEmpty

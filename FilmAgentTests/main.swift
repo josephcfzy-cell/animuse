@@ -680,6 +680,30 @@ enum FilmAgentTests {
                   "reject unsupported declared clock \(brief)")
         }
 
+        let frameBrief = "剧情成片（镜头帧数：36、60、48帧）：小兔点头。小兔挥手。小兔点头。"
+        guard let frameTiming = try FilmAgentStory.ShotTiming.parse(frameBrief) else {
+            fatalError("frame timing was not parsed")
+        }
+        check(frameTiming.frames == [36,60,48] && frameTiming.total == 6 &&
+              (try? FilmAgentStory.checkedLength(.init(brief:frameBrief))) == 6 &&
+              DirectorRequest.routes("Agent："+frameBrief),"exact fractional shot durations and film routing")
+        let secondsBrief = "剧情成片（镜头时长：1、2、3秒）：小兔点头。小兔挥手。小兔点头。"
+        check((try? FilmAgentStory.ShotTiming.parse(secondsBrief))?.frames == [24,48,72],"legacy seconds convert to exact frames")
+        let frameBoard = try FilmAgentStory.local(frameBrief,actorIDs:[],hasBackdrop:false).board
+        let lockedBoard = try frameTiming.apply(frameBoard)
+        try lockedBoard.validateClock(6)
+        check(lockedBoard.cuts(6) == [0..<36,36..<96,96..<144],"frame-exact cut boundaries")
+        for bad in [
+            "剧情成片（镜头帧数：36、60、49帧）：小兔点头。小兔挥手。小兔点头。",
+            "剧情成片（镜头帧数：23、73、48帧）：小兔点头。小兔挥手。小兔点头。",
+            "剧情成片（镜头帧数：36、60、48秒）：小兔点头。小兔挥手。小兔点头。",
+            "剧情成片（镜头时长：36、60、48帧）：小兔点头。小兔挥手。小兔点头。",
+            "剧情成片（镜头帧数：36、60、-48帧）：小兔点头。小兔挥手。小兔点头。"
+        ] {
+            check(FilmAgentStory.ShotTiming.claims(bad) &&
+                  (try? FilmAgentStory.checkedLength(.init(brief:bad))) == nil,"reject invalid exact frame clock "+bad)
+        }
+
         check(FilmAgentStory.cast("小猫和机器人一起散步") == ["小猫","机器人"],"actor order")
         check(FilmAgentStory.cast("猫头鹰遇见熊猫，不要用小猫").isEmpty,"no actor substitution")
         check(FilmAgentStory.cast("a fox and a rabbit") == ["小狐狸","小兔"],"English cast")

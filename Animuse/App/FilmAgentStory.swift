@@ -10,12 +10,14 @@ enum FilmAgentStory {
     }
 
     /// A user-owned shot clock, separate from the prose sent to the director.
-    /// Integer seconds are deliberate: the existing delivery clock is 24 fps.
+    /// Individual cuts can be frame-exact at 24 fps. The existing renderer
+    /// still requires an integral total number of seconds.
     struct ShotTiming {
-        let seconds: [Int]
-        var total: Int { seconds.reduce(0,+) }
+        let frames: [Int]
+        var total: Int { frames.reduce(0,+)/24 }
 
-        private static let prefix = #"^(?:剧情成片|故事成片)[（(]镜头时长\s*[：:=]"#
+        private static let prefix = #"^(?:剧情成片|故事成片)[（(]镜头(?:时长|帧数)\s*[：:=]"#
+        private static let framePrefix = #"^(?:剧情成片|故事成片)[（(]镜头帧数\s*[：:=]"#
         static func claims(_ raw:String) -> Bool {
             DirectorRequest.withoutLocalPrefix(raw).range(of:prefix,options:.regularExpression) != nil
         }
@@ -32,26 +34,28 @@ enum FilmAgentStory {
 
         static func parse(_ raw:String) throws -> Self? {
             guard claims(raw) else { return nil }
-            let problem = DirectionFailure("逐镜时长格式：剧情成片（镜头时长：3、4、5秒）：三句剧情。每镜整秒 1–60，3–24 镜，总长 6–60 秒。")
-            guard let fields = fields(raw),fields.durations.hasSuffix("秒") else { throw problem }
+            let problem = DirectionFailure("逐镜时长格式：剧情成片（镜头时长：3、4、5秒）或（镜头帧数：36、60、48帧）：三句剧情。24 fps，每镜至少24帧，3–24镜，总长6–60整秒。")
+            let frameMode = DirectorRequest.withoutLocalPrefix(raw).range(of:framePrefix,options:.regularExpression) != nil
+            guard let fields = fields(raw), fields.durations.hasSuffix(frameMode ? "帧" : "秒") else { throw problem }
             let parts = fields.durations.dropLast().components(separatedBy:CharacterSet(charactersIn:"、,，"))
+            guard (3...24).contains(parts.count) else { throw problem }
             let values = parts.compactMap { token -> Int? in
                 let s = token.trimmingCharacters(in:.whitespaces)
-                guard s.range(of:#"^[1-9][0-9]?$"#,options:.regularExpression) != nil,
-                      let value = Int(s),(1...60).contains(value) else { return nil }
-                return value
+                guard s.range(of:#"^[1-9][0-9]{0,3}$"#,options:.regularExpression) != nil,
+                      let value = Int(s), (frameMode ? (24...1440) : (1...60)).contains(value) else { return nil }
+                return frameMode ? value : value*24
             }
-            guard (3...24).contains(parts.count), values.count == parts.count,
-                  (6...60).contains(values.reduce(0,+)) else { throw problem }
-            return Self(seconds:values)
+            let total = values.reduce(0,+)
+            guard values.count == parts.count, (144...1440).contains(total), total % 24 == 0 else { throw problem }
+            return Self(frames:values)
         }
 
         func apply(_ source:DirectorBoard) throws -> DirectorBoard {
-            guard source.shots.count == seconds.count else {
+            guard source.shots.count == frames.count else {
                 throw DirectionFailure("逐镜时长数量与分镜不一致，不能增删镜头或自动改时长。")
             }
             var board = source
-            board.lockedShotFrames = seconds.map { $0*24 }
+            board.lockedShotFrames = frames
             return board
         }
     }
@@ -495,7 +499,7 @@ enum FilmAgentStory {
             if let timing = try FilmAgentStory.ShotTiming.parse(text) {
                 guard let body = FilmAgentStory.storyBody(text) else { throw cueExample }
                 let plan = try paragraph(body)
-                guard plan.beatCount == timing.seconds.count else {
+                guard plan.beatCount == timing.frames.count else {
                     throw DirectionFailure("逐镜时长必须与剧情句数一一对应（至少三句），不会补镜或调整时长。")
                 }
                 return plan
