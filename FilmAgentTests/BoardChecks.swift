@@ -108,6 +108,11 @@ extension FilmAgentTests {
         check(attempts.count == 2 && attempts[1].contains("镜头 1 的机位 lens") && !attempts[1].contains("DO_NOT_ECHO"),
               "correction hint points to actual field, no raw output")
         check(result == expected && reports == [3],"one report, only after valid retry")
+        var providerClock = expected
+        providerClock.lockedShotFrames = Array(repeating:24,count:providerClock.shots.count)
+        FilmFixture.reset(boards:[providerClock])
+        let sanitized = try await ask()
+        check(sanitized.lockedShotFrames == nil && sanitized == expected,"provider cannot author locked clock")
         var reversed = crowded
         reversed.shots[0].end = [75,25]
         FilmFixture.reset(boards:[reversed,reversed])

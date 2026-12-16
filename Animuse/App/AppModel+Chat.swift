@@ -581,14 +581,19 @@ extension AppModel {
             }
             let previewOnly = input.preview || DirectorRequest.requestsPreviewOnly(filmText)
             let voice = FilmAgentStory.hasVoiceRequest(filmText)
-            if inChat && (!previewOnly || voice || agentFilm != nil) {
+            let timedStory = FilmAgentStory.ShotTiming.claims(filmText)
+            // The legacy director cannot dub paragraph dialogue. Preserve
+            // the full timed request and use the complete production preview
+            // rather than stripping its clock or silently dropping speech.
+            let timedSpeech = timedStory && ((try? FilmAgentStory.VoicePlan.parse(filmText).cues.isEmpty) == false)
+            if (inChat && (!previewOnly || voice || agentFilm != nil)) || (!inChat && timedSpeech) {
                 trace.step(previewOnly ? "路由 · 对话预演" : "路由 · 对话制作")
                 let request = DirectorRequest(brief:filmText,localOnly:localOnly,trace:trace)
-                await runConversationFilm(request,assets:.init(previewOnly:previewOnly,draft:raw))
+                await runConversationFilm(request,assets:.init(previewOnly:previewOnly || !inChat,draft:raw))
             } else {
                 trace.step("路由 · 动画导演 · 等待审片")
                 // The older shot-only editor cannot handle spoken clauses.
-                let brief = voice ? FilmAgentStory.routingBrief(filmText) : filmText
+                let brief = voice && !timedStory ? FilmAgentStory.routingBrief(filmText) : filmText
                 let request = DirectorRequest(brief:brief,localOnly:localOnly,trace:trace)
                 if inChat {
                     assistantNote("已打开分镜预演，不会自动渲染。")

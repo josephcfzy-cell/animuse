@@ -423,6 +423,7 @@ enum FilmAgentStory {
         }
 
         func scheduled(for board:DirectorBoard, seconds:Int) throws -> Self {
+            try board.validateClock(seconds)
             let edits = try FilmDialogueOverlap.edits(self,board:board,seconds:seconds)
             guard !speakingBeats.isEmpty else { return self }
             let cuts = board.cuts(seconds)
@@ -1658,6 +1659,7 @@ enum FilmAgentStory {
     /// A camera-only film is deliberately actor-free. A reference plate is inserted
     /// by the attachment transaction after this stage, never hidden behind scenery.
     static func scenic(_ board:DirectorBoard,seconds:Int,hasBackdrop:Bool,brief:String = "") throws -> Project {
+        try board.validateClock(seconds)
         var p = base(board,seconds:seconds,scenery:false)
         if !hasBackdrop {
             try DirectorStage.stageLocations(locations(brief,board:board),cuts:board.cuts(seconds),

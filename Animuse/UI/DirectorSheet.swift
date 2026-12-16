@@ -33,6 +33,7 @@ struct DirectorSheet:View {
     @State private var discard = false
     @State private var notes = ""
     @State private var localLegend = false
+    @State private var localStorySources:[DirectorStage.Source] = []
     @State private var requiredNames = ""
     private var castList:[String] {
         requiredNames.components(separatedBy:CharacterSet(charactersIn:"，,、"))
@@ -42,6 +43,26 @@ struct DirectorSheet:View {
     private var busy:Bool { job != nil }
     private var cloud:Bool { !request.localOnly && vm.effectivePlannerKind == .cloud }
     private var clean:String { brief.trimmingCharacters(in:.whitespacesAndNewlines) }
+    private var timedStory:Bool { FilmAgentStory.ShotTiming.claims(clean) }
+    private var visualBrief:String { timedStory ? FilmAgentStory.routingBrief(clean) : clean + " " + requiredNames }
+
+    private func syncDuration() {
+        if timedStory {
+            if let timing = try? FilmAgentStory.ShotTiming.parse(clean) { seconds = timing.total }
+        } else {
+            seconds = DirectorRequest.length(clean,fallback:min(30,seconds))
+        }
+    }
+
+    private func exactTiming() throws -> FilmAgentStory.ShotTiming? {
+        guard let timing = try FilmAgentStory.ShotTiming.parse(clean) else { return nil }
+        let voice = try FilmAgentStory.VoicePlan.parse(clean)
+        guard voice.cues.isEmpty else {
+            throw DirectionFailure("带逐镜对白的故事请使用对话成片流程，独立导演不丢弃台词或伪造配音。")
+        }
+        guard timing.total == seconds else { throw DirectionFailure("锁定时长与片长不一致。") }
+        return timing
+    }
     private var inputs:[Layer] { vm.project.layers.filter { $0.parentID == nil && $0.visible && ($0.isRenderable || $0.isContainer) } }
     private var current:Bool { epoch == vm.documentEpoch && version == vm.revision && scenePhase == .active }
 
@@ -89,9 +110,10 @@ struct DirectorSheet:View {
             resume = vm.isPlaying
             vm.pause()
             brief = request.brief
-            seconds = DirectorRequest.length(brief,fallback:request.seconds)
+            seconds = request.seconds
+            syncDuration()
             trace.begin(brief,route:"打开动画导演")
-            if DirectorRequest.legend(brief) { useLegend() }
+            if !timedStory && DirectorRequest.legend(brief) { useLegend() }
             if brief.contains("无声") || brief.contains("不要配乐") { music = false }
         }
         .onChange(of:scenePhase) { _,state in if state != .active { job?.cancel(); playing = false } }
@@ -123,10 +145,15 @@ struct DirectorSheet:View {
     @ViewBuilder private var setup:some View {
         Section("创作要求") {
             TextField("主角、场景、冲突和结局",text:$brief,axis:.vertical).lineLimit(3...8)
-                .onChange(of:brief) { _,text in seconds = DirectorRequest.length(text,fallback:seconds) }
+                .onChange(of:brief) { _,_ in syncDuration() }
             if clean.utf8.count > 4800 { Text("请将故事缩短到 4800 字节以内。").foregroundStyle(.orange) }
-            Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
-            if clean.isEmpty || DirectorRequest.legend(clean) {
+            if timedStory {
+                Text("逐镜时长锁定 · \(seconds) 秒").font(.caption)
+                Button("本机按剧情生成锁时分镜") { makeTimedLocal() }
+            } else {
+                Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
+            }
+            if !timedStory && (clean.isEmpty || DirectorRequest.legend(clean)) {
                 Button("载入《武松打虎》· 双角色六镜") {
                     if clean.isEmpty { brief = "武松打虎，暮色竹林，六个镜头" }
                     useLegend()
@@ -142,7 +169,7 @@ struct DirectorSheet:View {
         }
         Section("用已有素材排戏") {
             TextField("角色名，逗号分隔，最多三位",text:$localCast)
-            Button("建立本地三镜草稿") { makeLocal() }.disabled(localCast.isEmpty)
+            Button("建立本地三镜草稿") { makeLocal() }.disabled(localCast.isEmpty || timedStory)
             Text("先在编辑器中导入 PSD、PNG 或矢量，下一步按角色指定顶层图层或组。只在设备上复制素材和已有绑定。").font(.caption)
         }
     }
@@ -155,11 +182,15 @@ struct DirectorSheet:View {
                 Text("当前为武松与猛虎的本地六镜方案，额外角色或情节请重新分镜。").font(.footnote)
             }
             TextField("片名",text:binding.title)
-            Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
+            if b.lockedShotFrames != nil {
+                Text("逐镜时长已锁定 · \(seconds) 秒").font(.caption)
+            } else {
+                Stepper("时长 \(seconds) 秒",value:$seconds,in:6...30)
+            }
             Picker("场景",selection:binding.setting) {
                 ForEach(DirectorBoard.settings,id:\.self) { Text($0).tag($0) }
             }
-            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; requiredNames = ""; notes = ""; failure = nil }
+            Button("修改要求或重新选角") { board = nil; drawings = [:]; branches = [:]; localStorySources = []; requiredNames = ""; notes = ""; failure = nil }
             if cloud {
                 TextField("必选角色（可选，逗号分隔）",text:$requiredNames)
                 TextField("修改意见，例如第三镜慢一点",text:$notes,axis:.vertical)
@@ -173,7 +204,7 @@ struct DirectorSheet:View {
                     Text(b.cast[i].name).bold()
                     Text(b.cast[i].design).font(.caption).foregroundStyle(.secondary)
                     Picker("素材",selection:Binding<UUID?>(get:{ branches[i] },set:{ branches[i] = $0 })) {
-                        Text(localLegend ? "内置分层原画" : drawings[i] != nil ? "已生成的矢量原画" : cloud ? "云端绘制分层矢量" : "请选择素材").tag(nil as UUID?)
+                        Text(localLegend || localStorySources.indices.contains(i) ? "内置分层原画" : drawings[i] != nil ? "已生成的矢量原画" : cloud ? "云端绘制分层矢量" : "请选择素材").tag(nil as UUID?)
                         ForEach(inputs) { layer in Text(layer.name).tag(Optional(layer.id)) }
                     }
                     if drawings[i] != nil && branches[i] == nil {
@@ -187,7 +218,7 @@ struct DirectorSheet:View {
         }
         Section("分镜 · 点击展开修改") {
             ForEach(b.shots.indices,id:\.self) { i in
-                DirectorShotEditor(number:i+1,shot:binding.shots[i],cast:b.cast,frames:b.cuts(seconds)[i])
+                DirectorShotEditor(number:i+1,shot:binding.shots[i],cast:b.cast,frames:b.cuts(seconds)[i],locked:b.lockedShotFrames != nil)
             }
         }
         Section {
@@ -242,7 +273,20 @@ struct DirectorSheet:View {
         }
     }
 
+    private func makeTimedLocal() {
+        do {
+            guard let timing = try exactTiming() else { return }
+            let script = try FilmAgentStory.local(visualBrief,actorIDs:[],hasBackdrop:false)
+            guard !script.scenic else { throw DirectionFailure("纯风景锁时故事请使用对话成片。") }
+            let candidate = try timing.apply(script.board)
+            try candidate.validateClock(seconds)
+            board = candidate; localStorySources = script.sources
+            localLegend = false; branches = [:]; drawings = [:]; requiredNames = ""; failure = nil
+        } catch { failure = error.localizedDescription }
+    }
+
     private func useLegend() {
+        localStorySources = []
         localLegend = true
         requiredNames = "武松，猛虎"
         board = .legend
@@ -262,6 +306,7 @@ struct DirectorSheet:View {
             board = try DirectorBoard(title:"分层短片",setting:DirectorBoard.settings[0],cast:cast,shots:shots).checked(brief:clean+" "+localCast)
             requiredNames = localCast
             if clean.isEmpty { brief = localCast }
+            localStorySources = []
             localLegend = false; failure = nil
             trace.step("本地草稿 · \(cast.count) 角色")
         } catch { failure = error.localizedDescription }
@@ -293,7 +338,8 @@ struct DirectorSheet:View {
     private func plan() {
         work("正在编排镜头") {
             trace.begin(clean,route:"云端分镜")
-            var input = "\(seconds)秒 · "+clean
+            let timing = try exactTiming()
+            var input = "\(seconds)秒 · "+(timing == nil ? clean : visualBrief)
             let names = castList
             guard names.count <= 3, Set(names).count == names.count,
                   names.allSatisfy({ $0.count <= 22 && $0.utf8.count <= 132 }),clean.utf8.count <= 4800 else {
@@ -302,17 +348,27 @@ struct DirectorSheet:View {
             if !names.isEmpty {
                 input += "\nRequired cast names, copy exactly: "+String(decoding:try JSONEncoder().encode(names),as:UTF8.self)
             }
-            if let b = board {
+            if var b = board {
+                b.lockedShotFrames = nil
                 input += "\n"+String(decoding:try JSONEncoder().encode(b),as:UTF8.self)+"\n修改："+notes
             }
-            let client = try await service()
-            let response = try await client.ask(DirectorBoard.self,system:DirectorBoard.instructions,input:input) {
-                _ = try $0.checked(brief:clean+" "+names.joined(separator:" "))
-                try $0.verifyCast(names)
+            var instruction = DirectorBoard.instructions
+            if let timing {
+                instruction = instruction.replacingOccurrences(of:"3-8 shots",with:"3-24 shots")
+                instruction += "\nExactly \(timing.seconds.count) shots, one per story sentence. Do not add or remove shots or return lockedShotFrames."
             }
+            let client = try await service()
+            let candidate = try await client.ask(DirectorBoard.self,system:instruction,input:input) {
+                let checked = try timing?.apply($0) ?? $0
+                _ = try checked.checked(brief:timing == nil ? clean+" "+names.joined(separator:" ") : visualBrief)
+                try checked.validateClock(seconds)
+                try checked.verifyCast(names)
+            }
+            let response = try timing?.apply(candidate) ?? candidate
             try Task.checkCancellation()
             guard current else { throw CancellationError() }
             board = response
+            localStorySources = []
             localLegend = false; branches = [:]; drawings = [:]; notes = ""
             trace.step("分镜通过 · \(response.cast.count) 角色 · \(response.shots.count) 镜")
         }
@@ -321,9 +377,13 @@ struct DirectorSheet:View {
     private func render() {
         guard let b = board else { return }
         work("检查选角与镜头") {
-            _ = try b.checked(brief:clean+" "+requiredNames)
+            _ = try b.checked(brief:visualBrief)
+            try b.validateClock(seconds)
+            if let timing = try exactTiming(),try timing.apply(b).lockedShotFrames != b.lockedShotFrames {
+                throw DirectionFailure("分镜时钟已变更，请重新规划。")
+            }
             try b.verifyCast(castList)
-            if !localLegend && !cloud && branches.count != b.cast.count {
+            if !localLegend && localStorySources.isEmpty && !cloud && branches.count != b.cast.count {
                 throw DirectionFailure("请为每个角色选择已导入的顶层素材。没有可选项时请先导入分层文件。")
             }
             var sources:[DirectorStage.Source] = []
@@ -331,6 +391,8 @@ struct DirectorSheet:View {
                 try Task.checkCancellation()
                 if let id = branches[i] {
                     sources.append(.branch(id)); trace.step("角色 \(i+1) · 本地分支")
+                } else if localStorySources.indices.contains(i) {
+                    sources.append(localStorySources[i])
                 } else if localLegend {
                     sources.append(.drawing(i == 0 ? DirectorArt.hero : DirectorArt.tiger))
                     trace.step("角色 \(i+1) · 内置分层")
@@ -351,7 +413,7 @@ struct DirectorSheet:View {
             }
             status = "编排动作与镜头"
             let builder = ShortFilmFrameBuilder()
-            var film = try await builder.stage(b,brief:clean+" "+requiredNames,seconds:seconds,sources:sources,original:vm.project)
+            var film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project)
             for (i,s) in b.shots.enumerated() {
                 trace.step("镜 \(i+1) \(b.cuts(seconds)[i]) · \(s.lens) · \(s.moves.joined(separator:"/")) → \(s.end)")
             }
@@ -418,6 +480,7 @@ private struct DirectorShotEditor:View {
     @Binding var shot:DirectorBoard.Shot
     let cast:[DirectorBoard.Role]
     let frames:Range<Int>
+    let locked:Bool
     var body:some View {
         DisclosureGroup {
             TextField("镜头目的",text:$shot.beat,axis:.vertical)
@@ -432,7 +495,11 @@ private struct DirectorShotEditor:View {
                     Text(PropFactory.labels[key] ?? key).tag(Optional(key))
                 }
             }
-            Stepper("时长权重 \(shot.weight)",value:$shot.weight,in:1...8)
+            if locked {
+                Text("锁定时长 \(frames.count) 帧 · \(frames.count/24) 秒")
+            } else {
+                Stepper("时长权重 \(shot.weight)",value:$shot.weight,in:1...8)
+            }
             ForEach(cast.indices,id:\.self) { i in
                 Picker(cast[i].name,selection:$shot.moves[i]) {
                     ForEach(DirectorBoard.moves,id:\.self) { Text($0).tag($0) }

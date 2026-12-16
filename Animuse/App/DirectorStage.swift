@@ -458,6 +458,7 @@ enum DirectorStage {
 
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true) throws -> Project {
         _ = try board.checked(brief:brief)
+        try board.validateClock(seconds)
         guard (6...60).contains(seconds),board.shots.count <= seconds*2,sources.count == board.cast.count else { throw DirectionFailure("请确认片长和所有角色素材。") }
         var p = Project(name:board.title)
         p.canvasWidth = 1920

@@ -361,6 +361,7 @@ struct DirectorBoard: Codable, Equatable {
 
     /// All cuts land on integer frames. At 24 fps each frame equals 2,000 stereo samples per channel.
     func music(_ seconds:Int) throws -> AudioArrangement {
+        try validateClock(seconds)
         guard (6...60).contains(seconds), (3...24).contains(shots.count), shots.count <= seconds*2, shots.allSatisfy({(1...8).contains($0.weight)}) else {
             throw DirectionFailure("配乐时长与分镜不符。")
         }
@@ -376,6 +377,21 @@ struct DirectorBoard: Codable, Equatable {
         let mix = AudioArrangement(clips:clips)
         try mix.validate()
         return mix
+    }
+
+    /// Checked entry points must never silently switch a locked board to
+    /// relative timing when a caller supplies the wrong total.
+    func validateClock(_ seconds:Int) throws {
+        guard (6...60).contains(seconds),(3...24).contains(shots.count),
+              shots.count <= seconds*2,shots.allSatisfy({ (1...8).contains($0.weight) }) else {
+            throw DirectionFailure("片长或分镜时钟不合规。")
+        }
+        if let locked = lockedShotFrames {
+            guard locked.count == shots.count,locked.allSatisfy({ (24...1440).contains($0) }),
+                  locked.reduce(0,+) == seconds*24 else {
+                throw DirectionFailure("锁定镜头帧数与片长不一致，不会重新分配时长。")
+            }
+        }
     }
 
     func cuts(_ seconds:Int) -> [Range<Int>] {
