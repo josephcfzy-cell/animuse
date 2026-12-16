@@ -483,6 +483,61 @@ extension FilmAgentTests {
             invalidRig.drawnLimbs["远腿"] = nil
             let carryFailed = try DirectorStage.lockDrawnCarry([c0,invalidRig],cut:0..<49,sharedProp:cargoIndex,in:&rejectedTransport)
             check(!carryFailed && rejectedTransport == transportBefore,"atomic rollback after a second actor failure")
+            // Unequal shot lengths and distances share one action
+            // envelope, one prop and a stationary one-frame cut gap.
+            var across = Project(name:"Shared carry across camera cut")
+            across.duration = 5; across.fps = 24
+            across.canvasWidth = 1920; across.canvasHeight = 1080
+            across.markers = [Marker(time:2,name:"2 · 双人",colorHex:"#FAB956")]
+            let crossA = try DirectorStage.install(.drawing(walkingArt),name:"甲",index:0,original:Project(),into:&across)
+            let crossB = try DirectorStage.install(.drawing(walkingArt.map { $0.lookingLeft() }),name:"乙",index:1,original:Project(),into:&across)
+            let seam = 48, stop = 108
+            for frame in 0..<stop {
+                let t = Double(frame)/24, second = frame>=seam
+                let phase = DirectorStage.sharedCarryPhase(t,first:0,last:Double(stop-1)/24,seam:2)
+                let progress = DirectorStage.sharedCarryShotProgress(phase,second:second)
+                let dx = direction*(second ? 2+3*progress : 2*progress)
+                DirectorStage.act(crossA,"共同搬运",0,41+dx,phase,t,&across,travel:direction*96)
+                DirectorStage.act(crossB,"共同搬运",1,59+dx,phase,t,&across,travel:direction*96)
+                across.camera.zoom.setKey(time:t,value:second ? 1.25 : 1,easing:.segmentStep)
+            }
+            let crossBox = PropFactory.makeLayer(name:"同一箱子",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                position:.zero,size:125,order:222,tags:["prop","director:shared-lift"])
+            let crossIndex = across.layers.count
+            across.layers.append(crossBox)
+            let acrossBefore = across
+            let acrossOK = try DirectorStage.lockDrawnCarry([crossA,crossB],cut:0..<stop,sharedProp:crossIndex,in:&across,seam:seam)
+            check(acrossOK,"one paired carry across two different camera shots")
+            let seamTimes = [Double(seam-1)/24,(Double(seam)-0.5)/24,2.0.nextDown,2.0]
+            var seamMarks:[Vec2]?
+            for t in seamTimes {
+                let pose = Pose(project:across,time:t),m = pose.layerTransform[crossBox.id]!
+                var marks = [m.apply(crossBox.pivot)]
+                for (i,rig) in [crossA,crossB].enumerated() {
+                    let part = across.layers[rig.joints["近臂"]!]
+                    let palm = across.bone(part.boundBoneIDs.last!)!
+                    let hand = pose.layerTransform[part.id]!.apply(pose.boneTail(palm))
+                    let grip = Vec2(i==0 ? crossBox.bounds.minX : crossBox.bounds.maxX,crossBox.bounds.center.y)
+                    check(hand.distance(to:m.apply(grip))<1e-5,"both grips stay attached at cut")
+                    marks.append(hand)
+                    for label in ["近腿","远腿"] {
+                        let leg = across.layers[rig.joints[label]!],toe = across.bone(leg.boundBoneIDs.last!)!
+                        marks.append(pose.layerTransform[leg.id]!.apply(pose.boneTail(toe)))
+                    }
+                }
+                if let old = seamMarks {
+                    check(zip(old,marks).allSatisfy { $0.distance(to:$1)<1e-5 },"no contact reset or prop jump at cut")
+                } else { seamMarks = marks }
+            }
+            check(across.camera == acrossBefore.camera &&
+                  across.layers.filter { $0.tags.contains("director:shared-lift") }.count==1,
+                  "camera cut preserved, single prop identity")
+            let acrossRead = try ProjectFile.decode(JSONEncoder().encode(across))
+            check(acrossRead == across,"cross-cut carry reopens")
+            var invalidAcross = acrossBefore
+            let rejectedAcross = try DirectorStage.lockDrawnCarry([crossA,crossB],cut:0..<stop,sharedProp:crossIndex,in:&invalidAcross,seam:30)
+            check(!rejectedAcross && invalidAcross == acrossBefore,"short incoming/outgoing cut rolls back")
+
             let baseline = walking
             let locked = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&walking)
             check(locked,"eligible original dual-leg shot accepts a common reachable root height")

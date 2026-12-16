@@ -277,6 +277,30 @@ struct DirectorBoard: Codable, Equatable {
         return (board,corrected)
     }
 
+    /// A shared prop can persist only through an explicitly requested
+    /// contiguous two-shot run. No other shot may claim that crate.
+    func sharedCarryRun(brief:String) throws -> Range<Int>? {
+        let indices = shots.indices.filter { shots[$0].moves.contains("共同搬运") }
+        let explicit = FilmAgentStory.requestsSharedCarryCut(brief)
+        guard explicit || indices.count>1 else { return nil }
+        guard explicit,indices.count==2,indices[0]>0,indices[1]==indices[0]+1,
+              cast.count==2,shots.filter({ $0.prop=="crate" }).count==2 else {
+            throw DirectionFailure("搬运接切需要前镜就位及连续两镜共同搬运同一箱子。")
+        }
+        let start = shots[indices[0]-1].end
+        let middle = shots[indices[0]].end,end = shots[indices[1]].end
+        guard [start,middle,end].allSatisfy({ $0.count==2 && $0.allSatisfy(Self.stage.contains) }) else {
+            throw DirectionFailure("搬运接切的站位无效。")
+        }
+        let a = middle[0]-start[0],b = end[0]-middle[0]
+        guard a != 0,b != 0,a*b>0,abs(a+b)<=5,
+              middle[1]-start[1]==a,end[1]-middle[1]==b,
+              shots[indices[0]].lens != shots[indices[1]].lens else {
+            throw DirectionFailure("搬运接切要求两镜同向、保持队形、合计位移不超过舞台 5%，并切换全景/双人机位。")
+        }
+        return indices[0]..<(indices[1]+1)
+    }
+
     func checked(brief:String) throws -> Self {
         func valid(_ v:String,_ n:Int) -> Bool {
             !v.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && v.count <= n && v.utf8.count <= 6*n &&
@@ -298,6 +322,7 @@ struct DirectorBoard: Codable, Equatable {
             cast.contains(where:{ DirectorRequest.conflict($0.name,with:input) }) {
             throw DirectionFailure("选角与原文不符，已拦截替代角色。请明确列出主角再试。")
         }
+        let carryRun = try sharedCarryRun(brief:brief)
         let sample = cast.count == 1 ? "[50]" : cast.count == 2 ? "[30,70]" : "[20,50,80]"
         for (i,s) in shots.enumerated() {
             // This feedback is also the schema retry hint. Use fixed field names
@@ -329,10 +354,10 @@ struct DirectorBoard: Codable, Equatable {
                 guard cast.count == 2,s.moves == ["共同搬运","共同搬运"],s.prop == "crate",s.carry == nil,
                       ["全景","双人"].contains(s.lens),
                       FilmAgentStory.requestsSharedCarry(brief),
-                      shots.filter({ $0.prop == "crate" }).count == 1,
+                      shots.filter({ $0.prop == "crate" }).count == (carryRun == nil ? 1 : 2),
                       i>0,s.end.count == 2,shots[i-1].end.count == 2,
                       s.end.allSatisfy(Self.stage.contains),shots[i-1].end.allSatisfy(Self.stage.contains) else {
-                    throw DirectionFailure("\(shot) 的共同搬运需明确请求、两位原创演员、唯一一镜箱子、前镜就位、无单人持有。")
+                    throw DirectionFailure("\(shot) 的共同搬运需明确请求、两位原创演员、同一箱子、前镜就位、无单人持有。")
                 }
                 let a = s.end[0]-shots[i-1].end[0],b = s.end[1]-shots[i-1].end[1]
                 guard a == b,(1...5).contains(abs(a)),
@@ -387,6 +412,7 @@ struct DirectorBoard: Codable, Equatable {
     Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.
     If the story explicitly asks two actors to lift a crate together (共同抬举/一起抬起箱子), use ["共同抬举","共同抬举"], prop:"crate", no carry, stationary 全景 or 双人, same end as preceding shot. The crate appears only in this shot. This action lifts and lowers in place; do not use it for walking or cross-shot possession. Both need three-bone near arms with palm endpoints.
     For an explicitly requested shared crate carry (共同搬运箱子/一起搬运箱子), use ["共同搬运","共同搬运"], prop:"crate", no carry, 全景 or 双人. First establish both actors within reach in the preceding shot. In the carry shot move both end coordinates by the SAME signed 1–5 percentage points, in the requested direction. Allow at least two seconds. Requires original actors with explicit three-bone arms and both three-bone legs. It is a single-shot pick up, short walk and put down, not continuing ownership across shots.
+    Only if the user explicitly requests 搬运接切 or 跨镜连续搬运, use two consecutive shared-carry shots after a staging shot. Use prop:"crate" in BOTH (one shared physical object), one 全景 and one 双人, move both actors in each shot by equal signed 1–4 percentage points, same direction in both shots, total <=5. Allow >=2 seconds per shot, same setting, no other crate or carried prop. No release between these two shots.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.

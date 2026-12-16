@@ -637,9 +637,30 @@ enum DirectorStage {
         return t*t*(3-2*t)
     }
 
+    /// Map a two-shot carry onto one contact envelope. The one-frame
+    /// edit gap holds phase 0.5; neither grip nor gait resets at the cut.
+    static func sharedCarryPhase(_ time:Double,first:Double,last:Double,seam:Double? = nil) -> Double {
+        guard last>first else { return 0 }
+        if let seam {
+            let outgoing = seam-1.0/24
+            guard outgoing>first,last>seam else { return 0 }
+            if time<=outgoing { return max(0,min(0.5,0.5*(time-first)/(outgoing-first))) }
+            if time<seam { return 0.5 }
+            return max(0.5,min(1,0.5+0.5*(time-seam)/(last-seam)))
+        }
+        return max(0,min(1,(time-first)/(last-first)))
+    }
+
+    /// Keep the authored intermediate standing positions even for unequal
+    /// shot lengths or distances. Both halves meet at the exact cut mark.
+    static func sharedCarryShotProgress(_ phase:Double,second:Bool) -> Double {
+        let progress = sharedCarryProgress(phase)
+        return max(0,min(1,second ? 2*progress-1 : 2*progress))
+    }
+
     /// All four leg chains must pass their dense audit before solving the
     /// two arms against those actual root-height tracks. No partial writes.
-    static func lockDrawnCarry(_ rigs:[Rig],cut:Range<Int>,sharedProp:Int,in p:inout Project) throws -> Bool {
+    static func lockDrawnCarry(_ rigs:[Rig],cut:Range<Int>,sharedProp:Int,in p:inout Project,seam:Int? = nil) throws -> Bool {
         guard rigs.count == 2,cut.count>=48,
               rigs.allSatisfy({ p.layers.indices.contains($0.base) }) else { return false }
         let first = p.frameClock.seconds(cut.lowerBound),last = p.frameClock.seconds(cut.upperBound-1)
@@ -648,21 +669,58 @@ enum DirectorStage {
             return x.value(at:last)-x.value(at:first)
         }
         guard abs(travel[0])>1,abs(travel[0])<=96+1e-6,abs(travel[0]-travel[1])<1e-6 else { return false }
+        if let seam {
+            guard seam-cut.lowerBound>=48,cut.upperBound-seam>=48 else { return false }
+        }
         var candidate = p
         for rig in rigs {
             guard try lockDrawnWalk(rig,cut:cut,in:&candidate,shutter:true) else { return false }
         }
-        guard try lockDrawnHandshake(rigs,cut:cut,in:&candidate,sharedProp:sharedProp,moving:true) else { return false }
+        guard try lockDrawnHandshake(rigs,cut:cut,in:&candidate,sharedProp:sharedProp,moving:true,seam:seam) else { return false }
+        if let seam {
+            // Independent seam readback of both hands, all four feet and
+            // the one rigid prop, including the gap before the new lens.
+            guard candidate.layers.indices.contains(sharedProp) else { return false }
+            let t = p.frameClock.seconds(seam),previous = p.frameClock.seconds(seam-1)
+            let crate = candidate.layers[sharedProp]
+            func marks(_ time:Double) -> [Vec2]? {
+                let pose = Pose(project:candidate,time:time)
+                guard pose.isVisible(crate),let box = pose.layerTransform[crate.id] else { return nil }
+                var result = [box.apply(crate.pivot)]
+                for rig in rigs {
+                    for label in ["近臂","近腿","远腿"] {
+                        guard let chain = rig.drawnLimbs[label],let index = chain.last,
+                              candidate.bones.indices.contains(index),let l = rig.joints[label],
+                              candidate.layers.indices.contains(l),
+                              let m = pose.layerTransform[candidate.layers[l].id] else { return nil }
+                        let bone = candidate.bones[index]
+                        guard !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil else { return nil }
+                        result.append(m.apply(pose.boneHead(bone)))
+                        result.append(m.apply(pose.boneTail(bone)))
+                    }
+                }
+                return result
+            }
+            guard let baseline = marks(previous) else { return false }
+            for sample in [(previous+t)*0.5,t.nextDown,t] {
+                guard let measured = marks(sample),measured.count==baseline.count,
+                      zip(measured,baseline).allSatisfy({ $0.distance(to:$1)<1e-5 }) else { return false }
+            }
+        }
         p = candidate
         return true
     }
 
-    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false) throws -> Bool {
+    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil,moving:Bool = false,seam:Int? = nil) throws -> Bool {
         guard rigs.count == 2,cut.count>=12,!moving || (sharedProp != nil && cut.count>=48) else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=8640,
               p.bones.count+p.layers.count<=1_500_000/times.count,
               let first = times.first,let last = times.last,last>first else { return false }
+        if let seam {
+            guard moving,seam-cut.lowerBound>=48,cut.upperBound-seam>=48 else { return false }
+        }
+        let seamTime = seam.map { p.frameClock.seconds($0) }
         let rest = Pose(project:p,time:first)
         struct Arm {
             let chain:[Int]
@@ -744,7 +802,7 @@ enum DirectorStage {
         var holdCount = 0
         for time in times {
             try Task.checkCancellation()
-            let phase = (time-first)/(last-first)
+            let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
             let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
             let amount = t*t*(3-2*t)
             if amount==1 { holdCount += 1 }
@@ -824,7 +882,7 @@ enum DirectorStage {
                 guard point.distance(to:targets[i][j])<1e-5 else { return false }
                 measured.append(point)
             }
-            let phase = (time-first)/(last-first)
+            let phase = sharedCarryPhase(time,first:first,last:last,seam:seamTime)
             if phase>=0.35 && phase<=0.65 {
                 let camera = pose.camera, centre = centres[i]
                 func inFrame(_ v:Vec2) -> Bool {
@@ -1129,6 +1187,14 @@ enum DirectorStage {
         var exitCamera: [(x:Double,y:Double,z:Double)] = []
         var possessions: [String: PropContinuity] = [:]
         let cuts = board.cuts(seconds)
+        let carryRun = try board.sharedCarryRun(brief:brief)
+        if let run = carryRun {
+            guard run.allSatisfy({ cuts[$0].count>=48 && locations[$0]==locations[run.lowerBound] &&
+                blocking[$0].recalled == nil && walked[$0] == nil && matched[$0] == nil }),
+                blocking[run.lowerBound].end == blocking[run.lowerBound+1].start else {
+                throw DirectionFailure("搬运接切要求同场地连续两镜、每镜至少两秒，不能与其他动作接切或场景召回混用。")
+            }
+        }
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
             let cut = cuts[k], move = blocking[k], from = move.start, end = move.end
@@ -1152,6 +1218,8 @@ enum DirectorStage {
                 directions[i] = facing
             }
             let sharedCarry = shot.moves.contains("共同搬运")
+            let carryRunMember = carryRun?.contains(k) == true
+            let carryContinues = carryRunMember && k == carryRun?.lowerBound
             if sharedCarry {
                 guard from.count == 2,end.count == 2,cut.count>=48,passage.isEmpty,matched[k] == nil,
                       from[1]-from[0] == end[1]-end[0],(1...5).contains(abs(end[0]-from[0])) else {
@@ -1215,7 +1283,18 @@ enum DirectorStage {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
                 let u = Double(frame-cut.lowerBound)/Double(cut.count-1)
-                let eased = sharedCarry ? sharedCarryProgress(u) : u*u*(3-2*u)
+                let actionPhase:Double
+                let eased:Double
+                if carryRunMember,let run = carryRun {
+                    let first = p.frameClock.seconds(cuts[run.lowerBound].lowerBound)
+                    let last = p.frameClock.seconds(cuts[run.upperBound-1].upperBound-1)
+                    let seam = p.frameClock.seconds(cuts[run.lowerBound+1].lowerBound)
+                    actionPhase = sharedCarryPhase(t,first:first,last:last,seam:seam)
+                    eased = sharedCarryShotProgress(actionPhase,second:k != run.lowerBound)
+                } else {
+                    actionPhase = u
+                    eased = sharedCarry ? sharedCarryProgress(u) : u*u*(3-2*u)
+                }
                 var positions:[Double] = []
                 for i in rigs.indices {
                     let x = Double(from[i])+Double(end[i]-from[i])*eased
@@ -1239,7 +1318,11 @@ enum DirectorStage {
                                 screenFacing:walk.direction,profileProgress:sample.leg,alternateCadence:walk.alternateCadence)
                         }
                     } else {
-                        act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(end[i]-from[i])*19.2,
+                        let travel:Double
+                        if carryRunMember,let run = carryRun {
+                            travel = Double(blocking[run.upperBound-1].end[i]-blocking[run.lowerBound].start[i])*19.2
+                        } else { travel = Double(end[i]-from[i])*19.2 }
+                        act(rigs[i],shot.moves[i],i,x,actionPhase,t,&p,travel:travel,
                             screenFacing:directions[i])
                     }
                 }
@@ -1342,7 +1425,7 @@ enum DirectorStage {
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
             }
-            if shot.moves.contains("共同抬举") || sharedCarry {
+            if shot.moves.contains("共同抬举") || (sharedCarry && !carryContinues) {
                 guard (sharedCarry || from == end),possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }) else {
@@ -1352,14 +1435,22 @@ enum DirectorStage {
                     position:.zero,size:125,order:220+k,tags:["prop","director:shared-lift"])
                 let index = p.layers.count
                 p.layers.append(crate)
-                let success = sharedCarry
-                    ? try lockDrawnCarry(rigs,cut:cut,sharedProp:index,in:&p)
-                    : try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index)
+                let success:Bool
+                if carryRunMember,let run = carryRun {
+                    let span = cuts[run.lowerBound].lowerBound..<cut.upperBound
+                    success = try lockDrawnCarry(rigs,cut:span,sharedProp:index,in:&p,seam:cut.lowerBound)
+                } else if sharedCarry {
+                    success = try lockDrawnCarry(rigs,cut:cut,sharedProp:index,in:&p)
+                } else {
+                    success = try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index)
+                }
                 guard success else {
                     throw DirectionFailure("镜 \(k+1) 双人道具交互未通过手骨、箱子握点或行走脚点复检；请调整站位、骨链或机位。")
                 }
                 let proof = sharedCarry ? "director:shared-carry-proof:" : "director:shared-lift-proof:"
-                p.layers[index].tags.append(proof+"\(k+1):shutter")
+                if carryRunMember {
+                    p.layers[index].tags.append("director:shared-carry-cut-proof:\(k):\(k+1):shutter")
+                } else { p.layers[index].tags.append(proof+"\(k+1):shutter") }
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the
@@ -1373,6 +1464,7 @@ enum DirectorStage {
                 }
                 hold(&p.camera.x); hold(&p.camera.y); hold(&p.camera.zoom)
                 for (actor,rig) in rigs.enumerated() {
+                    if carryContinues { continue }
                     if let walk = passage[actor], walk.shots.upperBound > k { continue }
                     for index in [rig.base, rig.shadow] + Array(rig.joints.values) {
                         var a = p.layers[index].anim

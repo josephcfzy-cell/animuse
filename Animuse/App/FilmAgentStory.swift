@@ -1849,6 +1849,13 @@ enum FilmAgentStory {
         return ["挥手","招手","wave","waving"].contains(where:cue.contains)
     }
 
+    static func requestsSharedCarryCut(_ brief:String) -> Bool {
+        let text = routingBrief(brief)
+        return requestsSharedCarry(text) &&
+            ["搬运接切","跨镜连续搬运"].contains(where:text.contains) &&
+            !["不要搬运接切","不用搬运接切","不做搬运接切","不要跨镜连续搬运"].contains(where:text.contains)
+    }
+
     static func requestsSharedCarry(_ brief:String) -> Bool {
         let text = routingBrief(brief)
         return text.contains("箱子") &&
@@ -1906,7 +1913,7 @@ enum FilmAgentStory {
                         throw DirectionFailure("共同搬运需要前镜就位，并明确两位演员一起搬运箱子向左或向右。")
                     }
                     let before = positions
-                    moveFormation(&positions,actors:[0,1],displacement:direction*5)
+                    moveFormation(&positions,actors:[0,1],displacement:direction*(requestsSharedCarryCut(brief) ? 2 : 5))
                     guard positions != before else { throw DirectionFailure("共同搬运方向没有剩余舞台空间。") }
                     moves = ["共同搬运","共同搬运"]
                     continue
@@ -1994,7 +2001,10 @@ enum FilmAgentStory {
             }
             let action = moves[subject]
             let lens:String
-            if moves.contains("握手") || moves.contains("共同抬举") || moves.contains("共同搬运") { lens = "全景" }
+            if moves.contains("共同搬运") && requestsSharedCarryCut(brief) {
+                lens = shots.last?.moves == ["共同搬运","共同搬运"] ? "双人" : "全景"
+            }
+            else if moves.contains("握手") || moves.contains("共同抬举") || moves.contains("共同搬运") { lens = "全景" }
             else if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
             else if lensText.contains("推近") || lensText.contains("推进") { lens = "推进" }
             else if lensText.contains("双人") { lens = "双人" }

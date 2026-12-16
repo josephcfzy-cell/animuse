@@ -128,6 +128,21 @@ extension FilmAgentTests {
         check((try? carryBoard.checked(brief:carryBrief)) == nil,"reject excessive or reversed travel")
         check((try? legalCarry.checked(brief:"林舟与阿洛不要一起搬运箱子向右。")) == nil,"negated carry rejected")
 
+        var cross = legalCarry
+        cross.shots[1].end = [43,61]
+        cross.shots[2] = .init(beat:"继续共同搬运箱子",lens:"双人",moves:["共同搬运","共同搬运"],end:[46,64],weight:2,prop:"crate")
+        let crossBrief = carryBrief+"搬运接切。"
+        check((try? cross.checked(brief:crossBrief)) != nil &&
+              (try? cross.sharedCarryRun(brief:crossBrief)) == 1..<3,"explicit contiguous shared carry cut")
+        check((try? cross.checked(brief:carryBrief)) == nil,"never infer shared carry across a cut")
+        var wrongCross = cross
+        wrongCross.shots[2].end = [42,60]
+        check((try? wrongCross.checked(brief:crossBrief)) == nil,"reject reverse travel")
+        wrongCross = cross; wrongCross.shots[2].lens = "全景"
+        check((try? wrongCross.checked(brief:crossBrief)) == nil,"require distinct camera coverage")
+        wrongCross = cross; wrongCross.shots[2].end = [47,65]
+        check((try? wrongCross.checked(brief:crossBrief)) == nil,"bound total displacement across both shots")
+
         let endpoint = "https://example.invalid/board-fixture/v1"
         var reports: [Int] = []
         let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",
