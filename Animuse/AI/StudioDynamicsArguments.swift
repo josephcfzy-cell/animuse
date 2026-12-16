@@ -83,6 +83,12 @@ extension StudioDynamics {
                       a.to-a.from >= 2,a.to-a.from <= 120,a.value > a.from,a.value < a.to,
                       (0...1e8).contains(a.x),(0...1e10).contains(a.y),(0.001...10000).contains(a.size) else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value; c.x = a.x; c.y = a.y; c.size = a.size
+                if a.shape == "rotationGroup" {
+                    let rest = a.switchTo.components(separatedBy:",")
+                    guard (1...15).contains(rest.count),Self.unique([a.target]+rest),
+                          (0...3600).contains(a.x),(0...1e6).contains(a.y),(0.001...3600).contains(a.size) else { return nil }
+                    c.shape = a.shape; c.switchTo = a.switchTo
+                }
             case .support:
                 guard Self.unique([a.target,a.text,a.switchTo]),
                       [a.from,a.to,a.x,a.y].allSatisfy({ StudioSuite.integer($0,0...Int(Int32.max)) }),

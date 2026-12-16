@@ -1597,6 +1597,132 @@ enum CurveStudio {
         return String(format:"根骨衔接跨帧位移 %.3f → %.3f px；全区间速度变化已复检",before.crossing ?? 0,after.crossing ?? 0)
     }
 
+    // Evaluated local rotation deltas in degrees, not wrapped world yaw.
+    // Never collapse a deliberate authored multi-turn rotation modulo 360.
+    struct RotationTransitionReport {
+        let reports:[TransitionReport]
+        var status:String {
+            if reports.contains(where:{ $0.status == "incomplete" }) { return "incomplete" }
+            return reports.contains(where:{ $0.status == "outside_tolerance" }) ? "outside_tolerance" : "within_tolerance"
+        }
+        var maxStep:Double { reports.compactMap(\.crossing).max() ?? 0 }
+        var maxDelta:Double { reports.flatMap { [$0.incomingDelta,$0.outgoingDelta].compactMap { $0 } }.max() ?? 0 }
+    }
+
+    private static func rotationSamples(_ ids:[UUID],first:Int,last:Int,in p:Project) throws -> [[MotionSample]] {
+        guard (2...16).contains(ids.count),Set(ids).count == ids.count,
+              ids.allSatisfy({ p.bone($0)?.isIKTarget == false }),
+              first >= 0,last > first,last <= Int(Int32.max),last-first <= 122,
+              p.frameClock.rate.isFinite,p.frameClock.rate > 0,p.frameClock.seconds(last) <= p.duration
+        else { throw Problem.range }
+        let selected = Set(ids)
+        var result = Array(repeating:[MotionSample](),count:ids.count)
+        for f in first...last {
+            try Task.checkCancellation()
+            let pose = Pose.curveEvaluation(project:p,time:p.frameClock.seconds(f),bones:selected,layers:[])
+            for (i,id) in ids.enumerated() {
+                let angle = pose.curveBoneValues[id]?[.rotation]
+                let point:Vec2?
+                if !pose.inactiveBoneIDs.contains(id),let angle,angle.isFinite,abs(angle) <= 1e7 {
+                    point = Vec2(angle,0)
+                } else { point = nil }
+                result[i].append(.init(frame:f,position:point))
+            }
+        }
+        return result
+    }
+
+    static func inspectRotationTransition(_ ids:[UUID],frame:Int,maxStep:Double,maxDelta:Double,
+                                          in p:Project) throws -> RotationTransitionReport {
+        guard frame >= 2,frame < Int(Int32.max),(0...3600).contains(maxStep),(0...1e6).contains(maxDelta)
+        else { throw Problem.range }
+        let samples = try rotationSamples(ids,first:frame-2,last:frame+1,in:p)
+        return RotationTransitionReport(reports:try samples.map {
+            try summarizeTransition($0,frame:frame,clock:p.frameClock,maxCrossing:maxStep,maxVelocityDelta:maxDelta)
+        })
+    }
+
+    static func repairRotationTransition(_ ids:[UUID],first:Int,last:Int,cut:Int,maxStep:Double,
+                                         maxDelta:Double,maxShift:Double,in p:inout Project) throws -> String {
+        guard first >= 1,last <= Int(Int32.max)-1,last > first,(2...120).contains(last-first),
+              cut > first,cut < last,(0.001...3600).contains(maxShift),
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
+              p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.ikTargetID != nil || $0.ikChain != nil || $0.dynamics != nil ||
+                  $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false })
+        else { throw Problem.drivenHold }
+        let before = try inspectRotationTransition(ids,frame:cut,maxStep:maxStep,maxDelta:maxDelta,in:p)
+        guard before.status == "outside_tolerance" else { throw Problem.unchanged }
+        let samples = try rotationSamples(ids,first:first-1,last:last+1,in:p)
+        let clock = p.frameClock,span = last-first,times = (first...last).map { clock.seconds($0) }
+        var draft = p
+        var goals = [[Vec2]]()
+        for (i,id) in ids.enumerated() {
+            guard let bone = p.bone(id),let index = p.boneIndex(id),bone.ikLocked != true,
+                  TimelineEditing.canEdit(.bone(id,.rotation),in:p) else { throw Problem.drivenHold }
+            let track = bone.anim.rotation
+            guard !track.isMuted,!track.isDiscrete,track.modifier == nil,
+                  track.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil })
+            else { throw Problem.drivenHold }
+            let original = samples[i].compactMap(\.position)
+            guard original.count == span+3 else { throw Problem.drivenHold }
+            // Reject clamping or setup fallback: the rewrite must address
+            // exactly the same evaluated scalar as the measurement.
+            for j in original.indices {
+                guard abs(track.value(at:clock.seconds(first-1+j))-original[j].x) <= 1e-6 else { throw Problem.drivenHold }
+            }
+            let goal = try transitionBridge(original[1],original[span+1],incoming:original[1]-original[0],
+                outgoing:original[span+2]-original[span+1],span:span)
+            goals.append(goal)
+            guard goal.allSatisfy({ abs($0.x) <= 1e7 && abs((bone.constraints?.clamp($0.x) ?? $0.x)-$0.x) <= 1e-6 })
+            else { throw Problem.drivenHold }
+            var next = track
+            // Leave a completely unchanged track untouched, including IDs.
+            if zip(goal,original.dropFirst().dropLast()).allSatisfy({ abs($0.0.x-$0.1.x) <= 1e-9 }) &&
+                !track.keys.contains(where:{ $0.time > times[0] && $0.time < times[span] }) { continue }
+            for time in times {
+                if next.keys.contains(where:{ $0.time != time && abs($0.time-time) <= 1e-8 }) { throw Problem.order }
+                IK.setChainKey(track.value(at:time),at:time,on:&next)
+            }
+            for j in next.keys.indices where (times[0]...times[span]).contains(next.keys[j].time) {
+                let t = next.keys[j].time,right = times.firstIndex(where:{ $0 >= t }) ?? span
+                if right == 0 || times[right] == t { next.keys[j].value = goal[right].x }
+                else {
+                    let left = right-1,u = (t-times[left])/(times[right]-times[left])
+                    next.keys[j].value = goal[left].x+(goal[right].x-goal[left].x)*u
+                }
+            }
+            guard next.keys.count <= 65_536 else { throw Problem.selection }
+            let knots = Set(track.keys.map(\.time)+next.keys.map(\.time))
+            for t in knots where (times[0]...times[span]).contains(t) {
+                guard abs(next.value(at:t)-track.value(at:t)) <= maxShift+1e-6 else { throw Problem.range }
+            }
+            draft.bones[index].anim.rotation = next
+        }
+        try ProjectFile.validate(draft)
+        let after = try rotationSamples(ids,first:first-1,last:last+1,in:draft)
+        for i in ids.indices {
+            let old = samples[i].compactMap(\.position),actual = after[i].compactMap(\.position)
+            guard actual.count == span+3,old.count == span+3,
+                  actual[0].distance(to:old[0]) <= 1e-6,
+                  actual[span+2].distance(to:old[span+2]) <= 1e-6 else { throw Problem.drivenHold }
+            for j in 0...span {
+                guard actual[j+1].distance(to:goals[i][j]) <= 1e-6,
+                      actual[j+1].distance(to:old[j+1]) <= maxShift+1e-6 else { throw Problem.drivenHold }
+            }
+            for f in (first+1)...last {
+                let j = f-first-1
+                let report = try summarizeTransition(Array(after[i][j...j+3]),frame:f,clock:clock,
+                    maxCrossing:maxStep,maxVelocityDelta:maxDelta)
+                guard report.status == "within_tolerance" else { throw Problem.drivenHold }
+            }
+        }
+        let checked = try inspectRotationTransition(ids,frame:cut,maxStep:maxStep,maxDelta:maxDelta,in:draft)
+        guard checked.status == "within_tolerance",draft != p else { throw Problem.drivenHold }
+        p = draft
+        return String(format:"%d 条 FK 旋转轨 · 接缝最大角步 %.3f → %.3f°；全区间复检",ids.count,before.maxStep,checked.maxStep)
+    }
+
     static func summarizeMotion(_ samples:[MotionSample],clock:FrameClock,scope:String) -> MotionReport {
         var distance = 0.0, intervals = 0
         var speed:Double?,speedFrame:Int?,acceleration:Double?,accelerationFrame:Int?

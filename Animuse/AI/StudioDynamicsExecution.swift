@@ -24,8 +24,16 @@ extension StudioDynamics {
             switch self {
             case .transition:
                 guard let root = bone(a.target) else { return (t,bad) }
-                status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
-                    maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,in:&draft)
+                if a.shape == "rotationGroup" {
+                    let rest = a.switchTo.components(separatedBy:",")
+                    let ids = rest.compactMap(bone)
+                    guard ids.count == rest.count else { return (t,bad) }
+                    status = try CurveStudio.repairRotationTransition([root]+ids,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                        maxStep:a.x,maxDelta:a.y,maxShift:a.size,in:&draft)
+                } else {
+                    status = try CurveStudio.repairTransition(root:root,first:Int(a.from),last:Int(a.to),cut:Int(a.value),
+                        maxCrossing:a.x,maxVelocityDelta:a.y,maxShift:a.size,in:&draft)
+                }
             case .support:
                 guard let center = bone(a.target),let left = bone(a.text),let right = bone(a.switchTo) else { return (t,bad) }
                 status = try CurveStudio.repairSupport(center:center,left:left,right:right,

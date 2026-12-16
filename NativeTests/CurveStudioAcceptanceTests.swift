@@ -644,6 +644,44 @@ final class CurveStudioAcceptanceTests: XCTestCase {
             maxVelocityDelta:100,in:replay).status,"within_tolerance")
     }
 
+    func testMultiBoneRotationBridgeAtomicAndUnwrapped() throws {
+        var p = Project(name:"多骨过渡")
+        p.fps = 24; p.duration = 2
+        var arm = Bone(name:"肩",head:Vec2(100,100),length:40)
+        var forearm = Bone(name:"肘",parentID:arm.id,head:Vec2(40,0),length:30)
+        arm.anim.rotation.keys = (0...9).map { Keyframe(time:Double($0)/24,value:$0 < 5 ? 350 : 374,easing:.linear) }
+        forearm.anim.rotation.keys = (0...9).map { Keyframe(time:Double($0)/24,value:$0 < 5 ? 20 : -4,easing:.linear) }
+        p.bones = [arm,forearm]
+        let original = p,ids = [arm.id,forearm.id]
+        let before = try CurveStudio.inspectRotationTransition(ids,frame:5,maxStep:6,maxDelta:100,in:p)
+        XCTAssertEqual(before.status,"outside_tolerance")
+        XCTAssertEqual(before.maxStep,24,accuracy:1e-8)
+        XCTAssertThrowsError(try CurveStudio.repairRotationTransition(ids,first:1,last:8,cut:5,maxStep:6,maxDelta:100,maxShift:1,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairRotationTransition(ids,first:1,last:8,cut:5,maxStep:6,maxDelta:100,maxShift:24,in:&p)
+        for f in 2...8 {
+            XCTAssertEqual(try CurveStudio.inspectRotationTransition(ids,frame:f,maxStep:6,maxDelta:100,in:p).status,"within_tolerance")
+        }
+        XCTAssertEqual(p.bones[0].anim.rotation.keys.map(\.id),arm.anim.rotation.keys.map(\.id))
+        XCTAssertEqual(p.bones[1].anim.rotation.keys.map(\.id),forearm.anim.rotation.keys.map(\.id))
+        XCTAssertEqual(p.bones[0].anim.rotation.value(at:8.0/24),374,accuracy:1e-8)
+        var expected = original
+        expected.bones[0].anim.rotation = p.bones[0].anim.rotation
+        expected.bones[1].anim.rotation = p.bones[1].anim.rotation
+        XCTAssertEqual(p,expected)
+        let a = try XCTUnwrap(StudioPhrases.plan("多骨衔接修正 肩 其他 肘 1到8帧 接缝5 角步6 角速差100 限角24")?.actions.first)
+        XCTAssertEqual(a.shape,"rotationGroup")
+        XCTAssertEqual(a.switchTo,"肘")
+        var replay = original
+        _ = StudioDynamics.transition.apply(a,at:0,in:&replay)
+        XCTAssertEqual(replay,p)
+        var stage = AnimationAgent.Stage(project:original,goal:"检查旋转接缝",at:0)
+        let query:[String:Any] = ["bones":"肩,肘","frame":5,"max_step_deg":6,"max_delta_deg_s":100]
+        let receipt = stage.read(try StudioToolCall(id:"rotation",name:"inspect_rotation_transition",arguments:query))
+        XCTAssertEqual(receipt["status"] as? String,"outside_tolerance")
+        XCTAssertEqual(stage.draft,original)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

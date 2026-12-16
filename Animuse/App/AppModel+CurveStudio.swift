@@ -121,6 +121,13 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func repairRotationTransition(_ ids:[UUID],first:Int,last:Int,cut:Int,maxStep:Double,maxDelta:Double,maxShift:Double) throws {
+        try change { state in
+            try CurveStudio.repairRotationTransition(ids,first:first,last:last,cut:cut,maxStep:maxStep,
+                maxDelta:maxDelta,maxShift:maxShift,in:&state.project)
+        }
+    }
+
     mutating func repairTransition(root:UUID,first:Int,last:Int,cut:Int,maxCrossing:Double,maxVelocityDelta:Double,maxShift:Double) throws {
         try change { state in
             try CurveStudio.repairTransition(root:root,first:first,last:last,cut:cut,maxCrossing:maxCrossing,

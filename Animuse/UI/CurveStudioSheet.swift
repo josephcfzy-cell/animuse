@@ -33,6 +33,9 @@ struct CurveStudioSheet: View {
     @State private var transitionCrossing = "10"
     @State private var transitionVelocityDelta = "120"
     @State private var transitionMaxShift = "30"
+    @State private var rotationStep = "15"
+    @State private var rotationDelta = "360"
+    @State private var rotationShift = "45"
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -364,6 +367,39 @@ struct CurveStudioSheet: View {
                                 +"\n仅为所选根骨骨头、其他骨尾或图层轴心的离散几何检查，不验证最终像素。"
                         }
                     }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionCheck")
+                    DisclosureGroup("多骨旋转衔接（2–16 条旋转轨）") {
+                        let ids = lanes.compactMap { lane -> UUID? in
+                            if case .bone(let id,.rotation) = lane.row { return id }
+                            return nil
+                        }
+                        Text("仅使用当前曲线组中的骨骼旋转轨，共 \(ids.count) 条。按未环绕的局部角度修正；不保证足底接触或全身像素连续性。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        field("每帧最大角度差 °",$rotationStep,"rotationStep")
+                        field("最大角速度变化 °/s",$rotationDelta,"rotationDelta")
+                        field("最大修正角度 °",$rotationShift,"rotationShift")
+                        Button("检查旋转接缝") {
+                            attempt {
+                                guard let cut = Int(exactly:(time*p.frameRate).rounded()),
+                                      abs(p.frameClock.seconds(cut)-time) <= 1e-8 else { throw CurveStudio.Problem.range }
+                                let r = try CurveStudio.inspectRotationTransition(ids,frame:cut,maxStep:try number(rotationStep),
+                                    maxDelta:try number(rotationDelta),in:p)
+                                motionSummary = r.status+"\n"+String(format:"最大角步 %.3f° · 最大角速度变化 %.3f°/s",r.maxStep,r.maxDelta)
+                                    +"\n缺失样本时不得认定通过。"
+                            }
+                        }.buttonStyle(.bordered).disabled(!(2...16).contains(ids.count))
+                        Button("预演多骨旋转修正") {
+                            attempt {
+                                let range = try readRange()
+                                guard let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                                      let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9)),
+                                      let cut = Int(exactly:(time*p.frameRate).rounded()),
+                                      abs(p.frameClock.seconds(cut)-time) <= 1e-8 else { throw CurveStudio.Problem.range }
+                                try draft.repairRotationTransition(ids,first:first,last:last,cut:cut,maxStep:try number(rotationStep),
+                                    maxDelta:try number(rotationDelta),maxShift:try number(rotationShift))
+                            }
+                        }.buttonStyle(.bordered).disabled(!(2...16).contains(ids.count))
+                            .accessibilityIdentifier("curves.rotationTransitionRepair")
+                    }
                     if case .bone(let root,_) = active,p.bone(root)?.parentID == nil {
                         field("最大修正位移 px",$transitionMaxShift,"transitionMaxShift")
                         Text("修正使用选定范围的首末姿态、前后相邻帧速度，当前帧为接缝。只改无约束 FK 根骨 XY；子骨随动，脚部接触需另行检查。")
