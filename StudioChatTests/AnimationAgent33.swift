@@ -662,6 +662,12 @@ extension StudioChatTests {
         let metrics = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2)
         check(metrics?["distance"] as? Double == 3 && metrics?["max_speed"] as? Double == 4 &&
               metrics?["max_acceleration"] as? Double == 4,"native motion finite differences")
+        let located = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0],[5,0]],rate:2,firstFrame:100)
+        check(located?["max_speed_end_frame"] as? Int == 102 &&
+              located?["max_acceleration_end_frame"] as? Int == 102,"motion peak addresses use absolute frames and earliest ties")
+        let stationary = AnimationAgent.motionMetrics([[0,0],[0,0],[0,0]],rate:24,firstFrame:10)
+        check(stationary?["max_speed_end_frame"] as? Int == 11 &&
+              stationary?["max_acceleration_end_frame"] as? Int == 12,"stationary motion retains valid zero peak addresses")
         let gapMetrics = AnimationAgent.motionMetrics([[0,0],nil,[100,0]],rate:24)
         check(gapMetrics?["velocity_samples"] as? Int == 0 && gapMetrics?["max_speed"] == nil,
               "motion metrics never bridge inactive frames")

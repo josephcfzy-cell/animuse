@@ -174,3 +174,5 @@ Scene inspection exposes the exact frame-rate numerator and denominator, frame c
 `inspect_bone_motion` samples up to eight consecutive existing frames using the native rational clock and evaluated Pose, reporting active state and world head/tail coordinates. It is a diagnostic only, not a substitute for specialized contact/transition verification or rendered review.
 
 Bone motion inspection also reports head/tail traveled distance, peak speed and peak finite-difference acceleration in native stage units and seconds. Inactive frames break derivative continuity; insufficient samples omit unavailable metrics. No artistic pass/fail threshold is inferred.
+
+Motion peak diagnostics include absolute zero-based end-frame addresses: speed spans the preceding frame and acceleration spans the preceding two frames. Equal peaks select the earliest valid sample. Zero motion retains a valid address; missing samples do not. Nonfinite derivatives are rejected before aggregation.
