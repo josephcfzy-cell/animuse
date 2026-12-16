@@ -142,14 +142,6 @@ enum FilmAtmosphereBridge {
         }
     }
 
-    static func kind(_ place:String) -> AudioArrangement.Score.Kind? {
-        switch place {
-        case "海边日落","灯塔湾": return .surf
-        case "雨夜街道","赛博朋克": return .rain
-        default: return nil
-        }
-    }
-
     private struct Span {
         var frames: Range<Int>
         let kind: AudioArrangement.Score.Kind?
@@ -165,7 +157,7 @@ enum FilmAtmosphereBridge {
 
         var spans = [Span](), continuous = [Int](), overlaps = [Int]()
         for (i,cut) in cuts.enumerated() {
-            let family = kind(places[i])
+            let family = FilmAgentStory.ambienceKind(places[i])
             if let previous = spans.last, previous.kind == family {
                 if family != nil && i > 0 && places[i] != places[i-1] { continuous.append(cut.lowerBound) }
                 spans[spans.count-1].frames = previous.frames.lowerBound..<cut.upperBound
