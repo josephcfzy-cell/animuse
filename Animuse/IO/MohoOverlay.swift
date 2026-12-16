@@ -1030,6 +1030,10 @@ final class MohoOverlay {
             let after = target.shapes[j]
             guard let style = shapes[j]["style"] as? Obj else { throw Failure.unsupported }
             let changedFill = before.fillHex != after.fillHex || before.gradient != after.gradient || before.paintStyle != after.paintStyle
+            if (before.ink?.keys ?? []) != (after.ink?.keys ?? []) {
+                try strokeExposure(i,j,layer:old.id,sourceLayer:raw,prior:&before,next:after,
+                                   mesh:mesh,shapes:shapes,path:path)
+            }
             if before.strokeHex != after.strokeHex || before.strokeWidth != after.strokeWidth {
                 let native = shapes[j]
                 let rawOwner = MohoReader.primaryWidthOwner(native) ??
@@ -1138,6 +1142,107 @@ final class MohoOverlay {
             guard art.bounds == target.bounds else { throw Failure.unsupported }
         }
         old.art = art
+    }
+
+    /// Moho stores the endpoints per *curve*, not per painted shape.
+    /// Only map one whole, forward, open path with sole painted ownership.
+    private func strokeExposure(_ i:Int,_ j:Int,layer:UUID,sourceLayer:Obj,prior:inout VectorShape,
+                                next:VectorShape,mesh:Obj,shapes:[Obj],path:Path) throws {
+        let shape = shapes[j], old = prior.ink ?? InkProfile()
+        guard let wanted = next.ink, !wanted.keys.isEmpty, wanted.keys.count <= 512 else { throw Failure.invalidTrack }
+        var rest = wanted
+        rest.keys = old.keys
+        guard rest == old, !old.hasNoise, prior.opacity == 1,
+              prior.strokeWidth > 0, prior.strokeHex != nil, old.hiddenEdges.isEmpty,
+              prior.commands == next.commands, next.liquidMode == .normal,
+              MohoReader.styleFlag(shape["has_outline"],true), MohoReader.styleFlag(shape["has_fill"],false),
+              Self.integer(shape["combo_mode"]) == 0, Self.independent(sourceLayer),
+              let style = shape["style"] as? Obj, style["brush_name"] as? String == "",
+              let edges = shape["edges"] as? Obj, let ids = edges["curve"] as? [Int], let c = ids.first,
+              !ids.isEmpty, ids.allSatisfy({ $0 == c }), let segments = edges["segment"] as? [Int],
+              let curves = mesh["curves"] as? [Obj], curves.indices.contains(c),
+              let flags = edges["flag"] as? [Int], flags.count == ids.count, flags.allSatisfy({ $0 == 1 }),
+              let refs = (pointSources[layer]).flatMap({ $0.indices.contains(j) ? $0[j] : nil }),
+              !p.layers.contains(where:{ $0.pathFollow?.guide == layer && $0.pathFollow?.shape == j })
+        else { throw Failure.dependency }
+        let curve = curves[c]
+        guard let nodes = curve["points"] as? [Obj], (2...2048).contains(nodes.count),
+              Self.integer(curve["num_points"]) == nodes.count, curve["type"] as? String == "Curve",
+              MohoReader.styleFlag(curve["closed"],false),
+              Set(curve.keys).isSubset(of:["type","num_points","closed","profile_layer_uuid","profile_curve_id","profile_repeat",
+                                           "points","start_percent","end_percent"]),
+              curve["profile_layer_uuid"] as? String == "", Self.integer(curve["profile_curve_id"]) == -1,
+              segments == Array(0..<nodes.count-1), ids.count == segments.count,
+              nodes.allSatisfy({ MohoReader.styleFlag($0["segments_on"],true) }),
+              refs == nodes.compactMap({ Self.integer($0["point"]) }), refs.count == nodes.count,
+              shapes.enumerated().allSatisfy({ row in
+                  if row.offset == j { return true }
+                  guard let e = row.element["edges"] as? Obj, let indices = e["curve"] as? [Int] else { return false }
+                  return !indices.contains(c)
+              }) else { throw Failure.dependency }
+
+        let clock = p.frameClock, count = frameCount
+        var frames = [Int]()
+        for key in wanted.keys {
+            let f = key.time * clock.rate
+            guard f.isFinite, f >= 0, f.rounded() < Double(count), abs(f.rounded()-f) < 1e-6,
+                  key.route == .serial, key.spacing == 0, key.widthScale == 1 else { throw Failure.time }
+            frames.append(start+Int(f.rounded()))
+        }
+        guard frames.first == start, zip(frames,frames.dropFirst()).allSatisfy({ $0 < $1 }) else { throw Failure.time }
+        try reserve(count)
+        let root = path+["mesh","curves",String(c)]
+        func write(_ name:String, _ kp:KeyPath<InkKey,Double>) throws -> Bool {
+            guard let ch = curve[name] as? Obj, ch["type"] as? String == "Val",
+                  Set(ch.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+                  MohoReader.styleFlag(ch["ref"],false), MohoReader.styleFlag(ch["mute"],false),
+                  let frameValues = ch["when"] as? [Any],
+                  frameValues.first.flatMap({ Self.integer($0) }) == 0,
+                  frameValues.allSatisfy({ Self.integer($0) != nil }),
+                  let values = ch["val"] as? [NSNumber], values.count == frameValues.count,
+                  let modes = ch["interp"] as? [Obj], modes.count == values.count,
+                  values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0.doubleValue.isFinite })
+            else { throw Failure.dependency }
+            let original = frameValues.compactMap { Self.integer($0) }
+            guard original.count <= 2048, zip(original,original.dropFirst()).allSatisfy({ $0 < $1 }),
+                  original.dropFirst().allSatisfy({ (start...sourceEnd).contains($0) }),
+                  original.count == 1 || original[1] == start,
+                  modes.allSatisfy({ Self.integer($0["im"]) == 1 && Set($0.keys).isSubset(of:Set(interp.keys)) }),
+                  values.dropFirst().allSatisfy({ (0...1).contains($0.doubleValue) })
+            else { throw Failure.dependency }
+            guard (0..<count).contains(where:{ f in
+                abs(old.sample(at:clock.seconds(f))[keyPath:kp]-wanted.sample(at:clock.seconds(f))[keyPath:kp]) > 1e-9
+            }) else { return false }
+            let path = root+[name], target = wanted.keys.map { $0[keyPath:kp] }
+            if original.dropFirst().elementsEqual(frames) {
+                for (k,v) in target.enumerated() where v != values[k+1].doubleValue {
+                    try splice.replace(path+["val",String(k+1)],v)
+                }
+            } else {
+                try splice.replaceArrayTail(path+["when"],frames.map { $0 as Any })
+                try splice.replaceArrayTail(path+["val"],target.map { $0 as Any })
+                try splice.replaceArrayTail(path+["interp"],Array(repeating:interp as Any,count:frames.count))
+            }
+            return true
+        }
+        let head = try write("start_percent",\.start)
+        let tail = try write("end_percent",\.end)
+        guard head || tail else { throw Failure.unsupported }
+        prior.ink = wanted
+        let authored = wanted
+        let affected = head && tail ? "起点／终点" : head ? "起点" : "终点"
+        changes.append("图层 \(i+1) · 曲线 \(c+1) · 描边显露" + affected)
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  var read = shapes[j].ink else { throw Failure.verification }
+            for f in 0..<count {
+                let t = clock.seconds(f), a = read.sample(at:t), b = authored.sample(at:t)
+                guard abs(a.start-b.start) <= 1e-8 && abs(a.end-b.end) <= 1e-8 &&
+                      a.widthScale == b.widthScale && a.route == b.route else { throw Failure.verification }
+            }
+            read.keys = authored.keys
+            guard read == authored else { throw Failure.verification }
+        }
     }
 
     private static let plainNativeStyleFields:Set<String> = [
