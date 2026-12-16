@@ -184,3 +184,5 @@ Motion limit receipts now enumerate every violating speed and acceleration end-f
 Native CurveStudio explicit Bezier handle and easing edits clear the selected key's previous procedural segment motion, preventing a stale smooth/noise/cycle override from surviving a replacement interpolation. Unselected keys remain untouched. Regression fixtures cover smooth-to-Bezier and smooth-to-linear replacement.
 
 Native CurveStudio transform canonicalizes near-integral frame timestamps through FrameClock.seconds rather than division by the floating rate. Intentional subframe edits remain unquantized. Regression cases cover all three supported fractional production rates.
+
+Explicit non-Bezier easing clears obsolete control points; switching back to Bezier initializes standard handles rather than resurrecting an old curve. Regression covers the round trip and uses a rate-relative three-frame displacement for fractional clock fixtures.

@@ -325,6 +325,8 @@ enum CurveStudio {
                     if easing == .bezier {
                         k.cp1 = k.cp1 ?? CubicBezier.smooth.cp1
                         k.cp2 = k.cp2 ?? CubicBezier.smooth.cp2
+                    } else {
+                        k.cp1 = nil; k.cp2 = nil
                     }
                 }
                 guard row.valueRange.contains(k.value) else { throw Problem.value }

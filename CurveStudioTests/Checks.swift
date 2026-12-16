@@ -60,6 +60,10 @@ _ = try CurveStudio.apply(.neighborSmooth,name,from:1,to:1,in:&replacedMotion)
 check(replacedMotion.layers[1].anim.x.keys[1].motion != nil)
 try CurveStudio.handles(name,from:1,to:1,cp1:Vec2(0.3,0),cp2:Vec2(0.7,1),in:&replacedMotion)
 check(replacedMotion.layers[1].anim.x.keys[1].motion == nil && replacedMotion.layers[1].anim.x.keys[1].easing == .bezier)
+_ = try CurveStudio.apply(.easing(.linear),name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].cp1 == nil && replacedMotion.layers[1].anim.x.keys[1].cp2 == nil)
+_ = try CurveStudio.apply(.easing(.bezier),name,from:1,to:1,in:&replacedMotion)
+check(replacedMotion.layers[1].anim.x.keys[1].cp1 == CubicBezier.smooth.cp1 && replacedMotion.layers[1].anim.x.keys[1].cp2 == CubicBezier.smooth.cp2)
 _ = try CurveStudio.apply(.neighborSmooth,name,from:1,to:1,in:&replacedMotion)
 _ = try CurveStudio.apply(.easing(.linear),name,from:1,to:1,in:&replacedMotion)
 check(replacedMotion.layers[1].anim.x.keys[1].motion == nil && replacedMotion.layers[1].anim.x.keys[1].easing == .linear)
@@ -71,7 +75,7 @@ for nominal in [24_000,30_000,60_000] {
     let row = CurveStudio.available(rational).first { CurveStudio.external($0,in:rational) == tokens[0] }!
     let key = rational.layers[1].anim.x.keys[1]
     let selection = try CurveStudio.selection([row],from:key.time,to:key.time,in:rational)
-    let destination = clock.seconds(37)
+    let destination = clock.seconds(Int((key.time * rational.frameRate).rounded()) + 3)
     _ = try CurveStudio.edit(.transform(anchor:key.time,shift:destination-key.time,stretch:1,gain:1,offset:0),selection:selection,in:&rational)
     check(rational.layers[1].anim.x.keys[1].time == destination)
 }
