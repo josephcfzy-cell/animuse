@@ -30,6 +30,8 @@
 
 只换已有纯色填充时，在「渐变与共享样式」里选目标形状、点「应用纯色」，或发「调整填色 nose 形状0 #A56900」。描边、压力、共享线宽、点位和其他形状不变。Kusi 的 Line1 只管线宽，Cans 的 can6 形状 0 没有继承样式，两者都可核对原有静态色样后写回。已有点色、渐变、液态、联动区域、关闭填色、未知来源样式或原生效果不通过这条路径；不创建填充区域。
 
+未绑定共享样式的普通描边也可保留式回写。例如在课程 Cans 里发「调整轮廓 can6 形状0 描边#4632FF 宽9」。「描边保留」和「宽保留」可分别保留颜色、线宽；Agent 使用 `inspect_ink` 核对 `shape_outline` 修改前后的基色与笔宽。确认只改本机工程，不是自动覆盖原件；请在「打开 Moho 工程交换」中重选原件并检查副本。仅适用于可核对本地静态色样、全层标准压力且无点色的普通笔；[范围和回读说明](MOHO-OVERLAY.md)。
+
 依据：[官方可变线宽教程](https://www.lostmarble.com/manual/13.5/Moho%20Tutorial%20Manual.pdf#page=68)、[官方样式窗口说明](https://www.lostmarble.com/moho/manual/stylewnd.html)与[公开课程](https://moho.lostmarble.com/products/learning-moho-from-beginner-to-expert-free-course)随附的固定散列 `Kusi.moho`。字段由实际工程验证，并非厂商承诺的稳定文件 API。
 
 ## 星潮 Helio：路径、变色与局部线条

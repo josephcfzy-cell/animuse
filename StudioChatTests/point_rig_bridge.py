@@ -14,6 +14,10 @@ def main(stage):
     root = Path(os.environ["MOHO_COURSE_FIXTURES"])
     staging = Path(os.environ["TMPDIR"])
     receipts = []
+    cans = root / "Cans.moho"
+    if cans.is_symlink() or not cans.is_file() or (
+            cans.stat().st_size, sha256(cans.read_bytes()).hexdigest()) != DOCUMENTS[cans.name]:
+        raise ValueError("unexpected Cans course fixture")
     for name, layer, subset, points in [
             ("Kusi", "hand 1", "25|26", {12: 24, 11: -1}),
             ("combi", "combi", "2|0", {266: 4, 267: -1})]:
@@ -74,6 +78,12 @@ def main(stage):
         print(f"PASS local chat and three intercepted Agent protocols changed only the local fill flag and blue scalar ({preserve:,} other JSON bytes)")
 
 
+
+        from style_proof import can_pen_payload
+        pen, preserve, _ = can_pen_payload(style_raw(cans))
+        for mode in ("Chat", "completions", "messages", "responses"):
+            assert style_raw(staging / f"Private-Moho-CanPen-{mode}.moho", True) == pen, mode
+        print(f"PASS Cans: local chat and three intercepted Agents wrote identical pen changes ({preserve:,} other JSON bytes)")
 
         if "ANIMUSE_PERFORMANCE_EVIDENCE" in os.environ:
             path = Path(os.environ["ANIMUSE_PERFORMANCE_EVIDENCE"]) / "PointRig-native.json"

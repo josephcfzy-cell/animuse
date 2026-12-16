@@ -46,6 +46,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try selectedMohoWidthChecks(source:src,project:p,styleID:styleID)
     try isolatedMohoStrokeChecks(source:src,project:p,styleID:styleID)
     try localSolidMohoFillChecks(source:src,cans:root.appendingPathComponent("Cans.moho"))
+    try unstyledMohoPenChecks(root.appendingPathComponent("Cans.moho"))
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -693,4 +694,87 @@ func localSolidMohoFillChecks(source:URL,cans:URL) throws {
         catch MohoOverlay.Failure.dependency {}
     }
     print("PASS official Kusi/Cans local fill: first override two fields, re-edit one, width batch three; invalid owners/effects/tracks/flags refused")
+}
+
+/// Official v1041 Cans has no style selector on can6. Both local pen
+/// switches start OFF, even though the outline is visible and editable.
+func unstyledMohoPenChecks(_ source:URL) throws {
+    let bytes = try MohoExchange.readSource(source)
+    let p = try MohoExchange.load(source).project
+    let n = p.layers.firstIndex(where:{ $0.name == "can6" })!
+    let id = p.layers[n].id, original = p.layers[n].art!.shapes[0]
+    check(original.styleLinks == nil && original.ink == nil && original.strokeHex == "#463201")
+    near(original.strokeWidth,0.002989*720)
+    var joint:URL?
+    for (label,color,width) in [("Color","#4632FF",nil as Double?),
+                                ("Width",nil as String?,9.0),("Both","#4632FF",9.0)] {
+        var q = p
+        try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:color,strokeWidth:width,in:&q)
+        var expected = original
+        if let color { expected.strokeHex = color }
+        if let width { expected.strokeWidth = width }
+        check(q.layers[n].art?.shapes[0] == expected)
+        var unchanged = q
+        unchanged.layers[n] = p.layers[n]
+        check(unchanged == p)
+        let out = try MohoOverlay.preview(q,original:source)
+        check(out.receipt.changedValues == (label == "Both" ? 4 : 2))
+        let name = "Private-Moho-CanPen-"+label
+        let file = work.appendingPathComponent(name+".moho")
+        try out.output.bytes.write(to:file)
+        try JSONEncoder().encode(out.receipt).write(to:work.appendingPathComponent(name+".json"))
+        let reread = try MohoExchange.load(file).project
+        check(reread.layers[n].art == q.layers[n].art && reread.layers[n].bounds == q.layers[n].bounds)
+        if label == "Both" {
+            joint = file
+            if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+                try saveHTML(p,"Private-Moho-CanPenSource")
+                try saveHTML(q,"Private-Moho-CanPenTarget")
+                try saveHTML(reread,"Private-Moho-CanPenReadback")
+            }
+        }
+    }
+    var q = try MohoExchange.load(joint!).project
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:"#463200",strokeWidth:nil,in:&q)
+    let again = try MohoOverlay.preview(q,original:joint!)
+    check(again.receipt.changedValues == 1)
+    try again.output.bytes.write(to:work.appendingPathComponent("Private-Moho-CanPen-Reedit.moho"))
+    let retained = try MohoExchange.readSource(source)
+    check(retained == bytes)
+    rejected { _ = try MohoOverlay.preview(q,original:source) }
+
+    typealias Row = MohoExchange.Object
+    for variant in 0...8 {
+        var d = try MohoExchange.prepared(bytes).1
+        var layers = d["layers"] as! [Row], children = layers[0]["layers"] as! [Row]
+        check(children[0]["name"] as? String == "can6")
+        var mesh = children[0]["mesh"] as! Row, shapes = mesh["shapes"] as! [Row]
+        var style = shapes[0]["style"] as! Row, pen = style["line_color"] as! Row
+        switch variant {
+        case 0: shapes[0]["inherited_style2_name"] = "unknown"
+        case 1: style["brush_name"] = "unwitnessed"
+        case 2: shapes[0]["combo_mode"] = 2
+        case 3: style["define_line_col"] = 0
+        case 4: pen["mute"] = true
+        case 5:
+            pen["when"] = [0,1]
+            let values = pen["val"] as! [Row], modes = pen["interp"] as! [Row]
+            pen["val"] = values + values; pen["interp"] = modes + modes
+        case 6: pen["future_effect"] = "unknown"
+        case 7:
+            var points = mesh["points"] as! [Row]
+            points[0]["colored"] = true
+            mesh["points"] = points
+        default: shapes[0]["inherited_style_uuid"] = UUID().uuidString
+        }
+        style["line_color"] = pen; shapes[0]["style"] = style; mesh["shapes"] = shapes
+        children[0]["mesh"] = mesh; layers[0]["layers"] = children; d["layers"] = layers
+        let altered = work.appendingPathComponent("Private-Moho-CanPen-Refused-\(variant).moho")
+        try MohoExchange.archive(JSONSerialization.data(withJSONObject:d)).write(to:altered)
+        var bad = try MohoExchange.load(altered).project
+        try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:"#4632FF",strokeWidth:9,in:&bad)
+        do { _ = try MohoOverlay.preview(bad,original:altered); fatalError("unsafe pen variant \(variant)") }
+        catch MohoOverlay.Failure.dependency {}
+    }
+    print("PASS Cans independent pen: 2/2/4 colour/width/both, 1-field re-edit, wrong original and 9 unsafe variants refused")
 }

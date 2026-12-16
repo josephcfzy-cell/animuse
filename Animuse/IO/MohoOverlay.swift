@@ -1023,6 +1023,9 @@ final class MohoOverlay {
               var art = old.art, let target = new.art, art.shapes.count == shapes.count,
               art.shapes.count == target.shapes.count else { throw Failure.unsupported }
         var changedWidth = false
+        // Check the actual source, not just the absence of a sampled ink
+        // profile (which may also mean that the importer hit a limit).
+        lazy var plainPens = Self.hasPlainPenPoints(mesh)
         for j in shapes.indices where art.shapes[j] != target.shapes[j] {
             var before = art.shapes[j]
             let after = target.shapes[j]
@@ -1034,7 +1037,15 @@ final class MohoOverlay {
                     try outlineColorWithInheritedWidth(i,j,owner:id,prior:&before,next:after,
                                                        raw:shapes[j],style:style,path:path)
                 } else {
-                    try outline(i, j, prior: before, next: after, raw: shapes[j], style: style, path: path)
+                    // Modern unstyled drawings (e.g. Cans) carry both local
+                    // values with *neither* override checkbox selected.
+                    if shapes[j]["combo_mode"] != nil, before.strokeHex != nil,
+                       shapes[j].allSatisfy({ !$0.key.hasPrefix("inherited_style") || $0.value as? String == "" }) {
+                        guard plainPens else { throw Failure.dependency }
+                        try plainOutline(i,j,prior:before,next:after,raw:shapes[j],style:style,path:path)
+                    } else {
+                        try outline(i, j, prior: before, next: after, raw: shapes[j], style: style, path: path)
+                    }
                     changedWidth = changedWidth || before.strokeWidth != after.strokeWidth
                     before.strokeHex = after.strokeHex
                     before.strokeWidth = after.strokeWidth
@@ -1123,6 +1134,72 @@ final class MohoOverlay {
         "effect_rotation","effect_offset","3d_thickness","edges","style","inherited_style_uuid","inherited_style_name",
         "inherited_style2_name"
     ]
+
+    private static func hasPlainPenPoints(_ mesh:Obj) -> Bool {
+        guard let points = mesh["points"] as? [Obj], !points.isEmpty else { return false }
+        return points.allSatisfy { point in
+            guard MohoReader.styleFlag(point["colored"],false),
+                  let width = point["width"] as? Obj, width["type"] as? String == "Val",
+                  staticPenChannel(width), let values = width["val"] as? [NSNumber],
+                  values.count == 1, CFGetTypeID(values[0]) != CFBooleanGetTypeID() else { return false }
+            return values[0].doubleValue == 1
+        }
+    }
+
+    private static func staticPenChannel(_ channel:Obj) -> Bool {
+        guard Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+              let frames = channel["when"] as? [Any], frames.count == 1,
+              integer(frames[0]) == 0, (channel["interp"] as? [Obj])?.count == 1 else { return false }
+        return true
+    }
+
+    /// Unlinked native pen: promote only the requested attribute(s), and
+    /// never normalize a channel merely because its source decimal has
+    /// more precision than the imported byte. Both flags may already be on.
+    private func plainOutline(_ i:Int,_ j:Int,prior:VectorShape,next:VectorShape,
+                              raw:Obj,style:Obj,path:Path) throws {
+        guard raw["type"] as? String == "Shape", Set(raw.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(raw["combo_mode"]) == 0, MohoReader.styleFlag(raw["has_outline"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              style["brush_name"] as? String == "", style["name"] as? String == "",
+              ["define_line_width","define_line_col"].allSatisfy({
+                  MohoReader.styleFlag(style[$0],true) || MohoReader.styleFlag(style[$0],false)
+              }), prior.styleLinks == nil, next.styleLinks == nil, prior.opacity == 1, next.opacity == 1,
+              prior.ink == nil, next.ink == nil,
+              let width = style["line_width"] as? NSNumber, CFGetTypeID(width) != CFBooleanGetTypeID(),
+              prior.strokeWidth > 0, width.doubleValue * p.canvasHeight == prior.strokeWidth,
+              (0.01...512).contains(next.strokeWidth), next.strokeWidth <= 2 * p.canvasHeight,
+              let from = prior.strokeHex.flatMap(VectorOutlineEdit.rgba),
+              let to = next.strokeHex.flatMap(VectorOutlineEdit.rgba),
+              let channel = style["line_color"] as? Obj, channel["type"] as? String == "Color",
+              Self.staticPenChannel(channel), let values = channel["val"] as? [Obj], values.count == 1,
+              Set(values[0].keys) == ["r","g","b","a"], values[0].values.allSatisfy({ value in
+                  guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                  return (0...1).contains(n.doubleValue)
+              }), VectorOutlineEdit.rgba(try MohoReader.color(values[0])) == from,
+              from != to || prior.strokeWidth != next.strokeWidth else { throw Failure.dependency }
+        let key = path+["mesh","shapes",String(j),"style"]
+        if from != to {
+            if MohoReader.styleFlag(style["define_line_col"],false) { try splice.replace(key+["define_line_col"],true) }
+            for (name,a,b) in [("r",from.r,to.r),("g",from.g,to.g),("b",from.b,to.b),("a",from.a,to.a)]
+                where a != b {
+                try splice.replace(key+["line_color","val","0",name],b)
+            }
+        }
+        if prior.strokeWidth != next.strokeWidth {
+            if MohoReader.styleFlag(style["define_line_width"],false) { try splice.replace(key+["define_line_width"],true) }
+            try splice.replace(key+["line_width"],next.strokeWidth/p.canvasHeight)
+        }
+        let label = from == to ? "线宽" : prior.strokeWidth == next.strokeWidth ? "描边色" : "描边色和线宽"
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 独立静态" + label)
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  shapes[j].styleLinks == nil, shapes[j].ink == nil,
+                  shapes[j].strokeHex.flatMap(VectorOutlineEdit.rgba) == to,
+                  abs(shapes[j].strokeWidth-next.strokeWidth) <= 1e-7 else { throw Failure.verification }
+        }
+    }
 
     /// The official flat-color Shape stores its local swatch even when the
     /// override box is off. Only a proven unowned fill can promote that swatch;

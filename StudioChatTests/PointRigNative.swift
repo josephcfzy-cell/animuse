@@ -1,6 +1,6 @@
 import Foundation
 
-// Opt-in integration for the two fingerprint-pinned external course fixtures.
+// Opt-in integration for the fingerprint-pinned external course fixtures.
 // These files and all derivatives stay inside the ephemeral host test. Chat
 // receives neither paths nor file-writing authority. Never run embedded code.
 #if ANIMUSE_POINT_RIG_BRIDGE
@@ -15,6 +15,7 @@ extension StudioChatTests {
         try await repeatedOutlineInChat(source:scratch.appendingPathComponent("Private-Moho-SelectedWidth-Chat.moho"),scratch:scratch)
         try await isolatedStrokeInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
         try await localSolidFillInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
+        try await unstyledPenInChat(source:course.appendingPathComponent("Cans.moho"),scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),

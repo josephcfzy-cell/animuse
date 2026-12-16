@@ -2194,3 +2194,85 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func unstyledPenInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let first = failures.count
+        let original = try MohoExchange.load(source).project
+        guard let can = StudioActions.exactLayer("can6",in:original), let swatch = can.art?.shapes.first,
+              swatch.strokeHex == "#463201", swatch.styleLinks == nil else { check(false,"Cans pen fixture missing"); return }
+        let native = AppModel(); native.project = original
+        try native.editVectorOutline(layer:can.id,shape:0,colorHex:"#4632FF",strokeWidth:9,
+                                     epoch:native.documentEpoch,revision:native.revision)
+        let expected = native.project
+        var known = swatch
+        known.strokeHex = "#4632FF"; known.strokeWidth = 9
+        check(expected.layer(can.id)?.art?.shapes.first == known,"Cans inspector: shape-specific colour and width")
+        native.undo()
+        check(native.project == original && !native.history.canUndo,"Cans inspector: single undo")
+
+        let local = "调整轮廓 can6 形状0 描边#4632FF 宽9"
+        let goal = "把 can6 第一个形状的轮廓改为 #4632FF 并加粗到9像素。保留原填色。"
+        let action = ##"{"preset":"shape_outline","target":"can6","from":0,"shape":"both","size":9,"color":"#4632FF"}"##
+        let id = StudioPerformance.outline.rawValue
+        let pen:Step = ("inspect_ink",["target":"can6","shape":0,"time":0,"page":1])
+        let calls:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                            ("find_capabilities",["query":id,"page":1]),
+                            ("describe_tool",["id":id,"page":1]), pen,
+                            ("apply_edit",["action_json":action]), pen,
+                            ("finish_task",["outcome":"complete","note":"已核对线宽与描边色"])]
+        func matches(_ reply:Object,color:String,width:Double) -> Bool {
+            guard reply["layer"] as? String == can.id.uuidString, reply["shape"] as? Int == 0,
+                  let rows = reply["stops"] as? [Object] else { return false }
+            let marks = rows.filter { $0["width"] != nil }
+            return marks.count >= 3 && marks.allSatisfy {
+                $0["color"] as? String == color && abs(($0["width"] as? Double ?? -1) - width) < 1e-7
+            }
+        }
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(local)
+                guard let cancel = vm.pendingStudioReview else { check(false,"Cans: missing cancel review"); continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == original && !vm.history.canUndo,"Cans: exact cancel")
+                await vm.sendChat(local)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == original && !vm.history.canUndo,mode+" Cans: staging only")
+                },expectedGoal:goal,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:calls)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                check(trace.count == 6 && Agent33Transport.state?.errors.isEmpty == true &&
+                      trace.allSatisfy({ $0["ok"] as? Bool == true }) && trace[4]["tool"] as? String == id &&
+                      matches(trace[3],color:"#463201",width:swatch.strokeWidth) &&
+                      matches(trace[5],color:"#4632FF",width:9),mode+" Cans: requested shape's original and final native pen")
+            }
+            guard let review = vm.pendingStudioReview else {
+                check(false,mode+" Cans: missing review \(vm.chatMessages.map(\.text))"); continue
+            }
+            check(vm.project == original && review.proposed == expected && !vm.history.canUndo,mode+" Cans: matches inspector")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.imported.isEmpty &&
+                  vm.exportRequests.isEmpty && vm.lookupCount == 0,mode+" Cans: atomic edit only")
+            let pack = scratch.appendingPathComponent("Private-Moho-CanPen-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+            let output = try MohoOverlay.preview(reopened,original:source)
+            check(reopened == expected && output.receipt.changedValues == 4,mode+" Cans: save and reopen")
+            try output.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-CanPen-\(mode).moho"))
+            await vm.sendChat("撤销")
+            check(vm.project == original && !vm.history.canUndo,mode+" Cans: one exact undo")
+        }
+        if failures.count == first { print("PASS native Cans pen + local chat + three Agent protocols: actual pen before/after, one review, reopen, undo") }
+    }
+}
+#endif

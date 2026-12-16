@@ -148,10 +148,51 @@ def solid_fill_payload(original, name="nose"):
     return new, unchanged, key
 
 
+def can_pen_payload(original, label="Both"):
+    artwork = json.loads(original)
+    assert artwork["project_data"]["height"] == 720
+    can = artwork["layers"][0]["layers"][0]
+    assert can["name"] == "can6"
+    shape = can["mesh"]["shapes"][0]
+    assert shape["inherited_style_name"] == shape["inherited_style2_name"] == ""
+    style = shape["style"]
+    assert style["define_line_width"] is style["define_line_col"] is False
+    assert style["line_width"] == 0.002989
+    assert style["line_color"]["val"] == [{"r":0.27451, "g":0.196078, "b":0.003922, "a":1.0}]
+    key = ("layers", 0, "layers", 0, "mesh", "shapes", 0, "style")
+    spans = []
+    if label in ("Color", "Both"):
+        spans.extend([(*scalar_span(original, key + ("define_line_col",)), "true"),
+                      (*scalar_span(original, key + ("line_color", "val", 0, "b")), "1")])
+    if label in ("Width", "Both"):
+        spans.extend([(*scalar_span(original, key + ("define_line_width",)), "true"),
+                      (*scalar_span(original, key + ("line_width",)), "0.0125")])
+    new, unchanged = original, len(original.encode())
+    for lo, hi, token in sorted(spans, reverse=True):
+        unchanged -= len(original[lo:hi].encode())
+        new = new[:lo] + token + new[hi:]
+    return new, unchanged, key
+
+
+def verify_can_pen(work, source):
+    assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
+    for label, count in [("Color", 2), ("Width", 2), ("Both", 4)]:
+        expected, kept, key = can_pen_payload(raw(source), label)
+        result = work / ("Private-Moho-CanPen-" + label + ".moho")
+        assert raw(result, True) == expected
+        receipt = json.loads(result.with_suffix(".json").read_text())
+        assert receipt["preservedJSONBytes"] == kept and receipt["changedValues"] == count
+        assert not receipt["verifiedInDesktopMoho"]
+    lo, hi = scalar_span(expected, key + ("line_color", "val", 0, "b"))
+    assert raw(work / "Private-Moho-CanPen-Reedit.moho", True) == expected[:lo] + "0" + expected[hi:]
+    print(f"PASS Cans pen: only two fields per requested attribute, {kept:,} other bytes retained together, re-edit only B")
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
         return
+    verify_can_pen(work, Path(root) / "Cans.moho")
     source = Path(root) / "Kusi.moho"
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
     original = raw(source)
@@ -325,3 +366,8 @@ def pixels(work, render):
     assert len(local_fill) == 6 and local_fill == picture(work / "Private-Moho-SolidFillReadback.html")
     assert all(a != b for a, b in zip(local_fill, picture(work / "Private-Moho-SolidFillSource.html")))
     print("PASS local fill: six 960×540 frames match exact reread; all differ from the prior fill")
+
+    pen = picture(work / "Private-Moho-CanPenTarget.html")
+    assert len(pen) == 6 and pen == picture(work / "Private-Moho-CanPenReadback.html")
+    assert all(a != b for a, b in zip(pen, picture(work / "Private-Moho-CanPenSource.html")))
+    print("PASS Cans pen: all six 960×540 frames changed, exact reread")
