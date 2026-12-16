@@ -1562,6 +1562,60 @@ extension StudioChatTests {
                       "shot fit: native post-edit receipt")
             } else { check(false,"shot fit: Agent prepare") }
         } else { check(false,"shot fit: parser and protected shot") }
+        // Multi-subject union, ordered per-target coverage and atomic rejection.
+        var pair = fitted
+        let partnerBounds = Rect(minX:60,minY:150,maxX:120,maxY:210)
+        let partnerArt = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(partnerBounds))])
+        let partner = Layer(name:"FitPartner",kind:.vector,order:1,art:partnerArt,pivot:partnerBounds.center,bounds:partnerBounds)
+        pair.layers.append(partner)
+        let pairGoal = "单镜构图 第2镜 自动适配 FitActor,FitPartner 边距20"
+        let pairPlan = try await builtin(pairGoal,pair)
+        if let action = pairPlan.actions.first,let shot = StudioShotFraming.Shot(2,in:pair) {
+            check(action.shape == "fit" && action.switchTo == "FitActor,FitPartner","shot fit pair: exact list")
+            check(StudioShotFraming.command(pairGoal.replacingOccurrences(of:",",with:"，")) == action,
+                  "shot fit pair: Chinese delimiter canonicalized")
+            let initial = shot.fitCoverage(action,in:pair)
+            check(initial?.targetOutsideFrames.count == 2 && (initial?.outsideFrames ?? 0) > 0,"shot fit pair: both measured")
+            if let fixed = PreparedPlan(pairPlan,project:pair,at:0).editedProject,let next = StudioShotFraming.Shot(2,in:fixed) {
+                var only = pair; only.camera = fixed.camera
+                let coverage = next.fitCoverage(action,in:fixed)
+                check(fixed == only && coverage?.outsideFrames == 0 && coverage?.targetOutsideFrames == [0,0],
+                      "shot fit pair: both subjects safe on every frame; camera only")
+            } else { check(false,"shot fit pair: native replacement") }
+            var alias = action; alias.switchTo = "FitActor,"+actor.id.uuidString
+            check(shot.replacement(alias,in:pair) == nil,"shot fit pair: same layer by two identities rejected")
+            var hidden = pair
+            if let i = hidden.layerIndex(partner.id) {
+                hidden.layers[i].anim.opacity.setKey(time:p.frameClock.seconds(30),value:0)
+                check(shot.replacement(action,in:hidden) == nil,"shot fit pair: hidden participant rejects whole fit")
+            }
+            var stage = AnimationAgent.Stage(project:pair,goal:pairGoal,at:0)
+            let read = try StudioToolCall(id:"pair-read",name:"inspect_shot_camera",arguments:["shot":2])
+            let beforePair = stage.read(read)
+            check(beforePair["fit_available"] as? Bool == true && beforePair["fit_target_count"] as? Int == 2,
+                  "shot fit pair: candidate receipt")
+            _ = stage.read(try StudioToolCall(id:"pair-discover",name:"describe_tool",arguments:["id":id,"page":1]))
+            let wrong = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"fit","switchTo":"FitActor","value":20}"#
+            let wrongCall = try StudioToolCall(id:"pair-wrong",name:"apply_edit",arguments:["action_json":wrong])
+            check(stage.prepare(wrongCall) == nil,"shot fit pair: cannot omit participant")
+            let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"fit","switchTo":"FitActor,FitPartner","value":20}"#
+            let call = try StudioToolCall(id:"pair-write",name:"apply_edit",arguments:["action_json":json])
+            if let requested = stage.prepare(call) {
+                let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                check(result["ok"] as? Bool == true,"shot fit pair: native Agent write")
+                let afterPair = stage.read(read)
+                check(afterPair["fit_verified"] as? Bool == true && afterPair["fit_target_outside_frames"] as? [Int] == [0,0],
+                      "shot fit pair: ordered post-edit evidence")
+            } else { check(false,"shot fit pair: Agent prepare") }
+        } else { check(false,"shot fit pair: exact action") }
+        for invalid in ["A,A","A,,B",",A","A,","A,B,C,D,E","A/B"] {
+            check(StudioShotFraming.command("单镜构图 第2镜 自动适配 "+invalid+" 边距20") == nil,
+                  "shot fit pair: invalid list "+invalid)
+        }
+        check(StudioShotFraming.Shot.fitComposition(Rect(minX:2,minY:120,maxX:40,maxY:180),width:640,height:360,margin:20) == nil,
+              "shot fit: stage edge cannot satisfy required margin at maximum zoom")
+        check(StudioShotFraming.Shot.fitComposition(Rect(minX:5,minY:120,maxX:40,maxY:180),width:640,height:360,margin:20) != nil,
+              "shot fit: near-edge subject has feasible composition")
         let crop = try await builtin("单镜构图 第2镜 移到中心1,1 倍率2",p)
         check(PreparedPlan(crop,project:p,at:0).editedProject == nil,"numbered shot: no out-of-canvas move")
         let corrupt:[(inout Project)->Void] = [

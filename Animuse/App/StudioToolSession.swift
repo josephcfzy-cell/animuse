@@ -946,7 +946,7 @@ enum AnimationAgent {
         schema("inspect_rig_point","Read one original vector point of a live instance. Shape, path command and frame are zero-based. role=anchor (endpoint), controlIn (quadratic control or cubic C2), controlOut (cubic C1). Returns private offset, exact key if present, key count and pre-skin local source/instance pair. Not pixels.",
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
-        schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
+        schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns frames, camera values and key counts; exact auto-fit requests also return candidate and per-target outside-frame counts, never labels.",["shot":["type":"integer"]]),
         schema("inspect_master_lift","Check an inclusive master span for lift without ripple. Return whether the same span now resolves to a generated black silent slot and show both outside A/V addresses.",["first":["type":"integer"],"last":["type":"integer"]]),
         schema("inspect_master_lift_pair","Check exactly two ordered disjoint inclusive master ranges. Read both ranges together before and after a master_lift with shape=two. Returns black/silent proof and the outside A/V addresses for each; no source names.",
                ["first":["type":"integer"],"last":["type":"integer"],"second_first":["type":"integer"],"second_last":["type":"integer"]]),
@@ -3904,18 +3904,25 @@ enum AnimationAgent {
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
                 if let action = StudioShotFraming.command(goal), action.shape == "fit", action.from == Double(number) {
-                    guard AnimationAgent.safeLabel(action.switchTo,keys:keys) != nil,
-                          let layer = StudioActions.exactLayer(action.switchTo,in:draft),
-                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("A unique drawable layer is required.") }
+                    guard let names = StudioShotFraming.fitTargets(action.switchTo),
+                          names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                          let layers = StudioShotFraming.fitLayers(action.switchTo,in:draft),
+                          layers.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil })
+                    else { return error("One to four distinct drawable layers are required.") }
                     result["fit_scope"] = "transformed_rest_box_not_pixels"
-                    if let outside = shot.fitOutsideCount(action,in:draft) { result["fit_outside_frames"] = outside }
+                    result["fit_target_count"] = layers.count
+                    let coverage = shot.fitCoverage(action,in:draft)
+                    if let coverage {
+                        result["fit_outside_frames"] = coverage.outsideFrames
+                        result["fit_target_outside_frames"] = coverage.targetOutsideFrames
+                    }
                     if plan.actions.isEmpty {
                         if let camera = shot.replacement(action,in:draft),camera != draft.camera {
                             result["fit_available"] = true
                             result["fit_xy_zoom"] = [camera.x.value(at:shot.begin),camera.y.value(at:shot.begin),camera.zoom.value(at:shot.begin)]
                         } else { result["fit_available"] = false }
                     } else {
-                        result["fit_verified"] = shot.fitOutsideCount(action,in:draft) == 0
+                        result["fit_verified"] = coverage?.outsideFrames == 0
                     }
                 }
                 return result

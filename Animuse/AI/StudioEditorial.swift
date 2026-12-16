@@ -272,10 +272,10 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
 struct StudioShotFraming: StudioOperation {
     static let id = "shot_reframe"
     static let example = "把第2镜改成缓慢推近12%"
-    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（Actor 为唯一可绘制图层名称或 ID）。使用已有硬切保护的编号平面镜头。"
+    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层名称或 ID，用逗号分隔，例如 Actor,Partner）。使用已有硬切保护的编号平面镜头。"
     let rawValue = Self.id
     let title = "单镜构图"
-    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配 Actor 边距20: fit,switchTo=layer,value=margin px; 120 frames max. Absolute px, zoom 1..6. Inspect shot before/after; preserve other shots."
+    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配 Actor 边距20: fit,switchTo=1..4 comma-separated layers,value=margin px; 120 frames max. Absolute px, zoom 1..6. Inspect shot before/after; preserve other shots."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
@@ -312,9 +312,9 @@ struct StudioShotFraming: StudioOperation {
                   let ex = Double(m[5]), let ey = Double(m[6]), let ez = Double(m[7]) {
             a.shape = "path"; a.from = index
             a.moveX = sx; a.moveY = sy; a.size = sz; a.x = ex; a.y = ey; a.value = ez
-        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+自动适配\s+([^\s，,；;:：]{1,80})\s+边距\s*([0-9]{1,4})"#,s),
+        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+自动适配\s+([^\s；;:：]{1,400})\s+边距\s*([0-9]{1,4})"#,s),
                   let index = Double(m[1]), let margin = Double(m[3]) {
-            a.shape = "fit"; a.from = index; a.switchTo = m[2]; a.value = margin
+            a.shape = "fit"; a.from = index; a.switchTo = m[2].replacingOccurrences(of:"，",with:","); a.value = margin
         } else { return nil }
         return Self().valid(a) ? a : nil
     }
@@ -334,14 +334,32 @@ struct StudioShotFraming: StudioOperation {
                 c.moveX = a.moveX; c.moveY = a.moveY; c.size = a.size
             }
         case "fit":
-            guard StudioSuite.integer(a.value,0...4096), !a.switchTo.isEmpty, a.switchTo.utf8.count <= 120,
-                  a.switchTo.rangeOfCharacter(from:.whitespacesAndNewlines.union(.controlCharacters)) == nil,
-                  !a.switchTo.contains("/"), !a.switchTo.contains("\\") else { return false }
+            guard StudioSuite.integer(a.value,0...4096), Self.fitTargets(a.switchTo) != nil else { return false }
             c.switchTo = a.switchTo; c.value = a.value
         case "hold": break
         default: return false
         }
         return c == a
+    }
+    static func fitTargets(_ literal:String) -> [String]? {
+        guard literal.utf8.count <= 400 else { return nil }
+        let names = literal.split(separator:",",omittingEmptySubsequences:false).map(String.init)
+        guard (1...4).contains(names.count),Set(names).count == names.count,
+              names.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 120 &&
+                  $0.rangeOfCharacter(from:.whitespacesAndNewlines.union(.controlCharacters)) == nil &&
+                  !$0.contains("/") && !$0.contains("\\") &&
+                  $0.rangeOfCharacter(from:CharacterSet(charactersIn:"，；;:：")) == nil }) else { return nil }
+        return names
+    }
+    static func fitLayers(_ literal:String,in p:Project) -> [Layer]? {
+        guard let names = fitTargets(literal) else { return nil }
+        var layers:[Layer] = [], seen = Set<UUID>()
+        for name in names {
+            guard let layer = StudioActions.exactLayer(name,in:p),layer.isRenderable,!layer.bounds.isEmpty,
+                  seen.insert(layer.id).inserted else { return nil }
+            layers.append(layer)
+        }
+        return layers
     }
     struct Shot {
         let number:Int, first:Int, last:Int
@@ -419,7 +437,11 @@ struct StudioShotFraming: StudioOperation {
             let bw = b.maxX-b.minX, bh = b.maxY-b.minY
             guard bw > 0,bh > 0 else { return nil }
             let z = min(6,min((w-2*m)/bw,(h-2*m)/bh))
-            guard z.isFinite,z >= 1 else { return nil }
+            // The viewport must stay inside the stage. A smaller zoom
+            // cannot rescue a subject that is too close to a stage edge:
+            // its world-space margin would only increase.
+            let edge = min(min(b.minX,w-b.maxX),min(b.minY,h-b.maxY))
+            guard z.isFinite,z >= 1,edge >= 0,edge*z+1e-8 >= m else { return nil }
             let hx = w/(2*z), hy = h/(2*z)
             let sx = (w/2-m)/z, sy = (h/2-m)/z
             let lx = max(hx,b.maxX-sx), ux = min(w-hx,b.minX+sx)
@@ -429,49 +451,64 @@ struct StudioShotFraming: StudioOperation {
         }
 
         private struct FitSample {
-            let bounds:Rect
+            let bounds:[Rect]
             let center:Vec2
             let zoom:Double
         }
         private func fitSamples(_ a:ActionSpec,in p:Project) -> [FitSample]? {
             guard a.shape == "fit", StudioShotFraming().valid(a), a.from == Double(number),
-                  last-first < 120, width > 2*a.value,height > 2*a.value,
-                  let layer = StudioActions.exactLayer(a.switchTo,in:p),layer.isRenderable,!layer.bounds.isEmpty,
-                  let resolved = try? MemberMask.resolve(p.sortedLayers),
-                  let receiver = resolved.first(where:{ $0.id == layer.id }) else { return nil }
-            let b = layer.bounds
-            let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                  last-first < 120,width.isFinite,height.isFinite,width > 2*a.value,height > 2*a.value,
+                  let layers = StudioShotFraming.fitLayers(a.switchTo,in:p),
+                  let resolved = try? MemberMask.resolve(p.sortedLayers) else { return nil }
+            let receivers = layers.compactMap { layer in resolved.first(where:{ $0.id == layer.id }) }
+            guard receivers.count == layers.count else { return nil }
             var samples:[FitSample] = []
             for frame in first...last {
-                let pose = Pose(project:p,time:p.frameClock.seconds(frame))
-                let opacity = pose.effectiveOpacity(receiver), camera = pose.camera
-                guard opacity.isFinite,opacity > 0.001,pose.depthPlanes == nil,
-                      let matrix = pose.layerTransform[layer.id],
-                      (matrix.array+[camera.center.x,camera.center.y,camera.zoom]).allSatisfy(\.isFinite),
+                let pose = Pose(project:p,time:p.frameClock.seconds(frame)), camera = pose.camera
+                guard pose.depthPlanes == nil,[camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),
                       camera.zoom > 0 else { return nil }
-                let points = corners.map { matrix.apply($0) }
-                guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
-                let bounds = Rect.bounding(points:points)
-                guard !bounds.isEmpty else { return nil }
-                samples.append(FitSample(bounds:bounds,center:camera.center,zoom:max(0.01,camera.zoom)))
+                var boxes:[Rect] = []
+                for (layer,receiver) in zip(layers,receivers) {
+                    let opacity = pose.effectiveOpacity(receiver), b = layer.bounds
+                    guard opacity.isFinite,opacity > 0.001,let matrix = pose.layerTransform[layer.id],
+                          matrix.array.allSatisfy(\.isFinite) else { return nil }
+                    let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                    let points = corners.map { matrix.apply($0) }
+                    guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+                    let box = Rect.bounding(points:points)
+                    guard !box.isEmpty else { return nil }
+                    boxes.append(box)
+                }
+                samples.append(FitSample(bounds:boxes,center:camera.center,zoom:max(0.01,camera.zoom)))
             }
             return samples
         }
-        func fitOutsideCount(_ a:ActionSpec,in p:Project) -> Int? {
-            guard let samples = fitSamples(a,in:p) else { return nil }
+        func fitCoverage(_ a:ActionSpec,in p:Project) -> (outsideFrames:Int,targetOutsideFrames:[Int])? {
+            guard let samples = fitSamples(a,in:p),let first = samples.first else { return nil }
             let m = a.value, epsilon = 1e-6
-            return samples.filter { s in
-                let b = s.bounds, c = s.center, z = s.zoom
-                return (b.minX-c.x)*z+width/2 < m-epsilon ||
+            var counts = Array(repeating:0,count:first.bounds.count), outside = 0
+            for s in samples {
+                var bad = false
+                for (i,b) in s.bounds.enumerated() {
+                    let c = s.center,z = s.zoom
+                    if (b.minX-c.x)*z+width/2 < m-epsilon ||
                        (b.maxX-c.x)*z+width/2 > width-m+epsilon ||
                        (b.minY-c.y)*z+height/2 < m-epsilon ||
-                       (b.maxY-c.y)*z+height/2 > height-m+epsilon
-            }.count
+                       (b.maxY-c.y)*z+height/2 > height-m+epsilon {
+                        counts[i] += 1; bad = true
+                    }
+                }
+                if bad { outside += 1 }
+            }
+            return (outside,counts)
+        }
+        func fitOutsideCount(_ a:ActionSpec,in p:Project) -> Int? {
+            fitCoverage(a,in:p)?.outsideFrames
         }
         func replacement(_ a:ActionSpec,in p:Project) -> CameraAnimation? {
             guard a.shape == "fit" else { return replacement(a) }
-            guard let samples = fitSamples(a,in:p),let first = samples.first else { return nil }
-            let bounds = samples.dropFirst().reduce(first.bounds) { $0.union($1.bounds) }
+            guard let samples = fitSamples(a,in:p),let first = samples.first?.bounds.first else { return nil }
+            let bounds = samples.flatMap(\.bounds).reduce(first) { $0.union($1) }
             guard let composition = Self.fitComposition(bounds,width:width,height:height,margin:a.value) else { return nil }
             var compose = a; compose.shape = "compose"; compose.switchTo = ""
             compose.x = composition[0]; compose.y = composition[1]; compose.value = composition[2]
