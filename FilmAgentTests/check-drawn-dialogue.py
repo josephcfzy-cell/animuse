@@ -15,6 +15,7 @@ import zipfile
 
 root = Path(sys.argv[1])
 movie = root / "Film.mp4"
+harbor = "--harbor" in sys.argv[2:]
 decode = ["ffmpeg", "-v", "error", "-xerror", "-threads", "2", "-i", str(movie)]
 names = ("林舟", "阿洛")
 fps = 24
@@ -76,6 +77,13 @@ with zipfile.ZipFile(root / "Film.animuse-pack") as pack:
     assert min(speech_scores) > .2 and all(set(row) == {0, 1, 2, 3} for row in expected)
 
 layers = {l["id"]: l for l in p["layers"]}
+plates = ("岬角与晚霞", "灯塔光束", "潮汐碎光", "鸥群", "归船", "栈桥与缆绳", "海草与近景灯")
+scenery = [l for l in layers.values() if "cinema-harbor" in l["tags"]]
+if harbor:
+    assert sorted(l["name"] for l in scenery) == sorted(plates)
+    assert all(l["art"]["shapes"] for l in scenery)
+else:
+    assert not scenery
 banks = []
 for actor, name in enumerate(names):
     face, = [l for l in layers.values() if l["name"] == name+" · 面部"]
@@ -116,7 +124,37 @@ def contour(key, level):
     return [(key["positions"][i]["x"], key["positions"][i]["y"]) for i in ix]
 
 
+def check_harbor(svg, frame):
+    observed = {}
+    for group in svg.findall("./{*}g"):
+        title = group.find("./{*}title")
+        if title is not None and title.text in plates:
+            assert title.text not in observed
+            mat = list(map(float, group.find("./{*}g").get("transform")[7:-1].split()))
+            observed[title.text] = mat, float(group.get("opacity"))
+    assert set(observed) == set(plates)
+    camera = observed[plates[0]][0]
+    a, b, c, d, tx, ty = camera
+    assert abs(a-d)+abs(b)+abs(c) < 1e-9 and a > 0
+    t = frame/fps
+    phase = (t+.51) % 5.6
+    light = .055+.91*math.exp(-((phase-1.55)/.33)**2)+.78*math.exp(-((phase-2.35)/.28)**2)
+    u = max(0, (t/12-.08)/.92)
+    motion = ((0,0,light,.42),
+              (9*math.sin(t*1.83),2*math.cos(t*2.3),.57+.27*math.sin(t*2.24),.42),
+              (-59*t,10*math.sin(t*.83)-2*t,1,1),
+              (978*(1-u)**1.64,2.3*math.sin(t*2.81)+1.6*math.cos(t*1.47),1,1))
+    for name, (x, y, opacity, resolution) in zip(plates[1:5], motion):
+        m, alpha = observed[name]
+        ox = (m[4]-tx)/a-(1-1/resolution)*960
+        oy = (m[5]-ty)/a-(1-1/resolution)*540
+        assert abs(m[0]-a/resolution)+abs(ox-x)+abs(oy-y) < 1e-7, (name, frame, m, (x,y))
+        assert abs(alpha-opacity) <= .000501, (name, frame, alpha, opacity)
+    return observed["归船"][0]
+
+
 hashes, lips, eyes, brows, counterexamples = set(), [], [], [], [0]*6
+ferry_probes = []
 with subprocess.Popen(decode + ["-an", "-vsync", "0", "-pix_fmt", "gray", "-threads", "1",
                                 "-f", "rawvideo", "-"], stdout=subprocess.PIPE) as proc:
     for f in range(frames):
@@ -125,6 +163,14 @@ with subprocess.Popen(decode + ["-an", "-vsync", "0", "-pix_fmt", "gray", "-thre
         hashes.add(hashlib.sha256(image).digest())
         shot = bisect.bisect_right(cuts, f)-1
         svg = ET.parse(root / f"{f:04d}.svg")
+        if harbor:
+            ferry = check_harbor(svg, f)
+            if shot == len(cuts)-2:
+                # Warm glass sits above the dark hull. Sample both in the
+                # actual decoder, not the vector source or canvas preview.
+                lamp = luma(image, ferry, (1102,626))
+                hull = luma(image, ferry, (1124,648))
+                ferry_probes.append(lamp-hull)
         seen = set()
         for group in svg.findall(".//{*}g"):
             for path in group:
@@ -168,6 +214,11 @@ assert len(hashes) >= 270
 assert len(lips) == 2*(cuts[-2]-cuts[1]) and len(eyes) == len(brows) == len(lips)//2
 assert max(lips+eyes+brows) < 150, (max(lips), max(eyes), max(brows))
 assert min(counterexamples[1:-1]) >= 10, counterexamples
+if harbor:
+    assert len(ferry_probes) == cuts[-1]-cuts[-2] and min(ferry_probes) > 65, ferry_probes
+    print(f"PASS: 7 persistent vector plates, {4*frames} camera-inverted motions across "
+          f"{len(cuts)-2} cuts; {len(ferry_probes)} decoded bow lamps, "
+          f"minimum lamp/hull contrast {min(ferry_probes)}/255.")
 print(f"PASS: {len(hashes)}/{frames} distinct decoded pictures; 576 dry-WAV→SVG matches, "
       f"{len(lips)} lip + {len(eyes)+len(brows)} eye/brow pixel probes, "
       f"{counterexamples[1:-1]} discriminated from neutral contours. "

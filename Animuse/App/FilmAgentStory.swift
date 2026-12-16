@@ -614,6 +614,14 @@ enum FilmAgentStory {
             .filter { !$0.isEmpty }
     }
 
+    /// Opt in only on a separate, unquoted control phrase. This cannot
+    /// replace user-supplied scenery or be enabled by a provider response.
+    static func cinematicSet(_ brief:String) -> Bool {
+        guard let body = storyBody(routingBrief(brief)) else { return false }
+        return body.components(separatedBy:CharacterSet(charactersIn:"，,。；;！？!?\n"))
+            .contains { ["电影布景","电影级布景","影视级布景"].contains($0.trimmingCharacters(in:.whitespacesAndNewlines)) }
+    }
+
     /// A fallback director for local actors. Track actor positions across
     /// cuts. Do not let a verb in one sentence move every actor in the film.
     private static let expressionWords = ["惊讶","惊喜","吃惊","开心","笑","难过","伤心","担心","生气","皱眉","眨眼","闭眼","睁眼","抬眼","垂眼","望向","看向","注视","看着","望着","向左看","向右看","向左望","向右望"]
@@ -1313,7 +1321,8 @@ enum FilmAgentStory {
     static func scenic(_ board:DirectorBoard,seconds:Int,hasBackdrop:Bool,brief:String = "") throws -> Project {
         var p = base(board,seconds:seconds,scenery:false)
         if !hasBackdrop {
-            try DirectorStage.stageLocations(locations(brief,board:board),cuts:board.cuts(seconds),in:&p)
+            try DirectorStage.stageLocations(locations(brief,board:board),cuts:board.cuts(seconds),
+                                             cinematic:cinematicSet(brief),in:&p)
         }
         let points:[(Double,Double,Double)] = [
             (960,540,1),(925,524,1.10),(1004,511,1.22),(1032,546,1.16),(960,540,1)

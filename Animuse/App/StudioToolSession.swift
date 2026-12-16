@@ -705,6 +705,9 @@ enum AnimationAgent {
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
+        schema("inspect_rig_channel","Read one live-rig replica's private scalar key and sampled source/instance channel at a zero-based project frame. Use the unique wrapper and original (not copied) bone or layer. opacity is layer only. Samples include action clips, not IK, Smart Bones or world transforms.",
+               ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["bone","layer"]],
+                "channel":["type":"string","enum":["x","y","rotation","scaleX","scaleY","opacity"]],"frame":["type":"integer"]]),
         schema("inspect_rig_points","List up to six editable original vector point addresses, pre-skin source coordinates and private key counts of one live instance. Both names must appear in 《》 in the current goal. Frame from 0, page from 1. A list cannot authorize or verify an edit; use inspect_rig_point for each write.",
                ["instance":["type":"string"],"source":["type":"string"],"frame":["type":"integer"],"page":["type":"integer"]]),
         schema("inspect_rig_point","Read one original vector point of a live instance. Shape, path command and frame are zero-based. role=anchor (endpoint), controlIn (quadratic control or cubic C2), controlOut (cubic C1). Returns private offset, exact key if present, key count and pre-skin local source/instance pair. Not pixels.",
@@ -732,6 +735,7 @@ enum AnimationAgent {
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
+    For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
@@ -742,6 +746,82 @@ enum AnimationAgent {
               !ChatTaskPrivacy.sensitive(value,keys:keys), !value.contains("/"), !value.contains("\\"),
               value.rangeOfCharacter(from:.controlCharacters) == nil else { return nil }
         return value
+    }
+
+    private enum RigScalarChannel: Hashable {
+        case bone(BoneProperty), layer(LayerProperty)
+
+        init?(kind:String,channel:String) {
+            if kind == "bone", let property = BoneProperty(rawValue:channel) { self = .bone(property) }
+            else if kind == "layer", let property = LayerProperty(rawValue:channel) { self = .layer(property) }
+            else { return nil }
+        }
+        var kind:String {
+            switch self { case .bone: return "bone"; case .layer: return "layer" }
+        }
+        var name:String {
+            switch self {
+            case .bone(let p): return p.rawValue
+            case .layer(let p): return p.rawValue
+            }
+        }
+        func track(in p:Project,of id:UUID) -> Track? {
+            switch self {
+            case .bone(let property): return p.bone(id)?.anim[property]
+            case .layer(let property): return p.layer(id)?.anim[property]
+            }
+        }
+    }
+
+    private struct RigScalarBinding {
+        let instance, original, materialized:UUID
+        let axis:RigScalarChannel
+        let local:Track?
+        let authoredMatches:Bool
+
+        init?(wrapper:String,source:String,axis:RigScalarChannel,in p:Project,keys:[String]) {
+            guard AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
+                  AnimationAgent.safeLabel(source,keys:keys) != nil,
+                  let link = StudioActions.exactLiveRig(wrapper,in:p),
+                  let owner = p.layer(link.groupID), AnimationAgent.safeLabel(owner.name,keys:keys) != nil
+            else { return nil }
+            let sourceID:UUID, copyID:UUID, privateTrack:Track?
+            switch axis {
+            case .bone(let property):
+                guard let id = StudioActions.exactLiveRigSourceBone(source,of:link,in:p),
+                      let mapped = link.bones[id], let original = p.bone(id),
+                      AnimationAgent.safeLabel(original.name,keys:keys) != nil else { return nil }
+                sourceID = id; copyID = mapped
+                privateTrack = link.rigBoneChannelList.first(where:{ $0.source == id && $0.channel == property })?.track
+            case .layer(let property):
+                guard let id = StudioActions.exactLiveRigSourceLayer(source,of:link,in:p),
+                      let mapped = link.layers[id], let original = p.layer(id),
+                      AnimationAgent.safeLabel(original.name,keys:keys) != nil else { return nil }
+                sourceID = id; copyID = mapped
+                privateTrack = link.rigLayerChannelList.first(where:{ $0.source == id && $0.channel == property })?.track
+            }
+            guard let base = axis.track(in:p,of:sourceID), let copy = axis.track(in:p,of:copyID) else { return nil }
+            instance = link.groupID; original = sourceID; materialized = copyID
+            self.axis = axis; local = privateTrack; authoredMatches = copy == (privateTrack ?? base)
+        }
+
+        func inspect(frame:Int,in p:Project) -> Object? {
+            guard let count = p.frameClock.count(seconds:p.duration), (0..<count).contains(frame) else { return nil }
+            let time = p.frameClock.seconds(frame), sampled = p.evaluatingActions(at:time)
+            guard let source = axis.track(in:sampled,of:original)?.value(at:time),
+                  let copy = axis.track(in:sampled,of:materialized)?.value(at:time),
+                  source.isFinite, copy.isFinite else { return nil }
+            // A key near a frame boundary or an equal interpolated value does
+            // not count as the key authored at this exact frame timestamp.
+            let key = local?.keys.first(where:{ $0.time == time })
+            var result:Object = ["ok":true,"instance_id":instance.uuidString,"source_id":original.uuidString,
+                                 "kind":axis.kind,"channel":axis.name,"frame":frame,"time":time,
+                                 "private_track":local != nil,"key_count":local?.keys.count ?? 0,
+                                 "has_key":key != nil,"source_sample":source,"instance_sample":copy,
+                                 "authored_track_matches":authoredMatches]
+            result["key_value"] = key?.value
+            return result
+        }
     }
 
     struct Stage {
@@ -759,11 +839,13 @@ enum AnimationAgent {
             enum Address: Hashable {
                 case step(StudioWorkspace.RigStepKind,Int)
                 case point(PointRef,Int)
+                case scalar(RigScalarChannel,Int)
             }
         }
         private enum RigStepExpectation {
             case visibility(Bool), drawing(UUID), noKey, follows
             case pointOffset(Vec2), pointKey(Vec2), pointDelete(remaining:Int), pointFollows
+            case scalarKey(Double), scalarFollows
             func matches(_ output:Object) -> Bool {
                 switch self {
                 case .visibility(let state):
@@ -785,6 +867,15 @@ enum AnimationAgent {
                 case .pointFollows:
                     return output["has_offset"] as? Bool == false && output["key_count"] as? Int == 0 &&
                         Self.pointSample(output,Vec2(0,0))
+                case .scalarKey(let value):
+                    return output["private_track"] as? Bool == true && output["authored_track_matches"] as? Bool == true &&
+                        output["has_key"] as? Bool == true && output["key_value"] as? Double == value &&
+                        output["instance_sample"] as? Double == value
+                case .scalarFollows:
+                    guard let source = output["source_sample"] as? Double else { return false }
+                    return output["private_track"] as? Bool == false && output["key_count"] as? Int == 0 &&
+                        output["has_key"] as? Bool == false && output["authored_track_matches"] as? Bool == true &&
+                        output["instance_sample"] as? Double == source
                 }
             }
             private static func pointOffsetMatches(_ output:Object,_ delta:Vec2) -> Bool {
@@ -879,6 +970,11 @@ enum AnimationAgent {
                             let command = output["command"] as? Int, let frame = output["frame"] as? Int,
                             let role = (output["role"] as? String).flatMap(PointRef.Role.init(rawValue:)),
                             let node = StudioWorkspace.rigPoint(Double(shape),Double(command),role:role) { address = .point(node,frame) }
+                    else if call.name == "inspect_rig_channel",
+                            let kind = output["kind"] as? String, let channel = output["channel"] as? String,
+                            let frame = output["frame"] as? Int, let axis = RigScalarChannel(kind:kind,channel:channel) {
+                        address = .scalar(axis,frame)
+                    }
                     else { address = nil }
                     if let address {
                         let check = RigStepCheck(instance:instanceID,source:sourceID,address:address)
@@ -1417,6 +1513,17 @@ enum AnimationAgent {
                 receipt["offset_x"] = hit.offset?.x
                 receipt["offset_y"] = hit.offset?.y
                 return receipt
+            case "inspect_rig_channel":
+                guard Set(a.keys) == ["instance","source","kind","channel","frame"],
+                      let wrapper = a["instance"] as? String, let source = a["source"] as? String,
+                      let kind = a["kind"] as? String, let channel = a["channel"] as? String,
+                      let axis = RigScalarChannel(kind:kind,channel:channel),
+                      let n = a["frame"], let encoded = try? JSONSerialization.data(withJSONObject:[n]),
+                      let frame = (try? JSONDecoder().decode([Int].self,from:encoded))?.first,
+                      let binding = RigScalarBinding(wrapper:wrapper,source:source,axis:axis,in:draft,keys:keys),
+                      let sample = binding.inspect(frame:frame,in:draft)
+                else { return error("Specify a unique live instance and original layer or bone, supported scalar channel and exact frame.") }
+                return sample
             case "inspect_rig_step":
                 guard Set(a.keys) == ["instance","source","kind","frame","page"], let p = page(a),
                       let wrapper = a["instance"] as? String, let source = a["source"] as? String,
@@ -1580,6 +1687,8 @@ enum AnimationAgent {
                     guard completeRigRequest else { return error("Complete all requested live-rig edits in exact order before finishing.") }
                     guard unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) })
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
+                    guard unreadRigSteps.isEmpty
+                    else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
                     guard observed, checkedAfterEdit, rejectedID == nil, !unresolvedRejection, !report.items.isEmpty,
                           draft != original else { return error("No verified completed edit, or outstanding failure. Inspect/fix or finish blocked.") }
                 }
@@ -1673,7 +1782,34 @@ enum AnimationAgent {
                 keyReceipt = ["kind":"layer","target":address,"channel":channel.rawValue,"time":time,"page":1]
             }
             let action = requested.actions[0]
-            var stepVerification:Object = [:], pointVerification:Object = [:]
+            var stepVerification:Object = [:], pointVerification:Object = [:], scalarVerification:Object = [:]
+            if ["link_rig_bone_key","link_rig_bone_follow","link_rig_layer_key","link_rig_layer_follow"].contains(id) {
+                let bone = id.hasPrefix("link_rig_bone_"), keying = id.hasSuffix("_key")
+                guard let axis = RigScalarChannel(kind:bone ? "bone" : "layer",channel:action.shape),
+                      let binding = RigScalarBinding(wrapper:action.target,source:action.switchTo,axis:axis,in:result,keys:keys),
+                      let frame = { () -> Int? in
+                          if keying { return Int(exactly:action.from) }
+                          // Restoring clears the whole track. Read where its last
+                          // authored beat fell, clamped after duration/rate changes.
+                          guard let before = RigScalarBinding(wrapper:action.target,source:action.switchTo,
+                                                              axis:axis,in:draft,keys:keys),
+                                let last = before.local?.keys.last,
+                                let near = Int(exactly:(last.time * result.frameRate).rounded()),
+                                let count = result.frameClock.count(seconds:result.duration)
+                          else { return nil }
+                          return min(count-1,max(0,near))
+                      }()
+                else { rejectedID = id; return error("The native scalar edit did not identify one reviewed original and frame.") }
+                let expected:RigStepExpectation = keying ? .scalarKey(action.value) : .scalarFollows
+                guard binding.authoredMatches,
+                      keying ? binding.local?.keys.contains(where:{
+                          $0.time == result.frameClock.seconds(frame) && $0.value == action.value
+                      }) == true : binding.local == nil
+                else { rejectedID = id; return error("The native result does not contain the exact private scalar change.") }
+                unreadRigSteps[.init(instance:binding.instance,source:binding.original,address:.scalar(axis,frame))] = expected
+                scalarVerification = ["instance":action.target,"source":action.switchTo,
+                                      "kind":axis.kind,"channel":axis.name,"frame":frame]
+            }
             if let op = StudioWorkspace(rawValue:id), let kind = op.rigStepKind {
                 guard let link = StudioActions.exactLiveRig(action.target,in:result),
                       let source = StudioActions.exactLiveRigSourceLayer(action.switchTo,of:link,in:result),
@@ -1736,6 +1872,7 @@ enum AnimationAgent {
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
+            if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
             return receipt
         }
 

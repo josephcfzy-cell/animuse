@@ -206,6 +206,7 @@ enum StudioChatTests {
         try await liveRigCreationChat()
         try await liveRigBoneChat()
         try await liveRigLayerChat()
+        try await liveRigScalarAgentChat()
         try await liveRigStepsChat()
         try await savedPerformanceChat()
         try await liveRigPointChat()

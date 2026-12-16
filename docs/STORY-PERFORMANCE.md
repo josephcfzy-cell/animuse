@@ -44,6 +44,13 @@ Agent 的 inspect_layer_pose 读回实际图层矩阵、轴心、父级变换及
 - 自定义姓名按分镜演员表核对。完整姓名优先；表演词紧跟全名，用「担心地」「惊讶地」「皱眉地」「微笑着」等明确写法。若两种拆法均能匹配演员，请换用无歧义全名。仅在该角色说话的镜头调整它的口型节点，下一镜没有指示时恢复原稿。语音仍独立控制四档开合。保留原稿的轮廓、颜色、牙齿与舌头，以统一的缩放和倾斜改变嘴形，不替换成库存嘴形，也不是逐音素表演。
 - 云端说话原画可选返回 `"faceInk":[E,B]`，声明「头」末尾依次有 E 个同一只眼睛的轮廓（1–5）、B 个眉毛轮廓（1–2）。只有位置和范围都合规时才拆出可单独编辑的眼神、眉毛轨道，支持上方 `face_key`。未标记或不合规时保留整张头稿。上传演员只复用已有的合规口型切换层，不猜测五官，不覆盖原嘴形节点。
 
+## 跨镜布景：灯塔湾
+
+在剧情开头加独立的「电影布景，」，并写明 `【灯塔湾】`。例如把上方《归航》的开头改成「12秒，电影布景，对白不跨镜，【灯塔湾】…」。此选项在本机与云端的剧情工作流都可用；已有上传的背景优先，其他场景仍用各自布景。
+
+- 岬角与晚霞、灯塔光束、潮汐碎光、鸥群、归船、栈桥和近景海草是七个可编辑矢量图层，灯光、船、鸟和水面各有自己的时间轴。切近景不会重建布景，也不会令船突然回到出发位置。切去森林再回来仍按成片时间继续走。
+- 这是灯塔湾专用的二维布景，不会替任意场地换皮、自动跟随对白设计灯光，也不是三维视差或新角色生成模型。
+
 ## 交付校验
 
 自动成片会解码最终 1080p MP4 的每一帧，确认 24 fps 的显示时间戳完整、唯一并在时间网格上；有声成片另检查唯一音轨、48 kHz 双声道及片长。每帧缩成 64×36 RGBA，仅保留近黑、近白、近透明和近单色分类，不积攒原尺寸帧。镜头内部被正常画面夹住的近单色段标出实际首尾帧，能发现落在抽样点之间的单帧闪黑。镜头首尾的淡入淡出不按内部闪帧处理。全镜近静止仍通过每镜最多五个抽样作提示。另把每帧压成 16×9 色块签名，在同一镜头里找被明显变化夹住、至少六帧的近静止段；以该段首帧和相邻帧同时比对，避免把缓慢平移误判成冻结。镜头首尾和跨切点停顿不按此项报警。报告供人工复核，不自动判失败或修改成片，也不等同于导演或美术验收。主机通过 FFmpeg 解码最终 MP4；原生解码路径需在 iPhone 上验收。
@@ -54,11 +61,15 @@ Agent 的 inspect_layer_pose 读回实际图层矩阵、轴心、父级变换及
 ANIMUSE_PERFORMANCE_EXPORT="$PWD/after-rain" bash FilmAgentTests/run.sh
 ANIMUSE_DIALOGUE_PERFORMANCE_EXPORT="$PWD/dialogue-acting" bash FilmAgentTests/run.sh
 ANIMUSE_DRAWN_DIALOGUE_EXPORT="$PWD/drawn-acting" bash FilmAgentTests/run.sh
+ANIMUSE_CINEMA_HARBOR=1 ANIMUSE_DRAWN_DIALOGUE_EXPORT="$PWD/cinema-harbor" bash FilmAgentTests/run.sh
+python3 FilmAgentTests/check-drawn-dialogue.py "$PWD/cinema-harbor" --harbor
 bash StudioChatTests/run.sh
 bash FilmMasterTests/run.sh
 bash LocalRigTests/run.sh
 ```
 
 `check-drawn-dialogue.py` 用带 libflite 的 FFmpeg 验证《归航》的 12 秒英文对白版。分镜和两份原创角色图形来自拦截模型协议的固定输入，测试语音由两种本机 Flite 音色生成。校验从重开的工程包独立读取四条干声，逐帧核对口型选择和实际曲线，并解码 MP4 核对眼、眉、嘴、原始表情对照及混音。没有接通真实云端服务。Apple 端另有 `testDrawnDialogueRestoresInkAndExpressiveCels`，使用系统英文语音。
+
+`--harbor` 还会核对最终视频所用的逐帧矢量变换和光束明暗，消去相机缩放和平移，验证五处切镜不改变归船的运动时钟，并在实际解码画面检查船灯。Apple 端有 `testCinematicHarborReturnsToTheSameEditableSet`。
 
 请使用新目录。check-dialogue-performance.py 独立从工程包里读取四条测试干声，逐帧核对两个口型选择和 SVG 轮廓，并在解码后的特写画面检查嘴部。测试干声用不同频率和静音区间，不是人声、系统语音或小米 TTS。Apple 端需单独运行 testExpressiveParagraphThroughSendChat。check-performance.py 检查工程包、表情和相机轨、切点、视频解码和每镜音频。主机用 Swift、SVG 与 FFmpeg 验证。测试使用模拟服务，未验证真实模型、Apple 原生渲染或设备内存上限。画面质量仍需检查角色接触、口型、遮挡和连续性。完整对照进度见[核验记录](MOHO-GAP-TRACKER.md)。

@@ -358,7 +358,7 @@ extension AppModel {
                 }
                 var sources:[DirectorStage.Source] = []
                 if !assets.hasBackdrop {
-                    let plate = try await worker.plate(board,seconds:seconds)
+                    let plate = try await worker.plate(board,brief:brief,seconds:seconds)
                     try check()
                     filmAgent.preview = plate
                 }
@@ -402,7 +402,7 @@ extension AppModel {
                     }
                     phase = "角色预览"
                     if sources.count < count {
-                        let pose = try await worker.castSample(board,seconds:seconds,sources:sources,
+                        let pose = try await worker.castSample(board,brief:brief,seconds:seconds,sources:sources,
                                                               source:source,scenery:!assets.hasBackdrop)
                         try check()
                         filmAgent.preview = pose
@@ -462,6 +462,10 @@ extension AppModel {
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop,deviceDraft:deviceDraft)
             try check()
+            if !assets.hasBackdrop, FilmAgentStory.cinematicSet(brief),
+               film.layers.contains(where:{ $0.tags.contains("cinema-harbor") && $0.tags.contains("harbor-ferry") }) {
+                filmAgent.steps.append("灯塔湾电影布景 · 归船、灯光与鸥群跨镜连续")
+            }
             try assets.decorate?(&film)
             if paragraph && !["关闭快门","无运动模糊","不要运动模糊","不加运动模糊"].contains(where:brief.contains) {
                 let grain = ["不要颗粒","无颗粒","不加颗粒"].contains(where:brief.contains) ? 0.0 : 0.025
@@ -788,15 +792,23 @@ private actor FilmAgentWorker {
                                          original:source,includeScenery:!hasBackdrop)
     }
 
-    func plate(_ board:DirectorBoard,seconds:Int) throws -> Data {
-        let p = FilmAgentStory.base(board,seconds:seconds,scenery:true)
+    private func previewStage(_ board:DirectorBoard,brief:String,seconds:Int,scenery:Bool) throws -> Project {
+        var p = FilmAgentStory.base(board,seconds:seconds,scenery:false)
+        if scenery, let first = try FilmAgentStory.locations(brief,board:board).first {
+            DirectorStage.scenery(first,&p,cinematic:FilmAgentStory.cinematicSet(brief))
+        }
+        return p
+    }
+
+    func plate(_ board:DirectorBoard,brief:String,seconds:Int) throws -> Data {
+        let p = try previewStage(board,brief:brief,seconds:seconds,scenery:true)
         try media.prepare(p)
         return try media.sample(0)
     }
 
-    func castSample(_ board:DirectorBoard,seconds:Int,sources:[DirectorStage.Source],
+    func castSample(_ board:DirectorBoard,brief:String,seconds:Int,sources:[DirectorStage.Source],
                     source:Project,scenery:Bool) throws -> Data {
-        var p = FilmAgentStory.base(board,seconds:seconds,scenery:scenery)
+        var p = try previewStage(board,brief:brief,seconds:seconds,scenery:scenery)
         for (i,actor) in sources.enumerated() {
             try Task.checkCancellation()
             let rig = try DirectorStage.install(actor,name:board.cast[i].name,index:i,original:source,into:&p)

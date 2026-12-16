@@ -5,7 +5,9 @@ extension FilmAgentTests {
         typealias Fixture = DrawnVoiceFixture
         typealias Plan = FilmAgentStory.VoicePlan
         typealias Drawing = DirectorDrawing.Speaking
-        guard let brief = DirectorRequest.agentFilmBrief(Fixture.prompt) else { throw DirectionFailure("Agent route") }
+        let harbor = ProcessInfo.processInfo.environment["ANIMUSE_CINEMA_HARBOR"] == "1"
+        let control = Fixture.prompt.replacingOccurrences(of:"12秒，",with:"12秒，电影布景，")
+        guard let brief = DirectorRequest.agentFilmBrief(harbor ? control : Fixture.prompt) else { throw DirectionFailure("Agent route") }
         let plan = try Plan.parse(brief)
         let board = plan.paced(Fixture.board), cuts = board.cuts(12)
         let slots = try plan.scheduled(for:board,seconds:12).slots(seconds:12)
@@ -58,6 +60,15 @@ extension FilmAgentTests {
               (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
               "board + two intercepted drawings, no spoken text, charge or stock substitution: \(vm.notes) \(vm.filmAgent.steps)")
         let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        if harbor {
+            check(vm.filmAgent.steps.contains(where:{ $0.contains("灯塔湾电影布景") }) &&
+                  p.layers.filter { $0.tags.contains("cinema-harbor") }.count == 7,
+                  "explicit cinematic setting is available through the same controller")
+            let proof = try StandaloneSVG.encode(p,time:2)
+            print("PASS paragraph cinema set: \(proof.count) bytes per SVG, \(p.layers.count) editable layers")
+        } else {
+            check(!p.layers.contains(where:{ $0.tags.contains("cinema-harbor") }),"default composition unchanged")
+        }
         let clips = p.audioArrangement?.fileClips ?? []
         check(p == vm.project && clips.count == 4 && p.markersList.count == 6 &&
               p.layers.filter { $0.tags.contains("film-mouth-expression") }.count == 8 &&
@@ -105,11 +116,47 @@ extension FilmAgentTests {
                 check(pose.activeSwitchChild(mouth)?.id == mouth.childIDs[selected[i][f]],"dry voice controls exposure \(f) actor \(i)")
             }
         }
-        try await preserveImportedFace(brief,configure:configure)
+        try await preserveImportedFace(control,configure:configure)
+        try harborSetChecks()
         print("PASS drawn dialogue · intercepted board + 2 original drawings, 4 private takes, 576 switch samples, 48 held point keys, independent eyes/brows; mixed import preserved and missing rig rejected")
     }
 
-    private static func preserveImportedFace(_ brief:String,configure:@MainActor (AppModel)->Void) async throws {
+    private static func harborSetChecks() throws {
+        check(FilmAgentStory.cinematicSet("剧情成片：6秒，电影布景，【灯塔湾】小兔挥手。") &&
+              !FilmAgentStory.cinematicSet("剧情成片：6秒，不用电影布景，【灯塔湾】小兔挥手。") &&
+              !FilmAgentStory.cinematicSet("剧情成片：【灯塔湾】小兔说：“电影布景，灯光变亮。”"),
+              "the caller, not the quoted dialogue, chooses the richer set")
+        var p = Project()
+        p.duration = 6; p.fps = 24; p.canvasWidth = 1920; p.canvasHeight = 1080
+        let localBrief = "剧情成片：6秒，电影布景，【灯塔湾】小狐狸站在栈桥。小狐狸挥手。【森林】小狐狸点头。【灯塔湾】固定机位小狐狸鞠躬。"
+        let script = try FilmAgentStory.local(localBrief,actorIDs:[],hasBackdrop:false)
+        let locations = try FilmAgentStory.locations(localBrief,board:script.board)
+        check(locations == ["灯塔湾","灯塔湾","森林","灯塔湾"],
+              "one local paragraph can revisit the same location")
+        try DirectorStage.stageLocations(["灯塔湾","森林","灯塔湾"],cuts:[0..<48,48..<96,96..<144],cinematic:true,in:&p)
+        try ProjectFile.validate(p)
+        let ferries = p.layers.filter { $0.tags.contains("harbor-ferry") }
+        check(ferries.count == 1 && p.layers.filter { $0.tags.contains("cinema-harbor") }.count == 7,
+              "one reusable harbor for both visits")
+        let ferry = ferries[0]
+        for f in 0..<144 {
+            let t = p.frameClock.seconds(f)
+            let u = max(0,min(1,(t/6-0.08)/0.92))
+            let position = 978*pow(1-u,1.64)
+            check(abs(ferry.anim.x.value(at:t)-position) < 1e-7 &&
+                  Pose(project:p,time:t).isVisible(ferry) == (f<48 || f>=96),
+                  "the ferry keeps travelling while offstage, frame \(f)")
+        }
+        var occupied = Project()
+        occupied.duration = 6; occupied.fps = 24; occupied.canvasWidth = 1920; occupied.canvasHeight = 1080
+        occupied.layers = [DirectorStage.vector("existing",[.init(fillHex:"#101010",
+            commands:Shapes.circle(center:Vec2(100,100),r:60))],2)]
+        let old = occupied
+        check(!CinemaLighting.installHarborSet(in:&occupied) && occupied == old,"never overwrite a staged reference")
+    }
+
+    private static func preserveImportedFace(_ prompt:String,configure:@MainActor (AppModel)->Void) async throws {
+        guard let brief = DirectorRequest.agentFilmBrief(prompt) else { throw DirectionFailure("Agent route") }
         let drawing = try JSONDecoder().decode(DirectorDrawing.Speaking.self,
             from:DrawnVoiceFixture.drawing(left:false)).checked()
         var source = Project(name:"private artist")
@@ -122,14 +169,21 @@ extension FilmAgentTests {
         let expected = source.layers[cel]
         let mixed = AppModel()
         configure(mixed)
-        await mixed.runConversationFilm(.init(brief:brief),assets:.init(source:source,actorIDs:[actor]),protocolClass:FilmFixture.self)
+        let reference = DirectorStage.vector("本机参考布景",[.init(fillHex:"#482663",
+            commands:Shapes.rect(Rect(minX:0,minY:0,maxX:1920,maxY:1080)))],-800)
+        await mixed.runConversationFilm(.init(brief:brief),
+            assets:.init(source:source,actorIDs:[actor],hasBackdrop:true,decorate:{ $0.layers.append(reference) }),
+            protocolClass:FilmFixture.self)
         let retained = mixed.project.layers.first { $0.name.hasSuffix(expected.name) }
         check(mixed.commits == 1 && FilmFixture.calls.count == 2 &&
               FilmFixture.calls.allSatisfy { !$0.contains("私人角色") && !$0.contains("private artist") } &&
               retained?.art == expected.art && retained?.pointAnimation?.keys.map(\.positions) == expected.pointAnimation?.keys.map(\.positions) &&
               mixed.project.layers.filter { $0.tags.contains("film-mouth-expression") }.count == 4 &&
-              mixed.project.layers.filter { $0.tags.contains("film-eyes") }.count == 1,
-              "do not re-rig a supplied mouth with private existing point keys: \(mixed.notes)")
+              mixed.project.layers.filter { $0.tags.contains("film-eyes") }.count == 1 &&
+              mixed.project.layer(reference.id) == reference &&
+              !mixed.project.layers.contains { $0.tags.contains("cinema-harbor") } &&
+              !mixed.filmAgent.steps.contains { $0.contains("灯塔湾电影布景") },
+              "preserve a supplied reference backdrop and imported mouth in cinema mode: \(mixed.notes)")
         source.layers[source.layerIndex(id)!].tags.removeAll { $0 == "mouth" }
         let blocked = AppModel(), before = blocked.project
         configure(blocked)

@@ -8,6 +8,55 @@ enum CinemaLighting {
     private static let gate = Rect(minX: -2, minY: -2, maxX: 1922, maxY: 1082)
     private static let nightSets = ["rain_night", "night_roof", "cyberpunk", "space"]
 
+    /// Paragraph films use one editable set per location instead of a
+    /// backdrop copy per cut. Bake one world-space ferry and lighthouse
+    /// timeline across the film; returning to the pier never restarts it.
+    /// The camera supplied by the director can pan or cut independently.
+    static func installHarborSet(in p:inout Project) -> Bool {
+        guard p.layers.isEmpty, p.canvasWidth == 1920, p.canvasHeight == 1080,
+              p.frameRate == 24, (6...60).contains(p.duration),
+              let frames = p.frameClock.count(seconds:p.duration),
+              let harbor = Harbor(places:["lighthouse_bay"],index:0,policy:"linked",
+                  marks:[Marker(time:0,name:"灯塔湾",colorHex:"#FAB956")],end:p.duration) else { return false }
+        let tags = ["scene","lighthouse_bay","cinema-harbor"]
+        func plate(_ title:String,_ tag:String,_ art:Plate,_ order:Int,_ scale:Double) -> Layer {
+            var layer = Layer(name:title,kind:.vector,order:order,bindingMode:.rigid,tags:tags+[tag])
+            setPlate(art,on:&layer,resolution:scale)
+            if scale != 1 {
+                layer.anim.scaleX.setKey(time:0,value:1/scale)
+                layer.anim.scaleY.setKey(time:0,value:1/scale)
+            }
+            return layer
+        }
+        var far = Plate()
+        harbor.skyline(&far)
+        let backdrop = plate("岬角与晚霞","cinema-far",far,-620,1)
+        p.layers.append(backdrop)
+        for (i,part) in Harbor.Part.allCases.enumerated() {
+            var layer = plate(part.label,"harbor-"+part.rawValue,harbor.art(part),-580+i,part.resolution)
+            // Unlike the 2-frame lens approximation on older film plates,
+            // sample exact world motion, including hold→sail transitions.
+            for f in 0..<frames {
+                let t = p.frameClock.seconds(f)
+                let m = harbor.motion(part,time:t)
+                if part != .signal {
+                    layer.anim.x.keys.append(Keyframe(time:t,value:m.x,easing:.linear))
+                    layer.anim.y.keys.append(Keyframe(time:t,value:m.y,easing:.linear))
+                }
+                if part == .signal || part == .ripples {
+                    layer.anim.opacity.keys.append(Keyframe(time:t,value:m.opacity,easing:.linear))
+                }
+            }
+            p.layers.append(layer)
+        }
+        var ground = Plate(), near = Plate()
+        harbor.pier(&ground)
+        harbor.reeds(&near)
+        p.layers.append(plate("栈桥与缆绳","harbor-pier",ground,-410,0.3))
+        p.layers.append(plate("海草与近景灯","cinema-near",near,410,0.18))
+        return true
+    }
+
     static func apply(to project: inout Project, continuity: String? = nil) {
         let marks = project.markersList
         guard project.canvasWidth == 1920, project.canvasHeight == 1080, project.fps > 0,

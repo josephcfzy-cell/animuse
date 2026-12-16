@@ -92,5 +92,9 @@ if [[ -n "${ANIMUSE_DIALOGUE_PERFORMANCE_EXPORT:-}" ]]; then
 fi
 
 if [[ -n "${ANIMUSE_DRAWN_DIALOGUE_EXPORT:-}" ]]; then
-  python3 -B FilmAgentTests/check-drawn-dialogue.py "$ANIMUSE_DRAWN_DIALOGUE_EXPORT"
+  if [[ "${ANIMUSE_CINEMA_HARBOR:-}" == 1 ]]; then
+    python3 -B FilmAgentTests/check-drawn-dialogue.py "$ANIMUSE_DRAWN_DIALOGUE_EXPORT" --harbor
+  else
+    python3 -B FilmAgentTests/check-drawn-dialogue.py "$ANIMUSE_DRAWN_DIALOGUE_EXPORT"
+  fi
 fi

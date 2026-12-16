@@ -110,6 +110,47 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testCinematicHarborReturnsToTheSameEditableSet() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        vm.plannerKind = .builtin
+        let prior = try XCTUnwrap(vm.docID)
+        defer {
+            vm.pause()
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        await vm.sendChat("仅本机，Agent：剧情成片：6秒，电影布景，【灯塔湾】小狐狸站在栈桥。小狐狸挥手。【森林】小狐狸点头。【灯塔湾】固定机位小狐狸鞠躬。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure)
+        let result = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(result,prior)
+        let p = try ProjectStore.library.open(id:result).0
+        XCTAssertEqual(vm.project,p)
+        let sets = p.layers.filter { $0.tags.contains("cinema-harbor") }
+        XCTAssertEqual(sets.count,7)
+        let ferry = try XCTUnwrap(sets.first { $0.tags.contains("harbor-ferry") })
+        let markers = p.markersList
+        guard markers.count == 4 else { return XCTFail("Expected four editable shot markers") }
+        let forest = markers[2].time, returnToPier = markers[3].time
+        XCTAssertTrue(Pose(project:p,time:0).isVisible(ferry))
+        XCTAssertFalse(Pose(project:p,time:forest).isVisible(ferry))
+        XCTAssertTrue(Pose(project:p,time:returnToPier).isVisible(ferry))
+        XCTAssertLessThan(ferry.anim.x.value(at:returnToPier),ferry.anim.x.value(at:forest))
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let generator = AVAssetImageGenerator(asset:movie)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let away = try await generator.image(at:CMTime(seconds:forest+0.125,preferredTimescale:24)).image
+        let returned = try await generator.image(at:CMTime(seconds:returnToPier+0.125,preferredTimescale:24)).image
+        XCTAssertEqual(returned.width,1920)
+        XCTAssertEqual(returned.height,1080)
+        XCTAssertNotEqual(UIImage(cgImage:away).pngData(),UIImage(cgImage:returned).pngData())
+    }
+
+    @MainActor
     func testCancelAtFirstRealPreviewPreservesOriginal() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

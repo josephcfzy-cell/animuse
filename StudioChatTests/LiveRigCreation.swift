@@ -10,8 +10,8 @@ private final class LiveRigCreationTransport: URLProtocol {
     @MainActor static var packets: [(body: String, system: String)] = []
     @MainActor static var answer = ""
     @MainActor static var agentSteps: [(String,[String:Any])] = []
-    static func agentScript(_ tool:String, _ fields:[String:Any],
-                            genericReadFirst:Bool = false) throws -> [(String,[String:Any])] {
+    static func agentScript(_ tool:String, _ fields:[String:Any], genericReadFirst:Bool = false,
+                            scalarFollowFrame:Int = 0) throws -> [(String,[String:Any])] {
         guard let contract = StudioToolScope.contracts[tool] else { throw PlannerError.parse("missing \(tool) contract") }
         var pageCount = 1, byteCount = 0
         for scalar in contract.unicodeScalars {
@@ -48,6 +48,12 @@ private final class LiveRigCreationTransport: URLProtocol {
             }
             steps.append(("inspect_rig_point",["instance":instance,"source":source,"shape":shape,"role":role,
                                                "command":command,"frame":frame]))
+        } else if ["link_rig_bone_key","link_rig_bone_follow","link_rig_layer_key","link_rig_layer_follow"].contains(tool),
+                  let instance = fields["target"] as? String, let source = fields["switchTo"] as? String,
+                  let channel = fields["shape"] as? String {
+            steps.append(("inspect_rig_channel",["instance":instance,"source":source,
+                                                "kind":tool.hasPrefix("link_rig_bone_") ? "bone" : "layer",
+                                                "channel":channel,"frame":fields["from"] as? Int ?? scalarFollowFrame]))
         } else { steps.append(("inspect_project",["kind":"scene","page":1])) }
         steps.append(finish)
         return steps
@@ -438,7 +444,7 @@ extension StudioChatTests {
               vm.history.undoStack.count == 3,"reviewed Agent key is a real commit")
         let agentFollow:[String:Any] = ["preset":"link_rig_layer_follow","target":"第一分身",
                                        "switchTo":"做一条动画短片","shape":"opacity"]
-        let followScript = try LiveRigCreationTransport.agentScript("link_rig_layer_follow",agentFollow)
+        let followScript = try LiveRigCreationTransport.agentScript("link_rig_layer_follow",agentFollow,scalarFollowFrame:12)
         LiveRigCreationTransport.agentSteps = followScript
         await vm.sendChat("Agent：" + followTitle + nameAddress + " 不透明度")
         guard let agentReset = vm.pendingStudioReview else {
@@ -454,6 +460,183 @@ extension StudioChatTests {
         check(vm.project == agentKeyed && vm.history.undoStack.count == 3,"Agent layer reset may be cancelled")
         if failures.count == beforeFailures {
             print("PASS reviewed live rig layer channels: \(total-start) checks · composer local + OpenAI + Anthropic + Agent · range, identity, stale, cancel, reopen and undo.")
+        }
+    }
+
+    /// Same-value, authored keys on another axis/frame/replica/source are
+    /// genuine reads, not proof of the requesting instance's scalar edit.
+    @MainActor static func liveRigScalarAgentChat() async throws {
+        typealias Fields = [String:Any]
+        typealias Step = (String,Fields)
+        let start = total, failed = failures.count
+        var scene = Project(name:"引用私有标量回读")
+        scene.duration = 3
+        try scene.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = scene.frameClock, frame = 42, prior = frame-1, angle = 33.0
+        let time = clock.seconds(frame)
+        var root = Layer(name:"狐狸骨架",kind:.group)
+        var arm = Bone(name:"前爪",head:Vec2(0,0),length:23)
+        let otherBone = Bone(name:"后爪",head:Vec2(20,0),length:19)
+        arm.anim.rotation.setKey(time:0,value:3)
+        var paw = Layer(name:"前爪",kind:.vector,parentID:root.id,order:1,boundBoneIDs:[arm.id])
+        let otherLayer = Layer(name:"后爪",kind:.vector,parentID:root.id,order:2,boundBoneIDs:[otherBone.id])
+        paw.anim.rotation.setKey(time:0,value:7)
+        root.childIDs = [paw.id,otherLayer.id]
+        scene.layers = [root,paw,otherLayer]; scene.bones = [arm,otherBone]
+        var clipBone = BoneAnimation(), clipLayer = LayerAnimation()
+        clipBone.rotation.setKey(time:0,value:14,easing:.linear)
+        clipBone.rotation.setKey(time:2,value:66,easing:.linear)
+        clipLayer.rotation.setKey(time:0,value:9,easing:.linear)
+        clipLayer.rotation.setKey(time:2,value:57,easing:.linear)
+        let clip = ActionClip(name:"原稿动作",duration:2,bones:[arm.id:clipBone],layers:[paw.id:clipLayer])
+        try scene.storeAction(clip)
+        try scene.linkAction(clipID:clip.id,name:"表演",start:0,duration:2,weight:0.75)
+        let first = try scene.makeRigReference(to:root.id), second = try scene.makeRigReference(to:root.id)
+        scene.layers[scene.layerIndex(first)!].name = "第一分身"
+        scene.layers[scene.layerIndex(second)!].name = "第二分身"
+        let a = scene.liveRigReferences[0], b = scene.liveRigReferences[1]
+        let firstArm = a.bones[arm.id]!, secondArm = b.bones[arm.id]!
+        let firstPaw = a.layers[paw.id]!, secondPaw = b.layers[paw.id]!
+        let boneKeys:[(UUID,UUID,BoneProperty,Int)] = [
+            (first,arm.id,.rotation,prior),(first,arm.id,.x,frame),
+            (first,otherBone.id,.rotation,frame),(second,arm.id,.rotation,frame)
+        ]
+        for (owner,id,property,f) in boneKeys {
+            try scene.editRigReferenceChannel(owner,sourceBone:id,channel:property,edit:.key(frame:f,value:angle))
+        }
+        let layerKeys:[(UUID,UUID,LayerProperty,Int)] = [
+            (first,paw.id,.rotation,prior),(first,paw.id,.x,frame),
+            (first,otherLayer.id,.rotation,frame),(second,paw.id,.rotation,frame)
+        ]
+        for (owner,id,property,f) in layerKeys {
+            try scene.editRigReferenceLayerChannel(owner,sourceLayer:id,channel:property,edit:.key(frame:f,value:angle))
+        }
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:settings)
+        defer { session.invalidateAndCancel() }
+        let vm = AppModel()
+        vm.project = scene
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        func configure(_ provider:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:provider,session:session)
+        }
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对完成"])
+        let blocked:Step = ("finish_task",["outcome":"blocked","note":"缺少同地址回读"])
+        let generic:Step = ("inspect_project",["kind":"scene","page":1])
+        func run(_ calls:[Step],_ goal:String) async -> StudioReview? {
+            LiveRigCreationTransport.packets=[]
+            LiveRigCreationTransport.agentSteps=calls
+            await vm.sendChat("Agent："+goal)
+            check(LiveRigCreationTransport.agentSteps.isEmpty && LiveRigCreationTransport.packets.count == calls.count &&
+                  LiveRigCreationTransport.packets.allSatisfy { !$0.body.contains("rig-fixture-token") },
+                  "each scalar tool request is used, without key disclosure: "+goal)
+            return vm.pendingStudioReview
+        }
+
+        for kind in ["bone","layer"] {
+            let axialBone = kind == "bone"
+            configure(axialBone ? .openAI : .anthropic)
+            let prefix = axialBone ? "角色引用骨骼" : "角色引用图层"
+            let address = " 《第一分身》 "+(axialBone ? "原骨" : "原层")+"《前爪》"
+            let keyGoal = prefix+"键"+address+" 第42帧 旋转 33"
+            let keyTool = "link_rig_"+kind+"_key", followTool = "link_rig_"+kind+"_follow"
+            let base:Fields = ["target":"第一分身","switchTo":"前爪","shape":"rotation"]
+            var fields = base; fields["preset"] = keyTool; fields["from"] = frame; fields["value"] = angle
+            let keyCalls = try LiveRigCreationTransport.agentScript(keyTool,fields)
+            let exact = keyCalls[keyCalls.count-2].1
+            let prefixCalls = Array(keyCalls.dropLast(2))
+            let original = vm.project, undoStart = vm.history.undoStack.count
+            let stop = await run(prefixCalls+[generic,finish,blocked],keyGoal)
+            let stopTrace = try LiveRigCreationTransport.lastResults()
+            check(stop == nil && vm.project == original && vm.history.undoStack.count == undoStart &&
+                  stopTrace.last?["error"] as? String == "No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.",
+                  kind+" cannot seal if it only inspects project after writing")
+
+            var wrong = [Step]()
+            let substitutions:[(String,Any)] = [
+                ("frame",prior),("channel","x"),("source","后爪"),("instance","第二分身"),("kind",axialBone ? "layer" : "bone")
+            ]
+            for (field,value) in substitutions {
+                var read = exact; read[field] = value
+                wrong += [("inspect_rig_channel",read),finish]
+            }
+            var copied = exact; copied["source"] = axialBone ? firstArm.uuidString : firstPaw.uuidString
+            wrong += [("inspect_rig_channel",copied),finish]
+            guard let keyedReview = await run(prefixCalls+wrong+Array(keyCalls.suffix(2)),keyGoal) else {
+                check(false,"could not review an exact valid "+kind+" witness: "+(vm.chatMessages.last?.text ?? "none"));return
+            }
+            let trace = try LiveRigCreationTransport.lastResults()
+            let receipt = trace.compactMap { $0["verify_with_inspect_rig_channel"] as? Fields }.first
+            let scalarReads = trace.filter { $0["authored_track_matches"] as? Bool == true }
+            check(receipt?["kind"] as? String == kind && receipt?["channel"] as? String == "rotation" &&
+                  receipt?["frame"] as? Int == frame && receipt?["instance"] as? String == "第一分身" &&
+                  receipt?["source"] as? String == "前爪" && scalarReads.count == 6 &&
+                  scalarReads.dropLast().filter({ $0["key_value"] as? Double == angle }).count >= 4 &&
+                  trace.filter({ ($0["error"] as? String)?.contains("No verified completed edit") == true }).count == 6 &&
+                  scalarReads.last?["has_key"] as? Bool == true && scalarReads.last?["time"] as? Double == time &&
+                  scalarReads.last?["key_value"] as? Double == angle && scalarReads.last?["instance_sample"] as? Double == angle &&
+                  scalarReads.last?["source_sample"] as? Double != angle,
+                  kind+" wrong stable rig address cannot satisfy even an exact numeric key; copied ID is not the original")
+            check(vm.project == original && vm.history.undoStack.count == undoStart && keyedReview.initialTime == time,
+                  "verified "+kind+" key still waits for review at the exact fractional frame")
+            vm.finishStudioReview(keyedReview,apply:true)
+            let keyed = vm.project
+            check(keyed == keyedReview.proposed && vm.lastStudioReceipt?.tools == [keyTool] &&
+                  vm.history.undoStack.count == undoStart+1 &&
+                  keyed.bone(arm.id) == original.bone(arm.id) && keyed.bone(secondArm) == original.bone(secondArm) &&
+                  keyed.layer(paw.id) == original.layer(paw.id) && keyed.layer(secondPaw) == original.layer(secondPaw),
+                  "one reviewed "+kind+" transaction leaves source and sibling untouched")
+            let keyFile = FileManager.default.temporaryDirectory.appendingPathComponent("rig-scalar-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:keyFile) }
+            try ProjectPack.save(keyed,audioURL:nil,to:keyFile)
+            let reopened = try ProjectPack.load(Data(contentsOf:keyFile)).0
+            check(reopened == keyed,"reopened "+kind+" archive keeps the full private track and fractional frame")
+
+            configure(.openAI,responses:true)
+            let followGoal = prefix+"恢复跟随"+address+" 旋转"
+            fields=base;fields["preset"] = followTool
+            let followCalls = try LiveRigCreationTransport.agentScript(followTool,fields,scalarFollowFrame:frame)
+            var previous = followCalls[followCalls.count-2].1; previous["frame"] = prior
+            var otherAxis = previous; otherAxis["frame"] = frame; otherAxis["channel"] = "scaleX"
+            let followWrong:[Step] = [generic,finish,("inspect_rig_channel",previous),finish,("inspect_rig_channel",otherAxis),finish]
+            guard let restore = await run(Array(followCalls.dropLast(2))+followWrong+Array(followCalls.suffix(2)),followGoal) else {
+                check(false,"no exact "+kind+" follow review: "+(vm.chatMessages.last?.text ?? "none"));return
+            }
+            let restoredTrace = try LiveRigCreationTransport.lastResults()
+            let last = restoredTrace.last
+            check(restoredTrace.filter({ ($0["error"] as? String)?.contains("No verified completed edit") == true }).count == 3 &&
+                  last?["frame"] as? Int == frame && last?["private_track"] as? Bool == false &&
+                  last?["has_key"] as? Bool == false && last?["key_count"] as? Int == 0 &&
+                  last?["authored_track_matches"] as? Bool == true &&
+                  last?["instance_sample"] as? Double == last?["source_sample"] as? Double &&
+                  vm.project == keyed && vm.history.undoStack.count == undoStart+1,
+                  "restore "+kind+" requires the exact authored channel witness even when another axis already follows")
+            vm.finishStudioReview(restore,apply:true)
+            let inherited = vm.project
+            try ProjectPack.save(inherited,audioURL:nil,to:keyFile)
+            let roundtrip = try ProjectPack.load(Data(contentsOf:keyFile)).0
+            func sourceAndInstance(_ p:Project,_ t:Double) -> (Double?,Double?) {
+                let q = p.evaluatingActions(at:t)
+                if axialBone { return (q.bone(arm.id)?.anim.rotation.value(at:t),q.bone(firstArm)?.anim.rotation.value(at:t)) }
+                return (q.layer(paw.id)?.anim.rotation.value(at:t),q.layer(firstPaw)?.anim.rotation.value(at:t))
+            }
+            check((0..<120).allSatisfy {
+                let pair = sourceAndInstance(roundtrip,clock.seconds($0))
+                return pair.0 != nil && pair.0 == pair.1
+            } && sourceAndInstance(roundtrip,0).0 != sourceAndInstance(roundtrip,time).0 &&
+                roundtrip == inherited && vm.lastStudioReceipt?.tools == [followTool] &&
+                vm.history.undoStack.count == undoStart+2,"reopened "+kind+" follow reinstates live Action clips, not a static copy")
+            vm.undo()
+            check(vm.project == keyed && vm.history.undoStack.count == undoStart+1 && vm.exportRequests.isEmpty,
+                  "one undo restores the single cleared "+kind+" private channel")
+        }
+        if failures.count == failed {
+            print("PASS Agent live-rig scalar witnesses: \(total-start) checks · 240 restored frames · fractional clock · Chat Completions/Messages/Responses · address/value negative controls, review, pack reopen + undo.")
         }
     }
 

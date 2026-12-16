@@ -19,9 +19,9 @@ enum DirectorStage {
         let art = VectorArt(shapes:shapes)
         return Layer(name:name,kind:.vector,order:order,art:art,pivot:art.bounds.center,bounds:art.bounds,bindingMode:.rigid)
     }
-    static func stageLocations(_ locations:[String],cuts:[Range<Int>],in p:inout Project) throws {
+    static func stageLocations(_ locations:[String],cuts:[Range<Int>],cinematic:Bool = false,in p:inout Project) throws {
         guard locations.count == cuts.count, let first = locations.first else { throw DirectionFailure("没有可用的场景。") }
-        if locations.allSatisfy({ $0 == first }) { scenery(first,&p); return }
+        if locations.allSatisfy({ $0 == first }) { scenery(first,&p,cinematic:cinematic); return }
         var installed = Set<String>()
         var back = -900, front = 400
         for name in locations where installed.insert(name).inserted {
@@ -29,7 +29,7 @@ enum DirectorStage {
             var scene = Project()
             scene.duration = p.duration; scene.fps = p.fps
             scene.canvasWidth = p.canvasWidth; scene.canvasHeight = p.canvasHeight
-            scenery(name,&scene)
+            scenery(name,&scene,cinematic:cinematic)
             // The canvas background cannot switch at cuts. Store the sky in
             // each set so gradients also follow the exposure gates.
             if let gradient = scene.backgroundGradient {
@@ -119,7 +119,8 @@ enum DirectorStage {
         }
     }
 
-    static func scenery(_ setting:String,_ p:inout Project) {
+    static func scenery(_ setting:String,_ p:inout Project,cinematic:Bool = false) {
+        if cinematic, setting == "灯塔湾", CinemaLighting.installHarborSet(in:&p) { return }
         if let theme = SceneComposer.themes.first(where:{ $0.name == setting }) {
             if ["rain_night","night_roof"].contains(theme.id), p.canvasWidth == 1920, p.canvasHeight == 1080 {
                 cityStage(theme,in:&p)
@@ -456,7 +457,8 @@ enum DirectorStage {
         p.camera.useTrackCenter = true
         p.markers = []
         if includeScenery {
-            try stageLocations(FilmAgentStory.locations(brief,board:board),cuts:board.cuts(seconds),in:&p)
+            try stageLocations(FilmAgentStory.locations(brief,board:board),cuts:board.cuts(seconds),
+                               cinematic:FilmAgentStory.cinematicSet(brief),in:&p)
         }
         var rigs:[Rig] = []
         for i in sources.indices {
