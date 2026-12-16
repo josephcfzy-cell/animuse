@@ -635,6 +635,20 @@ extension StudioChatTests {
               "Moho inspection rejects file access")
         check(exchangeStage.read(try call("inspect_moho_exchange",["page":4096]))["ok"] as? Bool == false,
               "Moho inspection rejects out-of-range page")
+        for rate in [(24_000,1001),(30_000,1001),(60_000,1001),(25,1)] {
+            var clockProject = native.project
+            try clockProject.setFrameRate(numerator:rate.0,denominator:rate.1)
+            clockProject.duration = clockProject.frameClock.seconds(120)
+            var clockStage = AnimationAgent.Stage(project:clockProject,goal:"检查帧率",at:0)
+            let clockReceipt = clockStage.read(try call("inspect_project",["kind":"scene","page":1]))
+            check(clockReceipt["ok"] as? Bool == true &&
+                  clockReceipt["fps_numerator"] as? Int == rate.0 &&
+                  clockReceipt["fps_denominator"] as? Int == rate.1 &&
+                  clockReceipt["frame_count"] as? Int == 120 &&
+                  clockReceipt["last_frame"] as? Int == 119 &&
+                  clockReceipt["last_timecode"] as? String == clockProject.frameClock.timecode(119),
+                  "Agent scene inspection preserves exact rational clock")
+        }
         let auditGoal = "只读检查：检查工程与 Moho 交换风险"
         var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
         let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])

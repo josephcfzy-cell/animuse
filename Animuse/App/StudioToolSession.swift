@@ -681,7 +681,7 @@ enum AnimationAgent {
         ] as Object]
     }
     static let schemas: [Object] = [
-        schema("inspect_project","Read the CURRENT staged canvas, time and paginated layer or bone names. Inspect again after edits.",
+        schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
         schema("inspect_moho_exchange","Read the current staged document's native Moho exchange preflight by page (1-based): omitted, approximation and limit finding codes and counts. No files, names or source fingerprints. Does not prove compatibility with desktop Moho or verify an edit.",
                ["page":["type":"integer"]]),
@@ -2242,6 +2242,13 @@ enum AnimationAgent {
                     var scene:Object = ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
                             "fps":draft.frameRate,"playhead":at,"layers":draft.layers.count,"bones":draft.bones.count,
                             "actions":draft.actionList.count,"transparent":draft.transparentBackground,"edits":report.items.count]
+                    let clock = draft.frameClock
+                    guard let frames = clock.count(seconds:draft.duration) else { return error("Invalid project frame clock.") }
+                    scene["fps_numerator"] = clock.numerator
+                    scene["fps_denominator"] = clock.denominator
+                    scene["frame_count"] = frames
+                    scene["last_frame"] = frames - 1
+                    scene["last_timecode"] = clock.timecode(frames - 1)
                     if let lens = draft.camera.multiplane {
                         scene["multiplane"] = ["enabled":lens.enabled,"legacy_blur":lens.aperture,
                                                "authored_focus_m":lens.focusDistance(at:at),
