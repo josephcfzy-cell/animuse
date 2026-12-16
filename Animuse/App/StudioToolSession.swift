@@ -664,6 +664,15 @@ extension AppModel {
 enum AnimationAgent {
     // Finite differences on consecutive native stage coordinates. Missing
     // samples break the derivative chain; never bridge inactive frames.
+    static func framingFraction(_ bounds:[Double],width:Double,height:Double,margin:Double) -> Double? {
+        guard bounds.count == 4, bounds.allSatisfy(\.isFinite), [width,height,margin].allSatisfy(\.isFinite), margin >= 0, width > 2*margin, height > 2*margin else { return nil }
+        let w = bounds[2]-bounds[0], h = bounds[3]-bounds[1]
+        guard w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+        let visibleW = max(0,min(bounds[2],width-margin)-max(bounds[0],margin))
+        let visibleH = max(0,min(bounds[3],height-margin)-max(bounds[1],margin))
+        return max(0,min(1,(visibleW/w)*(visibleH/h)))
+    }
+
     static func motionMetrics(_ points: [[Double]?], rate: Double, firstFrame: Int = 0, speedLimit: Double? = nil, accelerationLimit: Double? = nil) -> Object? {
         guard rate.isFinite, rate > 0, points.count <= 120,
               firstFrame >= 0, firstFrame <= Int.max-points.count else { return nil }
@@ -839,6 +848,7 @@ enum AnimationAgent {
     static let schemas: [Object] = [
         schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
+        schema("inspect_layer_framing","Measure a drawable layer's evaluated 2D rest-box proxy against the canvas safe frame over 1–120 consecutive existing frames. Reports inside, clipped, outside, hidden and unavailable counts, first frame of each and worst outside fraction. Margin is in canvas pixels. Not deformed geometry, occlusion, rendered pixels or multiplane projection. Read-only diagnostic, not edit verification.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
         schema("inspect_camera_motion","Measure evaluated camera center and zoom over 3–120 consecutive existing frames. Exact project clock; pan in stage units and log2 zoom in stops. Returns sampled distance, peak speed and acceleration with absolute end frames. No pixel or 3D optical verification, and no edit authorization.",["first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_frame_address","Resolve a zero-based project frame to exact native seconds and SMPTE timecode. Does not move the playhead or verify an edit.",
                ["frame":["type":"integer"]]),
@@ -979,6 +989,7 @@ enum AnimationAgent {
     Before proposing a delivery, use preflight_delivery with the discovered output ID and exact path-free recipe. Use the native resolved frame range, codec and color settings; a successful preflight does not render or authorize delivery, and cannot verify an edit. If blocked, do not claim an output exists.
     Use inspect_geometry before editing numbered shapes, anchors or handles, and after an edit at its actual absolute clip time. Shape -2 lists the existing geometry keys; -1 lists shapes, then request a particular shape to read actual local coordinates. The sample is authored local geometry, not the final skinned or projected image. Distinguish the command index from the point list index. Project inspection returns IDs alongside names for duplicate-name disambiguation. Never use the redacted labels as targets.
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
+    Use inspect_layer_framing before and after camera or subject placement adjustments to detect drawable rest-box proxies leaving an explicit safe frame across exact project frames. Compare the same target, frame window and margin. Hidden and unavailable frames are not verified coverage; the measurement does not establish deformed geometry, occlusion, multiplane projection or rendered pixel composition. This diagnostic cannot seal an edit.
     Use inspect_camera_motion to diagnose abrupt pans and zooms across exact consecutive frames before and after camera adjustments. Compare the numeric peaks at matching frame windows; camera-center and logarithmic zoom rates are not screen-space or 3D optical motion. This diagnostic cannot seal an edit; verify the actual authored camera track or scene separately.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
@@ -1803,7 +1814,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
+                if ["inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -2450,6 +2461,63 @@ enum AnimationAgent {
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
+            case "inspect_layer_framing":
+                let clock = draft.frameClock
+                let width = draft.canvasWidth, height = draft.canvasHeight
+                guard Set(a.keys) == ["target","first_frame","count","safe_margin_px"],
+                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(target,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                      layer.isRenderable, !layer.bounds.isEmpty,
+                      let total = clock.count(seconds:draft.duration), total > 0,
+                      let first = number(a["first_frame"],0...(total-1)),
+                      let count = number(a["count"],1...120), count <= total-first,
+                      let margin = number(a["safe_margin_px"],0...4096),
+                      width.isFinite, height.isFinite, width > 2*Double(margin), height > 2*Double(margin),
+                      let resolved = try? MemberMask.resolve(draft.sortedLayers),
+                      let receiver = resolved.first(where:{ $0.id == layer.id })
+                else { return error("Specify a unique drawable layer, existing frame window (1–120), and valid canvas safe margin.") }
+                var counts = ["inside":0,"clipped":0,"outside":0,"hidden":0,"unavailable":0]
+                var firsts:[String:Int] = [:]
+                var worst:Double? = nil, worstFrame:Int? = nil
+                func record(_ kind:String,_ frame:Int) {
+                    counts[kind,default:0] += 1
+                    if firsts[kind] == nil { firsts[kind] = frame }
+                }
+                let b = layer.bounds, m = Double(margin)
+                let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                let half = Vec2(width/2,height/2)
+                for frame in first..<(first+count) {
+                    let pose = Pose(project:draft,time:clock.seconds(frame))
+                    let opacity = pose.effectiveOpacity(receiver)
+                    guard opacity.isFinite else { record("unavailable",frame); continue }
+                    if opacity <= 0.001 { record("hidden",frame); continue }
+                    let camera = pose.camera
+                    guard pose.depthPlanes == nil, let matrix = pose.layerTransform[layer.id],
+                          (matrix.array+[camera.center.x,camera.center.y,camera.zoom]).allSatisfy(\.isFinite),camera.zoom > 0
+                    else { record("unavailable",frame); continue }
+                    let screen = corners.map { (matrix.apply($0)-camera.center)*max(0.01,camera.zoom)+half }
+                    guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { record("unavailable",frame); continue }
+                    let r = Rect.bounding(points:screen)
+                    guard let fraction = AnimationAgent.framingFraction([r.minX,r.minY,r.maxX,r.maxY],width:width,height:height,margin:m)
+                    else { record("unavailable",frame); continue }
+                    let inside = r.minX >= m && r.minY >= m && r.maxX <= width-m && r.maxY <= height-m
+                    record(inside ? "inside" : fraction == 0 ? "outside" : "clipped",frame)
+                    let loss = 1-fraction
+                    if worst == nil || loss > (worst ?? 0) { worst = loss; worstFrame = frame }
+                }
+                let status = counts["clipped",default:0]+counts["outside",default:0] > 0 ? "outside_safe_frame"
+                    : counts["unavailable",default:0] > 0 || counts["inside",default:0] == 0 ? "insufficient_evidence" : "inside_safe_frame_proxy"
+                var result:Object = ["ok":true,"id":layer.id.uuidString,"first_frame":first,"count":count,
+                                     "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                                     "safe_margin_px":margin,"counts":counts,"first_frames":firsts,
+                                     "status":status,"bounds_kind":"transformed_rest_box_aabb_not_rendered",
+                                     "pixel_verified":false]
+                if let worst,let worstFrame {
+                    result["max_outside_fraction"] = worst
+                    result["worst_frame"] = worstFrame
+                }
+                return result
             case "inspect_camera_motion":
                 let clock = draft.frameClock
                 guard Set(a.keys) == ["first_frame","count"],

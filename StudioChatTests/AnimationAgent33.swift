@@ -757,6 +757,51 @@ extension StudioChatTests {
                   cameraAudit.read(request)["ok"] as? Bool == true &&
                   cameraAudit.draft == cameraProject,"camera scan available in read-only audit")
         }
+        do {
+            var p = Project(name:"Framing audit")
+            p.canvasWidth = 480; p.canvasHeight = 270
+            try p.setFrameRate(numerator:24_000,denominator:1001)
+            let clock = p.frameClock
+            p.duration = clock.seconds(4)
+            p.camera.x.setKey(time:0,value:240)
+            p.camera.y.setKey(time:0,value:135)
+            p.camera.zoom.setKey(time:0,value:1)
+            let bounds = Rect(minX:20,minY:20,maxX:100,maxY:60)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))])
+            var layer = Layer(name:"Actor",kind:.vector,order:0,art:art,pivot:bounds.center,bounds:bounds)
+            for (i,x) in [0.0,400,500,0].enumerated() {
+                layer.anim.x.setKey(time:clock.seconds(i),value:x)
+            }
+            layer.anim.opacity.setKey(time:0,value:1)
+            layer.anim.opacity.setKey(time:clock.seconds(3),value:0)
+            p.layers = [layer]
+            var stage = AnimationAgent.Stage(project:p,goal:"只读检查：构图",at:0)
+            let request = try call("inspect_layer_framing",["target":"Actor","first_frame":0,"count":4,"safe_margin_px":0])
+            let receipt = stage.read(request)
+            _ = try StudioToolSession.Exchange(call:request,output:receipt)
+            check(receipt["ok"] as? Bool == true && receipt["fps_denominator"] as? Int == 1001 &&
+                  receipt["counts"] as? [String:Int] == ["inside":1,"clipped":1,"outside":1,"hidden":1,"unavailable":0] &&
+                  receipt["first_frames"] as? [String:Int] == ["inside":0,"clipped":1,"outside":2,"hidden":3] &&
+                  receipt["worst_frame"] as? Int == 2 && receipt["max_outside_fraction"] as? Double == 1 &&
+                  receipt["pixel_verified"] as? Bool == false,"framing scan separates visible proxy states at exact frames")
+            check(AnimationAgent.inspectionNames.contains("inspect_layer_framing") &&
+                  !stage.observed && !stage.checkedAfterEdit && stage.draft == p,
+                  "framing scan remains read-only and cannot verify an edit")
+            for args:[String:Any] in [
+                ["target":"Actor","first_frame":0,"count":5,"safe_margin_px":0],
+                ["target":"Actor","first_frame":true,"count":1,"safe_margin_px":0],
+                ["target":"Actor","first_frame":0,"count":1,"safe_margin_px":135],
+                ["target":"missing","first_frame":0,"count":1,"safe_margin_px":0],
+                ["target":"Actor","first_frame":0,"count":1,"safe_margin_px":0,"file":"external"]
+            ] {
+                check(stage.read(try call("inspect_layer_framing",args))["ok"] as? Bool == false,
+                      "framing scan rejects invalid or external input")
+            }
+            check(AnimationAgent.framingFraction([420,20,500,60],width:480,height:270,margin:0) == 0.75 &&
+                  abs((AnimationAgent.framingFraction([0,0,100,100],width:480,height:270,margin:10) ?? 0)-0.81) < 1e-12 &&
+                  AnimationAgent.framingFraction([0,0,0,10],width:480,height:270,margin:0) == nil,
+                  "safe-frame fraction uses intersection of canvas-space AABBs")
+        }
         let metrics = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2)
         check(metrics?["distance"] as? Double == 3 && metrics?["max_speed"] as? Double == 4 &&
               metrics?["max_acceleration"] as? Double == 4,"native motion finite differences")
