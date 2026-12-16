@@ -36,6 +36,7 @@ extension StudioChatTests {
           {"preset":"shape_outline","target":"墨迹","from":1,"shape":"color","color":"#E07218BA","size":0}
         ]}
         """#),
+        ("fill","调整填色 墨迹 形状0 #DA7139E6",##"[{"preset":"shape_fill","target":"墨迹","from":0,"color":"#DA7139E6"}]"##),
         ("depth","图层左影深度设为6米；图层右影深度设为6米；图层右眼深度设为18米；图层笑眼深度设为18米；调整层序 左影 置顶",#"""
         {"actions":[
           {"preset":"plane_depth","target":"左影","value":6},{"preset":"plane_depth","target":"右影","value":6},
@@ -99,6 +100,9 @@ extension StudioChatTests {
         let payload = String(decoding:body,as:UTF8.self)
         guard ["guide_sampling","shape_outline:","gait_bake:","lip_patch:","vector_magnet:","frame_rate:","project_frame_rate="].allSatisfy(payload.contains),
               !payload.contains("SECRET_STAGED") else { return "[]" }
+        if job.id == "fill" {
+            guard payload.contains("shape_fill:"),payload.contains("Preserve stroke, shared width") else { return "[]" }
+        }
         if job.id == "inkMorph" || job.id == "inkWeld" {
             guard payload.contains("vector_morph:"), payload.contains("vector_weld:") else { return "[]" }
         }
@@ -128,7 +132,7 @@ extension StudioChatTests {
         let sheets:[(String,Project,[String])] = [
             ("D03-D06",blank,["inkRig","inkMotion","inkMorph","inkWeld","inkKnot"]),
             ("D06-Junction",blank,["branchDraw","branchLink","branchMove","branchHide","branchFree","branchSolo"]),
-            ("D01-D02-D14",blank,["inkDraw","inkEdit","inkKey","inkRestore","outline"]),
+            ("D01-D02-D14",blank,["inkDraw","inkEdit","inkKey","inkRestore","outline","fill"]),
             ("S02-S03",try audioFixture(),["clock","voice","retake"]),
             ("R23-walk",try gaitFixture(),["walk"]),
             ("R23-run",try gaitFixture(),["run"]),
@@ -268,11 +272,11 @@ extension StudioChatTests {
             let proof = StudioInk.readback(l,at:1)
             if id == "inkKnot" { check(proof.contains("1C 95,100"),"reopened weld is directly editable") }
             return proof
-        case "inkDraw","inkEdit","inkKey","inkRestore","outline":
+        case "inkDraw","inkEdit","inkKey","inkRestore","outline","fill":
             guard let layer = StudioActions.exactLayer("墨迹",in:p), let art = layer.art, art.shapes.count == 2 else { check(false,"missing native ink"); return "" }
             check(art.pointTopology == ["MCCCCZ","MLL"],id + " preserves path topology after edits")
             if id == "inkEdit" { check(art != previous.layers.first?.art,"controls actually changed") }
-            if id == "inkKey" || id == "inkRestore" || id == "outline" {
+            if id == "inkKey" || id == "inkRestore" || id == "outline" || id == "fill" {
                 let times:[Double] = id == "inkKey" ? [0,1] : [0,1,2]
                 check(layer.pointAnimation?.keys.map(\.time) == times,"point keys \(id)")
                 for t in times {
@@ -285,6 +289,14 @@ extension StudioChatTests {
                 check(art.shapes[0].strokeHex == "#2271AC" && art.shapes[0].strokeWidth == 2 && art.shapes[0].fillHex == "#9DDCCD","first contour stroke-only")
                 check(art.shapes[1].strokeHex == "#E07218BA" && art.shapes[1].strokeWidth == 3 && text.contains("#E07218BA"),"independent stroke width and RGBA")
                 check(layer.pointAnimation == previous.layers.first?.pointAnimation,"no topology or animation changes")
+            }
+            if id == "fill", let index = previous.layerIndex(layer.id) {
+                var onlyFill = previous
+                onlyFill.layers[index].art!.shapes[0].fillHex = "#DA7139E6"
+                check(p == onlyFill && art.shapes[0].fillHex == "#DA7139E6"
+                      && previous.layers[index].art?.shapes[0].fillHex == "#9DDCCD",
+                      "shape_fill changes only the exact closed shape, preserving stroke/pressure, paths and keys")
+                return text + "\n形状 0 纯色 #DA7139E6"
             }
             return text
         case "clock":

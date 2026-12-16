@@ -14,6 +14,7 @@ extension StudioChatTests {
         try await selectedOutlineInChat(course:course,scratch:scratch)
         try await repeatedOutlineInChat(source:scratch.appendingPathComponent("Private-Moho-SelectedWidth-Chat.moho"),scratch:scratch)
         try await isolatedStrokeInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
+        try await localSolidFillInChat(source:course.appendingPathComponent("Kusi.moho"),scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
@@ -354,6 +355,64 @@ extension StudioChatTests {
         check(vm.project == original && !vm.history.canUndo,"Kusi color: single undo")
         try await selectedOutlineAgent(original:original,expected:expected,source:source,scratch:scratch,colored:true)
         if failures.count == first { print("PASS Kusi local stroke color: native inspector, local chat and three Agent protocols, no shared width or pressure change") }
+    }
+
+
+    @MainActor static func localSolidFillInChat(source:URL,scratch:URL) async throws {
+        let first = failures.count
+        let original = try MohoExchange.load(source).project
+        guard let nose = StudioActions.exactLayer("nose",in:original), let drawing = nose.art?.shapes.first,
+              let width = drawing.styleLinks?.width, drawing.fillHex == "#A56957", drawing.ink?.stops.count == 3,
+              VectorSolidFillEdit.eligible(drawing) else { check(false,"Kusi solid-fill fixture missing"); return }
+        let color = "#A56900"
+        let native = AppModel(); native.project = original
+        let epoch = native.documentEpoch, revision = native.revision
+        try native.editVectorSolidFill(layer:nose.id,shape:0,colorHex:color,epoch:epoch,revision:revision)
+        let expected = native.project
+        var known = drawing; known.fillHex = color
+        check(expected.layer(nose.id)?.art?.shapes[0] == known &&
+              StyleBook.counts(in:expected)[width] == 48 && native.history.undoStack.count == 1,
+              "Kusi fill: manual inspector changes only existing fill")
+        do {
+            try native.editVectorSolidFill(layer:nose.id,shape:0,colorHex:"#FFFF55",epoch:epoch,revision:revision)
+            check(false,"Kusi fill: stale inspector was allowed")
+        } catch VectorSolidFillEdit.Failure.stale {}
+        check(native.project == expected,"Kusi fill: stale inspector never changes drawing")
+        native.undo()
+        check(native.project == original && !native.history.canUndo,"Kusi fill: manual undo")
+        let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+        for bad in ["调整填色 nose 形状0 #FFFFFF00","调整填色 nose 形状44 #A56900"] {
+            await vm.sendChat(bad)
+            check(vm.project == original && !vm.history.canUndo && vm.pendingStudioReview == nil && vm.lookupCount == 0,
+                  "Kusi fill: empty alpha or unavailable shape blocked locally")
+        }
+        let prompt = "调整填色 nose 形状0 #A56900"
+        for apply in [false,true] {
+            await vm.sendChat(prompt)
+            guard let review = vm.pendingStudioReview else {
+                check(false,"Kusi fill: review missing \(vm.chatMessages.map(\.text))"); return
+            }
+            check(vm.project == original && !vm.history.canUndo && vm.lookupCount == 0 &&
+                  review.plan.actions.map(\.preset) == ["shape_fill"] && review.proposed == expected &&
+                  review.summary.first?.contains("只改填色") == true,"Kusi fill: scoped local review")
+            vm.finishStudioReview(review,apply:apply)
+            check(vm.project == (apply ? expected : original) && vm.history.undoStack.count == (apply ? 1 : 0) &&
+                  vm.exportRequests.isEmpty && vm.imported.isEmpty,"Kusi fill: one atomic cancellation/approval")
+        }
+        let packed = scratch.appendingPathComponent("Private-Moho-SolidFill-Chat.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:nil,to:packed)
+        let reopened = try ProjectPack.load(Data(contentsOf:packed)).0
+        check(reopened == expected,"Kusi fill: private pack reopens with the same width/pressure")
+        let overlay = try MohoOverlay.preview(reopened,original:source)
+        check(overlay.receipt.changedValues == 2 && overlay.output.preview.project.layer(nose.id)?.art?.shapes[0] == known,
+              "Kusi fill: raw flag and blue component, no other effective changes")
+        try overlay.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-SolidFill-Chat.moho"))
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,"Kusi fill: exact one-step undo")
+        try await solidFillAgent(original:original,expected:expected,nose:nose,source:source,scratch:scratch)
+        if failures.count == first {
+            print("PASS Kusi solid fill user paths: native inspector, exact chat and three Agent protocols, scoped color/ink inspection, pack and one-step undo")
+        }
     }
 
     /// Keep the existing exact command grammars. The model stages project

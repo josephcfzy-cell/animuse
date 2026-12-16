@@ -45,6 +45,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try localWidthChecks(source:src,project:p,styleID:styleID)
     try selectedMohoWidthChecks(source:src,project:p,styleID:styleID)
     try isolatedMohoStrokeChecks(source:src,project:p,styleID:styleID)
+    try localSolidMohoFillChecks(source:src,cans:root.appendingPathComponent("Cans.moho"))
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -561,4 +562,135 @@ func isolatedMohoStrokeChecks(source:URL,project p:Project,styleID:UUID) throws 
         rejected { _ = try MohoOverlay.preview(bad,original:altered) }
     }
     print("PASS Kusi stroke override: black→red; active shared width and 3 pressure widths retained; source color owner, second selector and color tracks rejected")
+}
+
+
+// Actual default-false swatches from two official v1041 course drawings:
+// Kusi has a width-only UUID; Cans has no applied style on this shape.
+func localSolidMohoFillChecks(source:URL,cans:URL) throws {
+    let before = try MohoExchange.readSource(source)
+    let p = try MohoExchange.load(source).project
+    let n = p.layers.firstIndex(where:{ $0.name == "nose" })!
+    let target = p.layers[n].id
+    let sh = p.layers[n].art!.shapes[0]
+    guard let widthID = sh.styleLinks?.width, sh.ink?.stops.count == 3,
+          sh.fillHex == "#A56957", VectorSolidFillEdit.eligible(sh),
+          StyleBook.counts(in:p)[widthID] == 48 else { fatalError("Kusi fill fixture drifted") }
+    let fill = "#A56900"
+    var q = p
+    try VectorSolidFillEdit.apply(layer:target,shape:0,colorHex:fill,in:&q)
+    var wanted = sh
+    wanted.fillHex = fill
+    check(q.layers[n].art?.shapes[0] == wanted && q.layers[n].bounds == p.layers[n].bounds
+          && q.sharedStyles == p.sharedStyles && StyleBook.counts(in:q)[widthID] == 48)
+    var elsewhere = q
+    elsewhere.layers[n] = p.layers[n]
+    check(elsewhere == p)
+    let saved = work.appendingPathComponent("Private-Moho-SolidFill.animuse-pack")
+    try ProjectPack.save(q,audioURL:nil,to:saved)
+    let stored = try ProjectPack.load(Data(contentsOf:saved)).0
+    check(stored == q)
+    let overlay = try MohoOverlay.preview(stored,original:source)
+    check(overlay.receipt.changedValues == 2 && overlay.receipt.changes.count == 1
+          && overlay.receipt.changes[0].contains("本地静态填色"))
+    let copy = work.appendingPathComponent("Private-Moho-SolidFill.moho")
+    try overlay.output.bytes.write(to:copy)
+    try JSONEncoder().encode(overlay.receipt).write(to:work.appendingPathComponent("Private-Moho-SolidFill.json"))
+    let read = try MohoExchange.load(copy).project
+    check(read.layers[n].art?.shapes[0] == wanted && read.sharedStyles == p.sharedStyles)
+    let unchanged = try MohoExchange.readSource(source)
+    check(unchanged == before)
+    if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+        try saveHTML(p,"Private-Moho-SolidFillSource")
+        try saveHTML(q,"Private-Moho-SolidFillTarget")
+        try saveHTML(read,"Private-Moho-SolidFillReadback")
+    }
+
+    var twice = read
+    try VectorSolidFillEdit.apply(layer:target,shape:0,colorHex:"#A569FF",in:&twice)
+    let repeated = try MohoOverlay.preview(twice,original:copy)
+    check(repeated.receipt.changedValues == 1)
+    try repeated.output.bytes.write(to:work.appendingPathComponent("Private-Moho-SolidFill-Reedit.moho"))
+
+    var both = q
+    let report = try StyleBook.apply(.update(widthID,StyleValues(width:6.75)),in:&both)
+    check(report.changed == 48)
+    let bothProof = try MohoOverlay.preview(both,original:source)
+    check(bothProof.receipt.changedValues == 3)
+    let combined = bothProof.output.preview.project.layer(target)!.art!.shapes[0]
+    check(combined.fillHex == fill && combined.strokeHex == sh.strokeHex &&
+          combined.styleLinks?.width == widthID && combined.ink?.stops.count == 3)
+    near(combined.strokeWidth,6.75)
+    try bothProof.output.bytes.write(to:work.appendingPathComponent("Private-Moho-SolidFill-AndWidth.moho"))
+
+    var plain = try MohoExchange.load(cans).project
+    let can = plain.layers.first(where:{ $0.name == "can6" })!
+    check(can.art?.shapes.first?.fillHex == "#E65656" && can.art?.shapes.first?.styleLinks == nil)
+    try VectorSolidFillEdit.apply(layer:can.id,shape:0,colorHex:"#005656",in:&plain)
+    let plainProof = try MohoOverlay.preview(plain,original:cans)
+    check(plainProof.receipt.changedValues == 2)
+    try plainProof.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Cans-SolidFill.moho"))
+
+    for invalid in ["#A56957FF","#FFFFFF00"] {
+        var frozen = p
+        rejected { try VectorSolidFillEdit.apply(layer:target,shape:0,colorHex:invalid,in:&frozen) }
+        check(frozen == p)
+    }
+    var ramp = p
+    ramp.layers[n].art!.shapes[0].gradient = MohoReader.uniformPaint(sh.fillHex)
+    let rampStart = ramp
+    rejected { try VectorSolidFillEdit.apply(layer:target,shape:0,colorHex:fill,in:&ramp) }
+    check(ramp == rampStart)
+    var displaced = q
+    displaced.layers[n].art!.shapes[0].ink!.stops[0].width += 0.2
+    rejected { _ = try MohoOverlay.preview(displaced,original:source) }
+
+    typealias Raw = MohoExchange.Object
+    func editLayer(_ rows:[Raw],_ modify:(inout Raw)->Void) -> [Raw] {
+        rows.map { input in
+            var row = input
+            if (row["uuid"] as? String).flatMap(UUID.init(uuidString:)) == target, var mesh = row["mesh"] as? Raw {
+                var shapes = mesh["shapes"] as! [Raw]
+                modify(&shapes[0]); mesh["shapes"] = shapes; row["mesh"] = mesh
+            } else if let children = row["layers"] as? [Raw] {
+                row["layers"] = editLayer(children,modify)
+            }
+            return row
+        }
+    }
+    for variant in 0...5 {
+        var raw = try MohoExchange.prepared(before).1
+        if variant == 0 {
+            var styles = raw["styles"] as! [Raw]
+            styles[0]["define_fill_color"] = true
+            raw["styles"] = styles
+        } else {
+            raw["layers"] = editLayer(raw["layers"] as! [Raw]) { shape in
+                switch variant {
+                case 1: shape["inherited_style2_name"] = "Unwitnessed second style"
+                case 2: shape["fill_allowed"] = false
+                case 3: shape["combo_mode"] = 1
+                default:
+                    var style = shape["style"] as! Raw
+                    if variant == 4 {
+                        // Import can simplify an equal first-frame key, but it is not static native truth.
+                        var paint = style["fill_color"] as! Raw
+                        let values = paint["val"] as! [Raw], modes = paint["interp"] as! [Raw]
+                        paint["when"] = [0,1]; paint["val"] = values + values; paint["interp"] = modes + modes
+                        style["fill_color"] = paint
+                    } else {
+                        style["fill_effect"] = "Unwitnessed effect"
+                    }
+                    shape["style"] = style
+                }
+            }
+        }
+        let file = work.appendingPathComponent("Private-Moho-SolidFill-Refused-\(variant).moho")
+        try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw)).write(to:file)
+        var invalid = try MohoExchange.load(file).project
+        try VectorSolidFillEdit.apply(layer:target,shape:0,colorHex:fill,in:&invalid)
+        do { _ = try MohoOverlay.preview(invalid,original:file); fatalError("unproven solid fill source variant \(variant) was written") }
+        catch MohoOverlay.Failure.dependency {}
+    }
+    print("PASS official Kusi/Cans local fill: first override two fields, re-edit one, width batch three; invalid owners/effects/tracks/flags refused")
 }

@@ -292,6 +292,12 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_J_CUT_ONLY"] == "1" {
+            try await dialogueOverlapChecks()
+            print("PASS J cuts: \(checks) checks")
+            return
+        }
+        try await dialogueOverlapChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_ACTION_MATCH_ONLY"] == "1" {
             try await actionMatchChecks()
             print("PASS Action match: \(checks) checks")

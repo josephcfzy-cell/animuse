@@ -28,6 +28,8 @@
 
 只换某个轮廓的颜色时，保留它的共享线宽。例如 Kusi 中发「调整轮廓 nose 形状0 描边#FF0000 宽保留」，或在「编辑形状描边」只改颜色。与原描边同色的压感节点随色样换色，压力宽度、填色、控制点和 Line1 链接不变。原件只有一个提供线宽但不提供描边色的 UUID 样式、且本地色样为静态单键时，保留式回写可单独写入本地描边色。不是任意继承色、笔刷、双色压力、动画线色或多槽样式的互转。
 
+只换已有纯色填充时，在「渐变与共享样式」里选目标形状、点「应用纯色」，或发「调整填色 nose 形状0 #A56900」。描边、压力、共享线宽、点位和其他形状不变。Kusi 的 Line1 只管线宽，Cans 的 can6 形状 0 没有继承样式，两者都可核对原有静态色样后写回。已有点色、渐变、液态、联动区域、关闭填色、未知来源样式或原生效果不通过这条路径；不创建填充区域。
+
 依据：[官方可变线宽教程](https://www.lostmarble.com/manual/13.5/Moho%20Tutorial%20Manual.pdf#page=68)、[官方样式窗口说明](https://www.lostmarble.com/moho/manual/stylewnd.html)与[公开课程](https://moho.lostmarble.com/products/learning-moho-from-beginner-to-expert-free-course)随附的固定散列 `Kusi.moho`。字段由实际工程验证，并非厂商承诺的稳定文件 API。
 
 ## 星潮 Helio：路径、变色与局部线条
@@ -72,6 +74,8 @@ MOHO_COURSE_FIXTURES=/path/to/new-fixture-dir bash MohoExchangeTests/run.sh
 ## 切换组、逐帧画稿与口型表
 
 在「Moho 工程交换」→「口型与画格切换表 · .dat」里选一条本地切换轨。先预览，再确认替换该轨，支持一次撤销。**只导出帧号和子层名称**，不传录音、演员身份或画稿；子层名本身也可能包含个人信息。这个入口和工程交换都不向 AI 开放文件路径或传感器。
+
+如果只想对指定演员干声的一段应用表，在对话单独附上 .dat，选定片段与源帧率，再核对并确认。见 [短片制作](STORY-PRODUCTION.md#通过对话附送-moho--papagayo-的切换表)；对话不会替换整条轨，也不接收文件路径。
 
 采用 [Lost Marble 官方 MohoSwitch1 文本格式](https://www.lostmarble.com/moho/manual/switch_layers.html)。第 1 帧对应本地第 0 帧；帧率按打开的工程，不做自动重定时。例：
 

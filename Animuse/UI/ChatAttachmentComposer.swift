@@ -192,6 +192,7 @@ struct ChatAttachmentStrip: View {
     }
 
     private var hint: String {
+        if draft.items.first?.kind == .switchTable { return "附一张 .dat 后，可发送「导入口型切换表 口型层名｜片段 UUID｜源帧率 24/1｜到干声末」。先预演，不上传原件。" }
         if draft.items.contains(where:{ $0.role == .voice }) {
             return "仅当前工程：从第 1 帧同步所选人声口型，可撤销。" + (vm.autoSyncCloud ? "工程会同步至 iCloud。" : "")
         }
@@ -221,6 +222,7 @@ struct ChatAttachmentStrip: View {
         case .sequence: return "square.stack.3d.up"
         case .audio: return "waveform"
         case .obj: return "cube"
+        case .switchTable: return "list.bullet.rectangle"
         case .moho,.project,.pack: return "doc"
         default: return "photo"
         }

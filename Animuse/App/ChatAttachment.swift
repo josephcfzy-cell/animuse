@@ -4,10 +4,10 @@ import Foundation
 /// or provider filenames survive the selection. Not Codable or a planner tool.
 struct ChatAttachment: Identifiable {
     enum Issue: LocalizedError {
-        case unsupported, limit, sequence, audio, voice, reference, document, roles, ambiguous, changed, decode, preview, busy, combined, plateCuts
+        case unsupported, limit, sequence, audio, voice, reference, document, roles, ambiguous, changed, decode, preview, busy, combined, plateCuts, switchTable
         var errorDescription: String? {
             switch self {
-            case .unsupported: return "支持照片、视频、音频、SVG、PSD、EXR、OBJ、Moho 和 Animuse 工程。"
+            case .unsupported: return "支持照片、视频、音频、SVG、PSD、EXR、OBJ、口型切换表 .dat、Moho 和 Animuse 工程。"
             case .limit: return "每条消息最多 6 个附件、合计 128 MiB。请缩小或拆分后重试。"
             case .sequence: return "请选择最多 120 张同方向、同尺寸的静态图片作为序列，并使用不同的文件名。"
             case .audio: return "声音超出混音限制或无法解码，请检查音频、工程长度及本地音源。"
@@ -21,6 +21,7 @@ struct ChatAttachment: Identifiable {
             case .preview: return "附件和预演指令不会直接改动画布。请说明要预演的短片，或单独发送附件。"
             case .busy: return "还有制作、录制或导出任务进行中。附件已保留。"
             case .combined: return "暂不支持直接用这个附件制作短片，请先单独发送到画布。"
+            case .switchTable: return "口型切换表 .dat 请单独附在一条消息里，不要混入其它素材。"
             case .plateCuts: return "背景素材多于分镜，无法按镜头完整分配。请减少背景素材，或要求更多镜头后重试。"
             }
         }
@@ -28,6 +29,7 @@ struct ChatAttachment: Identifiable {
 
     enum Kind: String {
         case photo = "图片", movie = "视频", sequence = "序列", audio = "音频"
+        case switchTable = "口型表 .dat"
         case psd = "PSD", svg = "SVG", exr = "EXR", obj = "OBJ", moho = "Moho", project = "工程", pack = "工程包"
 
         init(suffix: String) throws {
@@ -35,6 +37,7 @@ struct ChatAttachment: Identifiable {
             case "png","jpg","jpeg","jpe","heic","heif","avif","tiff","tif","webp","gif","bmp": self = .photo
             case "mp4","mov","m4v": self = .movie
             case "wav","aiff","aif","m4a","mp3","aac","caf","flac","alac": self = .audio
+            case "dat": self = .switchTable
             case "psd": self = .psd
             case "svg": self = .svg
             case "exr": self = .exr
@@ -51,7 +54,7 @@ struct ChatAttachment: Identifiable {
             switch self {
             case .photo, .moho: return 32 * 1_048_576
             case .psd, .sequence: return 96 * 1_048_576
-            case .svg: return 1_048_576
+            case .svg, .switchTable: return 1_048_576
             case .obj: return 2 * 1_048_576
             default: return MediaIdentity.byteLimit
             }
@@ -62,11 +65,12 @@ struct ChatAttachment: Identifiable {
             case .psd, .svg: return .actor
             case .audio: return .sound
             case .obj: return .mesh
+            case .switchTable: return .timing
             case .project, .moho, .pack: return .open
             }
         }
     }
-    enum Role: String { case actor = "角色", background = "背景", sound = "混音", voice = "同步口型", open = "打开副本", mesh = "网格" }
+    enum Role: String { case actor = "角色", background = "背景", sound = "混音", voice = "同步口型", open = "打开副本", mesh = "网格", timing = "本机预演" }
 
     let id = UUID()
     let kind: Kind
@@ -93,6 +97,7 @@ struct ChatAttachment: Identifiable {
 
     static func validate(_ items: [Self]) throws {
         guard (1...maximum).contains(items.count), items.reduce(0,{ $0+$1.byteCount }) <= MediaIdentity.byteLimit else { throw Issue.limit }
+        guard !items.contains(where: { $0.kind == .switchTable }) || items.count == 1 else { throw Issue.switchTable }
         guard !items.contains(where: { $0.kind.document }) || items.count == 1 else { throw Issue.document }
         guard items.filter({ $0.role == .voice }).count <= 1 else { throw Issue.voice }
         guard items.allSatisfy({ $0.role == $0.kind.initial || ($0.kind == .photo && $0.role == .actor) ||

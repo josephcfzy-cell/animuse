@@ -84,6 +84,7 @@ struct StudioDeviceBrief {
         ("设定帧率 采样率 fps 帧率 分数帧率", "frame_rate"),
         ("图层效果键 图层发光 图层阴影 图层模糊 图层描边 layerfx", "layer_fx"),
         ("调整轮廓 轮廓线 改描边", "shape_outline"),
+        ("调整填色 纯色填充 shape_fill", "shape_fill"),
         ("轮廓补间 轮廓匹配 形状补间 vector_morph", "vector_morph"),
         ("焊接笔画 笔画焊接 vector_weld", "vector_weld"),
         ("联动锚点 解除锚点联动 锚点显隐 隐藏锚点 显示锚点 共享锚点", "vector_junction vector_release vector_visibility"),

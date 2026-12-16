@@ -1018,7 +1018,7 @@ enum AnimationAgent {
                 checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
                         verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
-                        verifiesLatestShutter(call,output:output)))
+                        verifiesLatestPupilGrowth(call,output:output) && verifiesLatestShutter(call,output:output)))
             }
             return output
         }
@@ -1057,6 +1057,33 @@ enum AnimationAgent {
             guard let angle = output["local_rotation"] as? Double else { return false }
             return dial["key_degrees"] as? Double == last.rotate &&
                    dial["key_ease"] as? String == last.ease && abs(angle-last.rotate) <= 1e-6
+        }
+
+        private func isPupilGrowth(_ action:ActionSpec) -> Bool {
+            action.preset == "mask_stack" && action.text.contains(":expand")
+        }
+
+        private var latestPupilGrowth:ActionSpec? {
+            guard CompositeMaskGraph.usesSampledPupil(original), let a = plan.actions.last,
+                  isPupilGrowth(a) else { return nil }
+            return a
+        }
+
+        private func verifiesLatestPupilGrowth(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let action = latestPupilGrowth else { return true }
+            guard call.name == "inspect_mask_stack", output["time"] as? Double == at, output["page"] as? Int == 1,
+                  let target = StudioActions.exactLayer(action.target,in:draft),
+                  output["layer"] as? String == target.id.uuidString, output["authored_total"] as? Int == 1,
+                  let args = StudioDynamics.Arguments(.mask,action), let matte = args.mattes.first,
+                  let source = StudioActions.exactLayer(matte.name,in:draft),
+                  let rows = output["items"] as? [Object], rows.count == 1, let row = rows.first,
+                  let halo = output["pupil_expansion_canvas_px"] as? Int, halo > 0
+            else { return false }
+            return row["source_id"] as? String == source.id.uuidString &&
+                   row["operation"] as? String == matte.operation.rawValue &&
+                   row["opacity"] as? Double == matte.opacity && row["inverted"] as? Bool == matte.inverted &&
+                   row["expand_pixel"] as? Bool == true && row["composited"] as? Bool == true &&
+                   output["pupil_expansion_taps"] as? Int == 9
         }
 
         private var latestPupilOrder:ActionSpec? {
@@ -1340,6 +1367,8 @@ enum AnimationAgent {
                         "per_eye_projection":graph.usesProjectedMattes && draft.camera.multiplane?.stereo != nil,
                         "per_sample_projection":graph.usesProjectedMattes && draft.camera.exposure?.active == true,
                         "per_pupil_projection":CompositeMaskGraph.usesSampledPupil(draft),
+                        "pupil_expansion_canvas_px":graph.pupilExpansion().depth,
+                        "pupil_expansion_taps":graph.pupilExpansion().depth > 0 ? 9 : 0,
                         "gaussian_after_clip":graph.usesGaussianMatte && (pose.depthPlanes?.resolvedLens.aperture ?? 0) > 0,
                         "space":"matte_expression_not_pixel_coverage","items":rows]
             case "inspect_vector_pose":
@@ -2044,6 +2073,7 @@ enum AnimationAgent {
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
+                     latestPupilGrowth == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -2077,6 +2107,14 @@ enum AnimationAgent {
             }
             let checked:PlanSpec
             if CompositeMaskGraph.usesSampledPupil(original),
+               isPupilGrowth(parsed.actions[0]) || StudioPhrases.plan(goal)?.actions.contains(where:isPupilGrowth) == true {
+                guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                      exact.actions == parsed.actions, isPupilGrowth(parsed.actions[0]),
+                      let flags = StudioDynamics.Arguments(.mask,parsed.actions[0])?.mattes,
+                      flags.count == 1, flags[0].expandPixel, flags[0].composited
+                else { return nil }
+                checked = parsed
+            } else if CompositeMaskGraph.usesSampledPupil(original),
                StudioActions.isPlaneOrder(parsed.actions[0]) ||
                 StudioPhrases.plan(goal)?.actions.contains(where:StudioActions.isPlaneOrder) == true {
                 guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
@@ -2268,6 +2306,9 @@ enum AnimationAgent {
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
+            if latestPupilGrowth != nil {
+                receipt["verify_with_inspect_mask_stack"] = ["target":action.target,"time":at,"page":1] as Object
+            }
             if latestPupilOrder != nil {
                 if action.target.isEmpty {
                     receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]

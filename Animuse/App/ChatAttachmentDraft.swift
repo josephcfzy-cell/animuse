@@ -151,6 +151,22 @@ final class ChatAttachmentDraft: ObservableObject {
         let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         let info = StudioReview.request(text)
         let kind = items[0].kind
+        if kind == .switchTable {
+            // Own the exact picker bytes; never route the table as scenery,
+            // send its contents to a model, or add it to the task transcript.
+            guard continuing == nil, allowExternalAudio == nil, items.count == 1,
+                  let bytes = items[0].inputs.first?.bytes else { return true }
+            do {
+                try vm.stageConversationSwitchTable(info.prompt,bytes:bytes)
+                enter(vm,"")
+                reset()
+            } catch { vm.showToast(error.localizedDescription,error:true) }
+            return true
+        }
+        if info.prompt.contains("导入口型切换表") {
+            vm.showToast(ChatAttachment.Issue.switchTable.localizedDescription,error:true)
+            return true
+        }
         let preview = info.preview || DirectorRequest.requestsPreviewOnly(info.prompt)
         let film = Self.filmRequest(info.prompt,preview:preview)
         let filmPrompt = DirectorRequest.agentFilmBrief(info.prompt) ?? info.prompt

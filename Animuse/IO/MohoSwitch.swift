@@ -19,8 +19,8 @@ enum MohoSwitch {
         }
     }
 
-    static let maxBytes = 1_048_576
-    static let maxKeys = 4_000
+    static let maxBytes = MohoSwitchData.maxBytes
+    static let maxKeys = MohoSwitchData.maxRows
     struct Entry: Equatable {
         let frame: Int
         let name: String
@@ -38,11 +38,7 @@ enum MohoSwitch {
         }
     }
 
-    static func validName(_ s: String) -> Bool {
-        !s.isEmpty && s.count <= 128 && s.utf8.count <= 512 &&
-        s == s.trimmingCharacters(in: .whitespacesAndNewlines) &&
-        s.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
-    }
+    static func validName(_ s: String) -> Bool { MohoSwitchData.validName(s) }
 
     static func index(_ names: [String]) throws -> [String: Int] {
         guard !names.isEmpty, names.count <= 1_024 else { throw Failure.limit }
@@ -142,22 +138,11 @@ enum MohoSwitch {
     static func preview(_ data: Data, in p: Project, target id: UUID) throws -> Preview {
         guard data.count <= maxBytes else { throw Failure.limit }
         let (i, names, end) = try target(p, id)
-        guard var text = String(data: data, encoding: .utf8) else { throw Failure.syntax }
-        if text.first == "\u{feff}" { text.removeFirst() }
-        // Normalize CRLF first; Swift treats CRLF as a single Character.
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n")
-        guard lines.first == "MohoSwitch1", lines.count > 1 else { throw Failure.syntax }
-        guard lines.count <= maxKeys + 1 else { throw Failure.limit }
-        var rows = [Entry]()
-        for line in lines.dropFirst() {
-            let fields = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
-            guard fields.count == 2, fields[0].utf8.allSatisfy({ (48...57).contains($0) }),
-                  let frame = Int(fields[0]) else { throw Failure.syntax }
-            let name = fields[1].trimmingCharacters(in: .whitespaces)
-            guard validName(name) else { throw Failure.syntax }
-            guard frame > (rows.last?.frame ?? 0), frame <= end else { throw Failure.range }
-            rows.append(Entry(frame: frame, name: name))
-        }
+        let rows: [Entry]
+        do { rows = try MohoSwitchData.parse(data,maximumFrame:end).map { .init(frame:$0.frame,name:$0.name) } }
+        catch MohoSwitchData.Problem.syntax { throw Failure.syntax }
+        catch MohoSwitchData.Problem.range { throw Failure.range }
+        catch MohoSwitchData.Problem.limit { throw Failure.limit }
         var draft = p
         let new = try track(rows, names: names, first: 1, last: end, fps: p.fps,denominator:p.frameRateDenominator)
         guard new.keys.count <= maxKeys else { throw Failure.limit }

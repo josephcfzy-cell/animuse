@@ -296,6 +296,11 @@ extension AppModel {
 
         // Exact dry-take IDs/timing rows are local authoring data. Claim bad
         // syntax as well, before the Agent, generic model or project context.
+        if stepInspection != "导入口型切换表", StudioVisemeTake.tableClaims(stepInspection) {
+            answered = true
+            if inChat { assistantNote(StudioVisemeTake.datHelp) } else { showToast(StudioVisemeTake.datHelp) }
+            return
+        }
         if StudioVisemeTake.claims(stepInspection) {
             answered = true
             func reply(_ message:String) {
@@ -849,6 +854,22 @@ extension AppModel {
             finish(reply.isEmpty ? "好的。" : reply, presets: plan.actions.map { $0.preset })
             return
         }
+    }
+
+    /// Called solely with bytes from the user's current Files selection.
+    /// Static command/title only in history; the source table stays transient.
+    func stageConversationSwitchTable(_ raw: String, bytes: Data) throws {
+        guard !Task.isCancelled, !portableMediaBusy, pendingStudioHandoff == nil, !inputActive,
+              !baking, !filmAgent.isRunning, fileDeskSession.active == nil else { throw StudioVisemeTake.Problem.review }
+        let original = project
+        let command = DirectorRequest.withoutLocalPrefix(raw)
+        let text = DirectorRequest.explicitAgentGoal(command) ?? command
+        let edit = try StudioVisemeTake.prepareTable(bytes,request:text,in:original)
+        guard let review = StudioReview(edit,original:original,epoch:documentEpoch,revision:revision,
+                                        request:"导入口型切换表",at:currentTime,inChat:true,wasPlaying:isPlaying)
+        else { throw StudioVisemeTake.Problem.review }
+        pause()
+        pendingStudioReview = review
     }
 
     /// Record undo only after the exact prepared value survived publication.

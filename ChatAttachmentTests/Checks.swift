@@ -28,6 +28,26 @@ import Foundation
         check(await send("hello") == false,"text alone falls through")
         check(await draft.submit("hello",to:vm,continuing:UUID()) && vm.briefs.isEmpty,
               "missing basket on resume must not become a text-only request")
+        let tablePath = url("secret-papagayo.dat")
+        let table = Data("MohoSwitch1\n1 rest\n6 O\n9 rest\n".utf8)
+        try table.write(to:tablePath)
+        await load(["secret-papagayo.dat",picture])
+        check(draft.isEmpty && vm.tableRequests.isEmpty,"switch data cannot accompany pictures")
+        await load(["secret-papagayo.dat"])
+        check(draft.items.first?.kind == .switchTable && vm.project == initial,"owned table pick is inert")
+        check(await send(film) && !draft.isEmpty && vm.briefs.isEmpty && vm.tableRequests.isEmpty,
+              "table never falls into film or arbitrary text request")
+        let pickedCommand = "Agent：导入口型切换表 阿岚｜片段 UUID｜源帧率 24/1｜到干声末"
+        check(await send("预演：" + pickedCommand) && draft.isEmpty && vm.project == initial &&
+              vm.briefs.isEmpty && vm.pendingStudioReview != nil,"attachment bypasses asset import and reaches review input")
+        check(vm.tableRequests.first?.0 == pickedCommand && vm.tableRequests.first?.1 == table &&
+              !vm.chatMessages.last!.text.contains("MohoSwitch1") && !vm.chatMessages.last!.text.contains(".dat\n"),
+              "review gets exact bytes, no contents or filename in transcript")
+        vm.pendingStudioReview = nil
+        await load(["secret-papagayo.dat"])
+        vm.activeChatSessionID = UUID()
+        check(await send(pickedCommand) && draft.isEmpty && vm.tableRequests.count == 1,
+              "selected table is bound to its original task")
         for names in [["bad.txt"],["link.png"],["large.png"],["bad.json",first],Array(repeating:first,count:7)] {
             await load(names)
             check(draft.isEmpty && vm.project == initial && vm.briefs.isEmpty,"bad file, bad mix or oversize")

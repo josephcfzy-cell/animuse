@@ -216,8 +216,17 @@ enum MouthCorrection {
         return install(plan,startFrame:startFrame,in:&p)
     }
 
-    private static func install(_ plan: Preview,startFrame:Int,in p: inout Project) -> Int {
-        guard plan.changed > 0 else { return 0 }
+    static func applyTimedSlots(layerID: UUID, startFrame: Int, slots: [Int],
+                                retain: Set<Int>, in p: inout Project) throws -> Int {
+        let plan = try preview(layerID:layerID,startFrame:startFrame,count:slots.count,in:p) { _,names in
+            guard slots.allSatisfy(names.indices.contains) else { throw Problem.shape }
+            return slots
+        }
+        return install(plan,startFrame:startFrame,retain:retain,in:&p)
+    }
+
+    private static func install(_ plan: Preview,startFrame:Int,retain:Set<Int> = [],in p: inout Project) -> Int {
+        guard plan.changed > 0 || !retain.isEmpty else { return 0 }
         let i = plan.layerIndex, track = p.layers[i].anim.switchIndex
         let span = startFrame..<(startFrame+plan.proposed.count)
         let clock = p.frameClock, result = plan.proposed
@@ -234,7 +243,7 @@ enum MouthCorrection {
                 var old = track.keys[cursor]
                 old.value = Double(result[j])
                 keys.append(old)
-            } else if before != result[j] {
+            } else if before != result[j] || retain.contains(span.lowerBound+j) {
                 keys.append(Keyframe(time: t, value: Double(result[j]), easing: .linear))
             }
             before = result[j]

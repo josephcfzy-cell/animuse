@@ -59,6 +59,7 @@ extension StudioChatTests {
         try await finitePupilMatte()
         try await jointPupilCapture()
         try await pupilPainterOrder()
+        try await pupilGrowthComposer()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1523,5 +1524,81 @@ extension StudioChatTests {
         script.append(("inspect_layer_pose",receipt)); script.append(("finish_task",complete))
         await pupilOrderWire(source:source,expected:expected,goal:goal,script:script)
         if failures.count == failed { print("PASS \(total-begin) mixed-depth pupil order composer/Agent rollback and optical scoped receipt.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func pupilGrowthComposer() async throws {
+        let begin = total, failed = failures.count
+        let expected = try PupilGrowFixture.make("pinhole")
+        let receiver = expected.layers.first { $0.name == PupilGrowFixture.growTarget }!
+        var original = expected
+        var smaller = receiver.maskStencils
+        smaller[0].expandPixel = nil
+        try MaskStackEdit.apply(.set(target:receiver.id,entries:smaller),in:&original)
+        let goal = "蒙版堆栈 远处红幕 两级窗蒙版 添加:反相:0.8:组合成:外扩一像素"
+        let vm = AppModel(); vm.project = original
+        await vm.sendChat("预演："+goal)
+        guard let r = vm.pendingStudioReview else { check(false,"native grow preview missing \(vm.chatMessages.map(\.text))"); return }
+        check(r.proposed == expected && vm.project == original && !vm.history.canUndo && vm.exportRequests.isEmpty,
+              "preview replaces only the explicitly addressed authored stencil and retains real linked clocks")
+        vm.finishStudioReview(r,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let graph = try CompositeMaskGraph.plan(reopened)
+        check(reopened == expected && graph.pupilExpansion().depth == 2,"two authored growth hops survive reopening")
+        vm.undo()
+        check(vm.project == original,"one exact local undo")
+
+        typealias Object = [String:Any]
+        let scene:Object = ["kind":"scene","page":1]
+        let finish:Object = ["outcome":"complete","note":"核实外扩设置，不代表已出片"]
+        var agent = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        func inspect(_ tool:String,_ args:Object) throws -> Object {
+            let call = try StudioToolCall(id:"grow-state",name:tool,arguments:args)
+            let result = agent.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:result)
+            return result
+        }
+        var script:[(String,Object)] = [("inspect_project",scene)]
+        _ = try inspect("inspect_project",scene)
+        var page = 1, count = 1, contract = ""
+        while page <= count {
+            let args:Object = ["id":"mask_stack","page":page]
+            script.append(("describe_tool",args))
+            let r = try inspect("describe_tool",args)
+            contract += r["contract"] as? String ?? ""
+            count = min(6,r["pages"] as? Int ?? 1); page += 1
+        }
+        check(contract.contains("per-pupil projected raster") && contract.contains("verify_with_inspect_mask_stack"),
+              "tool discovery advertises the exact supported optical growth and witness")
+        let json = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"两级窗蒙版","text":"add:invert:0.8:composite:expand"}"#
+        func editor(_ raw:String) throws -> StudioToolCall {
+            try StudioToolCall(id:"grow-write",name:"apply_edit",arguments:["action_json":raw])
+        }
+        check(agent.prepare(try editor(json.replacingOccurrences(of:":expand",with:""))) == nil &&
+              agent.draft == original,"cannot strip explicit edge expansion")
+        let opt = try editor(json)
+        guard let plan = agent.prepare(opt) else { check(false,"Agent refused exact one-source physical expansion"); return }
+        let response = agent.receive(await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0),requested:plan)
+        guard response["ok"] as? Bool == true,let receipt = response["verify_with_inspect_mask_stack"] as? Object else {
+            check(false,"native grow witness not given \(response)"); return
+        }
+        _ = try inspect("inspect_project",scene)
+        _ = try inspect("inspect_mask_stack",["target":"两级窗蒙版","time":0,"page":1])
+        _ = try inspect("inspect_mask_stack",["target":"远处红幕","time":1.0/24,"page":1])
+        let tooSoon = try inspect("finish_task",finish)
+        check(tooSoon["ok"] as? Bool == false && agent.sealed() == nil,"unrelated source or time cannot attest recipient stack")
+        let exact = try inspect("inspect_mask_stack",receipt)
+        let row = (exact["items"] as? [Object])?.first
+        check(exact["pupil_expansion_canvas_px"] as? Int == 2 && exact["pupil_expansion_taps"] as? Int == 9 &&
+              row?["expand_pixel"] as? Bool == true && row?["inverted"] as? Bool == true &&
+              exact["space"] as? String == "matte_expression_not_pixel_coverage",
+              "resolved readback distinguishes per-edge nine taps, cumulative halo and actual pixels")
+        let done = try inspect("finish_task",finish)
+        check(done["completed"] as? Bool == true && agent.sealed()?.editedProject == expected,
+              "exact Stage yields same editable optical project")
+        script += [("apply_edit",opt.arguments),("inspect_mask_stack",receipt),("finish_task",finish)]
+        await pupilGrowthWire(source:original,expected:expected,goal:goal,script:script)
+        if failures.count == failed { print("PASS \(total-begin) projected pupil growth composer, exact Agent witness and rollback.") }
     }
 }

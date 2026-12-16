@@ -84,3 +84,16 @@ python3 ProjectedMatteTests/pupil_order_pixels.py "$root/models" "$root/stereo" 
 ```
 
 两个不同深度及原点的红／蓝平面在同一隔离组内竞争绘制顺序。命名的父组受两级隐藏蒙版裁切，光圈与画面位置在快门时段内变化。记录真实立体 TIFF，交叉检查平行与针孔、组内与相机全局规则；另编码真实中心眼 H.264 MP4。独立按每眼的物理光线原点、现场真实时刻及两级矩形覆盖计算线性 RGB 积分。错眼、静止时刻、固定中心眼顺序和仅按 Z 排序都不能重现屏幕颜色。单独的偏航、俯仰和滚转图再用逐像素光线与平面求交，检查把入瞳位移误用固定世界轴的反例。Apple 验收 `testPupilDistanceOrderRecomputesForEveryEyeInMetal` 另行执行。
+
+
+## 有限光圈的投影蒙版外扩
+
+```sh
+root=$(mktemp -d)
+ANIMUSE_PUPIL_GROW_EVIDENCE="$root/models" bash ProjectedMatteTests/run.sh
+STEREO_OPTIMIZATION=-Onone bash Tools/StereoRender/build.sh "$root/stereo"
+FRAME_OPTIMIZATION=-Onone bash Tools/FrameRender/build.sh "$root/mono"
+python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/readback" "$root/mono"
+```
+
+样例包含带三角快门和滚动扫描的平行／针孔镜头、两级组合成外扩、内部反相试样，以及原本全在左边界之外的白色模版。独立 Python 按实际眼位和子帧推导矩形像素覆盖，逐层做九邻域最大值，然后才反相、乘透明度及积分。另测错误的提前裁边、遗漏其中一级以及先反相后外扩，真实地触发像素差异。桌面参考光栅必须原始画幅 1×；半幅请求在发布前失败。Apple 验收 `testPupilMaskExpansionSamplesOutsideCanvasInMetal` 要在支持的设备另行运行。

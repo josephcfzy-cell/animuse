@@ -15,4 +15,13 @@ extension AppModel {
                                     preservingPressureRatio:preservingPressureRatio, in: &next)
         mutate(label: "修改形状描边", coalesce: 0) { $0 = next }
     }
+
+    func editVectorSolidFill(layer: UUID, shape: Int, colorHex: String,
+                             epoch: UUID, revision expected: Int) throws {
+        guard documentEpoch == epoch, revision == expected else { throw VectorSolidFillEdit.Failure.stale }
+        var next = project
+        try VectorSolidFillEdit.apply(layer:layer,shape:shape,colorHex:colorHex,in:&next)
+        try ProjectFile.validate(next)
+        mutate(label:"修改形状填色",coalesce:0) { $0 = next }
+    }
 }

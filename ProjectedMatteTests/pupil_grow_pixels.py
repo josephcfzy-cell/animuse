@@ -1,0 +1,155 @@
+"""Independent 3×3 canvas-axis hard dilation after eye/pupil projection."""
+from pathlib import Path
+import io
+import json
+import math
+import subprocess
+import sys
+import zipfile
+
+import numpy as np
+from PIL import Image
+
+models,stereo,output=(Path(p).resolve() for p in sys.argv[1:4])
+mono=Path(sys.argv[4]).resolve() if len(sys.argv)==5 else None
+output.mkdir(parents=True,exist_ok=True)
+w,h,gutter=128,112,4
+sy,sx=slice(gutter,gutter+h),slice(gutter,gutter+w)
+projectRect=(slice(gutter,-gutter),slice(gutter,-gutter))
+
+
+def iris():
+    a=math.radians(27)
+    r=np.array([[math.cos(a),-math.sin(a)],[math.sin(a),math.cos(a)]])@np.diag([math.sqrt(1.65),1/math.sqrt(1.65)])
+    hexes=[np.exp(1j*i*2*math.pi/3) for i in range(3)]
+    for u,v in zip(hexes,hexes[1:]+hexes[:1]):
+        for i in range(3):
+            for j in range(3-i):
+                for corner in range(1,3 if i+j < 2 else 2):
+                    p=((3*i+corner)*u+(3*j+corner)*v)/9
+                    yield r@[p.real,p.imag]
+
+
+taps=list(iris())
+
+
+def temporal(name,frame):
+    if name=="outside": return [(0,np.ones(h))]
+    q=(np.arange(4)+.5)/4
+    phase=np.where(q<.5,np.sqrt(q/2),1-np.sqrt((1-q)/2))
+    t=frame+.125-.5+phase
+    lo,hi=(2,4-1e-12) if frame>=2 else (0,2-1e-12)
+    def cut(x): return np.clip(x,lo,hi)
+    if name=="parallel": return zip(cut(t),np.ones((4,h))/4)
+    # Four windows, up-readout -0.625 frames; shared temporal nodes,
+    # independent row interpolation. Clamp the real shot before solving.
+    extra=.625/4
+    nodes=np.unique(cut(np.r_[t,t[0]-extra,t[0]-2*extra,t[-1]+extra,t[-1]+2*extra]))
+    offsets=-.625*((np.arange(h)+.5)/h-.5)
+    weights=np.array([np.interp(cut(t[:,None]+offsets),nodes,np.eye(len(nodes))[i]).mean(axis=0)
+                      for i in range(len(nodes))])
+    assert np.max(abs(weights.sum(axis=0)-1)) < 1e-10
+    return zip(nodes,weights)
+
+
+def canvas_box(bounds,z,t,tap,eye,motion,name):
+    if name=="outside":
+        mm,fstop,sensor,baseline=18,22,70,0
+    else:
+        mm,fstop,sensor,baseline=200,1.3+6.7*min(1,t/2),16,.19
+    disparity=w*math.sqrt(3)/2*eye*baseline*(1/7-1/z)
+    radius=w*mm**2/(2*fstop*sensor*(5000-mm))*(1-5/z)
+    dx,dy=np.asarray(tap)*radius+np.array([motion+disparity,0])
+    def coverage(n,a,b):
+        p=np.arange(-gutter,n+gutter)
+        return np.maximum(0,np.minimum(b,p+1)-np.maximum(a,p))
+    l,u,r,d=bounds
+    return np.outer(coverage(h,u+dy,d+dy),coverage(w,l+dx,r+dx))
+
+
+def grow(p):
+    padded=np.pad(p,1)
+    return np.maximum.reduce([padded[i:i+p.shape[0],j:j+p.shape[1]]
+                              for i in range(3) for j in range(3)])
+
+
+def crop_early(p):
+    a=np.zeros_like(p)
+    a[projectRect]=p[projectRect]
+    return a
+
+
+def sample(name,f,eye,mode=None):
+    total=np.zeros((h,w))
+    for t,weight in temporal(name,f):
+        for k in taps:
+            a=canvas_box((-19.8,24.3,-1.15 if name=="outside" else -2.1,97.8),2.5,t,k,eye,9*t,name)
+            if name!="outside":
+                a += canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,name)
+            b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*(f if name=="pinhole" else t),name)
+            r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,name)
+            if mode=="no halo": a,b=crop_early(a),crop_early(b)
+            inner=a if mode=="skip inner" else grow(a)
+            cut=.8*.7*inner*b
+            if mode=="no halo": cut=crop_early(cut)
+            if mode=="invert first" and name=="pinhole":
+                m=grow(1-cut)
+            else:
+                g=cut if mode=="skip outer" else grow(cut)
+                m=1-g if name=="pinhole" else g
+            opacity=.8 if name=="pinhole" else .9
+            total+=(r*m)[sy,sx]*weight[:,None]*(opacity*.85/len(taps))
+    return total*255
+
+
+def archive(name,count):
+    dest=output/(name+".zip")
+    result=subprocess.run([str(stereo),str(models/(name+".animuse")),str(dest),"--transparent"],
+                          check=True,capture_output=True,text=True)
+    assert json.loads(result.stdout)["images"]==count*2
+    with zipfile.ZipFile(dest) as z:
+        assert z.testzip() is None
+        return {(i,eye):np.asarray(Image.open(io.BytesIO(z.read(f"{n}/frame_{i:08d}.tiff"))).convert("RGBA"),dtype=np.int16)
+                for i in range(count) for eye,n in [(-1,"left"),(1,"right")]}
+
+
+peak=samples=0
+negative={k:0. for k in ["no halo","skip inner","skip outer","invert first"]}
+for name in ("parallel","pinhole","outside"):
+    count=3 if name=="outside" else 4
+    for (f,eye),p in archive(name,count).items():
+        real=p[:,:,3]
+        ideal=sample(name,f,eye)
+        err=float(np.max(abs(real-ideal)))
+        peak=max(peak,err)
+        assert err<4,(name,f,eye,err)
+        if name=="outside":
+            assert real[55,0]>70 and real[55,2]==0
+        assert np.max(p[:,:,1:3])==0 and np.min(p[real>5,0])>=252
+        for key in negative:
+            negative[key]=max(negative[key],float(np.max(abs(real-sample(name,f,eye,key)))))
+        samples += real.size
+assert all(v>10 for v in negative.values()),negative
+bad=output/"reference-half-scale-must-refuse.zip"
+denied=subprocess.run([str(stereo),str(models/"pinhole.animuse"),str(bad),"--scale","0.5"],
+                      capture_output=True,text=True)
+assert denied.returncode!=0 and "1×" in denied.stderr and not bad.exists()
+print(f"PASS {samples} projected growth TIFF alpha samples, peak {peak:.3f}/255; " +
+      ", ".join(f"{k} {v:.1f}/255" for k,v in negative.items()) +
+      "; fractional reference raster refused before publication. Not Metal.")
+
+if mono:
+    manifest=models/"grow-movie.json"
+    manifest.write_text(json.dumps({"version":1,"jobs":[{"source":"pinhole.animuse","format":"mp4","audio":False}]}))
+    movie=output/"video"
+    subprocess.run([str(mono),"--output",str(movie),"--manifest",str(manifest)],check=True,capture_output=True)
+    file=next(movie.glob("*.mp4"))
+    info=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_streams","-of","json",str(file)]))["streams"]
+    assert info[0]["avg_frame_rate"]=="24/1" and info[0]["nb_read_frames"]=="4"
+    raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(file),"-an","-f","rawvideo","-pix_fmt","rgb24","-"])
+    rgb=np.frombuffer(raw,dtype=np.uint8).reshape(4,h,w,3).astype(np.int16)
+    alpha=np.stack([sample("pinhole",n,0) for n in range(4)],axis=0)
+    target=np.stack([alpha*0+255,255-alpha,255-alpha],axis=-1)
+    diff=abs(rgb-target)
+    assert diff.mean()<3 and np.quantile(diff,.99)<16 and len({p.tobytes() for p in rgb})==4
+    print(f"PASS exported H.264 MP4, 4 distinct frames at 24 fps, RGB mean {diff.mean():.3f}/255 and p99 {np.quantile(diff,.99):.1f}/255.")

@@ -13,6 +13,6 @@ if [[ $(uname -s) == Linux ]]; then flags+=(-I SequenceColorTests/zshim); fi
   Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,LayerMetadataEdit,FilmExposureRenderer,LayerComps,PaintStyleEdit}.swift \
   Animuse/Core/{PointRigEdit,AnimatedLayerIndex,JointPatch,LocalRigTools,SmartShapeEdit,MohoPreflight,PathFollowEdit,PortableMedia,VectorOutlineEdit}.swift \
   Animuse/Export/{StandaloneSVG,FrameDelivery,FrameBitmap,FrameJPEG,LayerCompArchive}.swift \
-  Animuse/Render/RenderInputs.swift Animuse/IO/Moho*.swift SwitchInterpolationTests/main.swift -o "$work/test"
+  Animuse/Render/RenderInputs.swift Animuse/Core/MohoSwitchData.swift Animuse/IO/Moho*.swift SwitchInterpolationTests/main.swift -o "$work/test"
 "$work/test" "$proof"
 if [[ "${SWITCH_PIXELS:-0}" == 1 ]]; then python3 -B SwitchInterpolationTests/pixels.py "$proof"; fi

@@ -137,6 +137,80 @@ extension StudioChatTests {
         let bad = StudioVisemeTake.id
         check(!StudioWork.presets.contains(bad) && !StudioProduction.edits.contains(bad) &&
               !StudioSuite.edits.contains(bad),"private timed import absent from all cloud edit registries")
+        // Keep the previously proven samples workflow and exercise the same
+        // production review controller with the exact bytes of a DAT pick.
+        var at2997 = p
+        try at2997.setFrameRate(numerator:30_000,denominator:1001)
+        at2997.audioArrangement?.clips[0].start = 0
+        at2997.audioArrangement?.clips[0].trimIn = 0
+        at2997.audioArrangement?.clips[0].length = 1
+        vm.project = at2997
+        let dat = Data("\u{feff}MohoSwitch1\r\n1 rest\r\n2 O\r\n5 O\r\n7 AI\r\n11 MBP\r\n19 rest\r\n".utf8)
+        let cue = "导入口型切换表 阿岚口型｜片段 " + clip.id.uuidString +
+                  "｜源帧率 30000/1001｜到干声末｜映射 rest=0,O=4,AI=2,MBP=0"
+        func repro(_ text: String, _ data: Data) {
+            do { try vm.stageConversationSwitchTable(text,bytes:data); check(false,"bad DAT got a review") }
+            catch { idle("invalid DAT stays local and leaves original untouched",at2997) }
+        }
+        repro(cue.replacingOccurrences(of:"30000/1001",with:"29.97"),dat)
+        repro(cue.replacingOccurrences(of:",MBP=0",with:""),dat)
+        repro(cue.replacingOccurrences(of:"到干声末",with:"至源第 120 帧"),dat)
+        repro(cue.replacingOccurrences(of:"阿岚口型",with:"错角色"),dat)
+        repro(cue,Data("MohoSwitch1\n1 rest\n1 O\n".utf8))
+        repro(cue,Data("MohoSwitch1\n0 rest\n".utf8))
+        repro(cue,Data("MohoSwitch1\n1 https://secret.invalid/voice".utf8))
+        repro(cue,Data(repeating:65,count:1_048_577))
+        await vm.sendChat("Agent：MohoSwitch1\n1 rest")
+        idle("pasting raw table cannot reach model transport",at2997)
+        try vm.stageConversationSwitchTable("Agent：" + cue,bytes:dat)
+        guard let tablet = vm.pendingStudioReview else { return check(false,"no reviewed DAT proposal") }
+        check(vm.project == at2997 && tablet.summary.joined().contains("[1,4)") &&
+              tablet.summary.joined().contains("源第 19 帧") && !tablet.summary.joined().contains(".wav"),
+              "fractional exact first cut, every duration row visible and no picker path")
+        vm.finishStudioReview(tablet,apply:false)
+        idle("DAT cancelled review",at2997)
+        try vm.stageConversationSwitchTable(cue,bytes:dat)
+        guard let staleDat = vm.pendingStudioReview else { return check(false,"missing DAT stale test") }
+        vm.changed()
+        vm.finishStudioReview(staleDat,apply:true)
+        idle("DAT stale review",at2997)
+        try vm.stageConversationSwitchTable(cue,bytes:dat)
+        guard let approved = vm.pendingStudioReview else { return check(false,"missing DAT application") }
+        vm.finishStudioReview(approved,apply:true)
+        let datOpened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let authored = samples(at2997,a[0],range:0..<60)
+        let datExpected = authored.enumerated().map { i,v in
+            i == 0 ? 0 : (1..<6).contains(i) ? 4 : (6..<10).contains(i) ? 2 : (10..<30).contains(i) ? 0 : v
+        }
+        check(samples(datOpened,a[0],range:0..<60) == datExpected &&
+              samples(datOpened,b[0],range:0..<60) == samples(at2997,b[0],range:0..<60),
+              "DAT exact 29.97 transitions, no half-sample off by one or second-actor edits")
+        check(datOpened.layer(a[0].id)?.anim.switchIndex.keys.contains(where:{
+            $0.time == at2997.frameClock.seconds(4) && $0.value == 4
+        }) == true,"repeated named drawing retained as editable source key")
+        check(datOpened.audioArrangement == at2997.audioArrangement && datOpened.audio == at2997.audio &&
+              !vm.isPlaying && vm.currentTime == 0 && vm.lookupCount == 0,"DAT does not synthesize, remix or play")
+        vm.undo()
+        idle("one undo restores original after DAT",at2997)
+        var cut = at2997
+        cut.audioArrangement?.clips[0].start = 5000.0/48000
+        cut.audioArrangement?.clips[0].trimIn = 3204.0/48000
+        cut.audioArrangement?.clips[0].length = 17000.0/48000
+        vm.project = cut
+        try vm.stageConversationSwitchTable(cue,bytes:dat)
+        guard let trimReview = vm.pendingStudioReview else { return check(false,"missing trimmed DAT review") }
+        check(trimReview.summary.joined().contains("继承到裁切起点") &&
+              trimReview.summary.joined().contains("覆盖项目帧 [4,14)"),"DAT trim inherits pretrim choice")
+        vm.finishStudioReview(trimReview,apply:true)
+        let cutBefore = samples(cut,a[0],range:0..<60)
+        let cutExpected = cutBefore.enumerated().map { i,v in
+            (4..<8).contains(i) ? 4 : (8..<12).contains(i) ? 2 : (12..<14).contains(i) ? 0 : v
+        }
+        let datTrim = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        check(samples(datTrim,a[0],range:0..<60) == cutExpected &&
+              datTrim.audioArrangement == cut.audioArrangement && datTrim.audio == cut.audio,"trimmed and offset exact source/return")
+        vm.undo()
+        idle("trimmed take exact one undo",cut)
         if let path = ProcessInfo.processInfo.environment["ANIMUSE_VISEME_TAKE_EVIDENCE"] {
             let dir = URL(fileURLWithPath:path,isDirectory:true)
             try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -166,6 +240,24 @@ extension StudioChatTests {
                 let html = HTMExport.encode(project:project,audio:revisedArchive.audio,audioMime:"audio/wav",
                                             options:.init(everySourceFrame:true))
                 try html.write(to:dir.appendingPathComponent(filename),atomically:true,encoding:.utf8)
+            }
+
+            let datDir = dir.appendingPathComponent("Dat",isDirectory:true)
+            try FileManager.default.createDirectory(at:datDir,withIntermediateDirectories:true)
+            let datMix = try AudioMixEngine.render(at2997.audioArrangement!,duration:datOpened.duration) { track,range,put in
+                try put(range.flatMap { [tones[track.fileName]![$0],tones[track.fileName]![$0]] })
+            }
+            let datMaster = datDir.appendingPathComponent("master.wav")
+            try datMix.write(to:datMaster)
+            let datPack = datDir.appendingPathComponent("SwitchTable.animuse-pack")
+            try ProjectPack.save(datOpened,audioURL:datMaster,to:datPack,sourceDirectory:dir)
+            let reopenedTable = try ProjectPack.loadSources(Data(contentsOf:datPack))
+            check(reopenedTable.project == datOpened && reopenedTable.audio == (try? Data(contentsOf:datMaster)) &&
+                  reopenedTable.sources.count == 2,"DAT edited actors plus original 2 dry stems reopen in actual package")
+            for (filename,project) in [("Before.html",at2997),("Edited.html",reopenedTable.project)] {
+                let html = HTMExport.encode(project:project,audio:reopenedTable.audio,audioMime:"audio/wav",
+                                            options:.init(everySourceFrame:true))
+                try html.write(to:datDir.appendingPathComponent(filename),atomically:true,encoding:.utf8)
             }
         }
         print("Dubbing viseme take: \(total-priorTotal) checks, \(failures.count-priorFailures) failures")

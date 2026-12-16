@@ -757,3 +757,70 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+enum PupilGrowFixture {
+    static let growTarget = "远处红幕"
+    static let growSource = "两级窗蒙版"
+
+    /// The offscreen branch has an edge at -1.15 canvas pixels. Two
+    /// expansions must expose part of the very first column.
+    static func make(_ name:String,expanded:Bool = true) throws -> Project {
+        let pinhole = name != "parallel"
+        let offscreen = name == "outside"
+        var p = offscreen ? try ProjectedPupilFixture.master(pinhole:true,blades:3) :
+            try PupilShutterFixture.make(pinhole:pinhole,rolling:pinhole,hold:pinhole)
+        let center = Vec2(p.canvasWidth/2,p.canvasHeight/2)
+        func art(_ name:String,_ z:Double,_ boxes:[Rect],_ color:String) {
+            let i = p.layers.firstIndex { $0.name == name }!
+            let k = pinhole ? z/10 : 1
+            let payload = VectorArt(shapes:boxes.map { b in
+                let world = Rect(center:center+(b.center-center)*k,size:b.size*k)
+                return VectorShape(fillHex:color,commands:Shapes.rect(world))
+            })
+            p.layers[i].art = payload
+            p.layers[i].bounds = payload.bounds
+        }
+        let exterior = Rect(minX:-19.8,minY:24.3,maxX:offscreen ? -1.15 : -2.1,maxY:97.8)
+        let inner = Rect(minX:26.2,minY:17.3,maxX:76.1,maxY:86.7)
+        art("近处叶片",2.5,offscreen ? [exterior] : [exterior,inner],"#FFFFFF")
+        art("中间镂窗",8,[Rect(minX:-18,minY:26.5,maxX:52.3,maxY:99.8)],"#FFFFFF")
+        art(growTarget,14,[Rect(minX:-32,minY:4.6,maxX:107.3,maxY:105.8)],"#FF0000")
+        if offscreen {
+            try StereoEdit.set(baselineMM:0,convergenceM:7,layout:.pair,swapEyes:false).apply(to:&p)
+            p.camera.multiplane?.photoDefocus?.irisStops = nil
+            try PhotographicDepthEdit.setLens(focal:18,aperture:22,sensor:70,
+                iris:CineIris(blades:3,angle:27,squeeze:1.65),in:&p)
+        }
+        let b = p.layers.first { $0.name == growSource }!
+        var policy = b.memberMask!
+        policy.rules[0].expandPixel = expanded ? true : nil
+        try GroupCompositeEdit.routeMask(target:b.id,policy:policy,in:&p)
+        let r = p.layers.first { $0.name == growTarget }!
+        var e = r.maskStencils[0]
+        e.expandPixel = expanded ? true : nil
+        e.inverted = name == "pinhole"
+        if e.inverted { e.opacity = 0.8 }
+        try MaskStackEdit.apply(.set(target:r.id,entries:[e]),in:&p)
+        return p
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testPupilMaskExpansionSamplesOutsideCanvasInMetal() throws {
+        let w = ProjectedPupilFixture.width, h = ProjectedPupilFixture.height
+        let render = try XCTUnwrap(Renderer.make())
+        let p = try PupilGrowFixture.make("outside")
+        let sharp = try PupilGrowFixture.make("outside",expanded:false)
+        render.prepare(project:p,streamingShotAssets:true)
+        let l = try render.renderStereoBGRA(project:p.stereoView(.left),time:0,width:w,height:h)
+        let r = try render.renderStereoBGRA(project:p.stereoView(.right),time:0,width:w,height:h)
+        XCTAssertEqual(l,r,"zero eye baseline reveals the same offscreen margin")
+        XCTAssertGreaterThan(l[(55*w)*4+3],75,"two-pixel dependency halo reaches into the delivered canvas")
+        XCTAssertEqual(l[(55*w+2)*4+3],0)
+        render.prepare(project:sharp,streamingShotAssets:true)
+        let control = try render.renderStereoBGRA(project:sharp.stereoView(.left),time:0,width:w,height:h)
+        XCTAssertEqual(control[(55*w)*4+3],0)
+    }
+}
+#endif

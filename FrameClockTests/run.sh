@@ -32,7 +32,7 @@ if [[ "$(uname -s)" == Linux ]]; then flags+=(-I SequenceColorTests/zshim); fi
 "$sw" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-2}" "${flags[@]}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,AutoRigger,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,TimelineRipple,CelExposure,ZipWriter,ZipReader,PropFactory,HTMExport,LinkedScenes,AnimatedLayerIndex,JointPatch,LocalRigTools,SmartShapeEdit,PaintStyleEdit,MohoPreflight,PathFollowEdit,PortableMedia,VectorOutlineEdit}.swift \
     Animuse/App/AppModel+Timeline.swift Animuse/Export/{BatchRenderQueue,BatchCheckpoint,FilmMasterMedia}.swift \
-    Animuse/IO/Moho*.swift "$work/main.swift" -o "$work/test"
+    Animuse/Core/MohoSwitchData.swift Animuse/IO/Moho*.swift "$work/main.swift" -o "$work/test"
 "$work/test" "$work"
 if [[ -n "${CLOCK_REEL:-}" ]]; then
     PYTHONDONTWRITEBYTECODE=1 python3 FrameClockTests/verify.py "$CLOCK_REEL" "${CLOCK_OUTPUT:-$work/render}"

@@ -179,6 +179,7 @@ struct FrameRender {
                 if case let .movie(first,last,scale,audio) = output {
                     do {
                         let plan = try MovieBatchPlan(project:p, first:first,last:last,scale:scale,audio:audio)
+                        try StandaloneSVG.checkRasterSize(p,width:plan.width,height:plan.height)
                         let host = try MovieHost(source:source,plan:plan)
                         let name = prefix + "-mp4-\(plan.range.lowerBound)-\(plan.range.upperBound - 1).mp4"
                         let url = folder.appendingPathComponent(name)
@@ -199,6 +200,7 @@ struct FrameRender {
                         throw CLIProblem("Bitmap output requires the librsvg/Cairo build.")
                     }
                     let plan = try request.plan(project: p, playhead: 0)
+                    try StandaloneSVG.checkRasterSize(p,width:plan.width,height:plan.height)
                     let name = prefix + "-" + format.rawValue
                         + "-\(plan.range.lowerBound)-\(plan.range.upperBound - 1)." + plan.fileExtension
                     let url = folder.appendingPathComponent(name)

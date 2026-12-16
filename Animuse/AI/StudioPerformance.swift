@@ -3,7 +3,7 @@ import Foundation
 /// Frame-addressed edits are evaluated on the document clock, not measured
 /// from playback. Never use a guessed actor, a recording or an asset path.
 enum StudioPerformance: String, CaseIterable, StudioOperation {
-    case rate = "frame_rate", lip = "lip_patch", gait = "gait_bake", outline = "shape_outline"
+    case rate = "frame_rate", lip = "lip_patch", gait = "gait_bake", outline = "shape_outline", shapeFill = "shape_fill"
 
     var title: String {
         switch self {
@@ -11,6 +11,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .lip: return "口型校正"
         case .gait: return "落地步态"
         case .outline: return "调整轮廓"
+        case .shapeFill: return "调整填色"
         }
     }
     var spec: String {
@@ -19,6 +20,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
         case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
         case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. For a local width, set hint=relative only when asked to preserve pressure ratios (width mode, 0.01..512 px). No topology or fill edits."
+        case .shapeFill: return "target one exact writable vector layer, from one zero-based shape index, color nontransparent #RRGGBB[AA]. Change ONLY its existing closed solid fill. No gradient, bucket region, liquid or point colors. Preserve stroke, shared width, opacity, paths and keys. Inspect the selected local seed with inspect_bucket."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -26,6 +28,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .rate: return []
         case .lip: return [.from,.value]
         case .outline: return [.from,.size]
+        case .shapeFill: return [.from]
         case .gait: return [.from,.to,.value,.x,.y,.size,.moveY,.moveX,.rotate]
         }
     }
@@ -41,6 +44,9 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .lip: return p.layers.contains(where:MouthCorrection.isCandidate) ? nil : "needs_ordinary_switch"
         case .gait: return p.bones.count >= 5 ? nil : "needs_profile_rig"
         case .outline: return p.layers.contains { $0.kind == .vector } ? nil : "needs_vector_art"
+        case .shapeFill:
+            return p.layers.contains { $0.kind == .vector && $0.art?.shapes.contains(where:VectorSolidFillEdit.eligible) == true }
+                ? nil : "needs_existing_solid_fill"
         }
     }
     private static func clock(_ text:String) -> FrameClock? {
@@ -99,6 +105,9 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                   a.shape == "width" ? a.color.isEmpty : StudioSuite.color(a.color,alpha:true) else { return false }
             guard a.hint.isEmpty || (a.hint == "relative" && a.shape == "width" && a.size >= 0.01) else { return false }
             c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color; c.hint = a.hint
+        case .shapeFill:
+            guard StudioSuite.integer(a.from,0...65535), VectorSolidFillEdit.color(a.color) != nil else { return false }
+            c.from = a.from; c.color = a.color
         }
         return c == a
     }
@@ -147,6 +156,10 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                     + (localMohoWidth ? " · 只覆盖此形状的共享线宽，保留压力比例"
                        : hasMohoWidth && a.shape == "color" ? " · 继承线宽和压力宽度不变"
                        : a.hint == "relative" ? " · 原有压力节点按比例缩放" : "")
+            case .shapeFill:
+                guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
+                try VectorSolidFillEdit.apply(layer:layer.id,shape:Int(a.from),colorHex:a.color,in:&draft)
+                description = "形状 \(Int(a.from)) · 纯色填充 \(a.color) · 只改填色，描边、线宽和控制点不变"
             }
             guard draft != p else { return (t,bad) }
             try ProjectFile.validate(draft)
@@ -173,6 +186,7 @@ extension StudioPerformance {
     没有脚或手臂时分别写「脚 -,-」「臂 -,-」，无臂时摆臂0。侧视原画需自行准备。
     调整轮廓 墨迹 形状0 描边#2271AC 宽2；调整轮廓 墨迹 形状1 描边保留 宽3
     调整轮廓 nose 形状0 描边保留 宽3.375 保持压力比例
+    调整填色 nose 形状0 #A56900
     """
     static func matchesVocabulary(_ s:String) -> Bool {
         s.contains("图层效果键") || s.contains("layer_fx") || allCases.contains { s.contains($0.title) || s.contains($0.rawValue) }
@@ -203,6 +217,9 @@ extension StudioPerformance {
             a.from = Double(m[8]) ?? -1; a.to = Double(m[9]) ?? -1; a.value = Double(m[10]) ?? -1
             a.x = Double(m[11]) ?? .nan; a.y = Double(m[12]) ?? .nan; a.size = Double(m[13]) ?? .nan
             a.moveY = Double(m[14]) ?? .nan; a.moveX = Double(m[15]) ?? .nan; a.rotate = Double(m[16]) ?? .nan
+        } else if let m = StudioPhrases.match(#"调整填色\s+"# + name + #"\s+形状\s*"# + f +
+                  #"\s+(#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)"#,s) {
+            a.preset = shapeFill.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1; a.color = m[3]
         } else if let m = StudioPhrases.match(#"调整轮廓\s+"# + name + #"\s+形状\s*"# + f +
                   #"\s+描边\s*(保留|#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)\s+宽\s*(保留|[0-9]{1,3}(?:\.[0-9]{1,5})?)(?:\s+(保持压力比例))?"#,s) {
             guard m[3] != "保留" || m[4] != "保留" else { return nil }

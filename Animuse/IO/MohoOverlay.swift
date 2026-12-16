@@ -56,6 +56,7 @@ final class MohoOverlay {
     private var sampledFrames = 0
     private var sourceLayers = [UUID:(Obj,Path,Bool)]()
     private var sourceWidthOnlyStyles = Set<UUID>()
+    private var sourceWidthNoFillStyles = Set<UUID>()
     private var sourceBones = [(Obj,Path,Bool)]()
     private var skeletons = [UUID:Range<Int>]()
     private var pointSources = [UUID:[[Int]]]()
@@ -575,9 +576,12 @@ final class MohoOverlay {
             }
             for (id,records) in Dictionary(grouping:keyed,by:{ $0.0 }) where records.count == 1 {
                 let row = records[0].1
-                if MohoReader.primaryWidthStyle(row,height:p.canvasHeight)?.id == id,
-                   MohoReader.styleFlag(row["define_line_col"],false) {
-                    sourceWidthOnlyStyles.insert(id)
+                if MohoReader.primaryWidthStyle(row,height:p.canvasHeight)?.id == id {
+                    if MohoReader.styleFlag(row["define_line_col"],false) { sourceWidthOnlyStyles.insert(id) }
+                    if MohoReader.styleFlag(row["define_fill_color"],false),
+                       Set(row.keys).isSubset(of:Self.plainNativeStyleFields) {
+                        sourceWidthNoFillStyles.insert(id)
+                    }
                 }
             }
         }
@@ -1036,6 +1040,13 @@ final class MohoOverlay {
                     before.strokeWidth = after.strokeWidth
                 }
             }
+            if changedFill, VectorSolidFillEdit.eligible(before), VectorSolidFillEdit.eligible(after),
+               shapes[j]["combo_mode"] != nil || MohoReader.styleFlag(style["define_fill_color"],false) {
+                try localStaticFill(i,j,prior:&before,next:after,raw:shapes[j],style:style,path:path)
+                guard before == after else { throw Failure.unsupported }
+                art.shapes[j] = after
+                continue
+            }
             if changedFill {
                 guard shapes[j]["has_fill"] as? Bool == true,
                       style["define_fill_color"] as? Bool == true,
@@ -1100,6 +1111,78 @@ final class MohoOverlay {
             guard art.bounds == target.bounds else { throw Failure.unsupported }
         }
         old.art = art
+    }
+
+    private static let plainNativeStyleFields:Set<String> = [
+        "type","name","uuid","define_fill_color","fill_color","define_line_width","line_width","define_line_col","line_color",
+        "line_caps","brush_name","brush_align","brush_jitter","brush_spacing","brush_angle_drift","brush_randomize",
+        "brush_merged_alpha","brush_tint","brush_rand_order","brush_size_amp","brush_size_scale","brush_random_interval"
+    ]
+    private static let plainNativeShapeFields:Set<String> = [
+        "type","name","id","selected","has_fill","has_outline","fill_allowed","combo_mode","combo_blend_anim","effect_scale",
+        "effect_rotation","effect_offset","3d_thickness","edges","style","inherited_style_uuid","inherited_style_name",
+        "inherited_style2_name"
+    ]
+
+    /// The official flat-color Shape stores its local swatch even when the
+    /// override box is off. Only a proven unowned fill can promote that swatch;
+    /// never guess whether a second style, fill effect or live color owns it.
+    private func localStaticFill(_ i:Int,_ j:Int,prior:inout VectorShape,next:VectorShape,
+                                 raw:Obj,style:Obj,path:Path) throws {
+        let selectors = raw.filter { $0.key.hasPrefix("inherited_style") && ($0.value as? String) != "" }
+        if !selectors.isEmpty {
+            guard let owner = MohoReader.primaryWidthOwner(raw), sourceWidthNoFillStyles.contains(owner),
+                  prior.styleLinks?.width == owner, next.styleLinks?.width == owner else { throw Failure.dependency }
+        }
+        guard raw["type"] as? String == "Shape", Set(raw.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(raw["combo_mode"]) == 0, MohoReader.styleFlag(raw["has_fill"],true),
+              MohoReader.styleFlag(raw["fill_allowed"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              MohoReader.styleFlag(style["define_fill_color"],true) || MohoReader.styleFlag(style["define_fill_color"],false),
+              prior.opacity == 1, next.opacity == 1, prior.styleLinks?.fill == nil, next.styleLinks?.fill == nil,
+              let old = VectorSolidFillEdit.color(prior.fillHex), let target = VectorSolidFillEdit.color(next.fillHex),
+              old != target, let channel = style["fill_color"] as? Obj, channel["type"] as? String == "Color",
+              Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+              channel["when"] as? [Int] == [0], let values = channel["val"] as? [Obj], values.count == 1,
+              Set(values[0].keys) == ["r","g","b","a"],
+              values[0].values.allSatisfy({ value in
+                  guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                  return (0...1).contains(n.doubleValue)
+              }),
+              VectorSolidFillEdit.color(try MohoReader.color(values[0])) == old else { throw Failure.dependency }
+        let key = path+["mesh","shapes",String(j),"style"]
+        if MohoReader.styleFlag(style["define_fill_color"],false) { try splice.replace(key+["define_fill_color"],true) }
+        // An unchanged channel may have any old decimal spelling that maps
+        // to the same 8-bit color. Do not "normalize" the original's bytes.
+        for (name,before,after) in [("r",old.r,target.r),("g",old.g,target.g),("b",old.b,target.b),("a",old.a,target.a)]
+            where before != after {
+            try splice.replace(key+["fill_color","val","0",name],after)
+        }
+        prior.fillHex = next.fillHex
+        let desired = prior
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 本地静态填色，保留描边")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j) else { throw Failure.verification }
+            var read = shapes[j]
+            guard VectorSolidFillEdit.color(read.fillHex) == target, read.styleLinks == desired.styleLinks,
+                  abs(read.strokeWidth-desired.strokeWidth) <= 1e-7 else { throw Failure.verification }
+            read.fillHex = desired.fillHex
+            // Changing a named width in the same reviewed transaction can
+            // regroup insignificant relative pressure multiplications.
+            if let want = desired.ink, var got = read.ink {
+                guard want.stops.count == got.stops.count else { throw Failure.verification }
+                for k in got.stops.indices {
+                    guard abs(got.stops[k].width-want.stops[k].width) <= 1e-7 else { throw Failure.verification }
+                    got.stops[k].width = want.stops[k].width
+                }
+                read.ink = got
+            }
+            let links = read.styleLinks
+            read.strokeWidth = desired.strokeWidth
+            read.styleLinks = links
+            guard read == desired else { throw Failure.verification }
+        }
     }
 
     /// A color swatch is independent of the selected primary Moho width

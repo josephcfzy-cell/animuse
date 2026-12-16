@@ -77,6 +77,10 @@ enum StudioInventory {
            p.camera.multiplane?.trueDistanceSort == true || p.layers.contains(where:{ $0.childPlaneOrder == .distance }) {
             result.append("真实距离排序按每条入瞳光线到图层原点的距离重新计算，只在各自组内比较。画布为中心眼近似；本次未渲染。")
         }
+        if CompositeMaskGraph.usesSampledPupil(p),
+           let growth = try? CompositeMaskGraph.plan(p).pupilExpansion(), growth.depth > 0 {
+            result.append("组合成蒙版按每条入瞳光线先取九个画布像素邻样的最大透明度，再反相、加权和组合；最长外扩链 \(growth.depth) 像素。此处是设置，不代表已渲染。")
+        }
         if let e = p.camera.exposure {
             result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀") · \(e.scanTitle)")
         } else { result.append("摄影快门与颗粒已关闭。") }

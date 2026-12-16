@@ -42,6 +42,20 @@ struct StandaloneSVG {
         try preflight(p,format:.pupilRaster)
     }
 
+    /// The private SVG/Cairo adapter implements the native nine taps only
+    /// when authored canvas pixels exactly equal reference raster pixels.
+    /// Apple samples bilinearly at fractional display/export scales.
+    static func checkRasterSize(_ p:Project,width:Int,height:Int) throws {
+        guard CompositeMaskGraph.usesSampledPupil(p) else { return }
+        try requireExpansionGrid(p,plan:CompositeMaskGraph.plan(p),size:(width,height))
+    }
+
+    private static func requireExpansionGrid(_ p:Project,plan:CompositeMaskGraph.Plan,size:(Int,Int)?) throws {
+        guard plan.pupilExpansion().depth > 0 else { return }
+        guard let (w,h) = size, Double(w) == p.canvasWidth, Double(h) == p.canvasHeight
+        else { throw ProjectedMatteOutput.Problem.expansionGrid }
+    }
+
     private static func preflight(_ p:Project,format:ProjectedMatteOutput.Format) throws {
         if p.isPerspectiveCamera {
             try p.camera.multiplane?.camera3D?.validate()
@@ -106,6 +120,7 @@ struct StandaloneSVG {
             throw ProjectedMatteOutput.Problem.temporalRaster
         }
         try ProjectedMatteOutput.check(p,plan:mattePlan,format:pupil == nil ? .svg : .pupilRaster)
+        try requireExpansionGrid(p,plan:mattePlan,size:bitmapSize)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         let pose = try pupil.map { try Pose.projectedPupil(project:p,time:time,tap:$0) } ?? Pose(project:p,time:time)
         let z = max(0.01, pose.camera.zoom)
@@ -162,7 +177,7 @@ struct StandaloneSVG {
         }
         let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
         var matteScale = 1.0
-        if mattePlan.usesGaussianMatte {
+        if mattePlan.usesGaussianMatte || mattePlan.pupilExpansion().depth > 0 {
             guard let layout, let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }
             let width,height: Int
             if let size = bitmapSize, rasterOverscan {
@@ -178,7 +193,8 @@ struct StandaloneSVG {
             // especially when SD fit enlarges a small authored scene. The
             // mask and filter attributes themselves still use scene units.
             let physical = try mattePlan.projectedMargin(depth:depth,layout:layout,
-                eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom*matteScale))
+                eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom*matteScale),
+                canvasPixelScale:matteScale)
             matteMargin = Double(physical)/matteScale
             try mattePlan.checkSurface(width:width,height:height,margin:physical)
         }

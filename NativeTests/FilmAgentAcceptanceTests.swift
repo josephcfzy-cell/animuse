@@ -66,6 +66,52 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testDialogueLeadKeepsEditableStemsAndReactionThroughSendChat() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"zh-CN") == nil, "Install a Chinese system voice")
+        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
+        defer {
+            vm.pause()
+            vm.plannerKind = planner
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .builtin
+        await vm.sendChat("仅本机，Agent：剧情成片：12秒，【暮色竹林】固定机位小狐狸挥手，小兔点头。小兔反应特写。对白提前8帧，小狐狸问：“花灯已经亮起来了吗？”小狐狸反应特写。对白提前8帧，小兔说：“我看见那盏灯了！”固定机位两人鞠躬。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
+        XCTAssertEqual(vm.filmAgent.steps.filter { $0.contains("先听声") }.count,2)
+        XCTAssertFalse(vm.filmAgent.steps.contains { $0.contains("调整为全景") })
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(id,prior)
+        let p = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(vm.project,p)
+        let stems = try XCTUnwrap(p.audioArrangement?.fileClips)
+        let markers = p.markersList.map(\.time)
+        XCTAssertEqual(stems.count,2)
+        XCTAssertEqual(markers.count,6)
+        guard stems.count == 2, markers.count == 6 else { return }
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let grab = AVAssetImageGenerator(asset:movie)
+        grab.requestedTimeToleranceBefore = .zero
+        grab.requestedTimeToleranceAfter = .zero
+        for (i,shot) in [2,4].enumerated() {
+            let cut = markers[shot]
+            XCTAssertEqual(stems[i].start,cut-8.0/24,accuracy:1e-7)
+            XCTAssertGreaterThan(stems[i].start+stems[i].length,cut)
+            XCTAssertTrue(stems[i].source.displayName.hasSuffix("镜\(shot+1)"))
+            XCTAssertGreaterThan(p.camera.zoom.value(at:cut-1.0/24),1.8)
+            let frame = Int64((cut*24).rounded())
+            let listener = try await grab.image(at:CMTime(value:frame-1,timescale:24)).image
+            let speaker = try await grab.image(at:CMTime(value:frame,timescale:24)).image
+            XCTAssertNotEqual(UIImage(cgImage:listener).pngData(),UIImage(cgImage:speaker).pngData())
+        }
+    }
+
+    @MainActor
     func testActionMatchKeepsOneGestureAcrossACutThroughSendChat() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

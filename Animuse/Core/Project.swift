@@ -4586,7 +4586,7 @@ enum CompositeMaskGraph {
     }
 
     enum Problem: LocalizedError {
-        case source, child, cycle, budget, depth, projectedText, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget, pupil
+        case source, child, cycle, budget, depth, projectedText, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget, pupil, expandedPupil
         var errorDescription: String? {
             switch self {
             case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
@@ -4598,6 +4598,7 @@ enum CompositeMaskGraph {
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
             case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭不带有限光圈的摄影景深（摄影高斯模式）、粒子蒙版、像素外扩和真三维网格。"
+            case .expandedPupil: return "投影后的外扩仅支持有限光圈中的组合成蒙版；每条光线最多 16 次外扩采样。普通来源、摄影高斯及过多扩展不会静默降级。"
             case .pupil: return "多平面组合蒙版的摄影景深需要有限光圈，最多 4 个来源及 96 个图层。传统智能骨虚化仍不能与摄影有限光圈叠加。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
@@ -4879,10 +4880,13 @@ enum CompositeMaskGraph {
         if let stereo = lens.stereo { try stereo.validate() }
         if let recipe = project.camera.exposure { try recipe.validate() }
         guard MultiplaneCamera.apertureRange.contains(lens.aperture),
-              !resolved.contains(where:{ l in
-                  l.meshStage != nil || l.tags.contains("animuse:mesh-frame") ||
-                  l.maskStencils.contains(where:{ $0.expandPixel == true })
-              }) else { throw Problem.depth }
+              !resolved.contains(where:{ $0.meshStage != nil || $0.tags.contains("animuse:mesh-frame") })
+        else { throw Problem.depth }
+        if resolved.contains(where:{ $0.maskStencils.contains { $0.expandPixel == true } }) {
+            guard lens.photoDefocus?.iris != nil else { throw Problem.depth }
+            guard !resolved.contains(where:{ $0.maskStencils.contains { $0.expandPixel == true && $0.composited != true } })
+            else { throw Problem.expandedPupil }
+        }
         if let optics = lens.photoDefocus {
             guard optics.iris != nil else { throw Problem.depth }
             guard optics.valid, optics.validKeys,
@@ -4970,8 +4974,10 @@ enum CompositeMaskGraph {
             try addParticle(row)
         }
         guard !projected || particleLayers.isEmpty else { throw Problem.depth }
-        return Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers,
-                    usesProjectedMattes:projected,usesGaussianMatte:projected && mayUseGaussian(project))
+        let plan = Plan(order:sorted,layers:index,members:members,particleLayers:particleLayers,
+                        usesProjectedMattes:projected,usesGaussianMatte:projected && mayUseGaussian(project))
+        guard plan.pupilExpansion().passes <= 16 else { throw Problem.expandedPupil }
+        return plan
     }
 }
 

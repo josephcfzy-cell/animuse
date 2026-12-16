@@ -848,3 +848,62 @@ for pinhole in [false,true] {
 }
 prove(reorderedSome > 100,"a frozen centre/nominal ordering is observably wrong")
 print("PASS \(checks-beginPupilOrder) mixed-plane painter checks; \(reorderedSome) rays disagree with frozen frame ranking.")
+
+let beginPupilGrow = checks
+for name in ["parallel","pinhole","outside"] {
+    let scene = try PupilGrowFixture.make(name)
+    let project = try ProjectFile.decode(JSONEncoder().encode(scene))
+    let graph = try CompositeMaskGraph.plan(project)
+    let exp = graph.pupilExpansion()
+    prove(scene == project && exp.depth == 2 && exp.passes == 3,
+          "authored flags survive and the cumulative margin counts two dependency hops, not three draws")
+    for (ratio,expected) in [(0.5,1),(1.0,2),(3.0,6)] {
+        let support = try graph.projectedExpansionSupport(canvasPixelScale:ratio)
+        prove(support == expected,"canvas pixel expansion follows fit, not lens magnification")
+    }
+    let full = (ProjectedPupilFixture.width,ProjectedPupilFixture.height)
+    try StandaloneSVG.checkRasterSize(project,width:full.0,height:full.1)
+    do {
+        try StandaloneSVG.checkRasterSize(project,width:full.0/2,height:full.1/2)
+        fatalError("reference blinked rather than demanding an integer raw image")
+    } catch ProjectedMatteOutput.Problem.expansionGrid { prove(true,"native and reference grid policies are not conflated") }
+    do { try StandaloneSVG.check(project); fatalError("standalone SVG claimed pupil reference support") }
+    catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"standalone result does not pretend to be a pupil rendering") }
+    for eye in [StereoEye.left,.right] {
+        let current = try project.stereoView(eye)
+        _ = try ProjectedPupil.renderTemporal(current,time:0,width:1,height:1) { clean,t,_,_,tap in
+            let pose = try Pose.projectedPupil(project:clean,time:t,tap:tap)
+            let depth = pose.depthPlanes!
+            let order = clean.renderOrder, spans = try GroupCompositeEdit.spans(clean,order:order)
+            let plan = DepthPlanes.Stack(depth:depth,order:order,spans:spans)
+            // Zoom and parallax change the content, not the one-pixel footprint.
+            let margin = try graph.projectedMargin(depth:depth,layout:plan,eye:clean.camera.multiplane?.stereo,
+                pixelScale:4.5,canvasPixelScale:1)
+            prove(margin == 8 && clean.camera.exposure == nil &&
+                  clean.layer(scene.layers.first{$0.name==PupilGrowFixture.growTarget}!.id)?.maskStencils.first?.expandPixel == true,
+                  "every temporal pupil ray keeps overscanned sources and actual authored radius")
+            return [0,0,51,51]
+        }
+    }
+    if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+        let root = URL(fileURLWithPath:path,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        try JSONEncoder().encode(project).write(to:root.appendingPathComponent(name+".animuse"))
+    }
+}
+var unprojectableGrow = try PupilGrowFixture.make("parallel")
+if let cover = unprojectableGrow.layers.first(where:{$0.name==PupilGrowFixture.growTarget}),
+   let single = unprojectableGrow.layers.first(where:{$0.name=="近处叶片"}) {
+    let unchanged = unprojectableGrow
+    do {
+        try MaskStackEdit.apply(.set(target:cover.id,entries:[.init(source:single.id,expandPixel:true)]),in:&unprojectableGrow)
+        fatalError("raw projected grow is not enabled by composited scope")
+    } catch CompositeMaskGraph.Problem.expandedPupil { prove(unprojectableGrow == unchanged,"unsupported raw expansion fails atomically") }
+}
+var expandedBudget = try PupilGrowFixture.make("parallel")
+expandedBudget.camera.exposure?.samples = 4
+do {
+    try ProjectedPupil.check(expandedBudget,width:1280,height:960)
+    fatalError("growth must reserve extra filtering work")
+} catch ProjectedPupil.Problem.limit { prove(true,"bounded pupil x shutter x growth workload") }
+print("PASS \(checks-beginPupilGrow) projected hard halo admission, scratch budget, nesting and raw optical checks.")

@@ -511,3 +511,45 @@ extension StyleBook {
         }
     }
 }
+
+/// A selected existing solid fill, not a bucket's topology operation or a
+/// gradient replacement. The VectorShape observer severs only its fill link.
+enum VectorSolidFillEdit {
+    enum Failure: LocalizedError {
+        case target, fill, color, unchanged, stale
+        var errorDescription: String? {
+            switch self {
+            case .target: return "请选择可编辑的本机矢量形状。"
+            case .fill: return "只可修改已有的闭合纯色填充。渐变、液态、联动区域和点色不受此操作影响。"
+            case .color: return "请输入非全透明的 #RRGGBB 或 #RRGGBBAA。"
+            case .unchanged: return "本形状的填色没有变化。"
+            case .stale: return "工程已改变，请重新核对所选形状和填色。"
+            }
+        }
+    }
+
+    static func color(_ hex: String) -> HexColor.RGBA? {
+        guard let rgba = VectorOutlineEdit.rgba(hex), rgba.a > 0 else { return nil }
+        return rgba
+    }
+
+    static func eligible(_ s: VectorShape) -> Bool {
+        color(s.fillHex) != nil && s.gradient == nil && s.paintStyle == nil &&
+        s.pointColors == nil && s.liquidMode == .normal && s.liquidHollow != true &&
+        s.liquidRounding == nil && s.liquidRadiusTrack == nil && s.bucketRole == nil &&
+        s.commands.contains(.close)
+    }
+
+    static func apply(layer: UUID, shape: Int, colorHex: String, in p: inout Project) throws {
+        guard let i = p.layerIndex(layer), p.layers[i].kind == .vector,
+              !p.linkedSceneList.contains(where:{ $0.groupID == layer || $0.layers.values.contains(layer) }),
+              !p.layers[i].tags.contains(where:{ $0.hasPrefix("animuse:linked:") }),
+              var art = p.layers[i].art, art.shapes.indices.contains(shape) else { throw Failure.target }
+        let old = art.shapes[shape]
+        guard eligible(old) else { throw Failure.fill }
+        guard let rgba = color(colorHex) else { throw Failure.color }
+        guard rgba != color(old.fillHex) else { throw Failure.unchanged }
+        art.shapes[shape].fillHex = colorHex.uppercased()
+        p.layers[i].art = art
+    }
+}

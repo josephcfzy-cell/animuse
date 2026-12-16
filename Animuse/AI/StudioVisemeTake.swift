@@ -158,3 +158,142 @@ struct StudioVisemeTake {
                             verifiedProject:candidate)
     }
 }
+
+extension StudioVisemeTake {
+    static let datHelp = """
+    在对话附件「文件」选择一张 Moho/Papagayo 的 .dat 切换表，再发送：
+    导入口型切换表 阿岚口型｜片段 UUID｜源帧率 24/1｜到干声末
+    也可写「｜至源第 24 帧」（含末帧）。切换名称默认须与该层子图完全相同；可附「｜映射 rest=0,AI=2,O=4」。按原干声音频定位，不重新配音。
+    """
+    static func tableClaims(_ text: String) -> Bool {
+        text.contains("导入口型切换表") || text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("MohoSwitch1")
+    }
+
+    /// Convert the DAT timeline to project frames before quantizing. For
+    /// example, 29.97's 1601.6-sample frame must not round to 1602 then snap
+    /// one frame late. Int64 is bounded by the 1-hour / 60,000 clock limits.
+    static func prepareTable(_ data: Data, request: String, in p: Project) throws -> PreparedPlan {
+        let prefix = "导入口型切换表 "
+        guard request.hasPrefix(prefix), request.utf8.count <= 2048,
+              request.rangeOfCharacter(from:.controlCharacters.union(.init(charactersIn:"\\;；"))) == nil
+        else { throw TableProblem.command }
+        let fields = request.dropFirst(prefix.count).replacingOccurrences(of:"｜",with:"|")
+            .components(separatedBy:"|").map { $0.trimmingCharacters(in:.whitespaces) }
+        guard (4...5).contains(fields.count), StudioSuite.validName(fields[0]),
+              fields[1].hasPrefix("片段 "), let id = UUID(uuidString:String(fields[1].dropFirst(3))),
+              fields[2].hasPrefix("源帧率 ") else { throw TableProblem.command }
+        let rateText = String(fields[2].dropFirst(4))
+        let nd = rateText.components(separatedBy:"/")
+        guard nd.count == 2, let n = Self.integer(nd[0],max:60_000), let d = Self.integer(nd[1],max:1001),
+              let sourceClock = try? FrameClock(numerator:n,denominator:d) else { throw TableProblem.command }
+        guard p.filmMaster == nil, let projectLimit = Self.sample(p.duration),
+              (1...240).contains(p.frameClock.nominal) else { throw Problem.timeline }
+        guard let mix = p.audioArrangement else { throw Problem.source }
+        try mix.validate()
+        let matches = mix.clips.filter { $0.id == id }
+        guard matches.count == 1, let clip = matches.first.flatMap({ Source($0,in:p) }) else { throw Problem.source }
+        guard let mouth = StudioActions.exactLayer(fields[0],in:p), MouthCorrection.isCandidate(mouth),
+              !mouth.anim.switchIndex.isMuted, mouth.switchChildInterpolation != true else { throw Problem.target }
+        let names = mouth.childIDs.map { p.layer($0)?.name ?? "" }
+        let index = Dictionary(grouping:names.indices,by:{ names[$0] })
+        // Units: (48 kHz sample * source fps numerator). Both an authored
+        // source-frame boundary and an edited source trim are exact here.
+        let unitsPerFrame = Int64(rate)*Int64(sourceClock.denominator)
+        let unitsPerSample = Int64(sourceClock.numerator)
+        let low = Int64(clip.trim.lowerBound)*unitsPerSample
+        let high = Int64(clip.trim.upperBound)*unitsPerSample
+        let maxSourceFrame = Int((Int64(maximumSample)*unitsPerSample)/unitsPerFrame)+1
+        let limit: Int64
+        if fields[3] == "到干声末" { limit = high }
+        else {
+            guard fields[3].hasPrefix("至源第 "), fields[3].hasSuffix(" 帧"),
+                  let f = integer(String(fields[3].dropFirst(4).dropLast(2)),max:maxSourceFrame),
+                  f > 0 else { throw TableProblem.command }
+            limit = Int64(f)*unitsPerFrame
+        }
+        guard low < limit, limit <= high else { throw Problem.source }
+        let rows = try tableRows(data,maximumFrame:maxSourceFrame)
+        let usedNames = Set(rows.map(\.name))
+        var overrides: [String:Int] = [:]
+        if fields.count == 5 {
+            guard fields[4].hasPrefix("映射 ") else { throw TableProblem.command }
+            for field in fields[4].dropFirst(3).components(separatedBy:",") {
+                let pair = field.components(separatedBy:"=")
+                guard pair.count == 2, usedNames.contains(pair[0]),
+                      let idx = integer(pair[1],max:names.count-1),
+                      overrides.updateValue(idx,forKey:pair[0]) == nil else { throw TableProblem.mapping }
+            }
+        }
+        func slot(_ name: String) throws -> Int {
+            if let v = overrides[name] { return v }
+            guard let m = index[name], m.count == 1 else { throw TableProblem.mapping }
+            return m[0]
+        }
+        let placedOffset = Int64(clip.placed-clip.trim.lowerBound)*unitsPerSample
+        func at(_ origin: Int64) throws -> Int {
+            let placed = origin + placedOffset
+            guard placed >= 0, placed <= Int64(projectLimit)*unitsPerSample else { throw Problem.timeline }
+            let m = placed*Int64(p.frameClock.numerator)
+            let divisor = unitsPerSample*Int64(rate)*Int64(p.frameClock.denominator)
+            return Int((m+divisor-1)/divisor)
+        }
+        func origin(_ row: MohoSwitchData.Entry) -> Int64 { Int64(row.frame-1)*unitsPerFrame }
+        var parts: [(Range<Int>,Int)] = [], lines: [String] = []
+        for i in rows.indices {
+            let row = rows[i], a = max(low,origin(row))
+            let b = min(limit,i+1 == rows.count ? limit : origin(rows[i+1]))
+            if a >= b { continue }
+            let selected = try slot(row.name)
+            let lo = try at(a), hi = try at(b)
+            guard lo < hi else { throw Problem.quantization }
+            guard parts.count < maximumCues else { throw TableProblem.limit }
+            parts.append((lo..<hi,selected))
+            let child = StudioDiscovery.label(names[selected])
+            lines.append("源第 \(row.frame) 帧 · \(StudioDiscovery.label(row.name)) → 项目帧 [\(lo),\(hi)) · \(selected)=\(child)" +
+                         (origin(row) < low ? "（继承到裁切起点）" : ""))
+        }
+        guard let begin = parts.first?.0.lowerBound, let end = parts.last?.0.upperBound,
+              (1...MouthCorrection.limit).contains(end-begin),
+              end <= MouthCorrection.totalFrames(p) else { throw Problem.timeline }
+        let slots = parts.flatMap { Array(repeating:$0.1,count:$0.0.count) }
+        // Preserve even a same-drawing cut at a visible authored key. Never
+        // create one at a held-in trim boundary; that is not a source key.
+        let anchors = Set(parts.dropFirst().map { $0.0.lowerBound })
+        var candidate = p
+        let changed = try MouthCorrection.applyTimedSlots(layerID:mouth.id,startFrame:begin,slots:slots,
+                                                          retain:anchors,in:&candidate)
+        guard candidate != p else { throw Problem.changed }
+        guard try candidate.reconcilingLiveRigEdit(from:p) == candidate else { throw Problem.target }
+        try ProjectFile.validate(candidate)
+        let trimmed = rows.count-parts.count
+        let title = StudioDiscovery.label(clip.clip.source.displayName)
+        let summary = "MohoSwitch1 · 原声起点为源第 1 帧 · \(sourceClock.label) → \(p.frameClock.label) fps" +
+            "\n干声「\(title)」 · \(id.uuidString) · 源采样裁切 [\(clip.trim.lowerBound),\(clip.trim.upperBound))" +
+            "\n覆盖项目帧 [\(begin),\(end)) · \(changed) 帧改变画稿 · \(anchors.count) 个表内切点 · \(trimmed) 条在选段外。" +
+            "\n只写可编辑切换键，不改音频。\n" + lines.joined(separator:"\n")
+        var action = ActionSpec(); action.preset = Self.id; action.target = mouth.name
+        action.from = Double(begin); action.to = Double(end)
+        var plan = PlanSpec(); plan.actions = [action]
+        let endTime = min(p.duration,p.frameClock.seconds(end))
+        return .init(scene:plan,report:.init(items:[.init(action:action,status:summary,endTime:endTime)],end:endTime),
+                     verifiedProject:candidate)
+    }
+
+    private static func tableRows(_ data: Data, maximumFrame: Int) throws -> [MohoSwitchData.Entry] {
+        do { return try MohoSwitchData.parse(data,maximumFrame:maximumFrame) }
+        catch MohoSwitchData.Problem.limit { throw TableProblem.limit }
+        catch { throw TableProblem.format }
+    }
+
+    enum TableProblem: LocalizedError {
+        case command, format, mapping, limit
+        var errorDescription: String? {
+            switch self {
+            case .command: return StudioVisemeTake.datHelp
+            case .format: return "需要 UTF-8 的 MohoSwitch1 表，帧号须从 1 起、严格递增，不能重复。未修改工程。"
+            case .mapping: return "表内口型未唯一匹配直接子图；请核对图名，或显式使用「映射 rest=0,AI=2,O=4」。"
+            case .limit: return "切换表超出限制（1 MiB、4,000 条；每次审核最多 96 段）。请分段导入。"
+            }
+        }
+    }
+}

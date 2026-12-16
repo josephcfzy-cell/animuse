@@ -150,4 +150,49 @@ final class ChatAttachmentAcceptanceTests: XCTestCase {
         if vm.docID == beforeID, savedID != beforeID { vm.deleteDocument(id:savedID) }
     }
 
+    /// Picker owns the original bytes before Send. DAT is an exact private
+    /// timeline edit, never a film input, inference or source-file path.
+    @MainActor
+    func testDryVoiceSwitchTableFromComposer() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud,"Use an isolated test project without iCloud.")
+        var p = Project(name:"Dry voice switch")
+        p.duration = 1; p.canvasWidth = 96; p.canvasHeight = 96
+        try p.setFrameRate(numerator:30_000,denominator:1001)
+        var mouth = Layer(name:"口型",kind:.switchLayer,tags:["mouth"])
+        let draws = ["rest","O"].enumerated().map { i,name in
+            let shape = VectorShape(fillHex:i == 0 ? "#14141A" : "#073AFE",
+                                    commands:Shapes.circle(center:Vec2(48,48),r:5+8*Double(i)))
+            let art = VectorArt(shapes:[shape])
+            return Layer(name:name,kind:.vector,parentID:mouth.id,order:i,art:art,bounds:art.bounds)
+        }
+        mouth.childIDs = draws.map(\.id); p.layers = [mouth]+draws
+        let dry = AudioArrangement.Clip(source:.init(fileName:"no-speech-read.wav",displayName:"演员干声",duration:1))
+        var mix = AudioArrangement(); mix.clips = [dry]; p.audioArrangement = mix
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("private-\(UUID().uuidString).dat")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try Data("MohoSwitch1\n1 rest\n2 O\n5 O\n8 rest\n".utf8).write(to:file)
+        vm.project = p; vm.scrub(to:0)
+        let draft = ChatAttachmentDraft()
+        draft.files([file],sequence:false,epoch:vm.documentEpoch,vm:vm)
+        for _ in 0..<1000 where draft.isBusy { try await Task.sleep(nanoseconds:10_000_000) }
+        XCTAssertEqual(draft.items.first?.kind,.switchTable)
+        XCTAssertEqual(vm.project,p)
+        try FileManager.default.removeItem(at:file)
+        let consumed = await draft.submit(
+            "Agent：导入口型切换表 口型｜片段 \(dry.id.uuidString)｜源帧率 30000/1001｜到干声末",to:vm)
+        XCTAssertTrue(consumed); XCTAssertTrue(draft.isEmpty); XCTAssertEqual(vm.project,p)
+        let review = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertTrue(review.summary.joined().contains("[1,4)"))
+        XCTAssertFalse(vm.chatMessages.contains { $0.text.contains("MohoSwitch1") || $0.text.contains(file.lastPathComponent) })
+        vm.finishStudioReview(review,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let track = try XCTUnwrap(reopened.layer(mouth.id)?.anim.switchIndex)
+        XCTAssertEqual((0..<9).map { track.value(at:p.frameClock.seconds($0)) },[0,1,1,1,1,1,1,0,0])
+        XCTAssertTrue(track.keys.contains { $0.time == p.frameClock.seconds(4) && $0.value == 1 })
+        XCTAssertEqual(reopened.audioArrangement,mix)
+        vm.undo()
+        XCTAssertEqual(vm.project,p)
+    }
+
 }

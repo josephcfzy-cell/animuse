@@ -311,6 +311,30 @@ extension StudioChatTests {
     }
 }
 
+extension StudioChatTests {
+    @MainActor static func pupilGrowthWire(source:Project,expected:Project,goal:String,
+                                          script:[(String,[String:Any])]) async {
+        let vm = AppModel(); vm.project = source
+        vm.plannerKind = .cloud; vm.cloudProvider = .anthropic
+        vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+        vm.cloudBaseURL = "https://example.invalid/v1"
+        vm.animationAgentTestTransport = Agent33Transport.self
+        Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+        defer { Agent33Transport.state = nil }
+        await vm.sendChat("预演：Agent："+goal)
+        let trace = Agent33Transport.state?.results ?? []
+        check(Agent33Transport.state?.errors.isEmpty == true && Agent33Transport.state?.index == script.count &&
+              trace.last?["pupil_expansion_canvas_px"] as? Int == 2 && trace.last?["pupil_expansion_taps"] as? Int == 9,
+              "intercepted Messages receives actual combined-mask witness")
+        guard let review = vm.pendingStudioReview else { check(false,"grow preview missing after provider wire"); return }
+        check(review.proposed == expected && vm.project == source && vm.exportRequests.isEmpty,
+              "real preview retains original until local approval")
+        vm.finishStudioReview(review,apply:true)
+        vm.undo()
+        check(vm.project == source,"no other layer or renderer output changed")
+    }
+}
+
 @MainActor private enum StereoDeliverySpy {
     static var job:StereoDelivery?
     static var requests = 0
@@ -1282,6 +1306,62 @@ extension StudioChatTests {
             try result.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-\(stage)-\(mode).moho"))
             vm.undo()
             check(vm.project == original && !vm.history.canUndo,mode+" Kusi Agent exact undo")
+        }
+    }
+
+    @MainActor static func solidFillAgent(original:Project,expected:Project,nose:Layer,source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let target = nose.art!.bounds.center
+        let hit = try VectorBucket.sample(layerID:nose.id,seed:target,time:0,in:original)
+        check(hit.index == 0 && hit.color == "#A56957","Kusi fill: actual inside-contour source seed")
+        let goal = "只修改 nose 图层形状0的纯色填充到 #A56900，保留描边、压力和共享线宽。"
+        let act = ##"{"preset":"shape_fill","target":"nose","from":0,"color":"#A56900"}"##
+        let paint:Step = ("inspect_bucket",["target":"nose","time":0,"page":1,"x":target.x,"y":target.y])
+        let ink:Step = ("inspect_ink",["target":"nose","time":0,"page":1,"shape":0])
+        let calls:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                           ("find_capabilities",["query":"shape_fill","page":1]),
+                           ("describe_tool",["id":"shape_fill","page":1]), paint,ink,
+                           ("apply_edit",["action_json":act]), paint,ink,
+                           ("finish_task",["outcome":"complete","note":"已核对所选形状的填色和原描边"])]
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(beforeSend:{ _ in
+                check(vm.project == original && !vm.history.canUndo && vm.imported.isEmpty && vm.exportRequests.isEmpty,
+                      mode+" solid fill: staged only during tool turns")
+            },expectedGoal:goal,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:calls)
+            await vm.sendChat("预演：Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard trace.count == calls.count-1, let review = vm.pendingStudioReview else {
+                check(false,mode+" solid fill Agent missing review: \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))"); continue
+            }
+            let before = trace[3]["seed"] as? Object, after = trace[6]["seed"] as? Object
+            let penBefore = trace[4]["stops"] as? [Object], penAfter = trace[7]["stops"] as? [Object]
+            let a = try JSONSerialization.data(withJSONObject:penBefore ?? [],options:.sortedKeys)
+            let b = try JSONSerialization.data(withJSONObject:penAfter ?? [],options:.sortedKeys)
+            check(Agent33Transport.state?.errors.isEmpty == true &&
+                  trace.allSatisfy({ $0["ok"] as? Bool == true }) &&
+                  trace[5]["tool"] as? String == "shape_fill" &&
+                  before?["solid_hit"] as? Bool == true && after?["solid_hit"] as? Bool == true &&
+                  before?["shape"] as? Int == 0 && after?["shape"] as? Int == 0 &&
+                  before?["color"] as? String == "#A56957" && after?["color"] as? String == "#A56900" &&
+                  (penBefore?.count ?? 0) >= 3 && a == b,
+                  mode+" solid fill: exact shape sampled before/after, original pen unchanged")
+            check(vm.project == original && !vm.history.canUndo && review.proposed == expected,
+                  mode+" solid fill: deterministic match to native inspector pending consent")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.lastStudioReceipt?.tools == ["shape_fill"] &&
+                  vm.lookupCount == 0 && vm.exportRequests.isEmpty,mode+" solid fill: one scoped final commit")
+            let outcome = try MohoOverlay.preview(vm.project,original:source)
+            check(outcome.receipt.changedValues == 2,mode+" solid fill: correct source scope")
+            try outcome.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-SolidFill-\(mode).moho"))
+            vm.undo()
+            check(vm.project == original && !vm.history.canUndo,mode+" solid fill: one undo restores all channels")
         }
     }
 }

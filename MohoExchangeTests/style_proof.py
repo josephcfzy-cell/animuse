@@ -117,6 +117,37 @@ def isolated_stroke_payload(original):
     return expected, preserved
 
 
+def solid_fill_payload(original, name="nose"):
+    def locate(rows, prefix):
+        for j, row in enumerate(rows):
+            here = prefix + (j,)
+            if row.get("name") == name and "mesh" in row:
+                yield row["mesh"]["shapes"][0], here + ("mesh", "shapes", 0, "style")
+            yield from locate(row.get("layers", []), here + ("layers",))
+
+    shape_and_path, = list(locate(json.loads(original)["layers"], ("layers",)))
+    shape, key = shape_and_path
+    assert shape["has_fill"] is True and shape["fill_allowed"] is True
+    assert shape["combo_mode"] == 0
+    style = shape["style"]
+    assert style["define_fill_color"] is False and style["fill_color"]["when"] == [0]
+    if name == "nose":
+        assert shape["inherited_style_uuid"].lower() == UUID
+        assert style["define_line_width"] is False
+        component = "b"
+    else:
+        assert name == "can6" and shape["inherited_style_name"] == shape["inherited_style2_name"] == ""
+        component = "r"
+    assert style["fill_color"]["val"][0][component] > 0
+    spans = [(*scalar_span(original, key + ("define_fill_color",)), "true"),
+             (*scalar_span(original, key + ("fill_color", "val", 0, component)), "0")]
+    new, unchanged = original, len(original.encode())
+    for lo, hi, token in sorted(spans, reverse=True):
+        unchanged -= len(original[lo:hi].encode())
+        new = new[:lo] + token + new[hi:]
+    return new, unchanged, key
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
@@ -226,6 +257,19 @@ def verify(work):
     lo, hi = scalar_span(paint, ("styles", pos, "line_width"))
     assert raw(work / "Private-Moho-StrokeColor-AndWidth.moho", True) == paint[:lo] + TOKEN + paint[hi:]
     print(f"PASS stroke red swatch: original color flag + red scalar only; {preserved:,} bytes retained; shared width separately editable")
+    fill, preserved, key = solid_fill_payload(original)
+    assert raw(work / "Private-Moho-SolidFill.moho", True) == fill
+    receipt = json.loads((work / "Private-Moho-SolidFill.json").read_text())
+    assert receipt["changedValues"] == 2 and receipt["preservedJSONBytes"] == preserved
+    assert not receipt["verifiedInDesktopMoho"]
+    lo, hi = scalar_span(fill, key + ("fill_color", "val", 0, "b"))
+    assert raw(work / "Private-Moho-SolidFill-Reedit.moho", True) == fill[:lo] + "1" + fill[hi:]
+    lo, hi = scalar_span(fill, ("styles", pos, "line_width"))
+    assert raw(work / "Private-Moho-SolidFill-AndWidth.moho", True) == fill[:lo] + TOKEN + fill[hi:]
+    cans, cans_kept, _ = solid_fill_payload(raw(Path(root) / "Cans.moho"), "can6")
+    assert raw(work / "Private-Moho-Cans-SolidFill.moho", True) == cans
+    print(f"PASS original solid swatches: Kusi {preserved:,}, Cans {cans_kept:,} original bytes retained; exact one-field re-edit")
+
 
 
 
@@ -276,3 +320,8 @@ def pixels(work, render):
     assert len(colored) == 6 and colored == picture(work / "Private-Moho-StrokeColorReadback.html")
     assert all(a != b for a, b in zip(colored, picture(work / "Private-Moho-StrokeColorSource.html")))
     print("PASS stroke color: six 960×540 frames match exact reread; all differ from prior color")
+
+    local_fill = picture(work / "Private-Moho-SolidFillTarget.html")
+    assert len(local_fill) == 6 and local_fill == picture(work / "Private-Moho-SolidFillReadback.html")
+    assert all(a != b for a, b in zip(local_fill, picture(work / "Private-Moho-SolidFillSource.html")))
+    print("PASS local fill: six 960×540 frames match exact reread; all differ from the prior fill")

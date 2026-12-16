@@ -115,6 +115,8 @@ struct PreparedPlan {
             guidance = "请先「检查帧率」。切换须保持画格关键帧对齐；已有母片、相同帧率或非法比率不会改动。"
         case "bad vector_junction","bad vector_release","bad vector_visibility":
             guidance = "先「检查轮廓」。指定形状号和锚点命令号；联动需不同形状的开放路径，基准和各节点帧均不能超过容差。显隐仅影响点工具，不改描边。"
+        case "bad shape_fill":
+            guidance = "请指定已有纯色填充的本机闭合形状，形状从 0 开始；使用非透明 #RRGGBB 或 #RRGGBBAA。渐变、点色、液态和引用画稿不会被改写。"
         case "bad shape_outline","bad vector_morph","bad vector_weld","bad vector_draw","bad vector_move","bad vector_split","bad vector_curve","bad vector_delete","bad vector_magnet":
             guidance = "请先「检查轮廓」。形状和路径命令从 0 起，增删锚点需要未绑定点动画的可编辑原稿。"
         case "bad draw_geometry":

@@ -375,6 +375,7 @@ enum FilmAgentStory {
         }
 
         func scheduled(for board:DirectorBoard, seconds:Int) throws -> Self {
+            let leads = try FilmDialogueOverlap.leads(self,board:board,seconds:seconds)
             guard !speakingBeats.isEmpty else { return self }
             let cuts = board.cuts(seconds)
             guard cuts.count == max(3,beatCount), cues.count == speakingBeats.count else {
@@ -389,9 +390,14 @@ enum FilmAgentStory {
                 guard cuts.indices.contains(shot) else { throw Self.cueExample }
                 let cue = cues[i]
                 let mark = try Self.delivery(cue,cast:board.cast)
-                result.cues[i] = Cue(startFrame:cuts[shot].lowerBound,actor:mark.actor,text:cue.text,
+                if let lead = leads[i] {
+                    guard let actor = mark.actor, try Self.actorIndex(actor,in:board.cast) != lead.listener else {
+                        throw DirectionFailure("提前对白需要具名说话者，上一镜的听者不能是同一个角色。")
+                    }
+                }
+                result.cues[i] = Cue(startFrame:leads[i]?.audioStart ?? cuts[shot].lowerBound,actor:mark.actor,text:cue.text,
                                      subject:cue.subject,acting:mark.acting,
-                                     shotEnd:lockDialogue && mark.actor != nil ? cuts[shot].upperBound : nil)
+                                     shotEnd:(leads[i] != nil || lockDialogue && mark.actor != nil) ? cuts[shot].upperBound : nil)
             }
             return result
         }
@@ -636,7 +642,8 @@ enum FilmAgentStory {
     /// Ensure every speaking frame really selects the intended mouth cel in
     /// that actor's branch. A tight lens may intentionally exclude the other
     /// actor; retain cuts and staging but widen only those shots for dialogue.
-    static func frameSpeech(_ takes: [Phonation], cuts: [Int], in p: inout Project) throws -> [Int] {
+    static func frameSpeech(_ takes: [Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage = .init(),
+                            in p: inout Project) throws -> [Int] {
         guard !takes.isEmpty else { return [] }
         let invalid = DirectionFailure("说话角色的口型不可见或被其他动作覆盖，请检查素材。")
         let outside = DirectionFailure("说话角色超出画框，请调整素材后重试。")
@@ -654,6 +661,7 @@ enum FilmAgentStory {
                     guard let active = pose.activeSwitchChild(mouth),
                           active.id == mouth.childIDs[min(value,mouth.childIDs.count-1)],
                           pose.isVisible(active), let m = pose.layerTransform[active.id] else { throw invalid }
+                    if overlap.excusesCamera(take.target,frame:frame) { continue }
                     let b = active.bounds
                     let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
                         .map { m.apply($0) }
@@ -666,6 +674,9 @@ enum FilmAgentStory {
         }
         let cropped = try scan(takes,project:p)
         guard !cropped.isEmpty else { return [] }
+        guard cropped.isDisjoint(with:overlap.cameraLocks) else {
+            throw DirectionFailure("提前对白的镜头已保留，但说话口型超出画框。请调整机位或取消提前对白，不自动拉远。")
+        }
         // Film Agent owns this simple 2D generated camera, not a user's 3D
         // camera, subject-follow rig or multi-plane lens. Never reset those.
         guard p.camera.useTrackCenter, p.camera.multiplane == nil,

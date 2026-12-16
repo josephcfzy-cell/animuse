@@ -59,6 +59,7 @@ struct ChatAttachmentImporter {
             let label = name("对话" + item.title,in:p)
             if item.kind.document && film { throw Issue.document }
             switch item.kind {
+            case .switchTable: throw Issue.switchTable
             case .project:
                 // Decode metadata only. ChatAttachmentDraft requires explicit
                 // consent before associating any local audio references.

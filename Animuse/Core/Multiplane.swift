@@ -339,11 +339,55 @@ enum DepthOverscan {
 }
 
 extension CompositeMaskGraph.Plan {
+    /// The cumulative hard halo of the expanded expression, in authored
+    /// canvas pixels. Parallel branches share the maximum, while an
+    /// expanded mask of an already expanded source adds another pixel.
+    func pupilExpansion() -> (depth:Int,passes:Int) {
+        guard usesProjectedMattes,
+              layers.values.contains(where:{ $0.maskStencils.contains { $0.composited == true && $0.expandPixel == true } })
+        else { return (0,0) }
+        var needs = [UUID:Int](), passes = 0
+        func halo(_ row:Layer) -> Int {
+            var n = 0
+            for entry in row.maskStencils where entry.composited == true {
+                let grow = entry.expandPixel == true ? 1 : 0
+                n = max(n,(needs[entry.source] ?? 0)+grow)
+                passes += grow
+            }
+            return n
+        }
+        for id in order {
+            var n = 0
+            for child in members[id] ?? [] {
+                if let row = layers[child] { n = max(n,halo(row)) }
+            }
+            needs[id] = n
+        }
+        var depth = 0
+        for row in layers.values { depth = max(depth,halo(row)) }
+        return (depth,passes)
+    }
+
+    func projectedExpansionSupport(canvasPixelScale:Double) throws -> Int {
+        let depth = pupilExpansion().depth
+        guard depth > 0 else { return 0 }
+        let px = ceil(Double(depth)*canvasPixelScale)
+        guard canvasPixelScale > 0, let n = Int(exactly:px), (1...256).contains(n)
+        else { throw SurfaceLimit() }
+        return n
+    }
+
     /// A detached matte must share the *current* eye's registration and
     /// scratch extent. Off-axis yaw/roll can move each eye to a different
     /// Z, so a margin computed for the center or previous eye isn't valid.
     func projectedMargin(depth:DepthPlanes, layout:DepthPlanes.Stack, eye:StereoSettings?,
                          pixelScale:Double, defocus:Bool = true) throws -> Int {
+        try projectedMargin(depth:depth,layout:layout,eye:eye,pixelScale:pixelScale,
+                            canvasPixelScale:pixelScale,defocus:defocus)
+    }
+
+    func projectedMargin(depth:DepthPlanes,layout:DepthPlanes.Stack,eye:StereoSettings?,
+                         pixelScale:Double,canvasPixelScale:Double,defocus:Bool = true) throws -> Int {
         let lens = depth.resolvedLens
         guard usesProjectedMattes, lens.stereo == eye, pixelScale.isFinite,
               lens.camera3D?.enabled != true || depth.frame != nil else { throw CompositeMaskGraph.Problem.depth }
@@ -351,9 +395,12 @@ extension CompositeMaskGraph.Plan {
         // editor uses the existing post-clip preview proxy (same aperture,
         // NOT a claim of exact cross-plane pupil integration).
         if lens.photoDefocus?.iris != nil {
-            guard defocus && depth.iris != nil else { return 0 }
-            let padding = layout.sheets.map { depth.band($0,pixelScale:pixelScale) }
-                .filter { $0.sigma > 0 }.map(\.padding).max() ?? 0
+            let dilation = try projectedExpansionSupport(canvasPixelScale:canvasPixelScale)
+            let blur = defocus && depth.iris != nil
+                ? layout.sheets.map { depth.band($0,pixelScale:pixelScale) }
+                    .filter { $0.sigma > 0 }.map(\.padding).max() ?? 0
+                : 0
+            let padding = blur+dilation
             return padding > 0 ? DepthOverscan.allocation(for:padding) : 0
         }
         guard lens.photoDefocus == nil, MultiplaneCamera.apertureRange.contains(lens.aperture),
@@ -414,7 +461,9 @@ extension FilmExposure {
               !CompositeMaskGraph.sources(in:p.layers).isEmpty else { return }
         let graph = try CompositeMaskGraph.plan(p)
         try ProjectedPupil.checkWork(in:p,width:width,height:height)
-        let margin = graph.usesGaussianMatte ? DepthOverscan.maximumGaussianMargin : 0
+        let dilation = try graph.projectedExpansionSupport(canvasPixelScale:Double(width)/max(1,p.canvasWidth))
+        let margin = graph.usesGaussianMatte ? DepthOverscan.maximumGaussianMargin
+                    : (dilation == 0 ? 0 : DepthOverscan.allocation(for:dilation))
         let workingBytes = width * height * (recipe.angle > 0 ? 24 : 8)
         guard (0...FilmExposure.pixelLimit * 8).contains(retainedEyeBytes)
         else { throw CompositeMaskGraph.Plan.SurfaceLimit(temporal:true) }
@@ -1452,7 +1501,9 @@ enum ProjectedPupil {
     static func check(_ project:Project,width:Int,height:Int) throws {
         guard CompositeMaskGraph.usesSampledPupil(project) else { return }
         try checkWork(in:project,width:width,height:height)
-        try CompositeMaskGraph.plan(project).checkSurface(width:width,height:height,margin:0)
+        let graph = try CompositeMaskGraph.plan(project)
+        let required = try graph.projectedExpansionSupport(canvasPixelScale:Double(width)/max(1,project.canvasWidth))
+        try graph.checkSurface(width:width,height:height,margin:required == 0 ? 0 : DepthOverscan.allocation(for:required))
     }
 
     static func checkWork(in project:Project,width:Int,height:Int) throws {
@@ -1462,15 +1513,24 @@ enum ProjectedPupil {
         else { throw Problem.limit }
         let taps = iris.footprint().taps.count
         guard (1...44).contains(taps), width*height <= 126_000_000/taps else { throw Problem.limit }
+        var times = 1
         if let shutter = project.camera.exposure, shutter.angle > 0 {
             try shutter.validate()
-            var times = shutter.samples
+            times = shutter.samples
             if height > 1, let scan = shutter.readout, scan != 0 {
                 times += 2*((times+1)/2)
             }
             // Count the worst product before opening a render target. At
             // shot cuts actual time stamps may coalesce, never exceed it.
             guard width*height <= 201_326_592/taps/times else { throw Problem.limit }
+        }
+        // A grown stencil takes nine image reads rather than one. It also
+        // needs a larger scratch atlas, accounted for separately above.
+        if project.layers.contains(where:{ row in
+            row.maskStencils.contains { $0.expandPixel == true } ||
+            row.memberMask?.rules.contains(where:{ $0.expandPixel == true }) == true
+        }) {
+            guard width*height <= 96_000_000/taps/times else { throw Problem.limit }
         }
     }
 

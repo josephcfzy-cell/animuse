@@ -39,6 +39,12 @@ enum PlannerKind { case builtin, cloud }
         project = p; documentEpoch = UUID(); revision += 1
         return true
     }
+    var tableRequests: [(String,Data)] = []
+    enum TableBoundary: LocalizedError { case badCommand }
+    func stageConversationSwitchTable(_ raw: String, bytes: Data) throws {
+        guard raw.hasPrefix("Agent：导入口型切换表 ") else { throw TableBoundary.badCommand }
+        tableRequests.append((raw,bytes)); pendingStudioReview = 1
+    }
     func sendChat(_ text: String) async { briefs.append(text) }
     // No fake export or cloud call. Run the actual offline script, native
     // layer/camera builder and submitted attachment compositor in this host.

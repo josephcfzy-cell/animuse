@@ -622,7 +622,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             do {
                 guard let depth = pose.depthPlanes, let layout else { throw CompositeMaskGraph.Problem.depth }
                 let margin = try plan.projectedMargin(depth:depth,layout:layout,
-                    eye:pose.project.camera.multiplane?.stereo,pixelScale:transform.scale,defocus:defocus)
+                    eye:pose.project.camera.multiplane?.stereo,pixelScale:transform.scale,
+                    canvasPixelScale:transform.scale/max(0.01,pose.camera.zoom),defocus:defocus)
                 if margin > 0 { matteDefocusPadding = margin }
             } catch {
                 initial.endEncoding()
