@@ -683,6 +683,8 @@ enum AnimationAgent {
     static let schemas: [Object] = [
         schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
+        schema("inspect_frame_address","Resolve a zero-based project frame to exact native seconds and SMPTE timecode. Does not move the playhead or verify an edit.",
+               ["frame":["type":"integer"]]),
         schema("inspect_moho_exchange","Read the current staged document's native Moho exchange preflight by page (1-based): omitted, approximation and limit finding codes and counts. No files, names or source fingerprints. Does not prove compatibility with desktop Moho or verify an edit.",
                ["page":["type":"integer"]]),
         schema("inspect_geometry","Read local authored geometry at an absolute clip time in seconds. shape=-2 lists shape keys with easing; -1 lists shapes; nonnegative lists anchors and Bezier handles of that shape. Page from 1. Inspect before and after indexed edits.",
@@ -1575,7 +1577,7 @@ enum AnimationAgent {
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 // Exchange diagnostics are useful evidence of export risk, not
                 // evidence that an animation write succeeded.
-                if call.name == "inspect_moho_exchange" { return output }
+                if ["inspect_moho_exchange","inspect_frame_address"].contains(call.name) { return output }
                 observed = true
                 if matchesTransition(call,output:output) {
                     if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
@@ -2218,6 +2220,19 @@ enum AnimationAgent {
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
+            case "inspect_frame_address":
+                let clock = draft.frameClock
+                guard Set(a.keys) == ["frame"],
+                      let count = clock.count(seconds:draft.duration), count > 0,
+                      let frame = number(a["frame"],0...(count-1)) else {
+                    return error("Specify an existing zero-based project frame.")
+                }
+                return ["ok":true,"frame":frame,"seconds":clock.seconds(frame),
+                        "end_seconds_exclusive":clock.seconds(frame+1),
+                        "timecode":clock.timecode(frame),"fps_numerator":clock.numerator,
+                        "fps_denominator":clock.denominator,"frame_count":count,
+                        "drop_frame":clock.denominator == 1001 && clock.nominal != 24,
+                        "scope":"project_clock_only"]
             case "inspect_moho_exchange":
                 guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid Moho exchange inspection.") }
                 let receipt = MohoPreflight.inspect(draft,includeProduction:true)

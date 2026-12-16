@@ -640,6 +640,16 @@ extension StudioChatTests {
             try clockProject.setFrameRate(numerator:rate.0,denominator:rate.1)
             clockProject.duration = clockProject.frameClock.seconds(120)
             var clockStage = AnimationAgent.Stage(project:clockProject,goal:"检查帧率",at:0)
+            let address = clockStage.read(try call("inspect_frame_address",["frame":119]))
+            check(address["ok"] as? Bool == true &&
+                  address["seconds"] as? Double == clockProject.frameClock.seconds(119) &&
+                  address["end_seconds_exclusive"] as? Double == clockProject.frameClock.seconds(120) &&
+                  address["timecode"] as? String == clockProject.frameClock.timecode(119),
+                  "Agent frame address uses exact native clock")
+            for invalid in [-1,120] {
+                check(clockStage.read(try call("inspect_frame_address",["frame":invalid]))["ok"] as? Bool == false,
+                      "Agent frame address rejects outside project")
+            }
             let clockReceipt = clockStage.read(try call("inspect_project",["kind":"scene","page":1]))
             check(clockReceipt["ok"] as? Bool == true &&
                   clockReceipt["fps_numerator"] as? Int == rate.0 &&

@@ -168,3 +168,5 @@ Agent 新增 inspect_liquid：指定时间及源形状编号求值完整运算�
 Read-only Agent reports retain successful native JSON receipts in call order, separately from model interpretation. Each receipt is limited to 2048 bytes and the list to the existing 24-call budget. A session that exhausts its call budget without finishing reports incomplete status while retaining collected evidence. These are structural measurements, not rendered-pixel or desktop Moho verification.
 
 Scene inspection exposes the exact frame-rate numerator and denominator, frame count, zero-based last frame and native SMPTE last-frame timecode. The legacy fps field remains nominal for compatibility; Agent frame calculations must use the rational clock. This does not change the story generator's fixed 24 fps production clock.
+
+`inspect_frame_address(frame)` resolves a zero-based existing picture to native start and exclusive end seconds, SMPTE timecode and rational rate. It is available in read-only audits, never moves the playhead and cannot satisfy edit verification. Out-of-range frames are rejected rather than clamped.
