@@ -47,6 +47,25 @@ extension StudioCraft {
 }
 
 extension StudioPhrases {
+    /// Bounded document-only optical transaction. Legacy free-form
+    /// shutter and all other editing requests keep their previous scope.
+    static func exactPupilCapture(_ text:String) -> PlanSpec? {
+        guard text.hasPrefix("有限光圈景深"), let plan = plan(text), !plan.clearFirst,
+              let first = plan.actions.first, first.preset == "depth_lens", first.shape == "pupil",
+              StudioCraft.lens.valid(first), (1...3).contains(plan.actions.count) else { return nil }
+        if plan.actions.count > 1 {
+            let shutter = plan.actions[1]
+            guard shutter.preset == "shutter_set", shutter.shape.isEmpty, shutter.target == "camera",
+                  StudioDirector.shutter.valid(shutter) else { return nil }
+        }
+        if plan.actions.count > 2 {
+            let held = plan.actions[2]
+            guard held.preset == "shutter_set", held.shape == "layer",
+                  StudioDirector.shutter.valid(held) else { return nil }
+        }
+        return plan
+    }
+
     /// Keep literals case-sensitive for document names. Property/channel names
     /// are canonicalized to a closed list, never mapped from arbitrary paths.
     static func craftCommand(_ t: String, name: String) -> ActionSpec? {

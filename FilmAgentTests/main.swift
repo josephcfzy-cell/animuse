@@ -292,6 +292,11 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        try await sceneContinuityChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
+            print("PASS Scene recall: \(checks) checks")
+            return
+        }
         if ProcessInfo.processInfo.environment["ANIMUSE_AUDIO_READBACK_ONLY"] == "1" {
             try await audioDeliveryChecks()
             print("PASS Audio readback: \(checks) assertions")

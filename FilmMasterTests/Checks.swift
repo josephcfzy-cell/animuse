@@ -179,6 +179,81 @@ reject { _ = try FilmMaster.picture(project:retake,frame:75) }
 try ProjectPack.save(retake,audioURL:url("cue.wav"),to:url("Retake.animuse-pack"))
 check(try ProjectPack.load(data("Retake.animuse-pack")).0 == retake,"archive preserves both source addresses")
 print("PASS picture-only take: \(assertions-baseChecks) checks, J/L, original PCM, source retention, trim, split and pack")
+
+// Keep every picture and replace one audible source with its original J/L
+// geometry/timing. Verify full PCM plus an independent window read with
+// source offsets, not a file-level alias or an edited picture source.
+let priorChecks = assertions
+let blueEnd = try FilmMaster.soundCapacity(2,in:again)
+var soundOnly = again
+try soundOnly.masterReplaceSound(at:0,source:2,start:17,limit:blueEnd)
+var unchangedFrameEdit = soundOnly
+unchangedFrameEdit.filmMaster?.cuts[0].soundTake = nil
+check(unchangedFrameEdit == again,"only requested sound address")
+let newAudio = try plan(soundOnly)
+check(newAudio.spec == edit.spec && newAudio.audioSources == [0,2])
+check(newAudio.cues[0].source == 2 && newAudio.cues[0].offset == newAudio.spec.samples(17))
+let n = try FilmMasterMedia.mix(newAudio,pcm:pcm,to:url("SoundRetake.wav"))
+let wav = try data("SoundRetake.wav")
+let endOfTail = edit.spec.samples(26)
+check(n == samples && wav.prefix(44) == afterMix.prefix(44))
+check(wav[44..<(44+endOfTail*4)] != afterMix[44..<(44+endOfTail*4)])
+check(wav.suffix((n-endOfTail)*4) == afterMix.suffix((n-endOfTail)*4),"all out-of-cut-and-tail samples match")
+for f in 0..<75 {
+    let a = newAudio.master.index(at:f)!, b = edit.master.index(at:f)!
+    check(a.source == b.source && a.frame == b.frame && a.cut == b.cut,"all picture frames preserved")
+}
+let window = (edit.spec.samples(18)+9)..<(edit.spec.samples(64)-25)
+let relevant = newAudio.cues.filter { $0.begin < window.upperBound && $0.end > window.lowerBound }
+var sliced = [Int:FilmMasterMedia.PCMSpan]()
+for id in Set(relevant.map { $0.source }) {
+    let file = try Data(contentsOf:pcm[id]!)
+    let low = max(0,relevant.filter { $0.source == id }.map { max(window.lowerBound,$0.begin)+$0.offset }.min()!)
+    let high = min(file.count/4,relevant.filter { $0.source == id }.map { min(window.upperBound,$0.end)+$0.offset }.max()!)
+    let path = url("window-"+String(id)+".s16")
+    try file[(low*4)..<(high*4)].write(to:path)
+    sliced[id] = .init(file:path,start:low)
+}
+check(try FilmMasterMedia.mixWindow(newAudio,pcm:sliced,samples:window,to:url("SoundAudition.wav")) == window.count)
+check(try data("SoundAudition.wav").dropFirst(44) == wav[(44+window.lowerBound*4)..<(44+window.upperBound*4)],
+      "bounded audition is exact full mix excerpt across J/L and two sources")
+var both = retake
+try both.masterReplaceSound(at:0,source:2,start:17,limit:blueEnd)
+check(both.filmMaster?.cuts[0].pictureSource == retake.filmMaster?.cuts[0].pictureSource)
+var shortCandidate = soundOnly
+try shortCandidate.masterReplaceSound(at:0,source:2,start:17,limit:43)
+reject { try shortCandidate.masterTrim(at:0,start:5,count:22) }
+reject { try shortCandidate.masterSound(at:0,gain:0.4,lead:0,tail:5,fadeIn:0,fadeOut:0) }
+var noRoom = soundOnly
+reject { try noRoom.masterReplaceSound(at:1,source:2,start:2,limit:blueEnd) } // J needs 3 frames.
+reject { try noRoom.masterReplaceSound(at:0,source:2,start:39,limit:blueEnd) } // picture duration + L exceeds extent.
+reject { try noRoom.masterReplaceSound(at:0,source:1,start:17,limit:blueEnd) } // silent candidate.
+reject { try noRoom.masterReplaceSound(at:0,source:2,start:17,limit:blueEnd) } // no change.
+reject { try noRoom.masterReplaceSound(at:0,source:2,start:Int.max,limit:blueEnd) }
+check(noRoom == soundOnly,"insufficient or silent take is atomic")
+try noRoom.masterReplaceSound(at:0,source:0,start:4,limit:try FilmMaster.soundCapacity(0,in:again))
+check(noRoom == again,"exact original address restores fallback")
+var shifted = soundOnly
+try shifted.masterSplit(at:0,offset:12)
+check(shifted.filmMaster?.cuts[1].soundStart == 29 && shifted.filmMaster?.cuts[1].tail == 4)
+let shiftPlan = try plan(shifted)
+try FilmMasterMedia.mix(shiftPlan,pcm:pcm,to:url("SoundRetakeSplit.wav"))
+check(try data("SoundRetakeSplit.wav") == wav,"split preserves the alternate audio at the same phase")
+var use = host
+try FilmMasterMedia.add(green,to:&use)
+try FilmMasterMedia.add(blue,to:&use)
+try use.masterInsert(source:0,start:4,count:22,at:0,scene:"Sound")
+try use.masterReplaceSound(at:0,source:2,start:17,limit:blueEnd)
+reject { try use.masterDropSource(2) }
+try use.masterDropSource(1)
+check(use.filmMaster?.cuts[0].soundSource == 1 && use.filmMaster?.cuts[0].pictureSource == 0)
+reject { try FilmMasterMedia.add(green,to:&use,replacing:1) }
+var corruptSound = use
+corruptSound.filmMaster?.cuts[0].soundTake?.offset = Int.min
+reject { _ = try ProjectFile.decode(JSONEncoder().encode(corruptSound)) }
+try ProjectPack.save(soundOnly,audioURL:url("cue.wav"),to:url("SoundRetake.animuse-pack"))
+check(try ProjectPack.load(data("SoundRetake.animuse-pack")).0 == soundOnly)
+print("PASS sound-only take: \(assertions-priorChecks) checks; exact bounded audition window, J/L, source capacity, unchanged picture placement, pack")
 var bad = p; bad.filmMaster!.cuts[0].source = Int.min
 reject { _ = try ProjectFile.decode(JSONEncoder().encode(bad)) }
 bad = p; bad.fps = 30

@@ -16,21 +16,62 @@ struct FilmVoiceReview: Identifiable {
         let voice: String
     }
 
+    struct Cast: Hashable {
+        let role: String
+        let language: FilmVoiceCasting.Language
+        var presets: [String] {
+            // Xiaomi's documented named presets; mimo_default varies by region.
+            (language == .mandarin ? ["冰糖","苏打","茉莉","白桦"] : ["Mia","Milo","Chloe","Dean"])
+                .filter { MiMoTTS.voices.contains($0) }
+        }
+    }
+
     struct Line {
         let text: String
         let voice: String
         let role: String
         let frames: Range<Int>
         var key: RequestKey { .init(text:Data(text.utf8),voice:voice) }
+        var actor: Cast { .init(role:role,language:.forLine(text)) }
+    }
+
+    /// One reference field as before; carry bindings only while the sheet
+    /// is active. Do not return an independent boolean approval to any sender.
+    fileprivate final class Channel {
+        let reused: Set<RequestKey>
+        let continuation: AsyncStream<[Line]>.Continuation
+        init(reused:Set<RequestKey>,continuation:AsyncStream<[Line]>.Continuation) {
+            self.reused = reused
+            self.continuation = continuation
+        }
     }
 
     let id = UUID()
     let lines: [Line]
-    var maximumRequests: Int { Set(lines.map(\.key)).count }
+    fileprivate let reply: Channel
+    var isRecovery: Bool { !reply.reused.isEmpty }
+    var canChooseRoles: Bool { !isRecovery && lines.count > 1 }
+    var casts: [Cast] {
+        var seen = Set<Cast>()
+        return lines.map(\.actor).filter { seen.insert($0).inserted }
+    }
+    func reuses(_ line:Line) -> Bool { reply.reused.contains(line.key) }
+    func requests(for rows:[Line]) -> Int { Set(rows.map(\.key)).subtracting(reply.reused).count }
+    var maximumRequests: Int { requests(for:lines) }
     var line: String { lines[0].text }  // Single-cue compatibility.
     var voice: String { lines[0].voice }
     var lead: Bool { lines[0].role == "主角台词" }
-    fileprivate let reply: AsyncStream<Bool>.Continuation
+
+    /// Only edit the timbre of a known role/language group. Never accept text,
+    /// timing, hidden wire data, roles or presets from a caller's approval.
+    func rows(choices:[Cast:String]) -> [Line]? {
+        guard choices.isEmpty || (canChooseRoles && choices.allSatisfy { actor,voice in
+            casts.contains(actor) && actor.presets.contains(voice)
+        }) else { return nil }
+        return lines.map { line in
+            .init(text:line.text,voice:choices[line.actor] ?? line.voice,role:line.role,frames:line.frames)
+        }
+    }
 }
 
 /// Keep the choice deterministic by resolved actor, not dialogue order.
@@ -42,9 +83,7 @@ private enum FilmMiMoCasting {
         let languages = slots.map { FilmVoiceCasting.Language.forLine($0.text) }
         var selected = [FilmVoiceCasting.Language:[Int?:String]]()
         for language in Set(languages) {
-            // Xiaomi's official list: four named presets for each language.
-            var pool = (language == .mandarin ? ["冰糖","苏打","茉莉","白桦"] : ["Mia","Milo","Chloe","Dean"])
-                .filter { MiMoTTS.voices.contains($0) }
+            var pool = FilmVoiceReview.Cast(role:"",language:language).presets
             if let preferred = pool.firstIndex(of:preference) {
                 pool.remove(at:preferred)
                 pool.insert(preference,at:0)
@@ -241,6 +280,49 @@ private struct FilmDrawingHold {
     }
 }
 
+/// One process-local retry of a partially completed batch. No reusable
+/// consent, key, attached media or URL is stored. Only verified successful
+/// PCM and the already validated storyboard/art can cross this boundary.
+struct FilmDubbingHold {
+    let id = UUID()
+    let expires: ContinuousClock.Instant
+    let epoch: UUID
+    let task: UUID
+    let revision: Int
+    let configuration: UUID
+    let voiceConfiguration: UUID
+    let request: DirectorRequest
+    let draft: String
+    let usesCloud: Bool
+    let origin: String
+    let script: FilmAgentStory.Script
+    let mouths: [Int:[[VectorShape]]]
+    let eyeGuides: [Int:DirectorDrawing.Speaking.Guide]
+    let lines: [FilmVoiceReview.Line]
+    let pcm: [FilmVoiceReview.RequestKey:[Float]]
+
+    static let maxSamples = 60 * 48_000 // ≤ 11.52 MB of Float PCM per window.
+    var pending: Int { Set(lines.map(\.key)).subtracting(pcm.keys).count }
+
+    @MainActor func matches(_ vm:AppModel) -> Bool {
+        ContinuousClock.now < expires && epoch == vm.documentEpoch && task == vm.activeChatSessionID &&
+        revision == vm.revision && configuration == vm.filmConfigurationID && voiceConfiguration == vm.miMoConfigurationVersion
+    }
+
+    func matches(_ initial:[FilmVoiceReview.Line]) -> Bool {
+        lines.count == initial.count && zip(lines,initial).allSatisfy { saved,fresh in
+            saved.key.text == fresh.key.text && saved.role == fresh.role && saved.frames == fresh.frames &&
+            saved.actor.presets.contains(saved.voice)
+        } && !pcm.isEmpty && pending > 0 && pcm.keys.allSatisfy { key in lines.contains { $0.key == key } }
+    }
+}
+
+struct FilmDubbingOffer {
+    let id: UUID
+    let pending: Int
+    let reused: Int
+}
+
 struct FilmAgentAssets {
     var source: Project? = nil
     var actorIDs: [UUID] = []
@@ -251,6 +333,11 @@ struct FilmAgentAssets {
     var draft: String? = nil
     var basketID: UUID? = nil
     var continuing: UUID? = nil
+
+    fileprivate var canKeepDubbing: Bool {
+        source == nil && actorIDs.isEmpty && !hasBackdrop && !previewOnly && basketID == nil &&
+        decorate == nil && finish == nil
+    }
 }
 
 extension AppModel {
@@ -258,6 +345,35 @@ extension AppModel {
         guard !filmAgent.isRunning, let saved = filmAgent.drawingHold,
               saved.basketID == basketID, saved.draft == chatDraft, saved.matches(self) else { return nil }
         return .init(id:saved.id, actor:saved.next+1, maximumRequests:2*saved.remaining)
+    }
+
+    func filmDubbingOffer(basketID: UUID?) -> FilmDubbingOffer? {
+        guard basketID == nil, !filmAgent.isRunning, let held = filmDubbingHold,
+              held.matches(self), held.draft == chatDraft else { return nil }
+        return .init(id:held.id,pending:held.pending,reused:held.pcm.count)
+    }
+
+    func continueFilmDubbing(_ id:UUID, protocolClass:AnyClass? = nil) async {
+        guard !Task.isCancelled, !chatBusy, !isPlanning, !isRecording, !inputActive,
+              !renderQueue.isRunning, exportTask == nil, !baking, !filmInstallationInProgress,
+              speechTask == nil, pendingStudioReview == nil, pendingStudioHandoff == nil,
+              filmAgentTask == nil, filmDubbingOffer(basketID:nil)?.id == id, let held = filmDubbingHold else { return }
+        chatBusy = true
+        chatDraft = ""
+        defer { chatBusy = false }
+        await runConversationFilm(.init(brief:held.request.brief,seconds:held.request.seconds),
+                                  assets:.init(draft:held.draft),protocolClass:protocolClass,dubbingID:id)
+    }
+
+    private func retainFilmDubbing(_ held:FilmDubbingHold) {
+        filmDubbingHold = held
+        let id = held.id, expires = held.expires
+        // Do not capture PCM in the expiry task. Editing, changing settings or
+        // consuming the offer releases the buffer immediately.
+        Task { @MainActor [weak self] in
+            try? await ContinuousClock().sleep(until:expires)
+            if let self, self.filmDubbingHold?.id == id { self.filmDubbingHold = nil }
+        }
     }
 
     /// Only the explicit continue button calls this route. Sending the same
@@ -279,7 +395,7 @@ extension AppModel {
     /// Called inside the existing chat transaction, *after* it records the user's message.
     /// A cancel never abandons a child task or cancels an unrelated export.
     func runConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets = .init(),
-                             protocolClass: AnyClass? = nil) async {
+                             protocolClass: AnyClass? = nil, dubbingID: UUID? = nil) async {
         guard filmAgentTask == nil, !filmAgent.isRunning, !Task.isCancelled else {
             assets.finish?(false)
             return
@@ -297,42 +413,70 @@ extension AppModel {
             }
             resume = saved
         } else { resume = nil }
+        let dubbing: FilmDubbingHold?
+        if let id = dubbingID {
+            guard let held = filmDubbingHold, held.id == id, held.matches(self), held.draft == assets.draft,
+                  held.request.brief == request.brief, held.request.seconds == request.seconds, !request.localOnly,
+                  assets.canKeepDubbing, assets.continuing == nil else {
+                assets.finish?(false)
+                assistantNote("续配条件已变化，未发送小米请求。")
+                return
+            }
+            dubbing = held
+        } else { dubbing = nil }
+        filmDubbingHold = nil
         filmAgent = FilmAgentState(isRunning:true,status:"读取故事与素材",progress:0)
         let job = Task { @MainActor in
-            await self.makeConversationFilm(request,assets:assets,protocolClass:protocolClass,resume:resume)
+            await self.makeConversationFilm(request,assets:assets,protocolClass:protocolClass,resume:resume,dubbing:dubbing)
         }
         filmAgentTask = job
+        let expiry = dubbing.map { held in
+            let deadline = held.expires, epoch = held.epoch
+            return Task { @MainActor [weak self] in
+                do { try await ContinuousClock().sleep(until:deadline) } catch { return }
+                // Release a retry left waiting at its review (or awaiting a
+                // response). Never cancel an already installed film's export.
+                if let self, self.documentEpoch == epoch { job.cancel() }
+            }
+        }
         await withTaskCancellationHandler(operation:{ await job.value },onCancel:{ job.cancel() })
+        expiry?.cancel()
         filmAgentTask = nil
         filmAgentExportID = nil
         filmAgent.preview = nil
         filmAgent.isRunning = false
     }
 
-    func answerFilmVoice(_ id: UUID, approved: Bool) {
+    func answerFilmVoice(_ id: UUID, approved: Bool, choices:[FilmVoiceReview.Cast:String] = [:]) {
         guard filmAgent.isRunning, let review = filmAgent.voiceReview, review.id == id else { return }
-        filmAgent.voiceReview = nil
-        if !approved && filmAgent.interruption == nil { filmAgent.interruption = .voice }
-        review.reply.yield(approved)
-        review.reply.finish()
+        if approved {
+            guard let rows = review.rows(choices:choices) else { return }
+            // Consume the sheet's exact validated roster, not a later
+            // re-rendering of its default picks or an automatic fallback.
+            filmAgent.voiceReview = nil
+            _ = review.reply.continuation.yield(rows)
+        } else {
+            filmAgent.voiceReview = nil
+            if filmAgent.interruption == nil { filmAgent.interruption = .voice }
+        }
+        review.reply.continuation.finish()
     }
 
-    private func confirmFilmVoice(_ lines:[FilmVoiceReview.Line]) async throws -> [FilmVoiceReview.Line] {
+    private func confirmFilmVoice(_ lines:[FilmVoiceReview.Line], reused:Set<FilmVoiceReview.RequestKey> = []) async throws -> [FilmVoiceReview.Line] {
         try Task.checkCancellation()
         guard (1...12).contains(lines.count) else { throw DirectionFailure("本次只能确认 1–12 句小米配音。") }
-        // AsyncStream terminates a pending next() when this film task is cancelled
-        // (including app backgrounding or cancellation of the parent chat task).
-        let pair = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let review = FilmVoiceReview(lines:lines,reply:pair.continuation)
+        // AsyncStream terminates a pending next() when the film task is cancelled.
+        let pair = AsyncStream<[FilmVoiceReview.Line]>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let review = FilmVoiceReview(lines:lines,reply:.init(reused:reused,continuation:pair.continuation))
         filmAgent.voiceReview = review
         defer {
             pair.continuation.finish()
             if filmAgent.voiceReview?.id == review.id { filmAgent.voiceReview = nil }
         }
         var answer = pair.stream.makeAsyncIterator()
-        guard await answer.next() == true else { throw CancellationError() }
+        guard let rows = await answer.next() else { throw CancellationError() }
         try Task.checkCancellation()
-        return review.lines
+        return rows
     }
 
     func cancelFilmAgent(_ source: FilmInterruption = .stop) {
@@ -343,7 +487,7 @@ extension AppModel {
     }
 
     private func makeConversationFilm(_ request: DirectorRequest, assets: FilmAgentAssets,
-                                      protocolClass: AnyClass?, resume: FilmDrawingHold?) async {
+                                      protocolClass: AnyClass?, resume: FilmDrawingHold?, dubbing: FilmDubbingHold?) async {
         let raw = request.brief.trimmingCharacters(in:.whitespacesAndNewlines)
         let trace = request.trace
         let original = project
@@ -357,6 +501,9 @@ extension AppModel {
         var usesCloud = false
         var voiceSetup: (version:UUID, voice:String, key:String)?
         var requestedSpeech = 0
+        var recoverableSpeechFailure = false
+        var keepDubbing: (([FilmVoiceReview.RequestKey:[Float]]) -> FilmDubbingHold)?
+        var recoveredPCM = dubbing?.pcm ?? [:]
         var committed: UUID?
         var paused = false
         var scratch: [URL] = []
@@ -377,6 +524,9 @@ extension AppModel {
                   !inputActive, !filmInstallationInProgress, speechTask == nil,
                   pendingStudioReview == nil, pendingStudioHandoff == nil else {
                 throw DirectionFailure("请先结束其他编辑、录音或导出。")
+            }
+            if let dubbing, !dubbing.matches(self) {
+                throw DirectionFailure("续配已过期或工程、设置已变化，已停止后续请求。")
             }
             if let setup = voiceSetup {
                 guard miMoConfigurationVersion == setup.version, miMoVoice == setup.voice, miMoAPIKey == setup.key else {
@@ -406,7 +556,11 @@ extension AppModel {
             } catch {
                 try check()
                 if error is CancellationError { throw CancellationError() }
-                let detail = (error as? MiMoTTS.Failure)?.errorDescription ?? "小米配音失败"
+                let failure = error as? MiMoTTS.Failure
+                recoverableSpeechFailure = failure.map {
+                    [.unavailable,.timeout,.connection,.limited].contains($0)
+                } ?? false
+                let detail = failure?.errorDescription ?? "小米配音失败"
                 throw DirectionFailure(detail + "。")
             }
         }
@@ -494,7 +648,16 @@ extension AppModel {
             var deviceDraft: ShortFilmDraft?
             var drawnMouths: [Int:[[VectorShape]]] = [:]
             var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
-            if usesCloud {
+            if let dubbing {
+                guard usesCloud == dubbing.usesCloud, voiceSetup != nil else {
+                    throw DirectionFailure("续配设置与原制作不一致，未发送。")
+                }
+                script = dubbing.script
+                drawnMouths = dubbing.mouths
+                eyeGuides = dubbing.eyeGuides
+                origin = dubbing.origin
+                update("恢复原分镜",0.25,"复用已检查的分镜、原画和本机已合成音频，不再请求分镜")
+            } else if usesCloud {
                 // No discovery/redirect/automatic provider fallback during a film job.
                 let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
                 guard let model = manual.isEmpty ? CloudWire.pickModel(detectedModels) : manual,
@@ -652,6 +815,7 @@ extension AppModel {
 
             try check()
             phase = "编排动作"
+            let voiceScript = script
             let board = voicePlan.paced(script.board)
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
@@ -669,14 +833,27 @@ extension AppModel {
                 }) else { throw DirectionFailure("分镜与本机配音角色不一致，已停止。") }
             }
             let miMoLines = try voiceSetup.map { try FilmMiMoCasting.lines(slots,roles:roles,cast:board.cast,preference:$0.voice) } ?? []
-            let castingNote = miMoLines.isEmpty ? FilmVoiceCasting.note(localVoices) :
-                "小米 MiMo 配音：\(miMoLines.count) 句、\(Set(miMoLines.map(\.voice)).count) 种预置音色。口型为干声估算。"
+            var castingNote = FilmVoiceCasting.note(localVoices)
 
+            let returned: [FilmSceneContinuity.Staging]
+            if FilmSceneContinuity.requested(brief) {
+                guard !script.scenic, deviceDraft == nil else {
+                    throw DirectionFailure("切回并延续站位需要分镜演员，不适用于纯风景或素材相机。")
+                }
+                returned = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
+            } else { returned = [] }
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop,deviceDraft:deviceDraft)
             try check()
+            for (i,visit) in returned.enumerated() {
+                if let previous = visit.recalled {
+                    let camera = visit.matchCamera ? "、起始机位" : ""
+                    filmAgent.steps.append("镜 \(i+1) · 接回镜 \(previous+1) 的场景站位\(camera)")
+                }
+                if visit.limited { filmAgent.steps.append("镜 \(i+1) · 按场地余量缩短位移，保留演员间距") }
+            }
             if !assets.hasBackdrop, FilmAgentStory.cinematicSet(brief),
                film.layers.contains(where:{ $0.tags.contains("cinema-harbor") && $0.tags.contains("harbor-ferry") }) {
                 filmAgent.steps.append("灯塔湾电影布景 · 归船、灯光与鸥群跨镜连续")
@@ -849,10 +1026,25 @@ extension AppModel {
                 if !slots.isEmpty {
                     let approved: [FilmVoiceReview.Line]
                     if !miMoLines.isEmpty {
-                        let requests = Set(miMoLines.map(\.key)).count
                         update("等待确认小米配音 · \(miMoLines.count) 句",0.58)
-                        approved = try await confirmFilmVoice(miMoLines)
+                        if let dubbing {
+                            guard dubbing.matches(miMoLines) else { throw DirectionFailure("续配台词或帧段与原制作不一致，未发送。") }
+                            approved = try await confirmFilmVoice(dubbing.lines,reused:Set(recoveredPCM.keys))
+                        } else {
+                            approved = try await confirmFilmVoice(miMoLines)
+                        }
                         try check()
+                        let requests = Set(approved.map(\.key)).subtracting(recoveredPCM.keys).count
+                        if let setup = voiceSetup, assets.canKeepDubbing, dubbing == nil, requests > 1 {
+                            keepDubbing = { pcm in
+                                .init(expires:ContinuousClock.now.advanced(by:.seconds(600)),epoch:start,task:taskID,
+                                      revision:version,configuration:configuration,voiceConfiguration:setup.version,
+                                      request:request,draft:assets.draft ?? request.brief,usesCloud:usesCloud,
+                                      origin:origin,script:voiceScript,mouths:drawnMouths,eyeGuides:eyeGuides,
+                                      lines:approved,pcm:pcm)
+                            }
+                        }
+                        castingNote = "小米 MiMo 配音：\(approved.count) 句、\(Set(approved.map(\.voice)).count) 种预置音色。口型为干声估算。"
                         filmAgent.steps.append("已确认小米 MiMo 配音 · 最多 \(requests) 次，不自动重试")
                     } else { approved = [] }
                     filmAgent.steps.append(castingNote)
@@ -873,7 +1065,9 @@ extension AppModel {
                             if !approved.isEmpty {
                                 let take = approved[i], key = take.key
                                 let remote: FilmAgentAudio.Synthesis
-                                if let cached = rendered[key] {
+                                if let cached = recoveredPCM[key] {
+                                    remote = .init(samples:cached,voice:take.voice)
+                                } else if let cached = rendered[key] {
                                     remote = cached
                                 } else {
                                     remote = try await synthesizeApproved(take)
@@ -889,6 +1083,17 @@ extension AppModel {
                                 rendered[key] = uses[key,default:0] == 0 ? nil : remote
                                 voice = try await FilmAgentAudio.speech(take.text,seconds:Double(take.frames.count)/24,
                                                                         role:take.role,remote:remote,compact:true)
+                                // The synthesis and its dry WAV passed validation.
+                                // Keep a bounded raw take, not staged files or consent.
+                                if keepDubbing != nil, recoveredPCM[key] == nil {
+                                    let stored = recoveredPCM.values.reduce(0) { $0+$1.count }
+                                    if remote.samples.count <= FilmDubbingHold.maxSamples-stored {
+                                        recoveredPCM[key] = remote.samples
+                                    } else {
+                                        keepDubbing = nil
+                                        recoveredPCM.removeAll()
+                                    }
+                                }
                             } else {
                                 voice = try await FilmVoiceCasting.current.withValue(localVoices[i]) {
                                     try await FilmAgentAudio.speech(slot.text,seconds:Double(slot.frames.count)/24,
@@ -916,7 +1121,8 @@ extension AppModel {
                             performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
                             filmAgent.steps.append(role + "口型 · " + voice.motion.source.rawValue)
                         }
-                        let choice = approved.isEmpty ? "本机语音 · \(localVoices[i].label)" : "小米 MiMo · \(approved[i].voice)"
+                        let choice = approved.isEmpty ? "本机语音 · \(localVoices[i].label)" :
+                            (dubbing?.pcm[approved[i].key] == nil ? "小米 MiMo · " : "复用本机已合成 · ") + approved[i].voice
                         filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · \(choice)")
                     }
                     let revised = try await worker.frameSpeech(performance,cuts:starts,film:film)
@@ -1034,7 +1240,13 @@ extension AppModel {
                     filmAgent.drawingHold = saved
                 }
                 let billing = requestedSpeech > 0 ? "已尝试 \(requestedSpeech) 次小米配音，可能计费，未自动重试。" : ""
-                recovery = billing + "原工程未被替换。"
+                if !cancelled, recoverableSpeechFailure, let keepDubbing, !recoveredPCM.isEmpty,
+                   (try? check()) != nil, assets.canKeepDubbing {
+                    let candidate = keepDubbing(recoveredPCM)
+                    if candidate.draft == chatDraft, candidate.pending > 0 { retainFilmDubbing(candidate) }
+                }
+                let retry = filmDubbingHold.map { "可继续配音一次，复用 \($0.pcm.count) 段并重新确认 \($0.pending) 个未完成请求。" } ?? ""
+                recovery = billing + "原工程未被替换。" + retry
             } else {
                 recovery = "可编辑工程已保存，视频未确认完成。可发送「导出 MP4」重试。"
             }

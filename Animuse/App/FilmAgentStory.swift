@@ -1288,7 +1288,7 @@ enum FilmAgentStory {
         for i in selected { positions[i] += step }
     }
 
-    private static func walkingDirection(_ phrase:String) -> Int? {
+    static func walkingDirection(_ phrase:String) -> Int? {
         let left = ["向左","往左","朝左","从右往左","从右向左","从右到左","右往左","右向左","walk left","walk to the left","run left","run to the left"]
         let right = ["向右","往右","朝右","从左往右","从左向右","从左到右","左往右","左向右","walk right","walk to the right","run right","run to the right"]
         let intent = phrase.replacingOccurrences(of:#"(?:向|朝|往)[左右](?:看|望|挥手|招手|横移|摇镜|推镜)"#,with:"",options:.regularExpression)

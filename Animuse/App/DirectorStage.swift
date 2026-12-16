@@ -456,8 +456,11 @@ enum DirectorStage {
         p.loop = false
         p.camera.useTrackCenter = true
         p.markers = []
+        let locations = try (includeScenery || FilmSceneContinuity.requested(brief))
+            ? FilmAgentStory.locations(brief,board:board) : Array(repeating:board.setting,count:board.shots.count)
+        let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
         if includeScenery {
-            try stageLocations(FilmAgentStory.locations(brief,board:board),cuts:board.cuts(seconds),
+            try stageLocations(locations,cuts:board.cuts(seconds),
                                cinematic:FilmAgentStory.cinematicSet(brief),in:&p)
         }
         var rigs:[Rig] = []
@@ -484,20 +487,22 @@ enum DirectorStage {
                 throw DirectionFailure("这张图未通过单人全身侧面和双脚检查，未生成假侧面走路。请选一张面向侧面且双脚清楚的全身图，或改作背景。")
             }
         }
-        var from = rigs.count == 1 ? [34] : rigs.count == 2 ? [19,84] : [16,50,84]
         var directions = rigs.map(\.authoredFacing)
+        var exitDirections: [[Double?]] = []
+        var exitCamera: [(x:Double,y:Double,z:Double)] = []
         var possessions: [String: PropContinuity] = [:]
         let cuts = board.cuts(seconds)
         for (k,shot) in board.shots.enumerated() {
             try Task.checkCancellation()
-            let cut = cuts[k]
+            let cut = cuts[k], move = blocking[k], from = move.start, end = move.end
+            if let recalled = move.recalled { directions = exitDirections[recalled] }
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
-            for i in directions.indices where directions[i] != nil && shot.end[i] != from[i] {
+            for i in directions.indices where directions[i] != nil && end[i] != from[i] {
                 // Keep the established facing on holds and evasions; a stock
                 // profile should turn only before purposeful travel.
                 let action = shot.moves[i]
                 guard DirectorBoard.isWalk(action) || action == "扑跃" || rigs[i].reference != nil else { continue }
-                let facing:Double = shot.end[i] > from[i] ? 1 : -1
+                let facing:Double = end[i] > from[i] ? 1 : -1
                 if facing != directions[i], k > 0 {
                     // Mirroring across a cut is a hold, not a tween through
                     // zero width (including shutter/subframe samples).
@@ -535,19 +540,19 @@ enum DirectorStage {
                     // existing physical prop never spawns a decorative duplicate.
                     let art = PropFactory.art(prop,colorHex:"#FFDB73")
                     var layer = PropFactory.makeLayer(name:"\(k+1) · "+label,art:art,position:.zero,size:125,order:220+k)
-                    let start = Double(cut.lowerBound)/24, end = Double(cut.upperBound-1)/24
+                    let start = Double(cut.lowerBound)/24, stop = Double(cut.upperBound-1)/24
                     layer.anim.opacity.setKey(time:start,value:0)
-                    layer.anim.opacity.setKey(time:start+(end-start)*0.18,value:1)
-                    layer.anim.opacity.setKey(time:start+(end-start)*0.85,value:1)
-                    layer.anim.opacity.setKey(time:end,value:0)
+                    layer.anim.opacity.setKey(time:start+(stop-start)*0.18,value:1)
+                    layer.anim.opacity.setKey(time:start+(stop-start)*0.85,value:1)
+                    layer.anim.opacity.setKey(time:stop,value:0)
                     let target = DirectorBoard.focusIndex(shot.lens,count:rigs.count) ?? 0
                     let direction = directions[target] ?? (target == 0 ? 1.0 : -1.0)
                     layer.anim.x.setKey(time:start,value:Double(from[target])*19.2+direction*172)
-                    layer.anim.x.setKey(time:end,value:Double(shot.end[target])*19.2+direction*198)
+                    layer.anim.x.setKey(time:stop,value:Double(end[target])*19.2+direction*198)
                     layer.anim.y.setKey(time:start,value:412)
-                    layer.anim.y.setKey(time:end,value:285)
+                    layer.anim.y.setKey(time:stop,value:285)
                     layer.anim.rotation.setKey(time:start,value:-12)
-                    layer.anim.rotation.setKey(time:end,value:12)
+                    layer.anim.rotation.setKey(time:stop,value:12)
                     p.layers.append(layer)
                 }
             }
@@ -556,7 +561,7 @@ enum DirectorStage {
             // Exact contact on the exported 24 fps clock even in long
             // wides; do not skip gait samples at a foot-plant hand-off.
             let exactProfile = rigs.indices.contains { i in
-                rigs[i].profileFacing != nil && DirectorBoard.isWalk(shot.moves[i]) && shot.end[i] != from[i]
+                rigs[i].profileFacing != nil && DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i]
             }
             let steps = exactProfile ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
@@ -566,9 +571,9 @@ enum DirectorStage {
                 let eased = u*u*(3-2*u)
                 var positions:[Double] = []
                 for i in rigs.indices {
-                    let x = Double(from[i])+Double(shot.end[i]-from[i])*eased
+                    let x = Double(from[i])+Double(end[i]-from[i])*eased
                     positions.append(x)
-                    act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(shot.end[i]-from[i])*19.2,
+                    act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(end[i]-from[i])*19.2,
                         screenFacing:directions[i])
                 }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
@@ -589,7 +594,7 @@ enum DirectorStage {
                         // Keep both faces inside a shared medium shot when
                         // a single would bisect the other performer's face.
                         if rigs.count == 2, abs(from[0]-from[1]) < 42,
-                           abs(shot.end[0]-shot.end[1]) < 42,
+                           abs(end[0]-end[1]) < 42,
                            !shot.beat.contains("特写") {
                             z = min(1.55+0.10*eased,1920/(abs(positions[0]-positions[1])*19.2+640))
                             cx = middle + (who == 0 ? -32 : 32)
@@ -607,8 +612,8 @@ enum DirectorStage {
                     } else if shot.beat.contains("横移") {
                         // Travel only within the overscan that leaves all
                         // actors in frame. Fix the travel range for the shot.
-                        let left = min(from[0],shot.end[0])
-                        let right = max(from[rigs.count-1],shot.end[rigs.count-1])
+                        let left = min(from[0],end[0])
+                        let right = max(from[rigs.count-1],end[rigs.count-1])
                         z = min(1.34,1920/(Double(right-left)*19.2+744))
                         z = max(1,z)
                         let lo = max(960/z,Double(right)*19.2+228-960/z)
@@ -624,8 +629,22 @@ enum DirectorStage {
                         cy = 540-38*eased
                     }
                 }
+                // A scene recall can reintroduce a wide formation after a
+                // tight shot. Keep enough room on the automatic matching
+                // lens; never apply this reframe to an explicitly authored one.
+                if move.matchCamera, shot.lens == "双人" {
+                    z = min(z,max(1,1920/(abs(positions.last!-positions[0])*19.2+650)))
+                }
                 let x = min(1920-960/z,max(960/z,cx))
-                p.camera.x.setKey(time:t,value:x,easing:.linear)
+                let y = min(1080-540/z,max(540/z,cy))
+                if move.matchCamera, let recalled = move.recalled, u < 0.34 {
+                    let prior = exitCamera[recalled]
+                    let v = u/0.34, blend = v*v*(3-2*v)
+                    cx = prior.x+(x-prior.x)*blend
+                    cy = prior.y+(y-prior.y)*blend
+                    z = prior.z+(z-prior.z)*blend
+                } else { cx = x; cy = y }
+                p.camera.x.setKey(time:t,value:min(1920-960/z,max(960/z,cx)),easing:.linear)
                 p.camera.y.setKey(time:t,value:min(1080-540/z,max(540/z,cy)),easing:.linear)
                 p.camera.zoom.setKey(time:t,value:z,easing:.linear)
             }
@@ -652,7 +671,9 @@ enum DirectorStage {
                     }
                 }
             }
-            from = shot.end
+            let stop = Double(cut.upperBound-1)/24
+            exitDirections.append(directions)
+            exitCamera.append((p.camera.x.value(at:stop),p.camera.y.value(at:stop),p.camera.zoom.value(at:stop)))
         }
         try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,into:&p)
         try ProjectFile.validate(p)

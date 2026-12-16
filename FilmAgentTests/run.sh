@@ -16,6 +16,9 @@ fi
 if [[ -n "${ANIMUSE_MIMO_DIALOGUE_EXPORT:-}" && -d "$ANIMUSE_MIMO_DIALOGUE_EXPORT" && -n "$(ls -A -- "$ANIMUSE_MIMO_DIALOGUE_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_MIMO_DIALOGUE_EXPORT directory for the mocked Xiaomi film." >&2; exit 1
 fi
+if [[ -n "${ANIMUSE_MIMO_RESUME_EXPORT:-}" && -d "$ANIMUSE_MIMO_RESUME_EXPORT" && -n "$(ls -A -- "$ANIMUSE_MIMO_RESUME_EXPORT")" ]]; then
+  echo "Use a fresh, empty ANIMUSE_MIMO_RESUME_EXPORT directory for the resumed role-cast film." >&2; exit 1
+fi
 if [[ -n "${ANIMUSE_FILM_RECOVERY_EXPORT:-}" && -d "$ANIMUSE_FILM_RECOVERY_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_RECOVERY_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_RECOVERY_EXPORT directory." >&2; exit 1
 fi
@@ -29,6 +32,12 @@ if [[ -n "${ANIMUSE_FILM_CARRY_EXPORT:-}" ]]; then
   mkdir -p -- "$ANIMUSE_FILM_CARRY_EXPORT"
   if [[ -n "$(ls -A -- "$ANIMUSE_FILM_CARRY_EXPORT")" ]]; then
     echo "Use a fresh, empty ANIMUSE_FILM_CARRY_EXPORT directory." >&2; exit 1
+  fi
+fi
+if [[ -n "${ANIMUSE_SCENE_RECALL_EXPORT:-}" ]]; then
+  mkdir -p -- "$ANIMUSE_SCENE_RECALL_EXPORT"
+  if [[ -n "$(ls -A -- "$ANIMUSE_SCENE_RECALL_EXPORT")" ]]; then
+    echo "Use a fresh, empty ANIMUSE_SCENE_RECALL_EXPORT directory." >&2; exit 1
   fi
 fi
 sw="${SWIFTC:-swiftc}"
@@ -53,11 +62,11 @@ sed '/^\/\/ MARK: - Document-local conversation controller/,$d' Animuse/App/AppM
 sed -n '/^struct ChatMessage:/,/^}/p' Animuse/App/AppModel+Chat.swift >> "$scratch/TaskContext.swift"
 sources+=(Animuse/App/ChatTaskStore.swift "$scratch/TaskContext.swift" FilmAgentTests/RecoveryChecks.swift)
 sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
-"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
+"$sw" -frontend -parse -target arm64-apple-ios17.0 Animuse/App/{AppModel+FilmAgent,FilmAgentStory,FilmSceneContinuity,AppModel,DirectorArt,DirectorStage,ProductionAgent,AppModel+Chat,ChatAttachmentDraft}.swift Animuse/UI/ChatView.swift NativeTests/FilmAgentAcceptanceTests.swift NativeTests/DrawnVoiceFixture.swift
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
     "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
-    Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,main}.swift -o "$scratch/tests"
+    Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,FilmSceneContinuity,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,SceneContinuityChecks,main}.swift -o "$scratch/tests"
 "$scratch/tests"
 
 # SVG container metadata includes a serial frame number. Verify actual decoded
@@ -113,4 +122,12 @@ fi
 
 if [[ -n "${ANIMUSE_MIMO_DIALOGUE_EXPORT:-}" ]]; then
     python3 -B FilmAgentTests/check-mimo-dialogue.py "$ANIMUSE_MIMO_DIALOGUE_EXPORT"
+fi
+
+if [[ -n "${ANIMUSE_SCENE_RECALL_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-scene-recall.py "$ANIMUSE_SCENE_RECALL_EXPORT"
+fi
+
+if [[ -n "${ANIMUSE_MIMO_RESUME_EXPORT:-}" ]]; then
+    python3 -B FilmAgentTests/check-mimo-resume.py "$ANIMUSE_MIMO_RESUME_EXPORT"
 fi

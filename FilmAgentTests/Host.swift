@@ -191,7 +191,10 @@ final class FilmAgentMedia {
 final class AppModel {
     struct Queue { var isRunning = false }
     var project = Project(name:"先前工程 secret-project") {
-        didSet { if filmAgent.hasDrawingHold { filmConfigurationID = UUID() } }
+        didSet {
+            if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
+            filmDubbingHold = nil
+        }
     }
     var revision = 0, documentEpoch = UUID()
     var isPlaying = false, chatBusy = true, isPlanning = false, inputActive = false
@@ -214,6 +217,7 @@ final class AppModel {
     var miMoAPIKey = MiMoOfflineProtocol.testKey
     var effectivePlannerKind: PlannerKind { plannerKind }
     var filmAgentTask: Task<Void,Never>?, filmAgentExportID: UUID?
+    var filmDubbingHold: FilmDubbingHold?
     var filmAgent = FilmAgentState() {
         didSet {
             if let data = filmAgent.preview, oldValue.preview != data { previews.insert(data) }
@@ -228,7 +232,10 @@ final class AppModel {
     func chatTaskDidChange() {}
     var chatDraft = "" {
         didSet {
-            if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+            if !chatBusy && oldValue != chatDraft {
+                if filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+                filmDubbingHold = nil
+            }
         }
     }
     var failureAtSave = false, outputFolder: URL?, waitForCancel = false

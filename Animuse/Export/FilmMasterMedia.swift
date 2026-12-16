@@ -21,6 +21,12 @@ enum FilmMasterMedia {
         try p.editFilmMaster { m in
             if index != nil {
                 guard slot > 0, slot <= m.sources.count else { throw Problem.source }
+                if m.cuts.contains(where:{ $0.soundTake?.source == slot }) {
+                    let capacity = try FilmMaster.audibleFrames(shot)
+                    for i in m.cuts.indices where m.cuts[i].soundTake?.source == slot {
+                        m.cuts[i].soundTake?.limit = capacity
+                    }
+                }
                 m.sources[slot-1] = source
             } else { m.sources.append(source) }
         }
@@ -45,7 +51,7 @@ enum FilmMasterMedia {
         init(project: Project, currentAudio: URL?, scratch: URL, settings: BatchRenderSettings) throws {
             guard let m = project.filmMaster, !m.cuts.isEmpty else { throw Problem.empty }
             try m.validate(in:project)
-            let needsAudio = Set(m.cuts.lazy.filter { $0.gain > 0 && settings.includeAudio }.map(\.source))
+            let needsAudio = Set(m.cuts.lazy.filter { $0.gain > 0 && settings.includeAudio }.map(\.soundSource))
             var inputs = [Int:Source]()
             for id in Set(m.cuts.map(\.pictureSource)).union(needsAudio).sorted() {
                 try Task.checkCancellation()
@@ -79,8 +85,14 @@ enum FilmMasterMedia {
             var cursor = 0
             var voices = [Cue]()
             for c in m.cuts {
-                if c.gain > 0, inputs[c.source]?.sound != nil {
-                    voices.append(Cue(c,at:cursor,clock:m.frameClock))
+                if c.gain > 0, settings.includeAudio {
+                    if c.soundTake != nil {
+                        guard let source = inputs[c.soundSource], source.sound != nil else { throw Problem.mix }
+                        try FilmMaster.validateAudibleSpan(c,in:source.picture)
+                    }
+                    if inputs[c.soundSource]?.sound != nil {
+                        voices.append(Cue(c,at:cursor,clock:m.frameClock))
+                    }
                 }
                 cursor += c.count
             }
@@ -106,11 +118,11 @@ enum FilmMasterMedia {
                 FilmMasterMedia.samples(frame,fps:clock.numerator,denominator:clock.denominator)
             }
             let first = at - c.lead, stop = at + c.count + c.tail
-            source = c.source; gain = c.gain
+            source = c.soundSource; gain = c.gain
             begin = boundary(first); end = boundary(stop)
             // Source sample = destination sample + a single rounded translation.
             // Splitting a clip preserves that translation and every sample.
-            offset = boundary(c.start-at)
+            offset = boundary(c.soundStart-at)
             fadeInEnd = boundary(first + c.fadeIn)
             fadeOutStart = boundary(stop - c.fadeOut)
         }
@@ -121,23 +133,48 @@ enum FilmMasterMedia {
         }
     }
 
+    struct PCMSpan {
+        let file:URL
+        let start:Int
+    }
+
+    /// A short audition uses the exact same absolute output sample clock.
+    /// A source window describes where its first decoded sample belongs.
+    static func auditionWindow(_ spec:BatchMovieSpec, near frame:Int) -> Range<Int> {
+        let length = spec.samples(spec.frames)
+        let center = spec.samples(max(0,min(spec.frames-1,frame)))
+        let width = min(length,8*48_000)
+        let start = max(0,min(length-width,center-width/2))
+        return start..<(start+width)
+    }
+
     /// Read only the live windows of up to 8 voices. Inputs are interleaved
     /// stereo signed PCM16-LE, 48 kHz. A short source is silent past EOF.
     /// One final saturated sum avoids order-dependent intermediate clipping.
     @discardableResult
     static func mix(_ plan: Plan, pcm: [Int:URL], to url: URL,
                     progress: (Double) -> Void = { _ in }) throws -> Int {
-        let length = plan.spec.samples(plan.spec.frames)
-        guard plan.spec.hasAudio, length > 0 else { throw Problem.mix }
-        var files = [Int:FileHandle](), sizes = [Int:Int]()
+        guard plan.spec.hasAudio else { throw Problem.mix }
+        return try mixWindow(plan,pcm:pcm.mapValues { PCMSpan(file:$0,start:0) },
+                      samples:0..<plan.spec.samples(plan.spec.frames),to:url,progress:progress)
+    }
+
+    @discardableResult
+    static func mixWindow(_ plan:Plan, pcm:[Int:PCMSpan], samples:Range<Int>, to url:URL,
+                          progress:(Double)->Void = { _ in }) throws -> Int {
+        let total = plan.spec.samples(plan.spec.frames)
+        guard !samples.isEmpty, samples.lowerBound >= 0, samples.upperBound <= total else { throw Problem.mix }
+        let length = samples.count
+        let cues = plan.cues.filter { $0.begin < samples.upperBound && $0.end > samples.lowerBound }
+        var files = [Int:FileHandle](), spans = [Int:Range<Int>]()
         defer { for f in files.values { try? f.close() } }
-        for id in plan.audioSources {
-            guard let source = pcm[id] else { throw Problem.mix }
-            let file = try FileHandle(forReadingFrom:source)
+        for id in Set(cues.map(\.source)).sorted() {
+            guard let source = pcm[id], (0...(3600*48_000)).contains(source.start) else { throw Problem.mix }
+            let file = try FileHandle(forReadingFrom:source.file)
             files[id] = file
             let size = try file.seekToEnd()
             guard size > 0, size % 4 == 0, size <= UInt64(3600 * 48_000 * 4 + 4) else { throw Problem.mix }
-            sizes[id] = Int(size / 4)
+            spans[id] = source.start..<(source.start+Int(size/4))
         }
         var header = Data()
         func tag(_ s: String) { header.append(contentsOf:s.utf8) }
@@ -153,28 +190,29 @@ enum FilmMasterMedia {
         defer { try? out.close() }
         try out.seek(toOffset:44)
         var live = [Cue](), next = 0
-        for first in stride(from:0,to:length,by:8192) {
+        for first in stride(from:samples.lowerBound,to:samples.upperBound,by:8192) {
             try Task.checkCancellation()
-            let stop = min(length, first + 8192)
+            let stop = min(samples.upperBound, first + 8192)
             live.removeAll { $0.end <= first }
-            while next < plan.cues.count, plan.cues[next].begin < stop {
-                live.append(plan.cues[next]); next += 1
+            while next < cues.count, cues[next].begin < stop {
+                live.append(cues[next]); next += 1
             }
             // A long film may have only short cues. Skip all floating-point
             // mixing in blocks with no decoded input, without dropping time.
             guard live.contains(where: { c in
-                max(first,c.begin,-c.offset) < min(stop,c.end,(sizes[c.source] ?? 0)-c.offset)
+                guard let span = spans[c.source] else { return false }
+                return max(first,c.begin,span.lowerBound-c.offset) < min(stop,c.end,span.upperBound-c.offset)
             }) else {
                 try out.write(contentsOf:Data(count:(stop-first)*4))
-                progress(Double(stop)/Double(length))
+                progress(Double(stop-samples.lowerBound)/Double(length))
                 continue
             }
             var sum = [Double](repeating:0,count:(stop-first)*2)
             for c in live {
-                guard let input = files[c.source], let size = sizes[c.source] else { throw Problem.mix }
-                let left = max(first,c.begin,-c.offset), right = min(stop,c.end,size-c.offset)
+                guard let input = files[c.source], let span = spans[c.source] else { throw Problem.mix }
+                let left = max(first,c.begin,span.lowerBound-c.offset), right = min(stop,c.end,span.upperBound-c.offset)
                 guard right > left else { continue }
-                try input.seek(toOffset:UInt64((left+c.offset)*4))
+                try input.seek(toOffset:UInt64((left+c.offset-span.lowerBound)*4))
                 let bytes = (right-left)*4
                 guard let block = try input.read(upToCount:bytes), block.count == bytes else { throw Problem.mix }
                 block.withUnsafeBytes { raw in
@@ -190,7 +228,7 @@ enum FilmMasterMedia {
             }
             let signed = sum.map { Int16(clamping:Int($0.rounded())).littleEndian }
             try signed.withUnsafeBytes { try out.write(contentsOf:$0) }
-            progress(Double(stop)/Double(length))
+            progress(Double(stop-samples.lowerBound)/Double(length))
         }
         try out.close()
         success = true

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+@preconcurrency import AVFoundation
 
 /// One presenter per window, independent of the currently expanded tools.
 /// A late dismissal must not cancel a different, newly staged proposal.
@@ -34,6 +35,10 @@ private struct StudioReviewSheet: View {
     @State private var frame: UIImage?
     @State private var failed = false
     @State private var sawNewTake = false
+    @State private var audition: Task<Void,Never>?
+    @State private var player: AVAudioPlayer?
+    @State private var soundIssue: String?
+    @State private var renderingSound = false
     @State private var painter = ReviewPainter()
 
     init(review: StudioReview) {
@@ -45,11 +50,38 @@ private struct StudioReviewSheet: View {
     private var sample: Sample { Sample(time: time, before: before) }
     private var valid: Bool { review.matches(epoch: vm.documentEpoch, revision: vm.revision) }
     private var isMasterPicture: Bool { review.masterPictureRow != nil }
+    private var isMasterSound: Bool { review.masterSoundRow != nil }
     private var lastTime: Double {
-        if isMasterPicture, let m = review.proposed.filmMaster {
+        if isMasterPicture || isMasterSound, let m = review.proposed.filmMaster {
             return max(0.01,m.frameClock.seconds(max(0,m.frames-1)))
         }
         return max(0.01,review.proposed.duration)
+    }
+
+    private func stopAudition() {
+        audition?.cancel(); audition = nil
+        player?.stop(); player = nil
+        renderingSound = false
+    }
+    private func playAudition() {
+        stopAudition()
+        soundIssue = nil
+        let key = sample, project = before ? review.original : review.proposed
+        let frame = Int((time*project.frameRate).rounded())
+        renderingSound = true
+        audition = Task {
+            do {
+                let data = try await NativeFilmMaster.audition(project:project,near:frame)
+                guard !Task.isCancelled, sample == key, valid else { return }
+                let next = try AVAudioPlayer(data:data)
+                guard next.play() else { throw FilmMaster.Problem.mix }
+                player = next; renderingSound = false
+            } catch {
+                guard !Task.isCancelled, sample == key else { return }
+                renderingSound = false
+                soundIssue = "这段音频无法试听；请检查源音轨和所选位置。原工程未修改。"
+            }
+        }
     }
 
     var body: some View {
@@ -61,7 +93,7 @@ private struct StudioReviewSheet: View {
                         Text("预演结果").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if let picked = review.masterPictureRow {
+                    if let picked = review.masterPictureRow ?? review.masterSoundRow {
                         let source = before ? review.original : review.proposed
                         Text(verbatim:StudioMasterPicture.Row(picked.shot,in:source)?.text ?? "镜头不可预览")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -95,7 +127,7 @@ private struct StudioReviewSheet: View {
                         let amount = Int((key.time*doc.frameRate).rounded())
                         let number = min(max(0,(doc.filmMaster?.frames ?? 1)-1),amount)
                         let bytes:Data?
-                        if isMasterPicture {
+                        if isMasterPicture || isMasterSound {
                             bytes = await painter.masterImage(doc,frame:number,side:key.before)
                         } else {
                             bytes = await painter.image(doc, at:min(key.time,doc.duration))
@@ -113,6 +145,19 @@ private struct StudioReviewSheet: View {
                             .accessibilityLabel("预演时间")
                         Text(String(format: "%.2f 秒", time)).monospacedDigit().font(.caption)
                     }
+                    if isMasterSound {
+                        HStack {
+                            Button(before ? "试听原声音" : "试听换声后") { playAudition() }
+                                .disabled(renderingSound || !valid)
+                                .accessibilityIdentifier("studioReview.soundPlay")
+                            if renderingSound { ProgressView() }
+                            if renderingSound || player != nil {
+                                Button("停止") { stopAudition() }
+                            }
+                        }
+                        Text(soundIssue ?? "试听播放头附近最多8秒，包含跨镜声音和淡入淡出。画面不变。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if !valid {
                         Label("工程已更改，请取消并重新预演。", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.red)
                     }
@@ -128,10 +173,14 @@ private struct StudioReviewSheet: View {
                         .padding(12)
                         .animuseGlass(cornerRadius: 15)
                     }
-                    Text("仅预览画面，不播放或合成声音。应用后所有操作可一次撤销。")
+                    Text(isMasterSound ? "试听不会改变工程、导出或替换源文件。应用后可一次撤销。"
+                         : "仅预览画面，不播放或合成声音。应用后所有操作可一次撤销。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.padding()
             }
+            .onChange(of:sample) { _,_ in stopAudition(); soundIssue = nil }
+            .onChange(of:valid) { _,ok in if !ok { stopAudition() } }
+            .onDisappear { stopAudition() }
             .navigationTitle("预演改动")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

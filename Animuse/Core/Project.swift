@@ -5462,9 +5462,16 @@ public struct FilmMaster: Codable, Hashable {
     }
     struct PictureTake: Codable, Hashable {
         var source: Int
-        // Relative to the original sound in-point. Trims and splits move
-        // both pictures together without altering their sonic alignment.
+        // Relative to the cut's base in-point. A trim and split preserve the
+        // offset of every explicitly selected take relative to the same edit.
         var offset: Int
+    }
+    struct SoundTake: Codable, Hashable {
+        var source: Int
+        var offset: Int
+        /// Verified published sound extent in source frames. Never infer it
+        /// from the usually longer picture of a short dialogue take.
+        var limit: Int
     }
     struct Cut: Codable, Hashable {
         var source: Int
@@ -5475,6 +5482,12 @@ public struct FilmMaster: Codable, Hashable {
         /// J and L cuts extend the soundtrack, not the picture or scene clock.
         var lead = 0, tail = 0, fadeIn = 0, fadeOut = 0
         var pictureTake: PictureTake?
+        var soundTake: SoundTake?
+        var soundSource: Int { soundTake?.source ?? source }
+        var soundStart: Int {
+            let (value,overflow) = start.addingReportingOverflow(soundTake?.offset ?? 0)
+            return overflow ? -1 : value
+        }
         var pictureSource: Int { pictureTake?.source ?? source }
         var pictureStart: Int {
             let (value,overflow) = start.addingReportingOverflow(pictureTake?.offset ?? 0)
@@ -5546,15 +5559,21 @@ public struct FilmMaster: Codable, Hashable {
         }
         for c in cuts {
             guard Self.nameOK(c.scene) else { throw Problem.title }
-            let soundFrames = try available(c.source)
-            let pictureFrames = try available(c.pictureSource), lo = c.pictureStart
-            guard (0..<soundFrames).contains(c.start), (0..<pictureFrames).contains(lo),
-                  c.count > 0, c.count <= soundFrames - c.start, c.count <= pictureFrames - lo else { throw Problem.range }
-            guard (0...2).contains(c.gain), (0...c.start).contains(c.lead),
-                  (0...(soundFrames - c.start - c.count)).contains(c.tail),
+            let baseFrames = try available(c.source), soundTotal = try available(c.soundSource)
+            if let take = c.soundTake {
+                guard (1...(fps*3600)).contains(take.limit) else { throw Problem.range }
+                if take.source > 0 && !sources[take.source-1].hasAudio { throw Problem.mix }
+            }
+            let soundFrames = min(soundTotal,c.soundTake?.limit ?? soundTotal)
+            let pictureFrames = try available(c.pictureSource), lo = c.pictureStart, a = c.soundStart
+            guard (0..<baseFrames).contains(c.start), (0..<pictureFrames).contains(lo), (0..<soundFrames).contains(a),
+                  c.count > 0, c.count <= baseFrames-c.start, c.count <= pictureFrames-lo,
+                  c.count <= soundFrames-a else { throw Problem.range }
+            guard (0...2).contains(c.gain), (0...a).contains(c.lead),
+                  (0...(soundFrames-a-c.count)).contains(c.tail),
                   (0...soundFrames).contains(c.fadeIn), (0...soundFrames).contains(c.fadeOut),
                   c.fadeIn + c.fadeOut <= c.lead + c.count + c.tail else { throw Problem.audio }
-            if c.gain > 0 && (c.source == 0 || sources[c.source-1].hasAudio) {
+            if c.gain > 0 && (c.soundSource == 0 || sources[c.soundSource-1].hasAudio) {
                 changes.append((max(0, cursor - c.lead),1))
                 changes.append((min(total, cursor + c.count + c.tail),-1))
             }
@@ -5566,6 +5585,26 @@ public struct FilmMaster: Codable, Hashable {
             voices += event.1
             guard voices <= 8 else { throw Problem.audio }
         }
+    }
+
+    /// Explicit alternate takes cannot silently substitute a partial or
+    /// unpublished soundtrack. Legacy cuts retain their old silence/pad policy.
+    static func audibleFrames(_ source:Project) throws -> Int {
+        guard let track = source.audio, track.duration.isFinite, track.duration > 0 else { throw Problem.mix }
+        if let mix = source.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:source) { throw Problem.mix }
+        let count = try sourceFrames(source)
+        let duration = min(track.duration+1.0001/48_000,source.duration)
+        let n = min(count,Int((duration*source.frameRate+1e-8).rounded(.down)))
+        guard n > 0 else { throw Problem.mix }
+        return n
+    }
+    static func validateAudibleSpan(_ c:Cut,in source:Project) throws {
+        let start = c.soundStart
+        guard (0..<FrameClock.maxProductionFrames).contains(start),
+              c.count > 0, c.count <= FrameClock.maxProductionFrames-start,
+              (0...start).contains(c.lead), (0...(FrameClock.maxProductionFrames-start-c.count)).contains(c.tail),
+              start+c.count+c.tail <= (try audibleFrames(source))
+        else { throw Problem.mix }
     }
 
     func index(at frame: Int) -> (cut: Int, source: Int, frame: Int)? {
@@ -5628,6 +5667,18 @@ extension Project {
                 ? nil : .init(source:source,offset:start-cut.start)
         }
     }
+    mutating func masterReplaceSound(at:Int, source:Int, start:Int, limit:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at), (0...m.sources.count).contains(source),
+                  (0..<FrameClock.maxProductionFrames).contains(start) else { throw FilmMaster.Problem.range }
+            let cut = m.cuts[at]
+            guard cut.gain > 0, (0..<FrameClock.maxProductionFrames).contains(cut.start),
+                  start < limit, cut.count <= limit-start, cut.lead <= start, cut.tail <= limit-start-cut.count
+            else { throw FilmMaster.Problem.audio }
+            m.cuts[at].soundTake = cut.source == source && cut.start == start
+                ? nil : .init(source:source,offset:start-cut.start,limit:limit)
+        }
+    }
     mutating func masterSound(at:Int, gain:Double, lead:Int, tail:Int, fadeIn:Int, fadeOut:Int) throws {
         try editFilmMaster { m in
             guard m.cuts.indices.contains(at) else { throw FilmMaster.Problem.range }
@@ -5646,13 +5697,16 @@ extension Project {
     mutating func masterDropSource(_ source:Int) throws {
         try editFilmMaster { m in
             guard source > 0, source <= m.sources.count,
-                  !m.cuts.contains(where: { $0.source == source || $0.pictureSource == source })
+                  !m.cuts.contains(where: { $0.source == source || $0.pictureSource == source || $0.soundSource == source })
             else { throw FilmMaster.Problem.source }
             m.sources.remove(at:source-1)
             for i in m.cuts.indices {
                 if m.cuts[i].source > source { m.cuts[i].source -= 1 }
                 if let take = m.cuts[i].pictureTake, take.source > source {
                     m.cuts[i].pictureTake?.source = take.source-1
+                }
+                if let take = m.cuts[i].soundTake, take.source > source {
+                    m.cuts[i].soundTake?.source = take.source-1
                 }
             }
         }
@@ -5670,8 +5724,9 @@ extension Project {
         var cursor = 0
         for (i,c) in m.cuts.enumerated() {
             if i >= first && i < first+24 {
-                let take = c.pictureTake == nil ? "" : " · 画面源\(c.pictureSource) 入\(c.pictureStart)（声音保留源\(c.source)）"
-                lines.append("镜\(i+1) index=\(i) @\(cursor) 源\(c.source) start=\(c.start) count=\(c.count) gain=\(c.gain) lead=\(c.lead) tail=\(c.tail) fadeIn=\(c.fadeIn) fadeOut=\(c.fadeOut)" + take)
+                let picture = c.pictureTake == nil ? "" : " · 画面源\(c.pictureSource) 入\(c.pictureStart)"
+                let sound = c.soundTake == nil ? "" : " · 声音源\(c.soundSource) 入\(c.soundStart)"
+                lines.append("镜\(i+1) index=\(i) @\(cursor) 源\(c.source) start=\(c.start) count=\(c.count) gain=\(c.gain) lead=\(c.lead) tail=\(c.tail) fadeIn=\(c.fadeIn) fadeOut=\(c.fadeOut)" + picture + sound)
             }
             cursor += c.count
         }

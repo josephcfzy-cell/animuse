@@ -29,7 +29,7 @@ extension StudioActions {
     static func isSetupRequest(_ prompt: String) -> Bool {
         let s = prompt.lowercased()
         let normalized = s.filter { !$0.isWhitespace }
-        if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) { return true }
+        if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) || StudioMasterSoundTake.claims(normalized) { return true }
         if StudioBoneSquashStretch.mentions(normalized) { return true }
         if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
         if StudioProduction.multiRequest(normalized) { return true }
@@ -66,7 +66,7 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
-        if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
+        if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
         let editing = plan.actions.contains { setupPresets.contains($0.preset) }
         let exports = plan.actions.filter { $0.preset == "export" }
@@ -85,6 +85,11 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioMasterSoundTake.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterSoundTake.id }) {
+            guard let exact = StudioMasterSoundTake.command(prompt), !plan.clearFirst, plan.actions == [exact]
+            else { return StudioToolScope.reply(StudioMasterSoundTake.help) }
+            return plan
+        }
         if StudioMasterPicture.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterPicture.id }) {
             guard let exact = StudioMasterPicture.command(prompt), !plan.clearFirst, plan.actions == [exact]
             else { return StudioToolScope.reply(StudioMasterPicture.help) }
@@ -92,11 +97,10 @@ extension StudioActions {
         }
         if prompt.hasPrefix("有限光圈景深") ||
             plan.actions.contains(where:{ $0.preset == "depth_lens" && $0.shape == "pupil" }) {
-            guard let literal = StudioPhrases.plan(prompt), !plan.clearFirst,
-                  plan.actions.count == 1, plan.actions == literal.actions,
-                  plan.actions[0].preset == "depth_lens", plan.actions[0].shape == "pupil"
+            guard let literal = StudioPhrases.exactPupilCapture(prompt),
+                  !plan.clearFirst, plan.actions == literal.actions
             else {
-                return StudioToolScope.reply("请单独指定镜头，例如「有限光圈景深 焦距85mm 光圈2 感光面36mm 叶片5 角度20 宽高比1.3」。")
+                return StudioToolScope.reply("请先指定镜头，例如「有限光圈景深 焦距85mm 光圈2 感光面36mm 叶片5 角度20 宽高比1.3」。同一轮可接一条相机快门，最后可接一条图层快门。")
             }
             return plan
         }

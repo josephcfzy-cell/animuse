@@ -219,8 +219,13 @@ struct ChatView: View {
                 cancelVoice()
                 if vm.filmAgent.isRunning { vm.cancelFilmAgent(.background) }
                 else { cancelSubmission() }
+                vm.filmDubbingHold = nil
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for:AppModel.miMoSettingsDidChange)) { _ in
+            vm.filmDubbingHold = nil
+        }
+        .onChange(of: attachments.filmBasketID) { _, _ in vm.filmDubbingHold = nil }
         .onChange(of: voiceObscured) { _, obscured in if obscured { cancelVoice() } }
         .onChange(of: inputFocused) { _, focused in if focused { voice.cancel() } }
         .onChange(of: voice.isPreparing || voice.isListening) { _, busy in if !busy { resumeVoiceIfNeeded() } }
@@ -334,12 +339,13 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var chatActions: some View {
-        if !receiptVisible, vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
+        let dubbing = vm.filmDubbingOffer(basketID:attachments.filmBasketID)
+        if !receiptVisible, dubbing != nil || vm.filmDrawingOffer(basketID:attachments.filmBasketID) != nil {
             Button {
                 prepareMenuAction()
                 receiptVisible = true
             } label: {
-                Label("查看续画进度", systemImage:"arrow.clockwise")
+                Label(dubbing == nil ? "查看续画进度" : "查看续配进度", systemImage:"arrow.clockwise")
             }
             .accessibilityIdentifier("chat.agent.showRetry")
         }
@@ -488,8 +494,10 @@ struct ChatView: View {
         if film.isRunning || (receiptVisible && !inputFocused && (film.outputURL != nil || film.failure != nil)) {
             let offer = vm.filmDrawingOffer(basketID:attachments.filmBasketID)
             AgentFilmCard(compact:compact, playMovie:playMovie, dismiss:{ receiptVisible = false },
-                          offer:offer, canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
-                          resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) })
+                          offer:offer, dubbing:vm.filmDubbingOffer(basketID:attachments.filmBasketID),
+                          canResume:canSubmit && !submitting && !vm.portableMediaBusy && !vm.baking,
+                          resume:{ id in sendFromComposer(vm.chatDraft,continuing:id) },
+                          resumeDubbing:{ id in sendFromComposer(vm.chatDraft,resumingDubbing:id) })
         } else if let progress = vm.exportProgress {
             HStack(spacing: 12) {
                 Text("正在导出").font(.footnote)
@@ -608,7 +616,7 @@ struct ChatView: View {
         vm.play()
     }
 
-    private func sendFromComposer(_ text: String, continuing: UUID? = nil) {
+    private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         // A return key and a tap can arrive before the async importer enters
@@ -616,7 +624,7 @@ struct ChatView: View {
         submitting = true
         inputFocused = false
         cancelVoice()
-        if continuing == nil { receiptVisible = false }
+        if continuing == nil && resumingDubbing == nil { receiptVisible = false }
         let epoch = vm.documentEpoch, session = vm.activeChatSessionID, draft = vm.chatDraft
         let media = attachments.items.map(\.id)
         submission = Task { @MainActor in
@@ -631,6 +639,12 @@ struct ChatView: View {
             guard !Task.isCancelled, vm.documentEpoch == epoch, vm.activeChatSessionID == session,
                   !showTasks, vm.chatDraft == draft, canSubmit,
                   attachments.items.map(\.id) == media else { return }
+            if let id = resumingDubbing {
+                guard scenePhase == .active, text == draft, media.isEmpty,
+                      vm.filmDubbingOffer(basketID:attachments.filmBasketID)?.id == id else { return }
+                await vm.continueFilmDubbing(id)
+                return
+            }
             if let id = continuing {
                 // Never fall through to a fresh board or a text-only run if a
                 // picker, provider, project or draft changed since the tap.
@@ -701,8 +715,10 @@ private struct AgentFilmCard: View {
     let playMovie: (URL) -> Void
     let dismiss: () -> Void
     let offer: FilmDrawingOffer?
+    let dubbing: FilmDubbingOffer?
     let canResume: Bool
     let resume: (UUID) -> Void
+    let resumeDubbing: (UUID) -> Void
 
     var body: some View {
         let film = vm.filmAgent
@@ -756,6 +772,21 @@ private struct AgentFilmCard: View {
                 Text(failure).font(.footnote).foregroundStyle(Theme.secondary)
                     .lineLimit(expanded ? nil : compact ? 2 : 4)
                     .accessibilityIdentifier("chat.agent.failure")
+                if let dubbing {
+                    HStack(spacing:10) {
+                        Button {
+                            guard phase == .active else { return }
+                            resumeDubbing(dubbing.id)
+                        } label: {
+                            Label("继续配音",systemImage:"arrow.clockwise")
+                                .font(.subheadline.weight(.semibold)).frame(minHeight:44)
+                        }
+                        .accessibilityIdentifier("chat.agent.retryDubbing")
+                        .disabled(!canResume || phase != .active)
+                        Text("复用 \(dubbing.reused) 段本机音频\n另确认最多 \(dubbing.pending) 次请求")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                }
                 if let offer {
                     HStack(spacing: 10) {
                         Button {
@@ -794,8 +825,8 @@ private struct AgentFilmCard: View {
             voicePrompt = vm.filmAgent.voiceReview
         }
         .sheet(item:$voicePrompt) { review in
-            FilmVoiceReviewSheet(review:review) { approved in
-                vm.answerFilmVoice(review.id,approved:approved && phase == .active)
+            FilmVoiceReviewSheet(review:review) { approved,choices in
+                vm.answerFilmVoice(review.id,approved:approved && phase == .active,choices:choices)
             }
         }
     }
@@ -805,9 +836,12 @@ private struct AgentFilmCard: View {
 /// iPhone alert can truncate long dialogue or hide later rows.
 private struct FilmVoiceReviewSheet: View {
     let review: FilmVoiceReview
-    let answer: (Bool) -> Void
+    let answer: (Bool,[FilmVoiceReview.Cast:String]) -> Void
+    @State private var chosen: [FilmVoiceReview.Cast:String] = [:]
 
     var body: some View {
+        let rows = review.rows(choices:chosen) ?? review.lines
+        let requests = review.requests(for:rows)
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
@@ -815,14 +849,32 @@ private struct FilmVoiceReviewSheet: View {
                         .font(.headline)
                     Text(verbatim:MiMoTTS.endpoint)
                         .font(.caption.monospaced()).foregroundStyle(Theme.secondary)
-                    Text("只向小米配音接口发送所列台词和音色，不发送分镜、角色名、工程或附件。共 \(review.lines.count) 句，最多 \(review.maximumRequests) 次请求；发送后取消仍可能计费。")
+                    Text("只向小米发送标明待请求的台词和音色，不发送分镜、角色名、工程或附件。共 \(rows.count) 句，最多 \(requests) 次请求；发送后取消或失败仍可能计费。")
                         .font(.subheadline)
-                    ForEach(review.lines.indices,id:\.self) { i in
-                        let take = review.lines[i]
+                    if review.canChooseRoles {
+                        ForEach(review.casts.indices,id:\.self) { index in
+                            let actor = review.casts[index]
+                            let initial = review.lines.first { $0.actor == actor }?.voice ?? ""
+                            Picker(selection:Binding(get:{ chosen[actor] ?? initial },set:{ chosen[actor] = $0 })) {
+                                ForEach(actor.presets,id:\.self) { voice in Text(verbatim:voice).tag(voice) }
+                            } label: {
+                                Text(verbatim:actor.role + " · " + actor.language.rawValue)
+                            }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("chat.agent.voice.cast.\(index)")
+                        }
+                    }
+                    if review.isRecovery {
+                        Text("已完成的声音只从本机复用，保留上次确认的音色。不发送已完成的台词；失败未返回的请求重发可能再次计费。")
+                            .font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                    ForEach(rows.indices,id:\.self) { i in
+                        let take = rows[i]
                         VStack(alignment:.leading,spacing:6) {
                             Text(verbatim:"\(i+1). \(take.role) · \(take.voice)")
                                 .font(.subheadline.weight(.semibold))
-                            Text(verbatim:"F\(take.frames.lowerBound)–\(take.frames.upperBound-1)")
+                            Text(verbatim:"F\(take.frames.lowerBound)–\(take.frames.upperBound-1) · " +
+                                 (review.reuses(take) ? "本机复用，不发送" : "待请求"))
                                 .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                             Text(verbatim:take.text)
                                 .font(.body).textSelection(.enabled)
@@ -839,10 +891,10 @@ private struct FilmVoiceReviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:8) {
-                    Button("确认发送 · 最多 \(review.maximumRequests) 次") { answer(true) }
+                    Button("确认发送 · 最多 \(requests) 次") { answer(true,chosen) }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("chat.agent.voice.confirm")
-                    Button("取消制作",role:.cancel) { answer(false) }
+                    Button("取消制作",role:.cancel) { answer(false,[:]) }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("chat.agent.voice.cancel")
                 }
@@ -853,7 +905,7 @@ private struct FilmVoiceReviewSheet: View {
         }
         // Swipe dismissal or leaving this window denies the *same* review.
         // The approval button already consumed its token if it was tapped.
-        .onDisappear { answer(false) }
+        .onDisappear { answer(false,[:]) }
     }
 }
 

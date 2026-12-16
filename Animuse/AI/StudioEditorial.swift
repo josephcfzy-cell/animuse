@@ -488,7 +488,7 @@ struct StudioMasterPicture: StudioOperation {
             start = m.cuts.prefix(shot-1).reduce(0) { $0+$1.count }
         }
         var text:String {
-            "镜\(shot) · 母片第\(start)–\(start+cut.count-1)帧 · 画面源\(cut.pictureSource) 入点\(cut.pictureStart) · 声音源\(cut.source) 入点\(cut.start)，增益\(cut.gain)，先入/延出\(cut.lead)/\(cut.tail)，淡入/淡出\(cut.fadeIn)/\(cut.fadeOut)"
+            "镜\(shot) · 母片第\(start)–\(start+cut.count-1)帧 · 画面源\(cut.pictureSource) 入点\(cut.pictureStart) · 声音源\(cut.soundSource) 入点\(cut.soundStart)，增益\(cut.gain)，先入/延出\(cut.lead)/\(cut.tail)，淡入/淡出\(cut.fadeIn)/\(cut.fadeOut)"
         }
     }
     func apply(_ a:ActionSpec, at t:Double, in p:inout Project) -> (end:Double,status:String) {
@@ -505,6 +505,54 @@ struct StudioMasterPicture: StudioOperation {
         guard let row = Row(old.shot,in:draft) else { return (t,"bad " + rawValue) }
         p = draft
         return (t,row.text + "。只替换本镜画面，保留所有剪辑点和原有音轨。")
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}
+
+/// Picture, base timing, scene, gain and fade keys are never rewritten.
+struct StudioMasterSoundTake: StudioOperation {
+    static let id = "master_sound_take"
+    static let example = "母片换声音 镜2 源1 入24帧"
+    static let help = "请单独说「母片换声音 镜2 源1 入24帧」。镜号从 1 起，源号使用已导入并带已发布音轨的同规格工程（0 是当前工程），源入点从第 0 帧起。请保留足够的先入、延出余量。只换声音，画面与片长不变。"
+    let rawValue = Self.id
+    let title = "母片只换声音"
+    let spec = "Standalone exact 母片换声音 镜2 源1 入24帧. target=master; from=ONE-based master cut; to=already staged audible candidate (0=current); x=zero-based sound in-frame. inspect_master_sound_take same shot and candidate before and after. Preserve the picture and cut length/position, mix gain, original J/L handle lengths and fades; refuse short/unaudible sources. Play preview only locally."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.to,.x]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ prompt:String) -> Bool {
+        prompt.filter { !$0.isWhitespace }.hasPrefix("母片换声音")
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(#"母片换声音\s+镜\s*([1-9][0-9]{0,3})\s+源\s*(0|[1-9][0-9]?)\s+入\s*(0|[1-9][0-9]{0,5})\s*帧?"#,text),
+              let cut = Double(m[1]), let source = Double(m[2]), let frame = Double(m[3]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"; a.from = cut; a.to = source; a.x = frame
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard StudioSuite.integer(a.from,1...FilmMaster.maxCuts),
+              StudioSuite.integer(a.to,0...FilmMaster.maxSources),
+              StudioSuite.integer(a.x,0...(FrameClock.maxProductionFrames-1)) else { return false }
+        var exact = ActionSpec(); exact.preset = rawValue; exact.target = "master"
+        exact.from = a.from; exact.to = a.to; exact.x = a.x
+        return exact == a
+    }
+    func prerequisite(in p:Project) -> String? {
+        p.filmMaster?.cuts.isEmpty == false ? nil : "needs_master_cut"
+    }
+    func apply(_ a:ActionSpec, at time:Double, in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), StudioMasterPicture.Row(Int(a.from),in:p) != nil else { return (time,"bad "+rawValue) }
+        var draft = p
+        do {
+            let capacity = try FilmMaster.soundCapacity(Int(a.to),in:p)
+            try draft.masterReplaceSound(at:Int(a.from)-1,source:Int(a.to),start:Int(a.x),limit:capacity)
+            guard let row = StudioMasterPicture.Row(Int(a.from),in:draft) else { return (time,"bad "+rawValue) }
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,row.text+"。只替换本镜的声音，原有画面、跨镜长度与淡入淡出不变。")
+        } catch { return (time,"bad "+rawValue) }
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }

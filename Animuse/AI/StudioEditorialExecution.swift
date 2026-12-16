@@ -23,7 +23,7 @@ extension StudioEditorial {
             detail = "\(slot) · 源\(old[n].source) [\(Int(a.x)),\(Int(a.x+a.value))) · 共 \(Int(a.value)) 帧"
         case .sound:
             try draft.masterSound(at:n,gain:a.value,lead:Int(a.x),tail:Int(a.y),fadeIn:Int(a.moveX),fadeOut:Int(a.moveY))
-            let source = old[n].source
+            let source = old[n].soundSource
             let audio = source == 0 ? draft.audio != nil : draft.filmMaster?.sources[source-1].hasAudio == true
             detail = "\(slot) · 增益 ×\(a.value) · 先入 \(Int(a.x)) 帧，延出 \(Int(a.y)) 帧，淡入/淡出 \(Int(a.moveX))/\(Int(a.moveY)) 帧" +
                 (audio ? "；未写音频文件" : "；当前来源无声，仅保存混音设置")

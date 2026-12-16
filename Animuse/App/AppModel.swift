@@ -99,6 +99,7 @@ final class AppModel: ObservableObject {
         didSet {
             // Also invalidate edits made before an undo transaction increments revision.
             if filmAgent.hasDrawingHold { filmConfigurationID = UUID() }
+            if filmDubbingHold != nil { filmDubbingHold = nil }
             guard !synchronizingLiveRigs else { return }
             let linkedRigs = !project.liveRigReferences.isEmpty
             let pointColorChanged = oldValue.layers != project.layers &&
@@ -204,7 +205,9 @@ final class AppModel: ObservableObject {
     @Published var toast: String?
     @Published var toastIsError = false
     // Chat-first UI
-    @Published var chatBook = ChatTaskBook()
+    @Published var chatBook = ChatTaskBook() {
+        didSet { if chatBook.activeID != oldValue.activeID { filmDubbingHold = nil } }
+    }
     var chatTaskStore = ChatTaskStore()
     var savedChatBook: ChatTaskBook?
     var restoringChatTask = false
@@ -222,6 +225,7 @@ final class AppModel: ObservableObject {
         didSet { if oldValue && !chatBusy { flushChatTask() } }
     }
     @Published var filmAgent = FilmAgentState()
+    @Published var filmDubbingHold: FilmDubbingHold?
     var filmAgentTask: Task<Void,Never>?
     var filmAgentExportID: UUID?
     @Published var chatDirector: DirectorRequest?
@@ -233,7 +237,10 @@ final class AppModel: ObservableObject {
             if oldValue != chatDraft { chatTaskDidChange() }
             // The continue button reserves chatBusy before it clears the field.
             // A user edit (even edit → revert) must not revive an old approval.
-            if !chatBusy && oldValue != chatDraft && filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+            if !chatBusy && oldValue != chatDraft {
+                if filmAgent.hasDrawingHold { filmAgent = FilmAgentState() }
+                filmDubbingHold = nil
+            }
         }
     }
     @Published var suggestions: [String] = ChatPlanner.initialSuggestions
@@ -273,7 +280,9 @@ final class AppModel: ObservableObject {
     var pictureRunID: UUID?
     @Published var lastReport: ApplyReport?
     // Invalidate a pending continuation without retaining any credential or URL.
-    private(set) var filmConfigurationID = UUID()
+    private(set) var filmConfigurationID = UUID() {
+        didSet { if filmConfigurationID != oldValue { filmDubbingHold = nil } }
+    }
     @Published var plannerKind: PlannerKind = .onDevice {
         didSet { if oldValue != plannerKind { filmConfigurationID = UUID() } }
     }
@@ -324,6 +333,7 @@ final class AppModel: ObservableObject {
         }
         UserDefaults.standard.set(voice, forKey: "speech.mimo.voice")
         Self.miMoSettingsToken = UUID()
+        filmDubbingHold = nil
         NotificationCenter.default.post(name: Self.miMoSettingsDidChange, object: nil)
         return true
     }
@@ -351,7 +361,10 @@ final class AppModel: ObservableObject {
     var documentEpoch = UUID() {
         didSet {
             // Revoke immediately, including before SwiftUI's next onChange pass.
-            if documentEpoch != oldValue { unregisterDraftReferenceWindow() }
+            if documentEpoch != oldValue {
+                unregisterDraftReferenceWindow()
+                filmDubbingHold = nil
+            }
             // Do not present the previous film's output as this project's result.
             if !filmAgent.isRunning { filmAgent = FilmAgentState() }
         }

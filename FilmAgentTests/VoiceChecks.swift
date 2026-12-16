@@ -10,7 +10,7 @@ import FoundationNetworking
 /// Real app request, response decoder and resampler; only HTTP is replaced.
 /// These three gated sine tones are not a sample of Xiaomi's voice.
 final class MiMoOfflineProtocol: URLProtocol {
-    enum Mode { case allow, deny, tooLong, pending, truncated, filtered }
+    enum Mode { case allow, deny, tooLong, pending, truncated, filtered, unavailable }
     struct Expected {
         let text: String
         let voice: String
@@ -68,7 +68,7 @@ final class MiMoOfflineProtocol: URLProtocol {
         let mode = row.mode
         if mode == .pending { return }
         let data: Data
-        if mode == .deny {
+        if mode == .deny || mode == .unavailable {
             data = Data(("do-not-leak " + Self.testKey).utf8)
         } else {
             let n = mode == .tooLong ? 24_000 * 7 : 24_000
@@ -88,7 +88,7 @@ final class MiMoOfflineProtocol: URLProtocol {
             let choice:[String:Any] = ["finish_reason":finish,"message":["audio":["data":wav.base64EncodedString()]]]
             data = try! JSONSerialization.data(withJSONObject:["choices":[choice]])
         }
-        let response = HTTPURLResponse(url:request.url!,statusCode:mode == .deny ? 401 : 200,
+        let response = HTTPURLResponse(url:request.url!,statusCode:mode == .deny ? 401 : mode == .unavailable ? 503 : 200,
                                        httpVersion:"HTTP/1.1",headerFields:["Content-Length":String(data.count)])!
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:data)
@@ -117,6 +117,7 @@ extension FilmAgentTests {
 
     static func voiceChecks() async throws {
         try await miMoDialogueChecks()
+        try await miMoDubbingRecoveryChecks()
         typealias Plan = FilmAgentStory.VoicePlan
         typealias HTTP = MiMoOfflineProtocol
         let film = "做一段 6 秒动画，小狐狸在森林里散步"
@@ -662,5 +663,223 @@ extension FilmAgentTests {
         FilmFixture.reset()
         HTTP.reset()
         print("PASS MiMo batch \(checks-initial) · exact mocked requests, consent, cancellation, rollback, seven reopened stems, no live TTS")
+    }
+}
+
+extension FilmAgentTests {
+    static func miMoDubbingRecoveryChecks() async throws {
+        typealias HTTP = MiMoOfflineProtocol
+        let initial = checks
+        let folder = ProjectStore.audioDirectory
+        func files() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath:folder.path)) }
+        let words = "沿着河堤走。", reply = "Is the bridge open?", closing = "天要亮了。"
+        let timed = "做一段 8 秒动画，小狐狸和小兔在月下相遇，不要配乐，用小米 MiMo 配音，" +
+            "0.5秒 兔子台词：“\(words)”；2秒 主角台词：“\(reply)”；4秒 小兔台词：“\(words)”；6秒 旁白：“\(closing)”"
+        let a = HTTP.Expected(text:words,voice:"苏打",hz:330)
+        let b = HTTP.Expected(text:reply,voice:"Dean",hz:570)
+        let narrator = HTTP.Expected(text:closing,voice:"白桦",hz:830)
+        func partial(_ vm:AppModel, assets:FilmAgentAssets = .init()) async throws -> (FilmVoiceReview, [FilmVoiceReview.Cast:String]) {
+            var failed = b
+            failed.mode = .unavailable
+            HTTP.script([a,failed])
+            let before = try files(), original = vm.project
+            let (job,review) = try await launch(vm,timed,assets:assets)
+            let rabbit = review.lines[0].actor, fox = review.lines[1].actor, reader = review.lines[3].actor
+            let picked = [rabbit:a.voice,fox:b.voice,reader:narrator.voice]
+            let rows = try review.rows(choices:picked).unwrap()
+            check(review.canChooseRoles && review.casts.count == 3 &&
+                  rabbit.language == .mandarin && fox.language == .english &&
+                  rows.map(\.voice) == ["苏打","Dean","苏打","白桦"] && review.requests(for:rows) == 3,
+                  "picker binds the resolved aliases, narrator and English vs Chinese palettes")
+            // Invalid/stale authorizations cannot mutate or consume the real review.
+            vm.answerFilmVoice(review.id,approved:true,choices:[rabbit:"Mia"])
+            vm.answerFilmVoice(review.id,approved:true,choices:[.init(role:"伪造角色",language:.mandarin):"白桦"])
+            vm.answerFilmVoice(UUID(),approved:true,choices:picked)
+            check(vm.filmAgent.voiceReview?.id == review.id && HTTP.calls == 0,"invalid actors/presets and stale IDs do not send")
+            vm.answerFilmVoice(review.id,approved:true,choices:picked)
+            await job.value
+            vm.chatBusy = false
+            let after = try files()
+            check(HTTP.calls == 2 && vm.commits == 0 && original == vm.project && before == after &&
+                  vm.filmAgent.failure?.contains("未自动重试") == true,
+                  "second request failed, keep no staged WAV or partial installation: \(vm.notes)")
+            return (review,picked)
+        }
+
+        FilmFixture.reset()
+        let vm = AppModel()
+        let (first,selected) = try await partial(vm)
+        guard let offer = vm.filmDubbingOffer(basketID:nil), let held = vm.filmDubbingHold else {
+            throw DirectionFailure("Missing real continued dubbing offer \(vm.notes)")
+        }
+        check(offer.reused == 1 && offer.pending == 2 && vm.filmDubbingOffer(basketID:UUID()) == nil &&
+              held.pcm.count == 1 && held.pcm.values.first?.count == 48_000 &&
+              ContinuousClock.now < held.expires && held.pending == 2,"partial result is an exact bounded PCM reservation")
+        await vm.continueFilmDubbing(UUID())
+        check(HTTP.calls == 2 && vm.filmDubbingOffer(basketID:nil)?.id == offer.id,"forged resume ticket does nothing")
+        HTTP.script([b,narrator])
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_MIMO_RESUME_EXPORT"], !path.isEmpty {
+            vm.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
+        }
+        let resumed = Task { await vm.continueFilmDubbing(offer.id) }
+        for _ in 0..<800 where vm.filmAgent.voiceReview == nil { try await Task.sleep(nanoseconds:10_000_000) }
+        let review = try vm.filmAgent.voiceReview.unwrap()
+        check(review.id != first.id && review.isRecovery && !review.canChooseRoles && review.maximumRequests == 2 &&
+              review.lines.map(review.reuses) == [true,false,true,false] && review.lines.map(\.voice) == ["苏打","Dean","苏打","白桦"] &&
+              HTTP.calls == 0 && vm.commits == 0,"fresh review carries only missing request keys and freezes approved voices")
+        vm.answerFilmVoice(first.id,approved:true,choices:selected)
+        vm.answerFilmVoice(review.id,approved:true,choices:[review.lines[0].actor:"冰糖"])
+        check(vm.filmAgent.voiceReview?.id == review.id && HTTP.calls == 0,"no old decision or new voice on a continued batch")
+        vm.answerFilmVoice(review.id,approved:true)
+        await resumed.value
+        let p = vm.project, clips = p.audioArrangement?.fileClips ?? []
+        check(vm.commits == 1 && HTTP.calls == 2 && clips.count == 4 && vm.filmDubbingHold == nil &&
+              FilmFixture.calls.isEmpty && vm.filmAgent.steps.filter { $0.contains("复用本机已合成") }.count == 2 &&
+              (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
+              "exactly the missing audio repaired through the actual install/mix route: \(vm.notes)")
+        guard let master = p.audio, clips.count == 4 else { throw DirectionFailure("missing resumed audio") }
+        let archive = folder.appendingPathComponent("edited-cast-resumed.animuse-pack")
+        try ProjectPack.save(p,audioURL:folder.appendingPathComponent(master.fileName),to:archive,sourceDirectory:folder)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:archive))
+        check(reopened.project == p && reopened.sources.count == 4 &&
+              clips.map(\.source.displayName) == ["小米 MiMo · 苏打 · 小兔台词","小米 MiMo · Dean · 小狐狸台词",
+                                                  "小米 MiMo · 苏打 · 小兔台词","小米 MiMo · 白桦 · 旁白"] &&
+              reopened.sources[clips[0].source.fileName] == reopened.sources[clips[2].source.fileName],
+              "all named roles and both reused exposures reopened; identical verified dry PCM")
+        for (i,expected) in [330.0,570,330,830].enumerated() {
+            let url = folder.appendingPathComponent(clips[i].source.fileName)
+            let pcm = try VoiceSamples.readWAV(url,sampleRate:48_000).unwrap()
+            let start = try pcm.firstIndex { abs($0) > 0.01 }.unwrap()
+            let window = pcm[start..<min(start+6000,pcm.count)]
+            let rises = zip(window,window.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count
+            check(abs(Double(rises)*48_000/Double(window.count)-expected) < 8.01,"independent frequency for edited actor \(i)")
+        }
+        await vm.continueFilmDubbing(offer.id)
+        check(HTTP.calls == 2 && vm.commits == 1,"replay of consumed continuation token cannot reissue")
+        for option in ["changed draft","changed settings","changed project","declined","failed again"] {
+            let retry = AppModel()
+            _ = try await partial(retry)
+            let ticket = try retry.filmDubbingOffer(basketID:nil).unwrap()
+            HTTP.script([])
+            switch option {
+            case "changed draft":
+                let draft = retry.chatDraft
+                retry.chatDraft += "。"
+                retry.chatDraft = draft
+            case "changed settings":
+                retry.miMoConfigurationVersion = UUID()
+            case "changed project":
+                retry.project.name += "已编辑"
+            default: break
+            }
+            if option.hasPrefix("changed") {
+                await retry.continueFilmDubbing(ticket.id)
+                check(HTTP.calls == 0 && retry.filmAgent.voiceReview == nil && retry.filmDubbingOffer(basketID:nil) == nil,
+                      "stale preparation refused: \(option)")
+            } else {
+                if option == "failed again" {
+                    var fail = b
+                    fail.mode = .unavailable
+                    HTTP.script([fail])
+                }
+                let run = Task { await retry.continueFilmDubbing(ticket.id) }
+                for _ in 0..<800 where retry.filmAgent.voiceReview == nil { try await Task.sleep(nanoseconds:10_000_000) }
+                let next = try retry.filmAgent.voiceReview.unwrap()
+                retry.answerFilmVoice(next.id,approved:option == "failed again")
+                await run.value
+                check(HTTP.calls == (option == "failed again" ? 1 : 0) && retry.filmDubbingHold == nil &&
+                      retry.filmDubbingOffer(basketID:nil) == nil && retry.commits == 0,
+                      "one bounded retry is consumed even when declined or interrupted: \(option)")
+            }
+        }
+        let custom = AppModel()
+        _ = try await partial(custom,assets:.init(decorate:{ _ in }))
+        check(custom.filmDubbingHold == nil && HTTP.calls == 2,"custom/staged pipeline cannot replay ephemeral media")
+        // The already generated visual board is a different paid service.
+        // Reuse it exactly; a speech resume may not reissue even an identical
+        // storyboard or artwork request.
+        let visual = AppModel()
+        visual.plannerKind = .cloud
+        visual.cloudBaseURL = "https://example.invalid/reverse-shot"
+        let earlier = "The lights went out."
+        let next = "Look behind the gate."
+        let fixture = ReverseShotFixture.self
+        let prompt = fixture.prompt
+            .replacingOccurrences(of:"8秒，",with:"8秒，用小米 MiMo 配音，")
+            .replacingOccurrences(of:fixture.lines[0],with:earlier)
+            .replacingOccurrences(of:fixture.lines[1],with:next)
+            .replacingOccurrences(of:fixture.lines[2],with:earlier)
+        let brief = try DirectorRequest.agentFilmBrief(prompt).unwrap()
+        FilmFixture.reset()
+        HTTP.script([.init(text:earlier,voice:"Chloe",hz:380),.init(text:next,voice:"Dean",hz:680,mode:.unavailable)])
+        let (drawing,approve) = try await launch(visual,brief)
+        let left = approve.lines[0].actor, right = approve.lines[1].actor
+        let shared = try approve.rows(choices:[left:"Chloe",right:"Chloe"]).unwrap()
+        check(approve.requests(for:shared) == 2 &&
+              approve.requests(for:shared.map { .init(text:earlier,voice:$0.voice,role:$0.role,frames:$0.frames) }) == 1,
+              "explicitly selecting a shared voice recomputes exact-text/voice scope, not a fixed per-role charge")
+        visual.answerFilmVoice(approve.id,approved:true,choices:[left:"Chloe",right:"Dean"])
+        await drawing.value
+        visual.chatBusy = false
+        let storyboard = FilmFixture.calls
+        let ready = try visual.filmDubbingOffer(basketID:nil).unwrap()
+        check(storyboard.count == 3 && storyboard.allSatisfy { !$0.contains(earlier) && !$0.contains(next) },
+              "one visual board and two drawings, never a dialogue body")
+        HTTP.script([.init(text:next,voice:"Dean",hz:680)])
+        let continuing = Task { await visual.continueFilmDubbing(ready.id) }
+        for _ in 0..<800 where visual.filmAgent.voiceReview == nil { try await Task.sleep(nanoseconds:10_000_000) }
+        let again = try visual.filmAgent.voiceReview.unwrap()
+        check(again.maximumRequests == 1 && FilmFixture.calls == storyboard && HTTP.calls == 0,
+              "fresh authorization does not redraw an already approved scene")
+        visual.answerFilmVoice(again.id,approved:true)
+        await continuing.value
+        let finalNames = visual.project.audioArrangement?.fileClips.map(\.source.displayName)
+        check(visual.commits == 1 && HTTP.calls == 1 && FilmFixture.calls == storyboard &&
+              finalNames == ["小米 MiMo · Chloe · 林舟台词 · 镜2","小米 MiMo · Dean · 阿洛台词 · 镜3",
+                             "小米 MiMo · Chloe · 林舟台词 · 镜4"] &&
+              visual.filmAgent.steps.contains { $0.contains("正反打") && $0.contains("镜 2、3、4") },
+              "continuation preserves the exact edited casting and shot/reverse-shot staging: \(visual.notes)")
+
+        let staleApproval = AppModel()
+        _ = try await partial(staleApproval)
+        let staleOffer = try staleApproval.filmDubbingOffer(basketID:nil).unwrap()
+        HTTP.script([])
+        let waiting = Task { await staleApproval.continueFilmDubbing(staleOffer.id) }
+        for _ in 0..<800 where staleApproval.filmAgent.voiceReview == nil { try await Task.sleep(nanoseconds:10_000_000) }
+        let staleReview = try staleApproval.filmAgent.voiceReview.unwrap()
+        staleApproval.miMoAPIKey = "different-open-platform-key"
+        staleApproval.answerFilmVoice(staleReview.id,approved:true)
+        await waiting.value
+        check(HTTP.calls == 0 && staleApproval.filmDubbingHold == nil && staleApproval.commits == 0 &&
+              staleApproval.filmAgent.failure?.contains("设置已变更") == true,
+              "rotated non-empty secret invalidates even the fresh pending retry approval immediately before HTTP")
+        let expires = AppModel()
+        _ = try await partial(expires)
+        let heldExpiry = try expires.filmDubbingHold.unwrap()
+        expires.filmDubbingHold = .init(expires:ContinuousClock.now.advanced(by:.seconds(6)),
+            epoch:heldExpiry.epoch,task:heldExpiry.task,revision:heldExpiry.revision,configuration:heldExpiry.configuration,
+            voiceConfiguration:heldExpiry.voiceConfiguration,request:heldExpiry.request,draft:heldExpiry.draft,
+            usesCloud:heldExpiry.usesCloud,origin:heldExpiry.origin,script:heldExpiry.script,mouths:heldExpiry.mouths,
+            eyeGuides:heldExpiry.eyeGuides,lines:heldExpiry.lines,pcm:heldExpiry.pcm)
+        let ephemeral = try expires.filmDubbingOffer(basketID:nil).unwrap()
+        HTTP.script([])
+        let expiring = Task { await expires.continueFilmDubbing(ephemeral.id) }
+        for _ in 0..<500 where expires.filmAgent.voiceReview == nil { try await Task.sleep(nanoseconds:10_000_000) }
+        let expiredReview = try expires.filmAgent.voiceReview.unwrap()
+        // Do not answer. The timer, not a UI dismissal, must release the PCM.
+        await expiring.value
+        expires.answerFilmVoice(expiredReview.id,approved:true)
+        check(!expires.filmAgent.isRunning && expires.filmDubbingHold == nil && expires.filmAgent.voiceReview == nil &&
+              expires.commits == 0 && HTTP.calls == 0,"expiry closes an unattended confirmation and revokes stale retry")
+        FilmFixture.reset()
+        HTTP.reset()
+        print("PASS resumable MiMo \(checks-initial) · selected per-role presets, frozen resume plan, retained verified PCM, seven negative retry guards")
+    }
+}
+
+private extension Optional {
+    func unwrap() throws -> Wrapped {
+        guard let value = self else { throw DirectionFailure("Missing test value") }
+        return value
     }
 }

@@ -71,8 +71,13 @@ struct StudioReview: Identifiable {
               let shot = Int(exactly:a.from) else { return nil }
         return StudioMasterPicture.Row(shot,in:proposed)
     }
+    var masterSoundRow: StudioMasterPicture.Row? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterSoundTake.id,
+              let shot = Int(exactly:a.from) else { return nil }
+        return StudioMasterPicture.Row(shot,in:proposed)
+    }
     var initialTime: Double {
-        if let row = masterPictureRow {
+        if let row = masterPictureRow ?? masterSoundRow {
             return proposed.frameClock.seconds(row.start+row.cut.count/2)
         }
         if let a = report.items.last?.action, a.preset == StudioShotFraming.id, let n = Int(exactly:a.from),

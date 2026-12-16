@@ -110,6 +110,30 @@ def prove(tool,root):
             errors=[abs(x-y) for x,y in zip(af,bf)]
             base.check(sum(errors)/len(errors)<1.5,('changed neighboring shot',frame_no))
     base.check(max(retake_error)<2.0,('alternate source frame',max(retake_error)))
+    audio_alt,sound_rows=invoke('soundalt',source='SoundRetake')
+    base.check(base.timing(audio_alt,75,29)==(w,h),'sound-only retake timing')
+    base.check(sound_rows[:-1] == rows[:-1],'sound-only retake changed the picture edit list')
+    base.check(base.hashes(audio_alt)==base.hashes(movie),'sound-only retake changed a decoded video frame')
+    sound_frames=len(mix)//2
+    with wave.open(str(root/'SoundRetake.wav'),'rb') as sf:
+        sound_pcm=array.array('h',sf.readframes(sound_frames))
+        if sys.byteorder != 'little': sound_pcm.byteswap()
+    oracle=[0]*(sound_frames*2)
+    for left,dur,offset,gain,lead,tail,fi,fo,ch,tone in [
+        (0,22,17,.65,0,4,3,7,1,880),(22,19,11,.42,3,5,7,5,1,880),(59,16,34,.75,2,0,3,2,0,440)]:
+        lo,hi=f(left-lead),f(left+dur+tail)
+        attack,release=f(left-lead+fi),f(left+dur+tail-fo)
+        translate=f(abs(offset-left))*(1 if offset>=left else -1)
+        for sample in range(lo,hi):
+            amp=min(1,(sample-lo)/(attack-lo-1),(hi-sample-1)/(hi-release-1))
+            oracle[2*sample+ch]+=base.sine(sample+translate,tone)*gain*amp
+    pcm_peak=max(abs(max(-32768,min(32767,int(math.copysign(math.floor(abs(a)+.5),a))))-b) for a,b in zip(oracle,sound_pcm))
+    base.check(pcm_peak <= 1,('sound-only sample/lead/tail/fade error',pcm_peak))
+    sound_encoded=base.pcm(audio_alt,sound_frames)
+    sound_corr=[base.correlation(sound_encoded[i::2],sound_pcm[i::2]) for i in [0,1]]
+    base.check(min(sound_corr)>.995,('sound-only decoded AAC mismatch',sound_corr))
+    base.check(base.rms(sound_encoded[2*f(6):2*f(12):2])<8 and
+               base.rms(sound_encoded[2*f(6)+1:2*f(12):2])>100,'candidate routing was not applied')
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -122,7 +146,9 @@ def prove(tool,root):
                 stereoFrames=len(mix)//2,maxPCMSampleDelta=delta,AACCorrelation=[round(x,6) for x in corr],
                 splitPictureEqual=75,splitSamplesEqual=len(mix)//2,retakePictureFrames=22,
                 retakeUnchangedNeighborFrames=53,retakeAudioSamplesEqual=len(mix)//2,
-                retakeMarkerErrorPx=round(max(retake_error),4),videoSHA256=base.sha(movie),
+                retakeMarkerErrorPx=round(max(retake_error),4),soundRetakeDecodedFramesEqual=75,
+                soundRetakePCMSamples=sound_frames,soundRetakeMaxPCMDelta=pcm_peak,
+                soundRetakeAACCorrelation=[round(x,6) for x in sound_corr],videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

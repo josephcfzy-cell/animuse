@@ -261,6 +261,31 @@ extension StudioChatTests {
     }
 }
 
+extension StudioChatTests {
+    @MainActor static func jointPupilWire(master:Project,expected:Project,goal:String,
+                                         script:[(String,[String:Any])]) async {
+        let vm = AppModel(); vm.project = master
+        vm.plannerKind = .cloud; vm.cloudProvider = .anthropic
+        vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+        vm.cloudBaseURL = "https://example.invalid/v1"
+        vm.animationAgentTestTransport = Agent33Transport.self
+        Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+        defer { Agent33Transport.state = nil }
+        await vm.sendChat("预演：Agent："+goal)
+        let trace = Agent33Transport.state?.results ?? []
+        check(Agent33Transport.state?.index == script.count && Agent33Transport.state?.errors.isEmpty == true &&
+              trace.allSatisfy { $0["ok"] as? Bool == true } &&
+              trace.contains { ($0["matte_exposure"] as? [String:Any])?["pupil_rays_per_pose"] as? Int == 27 },
+              "intercepted Messages uses the native joint capture witness")
+        guard let r = vm.pendingStudioReview else { check(false,"missing provider joint preview"); return }
+        check(r.proposed == expected && vm.project == master && vm.exportRequests.isEmpty,
+              "wire preview matches local project and publishes nothing")
+        vm.finishStudioReview(r,apply:true)
+        check(vm.project == expected && vm.history.undoStack.count == 1,"commit exact triple once")
+        vm.undo(); check(vm.project == master,"provider undo preserves unrelated document state")
+    }
+}
+
 @MainActor private enum StereoDeliverySpy {
     static var job:StereoDelivery?
     static var requests = 0
@@ -1424,6 +1449,205 @@ extension StudioChatTests {
         v.undo()
         check(v.project == p,"master picture retake: real film one undo")
         print("ARCHIVE master_picture: 52 exact substitute frames in 192-frame native picture. 140 unchanged; original master and 3 dry stems.")
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterSoundTakeProof() async throws -> Set<String> {
+        typealias Step = (String,Agent33Transport.Object)
+        let start = total, before = failures.count
+        let goal = StudioMasterSoundTake.example, id = StudioMasterSoundTake.id
+        let json = #"{"preset":"master_sound_take","target":"master","from":2,"to":1,"x":24}"#
+        let plan = try StudioBridge.scopedPlan("{\"actions\":["+json+"]}")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:home) }
+        var p = try editorialFixture(), asset = p
+        asset.name = "PRIVATE_TAKE"
+        asset.duration = 4; asset.backgroundHex = "#1054A2"
+        let candidateSound = home.appendingPathComponent("privateMix.wav")
+        var raw = Data()
+        for i in 0..<192_000 {
+            var a = Int16(1300 * sin(2*Double.pi*220*Double(i)/48_000)).littleEndian
+            var b = Int16(2700 * sin(2*Double.pi*550*Double(i)/48_000)).littleEndian
+            withUnsafeBytes(of:&a) { raw.append(contentsOf:$0) }
+            withUnsafeBytes(of:&b) { raw.append(contentsOf:$0) }
+        }
+        var wave = Data()
+        func tag(_ s:String) { wave.append(contentsOf:s.utf8) }
+        func put16(_ n:UInt16) { var y = n.littleEndian; withUnsafeBytes(of:&y) { wave.append(contentsOf:$0) } }
+        func put32(_ n:UInt32) { var y = n.littleEndian; withUnsafeBytes(of:&y) { wave.append(contentsOf:$0) } }
+        tag("RIFF"); put32(UInt32(raw.count+36)); tag("WAVE"); tag("fmt ")
+        put32(16); put16(1); put16(2); put32(48_000); put32(192_000); put16(4); put16(16)
+        tag("data"); put32(UInt32(raw.count)); wave.append(raw)
+        try wave.write(to:candidateSound)
+        asset.audio = .init(fileName:candidateSound.lastPathComponent,displayName:"PRIVATE_MIC",duration:2.0)
+        let leaf = home.appendingPathComponent("staged.animuse-pack")
+        try ProjectPack.save(asset,audioURL:candidateSound,to:leaf)
+        try FilmMasterMedia.add(Data(contentsOf:leaf),to:&p)
+        try p.masterInsert(source:0,start:0,count:16,at:0,scene:"PRIVATE_SCENE")
+        try p.masterInsert(source:0,start:19,count:18,at:1,scene:"PRIVATE_SCENE")
+        try p.masterInsert(source:0,start:37,count:21,at:2,scene:"PRIVATE_SCENE")
+        try p.masterReplacePicture(at:1,source:1,start:7)
+        try p.masterSound(at:1,gain:0.72,lead:3,tail:5,fadeIn:3,fadeOut:4)
+        let exact = try await builtin(goal,p)
+        check(plan.actions == exact.actions && StudioActions.checkedModelPlan(plan,prompt:goal).actions == exact.actions,
+              "sound take: exact face-value parser and model policy")
+        check(StudioDirectory.items.contains { $0.id == id && $0.group == .edit && $0.prompt == goal },
+              "sound take: native listing")
+        for bad in ["母片换声音 镜0 源1 入24帧","母片换声音 镜2 源1 入-1帧","母片换声音 镜2 源1 入24帧；清空画布",
+                    "母片换声音 镜2 源/tmp/a 入24帧","母片换声音 镜3 源1 入24帧","不要换声"] {
+            check(StudioActions.checkedModelPlan(plan,prompt:bad).actions.isEmpty,"sound take: no substitutions \(bad)")
+        }
+        for bad in [json.replacingOccurrences(of:",\"x\":24",with:""),json.replacingOccurrences(of:"\"to\":1",with:"\"to\":false"),
+                    json.replacingOccurrences(of:"\"x\":24",with:"\"x\":24,\"text\":\"other\"")] {
+            let decoded = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(decoded.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,
+                  "sound take: malformed wire cannot act")
+        }
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat("检查母片声音 镜2")
+        check(local.chatMessages.last?.text.contains("声音源0 入点19") == true && local.lookupCount == 0,"sound take: read stays local")
+        await local.sendChat(goal+"；清空画布")
+        check(local.pendingStudioReview == nil && local.project == p && local.lookupCount == 0,"sound take: reject mixed")
+        await local.sendChat(goal)
+        guard let preview = local.pendingStudioReview, let cut = preview.proposed.filmMaster?.cuts[1] else {
+            check(false,"sound take: no local proposal \(local.chatMessages.map(\.text))");return []
+        }
+        var original = preview.proposed; original.filmMaster?.cuts[1].soundTake = nil
+        check(original == p && local.project == p && cut.pictureSource == 1 && cut.pictureStart == 7 &&
+              cut.soundSource == 1 && cut.soundStart == 24 && cut.soundTake?.limit == 48 &&
+              preview.initialTime == p.frameClock.seconds(25) && local.lookupCount == 0,
+              "sound take: only sound address, respects short dialogue cutoff even on longer picture source")
+        for frame in 0..<(p.filmMaster?.frames ?? 0) {
+            let a = p.filmMaster!.index(at:frame)!, b = preview.proposed.filmMaster!.index(at:frame)!
+            check(a.source == b.source && a.frame == b.frame && a.cut == b.cut,"sound take: no picture shifts")
+        }
+        local.finishStudioReview(preview,apply:false)
+        check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"sound take cancel")
+        for input in ["母片换声音 镜2 源1 入2帧","母片换声音 镜2 源1 入26帧","母片换声音 镜2 源0 入24帧"] {
+            let parsed = try await builtin(input,p)
+            check(PreparedPlan(parsed,project:p,at:0).editedProject == nil,"sound take: no J/L handles or sound")
+        }
+        var stale = preview.proposed
+        do {
+            try stale.masterTrim(at:1,start:21,count:18)
+            check(false,"sound take: extension exceeds verified audio duration")
+        } catch { check(stale == preview.proposed,"sound take: failed trim atomic") }
+        var muted = p; try muted.masterSound(at:1,gain:0,lead:3,tail:5,fadeIn:3,fadeOut:4)
+        check(PreparedPlan(exact,project:muted,at:0).editedProject == nil,"sound take: don't secretly unmute a cut")
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let find:Step = ("find_capabilities",["query":id,"page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let samePicture:Step = ("inspect_master_picture",["shot":2,"candidate":1])
+        let read:Step = ("inspect_master_sound_take",["shot":2,"candidate":1])
+        let wrongSource:Step = ("inspect_master_sound_take",["shot":2,"candidate":0])
+        let apply:Step = ("apply_edit",["action_json":json])
+        let wrong:Step = ("apply_edit",["action_json":json.replacingOccurrences(of:"\"x\":24",with:"\"x\":25")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"review sound"])
+        let calls = [scene,find,describe,apply,samePicture,apply,read,wrong,apply,samePicture,finish,wrongSource,finish,read,finish]
+        var proven = Set<String>()
+        defer { Agent33Transport.state = nil }
+        for wire in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = wire == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(wire == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_TAKE","PRIVATE_MIC","PRIVATE_SCENE","privateMix.wav"],reviewScript:calls)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == calls.count-1 else {
+                check(false,"sound take: Agent \(wire) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [3,5,7,10,12],
+                  "sound take: only exact sound receipt permits edit and finish")
+            check(trace[6]["sound_source"] as? Int == 0 && trace[13]["sound_source"] as? Int == 1 &&
+                  trace[13]["sound_start"] as? Int == 24 && trace[13]["picture_start"] as? Int == 7 &&
+                  trace[13]["lead"] as? Int == 3 && trace[13]["tail"] as? Int == 5,"sound take: not a picture replacement")
+            check(vm.project == p && review.proposed == preview.proposed,"sound take: reviewed not auto-applied")
+            vm.finishStudioReview(review,apply:true)
+            let target = home.appendingPathComponent("sound-\(wire).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:target)
+            check(try ProjectPack.load(Data(contentsOf:target)).0 == vm.project && vm.lastStudioReceipt?.tools == [id] &&
+                  vm.history.undoStack.count == 1,"sound take: one commit, tool receipt, reopen")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.undo(); check(vm.project == p,"sound take: one undo")
+        }
+        if let film = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let alt = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterSoundFilm(URL(fileURLWithPath:film),candidate:URL(fileURLWithPath:alt),home:home)
+        }
+        if failures.count == before {
+            print("PASS master_sound_take: \(total-start) checks; exact sound-only Agent edits, preflight, cancel, approval, pack and undo.")
+        }
+        return proven
+    }
+
+    @MainActor static func masterSoundFilm(_ film:URL,candidate two:URL,home:URL) async throws {
+        let beforeBytes = try Data(contentsOf:film)
+        let media = try ProjectPack.loadSources(beforeBytes)
+        var project = try ProjectPack.stageAudio(beforeBytes,in:home).project
+        guard let sound = project.audio, let count = project.frameClock.count(seconds:project.duration) else { return }
+        let openings = project.markersList.map { Int(($0.time*project.frameRate).rounded()) }
+        guard openings.count == 5, openings[1] == 23, openings[2] == 75 else { check(false,"sound actual fixture clock");return }
+        try FilmMasterMedia.add(Data(contentsOf:two),to:&project)
+        let ends = openings + [count]
+        for i in openings.indices { try project.masterInsert(source:0,start:ends[i],count:ends[i+1]-ends[i],at:i,scene:"Scene") }
+        try project.masterReplacePicture(at:1,source:1,start:32)
+        try project.masterSound(at:1,gain:0.7,lead:4,tail:5,fadeIn:3,fadeOut:4)
+        let vm = AppModel(); vm.project = project
+        await vm.sendChat("母片换声音 镜2 源1 入35帧")
+        guard let preview = vm.pendingStudioReview else {
+            check(false,"sound take real film proposal \(vm.chatMessages.map(\.text))");return
+        }
+        check(preview.masterSoundRow?.cut.pictureStart == 32 && preview.masterSoundRow?.cut.soundStart == 35,
+              "sound take on a real retake keeps the alternate picture")
+        vm.finishStudioReview(preview,apply:true)
+        let file = home.appendingPathComponent("sound-retake-film.animuse-pack")
+        let active = home.appendingPathComponent(sound.fileName)
+        try ProjectPack.save(vm.project,audioURL:active,to:file,sourceDirectory:home)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:file))
+        check(reopened.project == vm.project && reopened.audio == media.audio &&
+              reopened.sources.count == media.sources.count && media.sources.values.allSatisfy(reopened.sources.values.contains),
+              "sound take is non-destructive to both original libraries")
+        let old = try FilmMasterMedia.Plan(project:project,currentAudio:active,scratch:home,settings:.init())
+        let new = try FilmMasterMedia.Plan(project:reopened.project,currentAudio:active,scratch:home,settings:.init())
+        for frame in 0..<count {
+            guard let a = old.master.index(at:frame), let b = new.master.index(at:frame),
+                  let p = old.shots[a.source]?.picture, let q = new.shots[b.source]?.picture else {
+                check(false,"sound take actual picture address");return
+            }
+            let first = try StandaloneSVG.encode(p,time:p.frameClock.seconds(a.frame))
+            let last = try StandaloneSVG.encode(q,time:q.frameClock.seconds(b.frame))
+            check(first == last && a.source == b.source && a.frame == b.frame,"sound take actual unchanged picture \(frame)")
+        }
+        func pcm(_ plan:FilmMasterMedia.Plan,_ tag:String) throws -> [Int:URL] {
+            var result = [Int:URL]()
+            for id in plan.audioSources {
+                let path = try plan.shots[id]?.sound.map { try Data(contentsOf:$0) } ?? Data()
+                guard path.count > 44, String(decoding:path[0..<4],as:UTF8.self) == "RIFF",
+                      String(decoding:path[36..<40],as:UTF8.self) == "data"
+                else { check(false,"sound film PCM fixture format"); return [:] }
+                let raw = home.appendingPathComponent("\(tag)-\(id).s16")
+                try path.dropFirst(44).write(to:raw)
+                result[id] = raw
+            }
+            return result
+        }
+        let oldRaw = try pcm(old,"old"), newRaw = try pcm(new,"new")
+        guard !oldRaw.isEmpty, !newRaw.isEmpty else { return }
+        let prev = home.appendingPathComponent("old-master.wav"), done = home.appendingPathComponent("new-master.wav")
+        try FilmMasterMedia.mix(old,pcm:oldRaw,to:prev)
+        try FilmMasterMedia.mix(new,pcm:newRaw,to:done)
+        let a = try Data(contentsOf:prev), b = try Data(contentsOf:done)
+        let lo = 44+new.spec.samples(19)*4, hi = 44+new.spec.samples(80)*4
+        check(a.count == b.count && a.prefix(lo) == b.prefix(lo) && a.suffix(a.count-hi) == b.suffix(b.count-hi) &&
+              a[lo..<hi] != b[lo..<hi],"sound take: unchanged samples outside J/L range")
+        vm.undo(); check(vm.project == project,"sound take real film undo")
+        print("ARCHIVE master_sound_take: \(count)/\(count) actual SVG frames unchanged; sound differs only from frames 19...79 including cross-cut handles.")
     }
 }
 #endif

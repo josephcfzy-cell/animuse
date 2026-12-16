@@ -57,6 +57,7 @@ extension StudioChatTests {
         try await monoGaussianMatte()
         try await dialGaussianMatte()
         try await finitePupilMatte()
+        try await jointPupilCapture()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1343,5 +1344,100 @@ extension StudioChatTests {
         await pupilMatteProvider(master:master,expected:expected,
             script:script+[("apply_edit",provided.arguments),("inspect_project",scene),("finish_task",finish)])
         if failures.count == failed { print("PASS \(total-start) finite pupil dialogue, official tools, exact witness and refusal.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func jointPupilCapture() async throws {
+        let begin = total, failed = failures.count
+        let master = try ProjectedPupilFixture.base(pinhole:true)
+        let goal = ProjectedPupilFixture.goal +
+            "；摄影快门 360度 采样4 颗粒0 种子23 相位0.125 三角 向上扫描0.625帧；图层快门 中间镂窗 固定本帧"
+        let vm = AppModel(); vm.project = master
+        await vm.sendChat(goal)
+        guard let review = vm.pendingStudioReview else {
+            check(false,"joint optics did not reach one native review \(vm.chatMessages.map(\.text))"); return
+        }
+        check(vm.project == master && !vm.history.canUndo &&
+              review.plan.actions.map(\.preset) == ["depth_lens","shutter_set","shutter_set"],
+              "ordinary composer stages exact three steps without edits or exports")
+        vm.finishStudioReview(review,apply:true)
+        let expected = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let e = expected.camera.exposure
+        check(CompositeMaskGraph.usesSampledPupil(expected) && e?.angle == 360 &&
+              e?.profile == .triangle && e?.readout == -0.625 && FilmExposure.heldIDs(in:expected).count == 1,
+              "artist keeps finite pupil, temporal transmission, scan and layer clock jointly editable")
+        await vm.sendChat("检查摄影设置")
+        if let handoff = vm.pendingStudioHandoff,case let .inspection(answer) = handoff.kind {
+            check(answer.contains("27 条入瞳光线") && answer.contains("统一曝光积分"),"optics inspection names the combined raster recipe")
+            vm.finishStudioHandoff(handoff,confirm:false)
+        } else { check(false,"missing combined camera readback") }
+        vm.undo()
+        check(vm.project == master && !vm.history.canUndo,"one reversible combined edit")
+
+        typealias Object = [String:Any]
+        let scene:Object = ["kind":"scene","page":1]
+        let finish:Object = ["outcome":"complete","note":"检查已保存的两种曝光和图层局部时间，并未渲染"]
+        var agent = AnimationAgent.Stage(project:master,goal:goal,at:0)
+        func query(_ name:String,_ args:Object) throws -> Object {
+            let call = try StudioToolCall(id:name,name:name,arguments:args)
+            let r = agent.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:r)
+            return r
+        }
+        var script:[(String,Object)] = [("inspect_project",scene)]
+        _ = try query("inspect_project",scene)
+        for tool in ["depth_lens","shutter_set"] {
+            var i = 1, pages = 1
+            while i <= pages {
+                let args:Object = ["id":tool,"page":i]
+                script.append(("describe_tool",args))
+                let r = try query("describe_tool",args)
+                pages = min(6,r["pages"] as? Int ?? 1); i += 1
+            }
+        }
+        let actions = [
+            #"{"preset":"depth_lens","shape":"pupil","target":"camera","from":200,"to":1.3,"value":16,"x":3,"rotate":27,"y":1.65}"#,
+            #"{"preset":"shutter_set","target":"camera","from":4,"to":23,"value":0,"x":0.125,"y":-0.625,"rotate":360,"hint":"triangle"}"#,
+            #"{"preset":"shutter_set","shape":"layer","target":"中间镂窗","value":0}"#
+        ]
+        func edit(_ action:String) throws -> StudioToolCall {
+            try .init(id:"optics",name:"apply_edit",arguments:["action_json":action])
+        }
+        check(agent.prepare(try edit(actions[1])) == nil,"renderer cannot replace user first optical step")
+        for (i,json) in actions.enumerated() {
+            let call = try edit(json)
+            guard let plan = agent.prepare(call) else {
+                check(false,"Agent rejected correct optics step \(i)"); return
+            }
+            let reply = agent.receive(await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0),requested:plan)
+            guard reply["ok"] as? Bool == true else { check(false,"joint optics native refusal: \(reply)"); return }
+            script.append(("apply_edit",call.arguments))
+            if i < 2 {
+                _ = try query("inspect_project",["kind":"layers","page":1])
+                check(agent.prepare(try edit(actions[i+1])) == nil,"unrelated read cannot advance joint capture")
+                let readback = try query("inspect_project",scene)
+                script.append(("inspect_project",scene))
+                let early = try query("finish_task",finish)
+                check(early["ok"] as? Bool == false && agent.sealed() == nil,
+                      "correct receipt does not authorize partial optical transaction")
+                if i == 1 {
+                    let observed = readback["matte_exposure"] as? Object
+                    check(observed?["recipe"] as? String == "correlated_time_and_pupil_ray_integration" &&
+                          observed?["pupil_rays_per_pose"] as? Int == 27 &&
+                          observed?["scope"] as? String == "configured_per_eye_raster_not_rendered",
+                          "scene receipt distinguishes settings from pixels")
+                }
+            } else {
+                let h:Object = ["target":"中间镂窗","time":0.0]
+                _ = try query("inspect_layer_pose",h)
+                script.append(("inspect_layer_pose",h))
+            }
+        }
+        let done = try query("finish_task",finish)
+        check(done["completed"] as? Bool == true && agent.sealed()?.editedProject == expected,
+              "verified Agent reaches exactly the composer document")
+        await jointPupilWire(master:master,expected:expected,goal:goal,script:script+[("finish_task",finish)])
+        if failures.count == failed { print("PASS \(total-begin) joint pupil/shutter composer and Agent transaction checks.") }
     }
 }

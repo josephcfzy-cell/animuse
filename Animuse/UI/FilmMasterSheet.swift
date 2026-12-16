@@ -238,7 +238,7 @@ struct FilmMasterSheet: View {
                 Button("移除未使用的源\(source)",role:.destructive) {
                     let id = source
                     change { try $0.masterDropSource(id) }
-                }.disabled(master.cuts.contains { $0.source == source || $0.pictureSource == source })
+                }.disabled(master.cuts.contains { $0.source == source || $0.pictureSource == source || $0.soundSource == source })
             }
             Button { create(slot:master.cuts.count) } label: {
                 Label("追加源\(source) 的镜头",systemImage:"plus.circle")
@@ -270,8 +270,8 @@ struct FilmMasterSheet: View {
                 VStack(alignment:.leading,spacing:5) {
                     Text("镜\(i+1) · \(cut.scene)").font(.headline)
                     Text("母版 \(start)–\(start+cut.count-1)  ←  源\(cut.pictureSource) 第 \(cut.pictureStart)–\(cut.pictureStart+cut.count-1) 帧")
-                    if cut.pictureTake != nil {
-                        Text("声音保留源\(cut.source) · 入点 \(cut.start) 帧").font(.caption)
+                    if cut.pictureTake != nil || cut.soundTake != nil {
+                        Text("声音源\(cut.soundSource) · 入点 \(cut.soundStart) 帧").font(.caption)
                     }
                     Text("先入 \(cut.lead) · 延出 \(cut.tail) · 音量 \(Int((cut.gain*100).rounded()))%")
                         .foregroundStyle(.secondary)
@@ -359,7 +359,13 @@ private struct FilmCutInspector: View {
             Form {
                 Section("原源\(cut.source) · 第 0–\(max(0,available-1)) 帧") {
                     if cut.pictureTake != nil {
-                        Text("画面源\(cut.pictureSource) · 入点 \(cut.pictureStart) 帧；改入点会同时移动画面和声音。").font(.caption)
+                        Text("画面源\(cut.pictureSource) · 入点 \(cut.pictureStart) 帧。").font(.caption)
+                    }
+                    if cut.soundTake != nil {
+                        Text("声音源\(cut.soundSource) · 入点 \(cut.soundStart) 帧。").font(.caption)
+                    }
+                    if cut.pictureTake != nil || cut.soundTake != nil {
+                        Text("修改原源入点时，画面和声音仍按各自偏移对齐。").font(.caption)
                     }
                     TextField("场次名",text:$cut.scene)
                     field("入点帧",$cut.start)

@@ -189,6 +189,7 @@ extension StudioChatTests {
         #if ANIMUSE_CONTROLLER_HOST
         proven.formUnion(try await shotCameraProof())
         proven.formUnion(try await masterPictureProof())
+        proven.formUnion(try await masterSoundTakeProof())
         try await editorialController(base)
         try await layerTransferController()
         try await memberMaskController()

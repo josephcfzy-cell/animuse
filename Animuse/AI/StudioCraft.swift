@@ -19,7 +19,7 @@ extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
     static func supportsLongReel(_ id:String) -> Bool {
-        id == StudioMasterPicture.id || id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
+        id == StudioMasterSoundTake.id || id == StudioMasterPicture.id || id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
         StudioPointRig(rawValue:id) != nil || StudioWorkspace(rawValue:id) != nil || StudioEditorial(rawValue:id) != nil ||
             StudioLayerEffect(rawValue:id) != nil || StudioPerformance(rawValue:id) != nil || StudioInk(rawValue:id) != nil ||
             StudioContinuity(rawValue:id) != nil || StudioTimeline(rawValue:id) != nil || StudioSound(rawValue:id) != nil
@@ -44,6 +44,7 @@ enum StudioRegistry {
         list.append(StudioBoneSquashStretch())
         list.append(StudioShotFraming())
         list.append(StudioMasterPicture())
+        list.append(StudioMasterSoundTake())
         return list
     }()
     static let byID = Dictionary(uniqueKeysWithValues: operations.map { ($0.rawValue, $0) })
@@ -167,7 +168,7 @@ enum StudioCraft: String, CaseIterable, StudioOperation {
     private static let dial = "target vector layer; switchTo bone; rotate signed degrees from rest (magnitude 0.01..180), value strength 0..2, ease linear|easeIn|easeOut|easeInOut."
     var spec: String {
         switch self {
-        case .lens: return "target camera; from focal length 18..200 mm, to f-number 1.2..22, value sensor width 16..70 mm. For the literal 有限光圈景深 only, shape pupil, x blades 0 or 3..11, rotate -180..180 degrees, y squeeze 0.5..2. Exact lowercase fields; verify receipt with inspect_project scene. Projected mattes use bounded correlated pupil rays for raster delivery, not Web/SVG or active shutter. Unshaped legacy lens does not create an iris."
+        case .lens: return "target camera; from focal length 18..200 mm, to f-number 1.2..22, value sensor width 16..70 mm. For the literal 有限光圈景深 only, shape pupil, x blades 0 or 3..11, rotate -180..180 degrees, y squeeze 0.5..2. Exact lowercase fields; verify receipt with inspect_project scene. Projected mattes use bounded correlated pupil rays for raster delivery; can integrate a requested shutter, never Web/SVG. Unshaped legacy lens does not create an iris."
         case .legacy: return "target camera. Only on 恢复传统景深. Clear physical lens calibration, keep focus and current multiplane mode."
         case .record: return "target exact named action source, switchTo driver name, shape new|existing, rotate signed 0.01..180 degrees. Convert unmuted changes relative to the action's first pose to editable additive controls; no source or key deletion, never overwrite an occupied branch. No modifiers. Use smart_driver separately for playback."
         case .driver: return "target independent driver bone; from absolute seconds, rotate degrees -180..180 including neutral zero, ease linear|easeIn|easeOut|easeInOut. Validates resolved pose."

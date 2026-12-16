@@ -25,12 +25,15 @@ enum NativeFilmMaster {
 
     /// Stream a master to the common PCM representation, preserving stereo.
     /// No source is allowed to expand beyond its authored picture duration.
-    static func decode(_ source:URL, limit:Int, to destination:URL) throws {
+    static func decode(_ source:URL, limit:Int, to destination:URL, start:Int = 0) throws {
         let input = try AVAudioFile(forReading:source,commonFormat:.pcmFormatFloat32,interleaved:false)
         let format = input.processingFormat
-        guard input.length > 0, (1...2).contains(format.channelCount),
+        guard input.length > 0, start >= 0,
+              start == 0 || (format.sampleRate == 48_000 && AVAudioFramePosition(start) < input.length),
+              (1...2).contains(format.channelCount),
               (8000...384000).contains(format.sampleRate),
               let raw = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:8192) else { throw FilmMaster.Problem.mix }
+        if start > 0 { input.framePosition = AVAudioFramePosition(start) }
         try Data().write(to:destination,options:.withoutOverwriting)
         let out = try FileHandle(forWritingTo:destination)
         defer { try? out.close() }
@@ -83,6 +86,46 @@ enum NativeFilmMaster {
         try out.close()
     }
 
+    /// Audition at most eight seconds including adjoining J/L cues. Use the
+    /// exact reference mixer. Already-48 kHz material seeks directly to the
+    /// needed window; a bounded prefix preserves resampling phase otherwise.
+    static func audition(project:Project, near frame:Int) async throws -> Data {
+        let work = Task.detached(priority:.userInitiated) {
+            let fm = FileManager.default
+            let scratch = fm.temporaryDirectory.appendingPathComponent("master-audition-"+UUID().uuidString)
+            try fm.createDirectory(at:scratch,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            defer { try? fm.removeItem(at:scratch) }
+            let current = project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) }
+            let plan = try Media.Plan(project:project,currentAudio:current,scratch:scratch,settings:.init())
+            let window = Media.auditionWindow(plan.spec,near:frame)
+            var spans = [Int:Media.PCMSpan]()
+            let cues = plan.cues.filter { $0.begin < window.upperBound && $0.end > window.lowerBound }
+            for id in Set(cues.map(\.source)).sorted() {
+                try Task.checkCancellation()
+                guard let input = plan.shots[id], let sound = input.sound else { throw FilmMaster.Problem.mix }
+                let own = cues.filter { $0.source == id }
+                let lo = max(0,own.map { max($0.begin,window.lowerBound)+$0.offset }.min() ?? 0)
+                let hi = min(plan.spec.samples(try FilmMaster.sourceFrames(input.picture)),
+                             own.map { min($0.end,window.upperBound)+$0.offset }.max() ?? 0)
+                let file = try AVAudioFile(forReading:sound)
+                let direct = file.processingFormat.sampleRate == 48_000
+                // A legacy compressed source may be intentionally short. In
+                // that case the same mixer pads with silence, not a new take.
+                let origin = direct ? min(lo,max(0,Int(file.length)-1)) : 0
+                let limit = hi-origin
+                guard limit > 0, limit <= 120*48_000 else { throw FilmMaster.Problem.mix }
+                let target = scratch.appendingPathComponent("span-\(id).s16")
+                try decode(sound,limit:limit,to:target,start:origin)
+                spans[id] = .init(file:target,start:origin)
+            }
+            let wave = scratch.appendingPathComponent("mix.wav")
+            try Media.mixWindow(plan,pcm:spans,samples:window,to:wave)
+            try Task.checkCancellation()
+            return try Data(contentsOf:wave)
+        }
+        return try await withTaskCancellationHandler(operation:{ try await work.value },onCancel:{ work.cancel() })
+    }
+
     static func render(project:Project, settings:BatchRenderSettings, directory:URL,
                        progress:@escaping @Sendable (Double)->Void) async throws -> BatchMovie {
         try Task.checkCancellation()
@@ -92,7 +135,7 @@ enum NativeFilmMaster {
         try fm.createDirectory(at:scratch,withIntermediateDirectories:false)
         defer { try? fm.removeItem(at:scratch) }
         let usesCurrentSound = settings.includeAudio &&
-            project.filmMaster?.cuts.contains(where:{ $0.source == 0 && $0.gain > 0 }) == true
+            project.filmMaster?.cuts.contains(where:{ $0.soundSource == 0 && $0.gain > 0 }) == true
         let current = usesCurrentSound ? project.audio.flatMap { ProjectStore.audioURL(fileName:$0.fileName) } : nil
         let plan = try Media.Plan(project:project,currentAudio:current,scratch:scratch,settings:settings)
         let spec = plan.spec

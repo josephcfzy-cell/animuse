@@ -249,6 +249,19 @@ extension FilmMaster {
         return (p,sound)
     }
 
+    /// Metadata preflight for one explicitly selected, already embedded
+    /// alternate. Never turn an authored audio filename into a URL here.
+    static func soundCapacity(_ source:Int,in host:Project) throws -> Int {
+        if source == 0 { return try audibleFrames(host) }
+        guard let master = host.filmMaster, (1...master.sources.count).contains(source)
+        else { throw Problem.source }
+        let bin = master.sources[source-1]
+        guard bin.hasAudio else { throw Problem.mix }
+        let (clip, sound) = try unpack(bin.pack,in:host)
+        guard sound != nil, try sourceFrames(clip) == bin.frames else { throw Problem.mix }
+        return try audibleFrames(clip)
+    }
+
     /// A frame preview never plays sound or opens any file outside the
     /// selected document. Stage/render preflight use the same pack validator.
     static func picture(project:Project, frame:Int) throws -> (project:Project,time:Double) {
