@@ -888,6 +888,10 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"],"x":["type":"number"],"y":["type":"number"]]),
         schema("inspect_liquid","Inspect one liquid painter block at absolute clip time, chosen by any source shape index in that block. Reports sampled radius and actual resolved local vector bounds; not final pixels or skinned geometry.",
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
+        schema("inspect_ik_group_range","Inspect 2–4 explicitly named distinct IK tips together over 1–120 shared existing frames; targets is a comma-separated list. One native pose per frame, weighted goals and exact frame clock. Returns per-tip W/O/M frame states and aggregate frame states (O if any outside, M if otherwise missing, W if all within). Partial FK/IK influence is reported separately. Not contact or pixel verification.",
+               ["targets":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
+        schema("inspect_ik_group_comparison","Compare 2–4 exact IK tips on original and staged projects over 1–60 shared frames with identical clocks and stable tip identities. Per-tip codes I/R/S/M mean residual improved/regressed/same/missing using tolerance_px as minimum change; group X means mixed changes, M means any missing. Includes peak residual and goal/endpoint displacement, and influence changes. A moved goal can reduce residual without preserving contact. Diagnostic only, not edit authorization or proof.",
+               ["targets":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik_range","Check an exact IK tip's native evaluated endpoint against its weighted world-space goal over 1–120 existing consecutive frames. Supply a positive stage-unit tolerance. Reports peak residual, FK/IK influence range, and frame_states (one character per frame starting at first_frame: W=within tolerance, O=outside tolerance, M=missing). Inclusive absolute runs are included if they fit the receipt budget. Diagnostic only, not edit or pixel verification.",
                ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
@@ -1935,7 +1939,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -3163,6 +3167,118 @@ enum AnimationAgent {
                         "resolved_commands":contours.reduce(0){ $0+$1.commands.count },
                         "bounds":[bounds.minX,bounds.minY,bounds.maxX,bounds.maxY],
                         "space":"authored_local_before_skinning"]
+            case "inspect_ik_group_range","inspect_ik_group_comparison":
+                let comparison = call.name == "inspect_ik_group_comparison"
+                let clock = draft.frameClock, oldClock = original.frameClock
+                guard Set(a.keys) == ["targets","first_frame","count","tolerance_px"],
+                      let literal = a["targets"] as? String,literal.utf8.count <= 512,
+                      let total = clock.count(seconds:draft.duration),total > 0,
+                      let first = number(a["first_frame"],0...(total-1)),
+                      let count = number(a["count"],1...(comparison ? 60 : 120)),count <= total-first,
+                      let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      tolerance.isFinite,tolerance > 0 else {
+                    return error("Specify 2–4 exact IK tips, shared frame window and positive finite tolerance.")
+                }
+                let names = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
+                guard (2...4).contains(names.count) else { return error("Choose two to four distinct IK tips.") }
+                var tips:[Bone] = [], seen = Set<UUID>()
+                for name in names {
+                    guard AnimationAgent.safeLabel(name,keys:keys) != nil,
+                          let bone = StudioActions.exactBone(name,in:draft),bone.ikTargetID != nil,
+                          AnimationAgent.safeLabel(bone.name,keys:keys) != nil,seen.insert(bone.id).inserted else {
+                        return error("Every requested tip must uniquely identify a different IK-controlled bone.")
+                    }
+                    tips.append(bone)
+                }
+                if comparison {
+                    guard !plan.actions.isEmpty,draft != original,
+                          clock.numerator == oldClock.numerator,clock.denominator == oldClock.denominator,
+                          let oldTotal = oldClock.count(seconds:original.duration),first < oldTotal,count <= oldTotal-first,
+                          tips.allSatisfy({ original.bone($0.id)?.ikTargetID != nil }) else {
+                        return error("Comparison requires staged edits, unchanged clock and identical existing IK tip IDs.")
+                    }
+                }
+                typealias Sample = (error:Double,influence:Double,goal:Vec2,end:Vec2)
+                func samples(_ project:Project,_ frame:Int) -> [Sample?] {
+                    let time = clock.seconds(frame)
+                    let pose = Pose(project:project,time:time)
+                    let evaluated = project.evaluatingActions(at:time)
+                    return tips.map { source -> Sample? in
+                        guard let bone = evaluated.bone(source.id),bone.ikTargetID != nil,
+                              !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+                              let goal = bone.ikGoal(at:time,resolve:{ id in
+                                  pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
+                              }) else { return nil }
+                        let influence = bone.ikChain?.influence.value(at:time) ?? 1
+                        let end = pose.boneTail(bone),residual = end.distance(to:goal)
+                        guard residual.isFinite,influence.isFinite,(0...1).contains(influence) else { return nil }
+                        return (residual,influence,goal,end)
+                    }
+                }
+                var states = Array(repeating:"",count:tips.count),group = ""
+                var peaks = Array<Double?>(repeating:nil,count:tips.count)
+                var oldPeaks = peaks, goalShift = peaks, endpointShift = peaks
+                var partial = Array(repeating:0,count:tips.count), changedInfluence = partial
+                for frame in first..<(first+count) {
+                    if Task.isCancelled { return error("Group IK inspection cancelled.") }
+                    let now = samples(draft,frame)
+                    let before = comparison ? samples(original,frame) : []
+                    var codes:[String] = []
+                    for i in tips.indices {
+                        var code = "M"
+                        if let value = now[i] {
+                            if value.influence < 1 { partial[i] += 1 }
+                            if !comparison {
+                                peaks[i] = max(peaks[i] ?? value.error,value.error)
+                                code = value.error > tolerance ? "O" : "W"
+                            } else if let previous = before[i] {
+                                let goal = value.goal.distance(to:previous.goal),end = value.end.distance(to:previous.end)
+                                let change = value.error-previous.error
+                                if goal.isFinite,end.isFinite,change.isFinite {
+                                    peaks[i] = max(peaks[i] ?? value.error,value.error)
+                                    oldPeaks[i] = max(oldPeaks[i] ?? previous.error,previous.error)
+                                    goalShift[i] = max(goalShift[i] ?? goal,goal)
+                                    endpointShift[i] = max(endpointShift[i] ?? end,end)
+                                    if abs(value.influence-previous.influence) > 1e-9 { changedInfluence[i] += 1 }
+                                    code = change > tolerance ? "R" : change < -tolerance ? "I" : "S"
+                                }
+                            }
+                        }
+                        states[i] += code; codes.append(code)
+                    }
+                    if comparison {
+                        group += codes.contains("M") ? "M" : codes.contains("I") && codes.contains("R") ? "X"
+                            : codes.contains("R") ? "R" : codes.contains("I") ? "I" : "S"
+                    } else {
+                        group += codes.contains("O") ? "O" : codes.contains("M") ? "M" : "W"
+                    }
+                }
+                let rows:[Object] = tips.indices.map { i in
+                    var row:Object = ["tip":tips[i].id.uuidString,"states":states[i],"partial":partial[i]]
+                    if let peak = peaks[i] { row["peak_px"] = peak }
+                    if comparison {
+                        if let peak = oldPeaks[i] { row["before_peak_px"] = peak }
+                        if let shift = goalShift[i] { row["goal_shift_px"] = shift }
+                        if let shift = endpointShift[i] { row["endpoint_shift_px"] = shift }
+                        row["influence_changes"] = changedInfluence[i]
+                    }
+                    return row
+                }
+                let status:String
+                if comparison {
+                    status = group.contains("M") ? "insufficient_evidence" :
+                        group.contains("X") || (group.contains("I") && group.contains("R")) ? "mixed" :
+                        group.contains("R") ? "regressed" : group.contains("I") ? "improved" : "unchanged"
+                } else {
+                    status = group.contains("O") ? "outside_tolerance" :
+                        group.contains("M") ? "insufficient_evidence" : "within_tolerance"
+                }
+                return ["ok":true,"first_frame":first,"count":count,"fps_numerator":clock.numerator,
+                        "fps_denominator":clock.denominator,"tolerance_px":tolerance,
+                        "group_states":group,"tips":rows,"status":status,
+                        "scope":comparison ? "paired_residual_change_not_contact" : "weighted_goal_residual_not_contact",
+                        "pixel_verified":false]
             case "inspect_ik_range":
                 let clock = draft.frameClock
                 guard Set(a.keys) == ["target","first_frame","count","tolerance_px"],

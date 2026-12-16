@@ -781,6 +781,60 @@ extension StudioChatTests {
             check(AnimationAgent.inspectionNames.contains("inspect_ik_range") &&
                   audit.read(request)["ok"] as? Bool == true && audit.draft == p,
                   "IK range is available in read-only audit")
+            // Independent limbs share the same evaluated frame clock.
+            let otherRoot = Bone(name:"OtherRoot",head:Vec2(300,100),length:60)
+            let otherHandle = Bone(name:"OtherHandle",head:Vec2(390,125),isIKTarget:true)
+            let otherTip = Bone(name:"OtherTip",parentID:otherRoot.id,head:Vec2(60,0),length:60,ikTargetID:otherHandle.id)
+            var pair = p; pair.bones += [otherRoot,otherTip,otherHandle]
+            var groupStage = AnimationAgent.Stage(project:pair,goal:"只读检查：双角色IK",at:0)
+            let groupArgs:Object = ["targets":"RangeTip,OtherTip","first_frame":2,"count":10,"tolerance_px":1.0]
+            let groupCall = try call("inspect_ik_group_range",groupArgs)
+            let group = groupStage.read(groupCall)
+            _ = try StudioToolSession.Exchange(call:groupCall,output:group)
+            let rows = group["tips"] as? [Object]
+            let secondStates = (2..<12).map { frame -> String in
+                let pose = Pose(project:pair,time:clock.seconds(frame))
+                return pose.boneTail(otherTip).distance(to:pose.boneHead(otherHandle)) > 1 ? "O" : "W"
+            }.joined()
+            let expectedGroup = zip(errors.map { $0 > 1 ? "O" : "W" },secondStates.map(String.init))
+                .map { $0.0 == "O" || $0.1 == "O" ? "O" : "W" }.joined()
+            check(group["ok"] as? Bool == true && rows?.count == 2 &&
+                  rows?.first?["states"] as? String == receipt["frame_states"] as? String &&
+                  rows?.last?["states"] as? String == secondStates && group["group_states"] as? String == expectedGroup &&
+                  groupStage.draft == pair && !groupStage.observed && !groupStage.checkedAfterEdit,
+                  "group IK shares the native clock and retains each limb state")
+            var configured = pair
+            _ = try IK.configureChain(tipID:tip.id,count:2,targetID:handle.id,in:&configured)
+            var compareStage = AnimationAgent.Stage(project:configured,goal:"IK链 RangeTip 位置 180,125",at:0)
+            let compareCall = try call("inspect_ik_group_comparison",groupArgs)
+            check(compareStage.read(compareCall)["ok"] as? Bool == false,
+                  "IK group comparison requires a real staged edit")
+            _ = compareStage.read(try call("inspect_ik",["target":"RangeTip","time":0,"page":1]))
+            let contract = compareStage.read(try call("describe_tool",["id":"ik_key","page":1]))
+            if let pages = contract["pages"] as? Int,pages > 1 {
+                for page in 2...pages { _ = compareStage.read(try call("describe_tool",["id":"ik_key","page":page])) }
+            }
+            let edit = #"{"preset":"ik_key","target":"RangeTip","shape":"position","start":0,"x":180,"y":125}"#
+            if let requested = compareStage.prepare(try call("apply_edit",["action_json":edit])) {
+                let write = compareStage.receive(PreparedPlan(requested,project:compareStage.draft,at:0),requested:requested)
+                check(write["ok"] as? Bool == true,"native IK position write for comparison")
+                let result = compareStage.read(compareCall)
+                let comparisons = result["tips"] as? [Object]
+                check(result["ok"] as? Bool == true && comparisons?.count == 2 &&
+                      (comparisons?.first?["goal_shift_px"] as? Double ?? 0) > 0 &&
+                      comparisons?.last?["states"] as? String == String(repeating:"S",count:10) &&
+                      !compareStage.checkedAfterEdit,
+                      "group comparison exposes moved goal and unchanged second limb without verifying edit")
+            } else { check(false,"prepare native IK group comparison edit") }
+            var invalid = groupArgs; invalid["targets"] = "RangeTip,RangeTip"
+            check(groupStage.read(try call("inspect_ik_group_range",invalid))["ok"] as? Bool == false,
+                  "group IK rejects duplicate tip identity")
+            var lost = pair; lost.bones.removeAll { $0.id == otherHandle.id }
+            var missingGroup = AnimationAgent.Stage(project:lost,goal:"只读检查：双角色IK",at:0)
+            let incomplete = missingGroup.read(groupCall)
+            check((incomplete["tips"] as? [Object])?.last?["states"] as? String == String(repeating:"M",count:10) &&
+                  !(incomplete["group_states"] as? String ?? "").contains("W"),
+                  "missing limb cannot be hidden by another limb's passing frame")
             var absent = p
             absent.bones.removeAll { $0.id == handle.id }
             var missingStage = AnimationAgent.Stage(project:absent,goal:"检查 IK",at:0)
