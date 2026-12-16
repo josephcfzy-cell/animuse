@@ -56,8 +56,48 @@ enum FilmAgentStory {
         }
     }
 
+    /// Only a leading duration followed by a separator is an unambiguous
+    /// total-film clock. Later action timing and dialogue cannot override it.
+    /// Keep the legacy free-form estimate for briefs without this header.
+    static func declaredStorySeconds(_ brief: String) throws -> Int? {
+        guard !ShotTiming.claims(brief), let body = storyBody(brief) else { return nil }
+        let pattern = #"^([+＋\-－]?[0-9０-９]+(?:[.．][0-9０-９]+)?|[零一二两三四五六七八九十百千万]+)\s*(?:秒(?:钟)?|seconds?\b|s\b)\s*(?=[，,。；;：:\n]|$)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = regex.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)),
+              let range = Range(match.range(at: 1), in: body) else { return nil }
+        let token = String(body[range]).applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? String(body[range])
+        let problem = DirectionFailure("剧情成片的总片长须为 6–60 整秒；不能自动截短或延长。请改用明确片长，或将长片分场制作。")
+        let value: Int
+        if let number = Int(token) {
+            value = number
+        } else {
+            let digits = Array("零一二三四五六七八九")
+            let fields = token.replacingOccurrences(of: "两", with: "二").components(separatedBy: "十")
+            func digit(_ s: String, empty: Int) -> Int? {
+                if s.isEmpty { return empty }
+                guard s.count == 1, let first = s.first else { return nil }
+                return digits.firstIndex(of: first)
+            }
+            if fields.count == 2, let tens = digit(fields[0], empty: 1),
+               let units = digit(fields[1], empty: 0), tens > 0 {
+                value = tens * 10 + units
+            } else if fields.count == 1, let n = digit(fields[0], empty: 0) {
+                value = n
+            } else { throw problem }
+        }
+        guard (6...60).contains(value) else { throw problem }
+        return value
+    }
+
+    static func checkedLength(_ request: DirectorRequest) throws -> Int {
+        if let timing = try ShotTiming.parse(request.brief) { return timing.total }
+        if let declared = try declaredStorySeconds(request.brief) { return declared }
+        return length(request)
+    }
+
     static func length(_ request: DirectorRequest) -> Int {
         if let timing = try? ShotTiming.parse(request.brief) { return timing.total }
+        if let declared = try? declaredStorySeconds(request.brief) { return declared }
         let text = routingBrief(request.brief).lowercased()
         let maximum = storyBody(request.brief) == nil ? 30 : 60
         if let range = text.range(of: #"[零一二两三四五六七八九十]{1,3}(?=\s*秒)"#, options: .regularExpression) {

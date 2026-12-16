@@ -661,6 +661,25 @@ enum FilmAgentTests {
         check(FilmAgentStory.length(.init(brief:"生成一段八秒小猫动画")) == 8,"Chinese number")
         check(FilmAgentStory.length(.init(brief:"二十四秒")) == 24,"Chinese number >10")
         check(FilmAgentStory.length(.init(brief:"a 30 s film")) == 30,"English number")
+        // A customer's explicit delivery duration wins over later action
+        // timing. Invalid declared clocks must fail instead of being clamped.
+        for (brief, expected) in [
+            ("剧情成片：8秒，小狐狸等待三秒。小兔挥手。", 8),
+            ("故事成片：二十四秒，小兔等待8秒。", 24),
+            ("剧情成片：１２秒，小兔点头。", 12),
+            ("根据这段剧情文字直接生成视频：14秒，小狐狸点头。", 14),
+            ("剧情成片：60秒，小兔点头。", 60)
+        ] {
+            check((try? FilmAgentStory.checkedLength(.init(brief:brief))) == expected,
+                  "declared story clock \(brief)")
+        }
+        for brief in ["剧情成片：61秒，小兔点头。", "剧情成片：5秒，小兔点头。",
+                      "剧情成片：8.5秒，小兔点头。", "剧情成片：一百秒，小兔点头。",
+                      "剧情成片：-8秒，小兔点头。", "剧情成片：1000秒，小兔点头。"] {
+            check((try? FilmAgentStory.checkedLength(.init(brief:brief))) == nil,
+                  "reject unsupported declared clock \(brief)")
+        }
+
         check(FilmAgentStory.cast("小猫和机器人一起散步") == ["小猫","机器人"],"actor order")
         check(FilmAgentStory.cast("猫头鹰遇见熊猫，不要用小猫").isEmpty,"no actor substitution")
         check(FilmAgentStory.cast("a fox and a rabbit") == ["小狐狸","小兔"],"English cast")

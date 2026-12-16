@@ -611,7 +611,7 @@ extension AppModel {
             // Use only the parsed story; voice text and approvals stay separate.
             let history = usesCloud && assets.basketID == nil && assets.source == nil &&
                 assets.actorIDs.isEmpty && !assets.hasBackdrop ? taskDestination(.cloud) : nil
-            let seconds = FilmAgentStory.length(request)
+            let seconds = try FilmAgentStory.checkedLength(request)
             if let shotTiming {
                 guard shotTiming.total == seconds else { throw DirectionFailure("锁定镜头时长与片长不一致。") }
                 update("锁定逐镜时长",0.025,"\(shotTiming.seconds.count) 镜 · \(seconds) 秒 · 24 fps")
