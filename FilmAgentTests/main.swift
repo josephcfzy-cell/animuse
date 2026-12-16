@@ -347,6 +347,25 @@ enum FilmAgentTests {
         dialogue.layers = [mouth,closed,open]; dialogue.bones = [mouthBone]
         dialogue.camera.zoom.setKey(time:0,value:2)
         let speech = FilmAgentStory.Phonation(target:mouth.id,frame:0,levels:[1])
+        // An independent shot with linear zoom keys should retain its
+        // composition and key identities when a modest pullback suffices.
+        var localRepair = dialogue
+        localRepair.camera.zoom.keys.removeAll()
+        localRepair.camera.zoom.setKey(time:0,value:2,easing:.linear)
+        localRepair.camera.zoom.setKey(time:p.frameClock.seconds(23),value:2.1,easing:.segmentStep)
+        let originalLens = localRepair.camera
+        let originalKeys = originalLens.zoom.keys
+        let localShots = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&localRepair)
+        let corrected = localRepair.camera.zoom.value(at:0)
+        check(localShots == [0] && corrected > 1.3 && corrected < 1.5,
+              "dialogue prefers a partial pullback instead of a full-stage reset")
+        check(localRepair.camera.x == originalLens.x && localRepair.camera.y == originalLens.y &&
+              localRepair.camera.zoom.keys.map(\.id) == originalKeys.map(\.id) &&
+              localRepair.camera.zoom.keys.map(\.time) == originalKeys.map(\.time) &&
+              localRepair.camera.zoom.keys.map(\.easing) == originalKeys.map(\.easing),
+              "partial pullback preserves centre tracks and zoom key metadata")
+        check(abs(localRepair.camera.zoom.value(at:p.frameClock.seconds(23))/corrected-1.05)<1e-8,
+              "partial pullback preserves relative lens movement")
         let widened = try FilmAgentStory.frameSpeech([speech],cuts:[0,24],in:&dialogue)
         check(widened == [0] && dialogue.camera.zoom.value(at:0) == 1,
               "speech reframing uses skinned open-mouth geometry")

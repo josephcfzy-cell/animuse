@@ -775,9 +775,9 @@ enum FilmAgentStory {
                   (take.active.map { !$0.isEmpty && $0.lowerBound >= 0 && $0.upperBound <= take.levels.count } ?? true)
               }) else { throw invalid }
         let shots = zip(cuts,cuts.dropFirst()).map { $0..<$1 }
-        func scan(_ takes: [Phonation], project: Project) throws -> Set<Int> {
+        func scan(_ takes: [Phonation], project: Project) throws -> (bad:Set<Int>,scale:[Int:Double]) {
             let resolved = try EvaluatedFraming.members(in:project)
-            var bad = Set<Int>()
+            var bad = Set<Int>(), scales = [Int:Double]()
             for take in takes {
                 guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
                 for (i,value) in take.levels.enumerated() where value > 0 || take.active?.contains(i) == true {
@@ -793,12 +793,22 @@ enum FilmAgentStory {
                     guard z.isFinite,z > 0,center.x.isFinite,center.y.isFinite,
                           let b = EvaluatedFraming.bounds(active.id,pose:pose) else { throw outside }
                     let limit = Rect(minX:center.x-w/z,minY:center.y-h/z,maxX:center.x+w/z,maxY:center.y+h/z)
-                    if !limit.contains(Vec2(b.minX,b.minY)) || !limit.contains(Vec2(b.maxX,b.maxY)) { bad.insert(shot) }
+                    if !limit.contains(Vec2(b.minX,b.minY)) || !limit.contains(Vec2(b.maxX,b.maxY)) {
+                        bad.insert(shot)
+                        // Uniform zoom reduction preserves the authored centre
+                        // trajectory and enlarges its field of view.
+                        let dx = max(abs(b.minX-center.x),abs(b.maxX-center.x))
+                        let dy = max(abs(b.minY-center.y),abs(b.maxY-center.y))
+                        let ratio = max(dx*z/w,dy*z/h)
+                        guard ratio.isFinite,ratio > 0 else { throw outside }
+                        scales[shot] = min(scales[shot] ?? 1, min(1,1/ratio)*0.999999)
+                    }
                 }
             }
-            return bad
+            return (bad,scales)
         }
-        let cropped = try scan(takes,project:p)
+        let initial = try scan(takes,project:p)
+        let cropped = initial.bad
         guard !cropped.isEmpty else { return [] }
         guard cropped.isDisjoint(with:overlap.cameraLocks) else {
             throw DirectionFailure("跨镜对白的镜头已保留，但说话口型超出画框。请调整机位或取消跨镜对白，不自动拉远。")
@@ -813,13 +823,48 @@ enum FilmAgentStory {
             track.setKey(time:t0,value:value,easing:.segmentStep)
             track.setKey(time:t1,value:value,easing:.segmentStep)
         }
+        // Prefer the smallest uniform reduction required by the speaking
+        // frames. Retain zoom key IDs, timing, labels and easing, as well as
+        // both centre tracks. Only operate on a bounded, independent shot.
+        func reducedZoom(_ track:Track, shot:Range<Int>, scale:Double) throws -> Track? {
+            guard scale.isFinite,scale > 0,scale < 1,
+                  !track.isDiscrete,!track.isMuted,track.modifier == nil,
+                  !track.keys.isEmpty,track.keys.allSatisfy({ $0.motion == nil }) else { return nil }
+            let first = clock.seconds(shot.lowerBound), last = clock.seconds(shot.upperBound-1)
+            guard let lo = track.keys.firstIndex(where:{ $0.time == first }),
+                  let hi = track.keys.lastIndex(where:{ $0.time == last }),lo <= hi,
+                  (lo == 0 || track.keys[lo-1].easing == .segmentStep),
+                  (hi == track.keys.count-1 || track.keys[hi].easing == .segmentStep),
+                  track.keys[lo...hi].allSatisfy({ $0.easing == .linear || $0.easing == .segmentStep })
+            else { return nil }
+            var result = track
+            for i in lo...hi { result.keys[i].value *= scale }
+            for frame in shot {
+                try Task.checkCancellation()
+                let time = clock.seconds(frame)
+                let z = result.value(at:time), original = track.value(at:time)
+                let c = Pose(project:p,time:time).camera.center
+                // Do not introduce an off-stage viewport or a zoom-in.
+                guard z.isFinite,z >= 1,z <= original,c.x.isFinite,c.y.isFinite,
+                      c.x-w/z >= -1e-7,c.x+w/z <= 2*w+1e-7,
+                      c.y-h/z >= -1e-7,c.y+h/z <= 2*h+1e-7 else { return nil }
+            }
+            return result
+        }
         // A failed reframe must not leave a partially rewritten camera.
         var candidate = p
         for shot in cropped.sorted() {
             try Task.checkCancellation()
-            widen(&candidate.camera.x,to:w,shot:shots[shot])
-            widen(&candidate.camera.y,to:h,shot:shots[shot])
-            widen(&candidate.camera.zoom,to:1,shot:shots[shot])
+            if let scale = initial.scale[shot],
+               let reduced = try reducedZoom(candidate.camera.zoom,shot:shots[shot],scale:scale) {
+                candidate.camera.zoom = reduced
+            } else {
+                // Existing safe fallback for a shot that cannot expand at its
+                // original centre or does not have independently held keys.
+                widen(&candidate.camera.x,to:w,shot:shots[shot])
+                widen(&candidate.camera.y,to:h,shot:shots[shot])
+                widen(&candidate.camera.zoom,to:1,shot:shots[shot])
+            }
         }
         // Check adjacent/unaffected picture frames using their authored camera
         // tracks: replacing a cut may otherwise change interpolation outside it.
@@ -832,7 +877,7 @@ enum FilmAgentStory {
                 guard before == after,before.allSatisfy(\.isFinite) else { throw outside }
             }
         }
-        guard try scan(takes,project:candidate).isEmpty else { throw outside }
+        guard try scan(takes,project:candidate).bad.isEmpty else { throw outside }
         p = candidate
         return cropped.sorted()
     }
