@@ -937,6 +937,17 @@ extension AppModel {
                             filmAgent.steps.append("镜 \(shot) · 双人拥抱 · 四臂接触及对方躯干核心骨段避让复检通过（默认快门采样，二维运动学代理）")
                         }
                     }
+                    let overlap = "director:embrace-arm-overlap:"
+                    for tag in root.tags where tag.hasPrefix(overlap) {
+                        let fields = tag.dropFirst(overlap.count).split(separator:":")
+                        if fields.count==4,let shot = Int(fields[0]),
+                           let before = Double(fields[2]),let after = Double(fields[3]),
+                           before.isFinite,after.isFinite,before>=0,after>=0 {
+                            let mode = fields[1]=="searched" ? "联合搜索" : "预算内基线复检"
+                            let score = String(format:"%.2f → %.2f",before,after)
+                            filmAgent.steps.append("镜 \(shot) · 四臂\(mode) · 平均二维代理重叠分数 \(score) px²（非真实碰撞或遮挡判定）")
+                        }
+                    }
                     let handshake = "director:drawn-handshake:"
                     for tag in root.tags where tag.hasPrefix(handshake) {
                         let fields = tag.dropFirst(handshake.count).split(separator:":")

@@ -1009,12 +1009,13 @@ enum DirectorStage {
     /// Choose one fixed palm heading and elbow side for the entire shot.
     /// A bent authored rest pose keeps its original elbow side: changing
     /// it at the first nonzero sample would introduce an angle jump.
-    static func chooseEmbraceRoute(shoulder:Vec2,restWrist:Vec2,contact:Vec2,palm:Double,
+    static func embraceRoutes(shoulder:Vec2,restWrist:Vec2,contact:Vec2,palm:Double,
                                    upper:Double,lower:Double,restYaw:Double,preferredYaw:Double,
                                    bend:Double,straight:Bool,core:Rect,amounts:[Double],
                                    accepts:([Double],Double,Double)->Bool = { _,_,_ in true })
-        -> (wrist:Vec2,yaw:Double,bend:Double)? {
-        guard !amounts.isEmpty else { return nil }
+        -> [(wrist:Vec2,yaw:Double,bend:Double)] {
+        guard !amounts.isEmpty else { return [] }
+        var routes:[(wrist:Vec2,yaw:Double,bend:Double)] = []
         for offset in [0.0,-30,30,-60,60] {
             let yaw = preferredYaw+offset*Angle.deg2rad
             guard let target = embraceWrist(shoulder:shoulder,contact:contact,palm:palm,
@@ -1039,16 +1040,113 @@ enum DirectorStage {
                     if !accepts(values,amount,side) { valid = false; break }
                     rotations.append(amount)
                 }
-                if valid && rotations.count==amounts.count { return (target,yaw,side) }
+                if valid && rotations.count==amounts.count { routes.append((target,yaw,side)) }
             }
         }
-        return nil
+        return routes
+    }
+
+    static func chooseEmbraceRoute(shoulder:Vec2,restWrist:Vec2,contact:Vec2,palm:Double,
+                                   upper:Double,lower:Double,restYaw:Double,preferredYaw:Double,
+                                   bend:Double,straight:Bool,core:Rect,amounts:[Double],
+                                   accepts:([Double],Double,Double)->Bool = { _,_,_ in true })
+        -> (wrist:Vec2,yaw:Double,bend:Double)? {
+        embraceRoutes(shoulder:shoulder,restWrist:restWrist,contact:contact,palm:palm,
+                      upper:upper,lower:lower,restYaw:restYaw,preferredYaw:preferredYaw,
+                      bend:bend,straight:straight,core:core,amounts:amounts,accepts:accepts).first
+    }
+
+    struct EmbraceArmProxy {
+        let shoulder:Vec2
+        let elbow:Vec2
+        let wrist:Vec2
+        let radius:Double
+        static func radius(upper:Double,lower:Double) -> Double {
+            max(2,min(6,min(upper,lower)*0.06))
+        }
+    }
+
+    /// Proper crossing is zero distance; endpoint and collinear cases
+    /// are covered by the four point-to-segment distances.
+    static func armSegmentDistance(_ a:Vec2,_ b:Vec2,_ c:Vec2,_ d:Vec2) -> Double {
+        func cross(_ u:Vec2,_ v:Vec2) -> Double { u.x*v.y-u.y*v.x }
+        let x = cross(b-a,c-a),y = cross(b-a,d-a)
+        let z = cross(d-c,a-c),w = cross(d-c,b-c)
+        if ((x>0 && y<0) || (x<0 && y>0)) && ((z>0 && w<0) || (z<0 && w>0)) { return 0 }
+        return min(a.distanceToSegment(c,d),b.distanceToSegment(c,d),
+                   c.distanceToSegment(a,b),d.distanceToSegment(a,b))
+    }
+
+    /// Squared projected capsule overlap, not a physical penetration
+    /// or pixel measurement. Palms are omitted for intended contacts.
+    static func armProxyCost(_ a:EmbraceArmProxy,_ b:EmbraceArmProxy) -> Double {
+        var cost = 0.0
+        for (s,e) in [(a.shoulder,a.elbow),(a.elbow,a.wrist)] {
+            for (u,v) in [(b.shoulder,b.elbow),(b.elbow,b.wrist)] {
+                let overlap = max(0,a.radius+b.radius-armSegmentDistance(s,e,u,v))
+                cost += overlap*overlap
+            }
+        }
+        return cost
+    }
+
+    struct EmbraceAvoidanceReport {
+        let baseline:Double
+        let actual:Double
+        let searched:Bool
+    }
+
+    /// Each of four arms has at most ten complete paths. Precompute six
+    /// pair tables, then enumerate at most 10^4 combinations. All paths
+    /// remain fixed for the whole shot; ties preserve the earlier route.
+    static func bestEmbraceCombination(_ paths:[[[EmbraceArmProxy]]],optimize:Bool = true) throws
+        -> (indices:[Int],baseline:Double,selected:Double,searched:Bool)? {
+        guard paths.count==4,let n = paths.first?.first?.count,n>0,n<=8640,
+              paths.allSatisfy({ (1...10).contains($0.count) && $0.allSatisfy { $0.count==n } }) else { return nil }
+        let pairs = [(0,1),(0,2),(0,3),(1,2),(1,3),(2,3)]
+        let work = pairs.reduce(0) { $0+paths[$1.0].count*paths[$1.1].count }
+        let search = optimize && work<=1_500_000/n
+        var tables:[[Double]] = []
+        var baseline = 0.0
+        for (i,j) in pairs {
+            var table:[Double] = []
+            for a in 0..<(search ? paths[i].count : 1) {
+                for b in 0..<(search ? paths[j].count : 1) {
+                    try Task.checkCancellation()
+                    var cost = 0.0
+                    for k in 0..<n { cost += armProxyCost(paths[i][a][k],paths[j][b][k]) }
+                    guard cost.isFinite else { return nil }
+                    table.append(cost)
+                }
+            }
+            baseline += table[0]
+            tables.append(table)
+        }
+        var best = [0,0,0,0],score = baseline
+        if search {
+            for a in paths[0].indices {
+                for b in paths[1].indices {
+                    for c in paths[2].indices {
+                        for d in paths[3].indices {
+                            let ids = [a,b,c,d]
+                            var total = 0.0
+                            for (k,pair) in pairs.enumerated() {
+                                total += tables[k][ids[pair.0]*paths[pair.1].count+ids[pair.1]]
+                            }
+                            if total<score-1e-8 { score = total;best = ids }
+                        }
+                    }
+                }
+            }
+        }
+        return (best,baseline,score,search)
     }
 
     /// Four independent authored arms, two torso anchors per actor. A
     /// single transaction preserves both neutral endpoints and all
     /// unrelated channels. The opposite torso core is a 2D proxy only.
-    static func lockDrawnEmbrace(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws -> Bool {
+    static func lockDrawnEmbrace(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,
+                                 optimizeArms:Bool = true,onAudit:((EmbraceAvoidanceReport)->Void)? = nil) throws -> Bool {
         guard rigs.count==2,cut.count>=48 else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard let first = times.first,let last = times.last,last>first,times.count<=8640,
@@ -1105,7 +1203,8 @@ enum DirectorStage {
             let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
             return t*t*(3-2*t)
         }
-        var arms:[Arm] = []
+        var armOptions:[[Arm]] = []
+        var proxies:[[[EmbraceArmProxy]]] = []
         for (actor,rig) in rigs.enumerated() {
             for (slot,label) in ["近臂","远臂"].enumerated() {
                 guard let chain = rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
@@ -1129,7 +1228,7 @@ enum DirectorStage {
                 let localCore = Rect.bounding(points:[m.inverted.apply(Vec2(core.minX,core.minY)),
                                                        m.inverted.apply(Vec2(core.maxX,core.maxY))])
                 let bones = [a,b,d]
-                guard let route = chooseEmbraceRoute(shoulder:shoulder,restWrist:wrist,
+                let routes = embraceRoutes(shoulder:shoulder,restWrist:wrist,
                     contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,
                     upper:a.length,lower:b.length,restYaw:yaw,preferredYaw:goalYaw,
                     bend:bend,straight:abs(b.restAngle)<1e-5,core:localCore,amounts:amounts,
@@ -1143,12 +1242,31 @@ enum DirectorStage {
                             let degrees = Angle.difference(v,bone.restAngle*Angle.deg2rad)*Angle.rad2deg
                             return abs((bone.constraints?.clamp(degrees) ?? degrees)-degrees)<1e-6
                         }
-                    }) else { return false }
-                arms.append(.init(indices:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
+                    })
+                guard !routes.isEmpty else { return false }
+                var options:[Arm] = [],samples:[[EmbraceArmProxy]] = []
+                for route in routes {
+                    options.append(.init(indices:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
                                   shoulder:shoulder,wrist:wrist,target:route.wrist,restYaw:yaw,
                                   goalYaw:route.yaw,bend:route.bend))
+                    let radius = EmbraceArmProxy.radius(upper:a.length,lower:b.length)
+                    samples.append(amounts.map { amount in
+                        let w = wrist.lerp(route.wrist,amount)
+                        let elbow:Vec2
+                        if amount==0 { elbow = rest.restHead(b) }
+                        else {
+                            let sol = IK.solve(root:shoulder,l1:a.length,l2:b.length,target:w,bend:route.bend)
+                            elbow = shoulder+Vec2(cos(sol.a),sin(sol.a))*a.length
+                        }
+                        return EmbraceArmProxy(shoulder:m.apply(shoulder),elbow:m.apply(elbow),
+                                               wrist:m.apply(w),radius:radius)
+                    })
+                }
+                armOptions.append(options);proxies.append(samples)
             }
         }
+        guard let choice = try bestEmbraceCombination(proxies,optimize:optimizeArms) else { return false }
+        let arms = choice.indices.enumerated().map { armOptions[$0.offset][$0.element] }
         guard arms.count==4,Set(arms.flatMap(\.indices)).count==12 else { return false }
         var candidate = p
         var prior = Array(repeating:[0.0,0,0],count:4)
@@ -1189,6 +1307,7 @@ enum DirectorStage {
             expected.append(points);yaws.append(angles)
         }
         guard held>=2 else { return false }
+        var actualCost = 0.0
         for (i,time) in times.enumerated() {
             try Task.checkCancellation()
             let pose = Pose(project:candidate,time:time)
@@ -1198,6 +1317,7 @@ enum DirectorStage {
                       same(pose.skinMatrix(forBone:torso.bone),.identity) else { return false }
             }
             let phase = (time-first)/(last-first)
+            var evaluated:[EmbraceArmProxy] = []
             for (j,arm) in arms.enumerated() {
                 guard pose.isVisible(arm.layer),let m = pose.layerTransform[arm.layer.id],
                       same(m,arm.placement),let palm = pose.boneWorld[arm.palm.id],
@@ -1208,6 +1328,8 @@ enum DirectorStage {
                 let shoulder = m.apply(pose.boneHead(arm.upper))
                 let elbow = m.apply(pose.boneHead(arm.lower))
                 let wrist = m.apply(pose.boneHead(arm.palm))
+                evaluated.append(.init(shoulder:shoulder,elbow:elbow,wrist:wrist,
+                    radius:EmbraceArmProxy.radius(upper:arm.upper.length,lower:arm.lower.length)))
                 guard hand.distance(to:expected[i][j])<1e-5,
                       !pose.inactiveBoneIDs.contains(arm.upper.id),!pose.inactiveBoneIDs.contains(arm.lower.id),
                       torsoPenetration(shoulder,elbow,in:core)<=1e-6,
@@ -1219,8 +1341,16 @@ enum DirectorStage {
                           abs(hand.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight else { return false }
                 }
             }
+            for a in evaluated.indices {
+                for b in (a+1)..<evaluated.count { actualCost += armProxyCost(evaluated[a],evaluated[b]) }
+            }
         }
+        let tolerance = 1e-6*max(1,choice.baseline)
+        guard actualCost.isFinite,abs(actualCost-choice.selected)<=tolerance,
+              actualCost<=choice.baseline+tolerance else { return false }
         p = candidate
+        onAudit?(.init(baseline:choice.baseline/Double(times.count),
+                       actual:actualCost/Double(times.count),searched:choice.searched))
         return true
     }
 
@@ -1734,13 +1864,17 @@ enum DirectorStage {
                 p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
             }
             if shot.moves.contains("拥抱") {
+                var avoidance:EmbraceAvoidanceReport?
                 guard from==end,possessions.isEmpty,move.recalled==nil,matched[k]==nil,passage.isEmpty,
                       rigs.count==2,sources.allSatisfy({ source in
                           if case .drawing = source { return true }; return false
-                      }),try lockDrawnEmbrace(rigs,cut:cut,in:&p) else {
+                      }),try lockDrawnEmbrace(rigs,cut:cut,in:&p,onAudit:{ avoidance = $0 }),
+                      let audit = avoidance else {
                     throw DirectionFailure("镜 \(k+1) 拥抱未通过四臂、躯干标记或对方躯干核心穿入复检；请调整站位、手臂长度或接触标记。")
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-embrace:\(k+1):shutter")
+                let status = audit.searched ? "searched" : "baseline"
+                p.layers[rigs[0].base].tags.append("director:embrace-arm-overlap:\(k+1):\(status):\(audit.baseline):\(audit.actual)")
             }
             if shot.moves.contains("握手") {
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in

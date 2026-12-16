@@ -381,8 +381,32 @@ extension FilmAgentTests {
                 bend:1,straight:true,core:Rect(minX:-100,minY:-100,maxX:100,maxY:100),
                 amounts:[0,1])
             check(blocked==nil,"unavoidable core crossing rejects all candidate routes")
-            let hugged = try DirectorStage.lockDrawnEmbrace([h0,h1],cut:0..<49,in:&hug)
-            check(hugged,"four native palm chains meet four authored torso targets")
+            // Crossings, parallel clearance and collinear contact exercise
+            // the same finite-radius proxy used by the route optimizer.
+            check(DirectorStage.armSegmentDistance(Vec2(0,0),Vec2(10,10),Vec2(0,10),Vec2(10,0))==0 &&
+                  DirectorStage.armSegmentDistance(.zero,Vec2(10,0),Vec2(0,5),Vec2(10,5))==5 &&
+                  DirectorStage.armSegmentDistance(.zero,Vec2(10,0),Vec2(5,0),Vec2(15,0))==0,
+                  "segment distance handles crossing, clearance and collinear overlap")
+            func proxy(_ y:Double) -> DirectorStage.EmbraceArmProxy {
+                .init(shoulder:Vec2(0,y),elbow:Vec2(10,y),wrist:Vec2(20,y),radius:3)
+            }
+            let pathSet = [[[proxy(0)],[proxy(-20)]],[[proxy(0)]],[[proxy(100)]],[[proxy(200)]]]
+            let combo = try DirectorStage.bestEmbraceCombination(pathSet)
+            check(combo?.indices == [1,0,0,0] && combo?.selected==0 && (combo?.baseline ?? 0)>0,
+                  "joint route search prefers a nonintersecting complete combination")
+            let noSearch = try DirectorStage.bestEmbraceCombination(pathSet,optimize:false)
+            check(noSearch?.indices == [0,0,0,0] && noSearch?.searched==false &&
+                  noSearch?.baseline==noSearch?.selected,"bounded baseline mode reports no optimization")
+            var independent = hugBefore, oldAudit:DirectorStage.EmbraceAvoidanceReport?
+            let independentOK = try DirectorStage.lockDrawnEmbrace([h0,h1],cut:0..<49,in:&independent,
+                optimizeArms:false,onAudit:{ oldAudit = $0 })
+            var jointAudit:DirectorStage.EmbraceAvoidanceReport?
+            let hugged = try DirectorStage.lockDrawnEmbrace([h0,h1],cut:0..<49,in:&hug,onAudit:{ jointAudit = $0 })
+            check(hugged && independentOK,"four native palm chains meet four authored torso targets")
+            if let oldAudit,let jointAudit {
+                check(jointAudit.searched && abs(oldAudit.actual-jointAudit.baseline)<1e-5 &&
+                      jointAudit.actual<=oldAudit.actual+1e-5,"evaluated joint score cannot worsen independent routes")
+            } else { check(false,"missing evaluated clearance receipts") }
             let hugTimes = try DirectorStage.drawnWalkSampleTimes(0..<49,in:hug,shutter:true)
             for t in hugTimes where t>=0.7 && t<=1.3 {
                 let pose = Pose(project:hug,time:t),rigs = [h0,h1]
