@@ -1073,6 +1073,7 @@ enum AnimationAgent {
     To suggest stance windows in existing motion, inspect_gait_candidates with explicit foot names, frame interval, floor and thresholds. Treat P as a geometric candidate only, report missing/uncertain and cumulative drift; do not automatically turn candidate windows into an authorized support_repair or infer a physical contact.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
+    For exact IK握持修正 FIRST 双向 SECOND ... 容差N 限移M, inspect_bone_contact at the exact ordered pair, frame range and tolerance before and after. Require outside_tolerance with no missing samples before, apply ik_plant_repair shape mutualContact with x equal to the explicitly requested movement limit, then require within_tolerance. Native verification compares each new tail to the original per-frame midpoint and enforces the movement limit.
     For exact IK握持修正 TIP 跟随骨端 REFERENCE, use inspect_bone_contact at the same exact bone pair, frames and tolerance before/after. Require outside_tolerance and no missing samples before, then ik_plant_repair shape boneContact, then within_tolerance. The original reference tail must not move due to the edit.
     For exact IK握持修正 FIRST 其他 SECOND,THIRD 跟随 PROP 接触 OFFSETS, use inspect_grip_group before and after with identical ordered targets, prop, offsets, frames and tolerance. Require outside_tolerance with no missing samples, apply only ik_plant_repair shape gripGroup, and require within_tolerance before finish. Do not substitute pivot or split the group.
     For exact IK锁地修正 FIRST 其他 SECOND,THIRD, use inspect_plant_group with the identical tip list, frame range and tolerance before and after. Apply only ik_plant_repair shape plantGroup when outside_tolerance and no missing samples. Require within_tolerance after; each original anchor must be preserved. Do not split into separate approved edits.
@@ -1518,7 +1519,7 @@ enum AnimationAgent {
 
         private func matchesPlantInspection(_ call:StudioToolCall,output:Object) -> Bool {
             guard let action = literalPlantRepair?.actions.first else { return false }
-            if action.shape == "boneContact" {
+            if action.shape == "boneContact" || action.shape == "mutualContact" {
                 guard call.name == "inspect_bone_contact",
                       let tip = StudioActions.exactBone(action.target,in:draft),let source = StudioActions.exactBone(action.switchTo,in:draft),
                       output["bone_id"] as? String == tip.id.uuidString,output["reference_id"] as? String == source.id.uuidString,
@@ -5509,7 +5510,19 @@ enum AnimationAgent {
                 var expected = draft
                 expected.bones[index].anim.x = repaired.anim.x
                 expected.bones[index].anim.y = repaired.anim.y
-                if edit.shape == "boneContact" {
+                if edit.shape == "mutualContact" {
+                    guard let second = StudioActions.exactBone(edit.switchTo,in:draft),
+                          let secondHandle = second.ikTargetID,secondHandle != handle,
+                          let slot = draft.boneIndex(secondHandle),let updated = result.bone(secondHandle) else {
+                        rejectedID = id; return error("Missing second independent IK handle.")
+                    }
+                    expected.bones[slot].anim.x = updated.anim.x
+                    expected.bones[slot].anim.y = updated.anim.y
+                    guard (try? CurveStudio.verifyMutualContact(tip.id,second.id,first:Int(edit.from),last:Int(edit.to),
+                        tolerance:edit.value,maxShift:edit.x,before:draft,after:result)) != nil else {
+                        rejectedID = id; return error("Original midpoint, maximum shift or adjacent frame was not preserved.")
+                    }
+                } else if edit.shape == "boneContact" {
                     guard let source = StudioActions.exactBone(edit.switchTo,in:draft) else {
                         rejectedID = id; return error("Missing reference bone.")
                     }
@@ -5819,7 +5832,7 @@ enum AnimationAgent {
             if id == StudioDynamics.plant.rawValue {
                 var contact:Object = ["target":action.target,"kind":"boneTail","first":Int(action.from),
                     "last":Int(action.to),"tolerance_px":action.value]
-                if action.shape == "boneContact" {
+                if action.shape == "boneContact" || action.shape == "mutualContact" {
                     contact.removeValue(forKey:"kind"); contact["reference"] = action.switchTo
                     receipt["verify_with_inspect_bone_contact"] = contact
                 } else if action.shape == "plantGroup" || action.shape == "gripGroup" {

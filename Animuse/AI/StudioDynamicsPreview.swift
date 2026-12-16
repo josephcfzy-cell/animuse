@@ -116,7 +116,7 @@ extension StudioDynamics {
         case .support: return "\(a.target) · 左 \(a.text) F\(Int(a.from))–\(Int(a.to)) · 右 \(a.switchTo) F\(Int(a.x))–\(Int(a.y)) · 地面 \(a.floorY) · 半宽 \(a.size) · 容差 \(a.value) · 最大修正 \(a.moveX) px\n"+result
         case .handoff: return "\(a.target) · \(a.text) → \(a.switchTo) · F\(Int(a.from)) · 双方容差 \(a.value) px · 世界矩阵保持\n"+result
         case .plant:
-            let mode = a.shape == "boneContact" ? "跟随 "+a.switchTo+" 的原骨端" : a.shape == "gripGroup" ? "与 "+a.text+" 联合握持 "+a.switchTo+"（局部接触点 "+a.hint+"）" : a.shape == "plantGroup" ? "与 "+a.text+" 联合锁地（各自原锚点）" : a.shape == "dualGrip" ? "与 "+a.text+" 同步跟随 "+a.switchTo+" 的局部点 (\(a.x),\(a.y)) / (\(a.moveX),\(a.moveY))" :
+            let mode = a.shape == "mutualContact" ? "与 "+a.switchTo+" 双向接触（原中点、每端限移 \(a.x) px）" : a.shape == "boneContact" ? "跟随 "+a.switchTo+" 的原骨端" : a.shape == "gripGroup" ? "与 "+a.text+" 联合握持 "+a.switchTo+"（局部接触点 "+a.hint+"）" : a.shape == "plantGroup" ? "与 "+a.text+" 联合锁地（各自原锚点）" : a.shape == "dualGrip" ? "与 "+a.text+" 同步跟随 "+a.switchTo+" 的局部点 (\(a.x),\(a.y)) / (\(a.moveX),\(a.moveY))" :
                 a.switchTo.isEmpty ? "锁地" : "跟随 "+a.switchTo+" 的轴心"
             return "\(a.target) · \(mode) · 第 \(Int(a.from))–\(Int(a.to)) 帧 · 容差 \(a.value) px · 仅改独占 IK 手柄，逐帧复检\n"+result
         case .holdFrames: return "从第 \(Int(a.from)) 帧到第 \(Int(a.to)) 帧 · 每 \(Int(a.value)) 帧 · 相位 \(Int(a.x))\n"+result

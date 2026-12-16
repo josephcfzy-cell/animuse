@@ -1011,6 +1011,124 @@ enum CurveStudio {
         }
     }
 
+    /// A bounded, symmetric repair of two independent IK chains. The
+    /// meeting point is the midpoint of the ORIGINAL evaluated tails on
+    /// each project frame, never the midpoint of already edited handles.
+    static func repairMutualContact(_ firstTip:UUID,_ secondTip:UUID,first:Int,last:Int,
+                                    tolerance:Double,maxShift:Double,in p:inout Project) throws -> String {
+        let before = try boneContact(tipID:firstTip,reference:secondTip,first:first,last:last,tolerance:tolerance,in:p)
+        guard before.missingCount == 0,before.status == "outside_tolerance",
+              maxShift.isFinite,(0.001...10000).contains(maxShift),
+              let a = p.bone(firstTip),let b = p.bone(secondTip),
+              let ac = a.ikChain,let bc = b.ikChain,ac.cuts.isEmpty,bc.cuts.isEmpty,
+              let ah = a.ikTargetID,let bh = b.ikTargetID,ah != bh,
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
+              p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false })
+        else { throw Problem.drivenHold }
+        func lineage(_ bone:Bone) -> Set<UUID> {
+            var set:Set<UUID> = [bone.id],cursor = bone.parentID
+            while let id = cursor,set.insert(id).inserted { cursor = p.bone(id)?.parentID }
+            return set
+        }
+        let aj = Set(p.ikJoints(for:a,length:ac.count).map(\.id))
+        let bj = Set(p.ikJoints(for:b,length:bc.count).map(\.id))
+        guard aj.count == ac.count,bj.count == bc.count,
+              aj.isDisjoint(with:lineage(b)),bj.isDisjoint(with:lineage(a)) else { throw Problem.drivenHold }
+        let clock = p.frameClock,times = (first...last).map { clock.seconds($0) }
+        let lo = clock.seconds(first),hi = clock.seconds(last)
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) +
+            (hi < p.duration ? [min(clock.seconds(last+1),p.duration)] : [])
+        var desired:[Vec2] = []
+        for time in times {
+            if Task.isCancelled { throw Problem.drivenHold }
+            let pose = Pose.unprojected(project:p,time:time)
+            guard !pose.inactiveBoneIDs.contains(a.id),!pose.inactiveBoneIDs.contains(b.id),
+                  pose.boneWorld[a.id] != nil,pose.boneWorld[b.id] != nil else { throw Problem.drivenHold }
+            let x = pose.boneTail(a),y = pose.boneTail(b),mid = (x+y)*0.5
+            guard mid.x.isFinite,mid.y.isFinite,x.distance(to:mid) <= maxShift,
+                  y.distance(to:mid) <= maxShift else { throw Problem.drivenHold }
+            desired.append(mid)
+        }
+        var draft = p
+        for tip in [a,b] {
+            guard let chain = tip.ikChain,let id = tip.ikTargetID,let i = p.boneIndex(id),
+                  let handle = p.bone(id),handle.isIKTarget,handle.parentID == nil,
+                  handle.ikTargetID == nil,handle.ikChain == nil,handle.dynamics == nil,
+                  times.allSatisfy({ abs(chain.influence.value(at:$0)-1) <= 1e-10 }),
+                  !p.bones.contains(where:{ $0.id != tip.id && ($0.ikHandles.contains(id) || $0.parentID == id) }),
+                  !p.layers.contains(where:{ $0.boundBoneIDs.contains(id) }) else { throw Problem.drivenHold }
+            func sampled(_ original:Track,_ values:[Double]) throws -> Track {
+                guard !original.isMuted,!original.isDiscrete,original.modifier == nil,
+                      original.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil }),
+                      values.count == times.count,values.allSatisfy({ $0.isFinite && abs($0) <= 1e6 }) else { throw Problem.drivenHold }
+                var track = original
+                for stamp in guards+times {
+                    guard !track.keys.contains(where:{ $0.time != stamp && abs($0.time-stamp) <= 1e-8 }) else { throw Problem.order }
+                    IK.setChainKey(original.value(at:stamp),at:stamp,on:&track)
+                }
+                for j in track.keys.indices where (lo...hi).contains(track.keys[j].time) {
+                    let time = track.keys[j].time,right = times.firstIndex(where:{ $0 >= time }) ?? times.count-1
+                    if right == 0 || times[right] == time { track.keys[j].value = values[right] }
+                    else {
+                        let left = right-1,u = (time-times[left])/(times[right]-times[left])
+                        track.keys[j].value = values[left]+(values[right]-values[left])*u
+                    }
+                }
+                guard track.keys.count <= 65_536 else { throw Problem.selection }
+                return track
+            }
+            draft.bones[i].anim.x = try sampled(handle.anim.x,desired.map { $0.x-handle.head.x })
+            draft.bones[i].anim.y = try sampled(handle.anim.y,desired.map { $0.y-handle.head.y })
+        }
+        try ProjectFile.validate(draft)
+        try draft.validateIKChains()
+        try verifyMutualContact(firstTip,secondTip,first:first,last:last,tolerance:tolerance,maxShift:maxShift,before:p,after:draft)
+        let after = try boneContact(tipID:firstTip,reference:secondTip,first:first,last:last,tolerance:tolerance,in:draft)
+        p = draft
+        return String(format:"双向骨端接触 %.3f → %.3f px，原中点及最大位移复检",before.maxDrift,after.maxDrift)
+    }
+
+    /// Shared acceptance checks also reject a candidate that merely moves
+    /// both hands somewhere else, or alters other authored properties.
+    static func verifyMutualContact(_ firstTip:UUID,_ secondTip:UUID,first:Int,last:Int,tolerance:Double,
+                                    maxShift:Double,before p:Project,after draft:Project) throws {
+        let before = try boneContact(tipID:firstTip,reference:secondTip,first:first,last:last,tolerance:tolerance,in:p)
+        let after = try boneContact(tipID:firstTip,reference:secondTip,first:first,last:last,tolerance:tolerance,in:draft)
+        guard before.missingCount == 0,before.status == "outside_tolerance",
+              after.missingCount == 0,after.status == "within_tolerance",
+              maxShift.isFinite,(0.001...10000).contains(maxShift),
+              let a = p.bone(firstTip),let b = p.bone(secondTip),
+              let ah = a.ikTargetID,let bh = b.ikTargetID,ah != bh,
+              p.duration == draft.duration,p.frameClock.numerator == draft.frameClock.numerator,
+              p.frameClock.denominator == draft.frameClock.denominator else { throw Problem.drivenHold }
+        var isolated = p
+        for id in [ah,bh] {
+            guard let i = isolated.boneIndex(id),let updated = draft.bone(id) else { throw Problem.drivenHold }
+            isolated.bones[i].anim.x = updated.anim.x; isolated.bones[i].anim.y = updated.anim.y
+        }
+        guard isolated == draft else { throw Problem.drivenHold }
+        let clock = p.frameClock,end = clock.seconds(last)
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) +
+            (end < p.duration ? [min(clock.seconds(last+1),p.duration)] : [])
+        for time in (first...last).map({ clock.seconds($0) })+guards {
+            if Task.isCancelled { throw Problem.drivenHold }
+            let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+            for bone in [a,b] {
+                guard !old.inactiveBoneIDs.contains(bone.id),!new.inactiveBoneIDs.contains(bone.id),
+                      old.boneWorld[bone.id] != nil,new.boneWorld[bone.id] != nil else { throw Problem.drivenHold }
+            }
+            let x = old.boneTail(a),y = old.boneTail(b),nx = new.boneTail(a),ny = new.boneTail(b)
+            if guards.contains(time) {
+                guard nx.distance(to:x) <= 1e-6,ny.distance(to:y) <= 1e-6 else { throw Problem.drivenHold }
+            } else {
+                let mid = (x+y)*0.5
+                guard nx.distance(to:mid) <= tolerance*0.5,ny.distance(to:mid) <= tolerance*0.5,
+                      nx.distance(to:x) <= maxShift+1e-6,ny.distance(to:y) <= maxShift+1e-6 else { throw Problem.drivenHold }
+            }
+        }
+    }
+
     /// A prop control bone's head is the declared grip point. Both hands
     /// must be near it at the exact cut frame. No pixel contact is inferred.
     struct HandoffWitness {

@@ -392,6 +392,60 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertNotNil(stage.sealed())
     }
 
+    func testMutualContactMidpointShiftLimitAndAgentReceipt() throws {
+        var p = Project(name:"双向骨端接触")
+        p.fps = 24; p.duration = 2
+        let a = Bone(name:"RootA",head:Vec2(80,100),length:60)
+        let b = Bone(name:"RootB",head:Vec2(240,100),length:60,restAngle:180)
+        let l = Bone(name:"HandA",parentID:a.id,head:Vec2(60,0),length:60)
+        let r = Bone(name:"HandB",parentID:b.id,head:Vec2(60,0),length:60)
+        var lh = Bone(name:"HandleA",head:Vec2(135,125),isIKTarget:true)
+        let rh = Bone(name:"HandleB",head:Vec2(185,125),isIKTarget:true)
+        lh.anim.y.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:12,easing:.linear)]
+        p.bones = [a,l,b,r,lh,rh]
+        try IK.configureChain(tipID:l.id,count:2,targetID:lh.id,in:&p)
+        try IK.configureChain(tipID:r.id,count:2,targetID:rh.id,in:&p)
+        let original = p
+        XCTAssertThrowsError(try CurveStudio.repairMutualContact(l.id,r.id,first:12,last:24,tolerance:0.5,maxShift:1,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairMutualContact(l.id,r.id,first:12,last:24,tolerance:0.5,maxShift:40,in:&p)
+        XCTAssertEqual(try CurveStudio.boneContact(tipID:l.id,reference:r.id,first:12,last:24,tolerance:0.5,in:p).status,"within_tolerance")
+        for f in 12...24 {
+            let time = p.frameClock.seconds(f),old = Pose.unprojected(project:original,time:p.frameClock.seconds(f))
+            let new = Pose.unprojected(project:p,time:time),mid = (old.boneTail(l)+old.boneTail(r))*0.5
+            XCTAssertLessThanOrEqual(new.boneTail(l).distance(to:mid),0.25)
+            XCTAssertLessThanOrEqual(new.boneTail(r).distance(to:mid),0.25)
+        }
+        var invalid = original
+        invalid.bones[5].anim.x.keys = [.init(time:0,value:0,easing:.easeIn),.init(time:2,value:0)]
+        let snapshot = invalid
+        XCTAssertThrowsError(try CurveStudio.repairMutualContact(l.id,r.id,first:12,last:24,tolerance:0.5,maxShift:40,in:&invalid))
+        XCTAssertEqual(invalid,snapshot)
+        let goal = "IK握持修正 HandA 双向 HandB 12到24帧 容差0.5 限移40"
+        let action = try XCTUnwrap(StudioPhrases.plan(goal)?.actions.first)
+        XCTAssertEqual(action.shape,"mutualContact"); XCTAssertEqual(action.x,40)
+        var agent = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        let args:[String:Any] = ["target":"HandA","reference":"HandB","first":12,"last":24,"tolerance_px":0.5]
+        let query = try StudioToolCall(id:"mutual",name:"inspect_bone_contact",arguments:args)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"outside_tolerance")
+        let contract = agent.read(try StudioToolCall(id:"mutual-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try StudioToolCall(id:"mutual-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":page]))
+            }
+        }
+        let raw = #"{"preset":"ik_plant_repair","shape":"mutualContact","target":"HandA","switchTo":"HandB","from":12,"to":24,"value":0.5,"x":40}"#
+        let request = try XCTUnwrap(agent.prepare(try StudioToolCall(id:"mutual-write",name:"apply_edit",arguments:["action_json":raw])))
+        let receipt = agent.receive(PreparedPlan(request,project:agent.draft,at:0),requested:request)
+        XCTAssertEqual(receipt["ok"] as? Bool,true)
+        XCTAssertNotNil(receipt["verify_with_inspect_bone_contact"])
+        let finish = try StudioToolCall(id:"mutual-finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["completed"] as? Bool,true)
+        XCTAssertNotNil(agent.sealed())
+    }
+
     func testDirectionalBoneContactRepairPreservesReferenceAndRollsBack() throws {
         var p = Project(name:"角色间骨端接触")
         p.fps = 24; p.duration = 2
