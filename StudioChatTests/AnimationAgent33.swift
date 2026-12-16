@@ -792,6 +792,18 @@ extension StudioChatTests {
         var gatedStage = AnimationAgent.Stage(project:native.project,goal:gatedGoal,at:0)
         check(gatedStage.read(try call("finish_task",["outcome":"complete","note":"done"]))["ok"] as? Bool == false &&
               gatedStage.sealed() == nil,"motion acceptance cannot commit without evidence")
+        let scanPoints:[[Double]?] = (0..<12).map { i in [i == 9 ? 20.0 : 0.0,0.0] }
+        let scanned = AnimationAgent.motionRepairWindow(scanPoints,rate:1,firstFrame:100,speedLimit:10,accelerationLimit:10)
+        check(scanned?["peak_end_frame"] as? Int == 110 && scanned?["peak_kind"] as? String == "acceleration" &&
+              scanned?["suggested_first_frame"] as? Int == 104 && scanned?["suggested_count"] as? Int == 8,
+              "scan locates late acceleration peak in absolute frames")
+        let quiet = AnimationAgent.motionRepairWindow([[0,0],[0,0],[0,0]],rate:1,firstFrame:0,speedLimit:1,accelerationLimit:1)
+        check(quiet?["suggested_first_frame"] == nil && (quiet?["assessment"] as? [String:Any])?["status"] as? String == "within_limits",
+              "no repair window for quiet motion")
+        let gapScan = AnimationAgent.motionRepairWindow([[0,0],nil,[0,0],[10,0],nil],rate:1,firstFrame:0,speedLimit:1,accelerationLimit:1)
+        check(gapScan?["suggested_first_frame"] == nil && gapScan?["speed_violation_count"] as? Int == 1,
+              "isolated speed pair cannot fabricate a three-frame repair window")
+        check(AnimationAgent.inspectionNames.contains("inspect_bone_motion_scan"),"scan available for read-only audits")
         let auditGoal = "只读检查：检查工程与 Moho 交换风险"
         var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
         let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])

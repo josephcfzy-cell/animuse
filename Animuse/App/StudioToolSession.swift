@@ -665,8 +665,8 @@ enum AnimationAgent {
     // Finite differences on consecutive native stage coordinates. Missing
     // samples break the derivative chain; never bridge inactive frames.
     static func motionMetrics(_ points: [[Double]?], rate: Double, firstFrame: Int = 0, speedLimit: Double? = nil, accelerationLimit: Double? = nil) -> Object? {
-        guard rate.isFinite, rate > 0, points.count <= 8,
-              firstFrame >= 0, firstFrame <= Int.max-8 else { return nil }
+        guard rate.isFinite, rate > 0, points.count <= 120,
+              firstFrame >= 0, firstFrame <= Int.max-points.count else { return nil }
         var previous: [Double]?, velocity: [Double]?
         var speedMax = 0.0, accelerationMax = 0.0, distance = 0.0
         var steps = 0, accelerations = 0
@@ -707,6 +707,41 @@ enum AnimationAgent {
         }
         if speedLimit != nil { result["speed_violation_end_frames"] = speedViolations }
         if accelerationLimit != nil { result["acceleration_violation_end_frames"] = accelerationViolations }
+        return result
+    }
+    /// Find the most severe normalized peak and suggest a bounded window
+    /// containing its derivative samples. Never fabricate evidence across gaps.
+    static func motionRepairWindow(_ points:[[Double]?],rate:Double,firstFrame:Int,
+                                   speedLimit:Double,accelerationLimit:Double) -> Object? {
+        guard (3...120).contains(points.count), speedLimit.isFinite, speedLimit > 0,
+              accelerationLimit.isFinite, accelerationLimit > 0,
+              let metrics = motionMetrics(points,rate:rate,firstFrame:firstFrame,
+                                          speedLimit:speedLimit,accelerationLimit:accelerationLimit) else { return nil }
+        let assessment = motionAssessment(metrics,count:points.count,speedLimit:speedLimit,accelerationLimit:accelerationLimit)
+        var result:Object = ["assessment":assessment,"first_frame":firstFrame,"count":points.count,
+                             "speed_violation_count":(metrics["speed_violation_end_frames"] as? [Int])?.count ?? 0,
+                             "acceleration_violation_count":(metrics["acceleration_violation_end_frames"] as? [Int])?.count ?? 0]
+        result["max_speed"] = metrics["max_speed"]
+        result["max_acceleration"] = metrics["max_acceleration"]
+        guard assessment["status"] as? String == "outside_limits" else { return result }
+        let speedRatio = (metrics["max_speed"] as? Double ?? 0)/speedLimit
+        let accelerationRatio = (metrics["max_acceleration"] as? Double ?? 0)/accelerationLimit
+        let acceleration = accelerationRatio >= speedRatio
+        guard let peak = metrics[acceleration ? "max_acceleration_end_frame" : "max_speed_end_frame"] as? Int else { return nil }
+        result["peak_end_frame"] = peak
+        result["peak_kind"] = acceleration ? "acceleration" : "speed"
+        // Expand only through contiguous valid samples around the offending derivative.
+        let offset = peak-firstFrame
+        var left = offset-(acceleration ? 2 : 1), right = offset
+        while right-left+1 < 8 {
+            if left > 0, points[left-1] != nil { left -= 1 }
+            else if right+1 < points.count, points[right+1] != nil { right += 1 }
+            else { break }
+        }
+        if right-left+1 >= 3 {
+            result["suggested_first_frame"] = firstFrame+left
+            result["suggested_count"] = right-left+1
+        }
         return result
     }
     static func motionAssessment(_ metrics:Object,count:Int,speedLimit:Double,accelerationLimit:Double) -> Object {
@@ -869,6 +904,7 @@ enum AnimationAgent {
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
         schema("inspect_bone_motion_comparison","Compare the same evaluated bone endpoint on the original and edited project across 3–8 consecutive frames. Requires a staged edit and identical project clocks. Reports numeric peak improvement, regression, mixed or insufficient evidence; not artistic approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]]]),
+        schema("inspect_bone_motion_scan","Scan 3–120 consecutive existing frames of one evaluated bone endpoint against explicit positive speed and acceleration limits. Returns the strongest normalized violation and a contiguous 3–8 frame suggested repair window when available. Read-only diagnostic; does not approve or perform an edit.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]],"speed_limit":["type":"number"],"acceleration_limit":["type":"number"]]),
         schema("inspect_bone_motion_limits","Check one bone endpoint over 3–8 consecutive frames against explicit positive speed and acceleration limits in stage units per second and per second squared. Returns peak violations or insufficient evidence, not artistic approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]],"speed_limit":["type":"number"],"acceleration_limit":["type":"number"]]),
         schema("inspect_bone_motion","Sample up to eight consecutive project frames of an evaluated bone head and tail after constraints and IK. Reports inactive frames explicitly. Geometry only, not visual approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
@@ -1765,7 +1801,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison"].contains(call.name) { return output }
+                if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -3347,8 +3383,9 @@ enum AnimationAgent {
                     receipt["protected_bone_count"] = request.protectedBones.count
                 }
                 return receipt
-            case "inspect_bone_motion", "inspect_bone_motion_limits":
-                let limits = call.name == "inspect_bone_motion_limits"
+            case "inspect_bone_motion_scan", "inspect_bone_motion", "inspect_bone_motion_limits":
+                let scan = call.name == "inspect_bone_motion_scan"
+                let limits = scan || call.name == "inspect_bone_motion_limits"
                 let expected: Set<String> = limits ? ["target","first_frame","count","endpoint","speed_limit","acceleration_limit"] : ["target","first_frame","count"]
                 let clock = draft.frameClock
                 guard Set(a.keys) == expected,
@@ -3357,8 +3394,8 @@ enum AnimationAgent {
                       AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
                       let total = clock.count(seconds:draft.duration), total > 0,
                       let first = number(a["first_frame"],0...(total-1)),
-                      let count = number(a["count"],1...8), count <= total-first else {
-                    return error("Specify a unique bone and 1–8 existing consecutive frames.")
+                      let count = number(a["count"],scan ? 3...120 : 1...8), count <= total-first else {
+                    return error("Specify a unique bone and an existing bounded consecutive frame window.")
                 }
                 var endpoint = "", speedLimit = 0.0, accelerationLimit = 0.0
                 if limits {
@@ -3384,6 +3421,13 @@ enum AnimationAgent {
                         row["head"] = [head.x,head.y]; row["tail"] = [tail.x,tail.y]
                     }
                     rows.append(row)
+                }
+                if scan {
+                    guard var result = AnimationAgent.motionRepairWindow(rows.map { $0[endpoint] as? [Double] },rate:clock.rate,
+                        firstFrame:first,speedLimit:speedLimit,accelerationLimit:accelerationLimit) else { return error("Motion scan unavailable.") }
+                    result["ok"] = true; result["id"] = bone.id.uuidString; result["endpoint"] = endpoint
+                    result["pixel_verified"] = false; result["units"] = "stage_units_seconds"
+                    return result
                 }
                 guard let headMetrics = AnimationAgent.motionMetrics(rows.map { $0["head"] as? [Double] },rate:clock.rate,firstFrame:first),
                       let tailMetrics = AnimationAgent.motionMetrics(rows.map { $0["tail"] as? [Double] },rate:clock.rate,firstFrame:first) else {
