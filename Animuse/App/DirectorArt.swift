@@ -36,7 +36,7 @@ struct DirectorDrawing:Decodable {
     static let instructions = """
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
-    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as rotation pivot inside piece. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
     /// A planner may supply vector artwork, never the line/voice or permission.
@@ -135,7 +135,16 @@ struct DirectorDrawing:Decodable {
             guard (-240...240).contains(p.x),(-520...0).contains(p.y),!p.paths.isEmpty else { throw bad }
             guard p.paths.allSatisfy(Self.validContour) else { throw bad }
             let part = DirectorPart(p.part,Double(p.x),Double(p.y),p.paths.joined(separator:"\n"))
-            guard part.art.shapes.count == p.paths.count, !part.art.bounds.isEmpty else { throw bad }
+            let bounds = part.art.bounds
+            guard part.art.shapes.count == p.paths.count, !bounds.isEmpty else { throw bad }
+            // The provider's joint coordinates must be checked against its
+            // actual parsed art, not only against the global stage rectangle.
+            // An out-of-part pivot produces detached-looking rotation arcs.
+            // Reject and let the existing validated drawing request retry;
+            // guessing a pivot from the centre would invent anatomy.
+            guard bounds.contains(part.pivot) else {
+                throw DirectionFailure("角色部件「\(p.part)」的旋转轴不在该部件原画范围内。请将轴点放在部件与相邻关节的连接位置后重绘。")
+            }
             result.append(part)
         }
         let b = VectorArt(shapes:result.flatMap { $0.art.shapes }).bounds

@@ -133,6 +133,30 @@ extension FilmAgentTests {
               (try? identity("猫头鹰担心地",["猫"])) == nil &&
               (try? identity("阿洛惊喜地",["阿洛","阿 洛"])) == nil,
               "ambiguous, incomplete, duplicate or unknown speaker must not move another jaw")
+        // Both drawing routes share the same contour/pivot validation.
+        // Mirroring an authored profile must not invalidate its own pivots.
+        for left in [false,true] {
+            let data = Fixture.drawing(left:left)
+            let ordinary = try JSONDecoder().decode(DirectorDrawing.self,from:data)
+            let valid = try ordinary.parts()
+            check(valid.allSatisfy { $0.art.bounds.contains($0.pivot) },
+                  "cloud artwork pivots lie inside each corresponding parsed part")
+            check((try? JSONDecoder().decode(Drawing.self,from:data).checked()) != nil,
+                  "speaking profile retains its valid pivots and mouths")
+            guard var json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  var pieces = json["pieces"] as? [[String:Any]], !pieces.isEmpty else {
+                throw DirectionFailure("Invalid original drawing fixture")
+            }
+            // Still within the allowed stage, but well outside the far leg.
+            pieces[0]["x"] = left ? -240 : 240
+            pieces[0]["y"] = -520
+            json["pieces"] = pieces
+            let malformed = try JSONSerialization.data(withJSONObject:json)
+            let invalid = try JSONDecoder().decode(DirectorDrawing.self,from:malformed)
+            let invalidSpeaking = try JSONDecoder().decode(Drawing.self,from:malformed)
+            check((try? invalid.parts()) == nil && (try? invalidSpeaking.checked()) == nil,
+                  "both drawing routes reject off-part pivots before building an editable actor")
+        }
         for hint:Any? in [nil,"bad",[6,1],[0,0],[1,Int.max],[5,2],[2,1,1]] {
             let value = try JSONDecoder().decode(Drawing.self,from:Fixture.drawing(left:false,guide:hint)).checked()
             check(value.guide == nil && value.parts.first { $0.joint == "头" }?.art.shapes.count == 17 &&
