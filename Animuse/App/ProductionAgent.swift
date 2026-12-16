@@ -21,7 +21,11 @@ struct DirectorRequest: Identifiable {
     static func requestsLocalOnly(_ text: String) -> Bool {
         let raw = text.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         if raw.range(of:localPrefix,options:.regularExpression) != nil { return true }
-        let s = FilmAgentStory.routingBrief(explicitAgentGoal(text) ?? text).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let goal = explicitAgentGoal(text) ?? text
+        // Paragraph parsing canonicalizes the story prefix and may remove
+        // the offline prefix. Inspect the original Agent goal first.
+        if goal.lowercased().range(of:localPrefix,options:.regularExpression) != nil { return true }
+        let s = FilmAgentStory.routingBrief(goal).trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
         if s.range(of:localPrefix,options:.regularExpression) != nil { return true }
         return ["只用本机","仅在本机","保持离线","不联网","不要联网","别联网","不要上传","不要发到云","不要发送云端",
                 "不用云端","不使用云","do not upload","don't upload","do not use the cloud","no cloud","local only"].contains(where:s.contains)
