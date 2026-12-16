@@ -581,9 +581,13 @@ extension AppModel {
             var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
             let duck = FilmAgentStory.storyBody(voicePlan.story) == nil ? (voicePlan.story,false) :
                 FilmDialogueMix.directive(voicePlan.story)
-            let foley = FilmFoleyRequest(duck.0)
+            let room = FilmAtmosphereBridge.directive(duck.0)
+            let foley = FilmFoleyRequest(room.story)
             let brief = foley.story, dialogueFirst = duck.1
             voicePlan.story = brief
+            if room.enabled {
+                try FilmAtmosphereBridge.check(brief,hasImportedMaster:assets.source?.audio != nil)
+            }
             if foley.enabled && FilmAgentStory.muted(brief) {
                 throw DirectionFailure("拟音与静音冲突，请只保留其中一项。")
             }
@@ -848,6 +852,7 @@ extension AppModel {
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
             let locations = try FilmAgentStory.locations(brief,board:board)
+            let ambience = room.enabled ? try FilmAtmosphereBridge.plan(locations,cuts:board.cuts(seconds)) : nil
             if Set(locations).count > 1 {
                 guard !assets.hasBackdrop else { throw DirectionFailure("单张参考背景无法分场，请移除背景或只写一个场景。") }
                 filmAgent.steps.append("复用 \(Set(locations).count) 套布景，角色轨道贯穿全片")
@@ -898,6 +903,9 @@ extension AppModel {
                 filmAgent.steps.append("灯塔湾电影布景 · 归船、灯光与鸥群跨镜连续")
             }
             try assets.decorate?(&film)
+            if ambience != nil {
+                try FilmAtmosphereBridge.check(brief,hasImportedMaster:film.audio != nil)
+            }
             if paragraph && !["关闭快门","无运动模糊","不要运动模糊","不加运动模糊"].contains(where:brief.contains) {
                 let grain = ["不要颗粒","无颗粒","不加颗粒"].contains(where:brief.contains) ? 0.0 : 0.025
                 try FilmExposure(angle:180,samples:4,grain:grain,profile:.sine).apply(to:&film)
@@ -1022,7 +1030,10 @@ extension AppModel {
                 }
                 var dry = [UUID:URL]()
                 var mix = try wantMusic ? board.music(seconds) : AudioArrangement()
-                if paragraph && wantMusic && !brief.contains("无环境音") {
+                if let ambience {
+                    mix.clips.append(contentsOf:ambience.clips)
+                    filmAgent.steps.append(ambience.note)
+                } else if paragraph && wantMusic && !brief.contains("无环境音") {
                     FilmAgentStory.atmosphere(locations,cuts:board.cuts(seconds),includeSingle:dialogueFirst,into:&mix)
                 }
                 if let master = film.audio {

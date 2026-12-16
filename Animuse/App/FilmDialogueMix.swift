@@ -107,3 +107,110 @@ enum FilmDialogueMix {
         return .init(mix:mix,phrases:active.count,hasRoom:hasRoom)
     }
 }
+
+/// Builds ordinary editable ambience sources on the same 48 kHz clock as
+/// picture, with no new files, model request, voice metadata or mixer schema.
+enum FilmAtmosphereBridge {
+    static let halfFrames = 4
+    private static let ticks = 2000
+
+    struct Plan {
+        let clips: [AudioArrangement.Clip]
+        let continuous: [Int]
+        let overlaps: [Int]
+        var note: String {
+            var groups = [String]()
+            if !continuous.isEmpty { groups.append("同类环境不断声 "+continuous.map{ "F"+String($0) }.joined(separator:"、")) }
+            if !overlaps.isEmpty { groups.append("8帧交叠 "+overlaps.map{ "F"+String($0) }.joined(separator:"、")) }
+            return "环境声桥 · " + groups.joined(separator:" · ")
+        }
+    }
+
+    static func directive(_ text:String) -> (story:String,enabled:Bool) {
+        let short = FilmPropFoley.directive(text,option:"环境声桥")
+        return short.enabled ? short : FilmPropFoley.directive(text,option:"切换场景时环境声别断")
+    }
+
+    static func check(_ brief:String,hasImportedMaster:Bool) throws {
+        guard !FilmAgentStory.muted(brief),
+              !["无环境音","无环境声","不要环境音","没有环境音","没有环境声","不要环境声","不加环境声","不加环境音","no ambience"]
+                .contains(where:brief.lowercased().contains) else {
+            throw DirectionFailure("环境声桥与静音或关闭环境声冲突，请只保留一项。")
+        }
+        guard !hasImportedMaster else {
+            throw DirectionFailure("环境声桥只衔接本次生成的环境音，不改写附件的已有原声。")
+        }
+    }
+
+    static func kind(_ place:String) -> AudioArrangement.Score.Kind? {
+        switch place {
+        case "海边日落","灯塔湾": return .surf
+        case "雨夜街道","赛博朋克": return .rain
+        default: return nil
+        }
+    }
+
+    private struct Span {
+        var frames: Range<Int>
+        let kind: AudioArrangement.Score.Kind?
+    }
+
+    static func plan(_ places:[String],cuts:[Range<Int>]) throws -> Plan {
+        let failure = DirectionFailure("环境声桥需要相邻可衔接的内置环境，例如【海边日落】→【灯塔湾】或【灯塔湾】→【雨夜街道】。")
+        guard places.count == cuts.count, (2...24).contains(cuts.count),
+              cuts.first?.lowerBound == 0, let end = cuts.last?.upperBound,
+              (144...1440).contains(end), cuts.allSatisfy({ $0.count >= 12 }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.upperBound == $1.lowerBound })
+        else { throw failure }
+
+        var spans = [Span](), continuous = [Int](), overlaps = [Int]()
+        for (i,cut) in cuts.enumerated() {
+            let family = kind(places[i])
+            if let previous = spans.last, previous.kind == family {
+                if family != nil && i > 0 && places[i] != places[i-1] { continuous.append(cut.lowerBound) }
+                spans[spans.count-1].frames = previous.frames.lowerBound..<cut.upperBound
+            } else {
+                if family != nil && spans.last?.kind != nil { overlaps.append(cut.lowerBound) }
+                spans.append(.init(frames:cut,kind:family))
+            }
+        }
+        guard !continuous.isEmpty || !overlaps.isEmpty else { throw failure }
+        let bridges = Set(overlaps)
+        let rate = AudioArrangement.Automation.rate
+
+        let clips = spans.compactMap { group -> AudioArrangement.Clip? in
+            guard let family = group.kind else { return nil }
+            let a = group.frames.lowerBound, b = group.frames.upperBound
+            let fadeUp = bridges.contains(a), fadeDown = bridges.contains(b)
+            let first = (a-(fadeUp ? halfFrames : 0))*ticks
+            let stop = (b+(fadeDown ? halfFrames : 0))*ticks
+            // Each acoustic family has a single absolute synthetic phase for
+            // this film. Seeking, return visits and overlapping need no pad file.
+            let stem = AudioArrangement.Score(kind:family,bpm:72,root:48,frames:end*ticks,duck:0.65)
+            var clip = stem.makeClip(start:Double(first)/rate,gain:0.22,pan:0)
+            clip.source.displayName += " · 环境声桥"
+            clip.trimIn = Double(first)/rate
+            clip.length = Double(stop-first)/rate
+            if fadeUp { clip.fadeIn = 0 }
+            if fadeDown { clip.fadeOut = 0 }
+
+            var keys = [AudioArrangement.Automation.Key]()
+            func overlap(at frame:Int,enter:Bool) {
+                let start = (frame-halfFrames)*ticks, length = halfFrames*2*ticks
+                // Four segments in source/sample coordinates approximate the
+                // equal-power sin/cos pair. Offsets do not depend on sample reads.
+                for i in 0...4 {
+                    let phase = Double(i)*Double.pi/8
+                    let power = i == 0 ? (enter ? 0.0 : 1.0) : i == 4 ? (enter ? 1.0 : 0.0) :
+                        (enter ? sin(phase) : cos(phase))
+                    keys.append(.init(sample:start+i*length/4,value:power,curve:i == 4 ? .hold : .linear))
+                }
+            }
+            if fadeUp { overlap(at:a,enter:true) }
+            if fadeDown { overlap(at:b,enter:false) }
+            if !keys.isEmpty { clip.automation = .init(gain:keys) }
+            return clip
+        }
+        return Plan(clips:clips,continuous:continuous,overlaps:overlaps)
+    }
+}

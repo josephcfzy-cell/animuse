@@ -1479,13 +1479,7 @@ enum FilmAgentStory {
         while start < places.count {
             var end = start+1
             while end < places.count && places[end] == places[start] { end += 1 }
-            let kind:AudioArrangement.Score.Kind?
-            switch places[start] {
-            case "海边日落","灯塔湾": kind = .surf
-            case "雨夜街道","赛博朋克": kind = .rain
-            default: kind = nil
-            }
-            if let kind {
+            if let kind = FilmAtmosphereBridge.kind(places[start]) {
                 let frames = cuts[end-1].upperBound-cuts[start].lowerBound
                 let score = AudioArrangement.Score(kind:kind,bpm:72,root:48,frames:frames*2000,duck:0.65)
                 mix.clips.append(score.makeClip(start:Double(cuts[start].lowerBound)/24,gain:0.22,pan:0))

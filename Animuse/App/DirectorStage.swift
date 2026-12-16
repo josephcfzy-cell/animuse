@@ -1054,7 +1054,7 @@ enum FilmPropFoley {
         // Only a standalone option before the first dramatic clause. Neither
         // a line the actor reads nor a phrase inside later shots can opt in.
         let word = NSRegularExpression.escapedPattern(for:option) + #"\s*[，,]\s*"#
-        let prefix = #"^(?:\s*(?:[0-9一二两三四五六七八九十]+\s*秒|对白优先混音|无配乐|不要配乐|无环境音|静音|无声|接住拟音|脚步拟音)\s*[，,]\s*)*?"#
+        let prefix = #"^(?:\s*(?:[0-9一二两三四五六七八九十]+\s*秒|对白优先混音|无配乐|不要配乐|不要背景音乐|不加配乐|不加音乐|无环境音|无环境声|不要环境音|不要环境声|静音|无声|不要声音|接住拟音|脚步拟音|环境声桥|切换场景时环境声别断)\s*[，,]\s*)*?"#
         guard let hit = body.range(of:prefix + word,options:.regularExpression),
               let token = body[hit].range(of:word,options:.regularExpression),
               let bodyRange = story.range(of:body,options:.backwards) else { return (story,false) }

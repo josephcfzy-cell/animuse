@@ -11,7 +11,21 @@ def run(cli,source,out,options,ok):
     base.check((proc.returncode==0)==ok,(proc.stdout,proc.stderr))
     return [json.loads(line) for line in proc.stdout.splitlines()]
 
-def main(cli,source,root):
+def timing(movie,frames,nominal,denominator):
+    if denominator==1:
+        return base.timing(movie,frames,nominal)
+    num=1000*nominal
+    video=base.stream(movie)[0]
+    pts=subprocess.check_output(['ffprobe','-v','error','-threads','1','-select_streams','v:0',
+                                 '-show_entries','frame=pts','-of','json',str(movie)],timeout=90)
+    ticks=[int(frame['pts']) for frame in json.loads(pts)['frames']]
+    base.check(video['codec_name']=='h264' and video['pix_fmt']=='yuv420p' and
+               video['avg_frame_rate']==f'{num}/{denominator}' and video['time_base']==f'1/{num}' and
+               video['start_pts']==0 and video['duration_ts']==frames*denominator and
+               ticks==[i*denominator for i in range(frames)],('rational recovery presented clock',video,ticks))
+    return video['width'],video['height']
+
+def main(cli,source,root,*,nominal=29,denominator=1,frames=75,cut_count=5):
     root.mkdir(parents=False)
     interrupted, uninterrupted=root/'resume',root/'fresh'
     command=[str(cli),'--master','--recover-cuts','--output',str(interrupted),str(source)]
@@ -56,17 +70,18 @@ def main(cli,source,root):
     first.write_bytes(damaged)
     resume_rows=run(cli,source,interrupted,['--resume'],True)
     segments=[r for r in resume_rows if r['event']=='master_cut']
-    base.check(len(segments)==5 and not segments[0]['reused'] and segments[1]['reused'],
+    base.check(len(segments)==cut_count and not segments[0]['reused'] and segments[1]['reused'],
                ('one corrupted cut must rerender, intact cut must reuse',segments))
     base.check(sentinel.read_text()=='unrelated' and not cache.exists(),'unrelated files survive cleanup')
     fresh=run(cli,source,uninterrupted,['--recover-cuts'],True)
-    base.check(fresh[-1]['kind']=='master' and fresh[-1]['frames']==75 and all(not x.get('reused',False) for x in fresh),
+    base.check(fresh[-1]['kind']=='master' and fresh[-1]['frames']==frames and all(not x.get('reused',False) for x in fresh),
                'fresh recoverable master succeeds')
     comparison=uninterrupted/'Animuse-Master.mp4'
-    base.check(base.timing(comparison,75,29)==base.timing(target,75,29),'decoded end timings match')
-    base.check(len(base.hashes(target))==75 and base.hashes(target)==base.hashes(comparison),
+    base.check(timing(comparison,frames,nominal,denominator)==timing(target,frames,nominal,denominator),'decoded end timings match')
+    base.check(len(base.hashes(target))==frames and base.hashes(target)==base.hashes(comparison),
                'fresh/recovered full decoded frames differ')
-    samples=base.sample(75,29)
+    num=nominal if denominator==1 else 1000*nominal
+    samples=(frames*48000*denominator + num//2)//num
     a,b=base.pcm(target,samples),base.pcm(comparison,samples)
     base.check(a==b and len(a)==samples*2,'fresh/recovered stereo samples differ')
     stable=base.sha(target)
@@ -79,10 +94,11 @@ def main(cli,source,root):
     base.check(not (ordinary/'master-recovery.json').exists() and
                base.pcm(ordinary/'Animuse-Master.mp4',samples)==a,'normal --master audio or staging changed')
     report=dict(stoppedAfter=len(seen),repaired=1,reused=sum(r['reused'] for r in segments),
-                sameDecodedFrames=75,sameDecodedStereoFrames=samples,
+                sameDecodedFrames=frames,sameDecodedStereoFrames=samples,rate=f"{num}/{denominator}",
                 staleSettingsRejected=True,staleSourceRejected=True,completedNotOverwritten=True)
     (root/'proof.json').write_text(json.dumps(report,indent=2)+'\n')
-    print('PASS master recovery',json.dumps(report,sort_keys=True))
+    print('PASS master recovery',json.dumps(report,sort_keys=True),flush=True)
+    return report
 
 if __name__=='__main__':
     main(*(Path(x).resolve() for x in sys.argv[1:]))
