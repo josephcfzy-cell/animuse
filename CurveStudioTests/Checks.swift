@@ -95,6 +95,14 @@ reject(p) { q in _ = try CurveStudio.smoothValues(selection:smoothSelection,stre
 try proof(p,"Before")
 let vm = AppModel(); vm.project = p
 let rows = CurveStudio.available(p)
+var smoothingSession = vm.startCurves(rows:rows,group:name)
+smoothingSession.state.selected = smoothSelection
+try smoothingSession.smoothValues(strength:0.5)
+check(smoothingSession.state.project == smoothed && smoothingSession.canUndo && vm.project == p)
+smoothingSession.undo(); check(smoothingSession.state.project == p && smoothingSession.canRedo)
+smoothingSession.redo(); check(smoothingSession.state.project == smoothed)
+do { try smoothingSession.smoothValues(strength:0); fatalError("accepted zero smoothing strength") }
+catch { check(smoothingSession.state.project == smoothed && vm.project == p) }
 var session = vm.startCurves(rows:rows,group:name)
 check(session.state.selected.count == 12)
 try session.edit(.transform(anchor:1,shift:0.25,stretch:0.75,gain:1,offset:10))

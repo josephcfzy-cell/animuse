@@ -115,6 +115,14 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func smoothValues(strength: Double) throws {
+        try change { draft in
+            let report = try CurveStudio.smoothValues(selection:draft.selected,strength:strength,in:&draft.project)
+            return "已平滑 \(report.tracks) 条轨道的 \(report.keys) 个键" +
+                (report.terminal == 0 ? "" : "，保留 \(report.terminal) 个首尾键")
+        }
+    }
+
     mutating func repairPlant(tip:UUID,reference:UUID? = nil,first:Int,last:Int,tolerance:Double) throws {
         try change { state in
             try CurveStudio.repairPlant(tipID:tip,referenceID:reference,first:first,last:last,tolerance:tolerance,in:&state.project).summary

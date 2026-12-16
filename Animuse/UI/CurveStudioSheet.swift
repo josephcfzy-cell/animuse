@@ -61,6 +61,7 @@ struct CurveStudioSheet: View {
     @State private var c1y = "0"
     @State private var c2x = "0.58"
     @State private var c2y = "1"
+    @State private var smoothingStrength = "0.5"
     @State private var cycleSource = "0"
     @State private var cycleEnd = "1"
     @State private var noiseAmount = "8"
@@ -756,6 +757,13 @@ struct CurveStudioSheet: View {
                 }
                 Button("预览邻键平滑") { attempt { try draft.edit(.neighborSmooth) } }
                     .disabled(selection.isEmpty).accessibilityIdentifier("curves.neighborSmooth")
+                Divider()
+                field("数值平滑强度（0–1，不含 0）",$smoothingStrength,"smoothingStrength")
+                Button("预览关键帧数值平滑") {
+                    attempt { try draft.smoothValues(strength:number(smoothingStrength)) }
+                }.disabled(selection.isEmpty).accessibilityIdentifier("curves.smoothValues")
+                Text("按相邻键时间间隔调整选中内部键的数值；保留时间、首尾键及未选键。不会修改程序化轨道。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Divider()
                 HStack { field("旧段起点（秒）",$cycleSource,"cycleFrom"); field("旧段终点（秒）",$cycleEnd,"cycleTo") }
                 Button("预览回指循环") {

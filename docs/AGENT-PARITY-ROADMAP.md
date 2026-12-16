@@ -188,3 +188,5 @@ Native CurveStudio transform canonicalizes near-integral frame timestamps throug
 Explicit non-Bezier easing clears obsolete control points; switching back to Bezier initializes standard handles rather than resurrecting an old curve. Regression covers the round trip and uses a rate-relative three-frame displacement for fractional clock fixtures.
 
 Native CurveStudio now provides an atomic smoothValues operation for selected authored scalar interior keys. Time-weighted neighbor chords use the original track snapshot; strength is (0,1], key times and identities remain unchanged, endpoints are skipped, and locked or procedural tracks are rejected. This is a core editing primitive, not yet exposed as a new Agent or UI operation. Regression fixtures cover simultaneous edits and rollback on invalid strength.
+
+Selected-key value smoothing is now exposed in the native Curve Studio panel with an explicit strength field and draft preview. CurveSession uses its existing transactional history for undo/redo; the original document is unchanged until Apply. Tests cover draft equivalence, undo/redo and invalid input rollback. Agent registration is still pending.
