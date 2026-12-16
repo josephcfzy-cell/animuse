@@ -25,6 +25,7 @@ enum StudioDirectory {
         "master_sound_take":"检查母片声音 镜2",
         "master_roll":"检查母片切点 镜2",
         "master_lift":"检查母片留黑 31–40帧",
+        "master_lift_two":"检查母片留黑 5–8帧、31–40帧",
         "master_insert_span":"检查母片插入 第31帧前 源1 第13–22帧",
         "master_relocate":"检查母片移段 31–40帧 到第60帧前",
         "master_overwrite":"检查母片覆盖 31–40帧 源1 入13帧",

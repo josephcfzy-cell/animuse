@@ -137,6 +137,14 @@ extension StudioChatTests {
             let text = StudioDirectory.sample(entry)
             check(text != nil,"22 local request roundtrip " + entry.id)
         }
+        let paired = entries.first { $0.id == "inspect.master_lift_two" }
+        let pairedAction = paired.flatMap(StudioDirectory.sample).flatMap(StudioDirectory.localRequest)?.actions.first
+        check(pairedAction?.shape == "master_lift_two" && pairedAction?.from == 5 && pairedAction?.to == 8 &&
+              pairedAction?.x == 31 && pairedAction?.y == 40,"22 typed paired lift directory handoff preserves both ranges")
+        let wrongPair = #"本机工具 {"tool":"inspect.master_lift_two","request":"检查母片留黑 31–40帧"}"#
+        check(StudioDirectory.localRequest(wrongPair)?.actions.isEmpty == true &&
+              StudioDirectory.single["inspect.master_lift_two"] == nil,
+              "22 paired lift requires an exact two-range request, not the single range or an ID-only model sample")
         let wrong = #"本机工具 {"tool":"command.duplicate","request":"执行编辑命令 save"}"#
         check(StudioDirectory.localRequest(wrong)?.actions.isEmpty == true,"22 never confuse local identifiers")
         for panel in StudioTool.allCases {
