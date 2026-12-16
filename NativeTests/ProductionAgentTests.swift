@@ -30,6 +30,34 @@ final class ProductionAgentTests:XCTestCase {
         }
     }
 
+    func testNaturalStoryDeliveryRouting() throws {
+        let body = "小狐狸走来。小兔说：“不要导出，等我回来！”。小狐狸挥手。"
+        for prefix in ["根据以下剧情生成视频：", "帮我把这段故事制作成影视级动画短片：",
+                       "将下面剧本拍成电影级动画：", "只用本机 根据这段剧情文字直接输出成片:"] {
+            let raw = prefix + body
+            XCTAssertEqual(FilmAgentStory.storyBody(raw),body)
+            XCTAssertTrue(DirectorRequest.routes(raw))
+            let plan = try FilmAgentStory.VoicePlan.parse(raw)
+            XCTAssertEqual(plan.cues.first?.text,"不要导出，等我回来！")
+            XCTAssertTrue(plan.story.hasPrefix("剧情成片："))
+            XCTAssertFalse(DirectorRequest.requestsPreviewOnly(raw))
+        }
+        let goal = "根据以下剧情生成视频：" + body
+        XCTAssertEqual(DirectorRequest.agentFilmBrief("Agent：" + goal),goal)
+        XCTAssertTrue(DirectorRequest.routes("Agent：" + goal))
+        XCTAssertTrue(DirectorRequest.requestsLocalOnly("Agent：只用本机 " + goal))
+        XCTAssertTrue(DirectorRequest.routes("根据以下剧情生成视频："))
+        XCTAssertThrowsError(try FilmAgentStory.VoicePlan.parse("根据以下剧情生成视频："))
+        for request in ["根据以下剧情生成分镜：小兔回家", "如何根据以下剧情生成视频：小兔回家",
+                        "把这段故事做成角色：小兔", "小狐狸走来。小兔回家。"] {
+            XCTAssertNil(FilmAgentStory.storyBody(request))
+        }
+        XCTAssertTrue(DirectorRequest.requestsPreviewOnly("制作动画分镜：小兔回家"))
+        XCTAssertTrue(DirectorRequest.requestsPreviewOnly("生成一份短片分镜脚本：小兔回家"))
+        XCTAssertTrue(DirectorRequest.requestsPreviewOnly("create a storyboard for a short film"))
+        XCTAssertFalse(DirectorRequest.requestsPreviewOnly("制作一段动画视频，包含分镜变化"))
+    }
+
     func testLegendAndCuts() throws {
         let b = DirectorBoard.legend
         for seconds in 6...30 {

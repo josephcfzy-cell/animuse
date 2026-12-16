@@ -65,7 +65,8 @@ struct DirectorRequest: Identifiable {
         guard !planningOnly else { return nil }
         let named = deliverable.range(of:#"(?:短片|电影|视频|成片)(?![里中的]|角色|道具|图层|层|图标|名称|标题|封面|教程|背景)|\b(?:short film|animated short|movie|video)\b(?!\s+(?:prop|layer|icon|title|cover|tutorial|character|background|overlay)\b)"#,
                                       options:.regularExpression) != nil
-        let explicit = ["剧情成片：","剧情成片:","故事成片：","故事成片:","导演：","导演:","动画制作：","动画制作:","direct:"].contains(where:brief.hasPrefix)
+        let explicit = FilmAgentStory.storyBody(goal) != nil ||
+            ["剧情成片：","剧情成片:","故事成片：","故事成片:","导演：","导演:","动画制作：","动画制作:","direct:"].contains(where:brief.hasPrefix)
         let timed = deliverable.range(of:#"(?:[0-9]{1,3}|[零一二两三四五六七八九十]{1,3})\s*秒(?:钟)?\s*的?\s*(?:2d\s*)?动画|\b[0-9]{1,3}\s*(?:-\s*)?(?:s|seconds?)\s+(?:2d\s+)?animation\b"#,
                                       options:.regularExpression) != nil
         return (named || explicit || timed) ? goal : nil
@@ -77,6 +78,9 @@ struct DirectorRequest: Identifiable {
     }
 
     private static func routesUnprefixed(_ text: String) -> Bool {
+        // Keep malformed explicit story requests on the film route too:
+        // its local parser reports the error before a planner or export runs.
+        if FilmAgentStory.storyBody(text) != nil { return true }
         let s = withoutLocalPrefix(FilmAgentStory.routingBrief(text)).lowercased()
         if ["剧情成片：","剧情成片:","故事成片：","故事成片:","导演：", "导演:", "动画制作：", "动画制作:", "direct:"].contains(where:s.hasPrefix) { return true }
         // Current-document commands take precedence. A request for a new film
@@ -97,6 +101,14 @@ struct DirectorRequest: Identifiable {
 
     static func requestsPreviewOnly(_ text: String) -> Bool {
         let s = FilmAgentStory.routingBrief(text).lowercased()
+        // A storyboard deliverable is not consent to render an MP4.
+        // Only inspect the leading request, not later visual beats.
+        if FilmAgentStory.storyBody(text) == nil {
+            let leading = String(withoutLocalPrefix(s).prefix(while:{ !"，,。；;：:\n".contains($0) }))
+            let planning = #"^(?:请(?:你)?\s*|帮我\s*|给我\s*)?(?:生成|制作|创作|做|写|提供)\s*(?:一(?:份|版|个|段))?\s*(?:动画|电影|视频|短片)?\s*(?:的)?\s*(?:分镜(?:脚本|表)?|镜头清单)$"#
+            if leading.range(of:planning,options:.regularExpression) != nil { return true }
+            if leading.range(of:#"^(?:please\s+)?(?:create|make|generate|write)\s+(?:a\s+)?(?:storyboard|shot list)(?:\s+(?:for|of)\b.*)?$"#,options:.regularExpression) != nil { return true }
+        }
         return ["只预演", "仅预演", "只预览", "仅预览", "先预览", "先预演", "先看分镜", "不要导出",
                 "不导出", "先不导出", "暂不导出", "别导出", "不要渲染", "不用渲染", "不用出片", "不要成片",
                 "preview only", "don't export", "do not export", "no export", "don't render", "do not render"].contains(where:s.contains)

@@ -704,6 +704,13 @@ enum FilmAgentStory {
         for prefix in ["剧情成片：","剧情成片:","故事成片：","故事成片:"] where text.hasPrefix(prefix) {
             return String(text.dropFirst(prefix.count)).trimmingCharacters(in:.whitespacesAndNewlines)
         }
+        // Explicit natural-language delivery requests are equivalent to the
+        // short story command. Require a leading verb, a story source, a
+        // video deliverable and a colon; never infer permission from prose.
+        let pattern = #"^(?:请(?:你)?\s*|帮我\s*)?(?:(?:根据|按照|基于|用)(?:以下|下面|这段|这份|这则)?(?:剧情|故事|剧本|剧情文字)\s*(?:直接)?(?:生成|制作|创作|输出|导出|做成)|(?:把|将)(?:以下|下面|这段|这份|这则)?(?:剧情|故事|剧本|剧情文字)\s*(?:直接)?(?:生成|制作成|创作成|输出为|做成|拍成))\s*(?:一(?:部|段|支|个))?\s*(?:影视级|电影级)?\s*(?:动画短片|动画电影|动画视频|动画|短片|电影|视频|成片)\s*[:：]"#
+        if let prefix = text.range(of:pattern,options:.regularExpression) {
+            return String(text[prefix.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines)
+        }
         return nil
     }
 
