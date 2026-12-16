@@ -9,6 +9,9 @@ extension StudioDynamics {
             guard let settings = Arguments(kind,a)?.clothSettings else { return nil }
             let anchor = settings.trigger == .frame ? Int(settings.threshold) : settings.first
             time = p.frameClock.seconds((anchor+settings.last+1)/2)
+        case .support:
+            guard Arguments(kind,a) != nil else { return nil }
+            time = p.frameClock.seconds((min(Int(a.from),Int(a.x))+max(Int(a.to),Int(a.y)))/2)
         case .handoff:
             guard Arguments(kind,a) != nil else { return nil }
             time = p.frameClock.seconds(Int(a.from))
@@ -100,6 +103,7 @@ extension StudioDynamics {
             default: detail = a.shape
             }
             return "\(window) · 出发键 \(detail)\n\(result)"
+        case .support: return "\(a.target) · 左 \(a.text) F\(Int(a.from))–\(Int(a.to)) · 右 \(a.switchTo) F\(Int(a.x))–\(Int(a.y)) · 地面 \(a.floorY) · 半宽 \(a.size) · 容差 \(a.value) · 最大修正 \(a.moveX) px\n"+result
         case .handoff: return "\(a.target) · \(a.text) → \(a.switchTo) · F\(Int(a.from)) · 双方容差 \(a.value) px · 世界矩阵保持\n"+result
         case .plant:
             let mode = a.shape == "dualGrip" ? "与 "+a.text+" 同步跟随 "+a.switchTo+" 的局部点 (\(a.x),\(a.y)) / (\(a.moveX),\(a.moveY))" :

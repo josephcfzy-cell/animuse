@@ -26,6 +26,7 @@ struct CurveStudioSheet: View {
     @State private var supportRTo = "24"
     @State private var supportFloor = "0"
     @State private var supportWidth = "10"
+    @State private var supportMaxShift = "30"
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -512,6 +513,21 @@ struct CurveStudioSheet: View {
                 }
             }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)
                 .accessibilityIdentifier("curves.supportBalance")
+            field("最大水平修正（像素）",$supportMaxShift,"supportMaxShift")
+            Button("预演重心参照修正") {
+                attempt {
+                    guard let left = supportLeft,let right = supportRight,
+                          let lf = Int(supportLFrom),let lt = Int(supportLTo),
+                          let rf = Int(supportRFrom),let rt = Int(supportRTo),lf <= lt,rf <= rt
+                    else { throw CurveStudio.Problem.range }
+                    try draft.repairSupport(center:center,left:left,right:right,schedule:.init(left:lf...lt,right:rf...rt),
+                        floorY:try number(supportFloor),tolerance:try number(contactTolerance),
+                        halfWidth:try number(supportWidth),maxShift:try number(supportMaxShift))
+                }
+            }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)
+                .accessibilityIdentifier("curves.supportRepair")
+            Text("仅修正独立根骨水平线性轨；脚部位置、重心高度及相邻帧必须通过复检，超限整批拒绝。")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 

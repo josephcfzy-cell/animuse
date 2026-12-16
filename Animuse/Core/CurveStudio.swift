@@ -1068,8 +1068,7 @@ enum CurveStudio {
         return report
     }
 
-    static func supportBalance(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,floorY:Double,
-                               tolerance:Double,halfWidth:Double,in p:Project) throws -> SupportReport {
+    private static func supportSamples(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,in p:Project) throws -> [SupportSample] {
         guard Set([center,left,right]).count == 3,schedule.valid,
               p.frameClock.rate.isFinite,p.frameClock.rate > 0,
               p.frameClock.seconds(schedule.last) <= p.duration,
@@ -1078,11 +1077,105 @@ enum CurveStudio {
         let readCenter = try motionReader(.boneHead(center),in:p)
         let readLeft = try motionReader(.boneTail(left),in:p)
         let readRight = try motionReader(.boneTail(right),in:p)
-        let samples = (schedule.first...schedule.last).map { frame -> SupportSample in
+        return (schedule.first...schedule.last).map { frame -> SupportSample in
             let pose = Pose.unprojected(project:p,time:p.frameClock.seconds(frame))
             return SupportSample(frame:frame,center:readCenter(pose),left:readLeft(pose),right:readRight(pose))
         }
+    }
+
+    static func supportBalance(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,floorY:Double,
+                               tolerance:Double,halfWidth:Double,in p:Project) throws -> SupportReport {
+        let samples = try supportSamples(center:center,left:left,right:right,schedule:schedule,in:p)
         return try summarizeSupport(samples,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+    }
+
+    /// Clamp only out-of-tolerance reference samples to the support interval.
+    /// This is not mass estimation or dynamic balancing. Never fix an
+    /// existing foot contact failure by translating the body reference.
+    static func supportCorrection(centerX:Double,feet:[Vec2],halfWidth:Double,tolerance:Double,maxShift:Double) throws -> Double {
+        guard centerX.isFinite,abs(centerX) <= 1e8,(1...2).contains(feet.count),
+              feet.allSatisfy({ $0.x.isFinite && abs($0.x) <= 1e8 }),
+              (0...10000).contains(halfWidth),(0.001...10000).contains(tolerance),
+              (0.001...10000).contains(maxShift),
+              let lo = feet.map(\.x).min(),let hi = feet.map(\.x).max() else { throw Problem.range }
+        let lower = lo-halfWidth,upper = hi+halfWidth
+        let delta = min(upper,max(lower,centerX))-centerX
+        if abs(delta) <= tolerance { return 0 }
+        guard abs(delta) <= maxShift else { throw Problem.range }
+        return delta
+    }
+
+    static func repairSupport(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,floorY:Double,
+                              tolerance:Double,halfWidth:Double,maxShift:Double,in p:inout Project) throws -> String {
+        let samples = try supportSamples(center:center,left:left,right:right,schedule:schedule,in:p)
+        let before = try summarizeSupport(samples,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+        guard before.missing == 0,before.sliding == 0,before.offFloor == 0,before.outside > 0,
+              (0.001...10000).contains(maxShift),let bone = p.bone(center),let index = p.boneIndex(center),
+              bone.parentID == nil,bone.parentCuts?.isEmpty != false,bone.ikTargetID == nil,bone.ikChain == nil,
+              bone.dynamics == nil,bone.fkFollow == nil,bone.smartChannels?.isEmpty != false,
+              TimelineEditing.canEdit(.bone(center,.x),in:p),
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
+              p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false }),
+              !p.bones.contains(where:{ b in b.ikTargetID != nil && p.ikJoints(for:b,length:b.ikChain?.count ?? 2).contains(where:{ $0.id == center }) })
+        else { throw Problem.drivenHold }
+        let original = bone.anim.x
+        guard !original.isMuted,!original.isDiscrete,original.modifier == nil,
+              original.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil })
+        else { throw Problem.drivenHold }
+        let clock = p.frameClock,times = samples.map { clock.seconds($0.frame) }
+        let values = try zip(samples,times).map { sample,time -> Double in
+            guard let body = sample.center,let l = sample.left,let r = sample.right,
+                  [body.x,body.y,l.x,l.y,r.x,r.y].allSatisfy({ $0.isFinite && abs($0) <= 1e8 })
+            else { throw Problem.drivenHold }
+            var feet = [Vec2]()
+            if schedule.left.contains(sample.frame) { feet.append(l) }
+            if schedule.right.contains(sample.frame) { feet.append(r) }
+            let delta = try supportCorrection(centerX:body.x,feet:feet,halfWidth:halfWidth,tolerance:tolerance,maxShift:maxShift)
+            let value = original.value(at:time)+delta
+            guard value.isFinite,abs(value) <= 1e6 else { throw Problem.range }
+            return value
+        }
+        guard let start = times.first,let end = times.last else { throw Problem.range }
+        let next = clock.seconds(schedule.last+1)
+        let guards = (schedule.first > 0 ? [clock.seconds(schedule.first-1)] : []) + (end < p.duration ? [min(next,p.duration)] : [])
+        var track = original
+        for time in guards+times {
+            if track.keys.contains(where:{ $0.time != time && abs($0.time-time) <= 1e-8 }) { throw Problem.order }
+            IK.setChainKey(original.value(at:time),at:time,on:&track)
+        }
+        for i in track.keys.indices where (start...end).contains(track.keys[i].time) {
+            let t = track.keys[i].time,right = times.firstIndex(where:{ $0 >= t }) ?? times.count-1
+            if right == 0 || times[right] == t { track.keys[i].value = values[right] }
+            else {
+                let left = right-1,u = (t-times[left])/(times[right]-times[left])
+                track.keys[i].value = values[left]+(values[right]-values[left])*u
+            }
+        }
+        guard track.keys.count <= 65_536 else { throw Problem.selection }
+        var draft = p
+        draft.bones[index].anim.x = track
+        try ProjectFile.validate(draft)
+        let afterSamples = try supportSamples(center:center,left:left,right:right,schedule:schedule,in:draft)
+        let after = try summarizeSupport(afterSamples,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+        guard after.status == "within_tolerance" else { throw Problem.drivenHold }
+        // Both feet, including the swing foot, must retain their sampled
+        // original world endpoints. Keep the reference's vertical position.
+        for (a,b) in zip(samples,afterSamples) {
+            guard let ac = a.center,let bc = b.center,let al = a.left,let bl = b.left,let ar = a.right,let br = b.right,
+                  abs(ac.y-bc.y) <= 1e-6,abs(ac.x-bc.x) <= maxShift+1e-6,
+                  al.distance(to:bl) <= 1e-6,ar.distance(to:br) <= 1e-6 else { throw Problem.drivenHold }
+        }
+        for time in guards {
+            let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+            for id in [center,left,right] {
+                guard !old.inactiveBoneIDs.contains(id),!new.inactiveBoneIDs.contains(id),
+                      let a = old.boneWorld[id],let b = new.boneWorld[id],
+                      zip(a.array,b.array).allSatisfy({ abs($0.0-$0.1) <= 1e-6 }) else { throw Problem.drivenHold }
+            }
+        }
+        p = draft
+        return String(format:"支撑参照最大越界 %.3f → %.3f px；双脚位置及相邻帧已复检",before.worstOutside,after.worstOutside)
     }
 
     struct DualGripReport {

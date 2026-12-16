@@ -121,6 +121,14 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func repairSupport(center:UUID,left:UUID,right:UUID,schedule:CurveStudio.SupportSchedule,
+                                floorY:Double,tolerance:Double,halfWidth:Double,maxShift:Double) throws {
+        try change { state in
+            try CurveStudio.repairSupport(center:center,left:left,right:right,schedule:schedule,floorY:floorY,
+                tolerance:tolerance,halfWidth:halfWidth,maxShift:maxShift,in:&state.project)
+        }
+    }
+
     mutating func handoff(prop:UUID,giver:UUID,receiver:UUID,frame:Int,tolerance:Double) throws {
         try change { state in
             try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:frame,tolerance:tolerance,in:&state.project)

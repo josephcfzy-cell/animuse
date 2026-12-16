@@ -78,6 +78,15 @@ extension StudioDynamics {
             }
             if [.curves,.removeGroup,.handles,.transform,.easeGroup,.values,.view,.holdFrames].contains(kind), !CurveDeck.validName(a.target) { return nil }
             switch kind {
+            case .support:
+                guard Self.unique([a.target,a.text,a.switchTo]),
+                      [a.from,a.to,a.x,a.y].allSatisfy({ StudioSuite.integer($0,0...Int(Int32.max)) }),
+                      a.from <= a.to,a.x <= a.y,
+                      CurveStudio.SupportSchedule(left:Int(a.from)...Int(a.to),right:Int(a.x)...Int(a.y)).valid,
+                      abs(a.floorY) <= 1e8,(0...10000).contains(a.size),
+                      (0.001...10000).contains(a.value),(0.001...10000).contains(a.moveX) else { return nil }
+                c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y; c.floorY = a.floorY
+                c.size = a.size; c.value = a.value; c.moveX = a.moveX; c.text = a.text; c.switchTo = a.switchTo
             case .handoff:
                 guard Self.unique([a.target,a.text,a.switchTo]),
                       StudioSuite.integer(a.from,0...Int(Int32.max)),(0.001...10000).contains(a.value) else { return nil }

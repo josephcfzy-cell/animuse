@@ -804,6 +804,7 @@ enum AnimationAgent {
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
+    For exact 支撑参照修正 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
     For exact IK双手握持, first use inspect_dual_grip with both literal tips, same prop and four local offsets, exact frame range and tolerance. Require outside_tolerance and no missing frames. Apply only ik_plant_repair shape dualGrip, then inspect exactly the same pair with within_tolerance. Do not replace with two separately approved edits.
@@ -1043,6 +1044,28 @@ enum AnimationAgent {
                   exact.actions.count == 1, exact.actions.first?.preset == StudioDynamics.rigid.rawValue
             else { return nil }
             return exact
+        }
+
+        private var claimsSupportRepair:Bool {
+            goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("支撑参照修正")
+        }
+        private var literalSupportRepair:PlanSpec? {
+            guard claimsSupportRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+                  exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.support.rawValue else { return nil }
+            return exact
+        }
+        private func matchesSupport(_ call:StudioToolCall,output:Object) -> Bool {
+            guard call.name == "inspect_support_balance",let a = literalSupportRepair?.actions.first,
+                  let c = StudioActions.exactBone(a.target,in:draft),let l = StudioActions.exactBone(a.text,in:draft),
+                  let r = StudioActions.exactBone(a.switchTo,in:draft),
+                  output["center_id"] as? String == c.id.uuidString,output["left_id"] as? String == l.id.uuidString,
+                  output["right_id"] as? String == r.id.uuidString,
+                  output["left_frames"] as? [Int] == [Int(a.from),Int(a.to)],
+                  output["right_frames"] as? [Int] == [Int(a.x),Int(a.y)],
+                  output["floor_y"] as? Double == a.floorY,output["foot_half_width_px"] as? Double == a.size,
+                  output["tolerance_px"] as? Double == a.value,output["missing_count"] as? Int == 0,
+                  output["sliding_count"] as? Int == 0,output["off_floor_count"] as? Int == 0 else { return false }
+            return true
         }
 
         private var claimsPropHandoff:Bool {
@@ -1430,6 +1453,13 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if matchesSupport(call,output:output) {
+                    if plan.actions.isEmpty,(output["outside_count"] as? Int ?? 0) > 0 {
+                        offered.insert("support-before")
+                    } else if plan.actions == literalSupportRepair?.actions,output["status"] as? String == "within_tolerance" {
+                        offered.insert("support-after")
+                    }
+                }
                 if matchesHandoff(call,output:output),let matrix = output["world_matrix"] as? [Double],matrix.count == 6 {
                     if plan.actions.isEmpty {
                         handoffMatrix = matrix; offered.insert("handoff-before")
@@ -1564,7 +1594,8 @@ enum AnimationAgent {
                     let address = VisibilityKeyCheck(layer:id,time:time)
                     if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
                 }
-                checkedAfterEdit = (plan.actions.isEmpty || !claimsPropHandoff || offered.contains("handoff-after")) &&
+                checkedAfterEdit = (plan.actions.isEmpty || !claimsSupportRepair || offered.contains("support-after")) &&
+                    (plan.actions.isEmpty || !claimsPropHandoff || offered.contains("handoff-after")) &&
                     (plan.actions.isEmpty || !claimsPlantRepair || offered.contains("plant-after")) &&
                     (plan.actions.isEmpty || literalSources == nil ||
                     offered.contains("source-checked:\(plan.actions.count)")) &&
@@ -3404,6 +3435,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsSupportRepair || (literalSupportRepair?.actions == plan.actions && offered.contains("support-after")) else {
+                        return error("Complete and verify the exact support repair before finishing.")
+                    }
                     guard !claimsPropHandoff || (literalPropHandoff?.actions == plan.actions && offered.contains("handoff-after")) else {
                         return error("Complete the exact prop handoff and verify the same world matrix.")
                     }
@@ -3571,7 +3605,12 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if claimsPropHandoff || id == StudioDynamics.handoff.rawValue {
+            if claimsSupportRepair || id == StudioDynamics.support.rawValue {
+                guard plan.actions.isEmpty,let exact = literalSupportRepair,exact.actions == parsed.actions,
+                      offered.contains("support-before"),
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
+                checked = parsed
+            } else if claimsPropHandoff || id == StudioDynamics.handoff.rawValue {
                 guard plan.actions.isEmpty,let exact = literalPropHandoff,exact.actions == parsed.actions,
                       offered.contains("handoff-before"),
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
@@ -3713,6 +3752,16 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            if id == StudioDynamics.support.rawValue {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],let center = StudioActions.exactBone(edit.target,in:draft),
+                      let index = draft.boneIndex(center.id),let repaired = result.bone(center.id) else {
+                    rejectedID = id; return error("The support reference was not retained.")
+                }
+                var expected = draft
+                expected.bones[index].anim.x = repaired.anim.x
+                guard expected == result else { rejectedID = id; return error("Support repair modified more than the center X track.") }
             }
             if id == StudioDynamics.handoff.rawValue {
                 let edit = requested.actions[0]
@@ -3960,6 +4009,11 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if id == StudioDynamics.support.rawValue {
+                receipt["verify_with_inspect_support_balance"] = ["center":action.target,"left":action.text,"right":action.switchTo,
+                    "left_first":Int(action.from),"left_last":Int(action.to),"right_first":Int(action.x),"right_last":Int(action.y),
+                    "floor_y":action.floorY,"foot_half_width_px":action.size,"tolerance_px":action.value] as Object
+            }
             if id == StudioDynamics.handoff.rawValue {
                 receipt["verify_with_inspect_prop_handoff"] = ["target":action.target,"giver":action.text,"receiver":action.switchTo,
                     "frame":Int(action.from),"tolerance_px":action.value] as Object

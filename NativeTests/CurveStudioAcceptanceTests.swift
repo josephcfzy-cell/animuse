@@ -459,6 +459,45 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertTrue(stage.plan.actions.isEmpty)
     }
 
+    func testSupportRepairOnlyCenterXAndShiftLimit() throws {
+        var p = Project(name:"支撑修正")
+        p.fps = 24; p.duration = 2
+        let center = Bone(name:"髋",head:Vec2(50,30),length:10)
+        let left = Bone(name:"左脚骨",head:Vec2(10,100),length:10)
+        let right = Bone(name:"右脚骨",head:Vec2(70,100),length:10)
+        p.bones = [center,left,right]
+        let original = p
+        let schedule = CurveStudio.SupportSchedule(left:6...18,right:12...24)
+        XCTAssertThrowsError(try CurveStudio.repairSupport(center:center.id,left:left.id,right:right.id,
+            schedule:schedule,floorY:100,tolerance:2,halfWidth:5,maxShift:10,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairSupport(center:center.id,left:left.id,right:right.id,
+            schedule:schedule,floorY:100,tolerance:2,halfWidth:5,maxShift:30,in:&p)
+        XCTAssertEqual(try CurveStudio.supportBalance(center:center.id,left:left.id,right:right.id,
+            schedule:schedule,floorY:100,tolerance:2,halfWidth:5,in:p).status,"within_tolerance")
+        var expected = original
+        expected.bones[0].anim.x = p.bones[0].anim.x
+        XCTAssertEqual(p,expected)
+        for frame in [0,5,25,48] {
+            let time = p.frameClock.seconds(frame)
+            XCTAssertEqual(Pose.unprojected(project:p,time:time).boneHead(center).x,50,accuracy:1e-6)
+        }
+        let prompt = "支撑参照修正 髋 左脚 左脚骨 6到18帧 右脚 右脚骨 12到24帧 地面100 半宽5 容差2 限移30"
+        let action = try XCTUnwrap(StudioPhrases.plan(prompt)?.actions.first)
+        XCTAssertEqual(action.preset,"support_repair")
+        XCTAssertEqual(action.moveX,30)
+        var replay = original
+        _ = StudioDynamics.support.apply(action,at:0,in:&replay)
+        XCTAssertEqual(try CurveStudio.supportBalance(center:center.id,left:left.id,right:right.id,
+            schedule:schedule,floorY:100,tolerance:2,halfWidth:5,in:replay).status,"within_tolerance")
+        var offFloor = original
+        offFloor.bones[1].head.y = 95
+        let snapshot = offFloor
+        XCTAssertThrowsError(try CurveStudio.repairSupport(center:center.id,left:left.id,right:right.id,
+            schedule:schedule,floorY:100,tolerance:2,halfWidth:5,maxShift:30,in:&offFloor))
+        XCTAssertEqual(offFloor,snapshot)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

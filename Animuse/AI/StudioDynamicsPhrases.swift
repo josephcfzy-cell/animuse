@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
-        ["道具骨交接","ik双手握持","ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
+        ["支撑参照修正","道具骨交接","ik双手握持","ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
          "洋葱皮","曲线组","检查取色","闭环原线填色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
@@ -37,6 +37,7 @@ extension StudioDynamics {
     IK握持修正 右手 跟随 道具 24到72帧 容差2
     IK双手握持 左手 右手 跟随 道具 接触 -20,0 20,0 24到72帧 容差2
     道具骨交接 道具骨 从 左手 到 右手 第48帧 容差2
+    支撑参照修正 髋 左脚 左脚骨 0到18帧 右脚 右脚骨 6到24帧 地面100 半宽10 容差2 限移30
     曲线组缓动 轻摇 1到1秒 邻键平滑
     曲线组缓动 轻摇 2到2秒 回指循环 0.25到1.25秒
     曲线组缓动 轻摇 1到1秒 自定义噪声 幅度8 频率4 种子73
@@ -77,6 +78,13 @@ extension StudioPhrases {
         func number(_ s: String) -> Double { Double(s) ?? .nan }
         func easing(_ s: String) -> String { ["线性":"linear","缓入":"easeIn","缓出":"easeOut"][s] ?? "easeInOut" }
         var a = ActionSpec()
+        let frames = #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧"#
+        if let m = match("支撑参照修正" + target + #"\s+左脚\s+"# + name + frames + #"\s+右脚\s+"# + name + frames + #"\s+地面\s*"# + n + #"\s+半宽\s*"# + n + #"\s+容差\s*"# + n + #"\s+限移\s*"# + n,t) {
+            a.preset = "support_repair"; a.target = m[1]; a.text = m[2]; a.from = number(m[3]); a.to = number(m[4])
+            a.switchTo = m[5]; a.x = number(m[6]); a.y = number(m[7]); a.floorY = number(m[8])
+            a.size = number(m[9]); a.value = number(m[10]); a.moveX = number(m[11])
+            return StudioDynamics.support.valid(a) ? a : nil
+        }
         if let m = match("道具骨交接" + target + #"\s+从\s+"# + name + #"\s+到\s+"# + name + #"\s+第([0-9]{1,10})帧\s+容差\s*"# + n,t) {
             a.preset = "prop_handoff"; a.target = m[1]; a.text = m[2]; a.switchTo = m[3]
             a.from = number(m[4]); a.value = number(m[5])
