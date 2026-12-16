@@ -2469,7 +2469,7 @@ enum AnimationAgent {
                       let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
                       let layer = StudioActions.exactLayer(target,in:draft),
                       AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
-                      layer.isRenderable, !layer.bounds.isEmpty,
+                      layer.isRenderable,
                       let total = clock.count(seconds:draft.duration), total > 0,
                       let first = number(a["first_frame"],0...(total-1)),
                       let count = number(a["count"],1...120), count <= total-first,
@@ -2485,8 +2485,7 @@ enum AnimationAgent {
                     counts[kind,default:0] += 1
                     if firsts[kind] == nil { firsts[kind] = frame }
                 }
-                let b = layer.bounds, m = Double(margin)
-                let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                let m = Double(margin)
                 let half = Vec2(width/2,height/2)
                 for frame in first..<(first+count) {
                     let pose = Pose(project:draft,time:clock.seconds(frame))
@@ -2494,10 +2493,11 @@ enum AnimationAgent {
                     guard opacity.isFinite else { record("unavailable",frame); continue }
                     if opacity <= 0.001 { record("hidden",frame); continue }
                     let camera = pose.camera
-                    guard pose.depthPlanes == nil, let matrix = pose.layerTransform[layer.id],
-                          (matrix.array+[camera.center.x,camera.center.y,camera.zoom]).allSatisfy(\.isFinite),camera.zoom > 0
+                    guard let b = StudioShotFraming.framingBounds(layer.id,pose:pose),
+                          [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),camera.zoom > 0
                     else { record("unavailable",frame); continue }
-                    let screen = corners.map { (matrix.apply($0)-camera.center)*max(0.01,camera.zoom)+half }
+                    let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                    let screen = corners.map { ($0-camera.center)*max(0.01,camera.zoom)+half }
                     guard screen.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { record("unavailable",frame); continue }
                     let r = Rect.bounding(points:screen)
                     guard let fraction = AnimationAgent.framingFraction([r.minX,r.minY,r.maxX,r.maxY],width:width,height:height,margin:m)
@@ -2508,11 +2508,11 @@ enum AnimationAgent {
                     if worst == nil || loss > (worst ?? 0) { worst = loss; worstFrame = frame }
                 }
                 let status = counts["clipped",default:0]+counts["outside",default:0] > 0 ? "outside_safe_frame"
-                    : counts["unavailable",default:0] > 0 || counts["inside",default:0] == 0 ? "insufficient_evidence" : "inside_safe_frame_proxy"
+                    : counts["unavailable",default:0] > 0 || counts["hidden",default:0] > 0 || counts["inside",default:0] == 0 ? "insufficient_evidence" : "inside_safe_frame_proxy"
                 var result:Object = ["ok":true,"id":layer.id.uuidString,"first_frame":first,"count":count,
                                      "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
                                      "safe_margin_px":margin,"counts":counts,"first_frames":firsts,
-                                     "status":status,"bounds_kind":"transformed_rest_box_aabb_not_rendered",
+                                     "status":status,"bounds_kind":"evaluated_geometry_aabb_not_rendered",
                                      "pixel_verified":false]
                 if let worst,let worstFrame {
                     result["max_outside_fraction"] = worst
@@ -3910,7 +3910,7 @@ enum AnimationAgent {
                           layers.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil }),
                           let members = StudioShotFraming.fitMembers(action.switchTo,in:draft)
                     else { return error("One to four distinct drawable layers or groups with nonoverlapping drawable descendants are required.") }
-                    result["fit_scope"] = "transformed_rest_box_not_pixels"
+                    result["fit_scope"] = "evaluated_geometry_bounds_not_pixels"
                     result["fit_target_count"] = layers.count
                     result["fit_target_leaf_counts"] = members.map { $0.count }
                     result["fit_target_group_flags"] = layers.map { !$0.isRenderable }

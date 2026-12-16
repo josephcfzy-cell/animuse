@@ -384,6 +384,41 @@ struct StudioShotFraming: StudioOperation {
         }
         return result
     }
+    // Geometry shared by auto-fit and read-only framing. Use the evaluated
+    // drawing, including point animation, Smart Bone corrections and skin,
+    // not merely the authored layer rectangle. Raster grids use the same
+    // local mesh vertices as still export. This is not a pixel/occlusion test.
+    static func framingBounds(_ id:UUID,pose:Pose) -> Rect? {
+        guard let layer = pose.layerAt(id),let world = pose.layerTransform[id],
+              world.array.allSatisfy(\.isFinite),pose.depthPlanes == nil else { return nil }
+        let box:Rect
+        if layer.kind == .vector {
+            guard let art = layer.art,!art.isEmpty,
+                  art.shapes.count <= 512,
+                  art.shapes.reduce(0,{ $0+$1.commands.count }) <= 8192,
+                  let sample = VectorPointPose(layer:layer,pose:pose),
+                  let drawing = try? sample.renderedArt(layer:layer,pose:pose),
+                  !drawing.isEmpty,drawing.shapes.reduce(0,{ $0+$1.commands.count }) <= 32768 else { return nil }
+            box = drawing.transformed(by:world).bounds
+        } else if (layer.kind == .image && layer.samplesTextureMesh) ||
+                    (layer.kind == .text && layer.pathFollow?.bend == true) {
+            guard let grid = try? CurverImageGrid(layer:layer,pose:pose),
+                  (1...65536).contains(grid.vertices.count) else { return nil }
+            let points = grid.vertices.map { world.apply($0) }
+            guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+            box = Rect.bounding(points:points)
+        } else if layer.kind == .image || layer.kind == .text {
+            let b = layer.bounds
+            guard !b.isEmpty,layer.boundBoneIDs.count <= 1 else { return nil }
+            let matrix = layer.boundBoneIDs.first.map { world * pose.skinMatrix(forBone:$0) * (layer.rigidBindOffset ?? .identity) } ?? world
+            let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)].map { matrix.apply($0) }
+            guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+            box = Rect.bounding(points:points)
+        } else { return nil } // No reliable particle coverage without rendering.
+        guard !box.isEmpty,box.width > 0,box.height > 0,
+              [box.minX,box.minY,box.maxX,box.maxY].allSatisfy({ $0.isFinite && abs($0)<1e8 }) else { return nil }
+        return box
+    }
     struct Shot {
         let number:Int, first:Int, last:Int
         let begin:Double, end:Double
@@ -508,14 +543,7 @@ struct StudioShotFraming: StudioOperation {
                             // not contribute; an entirely absent root fails.
                             continue
                         }
-                        let b = layer.bounds
-                        guard !b.isEmpty,let matrix = pose.layerTransform[layer.id],
-                              matrix.array.allSatisfy(\.isFinite) else { return nil }
-                        let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
-                        let points = corners.map { matrix.apply($0) }
-                        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
-                        let box = Rect.bounding(points:points)
-                        guard !box.isEmpty else { return nil }
+                        guard let box = StudioShotFraming.framingBounds(layer.id,pose:pose) else { return nil }
                         combined = combined.map { $0.union(box) } ?? box
                     }
                     guard let combined else { return nil }
@@ -606,7 +634,7 @@ struct StudioShotFraming: StudioOperation {
         var draft = p; draft.camera = camera
         guard (try? ProjectFile.validate(draft)) != nil, let next = Shot(shot.number,in:draft) else { return (t,"bad " + rawValue) }
         p = draft
-        return (t,next.report + (a.shape == "fit" ? "。指定图层逐帧变换边界均在安全框内（非像素验证）。" : "。仅重写本镜的平面相机曲线。角色、台词和剪辑点不变，请检查主体是否出框。"))
+        return (t,next.report + (a.shape == "fit" ? "。指定主体逐帧求值几何边界均在安全框内（非像素验证）。" : "。仅重写本镜的平面相机曲线。角色、台词和剪辑点不变，请检查主体是否出框。"))
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }

@@ -1562,6 +1562,37 @@ extension StudioChatTests {
                       "shot fit: native post-edit receipt")
             } else { check(false,"shot fit: Agent prepare") }
         } else { check(false,"shot fit: parser and protected shot") }
+        // A translated bone changes the visible vector without changing the
+        // layer's authored bounds or transform. Both inspections and auto-fit
+        // must use the native evaluated drawing.
+        var skinned = p
+        let skinBounds = Rect(minX:480,minY:130,maxX:540,maxY:190)
+        let skinArt = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(skinBounds))])
+        var bone = Bone(name:"FitMotionBone",head:Vec2(510,160),length:40)
+        bone.anim.x.setKey(time:p.frameClock.seconds(24),value:0)
+        bone.anim.x.setKey(time:p.frameClock.seconds(47),value:60)
+        let skinLayer = Layer(name:"FitSkinned",kind:.vector,order:0,art:skinArt,
+                              pivot:skinBounds.center,bounds:skinBounds,boundBoneIDs:[bone.id],bindingMode:.rigid)
+        skinned.bones.append(bone); skinned.layers.append(skinLayer)
+        let early = StudioShotFraming.framingBounds(skinLayer.id,pose:Pose(project:skinned,time:p.frameClock.seconds(24)))
+        let late = StudioShotFraming.framingBounds(skinLayer.id,pose:Pose(project:skinned,time:p.frameClock.seconds(47)))
+        check(early.map { abs($0.minX-480)<1e-6 } == true &&
+              late.map { abs($0.minX-540)<1e-6 } == true,"framing: evaluated rigid bone moves vector bounds")
+        let skinGoal = "单镜构图 第2镜 自动适配 FitSkinned 边距20"
+        if let action = StudioShotFraming.command(skinGoal),let shot = StudioShotFraming.Shot(2,in:skinned) {
+            check((shot.fitOutsideCount(action,in:skinned) ?? 0)>0,"framing: detects bone-driven clipping")
+            if let camera = shot.replacement(action,in:skinned) {
+                var fixed = skinned; fixed.camera = camera
+                check(shot.fitOutsideCount(action,in:fixed) == 0,"framing: bone-driven motion safe after camera fit")
+            } else { check(false,"framing: skinned candidate") }
+            var stage = AnimationAgent.Stage(project:skinned,goal:"只读检查：构图",at:0)
+            let read = try StudioToolCall(id:"skin-frame",name:"inspect_layer_framing",
+                                          arguments:["target":"FitSkinned","first_frame":24,"count":24,"safe_margin_px":20])
+            let receipt = stage.read(read)
+            check(receipt["bounds_kind"] as? String == "evaluated_geometry_aabb_not_rendered" &&
+                  receipt["status"] as? String == "outside_safe_frame" && receipt["pixel_verified"] as? Bool == false,
+                  "framing: read-only audit uses evaluated geometry")
+        } else { check(false,"framing: skinned shot setup") }
         // Multi-subject union, ordered per-target coverage and atomic rejection.
         var pair = fitted
         let partnerBounds = Rect(minX:60,minY:150,maxX:120,maxY:210)
