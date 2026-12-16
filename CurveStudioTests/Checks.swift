@@ -79,6 +79,19 @@ for nominal in [24_000,30_000,60_000] {
     _ = try CurveStudio.edit(.transform(anchor:key.time,shift:destination-key.time,stretch:1,gain:1,offset:0),selection:selection,in:&rational)
     check(rational.layers[1].anim.x.keys[1].time == destination)
 }
+var smoothed = p
+let smoothRow = CurveStudio.available(p).first { CurveStudio.external($0,in:p) == tokens[0] }!
+let smoothSelection = try CurveStudio.selection([smoothRow],from:1,to:2,in:p)
+let smoothReport = try CurveStudio.smoothValues(selection:smoothSelection,strength:0.5,in:&smoothed)
+check(smoothReport.keys == 2 && smoothReport.tracks == 1)
+check(smoothed.layers[1].anim.x.keys[1].value == 151)
+check(smoothed.layers[1].anim.x.keys[2].value == 296)
+check(smoothed.layers[1].anim.x.keys.map(\.id) == p.layers[1].anim.x.keys.map(\.id))
+check(smoothed.layers[1].anim.x.keys.map(\.time) == p.layers[1].anim.x.keys.map(\.time))
+check(smoothed.layers[1].anim.x.keys[0] == p.layers[1].anim.x.keys[0] &&
+      smoothed.layers[1].anim.x.keys[3] == p.layers[1].anim.x.keys[3] &&
+      smoothed.layers[1].anim.y == p.layers[1].anim.y)
+reject(p) { q in _ = try CurveStudio.smoothValues(selection:smoothSelection,strength:1.1,in:&q) }
 try proof(p,"Before")
 let vm = AppModel(); vm.project = p
 let rows = CurveStudio.available(p)

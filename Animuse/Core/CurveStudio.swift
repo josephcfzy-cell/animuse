@@ -359,6 +359,46 @@ enum CurveStudio {
         return report
     }
 
+    /// Relax selected interior authored scalar keys toward their time-weighted
+    /// neighbor chord. Compute all targets from the original track, not from
+    /// previously relaxed keys. Endpoints and key identities are preserved.
+    static func smoothValues(selection: Set<TimelineKey>, strength: Double, in p: inout Project) throws -> Report {
+        guard strength.isFinite, strength > 0, strength <= 1 else { throw Problem.range }
+        guard !selection.isEmpty, selection.count <= CurveDeck.keyLimit else { throw Problem.selection }
+        _ = try interval(0,p.duration,in:p)
+        let groups = Dictionary(grouping:selection,by: \.row)
+        guard groups.count <= CurveDeck.trackLimit else { throw Problem.duplicate }
+        var updates = [TimelineChannel:Track](), report = Report()
+        for (row,refs) in groups {
+            guard editable(row,in:p), TimelineEditing.canEdit(row,in:p) else { throw Problem.locked }
+            guard var track = row.track(in:p) else { throw Problem.stale }
+            guard track.modifier == nil, !track.keys.contains(where:{ $0.motion != nil }) else { throw Problem.locked }
+            let original = track.keys
+            var remaining = Set(refs.map(\.keyID))
+            let before = report.keys
+            for i in original.indices where remaining.contains(original[i].id) {
+                remaining.remove(original[i].id)
+                guard i > 0, i+1 < original.count else { report.terminal += 1; continue }
+                let left = original[i-1], key = original[i], right = original[i+1]
+                guard key.time-left.time > TimelineEditing.epsilon,
+                      right.time-key.time > TimelineEditing.epsilon else { throw Problem.order }
+                let fraction = (key.time-left.time)/(right.time-left.time)
+                let chord = left.value*(1-fraction)+right.value*fraction
+                let value = key.value*(1-strength)+chord*strength
+                guard value.isFinite, row.valueRange.contains(value) else { throw Problem.value }
+                if value != key.value { track.keys[i].value = value; report.keys += 1 }
+            }
+            guard remaining.isEmpty else { throw Problem.stale }
+            if report.keys > before { updates[row] = track; report.tracks += 1 }
+        }
+        guard report.keys > 0 else { throw Problem.unchanged }
+        var draft = p
+        for (row,track) in updates { row.edit(in:&draft) { $0 = track } }
+        try ProjectFile.validate(draft)
+        p = draft
+        return report
+    }
+
     static func apply(_ edit: Edit, _ name: String, from: Double, to: Double, in p: inout Project) throws -> String {
         guard let deck = p.curveGroups?.first(where: { $0.name == name }) else { throw Problem.missing }
         let restored = restore(deck, in: p)
