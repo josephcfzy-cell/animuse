@@ -556,3 +556,68 @@ struct StudioMasterSoundTake: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// Move both sides of one master cut without rippling the rest of the reel.
+struct StudioMasterRoll: StudioOperation {
+    static let id = "master_roll"
+    static let example = "母片滚动切点 镜2 后移6帧"
+    static let help = "请单独说「母片滚动切点 镜2 后移6帧」或「母片滚动切点 镜2 前移6帧」。镜2表示镜2与镜3之间的切点；正数延长左镜，负数缩短左镜。每次1–1200帧，保留总片长、原声画取景及跨镜长度。"
+    let rawValue = Self.id
+    let title = "母片滚动切点"
+    let spec = "Standalone literal 母片滚动切点 镜2 后移6帧. target=master; from=ONE-based left cut, x=signed integer delta ±1..1200 frames; 后移 positive, 前移 negative. inspect_master_roll same left shot before and after. Roll both sides without ripple. Preserve every other cut, source IDs, absolute A/V phase, fade/J/L lengths and reel duration. Refuse exhausted source handles."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.x]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ p:String) -> Bool {
+        p.filter { !$0.isWhitespace }.hasPrefix("母片滚动切点")
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(#"母片滚动切点\s+镜\s*([1-9][0-9]{0,3})\s+(前移|后移)\s*([1-9][0-9]{0,3})\s*帧"#,text),
+              let cut = Double(m[1]), let delta = Double(m[3]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"; a.from = cut; a.x = m[2] == "后移" ? delta : -delta
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard StudioSuite.integer(a.from,1...(FilmMaster.maxCuts-1)),
+              StudioSuite.integer(a.x,-1200...1200), a.x != 0 else { return false }
+        var exact = ActionSpec(); exact.preset = rawValue; exact.target = "master"; exact.from = a.from; exact.x = a.x
+        return exact == a
+    }
+    func prerequisite(in p:Project) -> String? {
+        (p.filmMaster?.cuts.count ?? 0) >= 2 ? nil : "needs_adjacent_master_cuts"
+    }
+    struct Boundary {
+        let left:StudioMasterPicture.Row, right:StudioMasterPicture.Row
+        init?(_ shot:Int,in p:Project) {
+            guard (1..<FilmMaster.maxCuts).contains(shot), let a = StudioMasterPicture.Row(shot,in:p),
+                  let b = StudioMasterPicture.Row(shot+1,in:p) else { return nil }
+            left = a; right = b
+        }
+        var text:String {
+            "镜\(left.shot)/\(right.shot) 切点：母片第\(right.start)帧切入右镜。\n"+left.text+"\n"+right.text
+        }
+    }
+
+    func apply(_ a:ActionSpec, at time:Double, in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), let old = Boundary(Int(a.from),in:p) else { return (time,"bad "+rawValue) }
+        var draft = p
+        do {
+            try draft.masterRoll(after:Int(a.from)-1,by:Int(a.x))
+            guard let next = Boundary(Int(a.from),in:draft), let m = draft.filmMaster else { return (time,"bad "+rawValue) }
+            var caps = [Int:Int]()
+            for c in [next.left.cut,next.right.cut] where c.gain > 0 {
+                let id = c.soundSource
+                if id == 0 ? draft.audio == nil : !m.sources[id-1].hasAudio { continue }
+                let end = try caps[id] ?? FilmMaster.soundCapacity(id,in:draft)
+                caps[id] = end
+                guard c.soundStart+c.count+c.tail <= end else { return (time,"bad "+rawValue) }
+            }
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,"切点第\(old.right.start)帧 → 第\(next.right.start)帧。总片长、其他切点和两侧声画源保持不变；原跨镜与淡入淡出长度随新边界。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

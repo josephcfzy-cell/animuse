@@ -536,7 +536,8 @@ public struct DepthPlanes {
     /// Build sharp projective transforms for one equal-area pupil sample.
     /// The central photo optics and stage remain authored; the ray is not
     /// serialized, and does not use the preview's clamped blur sigma.
-    func pupil(_ tap:Vec2, time:Double, canvasWidth:Double, zoom:Double) throws -> Self {
+    func pupil(_ tap:Vec2, time:Double, canvasWidth:Double, zoom:Double,
+               center:Vec2, worldOrigins:() -> [UUID:Vec2]) throws -> Self {
         guard let optics = resolvedLens.photoDefocus, optics.valid, optics.iris != nil,
               tap.x.isFinite, tap.y.isFinite, abs(tap.x) <= 1.5, abs(tap.y) <= 1.5,
               canvasWidth > 0, zoom > 0 else { throw ProjectedPupil.Problem.ray }
@@ -564,11 +565,37 @@ public struct DepthPlanes {
                     pinhole:nil,sigma:0,pupilSign:1)
             }
         }
-        return DepthPlanes(base:self,planes:result)
+        var orderedFromPupil:[UUID:Double]?
+        if originDistances != nil {
+            let units = frame?.metresPerPixel ?? Camera3DFrame.registration(width:canvasWidth)
+            let eye:(position:Vec2,z:Double)
+            if let frame {
+                eye = frame.pupilEye(tap:tap,focusDepth:distance,power:h)
+            } else {
+                // Same neutral registration used by the parallel stereo
+                // geometry. Off-centre focus shifts the principal point,
+                // not the physical distance from this eye to each origin.
+                let baseline = resolvedLens.stereo?.offsetM ?? 0
+                let transverse = tap*(h*distance*units/MultiplaneCamera.reference)
+                eye = (center+(Vec2(baseline,0)+transverse)/units,0)
+            }
+            orderedFromPupil = [:]
+            for (id,point) in worldOrigins() {
+                let z = byID[id] ?? MultiplaneCamera.reference
+                let delta = (point-eye.position)*units
+                let value = hypot(hypot(delta.x,delta.y),z-eye.z)
+                guard value.isFinite else { throw ProjectedPupil.Problem.ray }
+                orderedFromPupil?[id] = value
+            }
+            guard orderedFromPupil?.count == originDistances?.count else { throw ProjectedPupil.Problem.ray }
+        }
+        // Authored order never changes. Z ordering is also unchanged since
+        // all supported pupil rays stay on the positive side of all sheets.
+        return DepthPlanes(base:self,planes:result,originDistances:orderedFromPupil)
     }
 
-    private init(base:DepthPlanes,planes:[Double:Plane]) {
-        byID = base.byID; self.planes = planes; originDistances = base.originDistances
+    private init(base:DepthPlanes,planes:[Double:Plane],originDistances:[UUID:Double]?) {
+        byID = base.byID; self.planes = planes; self.originDistances = originDistances
         overrides = base.overrides; integrated = base.integrated
         focus = base.focus; frame = base.frame; iris = nil; resolvedLens = base.resolvedLens
     }
@@ -1114,18 +1141,22 @@ struct Camera3DFrame {
         (stage - (eyeZ - right.z*(stereo?.offsetM ?? 0))) / forward.z
     }
 
+    func pupilEye(tap:Vec2,focusDepth:Double,power:Double) -> (position:Vec2,z:Double) {
+        let shift = tap*(power*focusDepth/focalPixels)
+        let world = right*shift.x + down*shift.y
+        return (eyeXY+Vec2(world.x,world.y)/metresPerPixel,eyeZ+world.z)
+    }
+
     func pupilPlane(at depth:Double,tap:Vec2,focusDepth:Double,power:Double) -> PlaneHomography? {
         let pin = plane(at:depth)
-        let shift = tap * (power*focusDepth/focalPixels)
-        let world = right*shift.x + down*shift.y
-        let z = pin.signedDistance - world.z
+        let eye = pupilEye(tap:tap,focusDepth:focusDepth,power:power)
+        let z = depth-eye.z
         // This first scope covers sheets on the forward side of every
         // sampled eye. Do not reuse centre ordering through a crossing.
         guard z > 2*PlaneHomography.near else { return nil }
         var x = pin.x + pin.w*(power*tap.x), y = pin.y + pin.w*(power*tap.y)
         x.z -= power*tap.x*focusDepth; y.z -= power*tap.y*focusDepth
-        let eye = eyeXY + Vec2(world.x,world.y)/metresPerPixel
-        return PlaneHomography(x:x,y:y,w:pin.w,signedDistance:z,eye:eye)
+        return PlaneHomography(x:x,y:y,w:pin.w,signedDistance:z,eye:eye.position)
     }
 
     func plane(at depth: Double) -> PlaneHomography {

@@ -689,3 +689,71 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+enum PupilOrderFixture {
+    static let receiver = "混合遮挡"
+    static let near = "朱红近稿"
+    static let far = "钴蓝远稿"
+    static let axis = [ -sqrt(26.0), 3.0 ]
+    static let depth = [ 8.0, 9.0 ]
+    static let orderCommand = "合成组 混合遮挡 按真实距离排序"
+
+    static func make(pinhole:Bool,global:Bool,sort:Bool) throws -> Project {
+        var p = try PupilShutterFixture.make(pinhole:pinhole,rolling:pinhole,hold:pinhole)
+        let i = p.layers.firstIndex { $0.name == "远处红幕" }!
+        let masks = p.layers[i].maskStencils
+        let id = p.layers[i].id
+        try MaskStackEdit.apply(.clear(target:id),in:&p)
+        let center = Vec2(p.canvasWidth/2,p.canvasHeight/2)
+        let units = 2*10.0*tan(Double.pi/6)/p.canvasWidth
+        func makeArt(depth z:Double,color:String) -> VectorArt {
+            // The colored windows cover the cropped viewport at every
+            // calibrated ray. Origins are independent of paint bounds.
+            let bound = Rect(center:center,size:Vec2(630,560)*(pinhole ? z/10 : 1))
+            return VectorArt(shapes:[VectorShape(fillHex:color,commands:Shapes.rect(bound))])
+        }
+        let bold = makeArt(depth:depth[0],color:"#FF0000")
+        p.layers[i].name = near
+        p.layers[i].art = bold; p.layers[i].bounds = bold.bounds; p.layers[i].planeDistance = depth[0]
+        p.layers[i].pivot = center+Vec2(axis[0]/units,0)
+        p.layers[i].anim.opacity = Track(defaultValue:1)
+        p.layers[i].anim.x.setKey(time:0,value:0,easing:.linear)
+        p.layers[i].anim.x.setKey(time:p.frameClock.seconds(4),value:4.8,easing:.linear)
+        let blue = makeArt(depth:depth[1],color:"#0000FF")
+        var rear = Layer(name:far,kind:.vector,order:p.layers[i].order+1,art:blue,bounds:blue.bounds)
+        rear.pivot = center+Vec2(axis[1]/units,0)
+        rear.planeDistance = depth[1]
+        p.layers.append(rear)
+        let group = try GroupCompositeEdit.create(name:receiver,members:[id,rear.id],in:&p)
+        try GroupCompositeEdit.apply(target:group,isolate:true,blend:.normal,opacity:0.85,at:0,in:&p)
+        try MaskStackEdit.apply(.set(target:group,entries:masks),in:&p)
+        if sort {
+            if global { MultiplaneEdit.sortByDistance(true).apply(to:&p,at:0) }
+            else { MultiplaneEdit.sortChildren(group,.distance).apply(to:&p,at:0) }
+        }
+        return p
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testPupilDistanceOrderRecomputesForEveryEyeInMetal() throws {
+        let w = ProjectedPupilFixture.width, h = ProjectedPupilFixture.height
+        let renderer = try XCTUnwrap(Renderer.make())
+        let ordered = try PupilOrderFixture.make(pinhole:true,global:false,sort:true)
+        let project = try ProjectFile.decode(JSONEncoder().encode(ordered))
+        let depthOrder = try PupilOrderFixture.make(pinhole:true,global:false,sort:false)
+        let instant = project.frameClock.seconds(1)
+        renderer.prepare(project:project,streamingShotAssets:true)
+        let l = try renderer.renderStereoBGRA(project:project.stereoView(.left),time:instant,width:w,height:h)
+        let r = try renderer.renderStereoBGRA(project:project.stereoView(.right),time:instant,width:w,height:h)
+        XCTAssertNotEqual(l,r)
+        let mixed = stride(from:0,to:l.count,by:4).filter { l[$0] > 16 && l[$0+2] > 16 }
+        XCTAssertGreaterThan(mixed.count,64,"different pupil positions put different sheets in front")
+        renderer.prepare(project:depthOrder,streamingShotAssets:true)
+        let control = try renderer.renderStereoBGRA(project:depthOrder.stereoView(.left),time:instant,width:w,height:h)
+        let discrepancy = zip(l,control).map { abs(Int($0)-Int($1)) }.max() ?? 0
+        XCTAssertGreaterThan(discrepancy,32,"centre/Z-ordered image is not a finite-pupil distance-sorted image")
+    }
+}
+#endif

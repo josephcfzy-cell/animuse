@@ -76,7 +76,16 @@ struct StudioReview: Identifiable {
               let shot = Int(exactly:a.from) else { return nil }
         return StudioMasterPicture.Row(shot,in:proposed)
     }
+    var masterRollPair: (before:StudioMasterRoll.Boundary, after:StudioMasterRoll.Boundary)? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterRoll.id,
+              let shot = Int(exactly:a.from), let before = StudioMasterRoll.Boundary(shot,in:original),
+              let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
+        return (before,after)
+    }
     var initialTime: Double {
+        if let pair = masterRollPair {
+            return proposed.frameClock.seconds(min(pair.before.right.start,pair.after.right.start))
+        }
         if let row = masterPictureRow ?? masterSoundRow {
             return proposed.frameClock.seconds(row.start+row.cut.count/2)
         }

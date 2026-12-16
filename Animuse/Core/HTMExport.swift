@@ -25,10 +25,14 @@ enum ProjectedMatteOutput {
         if format == .web && project.camera.exposure?.active == true { throw Problem.temporalRaster }
         if format == .web && plan.usesGaussianMatte { throw Problem.webGaussianMatte }
         if format == .web && project.isPerspectiveCamera { throw Problem.webPinhole }
-        guard project.camera.multiplane?.trueDistanceSort != true,
+        // Private raster rays can carry the *sampled* painter order as
+        // explicit paths. Do not expose these as a standalone pupil SVG
+        // or silently relax the old portable sharp/Gaussian output scope.
+        let sortedRay = format == .pupilRaster && CompositeMaskGraph.usesSampledPupil(project)
+        guard sortedRay || project.camera.multiplane?.trueDistanceSort != true,
               project.layers.allSatisfy({ row in
                   (!row.isRenderable || row.kind == .vector) && row.jointPatch == nil &&
-                  !row.hasVisualEffects && row.childPlaneOrder == nil &&
+                  !row.hasVisualEffects && (sortedRay || row.childPlaneOrder == nil) &&
                   (row.blendMode == nil || row.blendMode == .normal)
               }) else { throw Problem.vectorScope }
     }

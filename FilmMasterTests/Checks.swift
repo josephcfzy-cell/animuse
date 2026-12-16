@@ -323,3 +323,59 @@ if ProcessInfo.processInfo.environment["MASTER_STRESS"] == "1" {
     check(full.spec.frames == 13 && full.shots[1]?.picture == source)
     print("PASS exact \(FilmMaster.byteLimit)-byte shot; \(bytes.count)-byte complete outer pack; nested media decode and reopen; over-budget second shot rejected")
 }
+
+do {
+    let oldAssert = assertions
+    var master = again
+    // Both adjacent ranges have existing independent takes. These offsets
+    // are not authored by the rolling edit and must remain byte-identical.
+    try master.masterReplacePicture(at:2,source:0,start:38)
+    let red = try FilmMaster.soundCapacity(0,in:master)
+    try master.masterReplaceSound(at:3,source:0,start:38,limit:red)
+    try master.masterSound(at:3,gain:0.50,lead:2,tail:3,fadeIn:2,fadeOut:3)
+    let initial = master
+    try master.masterRoll(after:2,by:4)
+    let old = initial.filmMaster!, next = master.filmMaster!
+    check(old.frames == next.frames && next.cuts.map(\.count) == [22,9,14,14,16])
+    check(next.cuts[2].pictureTake == old.cuts[2].pictureTake &&
+          next.cuts[3].soundTake == old.cuts[3].soundTake && next.cuts[3].soundStart == 42)
+    var rebuilt = master
+    try rebuilt.masterRoll(after:2,by:-4)
+    check(rebuilt == initial, "rolling back restores exact candidate data")
+    for frame in 0..<next.frames {
+        let a = old.index(at:frame)!, b = next.index(at:frame)!
+        if (41..<45).contains(frame) {
+            check(b.cut == 2 && b.source == 0 && b.frame == 38+frame-31,"old left continues")
+        } else {
+            check(a.cut == b.cut && a.source == b.source && a.frame == b.frame,"unmoved pictures and phase")
+        }
+    }
+    let after = try plan(master), before = try plan(initial)
+    check(after.spec == before.spec && before.audioSources == after.audioSources)
+    check(after.cues.map(\.offset) == before.cues.map(\.offset),"both clocks retain their distinct absolute A/V phases")
+    try FilmMasterMedia.mix(after,pcm:pcm,to:url("Roll.wav"))
+    try FilmMasterMedia.mix(before,pcm:pcm,to:url("PreRoll.wav"))
+    let original = try data("PreRoll.wav"), new = try data("Roll.wav")
+    let early = 44+after.spec.samples(39)*4, late = 44+after.spec.samples(50)*4
+    check(original.prefix(early) == new.prefix(early) && original.suffix(original.count-late) == new.suffix(new.count-late) &&
+          original[early..<late] != new[early..<late],"only moved J/L fade neighborhood may differ")
+    reject { try master.masterRoll(after:2,by:0) }
+    reject { try master.masterRoll(after:2,by:14) }
+    reject { try master.masterRoll(after:2,by:-14) }
+    reject { try master.masterRoll(after:4,by:1) }
+    reject { try master.masterRoll(after:-1,by:1) }
+    var limited = initial
+    try limited.masterReplacePicture(at:2,source:0,start:53)
+    let pictureShort = limited
+    reject { try limited.masterRoll(after:2,by:4) }
+    check(limited == pictureShort,"picture exhaustion atomic")
+    limited = initial
+    try limited.masterReplaceSound(at:2,source:0,start:48,limit:64)
+    let soundShort = limited
+    reject { try limited.masterRoll(after:2,by:4) }
+    check(limited == soundShort,"picture fits, preserved L handle exhausts alternate audio")
+    try ProjectPack.save(initial,audioURL:url("cue.wav"),to:url("PreRoll.animuse-pack"))
+    try ProjectPack.save(master,audioURL:url("cue.wav"),to:url("Roll.animuse-pack"))
+    check(try ProjectPack.load(data("Roll.animuse-pack")).0 == master)
+    print("PASS rolling cut: \(assertions-oldAssert) checks; exact A/V takes and phase, two-sided handles, inverse and archive.")
+}

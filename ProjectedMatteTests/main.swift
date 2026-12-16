@@ -766,3 +766,85 @@ do {
     fatalError("legacy stereo backend falsely claims combined exposure")
 } catch ProjectedPupil.Problem.shutterBackend { prove(true,"legacy stereo path fails before output") }
 print("PASS \(checks-beforeJointPupil) joint shutter/pupil assertions: ocular/time Cartesian, cut/hold/rolling, no 8-bit intermediate and strict budget.")
+
+let beginPupilOrder = checks
+var reorderedSome = 0
+for pinhole in [false,true] {
+    for global in [false,true] {
+        let original = try PupilOrderFixture.make(pinhole:pinhole,global:global,sort:true)
+        let master = try ProjectFile.decode(JSONEncoder().encode(original))
+        prove(master == original,"distance order persists with editable optics, masks and shutter")
+        let owner = master.layers.first { $0.name == PupilOrderFixture.receiver }!
+        let near = master.layers.first { $0.name == PupilOrderFixture.near }!
+        let far = master.layers.first { $0.name == PupilOrderFixture.far }!
+        prove(master.camera.multiplane!.trueDistanceSort == (global ? true : nil) &&
+              owner.childPlaneOrder == (global ? nil : .distance),"both exact persisted ordering modes")
+        let author = master.renderOrder
+        let spans = try GroupCompositeEdit.spans(master,order:author)
+        let slot = spans.firstIndex { $0.layer.id == owner.id }!
+        let units = 2*10*tan(Double.pi/6)/master.canvasWidth
+        for eye in [StereoEye.left,.center,.right] {
+            let pass = try master.stereoView(eye)
+            for n in [0,2,1,3] {
+                let time = pass.frameClock.seconds(n)
+                let centre = Pose(project:pass,time:time)
+                let baselineDepth = centre.depthPlanes!
+                let baselineLayout = DepthPlanes.Stack(depth:baselineDepth,order:author,spans:spans)
+                let frozen = baselineLayout.ordered(in:baselineDepth,parent:slot).last!.id
+                var winners = Set<UUID>()
+                _ = try ProjectedPupil.renderTemporal(pass,time:time,width:2,height:3) { raw,t,_,_,tap in
+                    let sample = try Pose.projectedPupil(project:raw,time:t,tap:tap)
+                    guard let depth = sample.depthPlanes else { fatalError("missing ray") }
+                    let fNumber = 1.3+6.7*min(1,t*12)
+                    let power = raw.canvasWidth*200*200/(2*fNumber*16*(5000-200))
+                    let dx = Double(eye.rawValue)*0.19 + tap.x*power*5*units/10
+                    let dy = tap.y*power*5*units/10
+                    let world = PupilOrderFixture.axis[0] + near.anim.x.value(at:t)*units
+                    let dNear = hypot(hypot(world-dx,dy),8)
+                    let dFar = hypot(hypot(PupilOrderFixture.axis[1]-dx,dy),9)
+                    prove(abs((depth.originDistance(near.id) ?? 0)-dNear) < 1e-8 &&
+                          abs((depth.originDistance(far.id) ?? 0)-dFar) < 1e-8,
+                          "measure each art origin from the physical perturbed eye on the actual timeline")
+                    let layout = DepthPlanes.Stack(depth:depth,order:author,spans:spans)
+                    let children = layout.ordered(in:depth,parent:slot)
+                    prove(children.count == 2 && Set(children.map(\.id)) == [near.id,far.id],
+                          "mixed-depth slot keeps both siblings together and never absorbs another branch")
+                    let winner = children.last!.id
+                    prove(winner == (dNear < dFar ? near.id : far.id),
+                          "painter order follows selected per-ray true distance, not raw Z or central eye")
+                    if winner != frozen { reorderedSome += 1 }
+                    winners.insert(winner)
+                    return Array(repeating:UInt8(127),count:24)
+                }
+                if n == 0 {
+                    prove(winners.count == 2,"a still pupil physically changes which sheet wins inside one exposure")
+                }
+            }
+        }
+        for mode in [ChildPlaneOrder.authored,.depth] {
+            var edited = master
+            MultiplaneEdit.sortChildren(owner.id,mode).apply(to:&edited,at:0)
+            let controlOrder = edited.renderOrder
+            let controlSpans = try GroupCompositeEdit.spans(edited,order:controlOrder)
+            let idx = controlSpans.firstIndex(where:{ $0.layer.id == owner.id })!
+            for tap in [Vec2(-0.7,-0.4),Vec2(0.7,0.4)] {
+                let pose = try Pose.projectedPupil(project:edited,time:0,tap:tap)
+                let depth = pose.depthPlanes!
+                let arranged = DepthPlanes.Stack(depth:depth,order:controlOrder,spans:controlSpans)
+                    .ordered(in:depth,parent:idx).map(\.id)
+                let expect = mode == .authored ? controlOrder[controlSpans[idx].range].map(\.id) : [far.id,near.id]
+                prove(arranged == expect,"local authored/Z override never leaks to the other scope")
+            }
+        }
+        do { try StandaloneSVG.check(master); fatalError("standalone vector presented as a finite-pupil proof") }
+        catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"static SVG still refuses correlated physical rays") }
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_ORDER_EVIDENCE"] {
+            let root = URL(fileURLWithPath:path,isDirectory:true)
+            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+            let name = (pinhole ? "pinhole" : "parallel")+"-"+(global ? "global" : "group")
+            try JSONEncoder().encode(master).write(to:root.appendingPathComponent(name+".animuse"))
+        }
+    }
+}
+prove(reorderedSome > 100,"a frozen centre/nominal ordering is observably wrong")
+print("PASS \(checks-beginPupilOrder) mixed-plane painter checks; \(reorderedSome) rays disagree with frozen frame ranking.")

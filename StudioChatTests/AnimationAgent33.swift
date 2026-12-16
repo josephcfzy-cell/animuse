@@ -1661,3 +1661,210 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterRollProof() async throws -> Set<String> {
+        typealias Step = (String,Agent33Transport.Object)
+        let start = total, priorFailures = failures.count
+        let id = StudioMasterRoll.id, goal = StudioMasterRoll.example
+        let raw = #"{"preset":"master_roll","target":"master","from":2,"x":6}"#
+        let plan = try StudioBridge.scopedPlan("{\"actions\":["+raw+"]}")
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:scratch) }
+
+        func project(_ numerator:Int,_ denominator:Int) throws -> Project {
+            var p = try editorialFixture()
+            try p.setFrameRate(numerator:numerator,denominator:denominator)
+            p.duration = p.frameClock.seconds(144)
+            var q = p; q.backgroundHex = "#78A032"; q.name = "PRIVATE_BANK_ROLL"
+            let bin = scratch.appendingPathComponent("roll-\(numerator)-\(denominator).animuse-pack")
+            try ProjectPack.save(q,audioURL:nil,to:bin)
+            try FilmMasterMedia.add(Data(contentsOf:bin),to:&p)
+            try p.masterInsert(source:0,start:3,count:12,at:0,scene:"PRIVATE_SCENE_ROLL")
+            try p.masterInsert(source:0,start:20,count:22,at:1,scene:"PRIVATE_SCENE_ROLL")
+            try p.masterInsert(source:0,start:48,count:20,at:2,scene:"PRIVATE_SCENE_ROLL")
+            try p.masterInsert(source:1,start:80,count:14,at:3,scene:"PRIVATE_SCENE_ROLL")
+            try p.masterReplacePicture(at:1,source:1,start:31)
+            return p
+        }
+        let p = try project(24,1)
+        let literal = try await builtin(goal,p)
+        check(literal.actions == plan.actions &&
+              StudioActions.checkedModelPlan(plan,prompt:goal).actions == literal.actions,
+              "roll exact built-in and model plan")
+        check(StudioDirectory.items.contains { $0.id == id && $0.prompt == goal && $0.group == .edit },
+              "roll discoverable instead of a second trim")
+        for invalid in ["母片滚动切点 镜2 后移0帧","母片滚动切点 镜2 前移1201帧","母片滚动切点 镜2 后移6帧；清空画布",
+                        "母片滚动切点 镜2 后移5帧","母片滚动切点 镜2 前移6帧","只改长度"] {
+            check(StudioActions.checkedModelPlan(plan,prompt:invalid).actions.isEmpty,"roll malformed or altered direction/amount")
+        }
+        for bad in [raw.replacingOccurrences(of:",\"x\":6",with:""),
+                    raw.replacingOccurrences(of:"\"from\":2",with:"\"from\":true"),
+                    raw.replacingOccurrences(of:"\"x\":6",with:"\"x\":6,\"text\":\"other\"")] {
+            let parsed = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(parsed.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,"roll malformed wire never authorized")
+        }
+        for rate in [(24,1),(30_000,1001),(120,1)] {
+            let base = rate == (24,1) ? p : try project(rate.0,rate.1)
+            let backwards = try await builtin("母片滚动切点 镜2 前移6帧",base)
+            for delta in [6,-6] {
+                let tx = PreparedPlan(delta > 0 ? literal : backwards,project:base,at:0)
+                guard let rolled = tx.editedProject, let old = base.filmMaster, let new = rolled.filmMaster else {
+                    check(false,"roll did not produce proposal \(rate) \(delta)");continue
+                }
+                check(new.cuts[1].pictureTake == old.cuts[1].pictureTake && old.sources == new.sources &&
+                      new.cuts[1].count == 22+delta && new.cuts[2].start == 48+delta && new.frames == old.frames,
+                      "roll no ripple and no source replacement")
+                let span = min(34,34+delta)..<max(34,34+delta)
+                for frame in 0..<old.frames {
+                    let a = old.index(at:frame)!, b = new.index(at:frame)!
+                    if span.contains(frame) {
+                        check(b.cut == (delta > 0 ? 1 : 2) && b.source == (delta > 0 ? 1 : 0) &&
+                              b.frame == (delta > 0 ? 31+frame-12 : 48+frame-34),"roll reference frame \(rate) \(frame)")
+                    } else {
+                        check(a.cut == b.cut && a.source == b.source && a.frame == b.frame,"roll invariant phase \(rate) \(frame)")
+                    }
+                }
+            }
+        }
+        for bad in ["母片滚动切点 镜4 后移1帧","母片滚动切点 镜2 后移20帧","母片滚动切点 镜2 前移22帧"] {
+            let local = try await builtin(bad,p)
+            check(PreparedPlan(local,project:p,at:0).editedProject == nil,"roll zero-length or final cut refused")
+        }
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat("检查母片切点 镜2")
+        check(local.chatMessages.last?.text.contains("母片第34帧") == true && local.lookupCount == 0,"roll numeric local read")
+        await local.sendChat(goal+"；导出MP4")
+        check(local.project == p && local.pendingStudioReview == nil && local.lookupCount == 0,"roll mixed prompt no fallback")
+        await local.sendChat(goal)
+        guard let preview = local.pendingStudioReview, let pair = preview.masterRollPair else {
+            check(false,"roll no local proposal \(local.chatMessages.map(\.text))");return []
+        }
+        check(pair.before.right.start == 34 && pair.after.right.start == 40 &&
+              preview.initialTime == p.frameClock.seconds(34) && local.project == p && local.lookupCount == 0,
+              "roll exact preview shows changed part")
+        local.finishStudioReview(preview,apply:false)
+        check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"roll cancel")
+        await local.sendChat(goal)
+        if let pending = local.pendingStudioReview {
+            local.mutate(label:"Review rejected after rename") { $0.name = "New title" }
+            let current = local.project
+            local.finishStudioReview(pending,apply:true)
+            check(local.project == current && local.lastStudioReceipt == nil,"roll stale approval is refused")
+        } else { check(false,"roll missing proposal for stale test") }
+
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let find:Step = ("find_capabilities",["query":id,"page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let read:Step = ("inspect_master_roll",["shot":2])
+        let unrelated:Step = ("inspect_master_roll",["shot":1])
+        let apply:Step = ("apply_edit",["action_json":raw])
+        let wrong:Step = ("apply_edit",["action_json":raw.replacingOccurrences(of:"\"x\":6",with:"\"x\":-6")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"review exact cut"])
+        let general:Step = ("inspect_master_timeline",["page":1])
+        let calls = [scene,find,describe,apply,unrelated,apply,read,wrong,apply,general,finish,unrelated,finish,read,finish]
+        var proven = Set<String>()
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_BANK_ROLL","PRIVATE_SCENE_ROLL"],reviewScript:calls)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == calls.count-1 else {
+                check(false,"roll Agent \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [3,5,7,10,12],
+                  "roll rejects no pre-read, wrong cut or direction, unverified result")
+            check(trace[6]["boundary"] as? Int == 34 && trace[13]["boundary"] as? Int == 40 &&
+                  (trace[13]["right"] as? Agent33Transport.Object)?["picture_start"] as? Int == 54 &&
+                  trace[6]["total_frames"] as? Int == trace[13]["total_frames"] as? Int,
+                  "roll witnessed both moving edges, constant duration")
+            check(vm.project == p && review.proposed == preview.proposed,"roll review first")
+            vm.finishStudioReview(review,apply:true)
+            let file = scratch.appendingPathComponent("roll-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            check(try ProjectPack.load(Data(contentsOf:file)).0 == vm.project && vm.lastStudioReceipt?.tools == [id] &&
+                  vm.history.undoStack.count == 1,"roll one commit, open and receipt")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.undo(); check(vm.project == p,"roll single undo")
+        }
+        if let film = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let alt = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterRollFilm(URL(fileURLWithPath:film),candidate:URL(fileURLWithPath:alt),home:scratch)
+        }
+        if failures.count == priorFailures {
+            print("PASS master_roll: \(total-start) checks; exact adjacent cut across 3 wires, NTSC and 120 Hz, preview/cancel/commit/reopen/undo.")
+        }
+        return proven
+    }
+
+    @MainActor static func masterRollFilm(_ film:URL,candidate two:URL,home:URL) async throws {
+        var project = try ProjectPack.stageAudio(Data(contentsOf:film),in:home).project
+        guard let sound = project.audio, let count = project.frameClock.count(seconds:project.duration) else { return }
+        let starts = project.markersList.map { Int(($0.time*project.frameRate).rounded()) }
+        guard starts.count == 5, starts[1] == 23, starts[2] == 75 else { check(false,"roll film source markers");return }
+        let cuts = starts + [count]
+        try FilmMasterMedia.add(Data(contentsOf:two),to:&project)
+        for i in starts.indices { try project.masterInsert(source:0,start:cuts[i],count:cuts[i+1]-cuts[i],at:i,scene:"Scene") }
+        try project.masterReplacePicture(at:1,source:1,start:35)
+        try project.masterReplaceSound(at:2,source:1,start:100,limit:try FilmMaster.soundCapacity(1,in:project))
+        try project.masterSound(at:1,gain:0.6,lead:2,tail:4,fadeIn:2,fadeOut:4)
+        try project.masterSound(at:2,gain:0.8,lead:5,tail:3,fadeIn:4,fadeOut:3)
+        let vm = AppModel(); vm.project = project
+        await vm.sendChat("母片滚动切点 镜2 后移6帧")
+        guard let review = vm.pendingStudioReview else { check(false,"roll film proposal");return }
+        check(review.initialTime == project.frameClock.seconds(75) && vm.project == project,"roll film review before commit")
+        vm.finishStudioReview(review,apply:true)
+        let active = home.appendingPathComponent(sound.fileName)
+        let archive = home.appendingPathComponent("rolled-film.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:active,to:archive,sourceDirectory:home)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:archive))
+        check(reopened.project == vm.project && reopened.sources.count == 3,"roll film reopened and source assets retained")
+        let old = try FilmMasterMedia.Plan(project:project,currentAudio:active,scratch:home,settings:.init())
+        let new = try FilmMasterMedia.Plan(project:reopened.project,currentAudio:active,scratch:home,settings:.init())
+        check(old.cues.map(\.offset) == new.cues.map(\.offset) && old.spec == new.spec,"roll movie sound phase and runtime")
+        for frame in 0..<count {
+            guard let a = old.master.index(at:frame), let b = new.master.index(at:frame),
+                  let p = old.shots[a.source]?.picture, let q = new.shots[b.source]?.picture else {
+                check(false,"roll film frame route");return
+            }
+            let first = try StandaloneSVG.encode(p,time:p.frameClock.seconds(a.frame))
+            let last = try StandaloneSVG.encode(q,time:q.frameClock.seconds(b.frame))
+            if (75..<81).contains(frame) {
+                let ref = try StandaloneSVG.encode(old.shots[1]!.picture,time:p.frameClock.seconds(frame-23+35))
+                check(last == ref && last != first,"roll extends exact old left source at \(frame)")
+            } else {
+                check(first == last && a.source == b.source && a.frame == b.frame,"roll unaffected picture at \(frame)")
+            }
+        }
+        func pcm(_ plan:FilmMasterMedia.Plan,_ tag:String) throws -> [Int:URL] {
+            var files = [Int:URL]()
+            for id in plan.audioSources {
+                let wave = try plan.shots[id]?.sound.map { try Data(contentsOf:$0) } ?? Data()
+                guard wave.count > 44, String(decoding:wave[36..<40],as:UTF8.self) == "data" else {
+                    check(false,"roll real PCM fixture format");return [:]
+                }
+                let path = home.appendingPathComponent("\(tag)-\(id).s16")
+                try wave.dropFirst(44).write(to:path)
+                files[id] = path
+            }
+            return files
+        }
+        let pre = home.appendingPathComponent("before-roll.wav"), post = home.appendingPathComponent("after-roll.wav")
+        try FilmMasterMedia.mix(old,pcm:pcm(old,"old"),to:pre)
+        try FilmMasterMedia.mix(new,pcm:pcm(new,"new"),to:post)
+        let a = try Data(contentsOf:pre), b = try Data(contentsOf:post)
+        let lo = 44+new.spec.samples(70)*4, hi = 44+new.spec.samples(85)*4
+        check(a.count == b.count && a.prefix(lo) == b.prefix(lo) && a.suffix(a.count-hi) == b.suffix(b.count-hi) &&
+              a[lo..<hi] != b[lo..<hi],"roll audio change bounded to original and new J/L envelope")
+        vm.undo(); check(vm.project == project,"roll film undo")
+        print("ARCHIVE master_roll: 6/192 frames moved at 75→81, 186 exact SVG, PCM outside 70…84 byte-identical.")
+    }
+}
+#endif

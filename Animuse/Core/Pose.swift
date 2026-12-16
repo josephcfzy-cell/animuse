@@ -70,7 +70,19 @@ public struct Pose {
     static func projectedPupil(project:Project,time:Double,tap:Vec2) throws -> Pose {
         var pose = Pose(project:project,time:time)
         guard let old = pose.depthPlanes else { throw ProjectedPupil.Problem.ray }
-        let ray = try old.pupil(tap,time:time,canvasWidth:project.canvasWidth,zoom:pose.camera.zoom)
+        let ray = try old.pupil(tap,time:time,canvasWidth:project.canvasWidth,zoom:pose.camera.zoom,
+                                center:pose.camera.center) {
+            var origins = [UUID:Vec2]()
+            origins.reserveCapacity(project.layers.count)
+            for layer in project.layers {
+                // The stored Pose already contains ordinary parallel
+                // projection. Undo it before measuring physical X/Y.
+                let before = old[layer.id]?.projection.inverted ?? .identity
+                let placement = pose.layerTransform[layer.id] ?? .identity
+                origins[layer.id] = (before*placement).apply(layer.pivot)
+            }
+            return origins
+        }
         pose.depthPlanes = ray
         for l in project.layers {
             guard let before = old[l.id]?.projection, let after = ray[l.id]?.projection,

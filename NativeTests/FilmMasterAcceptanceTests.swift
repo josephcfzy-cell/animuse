@@ -124,6 +124,61 @@ final class FilmMasterAcceptanceTests: XCTestCase {
         vm.undo(); XCTAssertEqual(vm.project,project)
     }
 
+    @MainActor
+    func testMasterRollMovesSharedCutAndPreservesBothTakes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let voice = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        try Fixture.writeCues(voice)
+        defer { try? FileManager.default.removeItem(at:voice) }
+        var p = Fixture.scene()
+        p.audio = .init(fileName:voice.lastPathComponent,displayName:"Master roll source",duration:4)
+        var alternative = p
+        alternative.backgroundHex = "#245780"
+        let candidate = root.appendingPathComponent("staged.animuse-pack")
+        try ProjectPack.save(alternative,audioURL:voice,to:candidate)
+        p = try await NativeFilmMaster.stage(url:candidate,project:p,replacing:nil)
+        try p.masterInsert(source:0,start:8,count:22,at:0,scene:"A")
+        try p.masterInsert(source:0,start:43,count:24,at:1,scene:"B")
+        try p.masterInsert(source:0,start:72,count:14,at:2,scene:"C")
+        try p.masterReplacePicture(at:0,source:1,start:15)
+        try p.masterReplaceSound(at:1,source:1,start:5,limit:try FilmMaster.soundCapacity(1,in:p))
+        try p.masterSound(at:0,gain:0.7,lead:0,tail:3,fadeIn:0,fadeOut:3)
+        try p.masterSound(at:1,gain:0.75,lead:3,tail:2,fadeIn:3,fadeOut:2)
+        let vm = AppModel(); vm.project = p; vm.plannerKind = .builtin
+        await vm.sendChat("母片滚动切点 镜1 后移5帧")
+        let review = try XCTUnwrap(vm.pendingStudioReview)
+        let pair = try XCTUnwrap(review.masterRollPair)
+        XCTAssertEqual(pair.before.right.start,22)
+        XCTAssertEqual(pair.after.right.start,27)
+        XCTAssertEqual(pair.before.left.cut.pictureTake,pair.after.left.cut.pictureTake)
+        XCTAssertEqual(pair.before.right.cut.soundTake,pair.after.right.cut.soundTake)
+        XCTAssertEqual(vm.project,p)
+        let a = try await NativeFilmMaster.audition(project:p,near:22)
+        let b = try await NativeFilmMaster.audition(project:review.proposed,near:22)
+        XCTAssertEqual(a.prefix(44),b.prefix(44))
+        XCTAssertNotEqual(a,b)
+        vm.finishStudioReview(review,apply:true)
+        let archive = root.appendingPathComponent("Rolled.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:voice,to:archive)
+        let q = try ProjectPack.load(Data(contentsOf:archive)).0
+        XCTAssertEqual(q,review.proposed)
+        let frames = try XCTUnwrap(q.filmMaster?.frames)
+        XCTAssertEqual(frames,60)
+        for f in 0..<frames {
+            let old = try XCTUnwrap(p.filmMaster?.index(at:f)), new = try XCTUnwrap(q.filmMaster?.index(at:f))
+            if (22..<27).contains(f) {
+                XCTAssertEqual(new.source,1)
+                XCTAssertEqual(new.frame,15+f)
+            } else {
+                XCTAssertEqual(old.source,new.source)
+                XCTAssertEqual(old.frame,new.frame)
+            }
+        }
+        vm.undo(); XCTAssertEqual(vm.project,p)
+    }
+
     private static func verifyAudio(asset:AVAsset,track:AVAssetTrack) throws {
         let reader = try AVAssetReader(asset:asset)
         let options:[String:Any] = [AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,

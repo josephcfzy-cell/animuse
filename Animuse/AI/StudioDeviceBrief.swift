@@ -90,6 +90,7 @@ struct StudioDeviceBrief {
         ("手绘路径 精调节点 细分线段 删除锚点 节点曲率 连续磁笔", "vector_draw vector_move vector_split vector_delete vector_curve vector_magnet"),
         ("母片换画面 母片只换画面 master_picture","master_picture"),
         ("母片换声音 母片只换声音 master_sound_take","master_sound_take"),
+        ("母片滚动切点 母片切点 master_roll","master_roll"),
         ("母片 母时间轴 插镜 移镜 裁镜 拆镜 跨镜 场次 jcut lcut master", "master_insert master_move master_trim master_audio master_scene master_move_scene master_remove master_split master_duplicate"),
         ("朝向 转向 嵌套骨架 转面 侧着走 侧身走 walking facing", "rig_facing rig_motion rig_path rig_facing_clear"),
         ("几何 矩形 椭圆 多边形 星形 螺旋 箭头 geometry", "draw_geometry"),

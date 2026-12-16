@@ -71,3 +71,16 @@ python3 ProjectedMatteTests/pupil_shutter_pixels.py "$root/models" "$root/stereo
 ```
 
 真实项目包含 27 光线三叶瞳孔、光圈动画、两个独立移动的蒙版平面、四样本三角快门和镜头切点。滚动版另外启用负向扫描与中间蒙版局部时间固定。独立 NumPy 按各眼、各光线以及真实时刻计算矩形透明度，再用独立的行插值权重核对 TIFF。脚本比较故意漏掉切点、局部保持、眼位、快门或行扫描的反例。Swift 另外查证单一线性光累加器：先把每个时刻量化成 8 位再平均，会吞掉用来校准的半透明像素。Apple 验收 `testStereoPupilShutterPreservesEyeCutAndEditedLocalClockInMetal` 需另行运行。
+
+
+## 有限入瞳的分组绘制顺序
+
+```sh
+root=$(mktemp -d)
+ANIMUSE_PUPIL_ORDER_EVIDENCE="$root/models" bash ProjectedMatteTests/run.sh
+STEREO_OPTIMIZATION=-Onone bash Tools/StereoRender/build.sh "$root/stereo"
+FRAME_OPTIMIZATION=-Onone bash Tools/FrameRender/build.sh "$root/mono"
+python3 ProjectedMatteTests/pupil_order_pixels.py "$root/models" "$root/stereo" "$root/readback" "$root/mono"
+```
+
+两个不同深度及原点的红／蓝平面在同一隔离组内竞争绘制顺序。命名的父组受两级隐藏蒙版裁切，光圈与画面位置在快门时段内变化。记录真实立体 TIFF，交叉检查平行与针孔、组内与相机全局规则；另编码真实中心眼 H.264 MP4。独立按每眼的物理光线原点、现场真实时刻及两级矩形覆盖计算线性 RGB 积分。错眼、静止时刻、固定中心眼顺序和仅按 Z 排序都不能重现屏幕颜色。Apple 验收 `testPupilDistanceOrderRecomputesForEveryEyeInMetal` 另行执行。
