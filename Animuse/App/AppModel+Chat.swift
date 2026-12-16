@@ -632,8 +632,22 @@ extension AppModel {
             }
             rigLiteral = proposal
         } else { rigLiteral = nil }
+        // A late placement's exact name and editing clock are already
+        // authoritatively known. Do not ask a configured cloud to reinterpret
+        // the action or inherit the time of a previous conversational turn.
+        let latePlacement: PlanSpec?
+        let latePlacementHelp = "播放头超过 600 秒时，请逐项指定「动作引用 引用名 暂停／恢复／移除」。不会改动源动作或片长。"
+        if playhead > 600, text.hasPrefix("动作引用") {
+            guard let exact = StudioPhrases.plan(text), !exact.clearFirst, !exact.actions.isEmpty,
+                  exact.actions.allSatisfy(StudioActionEdit.isPlacementState) else {
+                answered = true
+                if inChat { assistantNote(latePlacementHelp) } else { showToast(latePlacementHelp,error:true) }
+                return
+            }
+            latePlacement = exact
+        } else { latePlacement = nil }
         let direct = StudioBatchEdit.command(text) == nil ? nil : StudioWorkflow.parse("制作流程：" + text)
-        let literalBatch = rigLiteral ?? direct ?? ScenePlanner.cyclePlan(text) ??
+        let literalBatch = rigLiteral ?? latePlacement ?? direct ?? ScenePlanner.cyclePlan(text) ??
             StudioWorkflow.parse(text) ?? StudioBridge.literal(text)
         let job = StudioBridge.automatic(text)
         if job == nil && literalBatch == nil && (text.hasPrefix("智能编排") || text.hasPrefix("工具调用")) {
@@ -855,6 +869,12 @@ extension AppModel {
                 base = project
             }
             let at = creating != nil || (inChat && plan.clearFirst) ? 0 : blockStart
+            if max(playhead,blockStart) > 600,
+               plan.actions.contains(where:{ $0.preset == StudioActionEdit.placement.rawValue }),
+               latePlacement?.actions != plan.actions {
+                finish(latePlacementHelp,error:true)
+                return
+            }
             if routed || scope != nil {
                 for action in plan.actions where action.preset == "remove" {
                     let hits = base.layers.filter { $0.name == action.target }.count + base.bones.filter { $0.name == action.target }.count
@@ -1014,7 +1034,8 @@ extension AppModel {
         // editing a cue must not start playback on a previously silent device.
         let quietEdit = review.plan.actions.contains {
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
-                $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id
+                $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id ||
+                (review.at > 600 && StudioActionEdit.isPlacementState($0))
         }
         scrub(to: quietEdit ? review.initialTime : min(review.at,result.duration))
         if review.wasPlaying || (review.inChat && !quietEdit) { play() }

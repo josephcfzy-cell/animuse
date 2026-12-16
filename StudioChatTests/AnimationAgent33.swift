@@ -184,6 +184,23 @@ private final class Agent33Transport: URLProtocol {
     }
 }
 
+/// A generic planning model tries to use the old conversational block start
+/// (an early time) to request a placement mode that is not allowed late.
+private final class LatePlacementPlanner440: URLProtocol {
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let plan = #"{"actions":[{"preset":"instance_action","target":"晚段","shape":"weight","value":0.2}],"clearFirst":false}"#
+        guard let url = request.url, url.host == "example.invalid",
+              let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:nil),
+              let data = try? JSONSerialization.data(withJSONObject:["choices":[["message":["content":plan]]]])
+        else { client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return }
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:data); client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 extension StudioChatTests {
     /// Replay the verified, paginated fixture through sendChat, intercepting
     /// only provider I/O. A valid draft remains inert until local approval.
@@ -887,6 +904,7 @@ extension StudioChatTests {
 
     @MainActor static func animationAgent33() async throws {
         try await lateSource439()
+        try await latePlacement440()
         let totalBefore = total, failedBefore = failures.count
         var baseline = Project(name:"Agent 原生控制")
         baseline.canvasWidth = 160; baseline.canvasHeight = 120
@@ -4362,6 +4380,211 @@ extension StudioChatTests {
             vm.undo(); check(vm.project == p,mode+" exact single undo")
         }
         if failures.count == failed { print("PASS action-source late playhead: \(total-begin) native, Chat, three Agent wires, private row readbacks, archive and copy checks") }
+    }
+
+    @MainActor static func latePlacement440() async throws {
+        let begin = total, failed = failures.count
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        var p = Project(name:"长片引用状态")
+        p.duration = 720; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 180
+        var arm = Bone(name:"左臂",head:Vec2(50,60),length:52)
+        arm.anim.rotation.setKey(time:0,value:0,easing:.linear)
+        arm.anim.rotation.setKey(time:1,value:40,easing:.linear)
+        arm.anim.rotation.setKey(time:2,value:10,easing:.linear)
+        p.bones = [arm]
+        let clip = try ActionLibrary.capture(p,name:"摇摆",from:0,to:1)
+        var other = p
+        other.bones[0].anim.rotation.setKey(time:0,value:-30,easing:.linear)
+        other.bones[0].anim.rotation.setKey(time:1,value:-10,easing:.linear)
+        let alternative = try ActionLibrary.capture(other,name:"潜行",from:0,to:1)
+        try p.storeAction(clip); try p.storeAction(alternative)
+        try p.linkAction(clipID:clip.id,name:"早段",start:3,duration:1)
+        try p.linkAction(clipID:clip.id,name:"铺底",start:601,duration:3)
+        let lateID = try p.linkAction(clipID:clip.id,name:"晚段",start:601.125,duration:1.5,weight:0.75,repeats:3)
+        p.actionInstances?[2].cycle = .init(mode:.pingPong,rate:1.3,phase:0.44,reverse:true)
+        p.actionInstances?[2].timing = .init(original:1.5,edited:1.5,
+            clock:EditorialClock(steps:[.init(at:0.25,delta:0.125)]))
+        let endID = try p.linkAction(clipID:alternative.id,name:"结尾",start:605,duration:2,weight:0.8)
+        try p.setActionInstanceMuted(id:endID,muted:true)
+        let dropID = try p.linkAction(clipID:clip.id,name:"第三次",start:610,duration:1)
+        try ActionLibrary.copyKeys(clip,to:&p,at:612)
+        try ProjectFile.validate(p)
+        let late = p.actionInstanceList[2], end = p.actionInstanceList[3], drop = p.actionInstanceList[4]
+        let keyGoal = "动作引用 晚段 暂停", endGoal = "动作引用 结尾 恢复", dropGoal = "动作引用 第三次 移除"
+        let goal = [keyGoal,endGoal,dropGoal].joined(separator:"；")
+        guard let batch = StudioPhrases.plan(goal), batch.actions.count == 3 else {
+            check(false,"late placement setup"); return
+        }
+        let vm = AppModel(); vm.project = p; vm.scrub(to:601)
+        try vm.applyActionPlacement(.mute(lateID))
+        let paused = vm.project
+        try vm.applyActionPlacement(.mute(endID))
+        let resumed = vm.project
+        try vm.applyActionPlacement(.remove(dropID))
+        let expected = vm.project
+        check(expected.duration == p.duration && expected.actionList == p.actionList && expected.bones == p.bones &&
+              expected.actionInstanceList.map(\.id) == Array(p.actionInstanceList.dropLast()).map(\.id) &&
+              expected.actionInstanceList[2].cycle == late.cycle && expected.actionInstanceList[2].timing == late.timing,
+              "native late placement state leaves master, clip sources, relative order and cycle clocks unchanged")
+        check(vm.history.undoStack.count == 3 && !vm.isPlaying && vm.currentTime == 601,
+              "native exact mute/restore/remove are reversible, without transport changes")
+        vm.undo(); check(vm.project == resumed,"native remove undo keeps every paused/resumed state")
+        vm.undo(); check(vm.project == paused,"native resume undo keeps the loop clock")
+        vm.undo(); check(vm.project == p,"native undo restores full reel")
+        check(zip(batch.actions,[p,paused,resumed]).enumerated().allSatisfy { i,pair in
+            StudioActionEdit.verifiedPlacementChange(pair.0,before:pair.1,after:[paused,resumed,expected][i])
+        },"native data verification matches all three exact operations")
+        var dirty = paused; dirty.actionInstances?[0].muted = true
+        check(!StudioActionEdit.verifiedPlacementChange(batch.actions[0],before:p,after:dirty),
+              "same-source sibling is not part of the edit")
+        dirty = paused; dirty.actionInstances?[2].duration += 0.25
+        check(!StudioActionEdit.verifiedPlacementChange(batch.actions[0],before:p,after:dirty),
+              "placement clock and source identity cannot drift")
+        dirty = expected; dirty.actions?.removeAll(where:{ $0.id == clip.id })
+        check(!StudioActionEdit.verifiedPlacementChange(batch.actions[2],before:resumed,after:dirty),
+              "removing the source is not removing its one placement")
+        for clock in [0.0,599.999,600,600.001,601,720] {
+            let prepared = await PreparedPlan.prepareForEditor(batch,project:p,at:clock)
+            let review = StudioReview(prepared,original:p,epoch:UUID(),revision:0,request:goal,at:clock,inChat:true,wasPlaying:false)
+            check(review?.proposed == expected && review?.initialTime == 610.5,
+                  "fixed placement interval independent of playhead \(clock): \(prepared.report.items.map(\.status))")
+        }
+        for clock in [720.1,3600.1] {
+            check(PreparedPlan(batch,project:p,at:clock).editedProject == nil,"late placement gate refuses clock \(clock) beyond current reel")
+        }
+        for clause in ["动作引用 晚段 权重 0.2","动作引用 晚段 上移","动作引用 晚段 重复 2",
+                       "动作引用 晚段 区间 610秒到611秒","动作引用 晚段 独立为 私用","动作引用 不存在 暂停",
+                       "动作引用 结尾 暂停", "第2秒引用动作 摇摆 为 再来，持续1秒"] {
+            guard let notAllowed = StudioPhrases.plan(clause), !notAllowed.actions.isEmpty else {
+                check(false,"refusal fixture parses \(clause)"); continue
+            }
+            check(PreparedPlan(notAllowed,project:p,at:601).editedProject == nil,"late edit refuses \(clause)")
+        }
+        var beyond = p; beyond.actionInstances?[2].duration = 180
+        check(PreparedPlan(batch,project:beyond,at:601).editedProject == nil,"already out-of-reel placement cannot be edited by this route")
+        var mixed = batch
+        mixed.actions.append(try PlanParser.parse(#"[{"preset":"camera_move","duration":1,"moveX":20,"moveY":0,"size":1}]"#).actions[0])
+        check(PreparedPlan(mixed,project:p,at:601).editedProject == nil,"ordinary motion still can't commit late with a valid edit prefix")
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        func address(_ item:ActionInstance, source:UUID? = nil, stop:Double? = nil) -> String {
+            "\(item.id.uuidString):\((source ?? item.clipID).uuidString):\(String(item.start.bitPattern,radix:16)):\(String((stop ?? item.end).bitPattern,radix:16))"
+        }
+        func read(_ target:String,_ address:String = "") -> Step {
+            ("inspect_action_placement",["target":target,"address":address])
+        }
+        func write(_ name:String,_ mode:String) -> Step {
+            ("apply_edit",["action_json":"{\"preset\":\"instance_action\",\"target\":\"\(name)\",\"shape\":\"\(mode)\"}"])
+        }
+        let mute = write("晚段","mute"), unmute = write("结尾","unmute"), remove = write("第三次","remove")
+        let finish:Step = ("finish_task",["outcome":"complete","note":"按原地址核对三处动作引用"])
+        let script:[Step] = [scene,("describe_tool",["id":"instance_action","page":1]),read("早段"),mute,
+            read("晚段"),write("结尾","mute"),mute,read("晚段",address(late,source:alternative.id)),scene,
+            read("结尾"),unmute,read("晚段",address(late)),read("结尾"),unmute,read("结尾",address(end)),finish,
+            read("第三次"),remove,scene,read("第三次",address(drop,stop:drop.end.nextUp)),finish,read("第三次",address(drop)),finish]
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:scratch); Agent33Transport.state = nil }
+        func angle(_ project:Project,_ time:Double) -> Double {
+            Pose(project:project,time:time).boneWorldAngle(arm)*Angle.rad2deg
+        }
+        let changedTimes = [601.5,606.0,610.5]
+        let unchangedTimes = [3.5,600.5,late.start.nextDown.nextDown,late.end.nextUp.nextUp,
+                              604.5,608.0,drop.end.nextUp.nextUp,612.5,719.0]
+        for mode in ["Chat","completions","messages","responses"] {
+            let model = AppModel(); model.project = p; model.scrub(to:601); model.plannerKind = .cloud
+            if mode == "Chat" {
+                model.cloudAPIKey = Agent33Transport.key
+                model.cloudBaseURL = "https://example.invalid/v1"
+                model.lastPlanStart = 14; model.lastPlanEnd = 15
+                await model.sendChat(goal)
+                check(model.lookupCount == 0, "bare literal bypasses configured cloud model selection")
+            } else {
+                model.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                model.cloudAPIKey = Agent33Transport.key; model.cloudModel = "fixture-agent-33"
+                model.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                model.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(model.project == p && !model.history.canUndo &&
+                          model.pendingStudioReview == nil && model.exportRequests.isEmpty,mode+" late placement staging stays private")
+                },expectedGoal:goal,reviewScript:script)
+                await model.sendChat("Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == script.count-1 && Agent33Transport.state?.errors.isEmpty == true else {
+                    check(false,mode+" late placement script \(trace.count): \(Agent33Transport.state?.errors ?? []) \(model.chatMessages.map(\.text))"); continue
+                }
+                let rejected = trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset)
+                check(rejected == [2,3,5,7,9,10,15,19,20],mode+" rejects wrong source, target, boundary, missing witness and incomplete request: \(rejected)")
+                for (before,writeIndex,after,item) in [(4,6,11,late),(12,13,14,end),(16,17,21,drop)] {
+                    let prior = trace[before], found = trace[after]
+                    let witness = trace[writeIndex]["verify_with_inspect_action_placement"] as? Object
+                    check(prior["exists"] as? Bool == true && prior["after_edit"] as? Bool == false &&
+                          found["after_edit"] as? Bool == true && witness?["target"] as? String == item.name &&
+                          witness?["address"] as? String == address(item) && prior["address"] as? String == address(item) &&
+                          found["address"] as? String == address(item) && found["placement_id"] as? String == item.id.uuidString &&
+                          found["source_id"] as? String == item.clipID.uuidString && found["start"] as? Double == item.start &&
+                          found["end"] as? Double == item.end && found["project_duration"] as? Double == 720,
+                          mode+" identical source and chronological address for "+item.name)
+                }
+                check(trace[11]["muted"] as? Bool == true && trace[11]["cycle"] as? String == "pingPong" &&
+                      trace[14]["muted"] as? Bool == false && trace[21]["exists"] as? Bool == false &&
+                      trace[21]["source_uses"] as? Int == 3,
+                      mode+" exact on/off state, loop unchanged, removed target with source and three other uses surviving")
+            }
+            guard let review = model.pendingStudioReview, review.proposed == expected,
+                  model.project == p, !model.history.canUndo else {
+                check(false,mode+" exact late placement review absent \(model.chatMessages.map(\.text))"); continue
+            }
+            check(review.at == 601 && review.initialTime == 610.5,
+                  mode+" actual playhead, not old task time; removal previews its own placement")
+            model.finishStudioReview(review,apply:true)
+            check(model.project == expected && model.history.undoStack.count == 1 && model.exportRequests.isEmpty &&
+                  !model.isPlaying,mode+" one approved edit and no playback side effect")
+            let pack = scratch.appendingPathComponent(mode+".animuse-pack")
+            try ProjectPack.save(model.project,audioURL:nil,to:pack)
+            let saved = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(saved == expected,mode+" saved, reopened and compared as a complete project")
+            for t in changedTimes {
+                check(abs(angle(saved,t)-angle(p,t))>0.01,mode+" intended overlapped/held pose changes at \(t)")
+            }
+            for t in unchangedTimes {
+                check(nearly(angle(saved,t),angle(p,t)),mode+" unchanged sibling, mainline, loop boundary or independent copy at \(t)")
+            }
+            let windows = [late,end,drop]
+            let sampled = (0...336).map { 599.5+Double($0)/24 }
+            let outside = sampled.filter { t in windows.allSatisfy { t.nextUp < $0.start || t > $0.end.nextUp } }
+            check(outside.count > 200 && outside.allSatisfy { nearly(angle(saved,$0),angle(p,$0)) },
+                  mode+" no animation change on any of \(outside.count) sampled frames outside edited intervals")
+            model.undo(); check(model.project == p && model.currentTime == 601,mode+" exact one undo returns timing and state")
+        }
+
+        let stale = AppModel(); stale.project = p; stale.scrub(to:601)
+        await stale.sendChat(dropGoal)
+        if let review = stale.pendingStudioReview {
+            stale.mutate(label:"修改名称") { $0.name = "改过名称" }; let newer = stale.project
+            stale.finishStudioReview(review,apply:true)
+            check(stale.project == newer && stale.history.undoStack.count == 1,"stale review cannot remove live placement")
+        } else { check(false,"stale placement review fixture") }
+        let blocked = AppModel(); blocked.project = p; blocked.scrub(to:601)
+        blocked.plannerKind = .cloud; blocked.cloudAPIKey = Agent33Transport.key
+        await blocked.sendChat(keyGoal+"；动作引用 结尾 权重 0.5")
+        check(blocked.project == p && blocked.pendingStudioReview == nil && !blocked.history.canUndo && blocked.lookupCount == 0,
+              "partially supported literal batch refuses without touching native canvas")
+        let hijack = AppModel(); hijack.project = p; hijack.scrub(to:601)
+        hijack.lastPlanStart = 14; hijack.plannerKind = .cloud; hijack.cloudAPIKey = Agent33Transport.key
+        hijack.cloudBaseURL = "https://example.invalid/v1"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LatePlacementPlanner440.self]
+        let session = URLSession(configuration:config); defer { session.invalidateAndCancel() }
+        hijack.taskTestPlanner = CloudPlanner(baseURL:hijack.cloudBaseURL,apiKey:hijack.cloudAPIKey,
+                                             model:"fixture-planner-440",provider:.openAI,session:session)
+        await hijack.sendChat("评估晚段的表演")
+        check(hijack.lookupCount == 1 && hijack.project == p && hijack.pendingStudioReview == nil && !hijack.history.canUndo &&
+              hijack.chatMessages.last?.text.contains("超过 600 秒") == true,
+              "provider cannot widen the action family by addressing the old early chat block")
+        if failures.count == failed {
+            print("PASS action-placement late playhead: \(total-begin) native, Chat, three Agent wires, scoped clock, pose, approval and reopen checks")
+        }
     }
 }
 #endif

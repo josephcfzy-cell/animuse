@@ -328,6 +328,23 @@ def visibility_payload(original, label):
     return out,key
 
 
+def verify_action_endpoint(work, root):
+    source = root / "Kusi.moho"
+    assert sha256(source.read_bytes()).hexdigest() == DOCUMENTS[source.name][1]
+    unchanged = raw(source)
+    key = ("layers",0,"skeleton","bones",27,"anim_pos","actions",0,"pose","val",1,"x")
+    a,b = scalar_span(unchanged,key)
+    assert unchanged[a:b] == "0.136507"
+    retouched = unchanged[:a]+"0.176507"+unchanged[b:]
+    assert raw(work/"Private-Moho-ActionEndpoint-Kusi.moho",True) == retouched
+    assert raw(work/"Private-Moho-ActionEndpoint-Restored.moho",True) == unchanged
+    for mode in ("Chat","completions","messages","responses"):
+        candidate = work/f"Private-Moho-ActionEndpoint-{mode}.moho"
+        if candidate.is_file():
+            assert raw(candidate,True) == retouched
+    print("PASS official Kusi ordinary sparse clip: one exact native endpoint number, preserved setup and source action metadata, inverse exact")
+
+
 def verify_smart_position(work, root):
     source = root / "combi.moho"
     assert sha256(source.read_bytes()).hexdigest() == DOCUMENTS[source.name][1]
@@ -476,6 +493,7 @@ def verify(work):
     verify_fill_animation(work,Path(root))
     verify_ink_edges(work,Path(root))
     verify_smart_position(work,Path(root))
+    verify_action_endpoint(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]

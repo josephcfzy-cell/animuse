@@ -1743,6 +1743,11 @@ extension Project {
         self = draft
     }
 
+    mutating func setActionInstanceMuted(id: UUID, muted: Bool) throws {
+        guard let i = actionInstanceList.firstIndex(where: { $0.id == id }) else { throw ActionInstanceError.missing }
+        actionInstances?[i].muted = muted
+    }
+
     mutating func removeActionInstance(id: UUID) throws {
         guard let i = actionInstanceList.firstIndex(where: { $0.id == id }) else { throw ActionInstanceError.missing }
         actionInstances?.remove(at: i)

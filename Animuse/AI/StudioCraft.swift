@@ -18,6 +18,12 @@ protocol StudioOperation {
 extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
+    static func supportsLongReel(_ action:ActionSpec) -> Bool {
+        // A late edit may only change the on/off state, or remove one
+        // existing local reference. Do not whitelist the entire operation:
+        // it also has modes that change the clock, blend order or source.
+        StudioActionEdit.isPlacementState(action) || supportsLongReel(action.preset)
+    }
     static func supportsLongReel(_ id:String) -> Bool {
         // A stored Action key/track is addressed in local source time; it
         // cannot add a placement, retime the master, or extend the reel.

@@ -20,7 +20,7 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
         case .track:
             return "target source clip, side bone|layer, text exact object, switchTo scalar track, or switchIndex for a drawing or cel (mute/unmute only, lower action or mainline becomes visible). shape mute|unmute|none|smooth|oscillate|bounce (value decay 0..1)|noise (value amplitude, from integer seed). All uses change."
         case .placement:
-            return "target exact placement. shape isolate + text NEW source (fork just this use), mute|unmute|up|down|remove, weight + value 0..1, repeat + value integer 1..64, range + from,to absolute seconds. Does not rewrite authored mainline keys."
+            return "target exact placement. shape isolate + text NEW source (fork just this use), mute|unmute|up|down|remove, weight + value 0..1, repeat + value integer 1..64, range + from,to absolute seconds. Past 600 s only literal 动作引用 NAME 暂停|恢复|移除 on an existing in-reel placement; inspect_action_placement before and after. Does not rewrite authored mainline keys."
         case .retarget:
             return "target existing local action, text NEW name, shape bone|layer, switchTo old subtree root, hint new root. For renamed branches or Switch drawings use shape boneMap|layerMap, switchTo and hint parallel comma lists: root followed by unique descendant names, e.g. 原嘴,张口,闭口 to 侧嘴,大喊,抿唇. side proportional|absolute. Only matching hierarchy and type; other tracks keep targets. No file access."
         }
@@ -244,6 +244,31 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
         return expected == after
     }
 
+    static func isPlacementState(_ a:ActionSpec) -> Bool {
+        a.preset == placement.rawValue && ["mute","unmute","remove"].contains(a.shape)
+    }
+
+    /// Only an existing ordinary local reference inside the document may
+    /// be addressed. Linked scene playback and the source clip are read-only.
+    static func placedAction(_ a:ActionSpec,in p:Project) throws -> (ActionInstance,ActionClip) {
+        guard isPlacementState(a), placement.valid(a) else { throw ActionInstanceError.invalid }
+        let item = try unique(p.actionInstanceList,a.target) { $0.name }
+        guard item.validTiming, item.end <= p.duration,
+              let clip = p.actionList.first(where:{ $0.id == item.clipID }) else { throw ActionInstanceError.invalidRange }
+        return (item,clip)
+    }
+
+    static func verifiedPlacementChange(_ a:ActionSpec,before:Project,after:Project) -> Bool {
+        guard let (item,_) = try? placedAction(a,in:before) else { return false }
+        var expected = before
+        if a.shape == "remove" {
+            guard (try? expected.removeActionInstance(id:item.id)) != nil else { return false }
+        } else {
+            guard (try? expected.setActionInstanceMuted(id:item.id,muted:a.shape == "mute")) != nil else { return false }
+        }
+        return expected != before && expected == after
+    }
+
     private func placementEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
         var item = try Self.unique(p.actionInstanceList,a.target) { $0.name }
         guard let i = p.actionInstanceList.firstIndex(where: { $0.id == item.id }) else { throw ActionInstanceError.missing }
@@ -259,7 +284,7 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
             p.actionInstances?.swapAt(i,j)
             return "混合顺序 \(i+1) → \(j+1)"
         case "mute","unmute":
-            p.actionInstances?[i].muted = a.shape == "mute"
+            try p.setActionInstanceMuted(id:item.id,muted:a.shape == "mute")
             return a.shape == "mute" ? "仅暂停此处引用" : "恢复此处引用"
         case "weight": item.weight = a.value; detail = "权重 \(a.value)"
         case "repeat":
@@ -294,7 +319,12 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
             let summary: String
             switch self {
             case .key,.track: summary = try sourceEdit(a,in:&next)
-            case .placement: summary = try placementEdit(a,in:&next)
+            case .placement:
+                if t > 600 {
+                    guard t <= min(3600,p.duration) else { throw ActionInstanceError.invalidRange }
+                    _ = try Self.placedAction(a,in:p)
+                }
+                summary = try placementEdit(a,in:&next)
             case .retarget: summary = try retarget(a,in:&next)
             }
             guard next != p else { return (t,"bad unchanged edit") }

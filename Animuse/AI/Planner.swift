@@ -426,7 +426,7 @@ public enum ActionApplier {
             // legacy motion gain clamp must not coerce e.g. spring gain 0.01
             // or cloth damping 4 into a different, apparently successful edit.
             let typedIntensity = StudioRegistry.byID[action.preset]?.requiredNumbers.contains(.intensity) == true
-            let limit = !StudioRegistry.supportsLongReel(action.preset) ? 600.0 : min(3600.0,project.duration)
+            let limit = !StudioRegistry.supportsLongReel(action) ? 600.0 : min(3600.0,project.duration)
             if StudioActions.instantPresets.contains(action.preset) || StudioActions.timedPresets.contains(action.preset),
                !((0...600).contains(action.start) && (0...60).contains(action.duration)
                  && action.intensity.isFinite && (typedIntensity || (0.1...3).contains(action.intensity))

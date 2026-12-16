@@ -39,7 +39,7 @@ struct StudioReview: Identifiable {
         guard prepared.effects.isEmpty, prepared.failure == nil, let candidate = prepared.editedProject,
               !prepared.report.items.isEmpty, prepared.report.items.count <= 8, (0...3600).contains(at),
               at <= 600 || (at <= original.duration && prepared.report.items.allSatisfy {
-                  $0.action.preset == StudioVisemeTake.id || StudioRegistry.supportsLongReel($0.action.preset)
+                  $0.action.preset == StudioVisemeTake.id || StudioRegistry.supportsLongReel($0.action)
               }),
               let reconciled = try? candidate.reconcilingLiveRigEdit(from:original,
                   detaching:PreparedPlan.rigDetachTargets(prepared.scene,in:original)),
@@ -189,6 +189,8 @@ struct StudioReview: Identifiable {
             return min(proposed.duration, max(0,item.action.moveX))
         }
         if let time = StudioActionEdit.preview(item.action,in:proposed) { return time }
+        if item.action.preset == StudioActionEdit.placement.rawValue, item.action.shape == "remove",
+           let time = StudioActionEdit.preview(item.action,in:original) { return time }
         if let time = StudioTimeline.previewTime(item.action,in:proposed) { return time }
         if let time = StudioSound.previewTime(item.action,in:proposed) { return time }
         if let time = StudioDynamics.previewTime(item.action,in:proposed) { return time }

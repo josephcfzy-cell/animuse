@@ -53,6 +53,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try mohoFillAnimationChecks(root)
     try mohoInkEdgeChecks(root)
     try mohoSmartPositionChecks(root)
+    try mohoSparseEndpointChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -1369,4 +1370,74 @@ func mohoSmartPositionChecks(_ root:URL) throws {
         check((try? MohoOverlay.preview(q,original:mutant)) == nil,"reject unproved native action data \(gate)")
     }
     print("PASS official combi opposite signed XY source stops, untouched complementary channel, exact inverse and eight refused mutations")
+}
+
+func mohoSparseEndpointChecks(_ root:URL) throws {
+    let source = root.appendingPathComponent("Kusi.moho")
+    let bytes = try MohoExchange.readSource(source)
+    let original = try MohoExchange.load(source).project
+    let owner = original.bones.first(where:{ $0.name == "B28" })!
+    let clip = original.actionList.first(where:{ $0.name == "B28" })!
+    let row = TimelineChannel.bone(owner.id,.x)
+    let prior = clip.bones[owner.id]!.x, end = prior.keys[1]
+    check(prior.keys.count == 2 && prior.keys[0].time == 0 && end.time == original.frameClock.seconds(95))
+    var edited = original
+    try edited.retouchSparseMohoAction(clip.id,row:row,at:end.time,value:end.value+21.6)
+    let amended = edited.actionList.first(where:{ $0.id == clip.id })!.bones[owner.id]!
+    check(amended.x.defaultValue == prior.defaultValue && amended.x.keys[1].value == end.value+21.6 &&
+          abs(amended.x.keys[0].value-prior.keys[0].value-21.6/96) < 1e-8)
+    check(original.bones == edited.bones && original.layers == edited.layers && amended.y == clip.bones[owner.id]!.y)
+    let proof = try MohoOverlay.preview(edited,original:source)
+    check(proof.receipt.changedValues == 1 && proof.receipt.originalJSONBytes == 997252 &&
+          proof.receipt.preservedJSONBytes == 997244)
+    let output = work.appendingPathComponent("Private-Moho-ActionEndpoint-Kusi.moho")
+    try proof.output.bytes.write(to:output)
+    var reopened = try MohoExchange.load(output).project
+    let id = reopened.bones.first(where:{ $0.name == "B28" })!.id,
+        restored = reopened.actionList.first(where:{ $0.name == "B28" })!
+    let track = restored.bones[id]!.x
+    for f in 0..<96 {
+        let t = original.frameClock.seconds(f)
+        check(abs(track.value(at:t)-amended.x.value(at:t)) < 1e-8 &&
+              abs(track.value(at:t)-prior.value(at:t)-21.6*Double(f+1)/96) < 1e-8,
+              "derived source frame and original 96-frame linear law")
+    }
+    try reopened.retouchSparseMohoAction(restored.id,row:.bone(id,.x),at:end.time,value:end.value)
+    let reverse = try MohoOverlay.preview(reopened,original:output)
+    let restoredBytes = try MohoExchange.prepared(reverse.output.bytes).0
+    let originalBytes = try MohoExchange.prepared(bytes).0
+    check(restoredBytes == originalBytes)
+    try reverse.output.bytes.write(to:work.appendingPathComponent("Private-Moho-ActionEndpoint-Restored.moho"))
+    var wrong = original, stroke = end
+    stroke.value += 21.6
+    try wrong.editActionTrack(clip.id,row:row,edit:.change(stroke))
+    check((try? MohoOverlay.preview(wrong,original:source)) == nil,"generic endpoint edit does not silently change a first visible frame")
+    for mode in ["ref","ease","first"] {
+        typealias Raw = [String:Any]
+        var doc = try MohoExchange.prepared(bytes).1
+        var layers = doc["layers"] as! [Raw], rig = layers[0]["skeleton"] as! Raw, bones = rig["bones"] as! [Raw]
+        var pos = bones[27]["anim_pos"] as! Raw, actions = pos["actions"] as! [Raw], data = actions[0]["pose"] as! Raw
+        switch mode {
+        case "ref": data["ref"] = true
+        case "ease":
+            var interp = data["interp"] as! [Raw]; interp[1]["im"] = 2; data["interp"] = interp
+        default:
+            var values = data["val"] as! [Raw]
+            let a = values[0], b = values[1]
+            let x = a["x"] as! Double, y = a["y"] as! Double
+            values.insert(["x":x+((b["x"] as! Double)-x)/96,"y":y+((b["y"] as! Double)-y)/96],at:1)
+            data["when"] = [0,1,96]; data["val"] = values
+            var interp = data["interp"] as! [Raw]; interp.insert(interp[0],at:1); data["interp"] = interp
+        }
+        actions[0]["pose"] = data; pos["actions"] = actions; bones[27]["anim_pos"] = pos
+        rig["bones"] = bones; layers[0]["skeleton"] = rig; doc["layers"] = layers
+        let mutant = work.appendingPathComponent(UUID().uuidString+".mohoproj")
+        try JSONSerialization.data(withJSONObject:doc).write(to:mutant)
+        defer { try? FileManager.default.removeItem(at:mutant) }
+        var draft = try MohoExchange.load(mutant).project
+        let b = draft.bones.first(where:{ $0.name == "B28" })!, c = draft.actionList.first(where:{ $0.name == "B28" })!
+        try draft.retouchSparseMohoAction(c.id,row:.bone(b.id,.x),at:end.time,value:end.value+21.6)
+        check((try? MohoOverlay.preview(draft,original:mutant)) == nil,"refuse source mutation \(mode)")
+    }
+    print("PASS actual Kusi sparse ordinary action: 96 source-frame comparisons, four refusals, exact inverse")
 }

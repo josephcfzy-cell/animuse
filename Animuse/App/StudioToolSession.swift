@@ -705,6 +705,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
         schema("inspect_action_source","For explicit 动作源键/动作源轨 inspect the requested stored clip row before and after editing. Use clip name, kind bone|layer, object target, channel, and clip-local time in seconds (0 for a track; destination after a move). Not the mainline or an evaluated pose.",
                ["clip":["type":"string"],"kind":["type":"string","enum":["bone","layer"]],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"]]),
+        schema("inspect_action_placement","For an explicit late 动作引用 NAME 暂停|恢复|移除, read only that placement. Start with address empty; read again with the exact address from its apply_edit receipt. Reports placement and source IDs, fixed absolute interval and present/muted state; never edits clips.",
+               ["target":["type":"string"],"address":["type":"string"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity, switchIndex, or held visibility), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -775,6 +777,7 @@ enum AnimationAgent {
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     For exact 动作源键/动作源轨 use inspect_action_source before each source_key/source_track, then repeat it with verify_with_inspect_action_source. The clip clock starts at zero even past 600 seconds on the reel. Track noise seed is not a time. Do not substitute a placement or mainline edit.
+    Past 600 seconds for exact 动作引用 NAME 暂停|恢复|移除, inspect_action_placement with an empty address before each instance_action, then repeat using verify_with_inspect_action_placement. Its address includes placement and source IDs and the fixed absolute interval. Removal keeps the source and other uses; never substitute a source edit, range, reordering or isolation.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For exact 时间块 visibility keys, apply only the stated layer, operation and frame in order. Read the returned verify_with_inspect_track (layer visibility) before the next edit or finish; the saved eye, opacity and ancestor visibility are independent.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
@@ -1055,6 +1058,55 @@ enum AnimationAgent {
             return output
         }
 
+        private var claimsLatePlacements:Bool { at > 600 && goal.hasPrefix("动作引用") }
+        private var literalLatePlacements:PlanSpec? {
+            guard claimsLatePlacements, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  !exact.actions.isEmpty, exact.actions.allSatisfy(StudioActionEdit.isPlacementState) else { return nil }
+            return exact
+        }
+
+        // Pass the exact seconds through the wire without decimal rounding.
+        // The data-only address binds the placement UUID and source UUID too.
+        private static func placementAddress(_ item:ActionInstance) -> String {
+            [item.id.uuidString,item.clipID.uuidString,String(item.start.bitPattern,radix:16),
+             String(item.end.bitPattern,radix:16)].joined(separator:":")
+        }
+
+        private func inspectActionPlacement(_ args:Object) -> Object {
+            let invalid = error("Read only this exact requested placement and its witnessed source and absolute interval.")
+            let after = !plan.actions.isEmpty && !offered.contains("placement-checked:\(plan.actions.count)")
+            let step = plan.actions.count - (after ? 1 : 0)
+            guard let literal = literalLatePlacements, literal.actions.indices.contains(step),
+                  literal.actions.starts(with:plan.actions), Set(args.keys) == ["target","address"] else { return invalid }
+            let action = literal.actions[step]
+            guard args["target"] as? String == action.target, AnimationAgent.safeLabel(action.target,keys:keys) != nil,
+                  let (initial,source) = try? StudioActionEdit.placedAction(action,in:original),
+                  draft.duration == original.duration, draft.actionList.first(where:{ $0.id == source.id }) == source else { return invalid }
+            let address = Self.placementAddress(initial)
+            guard args["address"] as? String == (after ? address : "") else { return invalid }
+            let index = draft.actionInstanceList.firstIndex(where:{ $0.id == initial.id })
+            let found = index.map { draft.actionInstanceList[$0] }
+            if after && action.shape == "remove" {
+                guard found == nil, !draft.actionInstanceList.contains(where:{
+                    $0.name.caseInsensitiveCompare(action.target) == .orderedSame
+                }) else { return invalid }
+            } else {
+                guard let (item,_) = try? StudioActionEdit.placedAction(action,in:draft), found == item,
+                      Self.placementAddress(item) == address, !after || item.muted == (action.shape == "mute") else { return invalid }
+            }
+            var output:Object = ["ok":true,"step":step+1,"after_edit":after,"address":address,
+                "placement_id":initial.id.uuidString,"source_id":source.id.uuidString,
+                "start":initial.start,"end":initial.end,"source_duration":source.duration,
+                "source_uses":draft.actionInstanceList.filter({ $0.clipID == source.id }).count,
+                "exists":found != nil,"project_duration":draft.duration]
+            if let item = found, let index {
+                output["muted"] = item.muted; output["slot"] = index+1
+                output["weight"] = item.weight; output["repeats"] = item.repeats
+                output["cycle"] = item.cycle?.mode.rawValue ?? "repeats"
+            }
+            return output
+        }
+
         private static func solidFillKey(_ a:ActionSpec) -> Bool {
             a.preset == StudioPerformance.shapeFill.rawValue && a.shape == "key"
         }
@@ -1199,6 +1251,10 @@ enum AnimationAgent {
                     let tag = output["after_edit"] as? Bool == true ? "source-checked:" : "source-before:"
                     offered.insert(tag+String(step))
                 }
+                if call.name == "inspect_action_placement", let step = output["step"] as? Int {
+                    let tag = output["after_edit"] as? Bool == true ? "placement-checked:" : "placement-before:"
+                    offered.insert(tag+String(step))
+                }
                 if call.name == "inspect_mask_stack", plan.actions.isEmpty,
                    output["time"] as? Double == at, output["inherited_or_routed"] as? Bool == false,
                    let layer = output["layer"] as? String, let p = output["page"] as? Int {
@@ -1303,6 +1359,7 @@ enum AnimationAgent {
                 }
                 checkedAfterEdit = (plan.actions.isEmpty || literalSources == nil ||
                     offered.contains("source-checked:\(plan.actions.count)")) &&
+                    (plan.actions.isEmpty || literalLatePlacements == nil || offered.contains("placement-checked:\(plan.actions.count)")) &&
                     unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty && unreadVisibility.isEmpty &&
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
                         verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
@@ -1779,6 +1836,7 @@ enum AnimationAgent {
             let a = call.arguments
             switch call.name {
             case "inspect_action_source": return inspectActionSource(a)
+            case "inspect_action_placement": return inspectActionPlacement(a)
             case "inspect_project":
                 guard Set(a.keys) == Set(["kind","page"]),let p = page(a), let kind = a["kind"] as? String else { return error("Invalid inspection.") }
                 if kind == "scene" {
@@ -2808,7 +2866,7 @@ enum AnimationAgent {
                         "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioDynamics.claimsMaskRevision(goal),
+                      !StudioDynamics.claimsMaskRevision(goal), !claimsLatePlacements,
                       !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
@@ -2821,7 +2879,7 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioDynamics.claimsMaskRevision(goal),
+                      !StudioDynamics.claimsMaskRevision(goal), !claimsLatePlacements,
                       !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterLift.claims(goal), !StudioMasterInsertSpan.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
@@ -2867,6 +2925,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsLatePlacements || literalLatePlacements?.actions == plan.actions else {
+                        return error("Finish and verify every requested action placement in order.")
+                    }
                     guard literalSources.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and verify every requested action source row in order.")
                     }
@@ -3013,7 +3074,15 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if literalSources != nil || (at > 600 && StudioActionEdit.isSource(id)) {
+            if claimsLatePlacements || (at > 600 && id == StudioActionEdit.placement.rawValue) {
+                guard let literal = literalLatePlacements, plan.actions.isEmpty || checkedAfterEdit,
+                      literal.actions.starts(with:plan.actions + parsed.actions),
+                      offered.contains("placement-before:\(plan.actions.count+1)"),
+                      StudioBridge.allowed(literal),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
+                else { return nil }
+                checked = parsed
+            } else if literalSources != nil || (at > 600 && StudioActionEdit.isSource(id)) {
                 guard let literal = literalSources, plan.actions.isEmpty || checkedAfterEdit,
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       offered.contains("source-before:\(plan.actions.count+1)"),
@@ -3122,6 +3191,17 @@ enum AnimationAgent {
                     rejectedID = id
                     return error("The stored source edit was not isolated to the requested clip row.")
                 }
+            }
+            var placementVerification: Object?
+            if at > 600, id == StudioActionEdit.placement.rawValue {
+                let a = requested.actions[0]
+                guard prepared.scene.actions == requested.actions,
+                      let (item,_) = try? StudioActionEdit.placedAction(a,in:draft),
+                      StudioActionEdit.verifiedPlacementChange(a,before:draft,after:result) else {
+                    rejectedID = id
+                    return error("The edit affected more than this exact placement state or its removal.")
+                }
+                placementVerification = ["target":a.target,"address":Self.placementAddress(item)]
             }
             var keyReceipt: Object?
             if Self.visibilityEdit(requested.actions[0]) {
@@ -3336,6 +3416,7 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_action_source"] = ["clip":action.target,"kind":action.side,
                     "target":action.text,"channel":action.switchTo,"time":Self.sourceTime(action,after:true)] as Object
             }
+            if let placementVerification { receipt["verify_with_inspect_action_placement"] = placementVerification }
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
@@ -3488,11 +3569,13 @@ extension AppModel {
         let requiresRigApproval = prepared.scene.actions.contains {
             StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
         }
-        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterLift.id,StudioMasterInsertSpan.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) }) {
+        let requiresPlacementApproval = at > 600 && prepared.scene.actions.contains(where:StudioActionEdit.isPlacementState)
+        if preview || requiresRigApproval || requiresPlacementApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterLift.id,StudioMasterInsertSpan.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) }) {
             return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
         }
         // Explicit Agent goals authorize other reversible current-document
-        // edits; creating a persistent live rig link always requires review.
+        // edits. Persistent live rig links and exact late placement state
+        // changes above still require the local, revision-bound review.
         finishStudioReview(review,apply:true)
         return nil // native controller already reported the actual result
     }
