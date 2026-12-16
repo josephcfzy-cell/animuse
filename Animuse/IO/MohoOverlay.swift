@@ -628,6 +628,7 @@ final class MohoOverlay {
         for i in before.bones.indices where before.bones[i] != after.bones[i] {
             try bone(i, old: &before.bones[i], new: after.bones[i])
         }
+        if before.actions != after.actions { try ordinarySourceActions(&before,after) }
         if before.camera != after.camera { try camera(&before.camera, after.camera, doc["animated_values"] as? Obj ?? [:]) }
         if before.markers != after.markers {
             try markers(after.markersList, doc["animated_values"] as? Obj ?? [:])
@@ -1823,6 +1824,73 @@ final class MohoOverlay {
         guard let n = x as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
               n.doubleValue.isFinite, abs(n.doubleValue) <= limit else { return nil }
         return n.doubleValue
+    }
+
+    /// The importer models a Smart Bone's own relative position row as an
+    /// ordinary editable action clip, not a live position dial. Write only
+    /// a linear existing endpoint in that exact source row. The native
+    /// driver, action setup, companion component and mainline stay intact.
+    private func ordinarySourceActions(_ base:inout Project,_ desired:Project) throws {
+        guard let before = base.actions, let after = desired.actions,
+              before.count == after.count else { throw Failure.dependency }
+        for (old,new) in zip(before,after) where old != new {
+            guard old.name == new.name, old.name.utf8.count <= 64, old.duration == new.duration,
+                  old.layers.isEmpty, new.layers.isEmpty, old.bones.count == 1, new.bones.count == 1,
+                  let (id,previous) = old.bones.first, let requested = new.bones[id],
+                  let index = p.bones.firstIndex(where:{ $0.id == id }), index < sourceBones.count else { throw Failure.dependency }
+            var mask = requested
+            mask.x = previous.x; mask.y = previous.y
+            guard mask == previous else { throw Failure.unsupported }
+            let (bone,path,driven) = sourceBones[index], rest = p.bones[index]
+            guard !driven, let title = bone["name"] as? String, title == rest.name, old.name == title,
+                  sourceBones.filter({ $0.0["name"] as? String == title }).count == 1,
+                  let position = bone["anim_pos"] as? Obj, let angle = bone["anim_angle"] as? Obj,
+                  let (slot,_,frames,pos) = try smartActionPair(position,name:title,kind:"Vec2"),
+                  let (_,dial,df,angles) = try smartActionPair(angle,name:title,kind:"Val"), df == frames,
+                  angles.allSatisfy({ Self.smartValue($0,limit:10_000) != nil }),
+                  let setup = pos[0] as? Obj, let last = pos[1] as? Obj,
+                  Set(setup.keys) == ["x","y"], Set(last.keys) == ["x","y"],
+                  [setup,last].allSatisfy({ $0.values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) })
+            else { throw Failure.dependency }
+            let rotation = try MohoReader.Series(dial,limit:10_000)
+            let deltaAngle = MohoReader.Dial(driver:id,rotation:rotation).angle(df[1])
+            guard (0.01...180).contains(abs(deltaAngle)) else { throw Failure.dependency }
+            let rootOffset = rest.parentID == nil ? Vec2(p.canvasWidth/2,unit) : .zero
+            let baseHead = rest.head-rootOffset
+            let firstVisible = 1, endTime = p.frameClock.seconds(frames[1]-firstVisible)
+            guard frames[1] > firstVisible, old.duration == endTime else { throw Failure.dependency }
+            for (axis,from,to,scale,head) in [("x",previous.x,requested.x,unit,baseHead.x),
+                                              ("y",previous.y,requested.y,-unit,baseHead.y)] where from != to {
+                guard from.keys.count == 2, to.keys.count == 2, from.keys[0].time == 0,
+                      from.keys[1].time == endTime, from.keys.allSatisfy({ $0.easing == .linear }),
+                      !from.isDiscrete, !from.isMuted, from.modifier == nil,
+                      let origin = Self.smartValue(setup[axis],limit:120),
+                      let endpoint = Self.smartValue(last[axis],limit:120),
+                      abs(from.defaultValue - (origin*scale-head)) <= 1e-8,
+                      abs(from.keys[1].value - (endpoint*scale-head)) <= 1e-8,
+                      abs(from.keys[0].value - ((origin+(endpoint-origin)/Double(frames[1]))*scale-head)) <= 1e-8
+                else { throw Failure.dependency }
+                var normal = to; normal.keys[0].value = from.keys[0].value; normal.keys[1].value = from.keys[1].value
+                guard normal == from else { throw Failure.unsupported }
+                let value = (((to.keys[1].value+head)/scale)*1e12).rounded()/1e12
+                guard value.isFinite, abs(value) <= 120, value != endpoint,
+                      abs(to.keys[0].value-((origin+(value-origin)/Double(frames[1]))*scale-head)) <= 1e-8
+                else { throw Failure.invalidTrack }
+                try splice.replace(path+["anim_pos","actions",String(slot),"pose","val","1",axis],value)
+                try reserve(2)
+                changes.append("动作「\(title)」 · 骨骼 \(index+1) · 源内末键 \(axis.uppercased())，设置帧及主轨不变")
+                checks.append { copy in
+                    guard let action = copy.actionList.first(where:{ $0.name == title }),
+                          let row = action.bones[copy.bones[index].id],
+                          action.duration == endTime else { throw Failure.verification }
+                    // No extra source key: the draft already resampled
+                    // the visible first frame from the immutable setup.
+                    try Self.verify([to],against:[axis == "x" ? row.x : row.y],
+                                    count:frames[1],clock:copy.frameClock)
+                }
+            }
+        }
+        base.actions = desired.actions
     }
 
     /// Retouch existing signed XY stops of an existing relative Smart
