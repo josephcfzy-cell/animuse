@@ -41,8 +41,8 @@ extension RigReferenceChecks {
         let history = vm.history.undoStack.count, revision = vm.revision
         rejects("copy cannot be addressed as source") { try edit(.offset(point:point,delta:delta),layer:aPanel) }
         rejects("shared point rig incompatible") { try edit(.offset(point:point,delta:delta),layer:f.arm) }
-        rejects("handles do not silently become anchors") {
-            try edit(.offset(point:PointRef(shape:1,command:1,role:.controlIn),delta:delta))
+        rejects("a line handle cannot silently become its anchor") {
+            try edit(.offset(point:PointRef(shape:1,command:2,role:.controlIn),delta:delta))
         }
         rejects("outside offset range") { try edit(.offset(point:point,delta:Vec2(4097,0))) }
         check(vm.project == before && vm.revision == revision && vm.history.undoStack.count == history,

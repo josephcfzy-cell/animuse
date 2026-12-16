@@ -3,7 +3,7 @@ import Foundation
 /// Local visual references materialize ordinary native layers. The renderer, undo
 /// stack and package exporter need no disk or network access to draw an instance.
 /// Only the library UI may choose or reopen a source. The planner gets no paths.
-enum LinkedScenes {
+extension LinkedScenes {
     enum Problem: LocalizedError {
         case selfLink, nested, noSource, noVisuals, sourceLayer, invalid, orphanMask
         case changed, targeted, overrides, limits, stale, dependencyChanged, placement
@@ -695,7 +695,6 @@ enum LinkedScenes {
 
 extension LinkedScenes {
     private static let localHost = "animuse-current-document"
-    typealias RigFailure = LinkedScene.LiveRigFailure
 
     static func isRigCandidate(_ layer:Layer, in p:Project) -> Bool {
         guard layer.kind == .group, layer.parentID == nil, !layer.childIDs.isEmpty else { return false }
@@ -860,104 +859,6 @@ extension LinkedScenes {
         case remove(UUID)
     }
 
-    struct RigPointAddress: Codable, Hashable {
-        enum Kind: String, Codable { case move, line, quad, cubic, close }
-        struct Knot: Codable, Hashable {
-            let kind: Kind
-            let endpoint: Vec2?
-            init(_ command: PathCommand) {
-                switch command {
-                case .move(let p): kind = .move; endpoint = p
-                case .line(let p): kind = .line; endpoint = p
-                case .quad(_, let p): kind = .quad; endpoint = p
-                case .cubic(_, _, let p): kind = .cubic; endpoint = p
-                case .close: kind = .close; endpoint = nil
-                }
-            }
-            var isSegment: Bool { kind != .move && kind != .close }
-        }
-        let contour: [Knot]
-        let anchor: Vec2
-
-        /// Match unchanging authored knots in sequence. Subdivision may add
-        /// segments between them, never remove/reorder the witness endpoints
-        /// or substitute a different subpath. Tangent-only edits are allowed.
-        func preservesContour(_ candidate: [Knot]) -> Bool {
-            var source = 0
-            for knot in candidate {
-                guard source < contour.count else { return false }
-                let expected = contour[source]
-                if knot == expected { source += 1 }
-                else if !knot.isSegment || !expected.isSegment || knot.kind != expected.kind { return false }
-            }
-            return source == contour.count
-        }
-
-        func match(_ candidate: [Knot]) -> Int? {
-            guard preservesContour(candidate) else { return nil }
-            var found: Int?
-            for (slot, knot) in candidate.enumerated() where knot.endpoint == anchor {
-                guard found == nil else { return nil }
-                found = slot
-            }
-            return found
-        }
-
-        var valid: Bool {
-            (2...128).contains(contour.count) && contour.first?.kind == .move &&
-                contour.filter { $0.endpoint == anchor }.count == 1 &&
-                contour.allSatisfy { knot in
-                    knot.kind == .close ? knot.endpoint == nil : knot.endpoint.map(VectorPointAnimation.valid) == true
-                }
-        }
-    }
-
-    static let liveRigPointRange = -4096.0...4096.0
-
-    private static func pointArt(_ layer:Layer) -> VectorArt? {
-        guard layer.kind == .vector, let art = layer.art, !art.isEmpty, art.shapes.count <= 64,
-              art.shapes.reduce(0,{ $0 + $1.commands.count }) <= 4096, !art.hasBucketRegions,
-              !layer.hasPointRig, !layer.hasCurvers, layer.warpCage == nil, layer.jointPatch == nil,
-              layer.stageLane == nil, layer.pinOverlayCount == nil, layer.pointAnimation?.clothLayout == nil,
-              layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1)
-        else { return nil }
-        return art
-    }
-
-    private static func pointContour(_ shape:VectorShape) -> [RigPointAddress.Knot] {
-        guard shape.pointJunctions == nil, shape.hiddenAnchors == nil,
-              (2...256).contains(shape.commands.count) else { return [] }
-        return shape.commands.map(RigPointAddress.Knot.init)
-    }
-
-    private static func resolveRigPoint(_ address:RigPointAddress, contours:[[RigPointAddress.Knot]]) -> PointRef? {
-        guard address.valid else { return nil }
-        var reference:PointRef?
-        for (shape,path) in contours.enumerated() where address.preservesContour(path) {
-            guard reference == nil, let slot = address.match(path) else { return nil }
-            reference = PointRef(shape:shape,command:slot,role:.anchor)
-        }
-        return reference
-    }
-
-    static func resolveRigPointControls(_ controls:[LinkedScene.RigPointOverride], layer:Layer) throws
-        -> [(control:LinkedScene.RigPointOverride, point:PointRef)] {
-        guard let art = pointArt(layer) else { throw RigFailure.pointIdentity }
-        let contours = art.shapes.map(pointContour)
-        var used = Set<PointRef>()
-        return try controls.map { row in
-            if let keys = row.keys {
-                guard keys.first?.value == row.delta, keys.count <= LinkedScene.rigChannelKeyLimit,
-                      keys.allSatisfy({ liveRigPointRange.contains($0.value.x) && liveRigPointRange.contains($0.value.y) })
-                else { throw RigFailure.channelValue }
-            }
-            guard liveRigPointRange.contains(row.delta.x), liveRigPointRange.contains(row.delta.y),
-                  row.keys != nil || row.delta != .zero, let ref = resolveRigPoint(row.address,contours:contours),
-                  used.insert(ref).inserted else { throw RigFailure.pointIdentity }
-            return (row,ref)
-        }
-    }
-
     /// A normal point pose shares one clock across the entire drawing.
     /// Restrict that clock at each private key rather than restarting easing
     /// on every segment or silently baking the other anchors to frame samples.
@@ -1119,22 +1020,31 @@ extension LinkedScenes {
     static func editableLiveRigPoints(_ original:Layer) -> [ArtPoint] {
         guard let art = pointArt(original) else { return [] }
         let contours = art.shapes.map(pointContour)
-        var points = [ArtPoint]()
+        var eligible = Set<Int>()
         for (shape,path) in contours.enumerated() {
             guard (2...128).contains(path.count), path.first?.kind == .move,
                   path.allSatisfy({ $0.endpoint.map(VectorPointAnimation.valid) != false })
             else { continue }
-            let counts = Dictionary(grouping:path.compactMap(\.endpoint),by:{ $0 })
             guard let anchor = path.first?.endpoint else { continue }
-            let address = RigPointAddress(contour:path,anchor:anchor)
+            let address = RigPointAddress(contour:path,target:.anchor(anchor))
             guard !contours.enumerated().contains(where:{ $0.offset != shape && address.preservesContour($0.element) })
             else { continue }
-            for (command,knot) in path.enumerated() {
-                guard let endpoint = knot.endpoint, counts[endpoint]?.count == 1 else { continue }
-                points.append(ArtPoint(ref:.init(shape:shape,command:command,role:.anchor),position:endpoint))
-            }
+            eligible.insert(shape)
         }
-        return points
+        return PointEditing.points(in:art).filter { point in
+            guard eligible.contains(point.ref.shape) else { return false }
+            let path = contours[point.ref.shape]
+            return rigPointAddress(point.ref,in:path)?.match(path) == point.ref.command
+        }
+    }
+
+    private static func rigPointAddress(_ point:PointRef, in path:[RigPointAddress.Knot]) -> RigPointAddress? {
+        guard path.indices.contains(point.command), let anchor = path[point.command].endpoint else { return nil }
+        switch point.role {
+        case .anchor: return .init(contour:path,target:.anchor(anchor))
+        case .controlIn: return .init(contour:path,target:.controlIn(point.command))
+        case .controlOut: return .init(contour:path,target:.controlOut(point.command))
+        }
     }
 
     static func editLiveRigPoint(_ wrapper:UUID, sourceLayer:UUID, edit:LiveRigPointEdit, in p:inout Project) throws {
@@ -1157,15 +1067,12 @@ extension LinkedScenes {
             if let first = keys.first { all[slot].keys = keys; all[slot].delta = first.value }
             else { all.remove(at:slot) }
         case .offset(let point,let delta), .key(let point,_,let delta):
-            guard let art = pointArt(original), point.role == .anchor,
-                  art.shapes.indices.contains(point.shape),
-                  art.shapes[point.shape].commands.indices.contains(point.command),
-                  let anchor = art.shapes[point.shape].commands[point.command].endPoint,
+            guard let art = pointArt(original), art.shapes.indices.contains(point.shape),
                   liveRigPointRange.contains(delta.x), liveRigPointRange.contains(delta.y) else { throw RigFailure.point }
             let existing = liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first(where:{ $0.point == point })
             let contours = art.shapes.map(pointContour)
-            let address = existing?.control.address ?? RigPointAddress(contour:contours[point.shape],anchor:anchor)
-            guard resolveRigPoint(address,contours:contours) == point else { throw RigFailure.point }
+            guard let address = existing?.control.address ?? rigPointAddress(point,in:contours[point.shape]),
+                  resolveRigPoint(address,contours:contours) == point else { throw RigFailure.point }
             let slot = existing.flatMap { item in all.firstIndex { $0.id == item.control.id } }
             if case .key(_,let frame,_) = edit {
                 var row = existing?.control ?? .init(source:sourceLayer,address:address,delta:.zero)

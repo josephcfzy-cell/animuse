@@ -2582,7 +2582,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var rigDrawingChannels: [RigStepChannel<UUID>]?
     var rigVisibilityChannelList: [RigStepChannel<Bool>] { rigVisibilityChannels ?? [] }
     var rigDrawingChannelList: [RigStepChannel<UUID>] { rigDrawingChannels ?? [] }
-    /// Private relative anchor controls. The contour witness uses ordered
+    /// Private relative anchor and Bézier handle controls. The contour witness uses ordered
     /// original rest endpoints, not array offsets or sampled positions.
     struct RigPointOverride: Codable, Hashable, Identifiable {
         var id = UUID()
@@ -2614,9 +2614,9 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .channelValue: return "请选择片长内的帧号、有效来源和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
             case .channelRemoved: return "这次编辑会移除含本地轨道的来源骨骼、图层或正在使用的原稿。请先让该轨恢复跟随，或解除角色引用。"
             case .drawing: return "请选择来源普通切换组的直接子图层；不能用外部工程、列表索引或引用副本。"
-            case .point: return "请选择来源中可区分的普通矢量锚点。局部偏移每轴限 ±4096 像素，不支持共用节点、控制柄和混合蒙皮。"
-            case .pointTiming: return "锚点已有动画或来源缓动无法无损分割。请编辑对应帧、恢复跟随，或先切换来源分段为线性。"
-            case .pointIdentity: return "来源轮廓或锚点发生无法唯一对应的变化。请先让该实例锚点恢复跟随，或解除实例，再编辑来源。"
+            case .point: return "请选择原层中可唯一定位的锚点或贝塞尔控制柄。每轴限 ±4096 像素，不支持共用节点和混合蒙皮。"
+            case .pointTiming: return "节点已有动画或来源缓动无法无损分割。请编辑对应帧、恢复跟随，或先切换来源分段为线性。"
+            case .pointIdentity: return "无法定位原轮廓，或所选控制柄的曲线段已改变。请先让实例节点恢复跟随，或解除引用，再编辑来源。"
             }
         }
     }
@@ -2835,6 +2835,168 @@ public struct LayerComp: Codable, Hashable, Identifiable {
 
     static func nameKey(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+}
+
+/// The archive validator and render-only targets must be able to reject
+/// malformed rig bindings without importing the reference editor, file
+/// library or layer editing operations. Mutation lives in LinkedScenes.swift.
+enum LinkedScenes {
+    typealias RigFailure = LinkedScene.LiveRigFailure
+
+    struct RigPointAddress: Codable, Hashable {
+        enum Kind: String, Codable { case move, line, quad, cubic, close }
+        struct Knot: Codable, Hashable {
+            let kind: Kind
+            let endpoint: Vec2?
+            init(_ command: PathCommand) {
+                switch command {
+                case .move(let p): kind = .move; endpoint = p
+                case .line(let p): kind = .line; endpoint = p
+                case .quad(_, let p): kind = .quad; endpoint = p
+                case .cubic(_, _, let p): kind = .cubic; endpoint = p
+                case .close: kind = .close; endpoint = nil
+                }
+            }
+            var isSegment: Bool { kind != .move && kind != .close }
+        }
+        let contour: [Knot]
+
+        /// Anchors keep their legacy endpoint encoding. A handle belongs to
+        /// a directed segment *of the immutable witness*, not a current
+        /// command index or a control coordinate (the artist can move it).
+        /// Never encode a fallback anchor: older builds must reject a handle
+        /// document rather than silently deform its endpoint.
+        enum Target: Hashable {
+            case anchor(Vec2), controlIn(Int), controlOut(Int)
+            var role:PointRef.Role {
+                switch self {
+                case .anchor: return .anchor
+                case .controlIn: return .controlIn
+                case .controlOut: return .controlOut
+                }
+            }
+        }
+        let target:Target
+
+        init(contour:[Knot], target:Target) {
+            self.contour = contour; self.target = target
+        }
+
+        private enum CodingKeys:String,CodingKey { case contour, anchor, controlIn, controlOut }
+        init(from decoder:Decoder) throws {
+            let c = try decoder.container(keyedBy:CodingKeys.self)
+            contour = try c.decode([Knot].self,forKey:.contour)
+            switch (c.contains(.anchor), c.contains(.controlIn), c.contains(.controlOut)) {
+            case (true,false,false): target = .anchor(try c.decode(Vec2.self,forKey:.anchor))
+            case (false,true,false): target = .controlIn(try c.decode(Int.self,forKey:.controlIn))
+            case (false,false,true): target = .controlOut(try c.decode(Int.self,forKey:.controlOut))
+            default: throw RigFailure.pointIdentity
+            }
+            guard valid else { throw RigFailure.pointIdentity }
+        }
+
+        func encode(to encoder:Encoder) throws {
+            var c = encoder.container(keyedBy:CodingKeys.self)
+            try c.encode(contour,forKey:.contour)
+            switch target {
+            case .anchor(let p): try c.encode(p,forKey:.anchor)
+            case .controlIn(let i): try c.encode(i,forKey:.controlIn)
+            case .controlOut(let i): try c.encode(i,forKey:.controlOut)
+            }
+        }
+
+        /// Match unchanging authored knots in sequence. Subdivision may add
+        /// segments between them, never remove/reorder the witness endpoints
+        /// or substitute a different subpath. Tangent-only edits are allowed.
+        func preservesContour(_ candidate: [Knot]) -> Bool {
+            var source = 0
+            for knot in candidate {
+                guard source < contour.count else { return false }
+                let expected = contour[source]
+                if knot == expected { source += 1 }
+                else if !knot.isSegment || !expected.isSegment || knot.kind != expected.kind { return false }
+            }
+            return source == contour.count
+        }
+
+        /// Both authored boundaries must remain unique and adjacent. An
+        /// unrelated subdivision/reorder is harmless, but splitting this
+        /// segment creates *different* controls on its two halves. Never
+        /// transfer the old C1/C2 onto one of them by accident.
+        func match(_ candidate:[Knot]) -> Int? {
+            func unique(_ test:(Knot) -> Bool) -> Int? {
+                var found:Int?
+                for (slot,knot) in candidate.enumerated() where test(knot) {
+                    guard found == nil else { return nil }
+                    found = slot
+                }
+                return found
+            }
+            switch target {
+            case .anchor(let p): return unique { $0.endpoint == p }
+            case .controlIn(let i), .controlOut(let i):
+                guard i > 0, contour.indices.contains(i), contour[i-1].endpoint != nil,
+                      contour[i].kind == .cubic || (target.role == .controlIn && contour[i].kind == .quad),
+                      let start = unique({ $0 == contour[i-1] }), let end = unique({ $0 == contour[i] }),
+                      end == start+1 else { return nil }
+                return end
+            }
+        }
+
+        var valid: Bool {
+            (2...128).contains(contour.count) && contour.first?.kind == .move &&
+                match(contour) != nil &&
+                contour.allSatisfy { knot in
+                    knot.kind == .close ? knot.endpoint == nil : knot.endpoint.map(VectorPointAnimation.valid) == true
+                }
+        }
+    }
+
+    static let liveRigPointRange = -4096.0...4096.0
+
+    static func pointArt(_ layer:Layer) -> VectorArt? {
+        guard layer.kind == .vector, let art = layer.art, !art.isEmpty, art.shapes.count <= 64,
+              art.shapes.reduce(0,{ $0 + $1.commands.count }) <= 4096, !art.hasBucketRegions,
+              !layer.hasPointRig, !layer.hasCurvers, layer.warpCage == nil, layer.jointPatch == nil,
+              layer.stageLane == nil, layer.pinOverlayCount == nil, layer.pointAnimation?.clothLayout == nil,
+              layer.boundBoneIDs.isEmpty || (layer.bindingMode == .rigid && layer.boundBoneIDs.count == 1)
+        else { return nil }
+        return art
+    }
+
+    static func pointContour(_ shape:VectorShape) -> [RigPointAddress.Knot] {
+        guard shape.pointJunctions == nil, shape.hiddenAnchors == nil,
+              (2...256).contains(shape.commands.count) else { return [] }
+        return shape.commands.map(RigPointAddress.Knot.init)
+    }
+
+    static func resolveRigPoint(_ address:RigPointAddress, contours:[[RigPointAddress.Knot]]) -> PointRef? {
+        guard address.valid else { return nil }
+        var reference:PointRef?
+        for (shape,path) in contours.enumerated() where address.preservesContour(path) {
+            guard reference == nil, let slot = address.match(path) else { return nil }
+            reference = PointRef(shape:shape,command:slot,role:address.target.role)
+        }
+        return reference
+    }
+
+    static func resolveRigPointControls(_ controls:[LinkedScene.RigPointOverride], layer:Layer) throws
+        -> [(control:LinkedScene.RigPointOverride, point:PointRef)] {
+        guard let art = pointArt(layer) else { throw RigFailure.pointIdentity }
+        let contours = art.shapes.map(pointContour)
+        var used = Set<PointRef>()
+        return try controls.map { row in
+            if let keys = row.keys {
+                guard keys.first?.value == row.delta, keys.count <= LinkedScene.rigChannelKeyLimit,
+                      keys.allSatisfy({ liveRigPointRange.contains($0.value.x) && liveRigPointRange.contains($0.value.y) })
+                else { throw RigFailure.channelValue }
+            }
+            guard liveRigPointRange.contains(row.delta.x), liveRigPointRange.contains(row.delta.y),
+                  row.keys != nil || row.delta != .zero, let ref = resolveRigPoint(row.address,contours:contours),
+                  used.insert(ref).inserted else { throw RigFailure.pointIdentity }
+            return (row,ref)
+        }
     }
 }
 
@@ -4117,7 +4279,7 @@ enum CompositeMaskGraph {
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "多平面组合成蒙版支持清晰平面画稿和单眼传统高斯景深。请关闭快门、摄影景深、粒子蒙版、像素外扩和真三维网格；左右眼模式必须关闭虚化。"
+            case .depth: return "多平面组合成蒙版支持单眼与双眼的清晰画稿或传统高斯景深。请关闭快门、摄影景深、智能骨骼驱动的虚化、粒子蒙版、像素外扩和真三维网格。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4378,7 +4540,7 @@ enum CompositeMaskGraph {
     private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
         if let stereo = lens.stereo { try stereo.validate() }
         guard MultiplaneCamera.apertureRange.contains(lens.aperture), lens.photoDefocus == nil,
-              lens.stereo == nil || lens.aperture == 0, project.camera.exposure?.active != true,
+              project.camera.exposure?.active != true,
               project.camera.smartChannels?.contains(where:{ $0.property == .cameraBlur }) != true,
               !resolved.contains(where:{ l in
                   l.meshStage != nil || l.tags.contains("animuse:mesh-frame") ||

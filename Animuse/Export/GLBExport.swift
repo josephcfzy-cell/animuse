@@ -134,6 +134,151 @@ enum GLBExport {
         return result
     }
 
+    /// Eligibility is intentionally broader than geometry validation. Both the
+    /// editor and a reviewed local tool can offer the same export even when
+    /// there is no bitmap cage; hidden layers are checked only if revealed.
+    static func hasMorphSource(_ layer: Layer) -> Bool {
+        layer.warpCage != nil || layer.hasPointKeys || layer.hasSmartShapes
+    }
+
+    /// A solid, unoutlined path is geometry, not a frozen texture. Keep each
+    /// authored segment at the same parameter values across *all* clips. This
+    /// matters for a mouth where only the Bézier handles animate. Independent
+    /// flattening per frame would change both correspondence and vertex count.
+    private struct ContourTake {
+        struct Span {
+            let a, b, c, d: Vec2
+
+            func point(_ t: Double) -> Vec2 {
+                let u = 1 - t
+                return (a * (u*u*u) + b * (3*u*u*t)) + (c * (3*u*t*t) + d * (t*t*t))
+            }
+
+            var steps: Int? {
+                // Linear interpolation error <= max|P''| / (8*n^2).
+                // A cubic's second derivative is linear, so the two ends
+                // suffice. Tolerance is local design pixels, before layer TRS.
+                let acceleration = 6 * max((a - b*2 + c).length, (b - c*2 + d).length)
+                let n = ceil(sqrt(acceleration / (8 * 0.1)))
+                guard n.isFinite, n <= 1024 else { return nil }
+                return max(1, Int(n))
+            }
+        }
+
+        let name: String
+        let fill: HexColor.RGBA
+        private var samples = [[Span]]()
+        private var steps = [Int]()
+        private var vertices = 0
+
+        init(_ layer: Layer) throws {
+            let problem = Problem.morph("「\(layer.name)」的逐点或智能修形需要单条闭合纯色轮廓，不可叠加描边、渐变、蒙版、蒙皮或特效。")
+            guard layer.kind == .vector, !layer.hasCurvers, layer.boundBoneIDs.isEmpty,
+                  layer.overlayPins.isEmpty, layer.maskStencils.isEmpty, layer.jointPatch == nil,
+                  !layer.hasVisualEffects, !layer.hasPaintKeys, !layer.hasSmartPaint,
+                  layer.blendMode == nil || layer.blendMode == .normal,
+                  let art = layer.art, art.shapes.count == 1, let shape = art.shapes.first,
+                  !art.hasInk, !art.hasLiquidShapes, !art.hasBucketRegions, !art.hasArtTracks,
+                  shape.strokeHex == nil || shape.strokeWidth == 0, shape.gradient == nil,
+                  shape.paintStyle == nil, shape.commands.count <= 1024,
+                  shape.opacity.isFinite, (0...1).contains(shape.opacity) else { throw problem }
+            name = layer.name
+            var color = HexColor.parse(shape.fillHex)
+            color.a *= shape.opacity
+            guard color.a > 0 else { throw problem }
+            fill = color
+        }
+
+        mutating func append(_ layer: Layer, pose: Pose, index: Int, budget: inout Int) throws {
+            let problem = Problem.morph("「\(name)」需要单个稳定闭合的矢量轮廓；请检查路径、换图及首尾接缝。")
+            guard pose.switchDrawings[layer.id] == nil,
+                  let sample = VectorPointPose(layer: layer, pose: pose),
+                  let shape = sample.posed.shapes.first, case .move(let origin) = shape.commands.first,
+                  case .close = shape.commands.last else { throw problem }
+            var row = [Span](), cursor = origin
+            func line(_ p: Vec2) -> Span {
+                Span(a:cursor, b:cursor.lerp(p,1.0/3), c:cursor.lerp(p,2.0/3), d:p)
+            }
+            for command in shape.commands.dropFirst().dropLast() {
+                let span: Span
+                switch command {
+                case .line(let p): span = line(p)
+                case .quad(let q, let p): span = Span(a:cursor,b:cursor.lerp(q,2.0/3),c:p.lerp(q,2.0/3),d:p)
+                case .cubic(let b,let c,let p): span = Span(a:cursor,b:b,c:c,d:p)
+                default: throw problem
+                }
+                row.append(span)
+                cursor = span.d
+            }
+            if cursor.distance(to:origin) > 1e-8 { row.append(line(origin)) }
+            if samples.isEmpty { steps = Array(repeating:1,count:row.count) }
+            guard !row.isEmpty, row.count == steps.count else { throw problem }
+            for i in row.indices {
+                guard let n = row[i].steps else { throw problem }
+                steps[i] = max(steps[i], n)
+            }
+            let total = 1 + steps.reduce(0,+)
+            guard total >= 4 else { throw problem }
+            guard total <= Int(UInt16.max) else { throw Problem.limits }
+            budget -= total - vertices
+            guard budget >= 0 else { throw Problem.morph("全部片段的网格顶点采样超过 20 万，请分段导出。") }
+            vertices = total
+            // A hidden card is scaled to zero. Hold the nearest previous
+            // valid shape (or first reveal); never emit unshown geometry.
+            while samples.count < index { samples.append(samples.last ?? row) }
+            samples.append(row)
+        }
+
+        /// Strictly monotone angular order and one turn exclude both folded
+        /// triangles and multi-winding stars. Validate decoded Floats too.
+        static func winding(_ frame: [Vec2]) -> Int? {
+            guard frame.count >= 4 else { return nil }
+            let center = frame[0]
+            var angle = 0.0, sense = 0
+            for i in 1..<frame.count {
+                let a = frame[i] - center, b = frame[i+1 == frame.count ? 1 : i+1] - center
+                let cross = a.x*b.y - a.y*b.x
+                let direction = cross > 0 ? 1 : -1
+                guard abs(cross) > 1e-8, sense == 0 || direction == sense else { return nil }
+                sense = direction
+                angle += atan2(cross, a.dot(b))
+            }
+            return abs(abs(angle) - 2 * Double.pi) < 1e-6 ? sense : nil
+        }
+
+        func finish(count: Int) throws -> WarpTake {
+            var frames = [[Vec2]](), sense = 0
+            for row in samples {
+                try Task.checkCancellation()
+                var points = [Vec2.zero]
+                points.reserveCapacity(vertices)
+                var sum = Vec2.zero
+                for (span,n) in zip(row,steps) {
+                    for i in 0..<n {
+                        let p = span.point(Double(i)/Double(n))
+                        points.append(p)
+                        sum += p
+                    }
+                }
+                points[0] = sum / Double(points.count-1)
+                guard let direction = Self.winding(points), sense == 0 || sense == direction else {
+                    throw Problem.morph("「\(name)」轮廓自交、翻面或无法从中心连续剖分，请简化形状。")
+                }
+                sense = direction
+                frames.append(points)
+            }
+            guard let first = frames.first, let last = frames.last else { throw Problem.graph }
+            while frames.count < count { frames.append(last) }
+            var indices = [UInt32]()
+            for i in 1..<vertices {
+                let x = UInt32(i), y = UInt32(i+1 == vertices ? 1 : i+1)
+                // Reflection into glTF Y-up reverses the winding.
+                indices += sense > 0 ? [0,y,x] : [0,x,y]
+            }
+            return WarpTake(name:name,fill:fill,source:first,indices:indices,frames:frames)
+        }
+    }
+
     /// Editable glTF POSITION displacements and a scalar weight per
     /// target and sample. Split signed axes so all weights stay in 0...1.
     private struct WarpTake {
@@ -141,21 +286,35 @@ enum GLBExport {
         let uv: [Vec2]
         let indices: [UInt32]
         let targetName: String
+        let fill: HexColor.RGBA?
         var frames = [[Vec2]]()
+
+        init(name:String, fill:HexColor.RGBA, source:[Vec2], indices:[UInt32], frames:[[Vec2]]) {
+            self.source = source; uv = Array(repeating:.zero, count:source.count)
+            self.indices = indices; targetName = name; self.fill = fill; self.frames = frames
+        }
 
         init(_ layer: Layer) throws {
             guard let cage = Self.cage(layer) else {
-                throw Problem.morph("「\(layer.name)」须是没有其他变形或蒙版的三角笼图片。")
+                throw Problem.morph("「\(layer.name)」须是没有其他变形或蒙版的三角笼图片或静态矢量画稿。")
             }
             try cage.validateTopology()
             let mesh = try cage.imageMesh(padded:layer.bounds, refine:false)
             source = mesh.positions; uv = mesh.uvs; indices = mesh.indices; targetName = layer.name
+            fill = nil
         }
         static func cage(_ layer: Layer) -> WarpCage? {
             // A native bitmap WarpCageField maps each source triangle once.
             // Combined smooth skin is post-skinned in Animuse, the opposite
             // of glTF's order. Refuse rather than invert or apply skin twice.
-            guard layer.kind == .image, let cage = layer.warpCage, cage.bounds == layer.bounds,
+            // Static vector art can also ride a warp as a rasterised card.
+            // Keep its full paint texture in source space; a changing path
+            // would require an additional per-frame texture, so reject it.
+            let vectorCard = layer.kind == .vector && layer.art?.bounds == layer.bounds &&
+                !layer.hasPointKeys && !layer.hasSmartShapes && !layer.hasPaintKeys &&
+                !layer.hasSmartPaint && layer.art?.hasArtTracks == false && layer.art?.hasInk == false &&
+                layer.art?.hasLiquidShapes == false && layer.art?.hasBucketRegions == false
+            guard layer.kind == .image || vectorCard, let cage = layer.warpCage, cage.bounds == layer.bounds,
                   !cage.isPerspectiveQuad, layer.boundBoneIDs.isEmpty,
                   layer.curvers?.isEmpty != false, layer.pathFollow?.bend != true,
                   layer.overlayPins.isEmpty, layer.mediaSamples == nil, layer.sourceSample == nil,
@@ -241,15 +400,20 @@ enum GLBExport {
             let weights = frames.indices.map { row in columns.map { $0[row] } }
             for (i, frame) in frames.enumerated() {
                 try Task.checkCancellation()
+                var decoded = [Vec2]()
                 for j in frame.indices {
                     var x = Double(Float(base[j].x/200)), y = Double(Float(-base[j].y/200))
                     for k in targets.indices {
                         x += Double(targets[k][3*j])*Double(weights[i][k])
                         y += Double(targets[k][3*j+1])*Double(weights[i][k])
                     }
+                    if fill != nil { decoded.append(Vec2(x*200, -y*200)) }
                     guard hypot(x*200-frame[j].x, -y*200-frame[j].y) < tolerance else {
                         throw Problem.morph("「\(targetName)」的 GLB 变形超出数值误差界。")
                     }
+                }
+                if fill != nil, ContourTake.winding(decoded) != ContourTake.winding(frame) {
+                    throw Problem.morph("「\(targetName)」量化后存在退化三角形，请简化轮廓。")
                 }
             }
             return WarpTargets(mesh:mesh, deltas:targets, weights:weights)
@@ -333,11 +497,14 @@ enum GLBExport {
         if raster == nil { project.layers.removeAll() }
         let samples = takes.reduce(0) { $0 + $1.seconds.count }
         var warp = [UUID: WarpTake]()
+        var outlines = [UUID: ContourTake]()
+        var vertexBudget = 200_000 / samples
         let withMorphs = builder?.includeMorphs == true
         if withMorphs {
             guard raster != nil else { throw Problem.morph("请选择贴图纸片动画。") }
             for layer in art where WarpTake.cage(layer) != nil { warp[layer.id] = try WarpTake(layer) }
-            guard warp.values.reduce(0, { $0 + $1.source.count }) * samples <= 200_000
+            vertexBudget -= warp.values.reduce(0) { $0 + $1.source.count }
+            guard vertexBudget >= 0
             else { throw Problem.morph("全部片段的网格顶点采样超过 20 万，请分段导出。") }
         }
         guard art.count <= 256, samples * (art.count + bones.count) <= 500_000 else { throw Problem.limits }
@@ -345,6 +512,7 @@ enum GLBExport {
         var motion = [UUID: [AffineTransform]]()
         var layerMotion = [UUID: [AffineTransform]](), opacity = [UUID: [Double]]()
         var rest = [UUID: AffineTransform]()
+        var sampleIndex = 0
         for take in takes {
             let stage = take.staging(project)
             for (frame, time) in take.seconds.enumerated() {
@@ -369,16 +537,29 @@ enum GLBExport {
                     let alpha = pose.effectiveOpacity(layer)
                     guard alpha.isFinite else { throw Problem.transform }
                     opacity[layer.id, default: []].append(min(1, max(0, alpha)))
-                    if withMorphs && layer.warpCage != nil {
+                    if withMorphs && hasMorphSource(layer) {
                         if warp[layer.id] != nil {
+                            guard alpha <= 0.001 || pose.switchDrawings[layer.id] == nil else {
+                                throw Problem.morph("「\(layer.name)」的换图渐变不能随三角笼一起导出。")
+                            }
                             try warp[layer.id]?.append(layer:layer, pose:pose, visible:alpha > 0.001)
                         } else if alpha > 0.001 {
-                            throw Problem.morph("「\(layer.name)」不是支持的独立三角笼图片。请简化或关闭变形输出。")
+                            guard layer.warpCage == nil else {
+                                throw Problem.morph("「\(layer.name)」不是支持的独立三角笼图片或静态矢量画稿。请简化或关闭变形输出。")
+                            }
+                            if outlines[layer.id] == nil { outlines[layer.id] = try ContourTake(layer) }
+                            try outlines[layer.id]?.append(layer,pose:pose,index:sampleIndex,budget:&vertexBudget)
                         }
                     }
                     let m = alpha > 0.001 ? (pose.layerTransform[layer.id] ?? .identity) : .scale(0, 0)
                     layerMotion[layer.id, default: []].append(centre * m)
                 }
+                sampleIndex += 1
+            }
+        }
+        for layer in art {
+            if let contour = outlines.removeValue(forKey:layer.id) {
+                warp[layer.id] = try contour.finish(count:samples)
             }
         }
         if raster != nil && takes.count > 1 {
@@ -438,27 +619,37 @@ enum GLBExport {
                 let mainPeak = alphas.prefix(takes[0].seconds.count).max() ?? 0
                 let peak = mainPeak > 0.001 ? mainPeak : maximum
                 if alphas.contains(where: { $0 > 0.001 && abs($0 - peak) > 0.001 }) ||
-                    layer.effectSettings.animated || layer.hasPointKeys || layer.hasSmartShapes || layer.hasSmartPaint ||
-                    (layer.hasCurvers && warp[layer.id] == nil) ||
+                    layer.effectSettings.animated || layer.hasSmartPaint ||
+                    ((layer.hasPointKeys || layer.hasSmartShapes) && warp[layer.id]?.fill == nil) ||
+                    (layer.hasCurvers && (warp[layer.id] == nil || layer.kind == .vector)) ||
                     layer.maskLayerID != nil || (layer.blendMode != nil && layer.blendMode != .normal) {
                     approximated += 1
                 }
                 guard layer.effectSettings.padding.isFinite, abs(layer.effectSettings.padding) < 1e6,
                       layer.bounds.arrayForGLB.allSatisfy({ $0.isFinite && abs($0) < 1e7 }) else { throw Problem.transform }
-                let image = try raster(layer)
-                guard image.png.count >= 33, image.png.prefix(8) == Data([137,80,78,71,13,10,26,10]),
-                      image.bounds.width > 0, image.bounds.height > 0 else { throw Problem.texture(layer.name) }
+                func texture() throws -> Texture {
+                    let image = try raster(layer)
+                    guard image.png.count >= 33, image.png.prefix(8) == Data([137,80,78,71,13,10,26,10]),
+                          image.bounds.width > 0, image.bounds.height > 0 else { throw Problem.texture(layer.name) }
+                    return image
+                }
                 if let deformation = warp[layer.id], let builder {
-                    // Texture UVs and authored cage order are the native grid.
-                    guard zip(image.bounds.arrayForGLB,layer.bounds.arrayForGLB).allSatisfy({ abs($0-$1) <= 1e-7 })
-                    else { throw Problem.morph("「\(layer.name)」的贴图边界与网格不一致。") }
+                    var png: Data?
+                    if deformation.fill == nil {
+                        // Texture UVs and authored cage order are the native grid.
+                        let image = try texture()
+                        guard zip(image.bounds.arrayForGLB,layer.bounds.arrayForGLB).allSatisfy({ abs($0-$1) <= 1e-7 })
+                        else { throw Problem.morph("「\(layer.name)」的贴图边界与网格不一致。") }
+                        png = image.png
+                    }
                     let packet = try deformation.pack()
-                    try builder.warpSurface(packet,name:layer.name,png:image.png,alpha:peak,
+                    try builder.warpSurface(packet,name:layer.name,png:png,fill:deformation.fill,alpha:peak,
                                             depth:Float(order)*0.0001,transforms:matrices)
                     morphTargets += packet.deltas.count
                     meshCount += 1
                     continue
                 }
+                let image = try texture()
                 let palette = Array(layer.boundBoneIDs.prefix(60))
                 let grid = layer.meshSpec()
                 let weighted = !palette.isEmpty
@@ -490,7 +681,7 @@ enum GLBExport {
         }
         guard meshCount > 0 else { throw Problem.empty }
         if withMorphs && morphTargets == 0 {
-            throw Problem.morph("当前采样范围没有可见的三角笼变形动画；请检查变形关键帧或拨杆动作。")
+            throw Problem.morph("当前采样范围没有可见的三角笼或矢量形变；请检查变形关键帧或拨杆动作。")
         }
         let data = try writer.finish(fps: project.frameRate, seconds: project.duration)
         return Output(data: data, samples: samples, meshes: meshCount, skeletons: groups.count,
@@ -568,9 +759,9 @@ private extension GLBExport {
             }
         }
 
-        fileprivate func warpSurface(_ data: WarpTargets,name:String,png:Data,alpha:Double,depth:Float,
-                         transforms:[AffineTransform]) throws {
-            let material = try material(png:png,alpha:alpha)
+        fileprivate func warpSurface(_ data: WarpTargets,name:String,png:Data?,fill:HexColor.RGBA?,
+                                     alpha:Double,depth:Float,transforms:[AffineTransform]) throws {
+            let material = try material(png:png,alpha:alpha,fill:fill)
             let meshID = try mesh(data.mesh,name:name,material:material,palette:[],depth:depth,
                                   targets:data.deltas)
             let node = try movingNode(name,transforms)
@@ -694,9 +885,15 @@ private extension GLBExport {
             return index
         }
 
-        func material(png: Data?, alpha: Double) throws -> Int {
+        func material(png: Data?, alpha: Double, fill: HexColor.RGBA? = nil) throws -> Int {
             var pbr: Object = ["metallicFactor": 0, "roughnessFactor": 1]
-            if let png {
+            if let fill {
+                // Hex is sRGB, glTF material factors are linear, straight alpha.
+                func linear(_ s: Double) -> Double {
+                    s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+                }
+                pbr["baseColorFactor"] = [linear(fill.r), linear(fill.g), linear(fill.b), alpha * fill.a]
+            } else if let png {
                 let img = images.count
                 images.append(["mimeType": "image/png", "bufferView": try view(png)])
                 pbr["baseColorTexture"] = ["index": textures.count]
@@ -705,7 +902,7 @@ private extension GLBExport {
             } else { pbr["baseColorFactor"] = [0.12, 0.65, 1.0, 1.0] }
             let extensions: Object = ["KHR_materials_unlit": Object()]
             materials.append(["pbrMetallicRoughness": pbr, "doubleSided": true,
-                              "alphaMode": png == nil ? "OPAQUE" : "BLEND", "extensions": extensions])
+                              "alphaMode": png == nil && fill == nil ? "OPAQUE" : "BLEND", "extensions": extensions])
             return materials.count - 1
         }
 
@@ -725,7 +922,9 @@ private extension GLBExport {
                 }
             }
             var attributes = ["POSITION": try floats(positions, type: "VEC3", size: 3, bounds: true, vertex: true)]
-            if !textures.isEmpty { attributes["TEXCOORD_0"] = try floats(uvs, type: "VEC2", size: 2, vertex: true) }
+            if let paint = materials[material]["pbrMetallicRoughness"] as? Object, paint["baseColorTexture"] != nil {
+                attributes["TEXCOORD_0"] = try floats(uvs, type: "VEC2", size: 2, vertex: true)
+            }
             if !palette.isEmpty {
                 attributes["JOINTS_0"] = try shorts(joints, joints: true)
                 attributes["WEIGHTS_0"] = try floats(weights, type: "VEC4", size: 4, vertex: true)

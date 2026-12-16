@@ -36,8 +36,11 @@ extension StudioWorkspace {
     角色引用换画删键 《小狐狸分身》 原层《嘴形》 第24帧
     角色引用节点偏移 《小狐狸分身》 原层《围巾》 形状0 锚点1 偏移10,-4
     角色引用节点键 《小狐狸分身》 原层《围巾》 形状0 锚点1 第24帧 偏移10,-4
+    角色引用节点键 《小狐狸分身》 原层《围巾》 形状0 入柄1 第12帧 偏移0,-6；第24帧 偏移0,0
+    检查角色引用节点 《小狐狸分身》 原层《围巾》 形状0 出柄1 第12帧
     角色引用节点删键 《小狐狸分身》 原层《围巾》 形状0 锚点1 第24帧
     角色引用节点恢复跟随 《小狐狸分身》 原层《围巾》 形状0 锚点1
+    检查角色引用节点 《小狐狸分身》 原层《围巾》 第24帧 第1页
     检查角色引用节点 《小狐狸分身》 原层《围巾》 形状0 锚点1 第24帧
     吸附图层 云,星 1秒 grid16
     吸附节点 云 1秒 形状0 命令1 锚点 grid16；吸附节点 云 1秒 形状0 命令1 入柄 angle15
@@ -53,7 +56,17 @@ extension StudioWorkspace {
     static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
         rigSteppedTools.map(\.title) + rigPointTools.map(\.title)
     static let rigPointTools = allCases.filter(\.isRigPointEdit)
-    static let rigPointHelp = "例如「角色引用节点键 《分身》 原层《围巾》 形状0 锚点1 第24帧 偏移10,-4」。形状、原路径命令和帧号都从 0 开始。「角色引用节点删键」保留地址和帧号，只删该帧；「角色引用节点恢复跟随」只加地址，清除该锚点的全部本地偏移。无键时可用「角色引用节点偏移」加地址和偏移设置常量。重名请填 UUID。"
+    static let rigPointHelp = "例如「角色引用节点键 《分身》 原层《围巾》 形状0 锚点1 第12帧 偏移10,-4；第24帧 偏移0,0」。每次可为同一点按时间顺序写 1–8 键。形状、路径命令、帧从 0 起；可把锚点换成入柄（二次控制点或三次 C2）、出柄（三次 C1）。「角色引用节点删键」加地址和帧号，只删该帧；「角色引用节点恢复跟随」只加地址，清除该点的全部本地偏移。无键时用「角色引用节点偏移」加地址和偏移设置常量。重名请填 UUID。"
+
+    static let rigPointName = #"\s+形状\s*([0-9]{1,4})\s+(锚点|入柄|出柄)\s*([0-9]{1,4})"#
+    static let rigPointRole: [String:PointRef.Role] = ["锚点":.anchor,"入柄":.controlIn,"出柄":.controlOut]
+    static func rigPointLabel(_ role:PointRef.Role) -> String {
+        switch role {
+        case .anchor: return "锚点"
+        case .controlIn: return "入柄"
+        case .controlOut: return "出柄"
+        }
+    }
     static let rigStepHelp = "例如「角色引用显隐键 《分身》 原层《围巾》 第24帧 隐藏」或「角色引用换画键 《分身》 原层《嘴形》 第24帧 子稿《张嘴》」。发送「角色引用显隐恢复跟随」或「角色引用换画恢复跟随」加实例和原层，可解除该条局部覆盖。「角色引用显隐删键」或「角色引用换画删键」加第几帧，仅移除该帧的私有键。帧号从 0 开始；子稿须是来源切换层的直接子稿。重名可用本机命令或指定工具填 UUID。"
     static let rigLayerHelp = "例如「角色引用图层键 《分身》 原层《围巾》 第24帧 不透明度 0.5」或「角色引用图层恢复跟随 《分身》 原层《围巾》 不透明度」。支持横移、纵移、旋转、横向缩放、纵向缩放、不透明度。帧号从 0 开始，重名请填实例组和原层 UUID。"
 
@@ -79,12 +92,29 @@ extension StudioWorkspace {
     }
 
     static func literalRigPlan(_ text:String) -> PlanSpec? {
-        guard rigEditCommands.contains(where:text.hasPrefix), text.utf8.count <= 2048,
-              let action = StudioPhrases.workspaceCommand(text), let op = StudioWorkspace(rawValue:action.preset),
+        guard rigEditCommands.contains(where:text.hasPrefix), text.utf8.count <= 2048 else { return nil }
+        // One literal address, never a list of arbitrary commands. Keep empty
+        // clauses so a dropped frame or a trailing separator fails closed.
+        let beats = text.hasPrefix(rigPointKey.title) ?
+            text.components(separatedBy:CharacterSet(charactersIn:";；")) : [text]
+        guard (1...8).contains(beats.count),
+              let action = StudioPhrases.workspaceCommand(beats[0].trimmingCharacters(in:.whitespaces)),
+              let op = StudioWorkspace(rawValue:action.preset),
               op.alwaysReviewsLiveRig, op.valid(action) else { return nil }
         var plan = PlanSpec()
         plan.title = op.title
         plan.actions = [action]
+        for beat in beats.dropFirst() {
+            let n = #"([+-]?[0-9]{1,7}(?:\.[0-9]{1,10})?)"#
+            guard op == .rigPointKey, let m = StudioPhrases.match(
+                #"\s*第([0-9]{1,7})帧\s+偏移\s*"# + n + #"\s*[,，]\s*"# + n + #"\s*"#,beat),
+                  let frame = Double(m[1]), let x = Double(m[2]), let y = Double(m[3]),
+                  let last = plan.actions.last, frame > last.from else { return nil }
+            var next = action
+            next.from = frame; next.x = x; next.y = y
+            guard op.valid(next) else { return nil }
+            plan.actions.append(next)
+        }
         return plan
     }
     static let rigCommandHelp = "发送「新建实时角色引用 小狐狸骨架」。可用来源 UUID，或写「新建实时角色引用 《小狐狸骨架》 命名《分身》 1秒 位移90,0 缩放1 旋转0 不透明度1」。修改只在审阅后应用。"
@@ -157,16 +187,16 @@ extension StudioPhrases {
         let appearance = #"\s+缩放\s*"# + n + #"\s+旋转\s*"# + n + #"(?:°|度)?\s+不透明度\s*"# + n
         if let tool = StudioWorkspace.rigPointTools.first(where:{ source.hasPrefix($0.title) }) {
             let address = #"\s+《([^《》/\\;；\n\r]{1,160})》\s+原(?:图)?层\s*《([^《》/\\;；\n\r]{1,160})》"#
-            let anchor = #"\s+形状\s*([0-9]{1,4})\s+锚点\s*([0-9]{1,4})"#
             let frame = tool.hasRigPointFrame ? #"\s+第([0-9]{1,7})帧"# : ""
             let withOffset = tool == .rigPointOffset || tool == .rigPointKey
             let suffix = withOffset ? #"\s+偏移\s*"# + pair : ""
-            guard let m = match(tool.title + address + anchor + frame + suffix,source) else { return nil }
+            guard let m = match(tool.title + address + StudioWorkspace.rigPointName + frame + suffix,source),
+                  let role = StudioWorkspace.rigPointRole[m[4]] else { return nil }
             a.preset=tool.rawValue; a.target=m[1]; a.switchTo=m[2]
-            a.to=number(m[3]); a.value=number(m[4])
-            if tool.hasRigPointFrame { a.from=number(m[5]) }
+            a.to=number(m[3]); a.value=number(m[5]); a.shape = role == .anchor ? "" : role.rawValue
+            if tool.hasRigPointFrame { a.from=number(m[6]) }
             if withOffset {
-                let i = tool.hasRigPointFrame ? 6 : 5
+                let i = tool.hasRigPointFrame ? 7 : 6
                 a.x=number(m[i]); a.y=number(m[i+1])
             }
             return a

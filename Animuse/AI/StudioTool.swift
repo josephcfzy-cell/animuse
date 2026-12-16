@@ -97,7 +97,7 @@ enum StudioTool: String, CaseIterable {
             return "确认后在本机生成 GLB，分开保留主时间线与全部本地动作（含未使用的动作和名称），保留骨骼名。" + detail + "保存位置由你选择。"
         case .glbMorphs, .glbMorphActions:
             let detail = self == .glbMorphActions ? "同时附带全部本地动作，包括未使用的动作及名称。" : "仅输出主时间线。"
-            return "确认后在本机生成 GLB，包含图层与骨骼名称、完整贴图和三角笼图片的形状键。" + detail + "保存位置由你选择。"
+            return "确认后在本机生成 GLB，包含图层与骨骼名称、完整贴图及适用的形状键（单色闭合矢量逐点动画、智能修形或三角笼贴图）。" + detail + "保存位置由你选择。"
         case .fbx: return "确认后在本机生成骨骼和指示网格的 FBX，保留骨骼名，不含原图。保存位置由你选择。"
         case .fbxArt: return "确认后在本机生成 FBX，含图层名、骨骼名和完整贴图（包括遮挡区域）。有遮罩或逐点动画时会简化。保存位置由你选择。"
         case .styles: return "只打开样式库。手动选择样式文件并核对影响范围后才能更新，未自动读取、保存或分享。"
@@ -141,8 +141,8 @@ enum StudioTool: String, CaseIterable {
         "打开glb":.glb, "导出glb":.glb, "打开glb交付":.glb,
         "导出glb动作库":.glbActions, "导出glb贴图动作库":.glbActions, "exportglbactions":.glbActions,
         "导出glb骨架动作库":.glbRigActions, "exportglbrigactions":.glbRigActions,
-        "导出glb形状键":.glbMorphs, "导出glb网格变形":.glbMorphs, "exportglbmorphs":.glbMorphs,
-        "导出glb形状键动作库":.glbMorphActions, "导出glb变形动作库":.glbMorphActions, "exportglbmorphactions":.glbMorphActions,
+        "导出glb矢量形状键":.glbMorphs, "导出glb形状键":.glbMorphs, "导出glb网格变形":.glbMorphs, "exportglbmorphs":.glbMorphs,
+        "导出glb矢量形状键动作库":.glbMorphActions, "导出glb形状键动作库":.glbMorphActions, "导出glb变形动作库":.glbMorphActions, "exportglbmorphactions":.glbMorphActions,
         "打开fbx":.fbx, "导出fbx":.fbx, "打开fbx骨架":.fbx, "导出fbx骨架":.fbx, "导出fbx骨骼动画":.fbx, "exportfbx":.fbx,
         "打开fbx贴图动画":.fbxArt, "导出fbx贴图动画":.fbxArt, "导出带贴图的fbx":.fbxArt, "exporttexturedfbx":.fbxArt,
         "打开obj动画包":.meshPack,"导出obj动画包":.meshPack,

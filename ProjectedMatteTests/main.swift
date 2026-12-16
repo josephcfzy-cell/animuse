@@ -86,13 +86,57 @@ for pinhole in [false,true] {
               "opposing transient eyes never persist")
         prove(eye.layer(s.cover)?.anim.opacity == sourceOpacity,"stereo doesn't edit the mask receiver")
     }
-    var forbidden = highAperture
-    do {
-        try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&forbidden)
-        fatalError("Stereo authoring allowed defocus with a projected matte")
-    } catch CompositeMaskGraph.Problem.depth {
-        prove(forbidden == highAperture,"combined defocus refuses stereo atomically")
+    var stereoGaussian = highAperture
+    try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&stereoGaussian)
+    let graph = try CompositeMaskGraph.plan(stereoGaussian)
+    prove(graph.usesGaussianMatte && graph.order == plan.order && stereoGaussian.layers == freeze.layers,
+          "stereo authoring preserves the entire live Gaussian graph")
+    var supports = [Double](), margins = [[Int]]()
+    for side in [StereoEye.left,.right] {
+        let eye = try stereoGaussian.stereoView(side)
+        let restored = try ProjectFile.decode(JSONEncoder().encode(eye))
+        prove(restored == stereoGaussian,"a Gaussian snapshot never persists its temporary side")
+        let pose = Pose(project:eye,time:0.5), depth = pose.depthPlanes!
+        let stack = DepthPlanes.Stack(depth:depth,order:order,spans:spans)
+        supports.append(depth[s.cover]!.sigma)
+        var row = [Int]()
+        for n in 1...160 {
+            let zoom = Double(n) / 4
+            let margin = try graph.projectedMargin(depth:depth,layout:stack,eye:eye.camera.multiplane?.stereo,
+                                                    pixelScale:zoom)
+            let radius = stack.sheets.map { depth.band($0,pixelScale:zoom).padding }.max()!
+            prove(margin == (radius > 0 ? DepthOverscan.allocation(for:radius) : 0),"padded to current eye and zoom")
+            row.append(margin)
+        }
+        margins.append(row)
+        let noBlur = try graph.projectedMargin(depth:depth,layout:stack,eye:eye.camera.multiplane?.stereo,
+                                               pixelScale:2,defocus:false)
+        prove(noBlur == 0,"an onion sample remains sharp")
+        do {
+            let wrong = try stereoGaussian.stereoView(side == .left ? .right : .left)
+            _ = try graph.projectedMargin(depth:depth,layout:stack,eye:wrong.camera.multiplane?.stereo,pixelScale:2)
+            fatalError("accepted another eye's resolved optical transform")
+        } catch CompositeMaskGraph.Problem.depth { prove(true,"wrong eye fails closed") }
     }
+    if pinhole {
+        prove(abs(supports[0]-supports[1]) > 0.0001 && margins[0] != margins[1],
+              "oblique eyes require distinct Gaussian kernels and can cross allocation thresholds")
+    } else {
+        prove(supports[0] == supports[1] && margins[0] == margins[1],"parallel optics use equal kernels, not equal projections")
+    }
+    try graph.checkSurface(width:3840,height:2160,margin:128)
+    for (w,h,m) in [(16_384,96,8),(3840,3200,128),(1,1,-1),(Int.max,1,0)] {
+        do {
+            try graph.checkSurface(width:w,height:h,margin:m)
+            fatalError("admitted unallocatable matte surfaces")
+        } catch is CompositeMaskGraph.Plan.SurfaceLimit { prove(true,"oversized surface refuses before allocation") }
+    }
+    var photographic = stereoGaussian
+    photographic.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:4,sensorMM:36)
+    try reject(photographic,"photographic optics are not the legacy Gaussian")
+    var shutter = stereoGaussian
+    shutter.camera.exposure = FilmExposure(angle:90,samples:4,grain:0,seed:0,phase:0)
+    try reject(shutter,"shutter cannot strip temporal samples and masquerade as Gaussian")
     var withExpansion = freeze
     var entry = withExpansion.layer(s.cover)!.maskStencils[0]
     entry.expandPixel = true

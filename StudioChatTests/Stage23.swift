@@ -977,7 +977,7 @@ extension StudioChatTests {
         var session = AnimationAgent.Stage(project:base,goal:request,at:0)
         _ = session.read(read)
         let contract = try describe(&session)
-        check(contract.contains("independent eye projections") && contract.contains("text in matte sources"),
+        check(contract.contains("independent eye projections") && contract.contains("text in matte sources") && contract.contains("legacy Gaussian"),
               "Agent contract distinguishes supported eyes and unsupported sources")
         if let prepared = session.prepare(edit) {
             let draft = await PreparedPlan.prepareForEditor(prepared,project:session.draft,at:0)
@@ -985,27 +985,55 @@ extension StudioChatTests {
             let verified = session.read(read)["stereo"] as? [String:Any]
             check(result["ok"] as? Bool == true && verified?["baseline_mm"] as? Double == 380 &&
                   verified?["convergence_m"] as? Double == 9 && verified?["layout"] as? String == "pair" &&
-                  verified?["swap_eyes"] as? Bool == false,"Agent verifies exact saved settings after native edit")
+                  verified?["swap_eyes"] as? Bool == false && verified?["composite_matte_recipe"] as? String == "per_eye_sharp_alpha",
+                  "Agent verifies exact saved settings after native edit")
             check(session.read(finish)["completed"] as? Bool == true &&
                   session.sealed()?.editedProject == master,"Agent seals same reviewed camera document")
         } else { check(false,"Agent rejected valid scoped stereo edit") }
 
-        var incompatible = base
+        var gaussian = base
+        gaussian.camera.multiplane?.aperture = 12
+        var combined = master
+        combined.camera.multiplane?.aperture = 12
+        var blurAgent = AnimationAgent.Stage(project:gaussian,goal:request,at:0)
+        _ = blurAgent.read(read)
+        _ = try describe(&blurAgent)
+        if let plan = blurAgent.prepare(edit) {
+            let prepared = await PreparedPlan.prepareForEditor(plan,project:blurAgent.draft,at:0)
+            let result = blurAgent.receive(prepared,requested:plan)
+            let answer = blurAgent.read(read)
+            _ = try StudioToolSession.Exchange(call:read,output:answer)
+            let optics = answer["stereo"] as? [String:Any], lens = answer["multiplane"] as? [String:Any]
+            check(result["ok"] as? Bool == true && lens?["legacy_blur"] as? Double == 12 &&
+                  lens?["photographic"] as? Bool == false && optics?["composite_sources"] as? Int == 2 &&
+                  optics?["composite_matte_recipe"] as? String == "per_eye_sharp_alpha_then_plane_gaussian",
+                  "Agent reads exact stereo alpha recipe without claiming rendered pixels")
+            let mask = try call("mask-inspect","inspect_mask_stack",["target":"接收层","time":0,"page":1])
+            let stack = blurAgent.read(mask)
+            _ = try StudioToolSession.Exchange(call:mask,output:stack)
+            check(stack["per_eye_projection"] as? Bool == true && stack["gaussian_after_clip"] as? Bool == true &&
+                  stack["space"] as? String == "matte_expression_not_pixel_coverage",
+                  "resolved mask expression agrees with scene optics")
+            check(blurAgent.read(finish)["completed"] as? Bool == true &&
+                  blurAgent.sealed()?.editedProject == combined,"stereo Agent preserves aperture and entire graph")
+        } else { check(false,"Agent rejected Gaussian before stereo") }
+
+        var incompatible = gaussian
         incompatible.camera.multiplane?.enabled = false
-        incompatible.camera.multiplane?.aperture = 8
+        incompatible.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:4,sensorMM:36)
         try ProjectFile.validate(incompatible)
         vw.project = incompatible
         await vw.sendChat(request)
         check(vw.pendingStudioReview == nil && vw.project == incompatible && !vw.history.canUndo &&
-              vw.chatMessages.last?.text.contains("左右眼模式必须关闭虚化") == true,
-              "enabling stereo rejects defocus rather than clearing the camera or mask")
+              vw.chatMessages.last?.text.contains("摄影景深") == true,
+              "enabling stereo rejects photographic defocus rather than clearing the camera or mask")
         var denied = AnimationAgent.Stage(project:incompatible,goal:request,at:0)
         _ = denied.read(read)
         _ = try describe(&denied)
         if let plan = denied.prepare(edit) {
             let draft = await PreparedPlan.prepareForEditor(plan,project:denied.draft,at:0)
             let rejected = denied.receive(draft,requested:plan)
-            check(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("左右眼模式必须关闭虚化") == true &&
+            check(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("摄影景深") == true &&
                   denied.draft == incompatible && denied.sealed() == nil,"Agent returns exact native refusal, no failed change")
         } else { check(false,"Agent didn't reach native compatibility check") }
         if failures.count == initialFailures { print("PASS sharp stereo matte: \(total-start) checks across actual chat and Agent, center save, per-eye projection and atomic refusal.") }
@@ -1047,8 +1075,7 @@ extension StudioChatTests {
               "pure-vector output uses enlarged masks, not a baked substitute")
         do { try HTMExport.checkMatteOutput(for:authored); check(false,"HTML prematurely admitted Gaussian matte") }
         catch ProjectedMatteOutput.Problem.webGaussianMatte { check(true,"HTML unsupported with distinct reason") }
-        for (action,detail) in [("摄影快门 90度 采样4 颗粒0","请关闭快门"),("物理景深 焦距50 光圈4 感光面36","摄影景深"),
-                                  ("立体相机 基线64 会聚10 独立 正常","左右眼模式必须关闭虚化")] {
+        for (action,detail) in [("摄影快门 90度 采样4 颗粒0","请关闭快门"),("物理景深 焦距50 光圈4 感光面36","摄影景深")] {
             await vm.sendChat(action)
             check(vm.project == authored && vm.pendingStudioReview == nil && vm.history.undoStack.count == 1 &&
                   vm.chatMessages.last?.text.contains(detail) == true,"unsupported optical combination refuses atomically: " + action)
@@ -1057,9 +1084,28 @@ extension StudioChatTests {
         try StereoEdit.set(baselineMM:64,convergenceM:10,layout:.pair,swapEyes:false).apply(to:&stereo)
         let vm2 = AppModel(); vm2.project = stereo
         await vm2.sendChat(prompt)
-        check(vm2.project == stereo && vm2.pendingStudioReview == nil && !vm2.history.canUndo &&
-              vm2.chatMessages.last?.text.contains("左右眼模式必须关闭虚化") == true,
-              "setting Gaussian after enabling stereo also refuses")
+        guard let second = vm2.pendingStudioReview else { check(false,"missing stereo aperture review"); return }
+        check(vm2.project == stereo && !vm2.history.canUndo,"no mutation before blur approval")
+        vm2.finishStudioReview(second,apply:true)
+        let both = vm2.project
+        let restored = try ProjectFile.decode(JSONEncoder().encode(both))
+        check(restored == both && both.camera.multiplane?.stereo == stereo.camera.multiplane?.stereo &&
+              both.camera.multiplane?.aperture == 12 && both.layers == original.layers && vm2.exportRequests.isEmpty,
+              "stereo then Gaussian preserves eye order, all editable masks and no implicit delivery")
+        await vm.sendChat("立体相机 基线64 会聚10 独立 正常")
+        guard let reverse = vm.pendingStudioReview else { check(false,"missing Gaussian stereo review"); return }
+        vm.finishStudioReview(reverse,apply:true)
+        check(vm.project == both && vm.history.undoStack.count == 2,"both optical authoring orders agree")
+        await vm.sendChat("检查立体相机")
+        if let handoff = vm.pendingStudioHandoff, case .inspection(let detail) = handoff.kind {
+            check(detail.contains("各眼先用清晰蒙版裁切") && detail.contains("高斯模糊"),"human stereo readback explains the actual recipe")
+            vm.finishStudioHandoff(handoff,confirm:false)
+        } else { check(false,"no stereo readback") }
+        await vm.sendChat("摄影快门 90度 采样4 颗粒0")
+        check(vm.pendingStudioReview == nil && vm.project == both && vm.history.undoStack.count == 2 &&
+              vm.chatMessages.last?.text.contains("请关闭快门") == true,"stereo blur refuses shutter without erasing settings")
+        vm.undo(); vm2.undo()
+        check(vm.project == authored && vm2.project == stereo,"undo restores either original recipe exactly")
         var unsupported = authored
         do {
             try FilmExposure(angle:90,samples:4,grain:0).apply(to:&unsupported)

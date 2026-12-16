@@ -38,18 +38,36 @@ private final class LiveRigCreationTransport: URLProtocol {
                   let instance = fields["target"] as? String, let source = fields["switchTo"] as? String,
                   let shape = fields["to"] as? Int, let command = fields["value"] as? Int {
             let frame=fields["from"] as? Int ?? 0
+            let role=fields["shape"] as? String ?? "anchor"
             if genericReadFirst {
                 steps += [("inspect_project",["kind":"scene","page":1]),finish,
-                          ("inspect_rig_point",["instance":instance,"source":source,"shape":shape,
+                          ("inspect_rig_point",["instance":instance,"source":source,"shape":shape,"role":role,
                                                 "command":command+1,"frame":frame]),finish,
-                          ("inspect_rig_point",["instance":instance,"source":source,"shape":shape,
+                          ("inspect_rig_point",["instance":instance,"source":source,"shape":shape,"role":role,
                                                 "command":command,"frame":frame+1]),finish]
             }
-            steps.append(("inspect_rig_point",["instance":instance,"source":source,"shape":shape,
+            steps.append(("inspect_rig_point",["instance":instance,"source":source,"shape":shape,"role":role,
                                                "command":command,"frame":frame]))
         } else { steps.append(("inspect_project",["kind":"scene","page":1])) }
         steps.append(finish)
         return steps
+    }
+    // Read individual native tool observations, not the number of times
+    // an error string is echoed in each provider's cumulative history.
+    @MainActor static func lastResults() throws -> [[String:Any]] {
+        guard let raw=LiveRigCreationTransport.packets.last?.body,
+              let body=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
+              let messages=(body["messages"] ?? body["input"]) as? [[String:Any]] else { return [] }
+        return try messages.compactMap { m -> [String:Any]? in
+            let first=(m["content"] as? [[String:Any]])?.first
+            let output:String?
+            if m["role"] as? String == "tool" { output=m["content"] as? String }
+            else if first?["type"] as? String == "tool_result" { output=first?["content"] as? String }
+            else if m["type"] as? String == "function_call_output" { output=m["output"] as? String }
+            else { return nil }
+            guard let output else { return nil }
+            return try JSONSerialization.jsonObject(with:Data(output.utf8)) as? [String:Any]
+        }
     }
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
@@ -59,8 +77,8 @@ private final class LiveRigCreationTransport: URLProtocol {
             guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
                   let data = request.httpBody,
                   let body = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
-                  let messages = body["messages"] as? [[String:Any]],
-                  let system = body["system"] as? String ?? messages.first?["content"] as? String,
+                  let messages = (body["messages"] ?? body["input"]) as? [[String:Any]],
+                  let system = body["system"] as? String ?? body["instructions"] as? String ?? messages.first?["content"] as? String,
                   let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)
             else { client?.urlProtocol(self,didFailWithError:URLError(.badURL)); return }
             let isAnthropic = url.path.hasSuffix("/messages")
@@ -73,7 +91,11 @@ private final class LiveRigCreationTransport: URLProtocol {
                 let (name,expected) = Self.agentSteps.removeFirst()
                 let args = String(decoding:try! JSONSerialization.data(withJSONObject:expected),as:UTF8.self)
                 let id = "live-rig-fixture-\(Self.agentSteps.count)"
-                if isAnthropic {
+                if url.path.hasSuffix("/responses") {
+                    output = ["status":"completed","output":[
+                        ["type":"function_call","call_id":id,"name":name,"arguments":args]
+                    ]]
+                } else if isAnthropic {
                     output = ["role":"assistant","stop_reason":"tool_use","content":[
                         ["type":"tool_use","id":id,"name":name,"input":expected]
                     ]]
@@ -746,13 +768,15 @@ extension StudioChatTests {
         let bone=Bone(name:"前腿",head:Vec2(0,0),length:30)
         let art=VectorArt(shapes:[VectorShape(fillHex:"#F3793A",
             commands:[.move(Vec2(0,0)),.quad(control:Vec2(12,-4),to:Vec2(24,0)),
-                      .line(Vec2(24,16)),.line(Vec2(0,16)),.close])])
+                      .cubic(c1:Vec2(31,3),c2:Vec2(29,12),to:Vec2(24,16)),.line(Vec2(0,16)),.close])])
         var paw=Layer(name:"爪部",kind:.vector,parentID:root.id,order:1,art:art,
                       bounds:art.bounds,boundBoneIDs:[bone.id],bindingMode:.rigid)
         let anchor=PointRef(shape:0,command:1,role:.anchor), other=PointRef(shape:0,command:2,role:.anchor)
         let handle=PointRef(shape:0,command:1,role:.controlIn)
         try paw.keyPoint(anchor,to:Vec2(28,3),at:1,easing:.linear)
         try paw.keyPoint(anchor,to:Vec2(34,5),at:2,easing:.linear)
+        try paw.keyPoint(.init(shape:0,command:2,role:.controlOut),to:Vec2(38,2),at:1,easing:.linear)
+        try paw.keyPoint(.init(shape:0,command:2,role:.controlIn),to:Vec2(34,13),at:2,easing:.linear)
         root.childIDs=[paw.id];scene.layers=[root,paw];scene.bones=[bone]
         let one=try scene.makeRigReference(to:root.id), two=try scene.makeRigReference(to:root.id)
         guard let a=scene.liveRigReferences.first(where:{ $0.groupID==one })?.layers[paw.id],
@@ -882,6 +906,7 @@ extension StudioChatTests {
               "single undo restores exact private offset and touches no external files")
         let countStatic = total - start
         try await liveRigPointKeys(in:twoOffsets,source:paw,instance:one,copy:a,sibling:b)
+        try await liveRigHandleBeats(in:twoOffsets,source:paw,instance:one,copy:a,sibling:b)
         if failures.count==failed { print("PASS reviewed live rig anchor offsets: \(countStatic) checks · animated node, true local router, mocked OpenAI/Anthropic, exact Agent proof, approval/reopen/undo.") }
     }
 
@@ -921,22 +946,6 @@ extension StudioChatTests {
                 return src.ref==dst.ref && (src.position + offset).distance(to:dst.position) < 1e-7
             }
         }
-        // Read individual native tool observations, not the number of times
-        // an error string is echoed in each provider's cumulative history.
-        func lastResults() throws -> [[String:Any]] {
-            guard let raw=LiveRigCreationTransport.packets.last?.body,
-                  let body=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
-                  let messages=body["messages"] as? [[String:Any]] else { return [] }
-            return try messages.compactMap { m -> [String:Any]? in
-                let first=(m["content"] as? [[String:Any]])?.first
-                let output:String?
-                if m["role"] as? String == "tool" { output=m["content"] as? String }
-                else if first?["type"] as? String == "tool_result" { output=first?["content"] as? String }
-                else { return nil }
-                guard let output else { return nil }
-                return try JSONSerialization.jsonObject(with:Data(output.utf8)) as? [String:Any]
-            }
-        }
         configure(.openAI);LiveRigCreationTransport.packets=[]
         for bad in [key.replacingOccurrences(of:"第24帧",with:"第72帧"),
                     key.replacingOccurrences(of:"第24帧",with:"第-1帧"),
@@ -971,7 +980,7 @@ extension StudioChatTests {
         guard let preview=vm.pendingStudioReview else {
             check(false,"missing verified Agent keyed preview: "+(vm.chatMessages.last?.text ?? ""));return
         }
-        let trace=try lastResults()
+        let trace=try LiveRigCreationTransport.lastResults()
         let last=trace.last ?? [:]
         check(trace.filter({ ($0["error"] as? String)?.contains("No verified completed edit") == true }).count == 3 &&
               trace.contains(where:{ ($0["verify_with_inspect_rig_point"] as? [String:Any])?["frame"] as? Int == 24 }) &&
@@ -1020,7 +1029,7 @@ extension StudioChatTests {
         guard let previewDelete=vm.pendingStudioReview else {
             check(false,"missing verified private delete: "+(vm.chatMessages.last?.text ?? ""));return
         }
-        let deletedTrace=try lastResults(), after=previewDelete.proposed
+        let deletedTrace=try LiveRigCreationTransport.lastResults(), after=previewDelete.proposed
         let receipt=deletedTrace.last ?? [:]
         check(deletedTrace.filter({ ($0["error"] as? String)?.contains("No verified completed edit") == true }).count==3 &&
               receipt["has_key"] as? Bool == false && receipt["key_count"] as? Int == 2 &&
@@ -1052,6 +1061,260 @@ extension StudioChatTests {
         if failures.count==failed {
             print("PASS reviewed live rig anchor timing: \(total-start) checks · actual chat, mock OpenAI and Anthropic, exact-frame proof, native editable geometry, zero keys, undo and pack reopen.")
         }
+    }
+
+    /// One command can animate a contour without granting the model a
+    /// general-purpose batch. The two cubic handles deliberately get identical
+    /// values at identical times: verification must distinguish their roles.
+    @MainActor static func liveRigHandleBeats(in base:Project,source:Layer,instance:UUID,copy:UUID,sibling:UUID) async throws {
+        let start = total, failed = failures.count
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let vm = AppModel(); vm.project = base
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudProvider = .openAI
+        vm.cloudAPIKey = "rig-fixture-token"; vm.cloudBaseURL = "https://example.invalid/v1"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        LiveRigCreationTransport.packets = []
+        let address = " 《第一分身》 原层《爪部》 形状0 "
+        let prefix = "角色引用节点键" + address
+        let beats = " 第12帧 偏移6,-4；第24帧 偏移-8,9; 第48帧 偏移0,0"
+        let times = [12,24,48], values = [Vec2(6,-4),Vec2(-8,9),Vec2.zero]
+        let quad = PointRef(shape:0,command:1,role:.controlIn)
+        let c1 = PointRef(shape:0,command:2,role:.controlOut)
+        let c2 = PointRef(shape:0,command:2,role:.controlIn)
+        let id = "link_rig_point_key"
+        let finish:Step = ("finish_task",["outcome":"complete","note":"逐键核对"])
+        func fields(_ point:PointRef,_ preset:String) -> Object {
+            ["preset":preset,"target":"第一分身","switchTo":"爪部","to":point.shape,"value":point.command,"shape":point.role.rawValue]
+        }
+        func key(_ point:PointRef,_ i:Int) -> Object {
+            var item = fields(point,id)
+            item["from"] = times[i]; item["x"] = values[i].x; item["y"] = values[i].y
+            return item
+        }
+        func write(_ fields:Object) throws -> Step {
+            let json = try JSONSerialization.data(withJSONObject:fields)
+            return ("apply_edit",["action_json":String(decoding:json,as:UTF8.self)])
+        }
+        func read(_ point:PointRef,_ frame:Int) -> Step {
+            ("inspect_rig_point",["instance":"第一分身","source":"爪部","shape":0,"command":point.command,
+                                   "role":point.role.rawValue,"frame":frame])
+        }
+        func inspect(_ p:Project,_ point:PointRef,_ frame:Int) -> StudioWorkspaceReadback.RigPointSample? {
+            .init(wrapper:"第一分身",original:"爪部",point:point,time:p.frameClock.seconds(frame),in:p)
+        }
+        func staged(_ calls:[Step],_ prompt:String) async -> StudioReview? {
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = calls
+            await vm.sendChat("Agent：" + prompt)
+            check(LiveRigCreationTransport.packets.count == calls.count && LiveRigCreationTransport.agentSteps.isEmpty,
+                  "every scripted call must be consumed before review: " + prompt)
+            return vm.pendingStudioReview
+        }
+        let eight = (0..<8).map { "第\($0)帧 偏移\($0),-1" }.joined(separator:"；")
+        let first = " 第12帧 偏移6,-4"
+        for malformed in ["入柄2"+first+"；","入柄2"+first+"；；第24帧 偏移3,2",
+                          "入柄2"+first+"；第6帧 偏移0,0","入柄2"+first+"；第12帧 偏移0,0",
+                          "入柄2"+first+"；第24帧 偏移0,4097","入柄2"+first+"；第72帧 偏移3,2",
+                          "入柄2"+first+"；出柄2 第24帧 偏移1,2","入柄2"+first+"；"+prefix+"出柄2 第24帧 偏移1,2",
+                          "出柄1"+beats,"入柄3"+beats,"入柄0"+beats,"入柄2 "+eight+"；第8帧 偏移1,2"] {
+            await vm.sendChat(prefix+malformed)
+            check(vm.project == base && !vm.history.canUndo && vm.pendingStudioReview == nil &&
+                  LiveRigCreationTransport.packets.isEmpty,"invalid or partial beat batch refuses atomically: "+malformed)
+        }
+        await vm.sendChat("只用本机，Agent："+prefix+"锚点1 "+eight)
+        guard let offline = vm.pendingStudioReview else { check(false,"eight local beats missing");return }
+        check(offline.plan.actions.map(\.from) == (0..<8).map(Double.init) && offline.summary.count == 8 &&
+              vm.project == base && LiveRigCreationTransport.packets.isEmpty,"offline eight-beat anchor preview, no provider")
+        vm.revision += 1;vm.finishStudioReview(offline,apply:true)
+        check(vm.project == base && !vm.history.canUndo,"stale multi-beat review cannot commit even a prefix")
+
+        var offset = fields(quad,"link_rig_point_offset");offset["x"] = 1.5;offset["y"] = -3
+        let fixed = try LiveRigCreationTransport.agentScript("link_rig_point_offset",offset)
+        guard let q = await staged(fixed,"角色引用节点偏移"+address+"入柄1 偏移1.5,-3") else {
+            check(false,"quadratic offset inaccessible through Chat Completions");return
+        }
+        check(inspect(q.proposed,quad,24)?.offset == Vec2(1.5,-3) && vm.project == base &&
+              q.summary.joined().contains("入柄命令 1"),"quadratic handle review before commit")
+        vm.finishStudioReview(q,apply:true)
+        let seeded = vm.project
+        let firstCalls = try LiveRigCreationTransport.agentScript(id,key(c2,0))
+        vm.cloudProvider = .anthropic
+        let abort:Step = ("finish_task",["outcome":"blocked","note":"未完成"])
+        let partial = Array(firstCalls.dropLast()) + [finish, abort]
+        let declined = await staged(partial,prefix+"入柄2"+beats)
+        let rejected = try LiveRigCreationTransport.lastResults()
+        check(declined == nil && vm.project == seeded && vm.history.undoStack.count == 1 &&
+              (rejected.last?["error"] as? String)?.contains("Complete all requested live-rig edits") == true,
+              "one verified key is not permission to submit a prefix")
+        var enter = Array(firstCalls.dropLast())
+        enter += [try write(key(c2,1)),read(c2,24),try write(key(c2,2)),read(c2,48),finish]
+        guard let inbound = await staged(enter,prefix+"入柄2"+beats) else {
+            check(false,"Anthropic controlIn beats unavailable: "+(vm.chatMessages.last?.text ?? "")); return
+        }
+        check(inbound.plan.actions.map(\.from) == [12,24,48] && inbound.initialTime == 2 &&
+              inbound.plan.actions.allSatisfy({ $0.shape == "controlIn" }) &&
+              vm.project == seeded && inbound.summary.allSatisfy({ $0.contains("入柄命令 2") }),
+              "review shows each authorized cubic C2 key before one commit")
+        vm.finishStudioReview(inbound,apply:true)
+        let inOnly = vm.project
+        check(vm.history.undoStack.count == 2 && vm.lastStudioReceipt?.tools == [id,id,id] &&
+              inspect(inOnly,c1,24)?.offset == nil,"C2 leaves C1 inherited at same command")
+        try await liveRigPointDirectory(vm,source:source,goal:prefix+"出柄2"+beats)
+
+        vm.cloudProvider = .openAI;vm.cloudBaseURL += "/responses"
+        var runs = Array(firstCalls.prefix(while:{ $0.0 != "apply_edit" }))
+        // A missing or malformed role, or a valid C2 key at exactly the right
+        // frame and value, must all fail to verify C1. A later write cannot
+        // hide an unread intermediate key.
+        var omitted = read(c1,24);omitted.1.removeValue(forKey:"role")
+        var unknown = read(c1,24);unknown.1["role"] = "in"
+        runs += [try write(key(c1,1)),try write(key(c2,0)),try write(key(c1,0)),read(c1,12),finish]
+        runs += [try write(key(c1,1)),try write(key(c1,2)),read(c1,48),read(c2,24),finish]
+        runs += [("inspect_rig_points",["instance":"第一分身","source":"爪部","frame":24,"page":1]),finish]
+        runs += [omitted,unknown,read(c1,36),finish,read(c1,24),finish]
+        guard let outbound = await staged(runs,prefix+"出柄2"+beats) else {
+            check(false,"Responses controlOut beats unavailable: "+(vm.chatMessages.last?.text ?? ""));return
+        }
+        let trace = try LiveRigCreationTransport.lastResults()
+        let receipts = trace.compactMap { $0["verify_with_inspect_rig_point"] as? Object }
+        let errors = trace.compactMap { $0["error"] as? String }
+        check(receipts.compactMap({ $0["frame"] as? Int }) == times &&
+              receipts.allSatisfy({ $0["role"] as? String == "controlOut" }) &&
+              errors.filter({ $0.contains("supply a valid single action") }).count == 2 &&
+              errors.filter({ $0.contains("Complete all requested live-rig edits") }).count == 1 &&
+              errors.filter({ $0.contains("No verified completed edit") }).count == 3 &&
+              errors.filter({ $0.contains("Unknown instance") }).count == 2,
+              "Responses rejects reordered keys, role swaps, partial completion and unread beats")
+        check(trace.contains(where:{ $0["role"] as? String == "controlIn" && $0["key_x"] as? Double == -8 &&
+                    $0["key_y"] as? Double == 9 && $0["frame"] as? Int == 24 }) &&
+              trace.last?["role"] as? String == "controlOut" && trace.last?["key_x"] as? Double == -8 &&
+              trace.last?["key_y"] as? Double == 9 && trace.last?["key_count"] as? Int == 4,
+              "an equal C2 value cannot satisfy the C1 address")
+        let page = trace.first { $0["points"] != nil }
+        let rows = page?["points"] as? [Object]
+        check(page?["total"] as? Int == 7 && rows?.count == 6 &&
+              rows?.last?["role"] as? String == "controlOut" && rows?.last?["key_count"] as? Int == 4,
+              "Responses can discover the correct key count but the list does not verify a key")
+        check(vm.project == inOnly && outbound.summary.count == 3 && outbound.initialTime == 2,
+              "staged Responses batch has no unreviewed side effects")
+        vm.finishStudioReview(outbound,apply:true)
+        let final = vm.project
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("live-handles-\(UUID()).animuse-pack")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try ProjectPack.save(final,audioURL:nil,to:file)
+        let reloaded = try ProjectPack.load(Data(contentsOf:file)).0
+        check(reloaded == final && reloaded.layer(source.id) == source && reloaded.layer(sibling) == base.layer(sibling) &&
+              reloaded.bones == base.bones && vm.history.undoStack.count == 3 &&
+              vm.lastStudioReceipt?.tools == [id,id,id],"all three curves reopen without source, sibling or bone edits")
+        // Compare every pre-skin point to the independently animated source,
+        // not just metadata, including the two existing anchor offsets.
+        for f in 0..<72 {
+            let t = final.frameClock.seconds(f), tick = Double(f)
+            let d:Vec2
+            if f <= 12 { d = values[0] * (tick / 12) }
+            else if f <= 24 { d = values[0] + (values[1] - values[0]) * ((tick - 12) / 12) }
+            else { d = values[1] * max(0,(48 - tick) / 24) }
+            guard let vector = source.vectorArt(at:t,samplingPaint:false),
+                  let copyArt = reloaded.layer(copy)?.vectorArt(at:t,samplingPaint:false) else {
+                check(false,"missing reloaded geometry at \(f)"); return
+            }
+            let src = PointEditing.points(in:vector), dst = PointEditing.points(in:copyArt)
+            check(src.count == dst.count && zip(src,dst).allSatisfy { a,b in
+                let delta:Vec2
+                if a.ref == quad { delta = Vec2(1.5,-3) }
+                else if a.ref == c1 || a.ref == c2 { delta = d }
+                else if a.ref.command == 1 { delta = Vec2(12,-5) }
+                else if a.ref.command == 2 { delta = Vec2(-3,7) }
+                else { delta = .zero }
+                return a.ref == b.ref && (a.position + delta).distance(to:b.position) < 1e-7
+            },"pack round trip: C1, C2, quadratic control and all anchors at frame \(f)")
+        }
+        let before = LiveRigCreationTransport.packets.count
+        await vm.sendChat("检查角色引用节点"+address+"出柄2 第36帧")
+        let note = vm.chatMessages.last?.text ?? ""
+        check(note.contains("出柄命令 2") && note.contains("本帧无键") && note.contains("(-4.000, 4.500)") &&
+              before == LiveRigCreationTransport.packets.count,"local C1 sample does not pretend to be authored")
+        let remove = "link_rig_point_delete"
+        var erasure = fields(c1,remove); erasure["from"] = 24
+        let erase = try LiveRigCreationTransport.agentScript(remove,erasure)
+        guard let cut = await staged(erase,"角色引用节点删键"+address+"出柄2 第24帧") else {
+            check(false,"missing C1 key deletion");return
+        }
+        check(inspect(cut.proposed,c1,24)?.key == nil && inspect(cut.proposed,c2,24)?.key == values[1] &&
+              inspect(cut.proposed,c1,24)?.keyCount == 3 && inspect(cut.proposed,c2,24)?.keyCount == 4,
+              "delete only the addressed key, not the opposite handle")
+        vm.finishStudioReview(cut,apply:true)
+        let follow = "link_rig_point_follow"
+        let clear = try LiveRigCreationTransport.agentScript(follow,fields(c2,follow))
+        guard let reset = await staged(clear,"角色引用节点恢复跟随"+address+"入柄2") else {
+            check(false,"missing C2 follow");return
+        }
+        check(inspect(reset.proposed,c2,24)?.offset == nil && inspect(reset.proposed,c1,24)?.keyCount == 3 &&
+              reset.summary.joined().contains("解除该入柄的全部 4 个偏移键"),"follow targets only C2")
+        vm.finishStudioReview(reset,apply:false)
+        vm.undo();check(vm.project == final,"undo C1 deletion restores both roles")
+        vm.undo();check(vm.project == inOnly,"single undo restores all three C1 beats together")
+        vm.undo();check(vm.project == seeded,"single undo restores all three C2 beats together")
+        vm.undo();check(vm.project == base && !vm.history.canUndo && vm.imported.isEmpty && vm.exportRequests.isEmpty,
+                       "undo quadratic control, exact original restored, no file operations")
+        if failures.count == failed {
+            print("PASS reviewed live rig Bézier beats: \(total-start) checks · 72 frames · all three role addresses · local, mock Chat Completions/Messages/Responses · strict order, exact readback and one undo.")
+        }
+    }
+
+    @MainActor static func liveRigPointDirectory(_ vm:AppModel,source:Layer,goal:String) async throws {
+        typealias Object = [String:Any]
+        let original = vm.project, count = LiveRigCreationTransport.packets.count
+        let prompt = "检查角色引用节点 《第一分身》 原层《爪部》 第24帧"
+        await vm.sendChat("Agent："+prompt)
+        let first = vm.chatMessages.last?.text ?? ""
+        check(first.contains("可编辑节点 7 个") && first.contains("第 1/2 页") && first.contains("形状0 入柄1") &&
+              first.contains("形状0 入柄2") && first.contains("私有键 4 个") && first.contains("固定偏移") &&
+              first.contains("形状0 出柄2") && !first.contains("出柄1") && !first.contains("锚点3"),
+              "local discovery distinguishes inherited cubic controls, keyed C2 and static quadratic control")
+        await vm.sendChat(prompt+" 第2页")
+        let last = vm.chatMessages.last?.text ?? ""
+        check(last.contains("第 2/2 页") && last.contains("形状0 锚点3") && !last.contains("出柄") &&
+              !last.contains("入柄") && !last.contains("锚点4"),"last page contains line endpoint, not synthetic handles or close")
+        await vm.sendChat(prompt+" 第3页")
+        check(vm.chatMessages.last?.text.contains("页号超出") == true,"local page overflow")
+        await vm.sendChat(prompt.replacingOccurrences(of:"第24帧",with:"第72帧 第1页"))
+        check(vm.chatMessages.last?.text.contains("帧号超出") == true,"local sample out of bounds")
+        check(vm.project == original && vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil &&
+              vm.history.undoStack.count == 2 && LiveRigCreationTransport.packets.count == count,
+              "listing even with Agent prefix is local and read-only")
+        for tool in StudioWorkspace.rigPointTools {
+            let prompt = StudioDirectory.items.first(where:{ $0.id == tool.rawValue })?.prompt ?? ""
+            let actions = StudioWorkspace.literalRigPlan(prompt)?.actions ?? []
+            check(!actions.isEmpty && actions.allSatisfy({ $0.preset == tool.rawValue }),"executable example for \(tool.rawValue)")
+        }
+        var stage = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        func call(_ a:Object) throws -> StudioToolCall {
+            try StudioToolCall(id:"list",name:"inspect_rig_points",arguments:a)
+        }
+        let query:Object = ["instance":"第一分身","source":"爪部","frame":24,"page":1]
+        let answer = try stage.read(call(query))
+        let rows = answer["points"] as? [Object] ?? []
+        let fields:Set<String> = ["shape","command","role","source_x","source_y","has_offset","key_count"]
+        let encoded = try JSONSerialization.data(withJSONObject:answer)
+        let text = String(decoding:encoded,as:UTF8.self)
+        check(Set(answer.keys) == ["ok","frame","page","page_size","total","points"] && encoded.count < 2048 &&
+              rows.count == 6 && rows.allSatisfy({ Set($0.keys) == fields }) &&
+              !text.contains(source.id.uuidString) && !text.contains(source.name) && !text.contains("第一分身"),
+              "point page returns bounded numbers and roles, no labels, IDs, media or paths")
+        check(rows.last?["source_x"] as? Double == 38 && rows.last?["source_y"] as? Double == 2 &&
+              rows.last?["role"] as? String == "controlOut" && rows.last?["has_offset"] as? Bool == false,
+              "source position is evaluated at frame 24, independent of current playhead and copied animation")
+        for override:Object in [["page":true],["page":0],["page":3],["page":0.5],["frame":false],
+                                 ["frame":72],["frame":-1],["frame":0.5],["instance":"第二分身"],
+                                 ["source":source.id.uuidString],["role":"anchor"]] {
+            let result = try stage.read(call(query.merging(override) { _,new in new }))
+            check(result["ok"] as? Bool == false && result["points"] == nil,"out-of-scope or malformed enumeration")
+        }
+        var redacted = AnimationAgent.Stage(project:original,goal:goal,at:0,keys:["第一分身"])
+        let refused = try redacted.read(call(query))
+        check(refused["ok"] as? Bool == false && refused["points"] == nil,"sensitive labels cannot be used to read a point page")
     }
 
 }

@@ -53,8 +53,8 @@ extension RigReferenceChecks {
         for q in [Vec2(.nan,0),Vec2(4097,0),Vec2(-4096.1,12),Vec2(0,.infinity)] {
             rejects("reject nonfinite/out-of-range") { try key(corner,60,q) }
         }
-        rejects("no tangent masquerading as anchor") {
-            try key(PointRef(shape:1,command:1,role:.controlIn),60,.zero)
+        rejects("a line has no Bézier handle") {
+            try key(PointRef(shape:1,command:2,role:.controlIn),60,.zero)
         }
         check(vm.project == pristine && vm.revision == revision && vm.history.undoStack.count == undo,"invalid edits are atomic")
         try key(corner,60,Vec2(24,0))

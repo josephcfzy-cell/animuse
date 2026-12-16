@@ -619,19 +619,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         // enlarged) viewport as the receiving sheet. No aperture ray,
         // cropped source, or another eye can substitute for this view.
         if plan.usesProjectedMattes {
-            guard let depth = pose.depthPlanes, let layout,
-                  depth.resolvedLens.photoDefocus == nil,
-                  depth.resolvedLens.stereo == pose.project.camera.multiplane?.stereo,
-                  plan.usesGaussianMatte == (depth.resolvedLens.aperture > 0),
-                  !plan.usesGaussianMatte || depth.resolvedLens.stereo == nil,
-                  depth.resolvedLens.camera3D?.enabled != true || depth.frame != nil else {
+            do {
+                guard let depth = pose.depthPlanes, let layout else { throw CompositeMaskGraph.Problem.depth }
+                let margin = try plan.projectedMargin(depth:depth,layout:layout,
+                    eye:pose.project.camera.multiplane?.stereo,pixelScale:transform.scale,defocus:defocus)
+                if margin > 0 { matteDefocusPadding = margin }
+            } catch {
                 initial.endEncoding()
-                setupError = "合成蒙版：当前视图的清晰或高斯多平面投影不可用。"
+                setupError = "合成蒙版：" + error.localizedDescription
                 return nil
-            }
-            if plan.usesGaussianMatte && defocus {
-                let margin = layout.sheets.map { depth.band($0,pixelScale:transform.scale).padding }.max() ?? 0
-                if margin > 0 { matteDefocusPadding = DepthOverscan.allocation(for:margin) }
             }
         }
         guard soloPlate == nil, plan.usesProjectedMattes == (layout != nil),
@@ -642,11 +638,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let margin = matteDefocusPadding ?? 0
         let width = target.width+2*margin, height = target.height+2*margin
-        let budget = 192 * 1024 * 1024
-        let surfaceCount = plan.order.count + (compositeParticleIDs.isEmpty ? 0 : 1) + (margin > 0 ? 2 : 0)
-        guard (1...16_384).contains(width), (1...16_384).contains(height), width <= budget / 4 / height / surfaceCount else {
+        do {
+            try plan.checkSurface(width:target.width,height:target.height,margin:margin)
+        } catch {
             initial.endEncoding()
-            setupError = "合成蒙版表面超过 192 MiB。请降低导出分辨率或减少来源。"
+            setupError = "合成蒙版：" + error.localizedDescription
             return nil
         }
         if compositeMaskPool.count != plan.order.count ||
@@ -931,7 +927,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Reject unsupported optics on the real project before that happens.
         if project.camera.multiplane?.enabled == true, project.camera.exposure?.active == true,
            !CompositeMaskGraph.sources(in:project.layers).isEmpty {
-            setupError = "合成蒙版：锐利多平面暂不支持快门合成。"
+            setupError = "合成蒙版：多平面暂不支持快门合成。"
             return nil
         }
         if project.camera.exposure == nil {

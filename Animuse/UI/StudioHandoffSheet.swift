@@ -216,7 +216,7 @@ private struct StudioHandoffSheet: View {
         return min(end,max(0,Int(exactly:floor(vm.currentTime*vm.project.frameRate+1e-7)) ?? 0))
     }
     private func unmet(_ tool:StudioTool) -> String? {
-        if (tool == .glbMorphs || tool == .glbMorphActions) && !vm.project.layers.contains(where: { $0.warpCage != nil }) { return "请先给图片添加三角笼变形。" }
+        if (tool == .glbMorphs || tool == .glbMorphActions) && !vm.project.layers.contains(where: GLBExport.hasMorphSource) { return "请先设置矢量逐点动画、智能修形或三角笼变形。" }
         if (tool == .glbActions || tool == .glbRigActions || tool == .glbMorphActions) && vm.project.actionList.isEmpty { return "请先保存本地动作，或单独发送「打开 GLB 交付」。" }
         if (tool == .fbx || tool == .glbRigActions) && vm.project.bones.isEmpty { return "请先添加骨骼，或改用贴图动画。" }
         if (tool == .fbx || tool == .fbxArt || tool == .glbActions || tool == .glbRigActions || tool == .glbMorphs || tool == .glbMorphActions) && (vm.renderQueue.isRunning || vm.exportTask != nil) { return "请先等待当前导出完成。" }

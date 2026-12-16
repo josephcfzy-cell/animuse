@@ -86,7 +86,7 @@ enum StudioDiscovery {
         var a = ActionSpec(); a.preset = "inspect_stage"
         if let kind = queries[raw.lowercased()] { a.shape = kind }
         else if raw.hasPrefix(StudioWorkspaceReadback.pointInspectionCommand) {
-            guard StudioWorkspaceReadback.PointInspection(raw) != nil else {
+            guard StudioWorkspaceReadback.isPointInspection(raw) else {
                 return StudioToolScope.reply(StudioWorkspaceReadback.pointInspectionHelp)
             }
             a.shape = "rig_point"; a.target = raw
@@ -206,7 +206,7 @@ enum StudioDiscovery {
             return canonical == a && StudioSuite.validName(a.target) && abs(a.x) <= 1e6 && abs(a.y) <= 1e6
         }
         guard canonical == a else { return false }
-        if a.shape == "rig_point" { return StudioWorkspaceReadback.PointInspection(a.target) != nil }
+        if a.shape == "rig_point" { return StudioWorkspaceReadback.isPointInspection(a.target) }
         if a.shape == "rig_steps" { return StudioWorkspaceReadback.StepInspection(a.target) != nil }
         if a.shape == "curvers" {
             return a.target.isEmpty || StudioInventory.dialDefinition(a.target) != nil || StudioInventory.axisDefinition(a.target) != nil

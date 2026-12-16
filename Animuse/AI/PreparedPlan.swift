@@ -135,7 +135,7 @@ struct PreparedPlan {
              "bad link_rig_visibility_delete","bad link_rig_drawing_delete":
             guidance = "请指定唯一的实例、原层和直接子稿，不能使用复制层或下标。 " + StudioWorkspace.rigStepHelp
         case "bad link_rig_point_offset","bad link_rig_point_follow","bad link_rig_point_key","bad link_rig_point_delete":
-            guidance = "请选择唯一实例与原矢量层中的现有锚点。当前节点、绑定或拓扑不能安全编辑时不写入。 " + StudioWorkspace.rigPointHelp
+            guidance = "请选择唯一实例与原矢量层中的现有锚点或控制柄。帧号、坐标或拓扑不合规，或指定键未变化时，整组不写入。 " + StudioWorkspace.rigPointHelp
         case "bad link_live_rig":
             guidance = "请指定唯一的顶层角色组、已载入的单角色工程引用组或其 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个表演实例。 " + StudioWorkspace.rigCommandHelp
         case "bad link_place","bad link_local":

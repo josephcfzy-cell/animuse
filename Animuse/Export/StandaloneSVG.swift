@@ -57,6 +57,15 @@ struct StandaloneSVG {
     }
 
     static func encode(_ p: Project, time: Double, projectedRasters: [UUID:ProjectedRaster] = [:]) throws -> Data {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:false).svg
+    }
+
+    /// Some raster engines clip filter inputs to the *root* viewport even
+    /// with explicit mask/filter regions. For those consumers only, return
+    /// an overscanned root and the exact gutter to crop after rasterization.
+    /// User-facing SVG stills and sequences retain their original canvas.
+    static func documentData(_ p:Project, time:Double, projectedRasters:[UUID:ProjectedRaster],
+                             rasterOverscan:Bool) throws -> (svg:Data,margin:Int,minimumSigma:Double?) {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
         // Validate source/recipient scope before Pose can allocate instances.
@@ -69,7 +78,8 @@ struct StandaloneSVG {
             * AffineTransform.scale(z, z) * AffineTransform.translation(-pose.camera.center)
         let size = "\(HTMExport.n(p.canvasWidth)) \(HTMExport.n(p.canvasHeight))"
         var writer = Self(pose:pose,camera:camera,viewport:size,mattePlan:mattePlan,projectedRasters:projectedRasters)
-        return try writer.document()
+        let data = try writer.document(rasterOverscan:rasterOverscan)
+        return (data.svg,rasterOverscan ? writer.matteMargin : 0,data.minimumSigma)
     }
 
     private static func clean(_ s: String) -> String {
@@ -88,7 +98,7 @@ struct StandaloneSVG {
         return "matrix(" + parts.joined(separator: " ") + ")"
     }
 
-    private mutating func document() throws -> Data {
+    private mutating func document(rasterOverscan:Bool) throws -> (svg:Data,minimumSigma:Double?) {
         let p = pose.project
         let w = HTMExport.n(p.canvasWidth), h = HTMExport.n(p.canvasHeight)
         let frame = Int((pose.time * p.frameRate).rounded())
@@ -116,15 +126,13 @@ struct StandaloneSVG {
             }
         }
         let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
-        if mattePlan.usesGaussianMatte, let layout, let depth = pose.depthPlanes {
-            let maxPadding = layout.sheets.map { depth.band($0,pixelScale:max(0.01,pose.camera.zoom)).padding }.max() ?? 0
-            matteMargin = maxPadding > 0 ? DepthOverscan.allocation(for:maxPadding) : 0
-            let paddedWidth = p.canvasWidth + Double(2*matteMargin), paddedHeight = p.canvasHeight + Double(2*matteMargin)
-            let surfaces = Double(mattePlan.order.count + 2)
-            guard (1...16_384).contains(paddedWidth), (1...16_384).contains(paddedHeight),
-                  paddedWidth*paddedHeight*surfaces*4 <= 192*1024*1024 else {
-                throw FrameDeliveryProblem.unsupported("扩边蒙版大于 192 MiB；请降低画幅或减少来源")
-            }
+        if mattePlan.usesGaussianMatte {
+            guard let layout, let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }
+            matteMargin = try mattePlan.projectedMargin(depth:depth,layout:layout,
+                eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom))
+            guard let width = Int(exactly:ceil(p.canvasWidth)), let height = Int(exactly:ceil(p.canvasHeight))
+            else { throw FrameDeliveryProblem.pixels }
+            try mattePlan.checkSurface(width:width,height:height,margin:matteMargin)
         }
         for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
         for id in mattePlan.order {
@@ -139,10 +147,14 @@ struct StandaloneSVG {
         let ends = Dictionary(grouping:spans.indices, by:{ spans[$0].range.upperBound })
         let contexts = layout?.mixed ?? []
         var open = [Int:String](), close = Set<Int>()
+        var minimumSigma:Double?
         if let layout, let depth = pose.depthPlanes {
             for (index, part) in layout.sheets.enumerated() {
                 let band = depth.band(part,pixelScale:max(0.01,pose.camera.zoom))
                 guard band.sigma > 0, order[band.range].contains(where:pose.isVisible) else { continue }
+                if rasterOverscan && mattePlan.usesGaussianMatte {
+                    minimumSigma = min(minimumSigma ?? band.sigma,band.sigma)
+                }
                 let id = "plane\(index)"
                 let pad = band.padding
                 let bw = HTMExport.n(p.canvasWidth + Double(2*pad))
@@ -174,14 +186,24 @@ struct StandaloneSVG {
             if close.contains(i+1) { body += "</g>" }
             if body.utf8.count > 96 * 1024 * 1024 { throw FrameDeliveryProblem.unsupported("单帧过大的图像") }
         }
+        let rootCanvas:String, viewBox:String
+        if rasterOverscan && matteMargin > 0 {
+            let width = HTMExport.n(p.canvasWidth + Double(2 * matteMargin))
+            let height = HTMExport.n(p.canvasHeight + Double(2 * matteMargin))
+            rootCanvas = "width=\"\(width)\" height=\"\(height)\""
+            viewBox = "-\(matteMargin) -\(matteMargin) \(width) \(height)"
+        } else {
+            rootCanvas = canvas
+            viewBox = "0 0 \(viewport)"
+        }
         let content = """
         <?xml version="1.0" encoding="UTF-8"?>
-        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" \(canvas) viewBox="0 0 \(viewport)" data-frame="\(frame)" data-fps="\(p.frameClock.label)">
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" \(rootCanvas) viewBox="\(viewBox)" data-frame="\(frame)" data-fps="\(p.frameClock.label)">
         <defs>\(definitions.joined())</defs>
         \(body)
         </svg>
         """
-        return Data(content.utf8)
+        return (Data(content.utf8),minimumSigma)
     }
 
     private mutating func vector(_ layer: Layer, id: String, white: Bool = false, excludingStrokes: Bool = false) throws -> String {

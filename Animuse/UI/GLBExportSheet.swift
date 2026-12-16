@@ -103,13 +103,13 @@ struct GLBExportSheet: View {
                     Text("开启后，主时间线和每个动作分别播放。会包含未使用的动作名、动画和仅在动作中显示的贴图。独立动作以第 0 帧为底，骨架模式不支持仅有图层键的动作。")
                 }
             }
-            if !fbx && artwork && (includeMorphs || vm.project.layers.contains { $0.warpCage != nil }) {
+            if !fbx && artwork && (includeMorphs || vm.project.layers.contains(where: GLBExport.hasMorphSource)) {
                 Section {
-                    Toggle("附带三角笼形状键", isOn: $includeMorphs)
+                    Toggle("附带矢量与三角笼形状键", isOn: $includeMorphs)
                         .disabled(job != nil).accessibilityIdentifier("glb.morphs")
                         .onChange(of: includeMorphs) { _, _ in output = nil; status = nil }
                 } footer: {
-                    Text("烘焙三角笼图片实际变形，保留为可编辑的形状键；适用顶点绑定的骨骼和拨杆。仅限独立三角笼图片，不含矢量逐点键、透视四角笼、叠加蒙皮或特效。")
+                    Text("单条闭合纯色轮廓的逐点动画与智能修形会转为网格形状键。独立三角笼可带图片或静态矢量贴图。请避免叠加蒙皮、特效、描边、渐变或透视四角笼。")
                 }
             }
             Section {
@@ -122,7 +122,7 @@ struct GLBExportSheet: View {
                     if let output {
                         Text("\(output.meshes) 个网格 · \(output.skeletons) 套骨架 · \(output.samples) 个采样时刻")
                         if output.actionCount > 0 { Text("Mainline Action + \(output.actionCount) 个独立动作") }
-                        if output.morphTargets > 0 { Text("\(output.morphTargets) 个三角笼形状目标") }
+                        if output.morphTargets > 0 { Text("\(output.morphTargets) 个形状目标") }
                         Text(ByteCountFormatter.string(fromByteCount: Int64(output.data.count), countStyle: .file))
                         if output.skippedParticles > 0 || output.approximatedLayers > 0 {
                             Text("略过 \(output.skippedParticles) 个粒子层，\(output.approximatedLayers) 个图层含简化效果。")

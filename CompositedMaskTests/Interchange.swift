@@ -56,10 +56,25 @@ import Foundation
         var defocused = project
         defocused.camera.multiplane?.enabled = false
         defocused.camera.multiplane?.aperture = 8
+        let accepted = try stereo.snapshot(defocused)
+        let expanded = try CompositeMaskGraph.plan(accepted)
+        precondition(expanded.usesGaussianMatte && accepted.camera.multiplane?.aperture == 8 &&
+                     accepted.layers == project.layers && accepted.camera.multiplane?.stereo == settings)
+        var oversized = defocused
+        oversized.canvasWidth = 16_384; oversized.canvasHeight = 96
+        do {
+            _ = try stereo.write(oversized,to:output,prepare:{ _ in fatalError("prepared an oversized eye") },
+                render:{ _,_,_,_ in fatalError("rendered an oversized eye") },progress:{ _ in })
+            fatalError("stereo published an oversized padded atlas")
+        } catch is CompositeMaskGraph.Plan.SurfaceLimit {
+            precondition(!FileManager.default.fileExists(atPath:output.path))
+        }
+        var photographic = defocused
+        photographic.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:4,sensorMM:36)
         var withShutter = project
         withShutter.camera.multiplane?.enabled = false
         try FilmExposure(angle:90,samples:4,grain:0,seed:0,phase:0).apply(to:&withShutter)
-        for original in [defocused,withShutter] {
+        for original in [photographic,withShutter] {
             try ProjectFile.validate(original)
             var draft = original
             do {
@@ -80,6 +95,6 @@ import Foundation
             } catch CompositeMaskGraph.Problem.depth {}
             precondition(!FileManager.default.fileExists(atPath:output.path))
         }
-        print("PASS projected interchange: both eye graphs, center-only persistence, atomic stereo refusal for defocus and shutter; PSD and GLB/FBX art remain refused, guide rigs retained")
+        print("PASS projected interchange: both eye graphs, center-only persistence, Gaussian preflight, atomic refusal for oversized atlases, photographic defocus and shutter; PSD and GLB/FBX art remain refused, guide rigs retained")
     }
 }

@@ -2,6 +2,8 @@
 import json
 import math
 import random
+import io
+import os
 import sys
 from pathlib import Path
 import numpy as np
@@ -348,3 +350,93 @@ if (root / "pointAnimated").exists():
                     assert np.array_equal(region,locked[frame,mode]), ("animated detach jump",name,mode,frame)
     assert len(locked) == 2*len(order) and inside and outside
     print(f"Keyed node motion: {tested} independent HTML/SVG inside/outside probes over {len(locked)*3} pictures; detached A exact.")
+
+def browser_frames(path, order, executable):
+    if not executable:
+        return {}
+    from playwright.sync_api import sync_playwright
+    result, errors = {}, []
+    with sync_playwright() as session:
+        browser = session.chromium.launch(executable_path=executable,headless=True,
+                                           args=["--disable-gpu","--disable-dev-shm-usage"])
+        page = browser.new_page(viewport={"width":620,"height":224},offline=True)
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(path.as_uri())
+        for frame in order:
+            page.evaluate("""frame => {
+                document.getElementById('play').style.display='none';
+                window.Animuse.render(frame);
+            }""",frame)
+            result[frame] = np.array(Image.open(io.BytesIO(page.screenshot())).convert("RGB"))
+        browser.close()
+    assert not errors, errors
+    return result
+
+
+if not source_only:
+    browser_path = os.environ.get("RIG_REF_BROWSER")
+    assert (root / "handles").is_dir()
+    # Analytic Bezier edges. Uniform X coordinates make u=(x-X0)/width
+    # exact even though the two cubic controls move in opposite directions
+    # with different beats. Never parse Swift geometry or frame coordinates.
+    order = [60,15,90,0,120,30,75,45,105]
+    tests = ("handles","handlesDetached","handlesLater")
+    samples = swapped = missing = 0
+    expected_frames = {}
+    for name in tests:
+        folder = root / name
+        page = folder / "puppet.html"
+        _,svg,_ = render.extract(page)
+        screenshots = browser_frames(page,order,browser_path)
+        for frame,raw in render.frames(page,svg,620,224,1,order):
+            f = frame/120
+            ease = 4*f**3 if f < .5 else 1 - 4*(1-f)**3
+            pictures = [("HTML",rgb(raw)),("SVG",standalone(folder / f"{frame}.svg"))]
+            if browser_path:
+                pictures.append(("Chromium",screenshots[frame]))
+            for mode,pic in pictures:
+                for index,(ox,oy) in enumerate(placements):
+                    a = index == 1
+                    late = not a and name == "handlesLater"
+                    c1 = 41 + 8*ease
+                    c2 = 41 + (16 if late else -6)*ease
+                    q = 40 + (-12 if late else 10)*ease
+                    outgoing = -48*min(ease,1-ease) if a else 0
+                    incoming = 22*min(16*ease,(1-ease)*16/15) if a else 0
+                    quad = (6-60*ease if ease < .5 else -48*(1-ease)) if a else 0
+                    for cubic,color,x0,w in [(True,[225,83,255],10,78),(False,[255,186,77],104,82)]:
+                        x = np.arange(x0+4,x0+w-4)
+                        y = np.arange(21,68)[:,None]
+                        u = (x+.5-x0)/w
+                        v = 1-u
+                        if cubic:
+                            fixed = 41*v**3 + (44 if a else 41)*u**3 + 3*v*v*u*c1 + 3*v*u*u*c2
+                            curve = fixed + 3*v*v*u*outgoing + 3*v*u*u*incoming
+                            wrong = fixed + 3*v*v*u*incoming + 3*v*u*u*outgoing
+                        else:
+                            fixed = 40*(v*v+u*u) + 2*v*u*q
+                            curve = fixed + 2*v*u*quad
+                        # Stay clear of antialiasing and polygon flattening.
+                        clear = np.abs(y+.5-curve) > 2.0
+                        inside = y+.5 > curve
+                        rgb_pixels = pic[oy+y,ox+x]
+                        painted = np.all(rgb_pixels == np.array(color),axis=-1)
+                        errors = np.argwhere(clear & (painted != inside))
+                        if errors.size:
+                            j,i = errors[0]
+                            raise AssertionError(("private handle",name,mode,frame,index,cubic,x[i],y[j,0],
+                                                  curve[i],rgb_pixels[j,i].tolist()))
+                        samples += int(clear.sum())
+                        if a:
+                            missing += int(np.sum(clear & ((y+.5 > fixed) != inside)))
+                            if cubic:
+                                swapped += int(np.sum(clear & ((y+.5 > wrong) != inside)))
+                take = pic[:,205:405]
+                if name == tests[0]:
+                    expected_frames[mode,frame] = take.copy()
+                else:
+                    assert np.array_equal(take,expected_frames[mode,frame]),("handle detach jump",mode,name,frame)
+    assert len(expected_frames) == (3 if browser_path else 2)*len(order) and missing > 100 and swapped > 100,(missing,swapped)
+    methods = "HTML/SVG/Chromium" if browser_path else "HTML/SVG"
+    print(f"Private Bezier handles: {samples} analytic {methods} probes across {len(expected_frames)*3} pictures; "
+          f"{missing} discriminate missing controls, {swapped} discriminate swapped C1/C2; detached region exact.")

@@ -249,6 +249,23 @@ struct StereoDelivery {
         let p = try snapshot(project)
         try ProjectFile.validate(p)
         let l = try p.stereoView(.left), r = try p.stereoView(.right)
+        // Before preparing Metal, opening the soundtrack or creating a
+        // temporary output, validate the first actual eye pair. Later focus
+        // and camera keys are checked again in the renderer before allocation.
+        if (p.camera.multiplane?.aperture ?? 0) > 0, !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+            let graph = try CompositeMaskGraph.plan(p)
+            let order = p.renderOrder, spans = try GroupCompositeEdit.spans(p,order:order)
+            for eye in [l,r] {
+                try Task.checkCancellation()
+                let pose = Pose(project:eye,time:min(p.duration.nextDown,plan.seconds(plan.range.lowerBound)))
+                guard let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }
+                let layout = DepthPlanes.Stack(depth:depth,order:order,spans:spans)
+                let scale = max(0.01,Double(plan.inputWidth) / p.canvasWidth * pose.camera.zoom)
+                let margin = try graph.projectedMargin(depth:depth,layout:layout,
+                    eye:eye.camera.multiplane?.stereo,pixelScale:scale)
+                try graph.checkSurface(width:plan.inputWidth,height:plan.inputHeight,margin:margin)
+            }
+        }
         let sound: StereoMovie.Soundtrack?
         if includeAudio {
             guard let audioURL, let track = project.audio,

@@ -21,7 +21,7 @@ enum StudioDirectory {
     static let inspectionExamples = [
         "tool_lookup":"查找AI工具 样式", "tool_contract":"检查AI工具 point_bend",
         "layer":"检查图层 星", "point_rig":"检查逐点绑定 星", "master_frame":"检查母片帧 0",
-        "rig_point":StudioWorkspaceReadback.pointInspectionExample,
+        "rig_point":StudioWorkspaceReadback.pointListExample,
         "rig_steps":"检查角色引用显隐 《分身》 原层《围巾》 第24帧",
         "production_filter":"筛选制作层 全部 标签 夜景 色标 蓝色 类型 vector 显隐 可见 搜索 -",
         "bucket":"检查取色 星 40,30", "picture_qc":"像素审片 0到23帧",
@@ -51,6 +51,10 @@ enum StudioDirectory {
         "view_track_seek":"定位轨道 曝光 眼神 第1轨 第2处","view_track_close":"关闭轨道筛选"
     ]
     static let editExamples = [
+        "link_rig_point_offset":"角色引用节点偏移 《分身》 原层《围巾》 形状0 锚点1 偏移8,-4",
+        "link_rig_point_key":"角色引用节点键 《分身》 原层《围巾》 形状0 入柄1 第12帧 偏移0,-6；第24帧 偏移0,0",
+        "link_rig_point_delete":"角色引用节点删键 《分身》 原层《围巾》 形状0 入柄1 第12帧",
+        "link_rig_point_follow":"角色引用节点恢复跟随 《分身》 原层《围巾》 形状0 入柄1",
         "point_bend":"第1秒横向弯曲 星 0:全部 45度","point_noise":"基准节点扰动 星 0:1,2 半径 6 种子 17",
         "swatch_new":"新建色板 夜景 #102030 #FBA842 #FAECCC","swatch_replace":"替换色板 夜景 #102030 #EC8034",
         "swatch_select":"选用色板 夜景","swatch_delete":"删除色板 夜景","swatch_collect":"提取色板 暮色 来自 星",

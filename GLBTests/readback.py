@@ -157,6 +157,12 @@ def sample_takes(name, names):
             assert binding not in channels
             sampler = take["samplers"][channel["sampler"]]
             values = acc[sampler["output"]]
+            if target["path"] == "weights":
+                mesh = doc["meshes"][nodes[target["node"]]["mesh"]]
+                n = len(mesh["primitives"][0]["targets"])
+                assert doc["accessors"][sampler["output"]]["type"] == "SCALAR"
+                assert len(values) == n*len(times) and all(0 <= w <= 1 for w, in values)
+                values = [tuple(x[0] for x in values[i:i+n]) for i in range(0,len(values),n)]
             assert len(values) == len(times) and sampler["interpolation"] == "STEP"
             channels[binding] = values
         assert channels and (bindings is None or channels.keys() == bindings)
@@ -280,3 +286,57 @@ for name in ("warp-main","warp-actions","warp-solo","warp-legacy"):
                 morph_total += 1
                 morph_peak = max(morph_peak,error)
 print(f"PASS GLB morph independent POSITION + weights: {morph_total} vertices, max {morph_peak:.8f}px; fixed UVs/topology and unchanged ordinary skin")
+
+
+from contour import CASES, compare, pixels, reference, pin_position
+
+contour_total = contour_frames = area_total = 0
+error_max = chord_max = diff_max = 0
+for file, clips in {**CASES, "vector-cage":CASES["mouth-cage"]}.items():
+    for label, frame, time, nodes, world, data, acc in sample_takes(file, clips):
+        assert len(data.get("images", [])) == (1 if file in ("mouth-cage","vector-cage") else 0)
+        assert "skins" not in data
+        for index, node in enumerate(nodes):
+            primitive, = data["meshes"][node["mesh"]]["primitives"]
+            attr = primitive["attributes"]
+            weights = node["weights"]
+            deltas = [acc[k["POSITION"]] for k in primitive["targets"]]
+            assert len(deltas) == len(weights) and 1 <= len(weights) <= 8
+            vertices = []
+            for j, rest in enumerate(acc[attr["POSITION"]]):
+                xyz = [v + sum(w*d[j][k] for w,d in zip(weights,deltas)) for k,v in enumerate(rest)]
+                x,y,z = apply(world[index], xyz)
+                vertices.append((x*200+200,120-y*200))
+            if node["name"] == "Caged":
+                assert "TEXCOORD_0" in attr and len(vertices) == 5
+                assert math.dist(vertices[-1], pin_position(label,time)) < .001
+                expected = [(150,80),(250,80),(150,160),(250,160)]
+                assert max(math.dist(a,b) for a,b in zip(vertices,expected)) < .001
+                continue
+            assert node["name"] == "Lip" and set(attr) == {"POSITION"}
+            material = data["materials"][primitive["material"]]
+            assert "KHR_materials_unlit" in material["extensions"] and material["alphaMode"] == "BLEND"
+            paint = material["pbrMetallicRoughness"]
+            assert "baseColorTexture" not in paint
+            expected_color = [((c/255+.055)/1.055)**2.4 for c in (192,68,136)] + [.6]
+            assert math.dist(paint["baseColorFactor"], expected_color) < 1e-7
+            peak, mid = compare(file,label,time,vertices)
+            contour_total += len(vertices)
+            contour_frames += 1
+            error_max = max(error_max,peak)
+            chord_max = max(chord_max,mid)
+            # Rasterize the decoded triangles. Compare their union to a
+            # separate high-resolution path, including both sides of a dial.
+            ids = [v for v, in acc[primitive["indices"]]]
+            assert len(ids) == (len(vertices)-1)*3
+            tris = [[vertices[i] for i in ids[n:n+3]] for n in range(0,len(ids),3)]
+            assert all((b[0]-a[0])*(c[1]-a[1]) < (c[0]-a[0])*(b[1]-a[1]) for a,b,c in tris)
+            curve = reference(file,label,time)
+            oracle = pixels([[curve(top,i/256) for top in (True,False) for i in range(256)]])
+            visible = pixels(tris)
+            diff = len(visible ^ oracle) / len(oracle)
+            assert diff < .012, (file, label, time, len(visible), len(oracle), diff)
+            area_total += len(oracle)
+            diff_max = max(diff_max,diff)
+print(f"PASS GLB solid contours: {contour_total} vertices / {contour_frames} frames, {error_max:.8f}px peak; "
+      f"{chord_max:.6f}px max curve midpoint; {area_total} inside pixels, {diff_max:.3%} peak raster disagreement")

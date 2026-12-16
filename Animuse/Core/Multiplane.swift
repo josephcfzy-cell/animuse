@@ -335,6 +335,38 @@ enum DepthOverscan {
     }
 }
 
+extension CompositeMaskGraph.Plan {
+    /// A detached matte must share the *current* eye's registration and
+    /// scratch extent. Off-axis yaw/roll can move each eye to a different
+    /// Z, so a margin computed for the center or previous eye isn't valid.
+    func projectedMargin(depth:DepthPlanes, layout:DepthPlanes.Stack, eye:StereoSettings?,
+                         pixelScale:Double, defocus:Bool = true) throws -> Int {
+        let lens = depth.resolvedLens
+        guard usesProjectedMattes, lens.stereo == eye, lens.photoDefocus == nil,
+              usesGaussianMatte == (lens.aperture > 0), pixelScale.isFinite,
+              lens.camera3D?.enabled != true || depth.frame != nil else { throw CompositeMaskGraph.Problem.depth }
+        guard defocus && usesGaussianMatte else { return 0 }
+        let support = layout.sheets.map { depth.band($0,pixelScale:pixelScale).padding }.max() ?? 0
+        return support > 0 ? DepthOverscan.allocation(for:support) : 0
+    }
+
+    struct SurfaceLimit: LocalizedError {
+        var errorDescription:String? { "合成蒙版表面超过 16,384 像素或 192 MiB。请降低导出分辨率或减少来源。" }
+    }
+
+    /// Stereo delivery is serial: budget one eye's atlas set and the
+    /// scratch pair reused by its receiving sheets, not the packed image.
+    func checkSurface(width:Int, height:Int, margin:Int) throws {
+        guard (1...16_384).contains(width), (1...16_384).contains(height),
+              (0...256).contains(margin), !order.isEmpty else { throw SurfaceLimit() }
+        let w = width + 2*margin, h = height + 2*margin
+        let surfaces = order.count + (particleLayers.isEmpty ? 0 : 1) + (margin > 0 ? 2 : 0)
+        guard w <= 16_384, h <= 16_384, w <= (192 * 1024 * 1024) / 4 / h / surfaces else {
+            throw SurfaceLimit()
+        }
+    }
+}
+
 /// Resolved for one pose, shared by the editor, Metal export and SVG playback.
 public struct DepthPlanes {
     public struct Plane {

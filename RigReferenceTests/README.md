@@ -27,6 +27,16 @@ holds and trims on static, held and nonlinearly animated source artwork.
 The analytic pixel oracle checks both sides of the moving polygon edge,
 including other instances, detached playback and a subsequent source edit.
 
+The handle fixture independently keys C1, C2 and an endpoint on one
+cubic, plus the sole control of a quadratic. It exercises draft drag,
+source timing, actor-file refresh, edit after reordering and splitting
+elsewhere, atomic rejection of a controlled-segment split, old archive
+compatibility, negative wire tests, undo, splice and offline reopen. The
+pixel oracle uses uniformly spaced control X values for analytic Bézier
+heights and negative controls (both swapped handles and missing offsets).
+Set `RIG_REF_BROWSER=/path/to/chromium` with `RIG_REF_PIXELS=1` and Python
+Playwright to additionally check browser screenshots of the same frames.
+
 The pixel checker draws both the native standalone SVG sequence and the
 shipped interactive HTML renderer out of order. It compares discrete Switch
 appearance, analytic bone/weight/Smart motion, new vs old colors, and

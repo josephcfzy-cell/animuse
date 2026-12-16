@@ -130,7 +130,7 @@ struct SceneReferencesView: View {
             ForEach(links) { link in
                 let groupName = vm.project.layer(link.groupID)?.name ?? "角色引用"
                 DisclosureGroup(groupName + " ← " + (link.sourceLayerName ?? "角色来源")) {
-                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(link.rigBoneChannelList.count + link.rigLayerChannelList.count + link.rigVisibilityChannelList.count + link.rigDrawingChannelList.count) 条本地轨")
+                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(link.rigBoneChannelList.count + link.rigLayerChannelList.count + link.rigVisibilityChannelList.count + link.rigDrawingChannelList.count + link.rigPointOverrideList.count) 条本地轨")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("选中角色来源") { vm.selectLayer(link.sourceLayerID) }
                     Button("选中角色引用位置") { vm.selectLayer(link.groupID) }
@@ -141,7 +141,7 @@ struct SceneReferencesView: View {
                         .accessibilityIdentifier("references.liveRig.layerTracks")
                     Button("编辑实例显隐与换画") { rigStepEditor = link }
                         .accessibilityIdentifier("references.liveRig.stepTracks")
-                    Button("编辑实例锚点偏移") { rigPointEditor = link }
+                    Button("编辑实例锚点与控制柄") { rigPointEditor = link }
                         .accessibilityIdentifier("references.liveRig.pointOffsets")
                     Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
                 }
@@ -646,7 +646,7 @@ private struct LiveRigTracksSheet: View {
     }
 }
 
-/// A rest-anchor lease edits only the selected live instance. Source artwork
+/// A rest-shape lease edits only the selected live instance. Source artwork
 /// remains read-only even when the referenced poses have editable point keys.
 private struct LiveRigPointSheet: View {
     @EnvironmentObject private var vm:AppModel
@@ -669,7 +669,7 @@ private struct LiveRigPointSheet: View {
         return vm.project.sortedLayers.filter { link.layers[$0.id] != nil && LinkedScenes.canEditLiveRigPoints($0) }
     }
     private var shapes:[Int] { Set(choices.map { $0.ref.shape }).sorted() }
-    private var anchors:[ArtPoint] { choices.filter { $0.ref.shape == shape } }
+    private var nodes:[ArtPoint] { choices.filter { $0.ref.shape == shape } }
     private var current:LinkedScene.RigPointOverride? {
         guard let source, let point else { return nil }
         return LinkedScenes.liveRigPointOffsets(wrapper,sourceLayer:source,in:vm.project)
@@ -685,6 +685,24 @@ private struct LiveRigPointSheet: View {
         Int(exactly:(vm.project.frameClock.rate*time).rounded()) ?? 0
     }
 
+    private func nodeLabel(_ ref:PointRef) -> String {
+        let name:String
+        switch ref.role {
+        case .anchor: name = "锚点"
+        case .controlIn: name = "入柄"
+        case .controlOut: name = "出柄"
+        }
+        return name + String(ref.command)
+    }
+
+    private var draftDelta:Vec2? {
+        func number(_ s:String) -> Double? { Double(s.replacingOccurrences(of:",",with:".")) }
+        guard let dx = number(x), let dy = number(y),
+              LinkedScenes.liveRigPointRange.contains(dx), LinkedScenes.liveRigPointRange.contains(dy)
+        else { return nil }
+        return Vec2(dx,dy)
+    }
+
     @ViewBuilder private var offsetFields:some View {
         LabeledContent("帧号（0–\(lastFrame)）") {
             TextField("帧号",text:$frame).keyboardType(.numberPad).multilineTextAlignment(.trailing)
@@ -695,11 +713,21 @@ private struct LiveRigPointSheet: View {
             Spacer()
             Button("读取此帧偏移") { readOffset() }.disabled(selectedFrame == nil)
         }.buttonStyle(.borderless)
+        if let source, let point, let frame = selectedFrame, let delta = draftDelta,
+           let preview = LiveRigPointPreview(project:vm.project,wrapper:wrapper,sourceLayer:source,
+                                             point:point,frame:frame,delta:delta) {
+            LiveRigPointCanvas(preview:preview) { value in
+                x = String(value.x); y = String(value.y)
+            }
+            .id(point)
+            Text("第 \(frame) 帧 · \(nodeLabel(point)) · 虚线为原稿，实线为实例草稿（绑定前）。拖动橙点后，点打键或应用才会保存。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         TextField("水平偏移（像素）",text:$x).keyboardType(.numbersAndPunctuation)
             .accessibilityIdentifier("references.liveRig.pointX")
         TextField("垂直偏移（像素）",text:$y).keyboardType(.numbersAndPunctuation)
             .accessibilityIdentifier("references.liveRig.pointY")
-        Button("打实例锚点关键帧") { applyOffset(keyed:true) }
+        Button("打实例节点关键帧") { applyOffset(keyed:true) }
             .disabled(point == nil || selectedFrame == nil)
             .accessibilityIdentifier("references.liveRig.pointKey")
         if current?.keys == nil {
@@ -707,14 +735,14 @@ private struct LiveRigPointSheet: View {
                 .accessibilityIdentifier("references.liveRig.pointApply")
         }
         if current != nil {
-            Button("此锚点恢复跟随",role:.destructive) { confirmFollow = true }
+            Button("此节点恢复跟随",role:.destructive) { confirmFollow = true }
                 .accessibilityIdentifier("references.liveRig.pointFollow")
         }
     }
 
     @ViewBuilder private var keyedRows:some View {
         if let point, let keys = current?.keys {
-            Section("本实例的锚点关键帧") {
+            Section("本实例的节点关键帧") {
                 ForEach(keys) { key in
                     let f = nearest(key.time)
                     let onGrid = abs(key.time-vm.project.frameClock.seconds(f)) <= 1e-9 && (0...lastFrame).contains(f)
@@ -732,7 +760,7 @@ private struct LiveRigPointSheet: View {
                         Button(role:.destructive) {
                             apply(.deleteKey(point:point,id:key.id))
                         } label: {
-                            Image(systemName:"trash").accessibilityLabel("删除 \(key.time.formatted()) 秒的锚点键")
+                            Image(systemName:"trash").accessibilityLabel("删除 \(key.time.formatted()) 秒的节点键")
                         }.accessibilityIdentifier("references.liveRig.pointDelete.\(key.id.uuidString)")
                     }.buttonStyle(.borderless)
                 }
@@ -753,29 +781,29 @@ private struct LiveRigPointSheet: View {
                                 Text(name).tag(Optional(row.id))
                             }
                         }
-                        if shapes.isEmpty { Text("这个图层没有可唯一定位的锚点。") }
+                        if shapes.isEmpty { Text("这个图层没有可唯一定位的节点。") }
                         else {
                             Picker("形状",selection:$shape) {
                                 ForEach(shapes,id:\.self) { n in Text("形状 \(n)").tag(Optional(n)) }
                             }
-                            Picker("来源锚点",selection:$point) {
-                                ForEach(anchors,id:\.ref) { anchor in
-                                    Text("节点 \(anchor.ref.command) · \(anchor.position.x.formatted()), \(anchor.position.y.formatted())")
-                                        .tag(Optional(anchor.ref))
+                            Picker("来源节点",selection:$point) {
+                                ForEach(nodes,id:\.ref) { node in
+                                    Text(nodeLabel(node.ref)).tag(Optional(node.ref))
                                 }
                             }
+                            .accessibilityIdentifier("references.liveRig.pointPicker")
                             offsetFields
                         }
                     }
                 } header: {
                     Text(vm.project.layer(wrapper)?.name ?? "实时角色实例")
                 } footer: {
-                    Text("只改当前实例。每个键是相对原层的像素偏移，不累加。首次在中途打键会保留第 0 帧的偏移。默认线性，来源有点动画时沿用该段缓动或停格。")
+                    Text("只改当前实例。出柄是三次曲线的第一个控制柄，入柄是第二个或二次曲线的唯一控制柄；编号均为原曲线段命令号。每个键是相对原层的像素偏移，不累加。首次在中途打键会保留第 0 帧的偏移。默认线性，来源有点动画时沿用该段缓动或停格。")
                 }
                 keyedRows
                 if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
             }
-            .navigationTitle("实例锚点偏移")
+            .navigationTitle("锚点与控制柄")
             .toolbar {
                 ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } }
             }
@@ -784,10 +812,10 @@ private struct LiveRigPointSheet: View {
                 source = layers.first?.id; selectLayer(); selectFrame(vm.currentTime)
             }
             .onChange(of:source) { _,_ in selectLayer() }
-            .onChange(of:shape) { _,_ in point = anchors.first?.ref; readOffset() }
+            .onChange(of:shape) { _,_ in point = nodes.first?.ref; readOffset() }
             .onChange(of:point) { _,_ in readOffset() }
             .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
-            .confirmationDialog("移除此实例选中锚点的偏移及所有关键帧？",isPresented:$confirmFollow) {
+            .confirmationDialog("移除此实例选中节点的偏移及所有关键帧？",isPresented:$confirmFollow) {
                 Button("恢复跟随",role:.destructive) { if let point { apply(.followSource(point:point)) } }
                 Button("取消",role:.cancel) {}
             }
@@ -797,13 +825,13 @@ private struct LiveRigPointSheet: View {
     private func selectLayer() {
         choices = source.flatMap { vm.project.layer($0) }.map(LinkedScenes.editableLiveRigPoints) ?? []
         // An existing witness can still match a subdivided contour longer
-        // than the limit for acquiring *new* anchors. Keep its reset visible.
+        // than the limit for acquiring *new* nodes. Keep its reset visible.
         if let source, let art = vm.project.layer(source)?.art {
             let owned = LinkedScenes.liveRigPointOffsets(wrapper,sourceLayer:source,in:vm.project)
             let missing = Set(owned.map(\.point)).subtracting(choices.map(\.ref))
             if !missing.isEmpty { choices += PointEditing.points(in:art).filter { missing.contains($0.ref) } }
         }
-        shape = shapes.first; point = anchors.first?.ref; readOffset()
+        shape = shapes.first; point = nodes.first?.ref; readOffset()
     }
 
     private func selectFrame(_ time:Double) {
@@ -819,14 +847,13 @@ private struct LiveRigPointSheet: View {
     }
 
     private func applyOffset(keyed:Bool) {
-        func number(_ s:String) -> Double? { Double(s.replacingOccurrences(of:",",with:".")) }
-        guard let point, let dx = number(x), let dy = number(y) else {
-            problem = "请选择锚点，并输入有效的像素偏移。"; return
+        guard let point, let delta = draftDelta else {
+            problem = "请选择节点，并输入每轴 ±4096 内的像素偏移。"; return
         }
         if keyed {
             guard let f = selectedFrame else { problem = "请输入片长内的整数帧号。"; return }
-            if apply(.key(point:point,frame:f,delta:Vec2(dx,dy))) { vm.scrub(to:vm.project.frameClock.seconds(f)) }
-        } else { apply(.offset(point:point,delta:Vec2(dx,dy))) }
+            if apply(.key(point:point,frame:f,delta:delta)) { vm.scrub(to:vm.project.frameClock.seconds(f)) }
+        } else { apply(.offset(point:point,delta:delta)) }
     }
 
     @discardableResult private func apply(_ edit:LinkedScenes.LiveRigPointEdit) -> Bool {
@@ -836,6 +863,71 @@ private struct LiveRigPointSheet: View {
             revision = vm.revision; problem = ""; readOffset()
             return true
         } catch { problem = error.localizedDescription; return false }
+    }
+}
+
+/// The drag is a reversible draft. Keep the fit transform fixed until
+/// lift so dragging a handle beyond the old bounds never changes its speed.
+private struct LiveRigPointCanvas: View {
+    let preview:LiveRigPointPreview
+    let update:(Vec2) -> Void
+    @GestureState private var translation = CGSize.zero
+
+    var body:some View {
+        GeometryReader { proxy in
+            let box = preview.extent
+            let k = min(max(1,Double(proxy.size.width)-44)/max(1,box.width),
+                        max(1,Double(proxy.size.height)-44)/max(1,box.height))
+            let map:(Vec2) -> CGPoint = { v in
+                CGPoint(x:proxy.size.width/2 + CGFloat((v.x-box.center.x)*k),
+                        y:proxy.size.height/2 + CGFloat((v.y-box.center.y)*k))
+            }
+            let proposed:(CGSize) -> Vec2 = { size in
+                preview.drag(Vec2(Double(size.width),Double(size.height)),scale:k)
+            }
+            let marker = map(preview.origin+preview.delta)
+            let onTarget:(CGPoint) -> Bool = { hypot($0.x-marker.x,$0.y-marker.y) <= 22 }
+            let offset = proposed(translation)
+            Canvas { context,_ in
+                func paths(_ shape:VectorShape) -> (Path,Path) {
+                    var line = Path(), arms = Path()
+                    for cmd in shape.commands {
+                        switch cmd {
+                        case .move(let p): line.move(to:map(p))
+                        case .line(let p): line.addLine(to:map(p))
+                        case .quad(let c,let p):
+                            if let start = line.currentPoint { arms.move(to:start); arms.addLine(to:map(c)) }
+                            arms.move(to:map(p)); arms.addLine(to:map(c))
+                            line.addQuadCurve(to:map(p),control:map(c))
+                        case .cubic(let a,let b,let p):
+                            if let start = line.currentPoint { arms.move(to:start); arms.addLine(to:map(a)) }
+                            arms.move(to:map(p)); arms.addLine(to:map(b))
+                            line.addCurve(to:map(p),control1:map(a),control2:map(b))
+                        case .close: line.closeSubpath()
+                        }
+                    }
+                    return (line,arms)
+                }
+                let sketch = paths(preview.proposed(offset))
+                context.stroke(paths(preview.source).0,with:.color(.secondary),style:StrokeStyle(lineWidth:1.5,dash:[4,3]))
+                context.stroke(sketch.1,with:.color(Theme.blue.opacity(0.5)),lineWidth:1)
+                context.stroke(sketch.0,with:.color(Theme.green),lineWidth:2)
+                let p = map(preview.origin+offset)
+                let mark = CGRect(x:p.x-6,y:p.y-6,width:12,height:12)
+                context.fill(preview.selected.role == .anchor ? Path(ellipseIn:mark) : Path(mark),with:.color(.orange))
+            }
+            .background(Theme.card,in:RoundedRectangle(cornerRadius:12))
+            .clipShape(RoundedRectangle(cornerRadius:12))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:1).updating($translation) { value, shift, _ in
+                if onTarget(value.startLocation) { shift = value.translation }
+            }.onEnded { value in
+                if onTarget(value.startLocation) { update(proposed(value.translation)) }
+            })
+        }
+        .frame(height:178)
+        .accessibilityLabel("原稿与实例节点预览，可用下方像素偏移输入框调节。")
+        .accessibilityIdentifier("references.liveRig.pointPreview")
     }
 }
 

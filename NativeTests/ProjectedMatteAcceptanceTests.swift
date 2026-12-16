@@ -199,6 +199,67 @@ enum GaussianMatteFixture {
 
 #if !ANIMUSE_PROJECTED_MATTE_HOST
 extension ProjectedMatteAcceptanceTests {
+    func testPerEyeGaussianMatteRetainsExteriorAndFocusInMetal() throws {
+        let w = GaussianMatteFixture.width, h = GaussianMatteFixture.height
+        let renderer = try XCTUnwrap(Renderer.make())
+        for pinhole in [false,true] {
+            var master = try GaussianMatteFixture.make(pinhole:pinhole).project
+            try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&master)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(master))
+            XCTAssertEqual(reopened,master)
+            renderer.prepare(project:reopened,streamingShotAssets:true)
+            var original:[UInt8]?
+            for frame in [0,12,6,0] {
+                let time = reopened.frameClock.seconds(frame)
+                func read(_ side:StereoEye) throws -> [UInt8] {
+                    let eye = try reopened.stereoView(side)
+                    let pixels = try renderer.renderStereoBGRA(project:eye,time:time,width:w,height:h)
+                    XCTAssertEqual(pixels.count,4*w*h)
+                    return pixels
+                }
+                let left = try read(.left), right = try read(.right)
+                XCTAssertEqual(try read(.left),left,"opposite-eye atlas was not cleared")
+                let exterior = 4*(64*w+1)+3
+                if frame == 0 {
+                    if let original { XCTAssertEqual(original,left,"focus seek retained an old atlas") }
+                    original = left
+                    XCTAssertEqual(left[exterior],0); XCTAssertEqual(right[exterior],0)
+                    XCTAssertGreaterThan(Int(left[4*(64*w+59)+3])-Int(right[4*(64*w+59)+3]),30)
+                    continue
+                }
+                // For these neutral sheets the center-eye silhouette is
+                // precisely known; each source's own depth sets its shift.
+                let focus = 16 - 11*Double(frame)/12
+                let sigma = 24 * abs(10.0/16 - 10/focus)
+                for (side,pixels) in [(StereoEye.left,left),(.right,right)] {
+                    func volume(_ low:Double,_ high:Double,_ p:Double) -> Double {
+                        let d = sqrt(2.0)*sigma
+                        return (erf((high-p)/d) - erf((low-p)/d))/2
+                    }
+                    func alpha(_ x:Int,_ y:Int,_ z:Double,_ box:Rect) -> Double {
+                        let shift = 96.0 * sqrt(3.0) * Double(side.rawValue) * 0.19 * (1/9.0 - 1/z)
+                        let across = volume(box.minX,box.maxX,Double(x)+0.5-shift)
+                        return across * volume(box.minY,box.maxY,Double(y)+0.5)
+                    }
+                    for y in stride(from:1,to:h,by:5) {
+                        for x in stride(from:1,to:w,by:3) {
+                            let a = alpha(x,y,6,GaussianMatteFixture.exterior)
+                            let b = alpha(x,y,19,GaussianMatteFixture.interior)
+                            let offset = 4*(y*w+x)
+                            XCTAssertEqual(Double(pixels[offset+3]),255*GaussianMatteFixture.alpha*(a+b),accuracy:6)
+                            XCTAssertEqual(Double(pixels[offset+2]),Double(pixels[offset+3]),accuracy:1)
+                            XCTAssertEqual(pixels[offset],0); XCTAssertEqual(pixels[offset+1],0)
+                        }
+                    }
+                    XCTAssertGreaterThan(pixels[exterior],5,"overscan must include artwork beyond the final crop")
+                }
+                if frame == 6 {
+                    XCTAssertGreaterThan(Int(left[exterior])-Int(right[exterior]),3,"independent near-plane disparity")
+                }
+            }
+        }
+    }
+
     func testSharpMatteOverscanAffectsReceiverGaussianOnly() throws {
         let w = GaussianMatteFixture.width, h = GaussianMatteFixture.height
         for pinhole in [false,true] {

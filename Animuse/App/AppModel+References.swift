@@ -359,7 +359,7 @@ extension AppModel {
                 }
             case .rigVisibility: return "编辑引用实例显隐"
             case .rigDrawing: return "编辑引用实例换画"
-            case .rigPoint: return "编辑引用实例锚点"
+            case .rigPoint: return "编辑引用实例节点"
             }
         }
     }
@@ -403,5 +403,51 @@ extension AppModel {
         mutate(label:request.label,coalesce:0) { $0 = draft }
         selectLayer(focus)
         return focus
+    }
+}
+
+/// The inspector works in authored layer space, before skeleton, camera,
+/// masks and painter order. A draft replaces just one sampled coordinate
+/// relative to the original; it never accumulates on the instance offset.
+struct LiveRigPointPreview {
+    let source:VectorShape
+    let instance:VectorShape
+    let selected:PointRef
+    let origin:Vec2
+    let delta:Vec2
+    let extent:Rect
+
+    init?(project p:Project, wrapper:UUID, sourceLayer:UUID, point:PointRef, frame:Int, delta:Vec2) {
+        guard let frames = p.frameClock.count(seconds:p.duration), (0..<frames).contains(frame) else { return nil }
+        let t = p.frameClock.seconds(frame)
+        guard let link = p.liveRigReferences.first(where:{ $0.groupID == wrapper }),
+              let copyID = link.layers[sourceLayer], let original = p.layer(sourceLayer),
+              LinkedScenes.canEditLiveRigPoints(original),
+              let a = original.vectorArt(at:t,samplingPaint:false),
+              let b = p.layer(copyID)?.vectorArt(at:t,samplingPaint:false),
+              a.shapes.indices.contains(point.shape), a.pointTopology == b.pointTopology,
+              let start = PointEditing.points(in:a).first(where:{ $0.ref == point })?.position,
+              LinkedScenes.liveRigPointRange.contains(delta.x), LinkedScenes.liveRigPointRange.contains(delta.y),
+              VectorPointAnimation.valid(start+delta) else { return nil }
+        source = a.shapes[point.shape]; instance = b.shapes[point.shape]
+        selected = PointRef(shape:0,command:point.command,role:point.role)
+        origin = start; self.delta = delta
+        let positions = PointEditing.points(in:VectorArt(shapes:[source,instance])).map(\.position)
+        extent = Rect.bounding(points:positions + [start+delta])
+    }
+
+    func proposed(_ offset:Vec2) -> VectorShape {
+        var art = VectorArt(shapes:[instance])
+        PointEditing.move(selected,in:&art,to:origin+offset,moveHandles:false)
+        return art.shapes[0]
+    }
+
+    func drag(_ translation:Vec2, scale:Double) -> Vec2 {
+        guard scale.isFinite, scale > 0 else { return delta }
+        let next = delta + translation/scale
+        let range = LinkedScenes.liveRigPointRange
+        func limit(_ x:Double) -> Double { min(range.upperBound,max(range.lowerBound,x)) }
+        let value = Vec2(limit(next.x),limit(next.y))
+        return VectorPointAnimation.valid(origin+value) ? value : delta
     }
 }

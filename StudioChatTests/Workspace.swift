@@ -85,6 +85,16 @@ extension StudioChatTests {
         """#),
         ("rig-point-follow","角色引用节点恢复跟随 《狐影》 原层《狐爪》 形状0 锚点1",#"""
         {"actions":[{"preset":"link_rig_point_follow","target":"狐影","switchTo":"狐爪","to":0,"value":1}]}
+        """#),
+        ("rig-cubic-keys","角色引用节点键 《狐影》 原层《狐爪》 形状0 出柄1 第12帧 偏移8,-4；第24帧 偏移-4,8；第36帧 偏移0,0",#"""
+        {"actions":[
+          {"preset":"link_rig_point_key","target":"狐影","switchTo":"狐爪","to":0,"value":1,"shape":"controlOut","from":12,"x":8,"y":-4},
+          {"preset":"link_rig_point_key","target":"狐影","switchTo":"狐爪","to":0,"value":1,"shape":"controlOut","from":24,"x":-4,"y":8},
+          {"preset":"link_rig_point_key","target":"狐影","switchTo":"狐爪","to":0,"value":1,"shape":"controlOut","from":36,"x":0,"y":0}
+        ]}
+        """#),
+        ("rig-cubic-follow","角色引用节点恢复跟随 《狐影》 原层《狐爪》 形状0 出柄1",#"""
+        {"actions":[{"preset":"link_rig_point_follow","target":"狐影","switchTo":"狐爪","to":0,"value":1,"shape":"controlOut"}]}
         """#)
     ]
     static func workspaceReply(_ request:URLRequest) -> String {
@@ -175,7 +185,7 @@ extension StudioChatTests {
                 let liveRig = expected.actions.first.flatMap { StudioWorkspace(rawValue:$0.preset) }?.alwaysReviewsLiveRig == true
                 // Exercise real HTTP adapters for exact local commands by explicitly
                 // selecting their contract; the normal composer keeps these local.
-                let request = liveRig ? "仅用工具 " + expected.actions[0].preset + "：" + script.prompt : script.prompt
+                let request = liveRig ? "仅用工具 " + expected.actions.map(\.preset).joined(separator:",") + "：" + script.prompt : script.prompt
                 let plan = try await endpoint.plan(prompt:request,context:PlannerContext(project:p))
                 let local = try await builtin(script.prompt,p)
                 check(local.actions == expected.actions,label + " exact grammar \(local.actions.map(\.preset)) \(local.reply)")
@@ -299,6 +309,28 @@ extension StudioChatTests {
                   old.rigVisibilityChannelList.count == (keyed ? 0 : 1) &&
                   link.rigVisibilityChannelList.count == (keyed ? 1 : 0),
                   "only the mapped private layer steps off at frame 24 and resumes the original")
+        case "rig-cubic-keys","rig-cubic-follow":
+            let point = PointRef(shape:0,command:1,role:.controlOut)
+            guard let link = p.liveRigReferences.first,
+                  let source = link.layers.keys.first(where:{ p.layer($0)?.name == "狐爪" }),
+                  let copy = link.layers[source], let original = p.layer(source)?.art
+            else { check(false,"missing linked handle"); return }
+            let keyed = id == "rig-cubic-keys"
+            let nodes = LinkedScenes.liveRigPointOffsets(link.groupID,sourceLayer:source,in:p)
+            check(nodes.map(\.point) == (keyed ? [point] : []) &&
+                  (nodes.first?.control.keys ?? []).map(\.time) == (keyed ? [0,0.5,1,1.5] : []) &&
+                  p.layer(source) == prior.layer(source) && p.bones == prior.bones,"only C1 is keyed and reset")
+            let samples:[(Int,Vec2)] = [(0,.zero),(6,Vec2(4,-2)),(12,Vec2(8,-4)),(18,Vec2(2,2)),
+                                        (24,Vec2(-4,8)),(30,Vec2(-2,4)),(36,.zero),(48,.zero)]
+            for (frame,offset) in samples {
+                let pose = p.layer(copy)?.vectorArt(at:p.frameClock.seconds(frame),samplingPaint:false)
+                let points = pose.map { PointEditing.points(in:$0) } ?? []
+                let start = PointEditing.points(in:original)
+                check(points.count == start.count && zip(start,points).allSatisfy { a,b in
+                    let delta = keyed && a.ref == point ? offset : .zero
+                    return a.ref == b.ref && (a.position + delta).distance(to:b.position) < 1e-7
+                },"reopened C1, C2 and endpoint geometry at frame \(frame)")
+            }
         case "rig-point-key","rig-point-delete":
             let node = PointRef(shape:0,command:1,role:.anchor)
             guard let link = p.liveRigReferences.first,

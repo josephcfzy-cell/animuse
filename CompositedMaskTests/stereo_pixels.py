@@ -181,6 +181,7 @@ for mode, pinhole in (("parallel",False),("pinhole",True)):
     # stereo then enables it and must reject in delivery preflight.
     incompatible["camera"]["multiplane"]["enabled"] = False
     incompatible["camera"]["multiplane"]["aperture"] = 8
+    incompatible["camera"]["multiplane"]["photoDefocus"] = {"focalMM":50, "fNumber":4, "sensorMM":36}
     bad = OUT / f"{mode}-defocus.animuse"
     bad.write_text(json.dumps(incompatible),encoding="utf-8")
     run(bad,OUT/f"{mode}-no-defocus.zip","--layout","pair","--range","0:1",denied=True)

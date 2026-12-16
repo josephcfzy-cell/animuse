@@ -388,7 +388,7 @@ do {
     try MaskStackEdit.apply(.set(target:content.id,entries:[.init(source:source,composited:true)]),in:&masked)
     for fbx in [false,true] {
         var called = false
-        let raster: (Layer) throws -> GLBExport.Texture = { row in called = true; return try texture(row) }
+        let raster: (Layer) throws -> GLBExport.Texture = { row in called = true; return texture(row) }
         do {
             if fbx { _ = try FBXExport.encode(masked,raster:raster) }
             else { _ = try GLBExport.encode(masked,raster:raster) }
@@ -412,3 +412,126 @@ reject("FBX shear") {
     return try FBXExport.encode(copy, raster: texture)
 }
 print("PASS FBX Swift writer, deterministic output, fractional clock, invalid input and saved project")
+
+// One mouth, no bitmap, no armature: animate quadratic and cubic handles
+// both by hand and through a Smart Shape dial in two unplaced Action clips.
+// A texture callback here would conceal a frozen first-frame regression.
+func vectorMorphCases() throws {
+    func line(_ a:Double,_ b:Double,_ seconds:Double) -> Track {
+        Track(keys:[.init(time:0,value:a,easing:.linear),.init(time:seconds,value:b,easing:.linear)])
+    }
+    var stage = Project(name:"Private title must not escape")
+    stage.canvasWidth = 400; stage.canvasHeight = 240; stage.duration = 1; stage.fps = 24
+    var dial = Bone(name:"Lip driver",head:Vec2(80,20),length:40)
+    dial.anim.rotation = line(0,30,1)
+    stage.bones = [dial]
+    func lips(_ t:Double,_ dial:Double) -> VectorArt {
+        let left = Vec2(155,120), right = Vec2(245,120)
+        let commands:[PathCommand] = [
+            .move(left), .quad(control:Vec2(200+12*t,96-20*dial),to:right),
+            .cubic(c1:Vec2(234,148+11*t+6*dial),c2:Vec2(166,148+4*t+6*dial),to:left), .close
+        ]
+        return VectorArt(shapes:[VectorShape(fillHex:"#C04488CC",commands:commands,opacity:0.75)])
+    }
+    let base = lips(0,0)
+    var lip = Layer(name:"Lip",kind:.vector,order:1,art:base,bounds:base.bounds)
+    lip.anim.x = line(0,10,1)
+    try lip.keyVectorArt(lips(1,0),at:1,easing:.linear)
+    stage.layers = [lip]
+    for angle in [-60.0,60.0] {
+        try stage.setSmartShape(layerID:lip.id,driver:dial.id,angle:angle,shape:lips(0,angle/60))
+    }
+    for (name,duration,end) in [("Smile",0.5,60.0),("Narrow",0.75,-60.0)] {
+        var performance = BoneAnimation(); performance.rotation = line(0,end,duration)
+        try stage.storeAction(ActionClip(name:name,duration:duration,bones:[dial.id:performance],layers:[:]))
+    }
+    let file = folder.appendingPathComponent("mouth.animuse")
+    try JSONEncoder().encode(stage).write(to:file)
+    let p = try ProjectFile.decode(Data(contentsOf:file))
+    precondition(p == stage && p.actionInstanceList.isEmpty && GLBExport.hasMorphSource(p.layers[0]))
+    let legacy = try GLBExport.encode(p,raster:texture)
+    precondition(legacy.approximatedLayers == 1 && legacy.morphTargets == 0)
+    func vector(_ project:Project,_ actions:Bool) throws -> GLBExport.Output {
+        try GLBExport.encode(project,includeActions:actions,includeMorphs:true) { layer in
+            fatalError("Solid morph must not bake a bitmap: " + layer.name)
+        }
+    }
+    let result = try vector(p,true), again = try vector(p,true)
+    precondition(result.data == again.data && stage == p && result.samples == 57)
+    precondition(result.meshes == 1 && result.skeletons == 0 && result.actionCount == 2 &&
+                 result.approximatedLayers == 0 && (2...8).contains(result.morphTargets))
+    try save(result,"mouth-actions")
+    try save(vector(p,false),"mouth-main")
+    var mixed = p
+    let cardBounds = Rect(center:Vec2(200,120),size:Vec2(100,80))
+    let cardArt = VectorArt(shapes:[VectorShape(fillHex:"#113355",commands:Shapes.rect(cardBounds))],bounds:cardBounds)
+    var card = Layer(name:"Caged",kind:.vector,order:0,art:cardArt,bounds:cardBounds)
+    var cage = try WarpCage.custom(bounds:cardBounds,text:"0.5,0.5 | 0,2,4 2,3,4 3,1,4 1,0,4")
+    cage.keys[0].easing = .linear
+    var end = cage.rest; end[4].x += 10
+    cage.keys.append(.init(time:1,controls:end,easing:.linear,hold:false))
+    let pin = Bone(name:"Vector pin",head:Vec2(180,120),length:20)
+    mixed.bones.append(pin)
+    for angle in [-60.0,60.0] {
+        try mixed.setSmartChannel(target:pin.id,driver:dial.id,property:.boneRotation,angle:angle,delta:angle/3)
+    }
+    cage.bones[4] = pin.id
+    card.warpCage = cage; mixed.layers.insert(card,at:0)
+    let combo = try GLBExport.encode(mixed,includeActions:true,includeMorphs:true) { layer in
+        precondition(layer.id == card.id)
+        return texture(layer)
+    }
+    precondition(combo.meshes == 2 && combo.approximatedLayers == 1 &&
+                 combo.morphTargets >= result.morphTargets+2)
+    try save(combo,"mouth-cage")
+    var loneCage = mixed; loneCage.layers = [card]
+    let baked = try GLBExport.encode(loneCage,includeActions:true,includeMorphs:true,raster:texture)
+    precondition(baked.meshes == 1 && baked.skeletons == 0 && baked.actionCount == 2 &&
+                 baked.morphTargets == combo.morphTargets - result.morphTargets)
+    try save(baked,"vector-cage")
+    var only = p; only.layers[0].pointAnimation = nil; only.bones[0].anim = BoneAnimation()
+    let actionOnly = try vector(only,true)
+    precondition(actionOnly.morphTargets == 2)
+    try save(actionOnly,"mouth-actions-only")
+    var pointOnly = p; pointOnly.layers[0].smartShapes = nil; pointOnly.bones = []
+    pointOnly.actions = nil
+    try save(vector(pointOnly,false),"mouth-point")
+    func refused(_ label:String,_ project:Project, actions:Bool = false) throws {
+        try ProjectFile.validate(project)
+        do { _ = try vector(project,actions); fatalError("Unexpected vector success: " + label) }
+        catch GLBExport.Problem.morph { print("Rejected vector:",label) }
+    }
+    try refused("no mainline movement",only)
+    var stroke = p; stroke.layers[0].art?.shapes[0].strokeHex = "#F5F5F5"
+    stroke.layers[0].art?.shapes[0].strokeWidth = 3
+    try refused("outline",stroke)
+    var skin = p; skin.layers[0].boundBoneIDs = [dial.id]
+    try refused("skin",skin)
+    // Stable source topology alone is not enough. Reject actual
+    // self-intersection, a reversed winding and a non-simple star.
+    func polygon(_ from:[Vec2],_ to:[Vec2]) throws -> Project {
+        var project = Project(); project.duration = 1; project.fps = 24
+        func art(_ points:[Vec2]) -> VectorArt {
+            VectorArt(shapes:[VectorShape(fillHex:"#833177",commands:Shapes.polygon(points))])
+        }
+        let rest = art(from)
+        var layer = Layer(name:"Plane",kind:.vector,art:rest,bounds:rest.bounds)
+        try layer.keyVectorArt(art(to),at:1,easing:.linear)
+        project.layers = [layer]
+        return project
+    }
+    let box = [Vec2(0,0),Vec2(100,0),Vec2(100,100),Vec2(0,100)]
+    var crossed = box; crossed.swapAt(1,2)
+    try refused("fold between keys",polygon(box,crossed))
+    let stars = (0..<5).map { Vec2(40,0).rotated(by:4 * Double.pi * Double($0) / 5) }
+    try refused("winding twice",polygon(stars,stars.map { $0 + .unitY }))
+    var rectangle = box; rectangle[1].x += 13
+    try save(vector(polygon(box,rectangle),false),"vector-lines")
+    var long = p; long.duration = 300
+    try refused("flattened vertex budget",long)
+    var invalidAction = p
+    try invalidAction.setSmartShape(layerID:lip.id,driver:dial.id,angle:-60,shape:lips(0,-6))
+    try refused("fold in unplaced clip",invalidAction,actions:true)
+    print("PASS GLB vector: native point keys, Smart Shape, two unplaced clips, cage texture, fail-closed topology and budget")
+}
+try vectorMorphCases()

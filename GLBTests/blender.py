@@ -243,3 +243,69 @@ if not fbx:
         mesh = mouth.evaluated_get(bpy.context.evaluated_depsgraph_get())
         assert (mesh.data.vertices[4].co-rest).length > .01 and len(mesh.data.vertices) == 5
     print("PASS Blender GLB shape keys", warp_checked, "sampled vertices; max error", warp_peak, "px; directly editable")
+
+    # Resolve named actions both on the mesh's independent shape keys and
+    # on its layer transform, then inspect Blender's own evaluated geometry.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.dont_write_bytecode = True
+    from contour import CASES, compare, pin_position
+    checked = frames = 0
+    peak = 0
+    for file, clips in CASES.items():
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        scene = bpy.context.scene
+        scene.render.fps = 24
+        assert bpy.ops.import_scene.gltf(filepath=str(root/(file+".glb"))) == {'FINISHED'}
+        lip = scene.objects["Lip"]
+        keys = lip.data.shape_keys
+        assert keys and 2 <= len(keys.key_blocks) <= 9 and not lip.data.uv_layers
+        assert lip.data.materials and not lip.modifiers
+        for label, duration in clips.items():
+            for owner in (lip, keys):
+                ad = owner.animation_data
+                assert ad and set(t.name for t in ad.nla_tracks) == set(clips), (file,label,owner.name)
+                ad.use_nla = False
+                ad.action = ad.nla_tracks[label].strips[0].action
+                assert math.dist(ad.action.frame_range,(0,24*duration)) < .001
+            for frame in range(round(24*duration)+1):
+                scene.frame_set(frame)
+                sample = lip.evaluated_get(bpy.context.evaluated_depsgraph_get())
+                points = [sample.matrix_world @ v.co for v in sample.data.vertices]
+                xy = [(200+200*v.x,120-200*v.z) for v in points]
+                error, _ = compare(file,label,frame/24,xy)
+                peak = max(peak,error)
+                checked += len(points)
+                frames += 1
+        keys.animation_data_clear()
+        lip.animation_data_clear()
+        for key in list(keys.key_blocks)[1:]:
+            key.value = 0
+        bpy.context.view_layer.update()
+        mesh = lip.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        before = [v.co.copy() for v in mesh.data.vertices]
+        keys.key_blocks[1].value = 1
+        bpy.context.view_layer.update()
+        mesh = lip.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        assert max((v.co-a).length for v,a in zip(mesh.data.vertices,before)) > .002
+    print(f"PASS Blender GLB vector shape keys: {checked} vertices / {frames} frames, peak {peak:.8f}px; editable")
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps = 24
+    assert bpy.ops.import_scene.gltf(filepath=str(root/"vector-cage.glb")) == {'FINISHED'}
+    card = scene.objects["Caged"]
+    assert card.data.uv_layers and card.data.shape_keys and card.data.materials
+    pin_peak = 0
+    for label, duration in CASES["mouth-cage"].items():
+        for owner in (card,card.data.shape_keys):
+            ad = owner.animation_data
+            ad.use_nla = False
+            ad.action = ad.nla_tracks[label].strips[0].action
+        for frame in range(round(duration*24)+1):
+            scene.frame_set(frame)
+            mesh = card.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            v = mesh.matrix_world @ mesh.data.vertices[4].co
+            err = math.dist((v.x*200+200,120-v.z*200),pin_position(label,frame/24))
+            assert err < .001, (frame,label,v,err)
+            pin_peak = max(pin_peak,err)
+    print(f"PASS Blender GLB caged vector: 57 Smart Bone poses; peak {pin_peak:.8f}px")

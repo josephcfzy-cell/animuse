@@ -307,3 +307,72 @@ extension NestedReferencesAcceptanceTests {
         }
     }
 }
+
+extension NestedReferencesAcceptanceTests {
+    func testPrivateBezierHandlesStayOnTheirSideInMetal() throws {
+        var scene = Project(name:"Two sides of a smile")
+        scene.canvasWidth = 480; scene.canvasHeight = 80
+        scene.fps = 24; scene.duration = 2; scene.transparentBackground = true
+        let bone = Bone(name:"Head",head:Vec2(20,48),length:16)
+        var root = Layer(name:"Speaker",kind:.group,order:1)
+        let cubic = VectorShape(fillHex:"#FF0000",commands:[
+            .move(Vec2(8,36)),.cubic(c1:Vec2(30,36),c2:Vec2(52,36),to:Vec2(74,36)),
+            .line(Vec2(74,70)),.line(Vec2(8,70)),.close
+        ])
+        let quad = VectorShape(fillHex:"#0000FF",commands:[
+            .move(Vec2(88,36)),.quad(control:Vec2(120,36),to:Vec2(152,36)),
+            .line(Vec2(152,70)),.line(Vec2(88,70)),.close
+        ])
+        let art = VectorArt(shapes:[cubic,quad])
+        let mouth = Layer(name:"Expression",kind:.vector,parentID:root.id,order:1,art:art,
+                          pivot:art.bounds.center,bounds:art.bounds,boundBoneIDs:[bone.id],bindingMode:.rigid)
+        root.childIDs = [mouth.id]; scene.layers = [root,mouth]; scene.bones = [bone]
+        let solo = try scene.makeRigReference(to:root.id)
+        let other = try scene.makeRigReference(to:root.id)
+        for (id,x) in [(solo,160.0),(other,320.0)] {
+            let i = try XCTUnwrap(scene.layerIndex(id))
+            scene.layers[i].anim.x.setKey(time:0,value:x)
+        }
+        let handles:[(PointRef,Double)] = [
+            (.init(shape:0,command:1,role:.controlOut),-34),
+            (.init(shape:0,command:1,role:.controlIn),34),
+            (.init(shape:1,command:1,role:.controlIn),26)
+        ]
+        for (point,amount) in handles {
+            for (frame,delta) in [(12,amount),(24,-amount),(36,0.0)] {
+                try scene.editRigReferencePoint(solo,sourceLayer:mouth.id,edit:.key(point:point,frame:frame,delta:Vec2(0,delta)))
+            }
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".animuse-pack")
+        defer { try? FileManager.default.removeItem(at:file) }
+        try ProjectPack.save(scene,audioURL:nil,to:file)
+        let reopened = try ProjectPack.load(Data(contentsOf:file)).0
+        XCTAssertEqual(reopened,scene)
+        let renderer = try XCTUnwrap(Renderer.make())
+        func render(_ p:Project) throws -> [[UInt8]] {
+            renderer.prepare(project:p,streamingShotAssets:true)
+            return try [24,12,36,0,12].map { frame in
+                let pixels = try XCTUnwrap(renderer.renderBGRA(project:p,time:p.frameClock.seconds(frame),width:480,height:80))
+                for dx in [0,160,320] {
+                    let raised = dx == 160 && frame == 12
+                    let lowered = dx == 160 && frame == 24
+                    func verify(_ x:Int,_ y:Int,_ component:Int,_ inside:Bool) {
+                        let offset = 4*(480*y+dx+x)
+                        XCTAssertEqual(Double(pixels[offset+3]),inside ? 255 : 0,accuracy:3)
+                        XCTAssertEqual(Double(pixels[offset+component]),inside ? 255 : 0,accuracy:3)
+                    }
+                    // Cubic X is affine; at u=1/4 and 3/4 the two handles
+                    // shift Y by ±9.56 px. At u=1/2 the quadratic shifts 13.
+                    verify(24,31,2,raised); verify(24,40,2,!lowered)
+                    verify(57,31,2,lowered); verify(57,40,2,!raised)
+                    verify(120,30,0,lowered); verify(120,42,0,!raised)
+                }
+                return pixels
+            }
+        }
+        let pixels = try render(reopened)
+        var detached = reopened
+        try detached.unlinkRigReference(solo)
+        XCTAssertEqual(try render(detached),pixels)
+    }
+}

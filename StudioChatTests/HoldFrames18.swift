@@ -147,6 +147,7 @@ extension StudioChatTests {
         try p.storeAction(clip)
         for (text,tool) in [("导出 GLB 骨架动作库",StudioTool.glbRigActions), ("导出 GLB 动作库",.glbActions),
                             ("打开面板 GLB 动作库",.glbActions), ("打开 GLB 交付",.glb),
+                            ("导出 GLB 矢量形状键",.glbMorphs), ("导出 GLB 矢量形状键动作库",.glbMorphActions),
                             ("导出 GLB 形状键",.glbMorphs), ("导出 GLB 形状键动作库",.glbMorphActions),
                             ("导出 FBX 骨架",StudioTool.fbx),("导出带贴图的 FBX",.fbxArt),("打开面板 FBX 贴图动画",.fbxArt)] {
             let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
@@ -160,7 +161,7 @@ extension StudioChatTests {
             check(vm.pendingStudioHandoff == nil && vm.project == p && !vm.history.canUndo,
                   "O12 decline does not write " + text)
         }
-        for text in ["导出 GLB 形状键到 /tmp/t.glb","不要导出 GLB 形状键动作库","不要导出 GLB 动作库","导出 GLB；挥手","导出 GLB 到 /tmp/t.glb","导入模型.glb","不要导出 FBX","导出 FBX；挥手","导出 FBX 到 /tmp/t.fbx","导入模型.fbx"] {
+        for text in ["导出 GLB 矢量形状键并上传","不要导出 GLB 矢量形状键动作库","导出 GLB 形状键到 /tmp/t.glb","不要导出 GLB 形状键动作库","不要导出 GLB 动作库","导出 GLB；挥手","导出 GLB 到 /tmp/t.glb","导入模型.glb","不要导出 FBX","导出 FBX；挥手","导出 FBX 到 /tmp/t.fbx","导入模型.fbx"] {
             let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
             await vm.sendChat(text)
             check(vm.lookupCount == 0 && vm.pendingStudioHandoff == nil && vm.pendingStudioReview == nil &&
