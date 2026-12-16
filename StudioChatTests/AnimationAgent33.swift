@@ -635,6 +635,26 @@ extension StudioChatTests {
               "Moho inspection rejects file access")
         check(exchangeStage.read(try call("inspect_moho_exchange",["page":4096]))["ok"] as? Bool == false,
               "Moho inspection rejects out-of-range page")
+        let auditGoal = "只读检查：检查工程与 Moho 交换风险"
+        var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
+        let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])
+        check(AnimationAgent.isReadOnlyGoal(auditGoal) && !AnimationAgent.isReadOnlyGoal("检查工程"),"explicit audit mode")
+        check(!AnimationAgent.inspectionNames.contains("apply_edit") &&
+              !AnimationAgent.inspectionNames.contains("request_native_review") &&
+              !AnimationAgent.inspectionNames.contains("request_numeric_review"),"audit provider allowlist")
+        check(audit.read(finishAudit)["ok"] as? Bool == false && !audit.ended,"audit cannot finish without evidence")
+        _ = audit.read(try call("find_capabilities",["query":"output.mp4","page":1]))
+        check(audit.read(finishAudit)["ok"] as? Bool == false,"discovery alone is not evidence")
+        check(audit.read(mohoCall)["ok"] as? Bool == true && !audit.observed && !audit.checkedAfterEdit,"audit native read without edit gate")
+        check(audit.prepare(try call("apply_edit",["action_json":"{}"])) == nil,"audit cannot stage an edit")
+        check(audit.read(try call("request_native_review",["id":"output.mp4"]))["ok"] as? Bool == false &&
+              audit.nativeReview == nil,"audit cannot request export")
+        check(audit.read(try call("finish_task",["outcome":"complete","note":"done"]))["ok"] as? Bool == false,"audit cannot claim edit completion")
+        check(audit.read(finishAudit)["ok"] as? Bool == true && audit.ended && audit.completed &&
+              audit.draft == native.project && audit.sealed() == nil &&
+              audit.auditReport?.contains("inspect_moho_exchange ×1") == true,"audit completes without mutation")
+        check(audit.read(mohoCall)["ok"] as? Bool == false,"ended audit rejects further reads")
+        check(exchangeStage.read(finishAudit)["ok"] as? Bool == false,"ordinary edit mode cannot claim audit completion")
         let panel = StudioDirectory.single.keys.sorted().first { $0.hasPrefix("panel.") } ?? ""
         let ask = try call("request_native_review",["id":panel])
         let before = stage.read(ask)

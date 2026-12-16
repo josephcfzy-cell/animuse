@@ -436,7 +436,7 @@ extension AppModel {
             }
         }
         let agentGoal = AnimationAgent.goal(text)
-        let agentFilm = agentGoal.map { StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) || StudioLayerCompUpdate.claims($0) } == true
+        let agentFilm = agentGoal.map { AnimationAgent.isReadOnlyGoal($0) || StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) || StudioLayerCompUpdate.claims($0) } == true
             ? nil : DirectorRequest.agentFilmBrief(text)
         if let goal = agentGoal, agentFilm == nil {
             answered = true
@@ -445,7 +445,7 @@ extension AppModel {
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
                 return
             }
-            if !StudioStereoRecipe.claims(goal), !StudioLayerCompUpdate.claims(goal),
+            if !AnimationAgent.isReadOnlyGoal(goal), !StudioStereoRecipe.claims(goal), !StudioLayerCompUpdate.claims(goal),
                let request = StudioDirectory.localRequest(goal) ?? StudioDirectory.handoff(goal)?.plan {
                 let message = input.preview ? (request.actions.isEmpty ? request.reply : "已识别本机操作，预演不会打开面板或执行。") :
                     (request.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? request.reply)
