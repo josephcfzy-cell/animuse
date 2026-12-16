@@ -40,6 +40,7 @@ extension StudioChatTests {
         let path = request.url?.path ?? ""
         if path.contains("/director-axis/") { return #"[{"preset":"curver_axis","target":"叠色","from":0,"start":1,"shape":"set","text":"0,0,1 50,-12,1.6 100,0,1","ease":"linear"}]"# }
         if path.contains("/director-share/") { return #"[{"preset":"curver_link","target":"叠色","from":0,"shape":"share","switchTo":"线稿"}]"# }
+        if path.contains("/director-comp-update/") { return #"[{"preset":"comp_update","target":"验收夜景"}]"# }
         if path.contains("/director-create/") { return createShot }
         if path.contains("/director-remove/") { return removeShot }
         if path.contains("/director-follow/") {
@@ -286,6 +287,30 @@ extension StudioChatTests {
                 check(unlinked.audio?.fileName == "DO_NOT_SHARE.wav" && unlinked.audio?.externalMedia == nil && history.undo(current:unlinked,time:0)?.0 == sound, "\(wire) reversible detach, no file I/O")
                 proven.formUnion(media.actions.map(\.preset))
             } else { check(false,"\(wire) missing detach review \(media.reply) \(mediaTx.failure ?? "")") }
+            // Capture a real preset, then deliberately change one eye after
+            // saving it. Only a reviewed native replacement can prove this ID.
+            var compSource = base
+            let compID = try compSource.addLayerComp(name:"验收夜景")
+            let compLayerID = compSource.layers[0].id
+            compSource.layers[0].visible.toggle()
+            let compCommand = "更新图层组合 《验收夜景》 用当前显隐"
+            let compPlan = try await model("comp-update").plan(prompt:compCommand,context:PlannerContext(project:compSource))
+            let compDraft = await PreparedPlan.prepareForEditor(compPlan,project:compSource,at:0)
+            var compHistory = History()
+            if let compReview = StudioReview(compDraft,original:compSource,epoch:epoch,revision:14,request:compCommand,at:0,inChat:true,wasPlaying:false),
+               let revised = compReview.accept(current:compSource,time:0,epoch:epoch,revision:14,history:&compHistory),
+               let stored = revised.layerCompList.first(where:{ $0.id == compID }),
+               let receipt = StudioReceipt(compReview,result:revised,revision:15),
+               receipt.tools == [StudioLayerCompUpdate.id] {
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(revised))
+                let rendered = try reopened.layerCompSnapshot(id:compID)
+                let verified = stored.visibility[compLayerID] == compSource.layer(compLayerID)?.visible &&
+                    stored.visibility[compLayerID] != compSource.layerCompList[0].visibility[compLayerID] &&
+                    compDraft.effects.isEmpty && reopened == revised && rendered.layers == compSource.layers &&
+                    revised.layers == compSource.layers && compHistory.undo(current:revised,time:0)?.0 == compSource
+                check(verified,"\(wire) comp_update commits and reads back exact saved eyes with one undo")
+                if verified { proven.formUnion(receipt.tools) }
+            } else { check(false,"\(wire) comp_update not committed \(compPlan.reply) \(compDraft.report.items.map(\.status))") }
             let foreign = try await model("detach").plan(prompt:"解除媒体关联 11",context:mediaContext)
             check(foreign.actions.isEmpty, "\(wire) model cannot substitute source slot")
             let fakeTool = try await model("fake").plan(prompt:"挥手",context:mediaContext)
