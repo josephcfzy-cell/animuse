@@ -1041,13 +1041,15 @@ enum AnimationAgent {
         private(set) var completed = false
         private(set) var note = ""
         private var auditEvidence = [String:Int]()
+        private var auditReceipts = [String]()
         var readOnly: Bool { AnimationAgent.isReadOnlyGoal(goal) }
         var auditReport: String? {
-            guard readOnly, ended else { return nil }
-            let status = completed ? "Agent 只读检查已结束" : "Agent 只读检查未完成"
+            guard readOnly else { return nil }
+            let status = ended && completed ? "Agent 只读检查已结束" : "Agent 只读检查未完成"
             let evidence = auditEvidence.keys.sorted().map { "\($0) ×\(auditEvidence[$0] ?? 0)" }.joined(separator:"、")
             return status + "，原工程未改动、未渲染或导出。" +
                 (evidence.isEmpty ? "\n没有成功的原生检查回执。" : "\n原生检查回执：" + evidence) +
+                (auditReceipts.isEmpty ? "" : "\n原生测量数据（JSON）：\n" + auditReceipts.joined(separator:"\n")) +
                 (note.isEmpty ? "" : "\n模型解读（不等同视觉验收）：" + note)
         }
 
@@ -1554,6 +1556,11 @@ enum AnimationAgent {
                    call.name.hasPrefix("inspect_") || call.name == "preflight_delivery" {
                     guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                           data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
+                    guard auditReceipts.count < AnimationAgent.maximumCalls,
+                          let receipt = String(data:data,encoding:.utf8) else {
+                        return error("Audit receipt budget exhausted.")
+                    }
+                    auditReceipts.append(call.name + ": " + receipt)
                     auditEvidence[call.name,default:0] += 1
                 }
                 // Never touch the edit observation/verification flags in this mode.

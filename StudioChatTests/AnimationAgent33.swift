@@ -653,6 +653,14 @@ extension StudioChatTests {
         check(audit.read(finishAudit)["ok"] as? Bool == true && audit.ended && audit.completed &&
               audit.draft == native.project && audit.sealed() == nil &&
               audit.auditReport?.contains("inspect_moho_exchange ×1") == true,"audit completes without mutation")
+        check(audit.auditReport?.contains("原生测量数据（JSON）") == true &&
+              audit.auditReport?.contains("\"verified_in_desktop_moho\":false") == true,
+              "audit preserves native exchange evidence separately from model note")
+        var partialAudit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
+        _ = partialAudit.read(mohoCall)
+        check(partialAudit.auditReport?.contains("未完成") == true &&
+              partialAudit.auditReport?.contains("\"verified_in_desktop_moho\":false") == true,
+              "unfinished audit retains successful evidence without claiming completion")
         check(audit.read(mohoCall)["ok"] as? Bool == false,"ended audit rejects further reads")
         check(exchangeStage.read(finishAudit)["ok"] as? Bool == false,"ordinary edit mode cannot claim audit completion")
         let panel = StudioDirectory.single.keys.sorted().first { $0.hasPrefix("panel.") } ?? ""

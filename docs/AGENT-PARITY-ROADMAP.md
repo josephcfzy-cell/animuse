@@ -162,3 +162,7 @@ Agent 新增 inspect_liquid：指定时间及源形状编号求值完整运算�
 ## 通用 Agent 显式只读检查模式
 
 `Agent：只读检查：检查当前工程的 Moho 交换风险、骨架和时间轴`（也支持英文 `Agent: read-only audit:`）。仍需配置云工具模型；仅暴露已有数值检查、发现、契约和预检，以及 `finish_inspection`。原生 Stage 再次阻止编辑、导出审批、面板操作和普通编辑完成。成功的原生数据回执才可完成审计；目录发现不算证据。报告区分实际调用记录和模型解读，原工程保持不变，不把数值检查当作像素审片。新增只读权限、证据、完成及不变性回归，未运行完整工程测试。
+
+### Native audit evidence retention
+
+Read-only Agent reports retain successful native JSON receipts in call order, separately from model interpretation. Each receipt is limited to 2048 bytes and the list to the existing 24-call budget. A session that exhausts its call budget without finishing reports incomplete status while retaining collected evidence. These are structural measurements, not rendered-pixel or desktop Moho verification.
