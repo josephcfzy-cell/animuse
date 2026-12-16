@@ -747,8 +747,26 @@ extension StudioChatTests {
                   abs((receipt["peak_error_px"] as? Double ?? -1)-(errors.max() ?? 0))<1e-8 &&
                   receipt["status"] as? String == (outside > 0 ? "outside_tolerance" : "within_tolerance"),
                   "IK range uses actual native endpoint residuals and exact project clock")
+            check(receipt["frame_states"] as? String == errors.map { $0 > 1 ? "O" : "W" }.joined(),
+                  "IK range has lossless absolute frame classifications")
             check(!stage.observed && !stage.checkedAfterEdit && stage.draft == p,
                   "IK diagnostic cannot verify an edit")
+            // Dense, alternating classifications must fit even when absolute
+            // run endpoints are large. Verify the same helper used by read().
+            let first = 100_000
+            let absentFrames = (first..<(first+120)).filter { $0 % 2 == 0 }
+            let outsideFrames = (first..<(first+120)).filter { $0 % 2 != 0 }
+            let dense = AnimationAgent.boundedIKRangeReceipt(
+                ["status":"outside_tolerance","missing_count":60,"outside_count":60,
+                 "outside_runs":outsideFrames.map { [$0,$0] },
+                 "missing_runs":absentFrames.map { [$0,$0] }],
+                first:first,count:120,missing:absentFrames,violations:outsideFrames)
+            let denseBytes = try JSONSerialization.data(withJSONObject:dense,options:.sortedKeys)
+            check(denseBytes.count <= 2048 && dense["run_encoding"] as? String == "frame_states" &&
+                  dense["outside_runs"] == nil && dense["missing_runs"] == nil &&
+                  dense["frame_states"] as? String == String(repeating:"MO",count:60) &&
+                  dense["status"] as? String == "outside_tolerance",
+                  "dense IK audit receipt remains bounded and lossless")
             for args:[String:Any] in [
                 ["target":"RangeTip","first_frame":2,"count":11,"tolerance_px":1],
                 ["target":"RangeTip","first_frame":0,"count":1,"tolerance_px":0],
@@ -768,7 +786,8 @@ extension StudioChatTests {
             var missingStage = AnimationAgent.Stage(project:absent,goal:"检查 IK",at:0)
             let missing = missingStage.read(request)
             check(missing["status"] as? String == "insufficient_evidence" &&
-                  missing["missing_count"] as? Int == 10 && missing["missing_runs"] as? [[Int]] == [[2,11]],
+                  missing["missing_count"] as? Int == 10 && missing["missing_runs"] as? [[Int]] == [[2,11]] &&
+                  missing["frame_states"] as? String == String(repeating:"M",count:10),
                   "missing IK handle cannot count as a passing sample")
         }
         do {

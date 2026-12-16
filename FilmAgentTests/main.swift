@@ -905,6 +905,9 @@ enum FilmAgentTests {
         // dialogue and exact duration contract across the chat/Agent route.
         let plainStory = "14秒，小狐狸点头。小兔挥手。小狐狸回家。"
         for header in ["根据这段剧情文字直接生成视频：",
+                       "根据一段剧情文字直出影视级视频：",
+                       "请把以下剧情文本，一键直出成片：",
+                       "按照下面的故事直出动画电影\n",
                        "请把下面的剧情直接生成一部影视级动画短片\n",
                        "帮我制作一段电影级的2D动画视频，剧情如下：",
                        "请将以下剧本自动制作成专业级动画电影：",
@@ -920,6 +923,7 @@ enum FilmAgentTests {
         }
         for input in ["如何根据剧情生成视频：", "请根据剧情生成视频的分镜：",
                       "不要根据剧情生成视频：", "生成视频，剧情如下的介绍：",
+                      "根据一段剧情文字直出视频的分镜：", "不要根据以下剧情直出视频：",
                       "把参考视频做成背景：", "小狐狸说：生成视频"] {
             check(FilmAgentStory.storyBody(input + plainStory) == nil,
                   "no paragraph delivery permission \(input)")

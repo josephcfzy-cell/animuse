@@ -845,6 +845,24 @@ enum AnimationAgent {
             "required":properties.keys.sorted()
         ] as Object]
     }
+    /// Preserve every frame's diagnostic classification even if alternating
+    /// missing/outside runs at large frame addresses exceed the receipt limit.
+    /// The compact representation is lossless and never changes the verdict.
+    static func boundedIKRangeReceipt(_ input:Object, first:Int, count:Int,
+                                      missing:[Int], violations:[Int]) -> Object {
+        var result = input
+        let absent = Set(missing), outside = Set(violations)
+        result["frame_states"] = (first..<(first+count)).map {
+            absent.contains($0) ? "M" : outside.contains($0) ? "O" : "W"
+        }.joined()
+        if let data = try? JSONSerialization.data(withJSONObject:result,options:.sortedKeys),
+           data.count > 2048 {
+            result.removeValue(forKey:"outside_runs")
+            result.removeValue(forKey:"missing_runs")
+            result["run_encoding"] = "frame_states"
+        }
+        return result
+    }
     static let schemas: [Object] = [
         schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
@@ -870,7 +888,7 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"],"x":["type":"number"],"y":["type":"number"]]),
         schema("inspect_liquid","Inspect one liquid painter block at absolute clip time, chosen by any source shape index in that block. Reports sampled radius and actual resolved local vector bounds; not final pixels or skinned geometry.",
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
-        schema("inspect_ik_range","Check an exact IK tip's native evaluated endpoint against its weighted world-space goal over 1–120 existing consecutive frames. Supply a positive stage-unit tolerance. Reports peak residual, inclusive violation and missing frame runs, and FK/IK influence range. Diagnostic only, not edit or pixel verification.",
+        schema("inspect_ik_range","Check an exact IK tip's native evaluated endpoint against its weighted world-space goal over 1–120 existing consecutive frames. Supply a positive stage-unit tolerance. Reports peak residual, FK/IK influence range, and frame_states (one character per frame starting at first_frame: W=within tolerance, O=outside tolerance, M=missing). Inclusive absolute runs are included if they fit the receipt budget. Diagnostic only, not edit or pixel verification.",
                ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
@@ -3066,7 +3084,8 @@ enum AnimationAgent {
                     output["mean_error_px"] = sum/Double(measured)
                     output["min_influence"] = minInfluence; output["max_influence"] = maxInfluence
                 }
-                return output
+                return AnimationAgent.boundedIKRangeReceipt(output,first:first,count:count,
+                                                            missing:missing,violations:violations)
             case "inspect_ik":
                 guard Set(a.keys) == Set(["target","time","page"]),let p = page(a),
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,

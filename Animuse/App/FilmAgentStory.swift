@@ -1203,13 +1203,13 @@ enum FilmAgentStory {
         // Match only an affirmative delivery header with an explicit story
         // boundary. Raw narrative, tutorials, storyboard-only requests and
         // asset edits must not acquire permission to render an MP4.
-        let source = #"(?:剧情文字|剧情|故事|剧本)"#
+        let source = #"(?:剧情文字|剧情文本|剧情|故事|剧本)"#
         let output = #"(?:一(?:部|段|支|个)\s*)?(?:(?:影视级|电影级|专业级)\s*(?:的\s*)?)?(?:2[Dd]\s*)?(?:动画短片|动画电影|动画视频|动画|短片|电影|视频|成片)"#
         let polite = #"^(?:(?:请(?:你)?|帮我|麻烦你)\s*)?"#
-        let reference = #"(?:(?:以下|下面|这段|这份|这则|上述)\s*(?:的\s*)?)?"#
+        let reference = #"(?:(?:以下|下面|这段|这份|这则|上述|一段|一份|一则)\s*(?:的\s*)?)?"#
         let separator = #"[ \t]*(?:[:：]|\r?\n)"#
         let patterns = [
-            polite + #"(?:根据|按照|基于|用|把|将)\s*"# + reference + source + #"\s*(?:直接\s*|自动\s*|一键\s*)?(?:生成|制作成?|创作成?|输出为?|导出|做成|拍成)\s*"# + output + separator,
+            polite + #"(?:根据|按照|基于|用|把|将)\s*"# + reference + source + #"\s*[,，]?\s*(?:直接\s*|自动\s*|一键\s*)?(?:直出|生成|制作成?|创作成?|输出为?|导出|做成|拍成)\s*"# + output + separator,
             polite + #"(?:直接\s*|自动\s*|一键\s*)?(?:生成|制作|创作|输出|拍摄|做)\s*"# + output + #"\s*[，,。；;：:\r\n]\s*(?:以下|下面)?\s*(?:的\s*)?"# + source + #"\s*(?:如下|内容如下|内容为|是)"# + separator
         ]
         for pattern in patterns {
