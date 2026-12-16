@@ -892,6 +892,10 @@ enum AnimationAgent {
                ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_driver_key","Read an exact smart dial bone at absolute seconds: authored key identity/value/easing if present, actual native evaluated local rotation when available. After ordinary smart_driver use the exact verify_with address and require verified=true. Not pixels. Protected matte and imported rotation workflows keep their existing receipts.",
+               ["target":["type":"string"],"time":["type":"number"]]),
+        schema("inspect_smart_record","Read one named stored action and driver at the signed recording angle. Reports numeric counts of stored scalar tracks and signed stops on that driver. After smart_record use the exact verify_with address; verified=true means the whole staged project matches native recording replay including the unchanged action source. Not a sampled pose or rendered result.",
+               ["source":["type":"string"],"driver":["type":"string"],"angle":["type":"number"]]),
         schema("inspect_smart_shape_stop","Read one exact authored signed Smart Bone shape stop by vector target, driver and angle. Reports presence, point count, strength and easing. After smart_shape, smart_capture or smart_shape_remove use the exact verify_with address from the write receipt; verified means the complete staged corrective tracks match the independently replayed edit. Not evaluated pixels.",
                ["target":["type":"string"],"driver":["type":"string"],"angle":["type":"number"]]),
         schema("inspect_smart_shapes","List modern Smart Bone corrective shape tracks on one exact vector layer at absolute clip time. Four tracks per page; includes zero-based track index, driver ID and native angle when available, positive/negative stop counts and topology compatibility. Global point indices use PointEditing order, not per-shape point numbers. Diagnostic only.",
@@ -1044,6 +1048,7 @@ enum AnimationAgent {
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
+    For ordinary smart_driver, inspect_smart_driver_key before and after the exact time. For smart_record, inspect_smart_record at the exact source, driver and signed endpoint. Follow the native verify_with receipt and require verified=true before any further edit or finish. Protected matte and imported rotation edits retain their existing specialized receipts.
     For smart_shape, smart_capture or smart_shape_remove, inspect_smart_shape_stop at the exact target, driver and signed angle before and after writing. After the write follow verify_with_inspect_smart_shape_stop and require verified=true before any later edit or finish. An unrelated project, pose or point inspection is not proof. This verifies authored corrective data, not pixels.
     For ordinary smart_channel and smart_channel_remove use inspect_smart_channel_stop before and after writing, with exact target, driver, property, signed angle and scope. Require verified=true at the returned verify_with address before another edit or finish. Do not substitute an unscoped paint channel, a different axis or a sampled pose. For the protected matte dial and imported Moho position workflows use their existing specialized receipts.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
@@ -1309,6 +1314,24 @@ enum AnimationAgent {
             let action:ActionSpec
         }
         private var latestSmartScalar:SmartScalarCheck?
+
+        private struct SmartDriverCheck {
+            let driver:UUID
+            let action:ActionSpec
+            let expected:Project
+        }
+        private struct SmartRecordCheck {
+            let source:UUID
+            let driver:UUID
+            let action:ActionSpec
+            let expected:Project
+            let rows:Int
+            let stops:Int
+            let muted:Int
+            let constant:Int
+        }
+        private var latestSmartDriver:SmartDriverCheck?
+        private var latestSmartRecord:SmartRecordCheck?
 
         private func smartScalarAddress(_ target:String,_ driver:String,_ raw:String,_ angle:Double,
                                         _ scopeText:String,in project:Project) -> SmartScalarAddress? {
@@ -2086,6 +2109,10 @@ enum AnimationAgent {
                         (latestSmartShape == nil || (call.name == "inspect_smart_shape_stop" &&
                             output["verified"] as? Bool == true)) &&
                         (latestSmartScalar == nil || (call.name == "inspect_smart_channel_stop" &&
+                            output["verified"] as? Bool == true)) &&
+                        (latestSmartDriver == nil || (call.name == "inspect_smart_driver_key" &&
+                            output["verified"] as? Bool == true)) &&
+                        (latestSmartRecord == nil || (call.name == "inspect_smart_record" &&
                             output["verified"] as? Bool == true)) &&
                         (latestCompUpdate == nil || (call.name == "inspect_layer_comp_update" &&
                             output["after_edit"] as? Bool == true && output["matches_current"] as? Bool == true)) &&
@@ -3244,6 +3271,71 @@ enum AnimationAgent {
                             }
                         }
                     }
+                }
+                return result
+            case "inspect_smart_driver_key":
+                guard Set(a.keys) == ["target","time"],
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      time.isFinite,(0...draft.duration).contains(time) else { return error("Choose an exact driver bone and clip time.") }
+                let track = bone.anim.rotation
+                let matches = track.keys.filter { abs($0.time-time) <= 1e-7 }
+                guard matches.count <= 1 else { return error("Ambiguous dial key time.") }
+                var result:Object = ["ok":true,"driver_id":bone.id.uuidString,"time":time,
+                                     "present":!matches.isEmpty,"key_count":track.keys.count,
+                                     "muted":track.isMuted,"verified":false,"driver_available":false,
+                                     "scope":"authored_key_and_evaluated_local_rotation_not_pixels"]
+                if let key = matches.first {
+                    result["key_id"] = key.id.uuidString; result["key_time"] = key.time
+                    result["key_angle"] = key.value; result["easing"] = key.easing.rawValue
+                }
+                let pose = Pose(project:draft,time:time)
+                if !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+                   let angle = pose.dialRotations[bone.id],angle.isFinite {
+                    result["driver_available"] = true; result["evaluated_angle"] = angle
+                    if let check = latestSmartDriver,check.driver == bone.id,check.action.from == time,
+                       check.action == plan.actions.last,check.expected == draft,
+                       matches.first?.value == check.action.rotate,
+                       matches.first?.easing.rawValue == check.action.ease,
+                       abs(angle-check.action.rotate) < 1e-6 { result["verified"] = true }
+                }
+                return result
+            case "inspect_smart_record":
+                guard Set(a.keys) == ["source","driver","angle"],
+                      let name = a["source"] as? String,let driver = a["driver"] as? String,
+                      [name,driver].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let raw = a["angle"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let angle = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      angle.isFinite,(0.01...180).contains(abs(angle)) else {
+                    return error("Choose an exact action source, driver and signed recording angle.")
+                }
+                let clips = draft.actionList.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                guard clips.count == 1,let clip = clips.first,AnimationAgent.safeLabel(clip.name,keys:keys) != nil else {
+                    return error("Choose one visible-to-agent stored action.")
+                }
+                var result:Object = ["ok":true,"source_id":clip.id.uuidString,"duration":clip.duration,
+                                     "angle":angle,"driver_available":false,"verified":false,
+                                     "scope":"stored_action_and_signed_scalar_tracks_not_pixels"]
+                guard let bone = StudioActions.exactBone(driver,in:draft) else {
+                    guard Bone.validControlLabel(driver) else { return error("Invalid driver label.") }
+                    return result
+                }
+                guard AnimationAgent.safeLabel(bone.name,keys:keys) != nil else { return error("Driver unavailable.") }
+                let tracks = (draft.bones.flatMap { $0.smartChannels ?? [] } +
+                              draft.layers.flatMap { $0.smartChannels ?? [] } + (draft.camera.smartChannels ?? []))
+                    .filter { $0.driver == bone.id }
+                let signed = tracks.map { $0.stops.filter { $0.angle.sign == angle.sign }.count }
+                result["driver_available"] = true; result["driver_id"] = bone.id.uuidString
+                result["signed_tracks"] = signed.filter { $0 > 0 }.count
+                result["signed_stops"] = signed.reduce(0,+)
+                if let check = latestSmartRecord,check.source == clip.id,check.driver == bone.id,
+                   check.action.rotate == angle,check.action == plan.actions.last,check.expected == draft {
+                    result["verified"] = true; result["recorded_tracks"] = check.rows
+                    result["recorded_stops"] = check.stops; result["muted_skipped"] = check.muted
+                    result["constant_skipped"] = check.constant
+                    result["source_preserved"] = true
                 }
                 return result
             case "inspect_smart_shape_stop":
@@ -4827,6 +4919,7 @@ enum AnimationAgent {
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
                      latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil && latestMohoBoneStop == nil && latestSmartShape == nil && latestSmartScalar == nil &&
+                     latestSmartDriver == nil && latestSmartRecord == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -5061,6 +5154,64 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            var smartDriverCheck:SmartDriverCheck?
+            var smartRecordCheck:SmartRecordCheck?
+            if id == "smart_driver",literalMatteDial == nil,literalMohoRotation == nil {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],let op = StudioCraft(rawValue:id),
+                      let bone = StudioActions.exactBone(edit.target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      AnimationAgent.safeLabel(edit.target,keys:keys) != nil,
+                      let index = draft.boneIndex(bone.id),let changed = result.bone(bone.id) else {
+                    rejectedID = id; return error("The exact driver bone was not retained.")
+                }
+                var expected = draft
+                _ = op.apply(edit,at:at,in:&expected)
+                guard expected != draft else { rejectedID = id; return error("Driver key replay failed.") }
+                // Only newly allocated IDs may differ between executions.
+                // Existing keys keep their original UUID and all metadata.
+                let oldIDs = Set(bone.anim.rotation.keys.map(\.id))
+                let newKeys = changed.anim.rotation.keys
+                for i in expected.bones[index].anim.rotation.keys.indices {
+                    let key = expected.bones[index].anim.rotation.keys[i]
+                    if oldIDs.contains(key.id) { continue }
+                    let matches = newKeys.filter { $0.time == key.time && !oldIDs.contains($0.id) }
+                    guard matches.count == 1,let actual = matches.first else {
+                        rejectedID = id; return error("New driver key identity differs.")
+                    }
+                    expected.bones[index].anim.rotation.keys[i].id = actual.id
+                }
+                guard let reconciled = try? expected.reconcilingLiveRigEdit(from:draft),reconciled == result else {
+                    rejectedID = id; return error("Driver key differs from exact native replay.")
+                }
+                smartDriverCheck = SmartDriverCheck(driver:bone.id,action:edit,expected:reconciled)
+            }
+            if id == "smart_record" {
+                let edit = requested.actions[0]
+                let clips = draft.actionList.filter { $0.name.caseInsensitiveCompare(edit.target) == .orderedSame }
+                guard prepared.scene.actions == [edit],clips.count == 1,let clip = clips.first,
+                      [edit.target,edit.switchTo,clip.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let driver = StudioActions.exactBone(edit.switchTo,in:result),
+                      AnimationAgent.safeLabel(driver.name,keys:keys) != nil else {
+                    rejectedID = id; return error("The exact recording source or driver was not retained.")
+                }
+                let destination:SmartActionTake.Driver
+                let newID:UUID?
+                if edit.shape == "new" {
+                    guard draft.bone(driver.id) == nil else { rejectedID = id; return error("Recording did not create a fresh driver.") }
+                    destination = .create(edit.switchTo); newID = driver.id
+                } else if edit.shape == "existing",StudioActions.exactBone(edit.switchTo,in:draft)?.id == driver.id {
+                    destination = .existing(driver.id); newID = nil
+                } else { rejectedID = id; return error("Recording driver address changed.") }
+                var expected = draft
+                guard let take = try? expected.recordSmartAction(clip.id,on:destination,angle:edit.rotate,replayDriverID:newID),
+                      take.driver == driver.id,expected.actionList == draft.actionList,
+                      let reconciled = try? expected.reconcilingLiveRigEdit(from:draft),reconciled == result else {
+                    rejectedID = id; return error("Recorded tracks differ from native replay or source changed.")
+                }
+                smartRecordCheck = SmartRecordCheck(source:clip.id,driver:driver.id,action:edit,expected:reconciled,
+                    rows:take.rows.count,stops:take.rows.reduce(0){ $0+$1.stops.count },muted:take.muted,constant:take.constant)
             }
             var smartScalarCheck:SmartScalarCheck?
             // Imported X/Y stops and protected matte dials already have exact
@@ -5376,6 +5527,8 @@ enum AnimationAgent {
             }
             latestSmartShape = smartShapeCheck
             latestSmartScalar = smartScalarCheck
+            latestSmartDriver = smartDriverCheck
+            latestSmartRecord = smartRecordCheck
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
             report.items += prepared.report.items
@@ -5383,6 +5536,13 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if let check = smartDriverCheck {
+                receipt["verify_with_inspect_smart_driver_key"] = ["target":check.action.target,"time":check.action.from] as Object
+            }
+            if let check = smartRecordCheck {
+                receipt["verify_with_inspect_smart_record"] = ["source":check.action.target,
+                    "driver":check.action.switchTo,"angle":check.action.rotate] as Object
+            }
             if let check = smartScalarCheck {
                 receipt["verify_with_inspect_smart_channel_stop"] = ["target":check.action.target,
                     "driver":check.action.switchTo,"property":check.action.shape,"angle":check.address.angle,

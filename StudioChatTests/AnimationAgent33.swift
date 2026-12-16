@@ -1233,6 +1233,63 @@ extension StudioChatTests {
                       removal.checkedAfterEdit,"exact missing scoped stop verifies deletion")
             } else { check(false,"prepare scoped scalar deletion") }
         }
+        do {
+            var p = Project(name:"Smart driver and record verification")
+            let actor = Bone(name:"RecordedActor",head:Vec2(100,80))
+            p.bones = [actor]
+            p.duration = 2
+            var motion = BoneAnimation()
+            motion.rotation.setKey(time:0,value:0,easing:.easeIn)
+            motion.rotation.setKey(time:1,value:48)
+            let clip = ActionClip(name:"RecordedTake",duration:1,bones:[actor.id:motion],layers:[:])
+            try p.storeAction(clip)
+            var record = AnimationAgent.Stage(project:p,goal:"录制智能拨杆 RecordedTake 新建 RecordedDial 角度-60",at:0)
+            let args:Object = ["source":"RecordedTake","driver":"RecordedDial","angle":-60]
+            let proof = try call("inspect_smart_record",args)
+            check(record.read(proof)["driver_available"] as? Bool == false,"new driver absent before recording")
+            let contract = record.read(try call("describe_tool",["id":"smart_record","page":1]))
+            if let pages = contract["pages"] as? Int,pages > 1 {
+                for page in 2...pages { _ = record.read(try call("describe_tool",["id":"smart_record","page":page])) }
+            }
+            let json = #"{"preset":"smart_record","target":"RecordedTake","switchTo":"RecordedDial","shape":"new","rotate":-60}"#
+            if let requested = record.prepare(try call("apply_edit",["action_json":json])) {
+                let receipt = record.receive(PreparedPlan(requested,project:record.draft,at:0),requested:requested)
+                check(receipt["ok"] as? Bool == true && receipt["verify_with_inspect_smart_record"] as? Object != nil,
+                      "native recording replay accepts fresh driver identity")
+                let finish = try call("finish_task",["outcome":"complete","note":"verified"])
+                _ = record.read(try call("inspect_project",["kind":"scene","page":1]))
+                check(record.read(finish)["ok"] as? Bool == false,"ordinary project read cannot verify recording")
+                var wrong = args; wrong["angle"] = 60
+                check(record.read(try call("inspect_smart_record",wrong))["verified"] as? Bool == false,
+                      "wrong signed recording branch rejected")
+                let result = record.read(proof)
+                check(result["verified"] as? Bool == true && result["recorded_tracks"] as? Int == 1 &&
+                      result["recorded_stops"] as? Int == 1 && record.draft.actionList == p.actionList &&
+                      record.read(finish)["completed"] as? Bool == true && record.sealed() != nil,
+                      "exact recording verification preserves original action")
+                var key = AnimationAgent.Stage(project:record.draft,goal:"智能骨转盘 RecordedDial 1秒 角度-60 线性",at:0)
+                let keyArgs:Object = ["target":"RecordedDial","time":1]
+                let keyProof = try call("inspect_smart_driver_key",keyArgs)
+                check(key.read(keyProof)["present"] as? Bool == false,"new driver key absent")
+                let keyContract = key.read(try call("describe_tool",["id":"smart_driver","page":1]))
+                if let pages = keyContract["pages"] as? Int,pages > 1 {
+                    for page in 2...pages { _ = key.read(try call("describe_tool",["id":"smart_driver","page":page])) }
+                }
+                let keyJSON = #"{"preset":"smart_driver","target":"RecordedDial","from":1,"rotate":-60,"ease":"linear"}"#
+                if let keyRequest = key.prepare(try call("apply_edit",["action_json":keyJSON])) {
+                    let write = key.receive(PreparedPlan(keyRequest,project:key.draft,at:0),requested:keyRequest)
+                    check(write["ok"] as? Bool == true && write["verify_with_inspect_smart_driver_key"] as? Object != nil,
+                          "native driver replay accepts newly allocated neutral and endpoint keys")
+                    check(key.read(try call("inspect_smart_driver_key",["target":"RecordedDial","time":0]))["verified"] as? Bool == false &&
+                          !key.checkedAfterEdit,"neutral key cannot verify endpoint write")
+                    let verified = key.read(keyProof)
+                    check(verified["verified"] as? Bool == true && verified["key_angle"] as? Double == -60 &&
+                          verified["evaluated_angle"] as? Double == -60 && verified["key_count"] as? Int == 2 &&
+                          key.read(finish)["completed"] as? Bool == true && key.sealed() != nil,
+                          "exact authored and evaluated dial key permits completion")
+                } else { check(false,"prepare smart driver key") }
+            } else { check(false,"prepare smart recording") }
+        }
         var rig = Project(name:"Agent pose readback")
         var controller = Bone(name:"Dial",head:Vec2(20,20))
         let follower = Bone(name:"Follower",head:Vec2(100,80))

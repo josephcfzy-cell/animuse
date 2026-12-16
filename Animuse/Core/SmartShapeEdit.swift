@@ -290,7 +290,7 @@ extension Project {
     /// a later change to the action cannot overwrite hand-edited dial stops.
     @discardableResult
     mutating func recordSmartAction(_ id:UUID, on destination:SmartActionTake.Driver,
-                                    angle:Double) throws -> SmartActionTake {
+                                    angle:Double, replayDriverID:UUID? = nil) throws -> SmartActionTake {
         typealias Issue = SmartActionTake.Issue
         guard (0.01...180).contains(abs(angle)) else { throw SmartDialError.angle }
         let matches = actionList.filter { $0.id == id }
@@ -310,13 +310,16 @@ extension Project {
             let index = bones.filter { $0.tags.contains("smart-dial") }.count
             let x = canvasWidth * (0.1 + Double(index % 5) * 0.2)
             let y = canvasHeight * (0.86 - Double(index / 5 % 6) * 0.12)
-            var control = Bone(name:name, head:Vec2(x,y),
+            let controlID = replayDriverID ?? UUID()
+            guard bone(controlID) == nil else { throw Issue.duplicate }
+            var control = Bone(id:controlID, name:name, head:Vec2(x,y),
                                length:max(1,min(86,min(canvasWidth,canvasHeight) * 0.10)),
                                restAngle:-90, colorHex:"#0CB4A1", tags:["smart-dial"])
             control.controlLabel = name
             draft.bones.append(control)
             driver = control.id
         case .existing(let id):
+            guard replayDriverID == nil else { throw Issue.blocked }
             try checkSmartDriver(id)
             guard let b = bone(id), !b.isIKTarget, b.ikTargetID == nil, !chainOwnsRotation(id),
                   !bones.contains(where: { $0.parentID == id && $0.ikTargetID != nil && $0.ikChain == nil }),
