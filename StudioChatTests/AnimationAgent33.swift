@@ -1641,6 +1641,49 @@ extension StudioChatTests {
               "shot follow: speed-infeasible path rejected")
         check(StudioShotFraming.Shot.followAxis([(0,100),(90,100)],preferred:[0,100],times:[0,1],speed:50) == [40,90],
               "shot follow: backward reachability chooses feasible initial centre")
+        // Smooth follow: true cubic curves with shared tangents, bounded
+        // continuous derivatives, and all-frame coverage on a protected shot.
+        var smoothProject = p
+        let smoothBounds = Rect(minX:180,minY:150,maxX:220,maxY:190)
+        let smoothArt = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(smoothBounds))])
+        var smoothActor = Layer(name:"SmoothActor",kind:.vector,order:0,art:smoothArt,pivot:smoothBounds.center,bounds:smoothBounds)
+        smoothActor.anim.x.setKey(time:p.frameClock.seconds(24),value:0,easing:.linear)
+        smoothActor.anim.x.setKey(time:p.frameClock.seconds(47),value:180,easing:.linear)
+        smoothProject.layers.append(smoothActor)
+        let smoothGoal = "单镜构图 第2镜 平滑跟拍 SmoothActor 边距20"
+        if let action = StudioShotFraming.command(smoothGoal),let shot = StudioShotFraming.Shot(2,in:smoothProject),
+           let camera = shot.replacement(action,in:smoothProject) {
+            var fixed = smoothProject; fixed.camera = camera
+            check(action.shape == "smoothFollow" && shot.smoothVerified(in:camera) &&
+                  shot.fitOutsideCount(action,in:fixed) == 0,"smooth follow: native curve, derivative and geometry checks")
+            check(camera.x.keys.map(\.id) == smoothProject.camera.x.keys.map(\.id) &&
+                  camera.x.keys.filter { $0.time >= shot.begin && $0.time < shot.end }.allSatisfy { $0.easing == .bezier },
+                  "smooth follow: preserves authored IDs and writes cubic curves")
+            var stage = AnimationAgent.Stage(project:smoothProject,goal:smoothGoal,at:0)
+            let read = try StudioToolCall(id:"smooth-read",name:"inspect_shot_camera",arguments:["shot":2])
+            let before = stage.read(read)
+            check(before["fit_mode"] as? String == "smoothFollow" && before["fit_motion_bounds_xy"] as? [Double] != nil,
+                  "smooth follow: candidate derivative bounds")
+            _ = stage.read(try StudioToolCall(id:"smooth-discover",name:"describe_tool",arguments:["id":id,"page":1]))
+            let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"smoothFollow","switchTo":"SmoothActor","value":20}"#
+            let call = try StudioToolCall(id:"smooth-write",name:"apply_edit",arguments:["action_json":json])
+            if let requested = stage.prepare(call) {
+                let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                let after = stage.read(read)
+                check(result["ok"] as? Bool == true && after["fit_verified"] as? Bool == true &&
+                      after["fit_motion_bounds_xy"] as? [Double] == before["fit_motion_bounds_xy"] as? [Double],
+                      "smooth follow: same native derivative evidence after edit")
+            } else { check(false,"smooth follow: Agent prepare") }
+        } else { check(false,"smooth follow: candidate") }
+        if let straight = StudioShotFraming.Shot.smoothSegments(values:[0,10,30],times:[0,1,3]),
+           let m = StudioShotFraming.Shot.cubicMotionBounds(values:[0,10,30],times:[0,1,3],segments:straight) {
+            check(abs(m.speed-10)<1e-8 && m.acceleration<1e-8,"smooth follow: linear motion analytic bounds")
+        } else { check(false,"smooth follow: analytic helper") }
+        if let turn = StudioShotFraming.Shot.smoothSegments(values:[0,10,0],times:[0,1,2]) {
+            check(turn[0].c2 == 1 && turn[1].c1 == 0,"smooth follow: zero shared tangent at reversal")
+        } else { check(false,"smooth follow: reversal") }
+        check(StudioShotFraming.Shot.cubicMotionBounds(values:[0,10,20],times:[0,1,2],segments:[(0,1),(0.5,1)]) == nil,
+              "smooth follow: discontinuous velocity rejected")
         // Multi-subject union, ordered per-target coverage and atomic rejection.
         var pair = fitted
         let partnerBounds = Rect(minX:60,minY:150,maxX:120,maxY:210)
