@@ -900,6 +900,13 @@ extension AppModel {
                 for (i,role) in board.cast.enumerated() {
                     guard script.sources.indices.contains(i),case .drawing = script.sources[i],
                           let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }
+                    let handshake = "director:drawn-handshake:"
+                    for tag in root.tags where tag.hasPrefix(handshake) {
+                        let fields = tag.dropFirst(handshake.count).split(separator:":")
+                        if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 双人握手 · 双侧手掌 IK 接触及默认快门采样复检通过")
+                        }
+                    }
                     let prefix = "director:drawn-foot-lock:"
                     for tag in root.tags where tag.hasPrefix(prefix) {
                         let fields = tag.dropFirst(prefix.count).split(separator:":")

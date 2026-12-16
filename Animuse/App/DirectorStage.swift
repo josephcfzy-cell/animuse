@@ -605,6 +605,147 @@ enum DirectorStage {
         return true
     }
 
+    /// Find one target on the line between the two effective shoulders.
+    /// Each annulus is a two-link wrist reach shifted by the palm vector.
+    /// The bounded line choice is deliberately conservative, not a search
+    /// over all possible contact locations or hand orientations.
+    static func sharedHandPoint(_ a:Vec2,_ b:Vec2,innerA:Double,outerA:Double,
+                                innerB:Double,outerB:Double) -> Vec2? {
+        let d = a.distance(to:b)
+        guard d.isFinite,d>1e-6,innerA.isFinite,outerA.isFinite,innerB.isFinite,outerB.isFinite,
+              innerA>=0,innerB>=0,outerA>innerA,outerB>innerB else { return nil }
+        let lo = max(innerA,d-outerB),hi = min(outerA,d-innerB)
+        guard lo<=hi else { return nil }
+        return a+(b-a)*(max(lo,min(hi,d*0.5))/d)
+    }
+
+    /// Both actors contribute to the same contact. Start/end in their
+    /// authored neutral poses; interpolate wrist goals and palm heading
+    /// into a stationary contact hold. All writes are native FK keys
+    /// solved from IK and are committed only after the common re-read.
+    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws -> Bool {
+        guard rigs.count == 2,cut.count>=12 else { return false }
+        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard !times.isEmpty,times.count<=8640,
+              p.bones.count+p.layers.count<=1_500_000/times.count,
+              let first = times.first,let last = times.last,last>first else { return false }
+        let rest = Pose(project:p,time:first)
+        struct Arm {
+            let chain:[Int]
+            let layer:Layer
+            let placement:AffineTransform
+            let upper:Bone
+            let lower:Bone
+            let palm:Bone
+            let shoulder:Vec2
+            let wrist:Vec2
+            let tip:Vec2
+            let restYaw:Double
+            let bend:Double
+            let goalYaw:Double
+            var palmVector:Vec2 { Vec2(cos(goalYaw),sin(goalYaw))*palm.length }
+            var centre:Vec2 { placement.apply(shoulder+palmVector) }
+            var inner:Double { abs(upper.length-lower.length)+1e-5 }
+            var outer:Double { upper.length+lower.length-1e-5 }
+        }
+        var arms:[Arm] = []
+        for (actor,rig) in rigs.enumerated() {
+            guard let chain = rig.drawnLimbs["近臂"],chain.count == 3,Set(chain).count == 3,
+                  chain.allSatisfy({ p.bones.indices.contains($0) }),
+                  let i = rig.joints["近臂"],p.layers.indices.contains(i) else { return false }
+            let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]],layer = p.layers[i]
+            guard b.parentID == a.id,d.parentID == b.id,
+                  layer.boundBoneIDs == [a.id,b.id,d.id],
+                  d.tags.contains("director:hand"),
+                  let m = rest.layerTransform[layer.id],
+                  abs(m.a-1)<1e-7,abs(m.d-1)<1e-7,abs(m.b)<1e-7,abs(m.c)<1e-7,
+                  [a,b,d].allSatisfy({ rest.boneRest[$0.id] != nil && rest.boneWorld[$0.id] != nil &&
+                      !$0.isIKTarget && $0.ikTargetID == nil &&
+                      abs($0.anim.rotation.value(at:first))<1e-6 && abs($0.anim.rotation.value(at:last))<1e-6 }),
+                  let yaw = rest.boneRest[d.id]?.rotation,
+                  let root = p.bone(a.parentID),root.tags.contains("director:drawn-root"),abs(root.restAngle)<1e-8 else { return false }
+            let shoulder = rest.restHead(a),wrist = rest.restHead(d),tip = rest.restTail(d)
+            guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
+                  rest.restTail(b).distance(to:wrist)<1e-7 else { return false }
+            let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor == 0 ? 1.0 : -1.0)
+            arms.append(.init(chain:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
+                              shoulder:shoulder,wrist:wrist,tip:tip,restYaw:yaw,bend:bend,
+                              goalYaw:actor == 0 ? 0 : .pi))
+        }
+        let left = arms[0],right = arms[1]
+        guard Set(left.chain+right.chain).count == 6,
+              left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x,
+              let contact = sharedHandPoint(left.centre,right.centre,innerA:left.inner,outerA:left.outer,
+                                            innerB:right.inner,outerB:right.outer) else { return false }
+        var candidate = p
+        var previous = [[0.0,0,0],[0.0,0,0]]
+        var targets:[[Vec2]] = [], headings:[[Double]] = []
+        var holdCount = 0
+        for time in times {
+            try Task.checkCancellation()
+            let phase = (time-first)/(last-first)
+            let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
+            let amount = t*t*(3-2*t)
+            if amount==1 { holdCount += 1 }
+            var points:[Vec2] = [], yaws:[Double] = []
+            for (i,arm) in arms.enumerated() {
+                let wristGoal = arm.placement.inverted.apply(contact)-arm.palmVector
+                let wrist = arm.wrist.lerp(wristGoal,amount)
+                let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*amount
+                let endpoint = time==first || time==last
+                let angles:[Double]
+                if endpoint { angles = [0,0,0] }
+                else {
+                    let distance = wrist.distance(to:arm.shoulder)
+                    // At the approach/exit a straight authored limb can
+                    // be exactly at outer reach, but never allow clamping.
+                    guard distance.isFinite,distance>abs(arm.upper.length-arm.lower.length)+1e-6,
+                          distance<=arm.upper.length+arm.lower.length+1e-9 else { return false }
+                    let sol = IK.solve(root:arm.shoulder,l1:arm.upper.length,l2:arm.lower.length,target:wrist,bend:arm.bend)
+                    angles = [sol.a*Angle.rad2deg-arm.upper.restAngle,
+                              (sol.b-sol.a)*Angle.rad2deg-arm.lower.restAngle,
+                              (yaw-sol.b)*Angle.rad2deg-arm.palm.restAngle]
+                }
+                for (j,index) in arm.chain.enumerated() {
+                    let prior = previous[i][j]
+                    let v = prior+Angle.difference(angles[j]*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
+                    guard v.isFinite,abs(v-prior)<180,
+                          abs((candidate.bones[index].constraints?.clamp(v) ?? v)-v)<1e-6 else { return false }
+                    previous[i][j] = v
+                    candidate.bones[index].anim.rotation.setKey(time:time,value:v,easing:.linear)
+                }
+                points.append(arm.placement.apply(wrist+Vec2(cos(yaw),sin(yaw))*arm.palm.length))
+                yaws.append(yaw)
+            }
+            targets.append(points);headings.append(yaws)
+        }
+        guard holdCount>=2 else { return false }
+        for (i,time) in times.enumerated() {
+            try Task.checkCancellation()
+            let pose = Pose(project:candidate,time:time)
+            var measured:[Vec2] = []
+            for (j,arm) in arms.enumerated() {
+                guard pose.isVisible(arm.layer),let m = pose.layerTransform[arm.layer.id],
+                      zip(m.array,arm.placement.array).allSatisfy({ abs($0-$1)<1e-6 }),
+                      let palm = pose.boneWorld[arm.palm.id],!pose.inactiveBoneIDs.contains(arm.palm.id),
+                      abs(Angle.difference(palm.rotation,headings[i][j]))<1e-6 else { return false }
+                let point = m.apply(pose.boneTail(arm.palm))
+                guard point.distance(to:targets[i][j])<1e-5 else { return false }
+                measured.append(point)
+            }
+            let phase = (time-first)/(last-first)
+            if phase>=0.35 && phase<=0.65 {
+                let camera = pose.camera
+                guard measured[0].distance(to:measured[1])<1e-5,
+                      measured[0].distance(to:contact)<1e-5,camera.zoom.isFinite,camera.zoom>0,
+                      abs(contact.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth,
+                      abs(contact.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight else { return false }
+            }
+        }
+        p = candidate
+        return true
+    }
+
     private static func profileLeg(_ layer:Layer, step:ProfileStep, near:Bool, authoredFacing:Double,
                                    scale:Double, restFloor:Double) -> (angle:Double,y:Double) {
         let marker = Vec2(layer.bounds.center.x,layer.bounds.maxY)
@@ -1080,6 +1221,14 @@ enum DirectorStage {
                 else if try lockDrawnWalk(rigs[i],cut:cut,in:&p) { status = "ok" }
                 else { status = "fallback" }
                 p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
+            }
+            if shot.moves.contains("握手") {
+                guard from == end,rigs.count == 2,sources.allSatisfy({ source in
+                    if case .drawing = source { return true }; return false
+                }),try lockDrawnHandshake(rigs,cut:cut,in:&p) else {
+                    throw DirectionFailure("镜 \(k+1) 握手未通过双人手掌 IK。请先让两位原创三骨手臂角色走近，保持站位，并使用能看到手部的全景。")
+                }
+                p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

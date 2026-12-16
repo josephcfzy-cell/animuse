@@ -333,6 +333,46 @@ extension FilmAgentTests {
             try ProjectFile.validate(performance)
             let reopenedPerformance = try ProjectFile.decode(JSONEncoder().encode(performance))
             check(reopenedPerformance == performance,"generated native action keys survive reopen")
+            // Two independent actors reaching one authored contact. The
+            // test uses closer stage placement than the public storyboard
+            // minimum to exercise both successful and impossible geometry.
+            var pair = Project(name:"Native handshake")
+            pair.duration = 3; pair.fps = 24
+            pair.canvasWidth = 1920; pair.canvasHeight = 1080
+            let p0 = try DirectorStage.install(.drawing(full),name:"甲",index:0,original:Project(),into:&pair)
+            let p1 = try DirectorStage.install(.drawing(full.map { $0.lookingLeft() }),name:"乙",index:1,original:Project(),into:&pair)
+            for f in 0...48 {
+                let t = Double(f)/24,u = Double(f)/48
+                DirectorStage.act(p0,"握手",0,45,u,t,&pair)
+                DirectorStage.act(p1,"握手",1,55,u,t,&pair)
+            }
+            let pairBefore = pair
+            let paired = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<49,in:&pair)
+            check(paired,"two native palm chains can meet")
+            let times = try DirectorStage.drawnWalkSampleTimes(0..<49,in:pair,shutter:true)
+            var holdPoint:Vec2?
+            for t in times where t>=0.7 && t<=1.3 {
+                let pose = Pose(project:pair,time:t)
+                let hand0 = pair.layers[p0.joints["近臂"]!],hand1 = pair.layers[p1.joints["近臂"]!]
+                let h0 = pose.layerTransform[hand0.id]!.apply(pose.boneTail(pair.bone(hand0.boundBoneIDs.last!)!))
+                let h1 = pose.layerTransform[hand1.id]!.apply(pose.boneTail(pair.bone(hand1.boundBoneIDs.last!)!))
+                if let mark = holdPoint { check(h0.distance(to:mark)<1e-5,"fixed common hand mark") }
+                else { holdPoint = h0 }
+                check(h0.distance(to:h1)<1e-5,"two evaluated palm endpoints coincide")
+            }
+            check(pair.layers == pairBefore.layers && pair.camera == pairBefore.camera,
+                  "handshake changes bone rotation channels only")
+            let pairRead = try ProjectFile.decode(JSONEncoder().encode(pair))
+            check(pairRead == pair,"handshake tracks reopen")
+            var impossiblePair = pairBefore
+            for f in 0...48 { impossiblePair.layers[p1.base].anim.x.setKey(time:Double(f)/24,value:1600,easing:.linear) }
+            let untouchedPair = impossiblePair
+            let failedPair = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<49,in:&impossiblePair)
+            check(!failedPair && impossiblePair == untouchedPair,"unreachable handshake rolls back both actors")
+            let point = DirectorStage.sharedHandPoint(.zero,Vec2(100,0),innerA:5,outerA:60,innerB:10,outerB:70)
+            check(point == Vec2(50,0),"analytic shared reach overlap")
+            check(DirectorStage.sharedHandPoint(.zero,Vec2(200,0),innerA:5,outerA:60,innerB:10,outerB:70)==nil,
+                  "disjoint hand reach rejected")
             // Exercise the same shot repair called by the film compiler.
             // Give both legs verified ankle/toe landmarks, not a guessed sole.
             var walkingPieces = articulated

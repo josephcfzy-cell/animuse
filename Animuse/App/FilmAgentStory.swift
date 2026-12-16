@@ -1438,7 +1438,7 @@ enum FilmAgentStory {
     static func coordinatedSubjects(_ phrase:String) -> [String] {
         let parts = phrase.components(separatedBy:CharacterSet(charactersIn:"和与及"))
         guard parts.count >= 2 else { return [] }
-        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","开口","说","看"]
+        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","握手","开口","说","看"]
         var actors = [String]()
         for part in parts.dropLast() {
             guard !actionWords.contains(where:part.contains), let actor = cast(part).first,
@@ -1885,6 +1885,16 @@ enum FilmAgentStory {
                 let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]
                 let verb: String
                 if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
+                if phrase.contains("握手") {
+                    guard n == 2,Set(actors+namedGroup).count == 2 || group || phrase.contains("互相") else {
+                        throw DirectionFailure("请明确两位握手演员，例如林舟与阿洛握手。")
+                    }
+                    guard moves.allSatisfy({ $0 == "静候" || $0 == "表情" }) else {
+                        throw DirectionFailure("请将握手与走近或其他动作分成独立镜头。")
+                    }
+                    moves = ["握手","握手"]
+                    continue
+                }
                 if phrase.contains("抛给") || phrase.contains("扔给") {
                     guard actors.count == 2 else { throw DirectionFailure("请同时写明两位角色，例如小狐狸把星星抛给小兔。") }
                     moves[actors[0]] = "抛出"; moves[actors[1]] = "接住"
@@ -1948,7 +1958,8 @@ enum FilmAgentStory {
             }
             let action = moves[subject]
             let lens:String
-            if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
+            if moves.contains("握手") { lens = "全景" }
+            else if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
             else if lensText.contains("推近") || lensText.contains("推进") { lens = "推进" }
             else if lensText.contains("双人") { lens = "双人" }
             else if lensText.contains("拉远") || (i == beats.count-1 && !lensText.contains("特写")) { lens = "拉远" }

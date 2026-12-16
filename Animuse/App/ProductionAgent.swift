@@ -213,7 +213,7 @@ struct DirectorBoard: Codable, Equatable {
         default: return nil
         }
     }
-    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情"]
+    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场"].contains(action) }
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
@@ -325,6 +325,13 @@ struct DirectorBoard: Codable, Equatable {
                (!cast.indices.contains(carrier) || s.prop == nil || s.moves.contains("抛出") || s.moves.contains("接住")) {
                 throw DirectionFailure("\(shot) 的携带 carry 需要一个有效角色下标和道具 prop，不能与抛接同镜。")
             }
+            if s.moves.contains("握手") {
+                guard cast.count == 2,s.moves == ["握手","握手"],s.prop == nil,s.carry == nil,
+                      ["全景","双人"].contains(s.lens),
+                      FilmAgentStory.routingBrief(brief).contains("握手") else {
+                    throw DirectionFailure("\(shot) 的握手需要原文明确要求、两位演员共同执行、无道具且使用全景或双人镜头。")
+                }
+            }
             if s.moves.contains("抛出") || s.moves.contains("接住") {
                 guard s.prop != nil, s.moves.filter({ $0 == "抛出" }).count == 1,
                       s.moves.filter({ $0 == "接住" }).count == 1, s.lens == "全景" else {
@@ -354,6 +361,7 @@ struct DirectorBoard: Codable, Equatable {
     Choose setting from \(settings); 3-8 shots with distinct anticipation, interaction and resolution. lens from \(lenses), moves from \(moves).
     For a close-up choose 主角 (cast index 0), 对手 (last cast index), or 中间角色 (index 1, only when there are exactly three actors). Never replace a named middle actor's reaction with a wide push.
     Use 前行挥手 for walking and waving simultaneously; do not overwrite either action. For screen-left walking end x must decrease, and for screen-right it must increase.
+    Only if the story explicitly requests 握手, use ["握手","握手"] in a stationary 全景 or 双人 shot with exactly two original actors, no prop or carry, and the same end coordinates as the preceding shot. Place them as close as allowed in the preceding shot (18 percentage points apart). Both need explicit three-bone near-arm artwork with hand endpoints. Do not substitute a wave or a throw for handshake.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.
