@@ -288,7 +288,10 @@ enum CurveStudio {
                         let frame = time * p.frameRate
                         // Canonicalize only a round-off sized difference; never
                         // quantize intentional fractional frames on group edits.
-                        if abs(frame - frame.rounded()) < 1e-10, p.fps > 0 { time = frame.rounded() / p.frameRate }
+                        if abs(frame - frame.rounded()) < 1e-10, p.fps > 0,
+                           let index = Int(exactly:frame.rounded()), index >= 0 {
+                            time = p.frameClock.seconds(index)
+                        }
                         if abs(time - p.duration) < 1e-12 { time = p.duration }
                     }
                     guard (0...p.duration).contains(time) else { throw Problem.range }

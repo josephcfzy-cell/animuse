@@ -182,3 +182,5 @@ Motion peak diagnostics include absolute zero-based end-frame addresses: speed s
 Motion limit receipts now enumerate every violating speed and acceleration end-frame in the sampled window, not only the peak. Speed intervals span one preceding frame, acceleration intervals span two; inactive gaps never generate violations. Equality remains within the explicit limit.
 
 Native CurveStudio explicit Bezier handle and easing edits clear the selected key's previous procedural segment motion, preventing a stale smooth/noise/cycle override from surviving a replacement interpolation. Unselected keys remain untouched. Regression fixtures cover smooth-to-Bezier and smooth-to-linear replacement.
+
+Native CurveStudio transform canonicalizes near-integral frame timestamps through FrameClock.seconds rather than division by the floating rate. Intentional subframe edits remain unquantized. Regression cases cover all three supported fractional production rates.
