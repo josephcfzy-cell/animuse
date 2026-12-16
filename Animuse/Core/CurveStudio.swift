@@ -964,6 +964,127 @@ enum CurveStudio {
         return String(format:"道具交接 · 第%d帧 · 双方误差 %.3f / %.3f px · 世界矩阵保持",frame,before.giverError,before.receiverError)
     }
 
+    /// User-declared support windows. This is a 2D geometric stability
+    /// proxy, not physical center of mass, dynamic balance or contact inference.
+    struct SupportSchedule {
+        let left:ClosedRange<Int>
+        let right:ClosedRange<Int>
+        var first:Int { min(left.lowerBound,right.lowerBound) }
+        var last:Int { max(left.upperBound,right.upperBound) }
+        var valid:Bool {
+            guard first >= 0,last <= Int(Int32.max),last > first,last-first <= 120 else { return false }
+            return max(left.lowerBound,right.lowerBound) <= min(left.upperBound,right.upperBound)+1
+        }
+    }
+
+    struct SupportSample {
+        let frame:Int
+        let center:Vec2?
+        let left:Vec2?
+        let right:Vec2?
+    }
+
+    struct SupportReport {
+        let first:Int
+        let last:Int
+        var leftOnly = 0
+        var rightOnly = 0
+        var doubleSupport = 0
+        var missing = 0
+        var firstMissing:Int?
+        var outside = 0
+        var firstOutside:Int?
+        var worstOutside = 0.0
+        var worstOutsideFrame:Int?
+        var sliding = 0
+        var firstSliding:Int?
+        var worstDrift = 0.0
+        var worstDriftFrame:Int?
+        var offFloor = 0
+        var firstOffFloor:Int?
+        var worstFloorError = 0.0
+        var status:String {
+            if outside > 0 || sliding > 0 || offFloor > 0 { return "outside_tolerance" }
+            return missing > 0 ? "incomplete" : "within_tolerance"
+        }
+    }
+
+    static func summarizeSupport(_ samples:[SupportSample],schedule:SupportSchedule,floorY:Double,
+                                 tolerance:Double,halfWidth:Double) throws -> SupportReport {
+        guard schedule.valid,samples.count == schedule.last-schedule.first+1,
+              floorY.isFinite,abs(floorY) <= 1e8,tolerance.isFinite,(0.001...10000).contains(tolerance),
+              halfWidth.isFinite,(0...10000).contains(halfWidth) else { throw Problem.range }
+        func valid(_ p:Vec2?) -> Vec2? {
+            guard let p,p.x.isFinite,p.y.isFinite,abs(p.x) <= 1e8,abs(p.y) <= 1e8 else { return nil }
+            return p
+        }
+        var report = SupportReport(first:schedule.first,last:schedule.last)
+        var leftAnchor:Vec2?,rightAnchor:Vec2?
+        for (i,sample) in samples.enumerated() {
+            let f = schedule.first+i
+            guard sample.frame == f else { throw Problem.range }
+            let onLeft = schedule.left.contains(f),onRight = schedule.right.contains(f)
+            let left = valid(sample.left),right = valid(sample.right)
+            if f == schedule.left.lowerBound { leftAnchor = left }
+            if f == schedule.right.lowerBound { rightAnchor = right }
+            if onLeft && onRight { report.doubleSupport += 1 }
+            else if onLeft { report.leftOnly += 1 }
+            else if onRight { report.rightOnly += 1 }
+            else { throw Problem.range }
+            // Never replace a missing initial stance anchor with a later pose.
+            guard let center = valid(sample.center),
+                  !onLeft || (left != nil && leftAnchor != nil),
+                  !onRight || (right != nil && rightAnchor != nil) else {
+                report.missing += 1
+                if report.firstMissing == nil { report.firstMissing = f }
+                continue
+            }
+            var feet = [Vec2](),drift = 0.0
+            if onLeft,let foot = left,let anchor = leftAnchor {
+                feet.append(foot); drift = max(drift,foot.distance(to:anchor))
+            }
+            if onRight,let foot = right,let anchor = rightAnchor {
+                feet.append(foot); drift = max(drift,foot.distance(to:anchor))
+            }
+            guard let lo = feet.map(\.x).min(),let hi = feet.map(\.x).max() else { throw Problem.range }
+            let distance = max(0,max(lo-halfWidth-center.x,center.x-hi-halfWidth))
+            let floorError = feet.map { abs($0.y-floorY) }.max() ?? 0
+            if distance > report.worstOutside { report.worstOutside = distance; report.worstOutsideFrame = f }
+            if distance > tolerance {
+                report.outside += 1
+                if report.firstOutside == nil { report.firstOutside = f }
+            }
+            if drift > report.worstDrift { report.worstDrift = drift; report.worstDriftFrame = f }
+            if drift > tolerance {
+                report.sliding += 1
+                if report.firstSliding == nil { report.firstSliding = f }
+            }
+            report.worstFloorError = max(report.worstFloorError,floorError)
+            if floorError > tolerance {
+                report.offFloor += 1
+                if report.firstOffFloor == nil { report.firstOffFloor = f }
+            }
+        }
+        return report
+    }
+
+    static func supportBalance(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,floorY:Double,
+                               tolerance:Double,halfWidth:Double,in p:Project) throws -> SupportReport {
+        guard Set([center,left,right]).count == 3,schedule.valid,
+              p.frameClock.rate.isFinite,p.frameClock.rate > 0,
+              p.frameClock.seconds(schedule.last) <= p.duration,
+              [center,left,right].allSatisfy({ p.bone($0)?.isIKTarget == false })
+        else { throw Problem.range }
+        let readCenter = try motionReader(.boneHead(center),in:p)
+        let readLeft = try motionReader(.boneTail(left),in:p)
+        let readRight = try motionReader(.boneTail(right),in:p)
+        let samples = (schedule.first...schedule.last).map { frame -> SupportSample in
+            let pose = Pose.unprojected(project:p,time:p.frameClock.seconds(frame))
+            return SupportSample(frame:frame,center:readCenter(pose),left:readLeft(pose),right:readRight(pose))
+        }
+        return try summarizeSupport(samples,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+    }
+
     struct DualGripReport {
         let left:ContactReport
         let right:ContactReport

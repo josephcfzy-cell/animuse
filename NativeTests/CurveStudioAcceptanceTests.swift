@@ -411,6 +411,54 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(stage.draft,original)
     }
 
+    func testSupportScheduleAndMissingAnchor() throws {
+        let schedule = CurveStudio.SupportSchedule(left:0...3,right:2...5)
+        let samples = (0...5).map { frame in
+            CurveStudio.SupportSample(frame:frame,center:Vec2(frame < 2 ? 20 : frame > 3 ? 80 : 50,30),
+                left:Vec2(20,100),right:Vec2(80,100))
+        }
+        let stable = try CurveStudio.summarizeSupport(samples,schedule:schedule,floorY:100,tolerance:2,halfWidth:5)
+        XCTAssertEqual(stable.status,"within_tolerance")
+        XCTAssertEqual(stable.leftOnly,2); XCTAssertEqual(stable.rightOnly,2); XCTAssertEqual(stable.doubleSupport,2)
+        var moved = samples
+        moved[1] = .init(frame:1,center:Vec2(50,30),left:Vec2(23,96),right:Vec2(80,100))
+        let bad = try CurveStudio.summarizeSupport(moved,schedule:schedule,floorY:100,tolerance:2,halfWidth:5)
+        XCTAssertEqual(bad.status,"outside_tolerance")
+        XCTAssertEqual(bad.firstOutside,1); XCTAssertEqual(bad.worstOutside,22,accuracy:1e-9)
+        XCTAssertEqual(bad.firstSliding,1); XCTAssertEqual(bad.worstDrift,5,accuracy:1e-9)
+        XCTAssertEqual(bad.firstOffFloor,1); XCTAssertEqual(bad.worstFloorError,4,accuracy:1e-9)
+        moved = samples
+        moved[0] = .init(frame:0,center:Vec2(20,30),left:nil,right:Vec2(80,100))
+        let missing = try CurveStudio.summarizeSupport(moved,schedule:schedule,floorY:100,tolerance:2,halfWidth:5)
+        XCTAssertEqual(missing.status,"incomplete"); XCTAssertEqual(missing.missing,4)
+        XCTAssertThrowsError(try CurveStudio.summarizeSupport(samples,schedule:.init(left:0...1,right:3...5),
+            floorY:100,tolerance:2,halfWidth:5))
+    }
+
+    func testNativeSupportBalanceAgentReadOnly() throws {
+        var p = Project(name:"支撑参照")
+        p.fps = 24; p.duration = 2
+        var center = Bone(name:"髋",head:Vec2(20,30),length:10)
+        center.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:1,value:60,easing:.linear)]
+        let left = Bone(name:"左脚",head:Vec2(10,100),length:10)
+        let right = Bone(name:"右脚",head:Vec2(70,100),length:10)
+        p.bones = [center,left,right]
+        let schedule = CurveStudio.SupportSchedule(left:0...18,right:6...24)
+        let report = try CurveStudio.supportBalance(center:center.id,left:left.id,right:right.id,schedule:schedule,
+            floorY:100,tolerance:2,halfWidth:15,in:p)
+        XCTAssertEqual(report.status,"within_tolerance")
+        XCTAssertEqual(report.doubleSupport,13)
+        var stage = AnimationAgent.Stage(project:p,goal:"检查双脚支撑",at:0)
+        let query:[String:Any] = ["center":"髋","left":"左脚","right":"右脚","left_first":0,"left_last":18,
+            "right_first":6,"right_last":24,"floor_y":100,"foot_half_width_px":15,"tolerance_px":2]
+        let result = stage.read(try StudioToolCall(id:"balance",name:"inspect_support_balance",arguments:query))
+        XCTAssertEqual(result["ok"] as? Bool,true)
+        XCTAssertEqual(result["physical_balance_verified"] as? Bool,false)
+        XCTAssertEqual(result["status"] as? String,"within_tolerance")
+        XCTAssertEqual(stage.draft,p)
+        XCTAssertTrue(stage.plan.actions.isEmpty)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

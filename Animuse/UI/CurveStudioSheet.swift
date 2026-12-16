@@ -18,6 +18,14 @@ struct CurveStudioSheet: View {
     @State private var contactReference:UUID? = nil
     @State private var secondGripTip:UUID? = nil
     @State private var handoffReceiver:UUID? = nil
+    @State private var supportLeft:UUID? = nil
+    @State private var supportRight:UUID? = nil
+    @State private var supportLFrom = "0"
+    @State private var supportLTo = "12"
+    @State private var supportRFrom = "10"
+    @State private var supportRTo = "24"
+    @State private var supportFloor = "0"
+    @State private var supportWidth = "10"
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -409,6 +417,7 @@ struct CurveStudioSheet: View {
                     }
                 }.buttonStyle(.bordered).disabled(contactReference == nil || p.bone(id)?.ikChain == nil)
                     .accessibilityIdentifier("curves.movingContactRepair")
+                supportPanel(center:id)
                 DisclosureGroup("道具骨交接（当前帧）") {
                     let giver = p.bone(id)?.activeParentID(at:time)
                     Text("当前所选骨骼必须是道具控制骨；骨头为握点，原父骨与接收骨的骨尾均需在容差内。")
@@ -465,6 +474,45 @@ struct CurveStudioSheet: View {
             Text("含首尾；按区间全选只选可编辑通道。选帧会保留在放大窗口外。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(12).animuseGlass(cornerRadius: 16)
+    }
+
+    private func supportPanel(center:UUID) -> some View {
+        DisclosureGroup("支撑与重心参照检查") {
+            Text("当前骨头为重心参照（非真实质心）；左右脚骨尾为支撑点。填写含首尾的明确支撑区间，允许重叠但不可留空。")
+                .font(.caption2).foregroundStyle(.secondary)
+            Picker("第一支撑脚",selection:$supportLeft) {
+                Text("请选择").tag(nil as UUID?)
+                ForEach(p.bones.filter { $0.id != center && !$0.isIKTarget }) { bone in
+                    Text(bone.name).tag(Optional(bone.id))
+                }
+            }
+            Picker("第二支撑脚",selection:$supportRight) {
+                Text("请选择").tag(nil as UUID?)
+                ForEach(p.bones.filter { $0.id != center && !$0.isIKTarget }) { bone in
+                    Text(bone.name).tag(Optional(bone.id))
+                }
+            }
+            HStack { field("第一脚起帧",$supportLFrom,"supportLFrom"); field("末帧",$supportLTo,"supportLTo") }
+            HStack { field("第二脚起帧",$supportRFrom,"supportRFrom"); field("末帧",$supportRTo,"supportRTo") }
+            HStack { field("地面Y",$supportFloor,"supportFloor"); field("脚半宽",$supportWidth,"supportWidth") }
+            Button("逐帧检查支撑稳定性") {
+                attempt {
+                    guard let left = supportLeft,let right = supportRight,
+                          let lf = Int(supportLFrom),let lt = Int(supportLTo),
+                          let rf = Int(supportRFrom),let rt = Int(supportRTo),
+                          lf <= lt,rf <= rt else { throw CurveStudio.Problem.range }
+                    let report = try CurveStudio.supportBalance(center:center,left:left,right:right,
+                        schedule:.init(left:lf...lt,right:rf...rt),floorY:try number(supportFloor),
+                        tolerance:try number(contactTolerance),halfWidth:try number(supportWidth),in:p)
+                    let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
+                    motionSummary = status+" · 单脚/双脚支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧"
+                        +"\n重心参照越界 \(report.outside) 帧 · 脚滑 \(report.sliding) 帧 · 离地 \(report.offFloor) 帧"
+                        +String(format:"\n最大越界 %.3f · 漂移 %.3f · 离地 %.3f px",report.worstOutside,report.worstDrift,report.worstFloorError)
+                        +"\n缺失 \(report.missing) 帧。仅为二维几何检查，不是动力学平衡判定。"
+                }
+            }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)
+                .accessibilityIdentifier("curves.supportBalance")
+        }
     }
 
     private var holdEditing: some View {

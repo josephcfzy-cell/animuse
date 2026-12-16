@@ -700,6 +700,10 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_support_balance","Read every frame in two explicitly declared inclusive support windows (union 2..121 frames, no gaps). center=body reference bone head, left/right=distinct foot bone tails. Explicit floor_y, foot_half_width_px and tolerance_px. Measures horizontal support range, planted-foot drift and floor distance. No inferred stance, actual center of mass, dynamics or pixel verification.",
+               ["center":["type":"string"],"left":["type":"string"],"right":["type":"string"],
+                "left_first":["type":"integer"],"left_last":["type":"integer"],"right_first":["type":"integer"],"right_last":["type":"integer"],
+                "floor_y":["type":"number"],"foot_half_width_px":["type":"number"],"tolerance_px":["type":"number"]]),
         schema("inspect_prop_handoff","Read exact prop controller head, giver/receiver bone-tail separation and active parent at one zero-based project frame. Explicit prop, giver, receiver, frame, tolerance_px; includes world affine matrix. Not a pixel or collision test.",
                ["target":["type":"string"],"giver":["type":"string"],"receiver":["type":"string"],
                 "frame":["type":"integer"],"tolerance_px":["type":"number"]]),
@@ -800,6 +804,7 @@ enum AnimationAgent {
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
+    For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
     For exact IK双手握持, first use inspect_dual_grip with both literal tips, same prop and four local offsets, exact frame range and tolerance. Require outside_tolerance and no missing frames. Apply only ik_plant_repair shape dualGrip, then inspect exactly the same pair with within_tolerance. Do not replace with two separately approved edits.
     For exact IK握持修正, use inspect_moving_contact before and after with the literal tip boneTail, exact independent layer reference, reference_kind layerPivot, shape=-1, point=-1, same first/last/tolerance. Require outside_tolerance before and within_tolerance after, no missing samples. Apply only ik_plant_repair with switchTo set to the exact reference. Never substitute stationary contact.
@@ -2525,6 +2530,38 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_support_balance":
+                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([T].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["center","left","right","left_first","left_last","right_first","right_last","floor_y","foot_half_width_px","tolerance_px"],
+                      let center = a["center"] as? String,let left = a["left"] as? String,let right = a["right"] as? String,
+                      [center,left,right].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let c = StudioActions.exactBone(center,in:draft),let l = StudioActions.exactBone(left,in:draft),
+                      let r = StudioActions.exactBone(right,in:draft),
+                      [c.name,l.name,r.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let lf = numeric("left_first",Int.self),let lt = numeric("left_last",Int.self),
+                      let rf = numeric("right_first",Int.self),let rt = numeric("right_last",Int.self),lf <= lt,rf <= rt,
+                      let floor = numeric("floor_y",Double.self),let width = numeric("foot_half_width_px",Double.self),
+                      let tolerance = numeric("tolerance_px",Double.self),
+                      let report = try? CurveStudio.supportBalance(center:c.id,left:l.id,right:r.id,
+                          schedule:.init(left:lf...lt,right:rf...rt),floorY:floor,tolerance:tolerance,halfWidth:width,in:draft)
+                else { return error("Specify three distinct bones, contiguous declared support ranges, floor, foot half-width and tolerance.") }
+                var output:Object = ["ok":true,"center_id":c.id.uuidString,"left_id":l.id.uuidString,"right_id":r.id.uuidString,
+                    "left_frames":[lf,lt],"right_frames":[rf,rt],"floor_y":floor,"foot_half_width_px":width,"tolerance_px":tolerance,
+                    "status":report.status,"left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
+                    "double_support_count":report.doubleSupport,"missing_count":report.missing,
+                    "outside_count":report.outside,"sliding_count":report.sliding,"off_floor_count":report.offFloor,
+                    "max_outside_px":report.worstOutside,"max_drift_px":report.worstDrift,"max_floor_error_px":report.worstFloorError,
+                    "scope":"stage_2d_support_proxy","read_only":true,"pixel_verified":false,"physical_balance_verified":false]
+                output["first_missing_frame"] = report.firstMissing
+                output["first_outside_frame"] = report.firstOutside
+                output["max_outside_frame"] = report.worstOutsideFrame
+                output["first_sliding_frame"] = report.firstSliding
+                output["max_drift_frame"] = report.worstDriftFrame
+                output["first_off_floor_frame"] = report.firstOffFloor
+                return output
             case "inspect_prop_handoff":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
