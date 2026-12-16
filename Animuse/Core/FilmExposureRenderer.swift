@@ -157,6 +157,34 @@ enum FilmExposureRenderer {
         }
     }
 
+    /// Average completed rays in premultiplied linear light, never
+    /// average a detached mask separately from the art it clips.
+    fileprivate static func average(samples:[Vec2],width:Int,height:Int,
+                                    render:(Vec2) throws -> [UInt8]) throws -> [UInt8] {
+        let n = width*height
+        var sums = [SIMD4<Float>](repeating:.zero,count:n)
+        for tap in samples {
+            try Task.checkCancellation()
+            let bytes = try render(tap)
+            guard bytes.count == n*4 else { throw Problem.frame }
+            try accumulate(bytes,into:&sums,range:0..<n,factor:1)
+        }
+        let count = Float(samples.count)
+        var out = [UInt8](repeating:0,count:n*4)
+        for j in sums.indices {
+            if j & 0xFFFF == 0 { try Task.checkCancellation() }
+            let p = sums[j]
+            guard p.w > 0 else { continue }
+            let a = (p.w/count).rounded(), scale = 65535/p.w, k = j*4
+            out[k] = byte(encoded(p.x,scale),a)
+            out[k+1] = byte(encoded(p.y,scale),a)
+            out[k+2] = byte(encoded(p.z,scale),a)
+            out[k+3] = UInt8(a)
+        }
+        try Task.checkCancellation()
+        return out
+    }
+
     static func render(project: Project, time: Double, width: Int, height: Int,
                        sample: Sample) throws -> [UInt8] {
         try Task.checkCancellation()
@@ -245,5 +273,25 @@ enum FilmExposureRenderer {
         }
         try Task.checkCancellation()
         return out
+    }
+}
+
+
+extension ProjectedPupil {
+    /// Each callback must rebuild all projected masks for this precise tap
+    /// and eye, with no second post-clip blur and no per-tap output publication.
+    static func render(_ project:Project,time:Double,width:Int,height:Int,
+                       sample:(Vec2?) throws -> [UInt8]) throws -> [UInt8] {
+        guard CompositeMaskGraph.usesSampledPupil(project) else { return try sample(nil) }
+        try check(project,width:width,height:height)
+        guard time.isFinite, time >= 0, time <= project.duration,
+              let iris = project.camera.multiplane?.photoDefocus?.iris
+        else { throw Problem.ray }
+        // At the exact fade-out endpoint the normal renderer already uses
+        // the chosen frame time. Consumers that require t<duration clamp
+        // consistently at their existing entry point.
+        return try FilmExposureRenderer.average(samples:iris.footprint().taps,width:width,height:height) {
+            try sample($0)
+        }
     }
 }

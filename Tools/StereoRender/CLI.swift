@@ -75,7 +75,7 @@ struct CLIProblem: LocalizedError {
             }
         }
         let plan = try job.plan(project)
-        let count = try job.write(project, to: out, prepare: StandaloneSVG.check, render: { p, t, w, h in
+        let count = try job.write(project, to: out, prepare: StandaloneSVG.checkRaster, render: { p, t, w, h in
             try StereoHost.pixels(p,t,w,h)
         }, progress: { _ in })
         let result: [String: Any] = [

@@ -616,3 +616,69 @@ for (label,pinhole) in [("parallel",false),("pinhole",true)] {
     }
 }
 print("PASS \(checks-beforeDial) Smart Bone camera-blur matte checks: independent eye, open/close, sharp boundary, subframe, overscan, SVG and shutter.")
+
+let beforePupil = checks
+for pinhole in [false,true] {
+    for blades in [0,3] {
+        let project = try ProjectedPupilFixture.master(pinhole:pinhole,blades:blades)
+        let reopen = try ProjectFile.decode(JSONEncoder().encode(project))
+        let graph = try CompositeMaskGraph.plan(reopen)
+        prove(reopen == project && graph.usesProjectedMattes && !graph.usesGaussianMatte && graph.order.count == 2,
+              "finite aperture survives editing and reopen without baked pixels")
+        let size = ProjectedPupilFixture.width
+        for eye in [StereoEye.left,.center,.right] {
+            let pass = try reopen.stereoView(eye)
+            for frame in [0,2,1] {
+                let t = pass.frameClock.seconds(frame)
+                let aperture = 1.3 + 6.7*Double(frame)/2
+                var rays = 0
+                let pixels = try ProjectedPupil.render(pass,time:t,width:1,height:1) { candidate in
+                    guard let tap = candidate else { fatalError("lost pupil") }
+                    let ray = try Pose.projectedPupil(project:pass,time:t,tap:tap)
+                    let iris = ray.depthPlanes?.resolvedLens.photoDefocus
+                    prove(abs((iris?.fNumber(at:t) ?? 0)-aperture) < 1e-8 &&
+                          ray.depthPlanes?.iris == nil && ray.project == pass,"one sharp ray at the actual keyed optics")
+                    for (i,name) in ["近处叶片","中间镂窗","远处红幕"].enumerated() {
+                        let layer = pass.layers.first { $0.name == name }!
+                        let z = ProjectedPupilFixture.referenceDepths[i]
+                        let depth = ray.depthPlanes![layer.id]!
+                        let q = ray.layerTransform[layer.id]!.apply(layer.bounds.center)
+                        let measured = depth.pinhole?.screen(q) ?? q
+                        let co = 200.0*200*Double(size)/(2*aperture*16*(5_000-200))
+                        let parallax = sqrt(3.0)*Double(size)*0.5*Double(eye.rawValue)*0.19*(1.0/7-1/z)
+                        let expected = ProjectedPupilFixture.rectangles[i].center + Vec2(parallax,0) + tap*(co*(1-5/z))
+                        prove((measured-expected).length < 1e-8 && depth.sigma == 0,
+                              "independent two-dimensional signed CoC and eye offset for each receiver/matte sheet")
+                    }
+                    rays += 1
+                    return rays % 2 == 0 ? [0,0,255,255] : [255,0,0,255]
+                }
+                prove(rays == (blades == 0 ? 36 : 27) && pixels[0] > 178 && pixels[2] > 178 &&
+                      pixels[1] == 0 && pixels[3] == 255,"one linear-light Ray average after sharp composition")
+            }
+        }
+        do { try StandaloneSVG.check(reopen); fatalError("standalone SVG cannot integrate pupil rays") }
+        catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"standalone SVG refuses without degrading") }
+        do { _ = try HTMExport.exactFrameCount(for:reopen); fatalError("web cannot integrate pupil rays") }
+        catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"web refuses without degrading") }
+        do { try ProjectedPupil.check(reopen,width:4096,height:2160); fatalError("unbounded aperture budget") }
+        catch ProjectedPupil.Problem.limit { prove(true,"oversized aperture preflight") }
+        var bad = reopen
+        do {
+            try PhotographicDepthEdit.apply(.gaussian,in:&bad)
+            fatalError("photo Gaussian must not substitute for aperture")
+        } catch CompositeMaskGraph.Problem.depth { prove(bad == reopen,"native refusal is atomic") }
+        bad.camera.exposure = FilmExposure(angle:270,samples:8,grain:0,seed:0,phase:0)
+        do {
+            _ = try ProjectedPupil.render(bad,time:0,width:1,height:1) { _ in fatalError("failure before raw ray 1") }
+            fatalError("admitted unbounded combined shutter/iris")
+        } catch CompositeMaskGraph.Problem.pupil { prove(true,"shutter+pupil explicitly refused") }
+        if let out = ProcessInfo.processInfo.environment["ANIMUSE_PROJECTED_PUPIL_EVIDENCE"] {
+            let dir = URL(fileURLWithPath:out,isDirectory:true)
+            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            let name = (pinhole ? "pinhole" : "parallel")+"-"+String(blades)
+            try JSONEncoder().encode(reopen).write(to:dir.appendingPathComponent(name+".animuse"))
+        }
+    }
+}
+print("PASS \(checks-beforePupil) deep matte finite-iris checks: calibrated two-axis rays, keyed f-stop, real per-eye matrices, light integration and fail-closed output.")

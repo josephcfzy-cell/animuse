@@ -345,10 +345,19 @@ extension CompositeMaskGraph.Plan {
     func projectedMargin(depth:DepthPlanes, layout:DepthPlanes.Stack, eye:StereoSettings?,
                          pixelScale:Double, defocus:Bool = true) throws -> Int {
         let lens = depth.resolvedLens
-        guard usesProjectedMattes, lens.stereo == eye, lens.photoDefocus == nil,
-              MultiplaneCamera.apertureRange.contains(lens.aperture),
-              usesGaussianMatte || lens.aperture == 0, pixelScale.isFinite,
+        guard usesProjectedMattes, lens.stereo == eye, pixelScale.isFinite,
               lens.camera3D?.enabled != true || depth.frame != nil else { throw CompositeMaskGraph.Problem.depth }
+        // A finite-pupil ray has sigma zero by construction. The live
+        // editor uses the existing post-clip preview proxy (same aperture,
+        // NOT a claim of exact cross-plane pupil integration).
+        if lens.photoDefocus?.iris != nil {
+            guard defocus && depth.iris != nil else { return 0 }
+            let padding = layout.sheets.map { depth.band($0,pixelScale:pixelScale) }
+                .filter { $0.sigma > 0 }.map(\.padding).max() ?? 0
+            return padding > 0 ? DepthOverscan.allocation(for:padding) : 0
+        }
+        guard lens.photoDefocus == nil, MultiplaneCamera.apertureRange.contains(lens.aperture),
+              usesGaussianMatte || lens.aperture == 0 else { throw CompositeMaskGraph.Problem.depth }
         // Respect the pose-local aperture, not the authored base. A dial
         // can increase or cancel the base independently on every shutter ray.
         guard defocus && lens.aperture > 0 else { return 0 }
@@ -521,6 +530,46 @@ public struct DepthPlanes {
                              pupilSign: focusDepth < focalDepth ? -1 : 1)
         }
         planes = table
+    }
+
+    /// Build sharp projective transforms for one equal-area pupil sample.
+    /// The central photo optics and stage remain authored; the ray is not
+    /// serialized, and does not use the preview's clamped blur sigma.
+    func pupil(_ tap:Vec2, time:Double, canvasWidth:Double, zoom:Double) throws -> Self {
+        guard let optics = resolvedLens.photoDefocus, optics.valid, optics.iris != nil,
+              tap.x.isFinite, tap.y.isFinite, abs(tap.x) <= 1.5, abs(tap.y) <= 1.5,
+              canvasWidth > 0, zoom > 0 else { throw ProjectedPupil.Problem.ray }
+        let distance = frame?.focusOnAxis(stage:focus,stereo:resolvedLens.stereo) ?? focus
+        let f = optics.focalMM, v = distance*1_000
+        guard v > f, v.isFinite else { throw ProjectedPupil.Problem.ray }
+        // h (in stage pixels) is the signed CoC coefficient:
+        // offset = h * (1 - focusDepth / opticalDepth) * aperturePoint.
+        let h = canvasWidth*f*f / (2 * optics.fNumber(at:time) * optics.sensorMM * (v-f))
+        // Bound centre shifts and displaced camera centres independently
+        // of output resolution. Homogeneous projections are still clipped.
+        guard h.isFinite, h*max(abs(tap.x),abs(tap.y))*zoom <= canvasWidth
+        else { throw ProjectedPupil.Problem.ray }
+        var result = [Double:Plane]()
+        for (z,plane) in planes {
+            if let frame {
+                guard let ray = frame.pupilPlane(at:z,tap:tap,focusDepth:distance,power:h)
+                else { throw ProjectedPupil.Problem.ray }
+                result[z] = Plane(distance:z,magnification:1,projection:.identity,
+                                  pinhole:ray,sigma:0,pupilSign:1)
+            } else {
+                let delta = tap * (h*(1-distance/z))
+                result[z] = Plane(distance:z,magnification:plane.magnification,
+                    projection:AffineTransform.translation(delta)*plane.projection,
+                    pinhole:nil,sigma:0,pupilSign:1)
+            }
+        }
+        return DepthPlanes(base:self,planes:result)
+    }
+
+    private init(base:DepthPlanes,planes:[Double:Plane]) {
+        byID = base.byID; self.planes = planes; originDistances = base.originDistances
+        overrides = base.overrides; integrated = base.integrated
+        focus = base.focus; frame = base.frame; iris = nil; resolvedLens = base.resolvedLens
     }
 
     public subscript(id: UUID) -> Plane? {
@@ -1057,6 +1106,27 @@ struct Camera3DFrame {
         self.eyeZ = MultiplaneCamera.reference - radius * cos(orbitX) * cos(orbitY) + right.z * offset
         self.principalShift = offset == 0 ? 0 : offset * focalPixels / (stereo?.convergenceM ?? 10)
     }
+    /// The focal plane is perpendicular to the optics and crosses the
+    /// centre camera's axis at the requested stage Z. Both stereo eyes
+    /// share it: moving in rolled right/down is transverse, not refocusing.
+    func focusOnAxis(stage:Double,stereo:StereoSettings?) -> Double {
+        (stage - (eyeZ - right.z*(stereo?.offsetM ?? 0))) / forward.z
+    }
+
+    func pupilPlane(at depth:Double,tap:Vec2,focusDepth:Double,power:Double) -> PlaneHomography? {
+        let pin = plane(at:depth)
+        let shift = tap * (power*focusDepth/focalPixels)
+        let world = right*shift.x + down*shift.y
+        let z = pin.signedDistance - world.z
+        // This first scope covers sheets on the forward side of every
+        // sampled eye. Do not reuse centre ordering through a crossing.
+        guard z > 2*PlaneHomography.near else { return nil }
+        var x = pin.x + pin.w*(power*tap.x), y = pin.y + pin.w*(power*tap.y)
+        x.z -= power*tap.x*focusDepth; y.z -= power*tap.y*focusDepth
+        let eye = eyeXY + Vec2(world.x,world.y)/metresPerPixel
+        return PlaneHomography(x:x,y:y,w:pin.w,signedDistance:z,eye:eye)
+    }
+
     func plane(at depth: Double) -> PlaneHomography {
         let z = depth - eyeZ
         func line(_ axis: SIMD3<Double>) -> SIMD3<Double> {
@@ -1331,4 +1401,29 @@ struct StereoProbe {
         lines.append("只校准当前镜头，不检查素材遮挡、成片像素或导出成功与否。")
         return lines.joined(separator: "\n")
     }
+}
+
+/// Offline equal-area quadrature of correlated aperture rays. Pixel caps
+/// apply per eye; each rendered matte atlas is reused, not retained per tap.
+enum ProjectedPupil {
+    enum Problem:LocalizedError {
+        case limit, ray
+        var errorDescription:String? {
+            switch self {
+            case .limit: return "多平面组合蒙版的逐光圈输出超过单眼像素或取样预算，请降低导出分辨率。"
+            case .ray: return "当前光圈取样穿过景深平面或超出镜头取样范围。请缩小光圈、降低放大倍率，或让镜头和焦点留在画稿正面。"
+            }
+        }
+    }
+
+    static func check(_ project:Project,width:Int,height:Int) throws {
+        guard CompositeMaskGraph.usesSampledPupil(project) else { return }
+        guard let iris = project.camera.multiplane?.photoDefocus?.iris, iris.valid,
+              (1...16_384).contains(width), (1...16_384).contains(height), width*height <= 3_145_728
+        else { throw Problem.limit }
+        let taps = iris.footprint().taps.count
+        guard (1...44).contains(taps), width*height <= 126_000_000/taps else { throw Problem.limit }
+        try CompositeMaskGraph.plan(project).checkSurface(width:width,height:height,margin:0)
+    }
+
 }

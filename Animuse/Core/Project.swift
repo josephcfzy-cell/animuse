@@ -4586,7 +4586,7 @@ enum CompositeMaskGraph {
     }
 
     enum Problem: LocalizedError {
-        case source, child, cycle, budget, depth, projectedText, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget
+        case source, child, cycle, budget, depth, projectedText, projectedPortable, particle, particleBank, particleBudget, portableParticleBudget, pupil
         var errorDescription: String? {
             switch self {
             case .source: return "请选择无文件夹特效的隔离合成组作为完整蒙版来源。"
@@ -4597,7 +4597,8 @@ enum CompositeMaskGraph {
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭摄影景深、粒子蒙版、像素外扩和真三维网格。"
+            case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭不带有限光圈的摄影景深（摄影高斯模式）、粒子蒙版、像素外扩和真三维网格。"
+            case .pupil: return "多平面组合蒙版的摄影景深需要有限光圈，最多 4 个来源及 96 个图层。暂不支持与快门、逐组深度排序或传统智能骨虚化叠加。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4860,7 +4861,14 @@ enum CompositeMaskGraph {
     }
 
     static func mayUseGaussian(_ project:Project) -> Bool {
-        (project.camera.multiplane?.aperture ?? 0) > 0 || hasBlurDriver(project)
+        project.camera.multiplane?.photoDefocus == nil &&
+            ((project.camera.multiplane?.aperture ?? 0) > 0 || hasBlurDriver(project))
+    }
+
+    static func usesSampledPupil(_ project:Project) -> Bool {
+        project.camera.multiplane?.enabled == true &&
+            project.camera.multiplane?.photoDefocus?.iris != nil &&
+            !sources(in:project.layers).isEmpty
     }
 
     /// Gaussian is applied only after clipping each receiving sheet.
@@ -4870,11 +4878,20 @@ enum CompositeMaskGraph {
     private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
         if let stereo = lens.stereo { try stereo.validate() }
         if let recipe = project.camera.exposure { try recipe.validate() }
-        guard MultiplaneCamera.apertureRange.contains(lens.aperture), lens.photoDefocus == nil,
+        guard MultiplaneCamera.apertureRange.contains(lens.aperture),
               !resolved.contains(where:{ l in
                   l.meshStage != nil || l.tags.contains("animuse:mesh-frame") ||
                   l.maskStencils.contains(where:{ $0.expandPixel == true })
               }) else { throw Problem.depth }
+        if let optics = lens.photoDefocus {
+            guard optics.iris != nil else { throw Problem.depth }
+            guard optics.valid, optics.validKeys,
+                  project.camera.exposure?.active != true, lens.trueDistanceSort != true,
+                  !resolved.contains(where:{ $0.childPlaneOrder != nil }),
+                  !hasBlurDriver(project), resolved.count <= 96,
+                  sources(in:resolved).union(sources(in:project.layers)).count <= 4
+            else { throw Problem.pupil }
+        }
         if hasBlurDriver(project) {
             try SmartChannelTrack.validate(project.camera.smartChannels,bones:Set(project.bones.map(\.id)))
         }
@@ -5443,6 +5460,12 @@ public struct FilmMaster: Codable, Hashable {
         let hasAudio: Bool
         let pack: Data
     }
+    struct PictureTake: Codable, Hashable {
+        var source: Int
+        // Relative to the original sound in-point. Trims and splits move
+        // both pictures together without altering their sonic alignment.
+        var offset: Int
+    }
     struct Cut: Codable, Hashable {
         var source: Int
         var start: Int
@@ -5451,6 +5474,12 @@ public struct FilmMaster: Codable, Hashable {
         var gain: Double = 1
         /// J and L cuts extend the soundtrack, not the picture or scene clock.
         var lead = 0, tail = 0, fadeIn = 0, fadeOut = 0
+        var pictureTake: PictureTake?
+        var pictureSource: Int { pictureTake?.source ?? source }
+        var pictureStart: Int {
+            let (value,overflow) = start.addingReportingOverflow(pictureTake?.offset ?? 0)
+            return overflow ? -1 : value
+        }
     }
     enum Problem: LocalizedError {
         case source, range, limit, audio, title, stale, empty, noChange, format, nesting, mix
@@ -5511,16 +5540,19 @@ public struct FilmMaster: Codable, Hashable {
         var cursor = 0
         var changes = [(Int,Int)]()
         let total = frames
+        func available(_ id:Int) throws -> Int {
+            guard (0...sources.count).contains(id) else { throw Problem.source }
+            return id == 0 ? (try project.map(Self.sourceFrames) ?? (fps * 3600)) : sources[id-1].frames
+        }
         for c in cuts {
-            guard (0...sources.count).contains(c.source) else { throw Problem.source }
             guard Self.nameOK(c.scene) else { throw Problem.title }
-            let available: Int
-            if c.source == 0 { available = try project.map(Self.sourceFrames) ?? (fps * 3600) }
-            else { available = sources[c.source-1].frames }
-            guard (0..<available).contains(c.start), c.count > 0, c.count <= available - c.start else { throw Problem.range }
+            let soundFrames = try available(c.source)
+            let pictureFrames = try available(c.pictureSource), lo = c.pictureStart
+            guard (0..<soundFrames).contains(c.start), (0..<pictureFrames).contains(lo),
+                  c.count > 0, c.count <= soundFrames - c.start, c.count <= pictureFrames - lo else { throw Problem.range }
             guard (0...2).contains(c.gain), (0...c.start).contains(c.lead),
-                  (0...(available - c.start - c.count)).contains(c.tail),
-                  (0...available).contains(c.fadeIn), (0...available).contains(c.fadeOut),
+                  (0...(soundFrames - c.start - c.count)).contains(c.tail),
+                  (0...soundFrames).contains(c.fadeIn), (0...soundFrames).contains(c.fadeOut),
                   c.fadeIn + c.fadeOut <= c.lead + c.count + c.tail else { throw Problem.audio }
             if c.gain > 0 && (c.source == 0 || sources[c.source-1].hasAudio) {
                 changes.append((max(0, cursor - c.lead),1))
@@ -5541,7 +5573,10 @@ public struct FilmMaster: Codable, Hashable {
         var remaining = frame
         for (i,c) in cuts.enumerated() {
             guard (1...FrameClock.maxProductionFrames).contains(c.count), (0..<FrameClock.maxProductionFrames).contains(c.start) else { return nil }
-            if remaining < c.count { return (i, c.source, c.start + remaining) }
+            if remaining < c.count {
+                guard (0..<FrameClock.maxProductionFrames).contains(c.pictureStart) else { return nil }
+                return (i, c.pictureSource, c.pictureStart + remaining)
+            }
             remaining -= c.count
         }
         return nil
@@ -5583,6 +5618,16 @@ extension Project {
             m.cuts[at].start = start; m.cuts[at].count = count
         }
     }
+    mutating func masterReplacePicture(at:Int, source:Int, start:Int) throws {
+        try editFilmMaster { m in
+            guard m.cuts.indices.contains(at), (0...m.sources.count).contains(source),
+                  (0..<FrameClock.maxProductionFrames).contains(start) else { throw FilmMaster.Problem.range }
+            let cut = m.cuts[at]
+            guard (0..<FrameClock.maxProductionFrames).contains(cut.start) else { throw FilmMaster.Problem.range }
+            m.cuts[at].pictureTake = cut.source == source && cut.start == start
+                ? nil : .init(source:source,offset:start-cut.start)
+        }
+    }
     mutating func masterSound(at:Int, gain:Double, lead:Int, tail:Int, fadeIn:Int, fadeOut:Int) throws {
         try editFilmMaster { m in
             guard m.cuts.indices.contains(at) else { throw FilmMaster.Problem.range }
@@ -5601,9 +5646,15 @@ extension Project {
     mutating func masterDropSource(_ source:Int) throws {
         try editFilmMaster { m in
             guard source > 0, source <= m.sources.count,
-                  !m.cuts.contains(where: { $0.source == source }) else { throw FilmMaster.Problem.source }
+                  !m.cuts.contains(where: { $0.source == source || $0.pictureSource == source })
+            else { throw FilmMaster.Problem.source }
             m.sources.remove(at:source-1)
-            for i in m.cuts.indices where m.cuts[i].source > source { m.cuts[i].source -= 1 }
+            for i in m.cuts.indices {
+                if m.cuts[i].source > source { m.cuts[i].source -= 1 }
+                if let take = m.cuts[i].pictureTake, take.source > source {
+                    m.cuts[i].pictureTake?.source = take.source-1
+                }
+            }
         }
     }
     var masterSummary: String { masterSummary(start:0) }
@@ -5619,7 +5670,8 @@ extension Project {
         var cursor = 0
         for (i,c) in m.cuts.enumerated() {
             if i >= first && i < first+24 {
-                lines.append("镜\(i+1) index=\(i) @\(cursor) 源\(c.source) start=\(c.start) count=\(c.count) gain=\(c.gain) lead=\(c.lead) tail=\(c.tail) fadeIn=\(c.fadeIn) fadeOut=\(c.fadeOut)")
+                let take = c.pictureTake == nil ? "" : " · 画面源\(c.pictureSource) 入\(c.pictureStart)（声音保留源\(c.source)）"
+                lines.append("镜\(i+1) index=\(i) @\(cursor) 源\(c.source) start=\(c.start) count=\(c.count) gain=\(c.gain) lead=\(c.lead) tail=\(c.tail) fadeIn=\(c.fadeIn) fadeOut=\(c.fadeOut)" + take)
             }
             cursor += c.count
         }

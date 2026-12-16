@@ -116,12 +116,12 @@ enum NativeFilmMaster {
         var parts = [BatchMovie](), cursor = 0
         for cut in plan.master.cuts {
             try Task.checkCancellation()
-            guard let input = plan.shots[cut.source] else { throw FilmMaster.Problem.source }
+            guard let input = plan.shots[cut.pictureSource] else { throw FilmMaster.Problem.source }
             let shot = input.picture, start = cursor
             let (w,h) = try Exporter.dimensions(project:shot,options:options)
             guard w == spec.width, h == spec.height else { throw FilmMaster.Problem.format }
             let output = try await Exporter().export(project:shot,options:options,workingDirectory:scratch,
-                                                    videoSpan:cut.start..<(cut.start+cut.count)) { amount in
+                                                    videoSpan:cut.pictureStart..<(cut.pictureStart+cut.count)) { amount in
                 progress(0.10 + 0.68*(Double(start) + amount * Double(cut.count))/Double(spec.frames))
             }
             guard output.frameCount == cut.count else { throw BatchRenderProblem.badMedia }

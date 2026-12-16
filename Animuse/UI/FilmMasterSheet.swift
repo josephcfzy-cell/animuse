@@ -142,7 +142,8 @@ struct FilmMasterSheet: View {
                 }
             }
             .sheet(item:$edit) { request in
-                FilmCutInspector(request:request,available:frames(request.cut.source)) { next in
+                FilmCutInspector(request:request,available:frames(request.cut.source),
+                                 candidateFrames:(0...master.sources.count).map { frames($0) }) { next in
                     var updated = draft
                     try updated.editFilmMaster { m in
                         if request.adding { m.cuts.insert(next,at:request.index) }
@@ -152,6 +153,12 @@ struct FilmMasterSheet: View {
                 } split: { offset in
                     var updated = draft
                     try updated.masterSplit(at:request.index,offset:offset)
+                    update(updated)
+                } picture: { source, start in
+                    var updated = draft
+                    try updated.masterReplacePicture(at:request.index,source:source,start:start)
+                    let frame = master.cuts.prefix(request.index).reduce(0) { $0+$1.count }
+                    _ = try FilmMaster.picture(project:updated,frame:frame)
                     update(updated)
                 }
             }
@@ -192,7 +199,7 @@ struct FilmMasterSheet: View {
                     HStack(spacing:0) {
                         ForEach(master.cuts.indices,id:\.self) { i in
                             let c = master.cuts[i]
-                            Rectangle().fill(Color(hue:Double(c.source)*0.31 - floor(Double(c.source)*0.31),
+                            Rectangle().fill(Color(hue:Double(c.pictureSource)*0.31 - floor(Double(c.pictureSource)*0.31),
                                                    saturation:0.62,brightness:i == location.cut ? 1 : 0.62))
                                 .frame(width:geo.size.width * CGFloat(c.count) / CGFloat(max(1,master.frames)))
                                 .overlay(Rectangle().stroke(Color.black.opacity(0.28),lineWidth:1))
@@ -231,7 +238,7 @@ struct FilmMasterSheet: View {
                 Button("移除未使用的源\(source)",role:.destructive) {
                     let id = source
                     change { try $0.masterDropSource(id) }
-                }.disabled(master.cuts.contains { $0.source == source })
+                }.disabled(master.cuts.contains { $0.source == source || $0.pictureSource == source })
             }
             Button { create(slot:master.cuts.count) } label: {
                 Label("追加源\(source) 的镜头",systemImage:"plus.circle")
@@ -262,7 +269,10 @@ struct FilmMasterSheet: View {
             } label: {
                 VStack(alignment:.leading,spacing:5) {
                     Text("镜\(i+1) · \(cut.scene)").font(.headline)
-                    Text("母版 \(start)–\(start+cut.count-1)  ←  源\(cut.source) 第 \(cut.start)–\(cut.start+cut.count-1) 帧")
+                    Text("母版 \(start)–\(start+cut.count-1)  ←  源\(cut.pictureSource) 第 \(cut.pictureStart)–\(cut.pictureStart+cut.count-1) 帧")
+                    if cut.pictureTake != nil {
+                        Text("声音保留源\(cut.source) · 入点 \(cut.start) 帧").font(.caption)
+                    }
                     Text("先入 \(cut.lead) · 延出 \(cut.tail) · 音量 \(Int((cut.gain*100).rounded()))%")
                         .foregroundStyle(.secondary)
                 }.font(.caption.monospacedDigit())
@@ -309,16 +319,30 @@ private struct FilmCutInspector: View {
     @Environment(\.dismiss) private var dismiss
     let request:FilmCutDraft
     let available:Int
+    let candidateFrames:[Int]
     let apply:(FilmMaster.Cut)throws->Void
     let split:(Int)throws->Void
+    let picture:(Int,Int)throws->Void
     @State private var cut:FilmMaster.Cut
     @State private var offset:Int
+    @State private var pictureSource:Int
+    @State private var pictureStart:Int
     @State private var issue:String?
-    init(request:FilmCutDraft,available:Int,apply:@escaping(FilmMaster.Cut)throws->Void,
-         split:@escaping(Int)throws->Void) {
-        self.request = request; self.available = available; self.apply = apply; self.split = split
+    init(request:FilmCutDraft,available:Int,candidateFrames:[Int],
+         apply:@escaping(FilmMaster.Cut)throws->Void,split:@escaping(Int)throws->Void,
+         picture:@escaping(Int,Int)throws->Void) {
+        self.request = request; self.available = available; self.candidateFrames = candidateFrames
+        self.apply = apply; self.split = split; self.picture = picture
         _cut = State(initialValue:request.cut)
         _offset = State(initialValue:max(1,request.cut.count/2))
+        _pictureSource = State(initialValue:request.cut.pictureSource)
+        _pictureStart = State(initialValue:request.cut.pictureStart)
+    }
+    private var pictureAllowed:Bool {
+        guard cut == request.cut, candidateFrames.indices.contains(pictureSource),
+              pictureStart >= 0 && pictureStart < candidateFrames[pictureSource],
+              cut.count <= candidateFrames[pictureSource]-pictureStart else { return false }
+        return pictureSource != cut.pictureSource || pictureStart != cut.pictureStart
     }
     private func field(_ title:String,_ value: Binding<Int>) -> some View {
         HStack {
@@ -333,7 +357,10 @@ private struct FilmCutInspector: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("源\(cut.source) · 第 0–\(max(0,available-1)) 帧") {
+                Section("原源\(cut.source) · 第 0–\(max(0,available-1)) 帧") {
+                    if cut.pictureTake != nil {
+                        Text("画面源\(cut.pictureSource) · 入点 \(cut.pictureStart) 帧；改入点会同时移动画面和声音。").font(.caption)
+                    }
                     TextField("场次名",text:$cut.scene)
                     field("入点帧",$cut.start)
                     field("帧数",$cut.count)
@@ -348,6 +375,20 @@ private struct FilmCutInspector: View {
                     field("淡入（帧）",$cut.fadeIn); field("淡出（帧）",$cut.fadeOut)
                 } header: { Text("跨镜声音") } footer: {
                     Text("先入和延出使用画面之外的源声音，在整片首尾裁断。重叠声道在 48 kHz 相加，过载会削波。")
+                }
+                if !request.adding {
+                    Section("仅换画面 · 保留原声音") {
+                        Picker("备选画面源",selection:$pictureSource) {
+                            ForEach(candidateFrames.indices,id:\.self) { source in
+                                Text("源\(source) · \(candidateFrames[source]) 帧").tag(source)
+                            }
+                        }
+                        field("画面入点（帧）",$pictureStart)
+                        Button("仅在草稿中换画面") { submit { try picture(pictureSource,pictureStart) } }
+                            .disabled(!pictureAllowed)
+                            .accessibilityIdentifier("master.cut.replacePicture")
+                        Text("先保存其他修改。备选至少够整镜，原声及跨镜声音不受影响。").font(.caption)
+                    }
                 }
                 if !request.adding && request.cut.count > 1 {
                     Section("分割 · 左镜保留帧数") {

@@ -55,6 +55,7 @@ enum StudioSuite {
     // and every discovery surface on the same per-shape exceptions.
     static let numberOverrides: [String: [String: [ActionSpec.CodingKeys]]] = [
         StudioShotFraming.id: ["move":[.from,.x,.y,.value]],
+        "depth_lens":["pupil":[.from,.to,.value,.x,.rotate,.y]],
         StudioWorkspace.rig.rawValue: ["place": [.from, .x, .y, .scaleX, .rotate, .opacity]],
         StudioDirector.shutter.rawValue: ["layer": [.value]],
         StudioDirector.pin.rawValue: [

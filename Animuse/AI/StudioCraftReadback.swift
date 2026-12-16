@@ -6,7 +6,11 @@ enum StudioCraftReadback {
     static func optics(_ p: Project) -> [String] {
         var lines = [String]()
         if let lens = p.camera.multiplane?.photoDefocus {
-            lines.append("depth_lens \(lens.focalMM)mm f/\(lens.fNumber) sensor=\(lens.sensorMM)mm enabled=\(p.camera.multiplane?.enabled == true)")
+            let iris = lens.iris.map { " pupil=\($0.blades) blades, \($0.angle)°, \($0.squeeze) squeeze" } ?? ""
+            lines.append("depth_lens \(lens.focalMM)mm f/\(lens.fNumber) sensor=\(lens.sensorMM)mm enabled=\(p.camera.multiplane?.enabled == true)" + iris)
+            if CompositeMaskGraph.usesSampledPupil(p) {
+                lines.append("离屏光栅逐光圈重算组合成蒙版，画布使用裁切后虚化近似；本次检查没有渲染。")
+            }
         }
         for cue in (p.camera.subjectCues ?? []).prefix(24) {
             let targets = cue.targets.compactMap { p.layer($0).map { StudioDiscovery.label($0.name) } }.joined(separator:",")

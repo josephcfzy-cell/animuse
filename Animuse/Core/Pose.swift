@@ -64,6 +64,22 @@ public struct Pose {
         self.init(project:source,time:t,applySubjectCamera:true)
     }
 
+    /// Re-evaluate only the optical transforms for a render-only pupil ray.
+    /// Undo the parallel projection already applied by Pose, never apply it
+    /// twice. Pinholes still project the original layer geometry at draw time.
+    static func projectedPupil(project:Project,time:Double,tap:Vec2) throws -> Pose {
+        var pose = Pose(project:project,time:time)
+        guard let old = pose.depthPlanes else { throw ProjectedPupil.Problem.ray }
+        let ray = try old.pupil(tap,time:time,canvasWidth:project.canvasWidth,zoom:pose.camera.zoom)
+        pose.depthPlanes = ray
+        for l in project.layers {
+            guard let before = old[l.id]?.projection, let after = ray[l.id]?.projection,
+                  after != before else { continue }
+            pose.layerTransform[l.id] = after * before.inverted * (pose.layerTransform[l.id] ?? .identity)
+        }
+        return pose
+    }
+
     /// Editor/Agent measurement of actual stage geometry, before subject
     /// camera and depth-plane projection. Keep constraints and action mixing.
     static func unprojected(project:Project,time:Double) -> Pose {

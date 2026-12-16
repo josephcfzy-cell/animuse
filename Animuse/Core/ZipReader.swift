@@ -215,3 +215,57 @@ public enum ProjectPack {
         return (candidate, files)
     }
 }
+
+extension FilmMaster {
+    /// Embedded shots accept Animuse's stored, single-disk pack variant only.
+    /// Check the cumulative decoded size *before* invoking the common decoder.
+    /// Never follow a name from JSON to another file or nested project.
+    static func unpack(_ data: Data, in host: Project) throws -> (Project,Data?) {
+        guard data.startIndex == 0, (22...FilmMaster.byteLimit).contains(data.count) else { throw Problem.source }
+        let end = data.count - 22
+        guard ZipReader.u32(data,end) == 0x06054b50, ZipReader.u16(data,end+20) == 0 else { throw Problem.source }
+        let n = ZipReader.u16(data,end+10)
+        var pos = ZipReader.u32(data,end+16), remaining = data.count
+        guard (1...32).contains(n) else { throw Problem.source }
+        var names = Set<String>()
+        for _ in 0..<n {
+            guard pos + 46 <= end, ZipReader.u32(data,pos) == 0x02014b50,
+                  ZipReader.u16(data,pos+10) == 0 else { throw Problem.source }
+            let size = ZipReader.u32(data,pos+20), len = ZipReader.u16(data,pos+28)
+            guard size == ZipReader.u32(data,pos+24), size > 0, size <= remaining,
+                  pos+46+len <= end, let name = String(data:data[(pos+46)..<(pos+46+len)],encoding:.utf8),
+                  names.insert(name).inserted, name == "project.json" || name.hasPrefix("audio/") || name.hasPrefix("mixer/")
+            else { throw Problem.source }
+            remaining -= size
+            pos += 46 + len + ZipReader.u16(data,pos+30) + ZipReader.u16(data,pos+32)
+        }
+        guard pos == end else { throw Problem.source }
+        let (p,sound,name) = try ProjectPack.load(data)
+        guard p.filmMaster == nil else { throw Problem.nesting }
+        guard p.frameClock == host.frameClock, p.canvasWidth == host.canvasWidth, p.canvasHeight == host.canvasHeight else { throw Problem.format }
+        guard name == p.audio?.fileName, (sound == nil) == (p.audio == nil),
+              names.filter({ $0.hasPrefix("audio/") }).count == (p.audio == nil ? 0 : 1) else { throw Problem.source }
+        if let mix = p.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:p) { throw Problem.mix }
+        return (p,sound)
+    }
+
+    /// A frame preview never plays sound or opens any file outside the
+    /// selected document. Stage/render preflight use the same pack validator.
+    static func picture(project:Project, frame:Int) throws -> (project:Project,time:Double) {
+        guard let master = project.filmMaster, let row = master.index(at:frame) else { throw Problem.range }
+        let source:Project
+        if row.source == 0 {
+            var copy = project; copy.filmMaster = nil; source = copy
+        } else {
+            guard (1...master.sources.count).contains(row.source) else { throw Problem.source }
+            let bin = master.sources[row.source-1]
+            let (picture,sound) = try unpack(bin.pack,in:project)
+            guard try FilmMaster.sourceFrames(picture) == bin.frames,
+                  (sound != nil) == bin.hasAudio else { throw Problem.source }
+            source = picture
+        }
+        guard (0..<(try FilmMaster.sourceFrames(source))).contains(row.frame) else { throw Problem.range }
+        return (source,source.frameClock.seconds(row.frame))
+    }
+
+}

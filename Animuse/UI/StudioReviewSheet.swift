@@ -17,7 +17,7 @@ struct StudioReviewPresenter: ViewModifier {
                     }
                 }
             )) { review in
-                StudioReviewSheet(review: review).environmentObject(vm)
+                StudioReviewSheet(review: review).id(review.id).environmentObject(vm)
                     .interactiveDismissDisabled()
             }
             .onChange(of: vm.documentEpoch) { _, newEpoch in
@@ -33,6 +33,7 @@ private struct StudioReviewSheet: View {
     @State private var time: Double
     @State private var frame: UIImage?
     @State private var failed = false
+    @State private var sawNewTake = false
     @State private var painter = ReviewPainter()
 
     init(review: StudioReview) {
@@ -43,6 +44,13 @@ private struct StudioReviewSheet: View {
     private struct Sample: Equatable { let time: Double; let before: Bool }
     private var sample: Sample { Sample(time: time, before: before) }
     private var valid: Bool { review.matches(epoch: vm.documentEpoch, revision: vm.revision) }
+    private var isMasterPicture: Bool { review.masterPictureRow != nil }
+    private var lastTime: Double {
+        if isMasterPicture, let m = review.proposed.filmMaster {
+            return max(0.01,m.frameClock.seconds(max(0,m.frames-1)))
+        }
+        return max(0.01,review.proposed.duration)
+    }
 
     var body: some View {
         NavigationStack {
@@ -53,7 +61,12 @@ private struct StudioReviewSheet: View {
                         Text("预演结果").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if review.plan.actions.contains(where: { StudioEditorial(rawValue:$0.preset)?.master == true }) {
+                    if let picked = review.masterPictureRow {
+                        let source = before ? review.original : review.proposed
+                        Text(verbatim:StudioMasterPicture.Row(picked.shot,in:source)?.text ?? "镜头不可预览")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("studioReview.masterPicture")
+                    } else if review.plan.actions.contains(where: { StudioEditorial(rawValue:$0.preset)?.master == true }) {
                         let source = before ? review.original : review.proposed
                         Text("画面为当前源 0，不是拼接后的影片。请对照以下母时间轴，外部镜头不会在预演中被打开。")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -79,13 +92,24 @@ private struct StudioReviewSheet: View {
                         failed = false
                         do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
                         let doc = key.before ? review.original : review.proposed
-                        let bytes = await painter.image(doc, at: min(key.time, doc.duration))
+                        let amount = Int((key.time*doc.frameRate).rounded())
+                        let number = min(max(0,(doc.filmMaster?.frames ?? 1)-1),amount)
+                        let bytes:Data?
+                        if isMasterPicture {
+                            bytes = await painter.masterImage(doc,frame:number,side:key.before)
+                        } else {
+                            bytes = await painter.image(doc, at:min(key.time,doc.duration))
+                        }
                         guard !Task.isCancelled, sample == key else { return }
-                        frame = bytes.flatMap { UIImage(data: $0) }
+                        frame = bytes.flatMap { UIImage(data:$0) }
                         failed = frame == nil
+                        if !key.before, !failed, let row = review.masterPictureRow,
+                           (row.start..<(row.start+row.cut.count)).contains(number) {
+                            sawNewTake = true
+                        }
                     }
                     HStack {
-                        Slider(value: $time, in: 0...max(0.01, review.proposed.duration))
+                        Slider(value: $time, in: 0...lastTime)
                             .accessibilityLabel("预演时间")
                         Text(String(format: "%.2f 秒", time)).monospacedDigit().font(.caption)
                     }
@@ -117,7 +141,7 @@ private struct StudioReviewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") { vm.finishStudioReview(review, apply: true) }
-                        .disabled(!valid).accessibilityIdentifier("studioReview.apply")
+                        .disabled(!valid || (isMasterPicture && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
                 }
             }
         }
@@ -128,6 +152,18 @@ private struct StudioReviewSheet: View {
 /// library is touched while scrubbing the preview.
 actor ReviewPainter {
     private var renderer: Renderer?
+    // The sheet owns an immutable before/after pair. Cache only the last
+    // previewed source on each side; alternate scrubbing is bounded.
+    private var masterCache: [Bool:(source:Int,project:Project)] = [:]
+    func masterImage(_ host:Project, frame:Int, side:Bool) -> Data? {
+        guard !Task.isCancelled, let m = host.filmMaster, let location = m.index(at:frame) else { return nil }
+        if let cached = masterCache[side], cached.source == location.source {
+            return image(cached.project,at:cached.project.frameClock.seconds(location.frame))
+        }
+        guard let found = try? FilmMaster.picture(project:host,frame:frame) else { return nil }
+        masterCache[side] = (location.source,found.project)
+        return image(found.project,at:found.time)
+    }
     func image(_ project: Project, at time: Double) -> Data? {
         guard !Task.isCancelled else { return nil }
         guard project.canvasWidth.isFinite, project.canvasWidth >= 1, project.canvasHeight.isFinite,

@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioCraft {
     static func matchesVocabulary(_ normalized: String) -> Bool {
-        ["跟拍","物理景深","传统景深","波纹","三维场景","三维对象","三维顶点","面片贴图","网格贴图",
+        ["跟拍","有限光圈景深","物理景深","传统景深","波纹","三维场景","三维对象","三维顶点","面片贴图","网格贴图",
          "共享样式","样式库","智能骨形变","智能骨通道","智能骨转盘","录制智能拨杆","渐变样式","渐变键","渐变覆盖","渐变硬边"].contains(where:normalized.contains)
             || allCases.contains { normalized.contains($0.rawValue) }
     }
@@ -13,6 +13,7 @@ extension StudioCraft {
     主体跟拍 前景,远帆 0.5到2.5秒 构图 留边0.15 预判0.25 平滑0.125 过渡0 机感 手持
     删除跟拍 0到2秒
     物理景深 焦距50 光圈2.8 感光面36；恢复传统景深
+    有限光圈景深 焦距85mm 光圈2 感光面36mm 叶片5 角度20 宽高比1.3
     波纹插入 第12帧起 6帧
     波纹删除 第12帧起 6帧
     添加三维对象 舞台 源 盒；三维场景 舞台 1 x 0.8；三维场景 舞台 -1 focal 1.4
@@ -64,6 +65,12 @@ extension StudioPhrases {
         if let m = match(#"波纹(插入|删除)\s+第?"# + num + #"帧起\s+"# + num + "帧",t) {
             a.preset = "timeline_ripple"; a.target = "timeline"; a.from = number(m[2]); a.value = number(m[3]) * (m[1] == "删除" ? -1 : 1)
             return a
+        }
+        if let m = match(#"有限光圈景深\s+焦距\s*"# + n + #"(?:mm)?\s+光圈\s*"# + n + #"\s+感光面\s*"# + n +
+                         #"(?:mm)?\s+叶片\s*"# + n + #"\s+角度\s*"# + n + #"\s+宽高比\s*"# + n,t) {
+            a.preset = "depth_lens"; a.target = "camera"; a.shape = "pupil"
+            a.from = number(m[1]); a.to = number(m[2]); a.value = number(m[3])
+            a.x = number(m[4]); a.rotate = number(m[5]); a.y = number(m[6]); return a
         }
         if let m = match(#"物理景深\s+焦距\s*"# + n + #"(?:mm)?\s+光圈\s*"# + n + #"\s+感光面\s*"# + n + #"(?:mm)?"#,t) {
             a.preset = "depth_lens"; a.target = "camera"; a.from = number(m[1]); a.to = number(m[2]); a.value = number(m[3]); return a

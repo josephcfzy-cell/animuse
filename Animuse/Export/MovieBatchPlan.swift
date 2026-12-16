@@ -42,7 +42,7 @@ struct MovieBatchPlan {
             guard let track = p.audio else { throw Problem.noAudio }
             _ = try Self.demuxer(for:track.fileName)
         }
-        try StandaloneSVG.check(p)
+        try StandaloneSVG.checkRaster(p)
         self.clock = clock
         self.range = plan.range
         self.width = plan.width; self.height = plan.height

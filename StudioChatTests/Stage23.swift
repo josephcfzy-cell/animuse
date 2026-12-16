@@ -56,6 +56,7 @@ extension StudioChatTests {
         try await sharpStereoMatte()
         try await monoGaussianMatte()
         try await dialGaussianMatte()
+        try await finitePupilMatte()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1271,5 +1272,76 @@ extension StudioChatTests {
             }
         }
         if failures.count == bad { print("PASS \(total-begin) camera-blur dial: conversation, exact Agent trajectory and deep masks.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func finitePupilMatte() async throws {
+        let start = total, failed = failures.count
+        let master = try ProjectedPupilFixture.base(pinhole:true)
+        let goal = ProjectedPupilFixture.goal
+        let vm = AppModel(); vm.project = master
+        await vm.sendChat(goal)
+        guard let review = vm.pendingStudioReview else { check(false,"missing literal pupil review \(vm.chatMessages.map(\.text))"); return }
+        check(vm.project == master && !vm.history.canUndo,"camera did not change before review")
+        vm.finishStudioReview(review,apply:true)
+        let expected = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        let optics = expected.camera.multiplane?.photoDefocus
+        check(optics?.fNumber == 1.3 && optics?.focalMM == 200 && optics?.sensorMM == 16 &&
+              optics?.iris == CineIris(blades:3,angle:27,squeeze:1.65) && expected.layers == master.layers &&
+              expected.camera.multiplane?.stereo == master.camera.multiplane?.stereo,
+            "camera uses exact requested optics and preserves all authored nested masks and eyes")
+        await vm.sendChat("检查摄影设置")
+        if let handoff = vm.pendingStudioHandoff,case let .inspection(r) = handoff.kind {
+            check(r.contains("逐光圈重算") && r.contains("3 blades") && r.contains("没有渲染"),"accurate inspection, no fabricated render claim")
+            vm.finishStudioHandoff(handoff,confirm:false)
+        } else { check(false,"no literal camera readback") }
+        vm.undo()
+        check(vm.project == master && !vm.history.canUndo,"optics reverses in one undo")
+
+        typealias Object = [String:Any]
+        let scene:Object = ["kind":"scene","page":1]
+        let layers:Object = ["kind":"layers","page":1]
+        let finish:Object = ["outcome":"complete","note":"镜头参数已验证，不代表渲染"]
+        let json = #"{"preset":"depth_lens","target":"camera","shape":"pupil","from":200,"to":1.3,"value":16,"x":3,"rotate":27,"y":1.65}"#
+        let fake = json.replacingOccurrences(of:"1.65",with:"1.64")
+        var agent = AnimationAgent.Stage(project:master,goal:goal,at:0)
+        func checkTool(_ tool:String,_ args:Object) throws -> Object {
+            let call = try StudioToolCall(id:"pupil-\(tool)",name:tool,arguments:args)
+            let result = agent.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:result)
+            return result
+        }
+        var script:[(String,Object)] = [("inspect_project",scene)]
+        _ = try checkTool("inspect_project",scene)
+        var count = 1, page = 1
+        while page <= count {
+            let args:Object = ["id":"depth_lens","page":page]
+            let info = try checkTool("describe_tool",args)
+            count = min(6,info["pages"] as? Int ?? 1); page += 1
+            script.append(("describe_tool",args))
+        }
+        let altered = try StudioToolCall(id:"bad-pupil",name:"apply_edit",arguments:["action_json":fake])
+        check(agent.prepare(altered) == nil && agent.draft == master,
+            "cannot silently substitute another pupil")
+        let provided = try StudioToolCall(id:"write-pupil",name:"apply_edit",arguments:["action_json":json])
+        guard let intention = agent.prepare(provided) else { check(false,"valid pupil Agent not prepared"); return }
+        let compiled = await PreparedPlan.prepareForEditor(intention,project:agent.draft,at:0)
+        let receipt = agent.receive(compiled,requested:intention)
+        check(receipt["ok"] as? Bool == true && receipt["verify_with_inspect_project"] is Object,
+              "literal authorized command gives exact native verification address")
+        _ = try checkTool("inspect_project",layers)
+        let premature = try checkTool("finish_task",finish)
+        check(premature["ok"] as? Bool == false && agent.sealed() == nil,"unrelated layer inspection cannot verify requested optics")
+        let result = try checkTool("inspect_project",scene)
+        let lens = result["physical_pupil"] as? Object
+        check(lens?["correlated_projected_mattes"] as? Bool == true && lens?["rays"] as? Int == 27 &&
+              lens?["scope"] as? String == "configured_not_rendered","numeric readback, not claimed pixels")
+        let done = try checkTool("finish_task",finish)
+        check(done["completed"] as? Bool == true && agent.sealed()?.editedProject == expected,
+              "local composer and verified Agent converge on the same editable document")
+        await pupilMatteProvider(master:master,expected:expected,
+            script:script+[("apply_edit",provided.arguments),("inspect_project",scene),("finish_task",finish)])
+        if failures.count == failed { print("PASS \(total-start) finite pupil dialogue, official tools, exact witness and refusal.") }
     }
 }

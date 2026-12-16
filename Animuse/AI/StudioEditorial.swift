@@ -442,3 +442,69 @@ struct StudioShotFraming: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// The film-master cut stays anchored to the original sound source. The
+/// candidate only overrides the picture. No picker, file lookup or import.
+struct StudioMasterPicture: StudioOperation {
+    static let id = "master_picture"
+    static let example = "母片换画面 镜2 源1 入24帧"
+    static let help = "请单独说「母片换画面 镜2 源1 入24帧」。镜号从 1 起，源号使用已授权并导入母时间轴的工程（0 是当前工程），源入点从第 0 帧起。只换画面，原声音与片长不变。"
+    let rawValue = Self.id
+    let title = "母片只换画面"
+    let spec = "Standalone, exact literal 母片换画面 镜2 源1 入24帧. target=master. from=ONE-based existing master cut (NOT director marker), to=staged candidate source (0 is current), x=zero-based source in-frame. Inspect inspect_master_picture with matching shot and candidate before and after. Preserve cut length/position, original sound incl. J/L handles, fades and adjacent edits. Never import or read another file."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.to,.x]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ s:String) -> Bool {
+        s.filter { !$0.isWhitespace }.hasPrefix("母片换画面")
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let s = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(#"母片换画面\s+镜\s*([1-9][0-9]{0,3})\s+源\s*(0|[1-9][0-9]?)\s+入\s*(0|[1-9][0-9]{0,5})\s*帧?"#,s),
+              let shot = Double(m[1]), let source = Double(m[2]), let start = Double(m[3]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"; a.from = shot; a.to = source; a.x = start
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard StudioSuite.integer(a.from,1...FilmMaster.maxCuts),
+              StudioSuite.integer(a.to,0...FilmMaster.maxSources),
+              StudioSuite.integer(a.x,0...(FrameClock.maxProductionFrames-1)) else { return false }
+        var exact = ActionSpec(); exact.preset = rawValue; exact.target = "master"
+        exact.from = a.from; exact.to = a.to; exact.x = a.x
+        return a == exact
+    }
+    func prerequisite(in p:Project) -> String? {
+        p.filmMaster?.cuts.isEmpty == false ? nil : "needs_master_cut"
+    }
+
+    struct Row {
+        let shot:Int, start:Int
+        let cut:FilmMaster.Cut
+        init?(_ shot:Int,in p:Project) {
+            guard let m = p.filmMaster, (1...FilmMaster.maxCuts).contains(shot),
+                  m.cuts.indices.contains(shot-1) else { return nil }
+            self.shot = shot; cut = m.cuts[shot-1]
+            start = m.cuts.prefix(shot-1).reduce(0) { $0+$1.count }
+        }
+        var text:String {
+            "镜\(shot) · 母片第\(start)–\(start+cut.count-1)帧 · 画面源\(cut.pictureSource) 入点\(cut.pictureStart) · 声音源\(cut.source) 入点\(cut.start)，增益\(cut.gain)，先入/延出\(cut.lead)/\(cut.tail)，淡入/淡出\(cut.fadeIn)/\(cut.fadeOut)"
+        }
+    }
+    func apply(_ a:ActionSpec, at t:Double, in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), let old = Row(Int(a.from),in:p) else { return (t,"bad " + rawValue) }
+        var draft = p
+        do {
+            try draft.masterReplacePicture(at:Int(a.from)-1,source:Int(a.to),start:Int(a.x))
+            // Embedded data may have become invalid in a separately imported
+            // document even though the cached source metadata still matches.
+            // Check the exact candidate through the export reader before approval.
+            _ = try FilmMaster.picture(project:draft,frame:old.start)
+            try ProjectFile.validate(draft)
+        } catch { return (t,"bad " + rawValue) }
+        guard let row = Row(old.shot,in:draft) else { return (t,"bad " + rawValue) }
+        p = draft
+        return (t,row.text + "。只替换本镜画面，保留所有剪辑点和原有音轨。")
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

@@ -202,6 +202,19 @@ extension AppModel {
             return
         }
 
+        if stepInspection.hasPrefix("检查母片画面") {
+            answered = true
+            let query = StudioDiscovery.localPlan(stepInspection)
+            let note = query?.actions.first.map { StudioDiscovery.answer($0,in:project,at:playhead) } ??
+                query?.reply ?? StudioMasterPicture.help
+            if inChat { assistantNote(note) } else { showToast(note) }
+            return
+        }
+        if StudioMasterPicture.claims(stepInspection), StudioMasterPicture.command(stepInspection) == nil {
+            answered = true
+            if inChat { assistantNote(StudioMasterPicture.help) } else { showToast(StudioMasterPicture.help,error:true) }
+            return
+        }
         if stepInspection.hasPrefix("检查单镜构图") {
             answered = true
             let query = StudioDiscovery.localPlan(stepInspection)
@@ -517,7 +530,7 @@ extension AppModel {
             return
         }
         let literalNote = literalBatch != nil || (scope == nil && StudioPhrases.containsLiteralNote(job ?? text))
-        var kind: PlannerKind = (literalNote || localOnly || StudioShotFraming.claims(text)) ? .builtin : effectivePlannerKind
+        var kind: PlannerKind = (literalNote || localOnly || StudioShotFraming.claims(text) || StudioMasterPicture.claims(text)) ? .builtin : effectivePlannerKind
         var settingsMatch = settingsCheck()
         func current() -> Bool {
             guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return false }

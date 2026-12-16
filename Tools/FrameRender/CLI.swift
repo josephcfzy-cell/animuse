@@ -166,7 +166,7 @@ struct FrameRender {
                     throw CLIProblem("Expected frame clock \(expected), found \(p.frameClock.label).")
                 }
                 _ = try FrameDeliveryRecipe.frameCount(p)
-                try StandaloneSVG.check(p)
+                try StandaloneSVG.checkRaster(p)
             } catch is CancellationError { throw CancellationError() }
             catch {
                 Self.report(["input":input.lastPathComponent,"ok":false,"error":error.localizedDescription])
@@ -217,7 +217,7 @@ struct FrameRender {
                         continue
                     }
                     let written = try request.write(project: p, playhead: 0, to: url,
-                        prepare: StandaloneSVG.check, render: { scene, time, width, height in
+                        prepare: StandaloneSVG.checkRaster, render: { scene, time, width, height in
                             try FilmExposureRenderer.render(project: scene, time: time, width: width,
                                                             height: height, sample: SVGHost.pixels)
                         }, progress: { _ in })

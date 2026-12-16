@@ -116,6 +116,7 @@ struct StereoDelivery {
         let width = settings.layout == .sideBySide ? 2*w : w
         let height = settings.layout == .topBottom ? 2*h : h
         guard width <= 16_384, height <= 16_384, width * height <= 9_437_184 else { throw Problem.pixels }
+        if let scoped { try ProjectedPupil.check(scoped,width:iw,height:ih) }
         if let scoped, scoped.camera.exposure?.active == true {
             // Retain the delivered first eye while integrating the second.
             // With field weave, the current eye's first field also lives

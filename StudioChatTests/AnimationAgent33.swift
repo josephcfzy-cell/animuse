@@ -232,6 +232,35 @@ extension StudioChatTests {
     }
 }
 
+extension StudioChatTests {
+    @MainActor static func pupilMatteProvider(master:Project,expected:Project,
+                                               script:[(String,[String:Any])]) async {
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = master
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:ProjectedPupilFixture.goal,reviewScript:script)
+            await vm.sendChat("预演：Agent："+ProjectedPupilFixture.goal)
+            let trace = Agent33Transport.state?.results ?? []
+            let read = trace.last?["physical_pupil"] as? [String:Any]
+            check(Agent33Transport.state?.index == script.count && Agent33Transport.state?.errors.isEmpty == true &&
+                  trace.allSatisfy { $0["ok"] as? Bool == true } &&
+                  read?["blades"] as? Int == 3 && read?["rays"] as? Int == 27 &&
+                  read?["squeeze"] as? Double == 1.65 && read?["scope"] as? String == "configured_not_rendered",
+                  mode+" production Agent sends exact readback without claiming final pixels")
+            guard let review = vm.pendingStudioReview else { check(false,mode+" missing preview"); continue }
+            check(vm.project == master && review.proposed == expected && !vm.history.canUndo &&
+                  vm.exportRequests.isEmpty,mode+" preview does not publish or change any stage")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1,mode+" explicit local save")
+            vm.undo(); check(vm.project == master,mode+" exact undo")
+        }
+    }
+}
+
 @MainActor private enum StereoDeliverySpy {
     static var job:StereoDelivery?
     static var requests = 0
@@ -1190,6 +1219,207 @@ extension StudioChatTests {
             vm.undo()
             check(vm.project == original && !vm.history.canUndo,mode+" Kusi Agent exact undo")
         }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterPictureProof() async throws -> Set<String> {
+        typealias Object = Agent33Transport.Object
+        typealias Step = (String,Object)
+        let base = total, before = failures.count
+        let id = StudioMasterPicture.id, goal = StudioMasterPicture.example
+        let wire = #"{"preset":"master_picture","target":"master","from":2,"to":1,"x":24}"#
+        let direct = try StudioBridge.scopedPlan("{\"actions\":["+wire+"]}")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:home) }
+        var p = try editorialFixture()
+        var alt = p; alt.name = "SECRET_TAKE"
+        alt.backgroundHex = "#183565"
+        let src = home.appendingPathComponent("candidate.animuse-pack")
+        try ProjectPack.save(alt,audioURL:nil,to:src)
+        try FilmMasterMedia.add(Data(contentsOf:src),to:&p)
+        try p.masterInsert(source:0,start:9,count:16,at:0,scene:"SECRET_SCENE")
+        try p.masterInsert(source:0,start:27,count:18,at:1,scene:"SECRET_SCENE")
+        try p.masterInsert(source:1,start:43,count:17,at:2,scene:"SECRET_SCENE")
+        try p.masterSound(at:1,gain:0.65,lead:2,tail:3,fadeIn:1,fadeOut:4)
+        let exact = try await builtin(goal,p)
+        check(direct.actions == exact.actions && StudioActions.checkedModelPlan(direct,prompt:goal).actions == exact.actions,
+              "picture retake: exact local and wire actions")
+        check(StudioDirectory.items.contains { $0.id == id && $0.prompt == goal && $0.group == .edit },
+              "picture retake: native directory")
+        for bad in ["母片换画面 镜0 源1 入24帧","母片换画面 镜2 源1 入-1帧","母片换画面 镜2 源1 入24帧；导出MP4",
+                    "母片换画面 镜2 源https://example.invalid 入24帧","母片换画面 镜2 源1 入25帧","替换画面"] {
+            check(StudioActions.checkedModelPlan(direct,prompt:bad).actions.isEmpty,"picture retake: cannot substitute \(bad)")
+        }
+        for bad in [wire.replacingOccurrences(of:",\"x\":24",with:""),
+                    wire.replacingOccurrences(of:"\"to\":1",with:"\"to\":true"),
+                    wire.replacingOccurrences(of:"\"from\":2",with:"\"from\":0"),
+                    wire.replacingOccurrences(of:"\"x\":24",with:"\"x\":24,\"text\":\"/tmp/a\"")] {
+            let parsed = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(parsed.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,
+                  "picture retake: malformed wire cannot authorize an edit")
+        }
+        let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+        await vm.sendChat("检查母片画面 镜2")
+        check(vm.chatMessages.last?.text.contains("画面源0 入点27") == true && vm.project == p && vm.lookupCount == 0,
+              "picture retake: local visual and sound inspection")
+        await vm.sendChat(goal+"；导出MP4")
+        check(vm.pendingStudioReview == nil && vm.project == p && vm.lookupCount == 0,"picture retake: no mixed fallback")
+        await vm.sendChat(goal)
+        guard let preview = vm.pendingStudioReview, let next = preview.proposed.filmMaster else {
+            check(false,"picture retake: local pending review \(vm.chatMessages.map(\.text))");return []
+        }
+        var noPicture = preview.proposed
+        noPicture.filmMaster?.cuts[1].pictureTake = nil
+        check(noPicture == p && vm.project == p && vm.lookupCount == 0 &&
+              preview.initialTime == p.frameClock.seconds(25) && preview.summary[0].contains("声音源0 入点27"),
+              "picture retake: exact local preview and preserved old audio, no network")
+        vm.finishStudioReview(preview,apply:false)
+        check(vm.project == p && !vm.history.canUndo && vm.pendingStudioReview == nil,"picture retake: cancel")
+        for frame in 0..<next.frames {
+            let new = try FilmMaster.picture(project:preview.proposed,frame:frame)
+            if (16..<34).contains(frame) {
+                check(new.project == alt && new.time == p.frameClock.seconds(24+frame-16),"picture retake: candidate frame")
+            } else {
+                let old = try FilmMaster.picture(project:p,frame:frame)
+                check(new.project == old.project && new.time == old.time,"picture retake: adjacent frame")
+            }
+        }
+        var broken = p
+        broken.filmMaster?.sources[0] = .init(name:"SECRET_CORRUPT",frames:96,hasAudio:false,pack:Data([1]))
+        check(PreparedPlan(exact,project:broken,at:0).editedProject == nil,"picture retake: corrupted staged bytes refused")
+        let stale = AppModel(); stale.project = p
+        await stale.sendChat(goal)
+        if let review = stale.pendingStudioReview {
+            stale.mutate(label:"Title edit") { $0.name = "Changed before review" }
+            let snapshot = stale.project
+            stale.finishStudioReview(review,apply:true)
+            check(stale.project == snapshot && stale.lastStudioReceipt == nil,"picture retake: stale approval refused")
+        } else { check(false,"picture retake stale fixture proposal") }
+        let read:Step = ("inspect_master_picture",["shot":2,"candidate":1])
+        let sameCutWrongBin:Step = ("inspect_master_picture",["shot":2,"candidate":0])
+        let wrongCut:Step = ("inspect_master_picture",["shot":3,"candidate":1])
+        let discover:Step = ("find_capabilities",["query":id,"page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let oldRead:Step = ("inspect_master_timeline",["page":1])
+        let apply:Step = ("apply_edit",["action_json":wire])
+        let wrong:Step = ("apply_edit",["action_json":wire.replacingOccurrences(of:"\"x\":24",with:"\"x\":25")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"review picture"])
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        // No preread, wrong candidate preread, mismatched in-point, and
+        // both an unrelated cut and the generic timeline cannot seal it.
+        let calls = [scene,discover,describe,apply,sameCutWrongBin,apply,read,wrong,apply,oldRead,finish,wrongCut,finish,read,finish]
+        defer { Agent33Transport.state = nil }
+        var proven = Set<String>()
+        for mode in ["completions","messages","responses"] {
+            let v = AppModel(); v.project = p; v.plannerKind = .cloud
+            v.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            v.cloudAPIKey = Agent33Transport.key; v.cloudModel = "fixture-agent-33"
+            v.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            v.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["SECRET_SCENE","SECRET_TAKE","candidate.animuse-pack"],reviewScript:calls)
+            await v.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = v.pendingStudioReview, trace.count == calls.count-1 else {
+                check(false,"picture retake: Agent preview \(mode) \(Agent33Transport.state?.errors ?? []) \(v.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [3,5,7,10,12],
+                  "picture retake: required exact inspection, in-point and proof")
+            check(trace[6]["picture_source"] as? Int == 0 && trace[13]["picture_source"] as? Int == 1 &&
+                  trace[13]["picture_start"] as? Int == 24 && trace[13]["sound_start"] as? Int == 27 &&
+                  trace[13]["fadeOut"] as? Int == 4,"picture retake: numeric receipt separated from sound")
+            check(v.project == p && review.proposed == preview.proposed,"picture retake: exact same staged result")
+            v.finishStudioReview(review,apply:true)
+            let pack = home.appendingPathComponent(mode+".animuse-pack")
+            try ProjectPack.save(v.project,audioURL:nil,to:pack)
+            let copy = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(copy == review.proposed && v.lastStudioReceipt?.tools == [id] && v.history.undoStack.count == 1,
+                  "picture retake: commit, receipt and open")
+            if v.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            v.undo(); check(v.project == p,"picture retake: same native undo")
+        }
+        if let actual = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let candidate = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterPictureFilm(URL(fileURLWithPath:actual),candidate:URL(fileURLWithPath:candidate),in:home)
+        }
+        if failures.count == before {
+            print("PASS master_picture: \(total-base) checks; exact before/after across 3 Agent wires; visual preview/pack/single undo.")
+        }
+        return proven
+    }
+
+    @MainActor static func masterPictureFilm(_ one:URL,candidate two:URL,in home:URL) async throws {
+        let originalBytes = try Data(contentsOf:one)
+        let originalWAV = try ProjectPack.loadSources(originalBytes)
+        var p = try ProjectPack.stageAudio(originalBytes,in:home).project
+        let alternate = try Data(contentsOf:two)
+        let alternateProject = try ProjectPack.load(alternate).0
+        let markers = p.markersList.map { Int(($0.time*p.frameRate).rounded()) }
+        guard let audio = p.audio, markers.count == 5, markers[1] == 23 && markers[2] == 75 else {
+            check(false,"master picture retake: unexpected proof film");return
+        }
+        try FilmMasterMedia.add(alternate,to:&p)
+        guard let frames = p.frameClock.count(seconds:p.duration) else { return }
+        let cuts = markers + [frames]
+        for i in markers.indices {
+            try p.masterInsert(source:0,start:cuts[i],count:cuts[i+1]-cuts[i],at:i,scene:"Scene")
+        }
+        try p.masterSound(at:1,gain:0.7,lead:4,tail:5,fadeIn:3,fadeOut:4)
+        let v = AppModel(); v.project = p
+        await v.sendChat("母片换画面 镜2 源1 入35帧")
+        guard let review = v.pendingStudioReview else { check(false,"master picture retake: actual film preview");return }
+        check(v.project == p && review.initialTime == p.frameClock.seconds(49),"master picture retake: real native master preview")
+        v.finishStudioReview(review,apply:true)
+        let archive = home.appendingPathComponent("picture-retake.animuse-pack")
+        try ProjectPack.save(v.project,audioURL:home.appendingPathComponent(audio.fileName),to:archive,sourceDirectory:home)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:archive))
+        let oldMics = originalWAV.project.audioArrangement?.fileClips ?? []
+        let newMics = reopened.project.audioArrangement?.fileClips ?? []
+        check(reopened.project == v.project && reopened.audio == originalWAV.audio &&
+              originalWAV.sources.count == 3 && reopened.sources.count == 3 && oldMics.count == newMics.count,
+              "master picture retake: keep original master + stem metadata and files")
+        for (a,b) in zip(oldMics,newMics) {
+            check(a.id == b.id && originalWAV.sources[a.source.fileName] != nil &&
+                  originalWAV.sources[a.source.fileName] == reopened.sources[b.source.fileName],
+                  "master picture retake: exact original stem by clip ID")
+        }
+        // The export plan resolves every embedded take once. Preview uses
+        // the same reader, sampled below on both sides of the replacement.
+        let sound = home.appendingPathComponent(audio.fileName)
+        let a = try FilmMasterMedia.Plan(project:p,currentAudio:sound,scratch:home,settings:.init())
+        let b = try FilmMasterMedia.Plan(project:reopened.project,currentAudio:sound,scratch:home,settings:.init())
+        for frame in 0..<frames {
+            guard let old = a.master.index(at:frame), let new = b.master.index(at:frame),
+                  let same = a.shots[old.source]?.picture, let picked = b.shots[new.source]?.picture else {
+                check(false,"master picture retake: missing real picture");return
+            }
+            let t = p.frameClock.seconds(new.frame)
+            let actual = try StandaloneSVG.encode(picked,time:t)
+            let original = try StandaloneSVG.encode(same,time:p.frameClock.seconds(old.frame))
+            if [22,23,74,75].contains(frame) {
+                let previewFrame = try FilmMaster.picture(project:reopened.project,frame:frame)
+                check(previewFrame.project == picked && previewFrame.time == t,
+                      "master picture retake: review and export agree on actual frame \(frame)")
+            }
+            if (23..<75).contains(frame) {
+                let oracle = try StandaloneSVG.encode(alternateProject,time:p.frameClock.seconds(frame-23+35))
+                check(actual == oracle && actual != original,"master picture retake: real substitute \(frame)")
+            } else {
+                check(actual == original,"master picture retake: intact real neighbor \(frame)")
+            }
+        }
+        // The replacement's unselected voices are never staged into the
+        // soundtrack; every envelope and sample-translation is unchanged.
+        check(a.spec == b.spec && b.audioSources == [0] && b.shots[1]?.sound == nil &&
+              a.cues.map { [$0.source,$0.begin,$0.end,$0.offset,$0.fadeInEnd,$0.fadeOutStart] } ==
+              b.cues.map { [$0.source,$0.begin,$0.end,$0.offset,$0.fadeInEnd,$0.fadeOutStart] } &&
+              a.cues.map(\.gain) == b.cues.map(\.gain),"master picture retake: preserve every audio timing and gain")
+        v.undo()
+        check(v.project == p,"master picture retake: real film one undo")
+        print("ARCHIVE master_picture: 52 exact substitute frames in 192-frame native picture. 140 unchanged; original master and 3 dry stems.")
     }
 }
 #endif

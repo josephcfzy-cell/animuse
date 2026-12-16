@@ -19,9 +19,16 @@ enum SVGHost {
 
     static func pixels(_ project: Project, _ t: Double, _ width: Int, _ height: Int,
                        projectedRasters: [UUID:StandaloneSVG.ProjectedRaster]) throws -> [UInt8] {
+        try ProjectedPupil.render(project,time:t,width:width,height:height) { tap in
+            try ray(project,t,width,height,projectedRasters:projectedRasters,pupil:tap)
+        }
+    }
+
+    private static func ray(_ project:Project,_ t:Double,_ width:Int,_ height:Int,
+                            projectedRasters:[UUID:StandaloneSVG.ProjectedRaster],pupil:Vec2?) throws -> [UInt8] {
         #if canImport(AnimuseSVGHost) && _endian(little)
-        let source = try StandaloneSVG.documentData(project,time:t,projectedRasters:projectedRasters,
-                                                    rasterOverscan:true,bitmapSize:(width,height))
+        let source = try StandaloneSVG.rasterDocument(project,time:t,projectedRasters:projectedRasters,
+                                                       bitmapSize:(width,height),pupil:pupil)
         // Keep the original fit and optical center even at fractional output
         // scales. Rendering first into the final-size Cairo surface would
         // erase the contributions of off-canvas alpha to a blurred eye.

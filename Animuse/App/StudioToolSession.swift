@@ -715,6 +715,7 @@ enum AnimationAgent {
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
         schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
+        schema("inspect_master_picture","Inspect one master cut and a pre-staged candidate. shot one-based, candidate 0=current project or 1..64. Returns numeric picture and original sound address, timing, available candidate frames.",["shot":["type":"integer"],"candidate":["type":"integer"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -730,6 +731,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
+    For master_picture, inspect_master_picture with the stated shot and candidate source before and after. Only the exact single picture take is allowed. Leave the existing original sound and all boundaries alone.
     For shot_reframe, use inspect_shot_camera with the exact (one-based) shot number before and after. Never substitute camera_move or change an adjacent shot.
     For shutter_set and exact combined stereo/shutter/legacy-aperture requests, apply only the next explicitly stated optical edit. Before any later edit or finish, read the receipt's exact inspect_project scene (camera optics) or inspect_layer_pose target (local shutter hold). These are settings, never finished pixels.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
@@ -927,12 +929,13 @@ enum AnimationAgent {
             plan.title = "动画 Agent"
         }
 
-        private func page(_ args:Object) -> Int? {
-            guard let number = args["page"], let data = try? JSONSerialization.data(withJSONObject:[number]),
+        private func number(_ raw:Any?, _ range:ClosedRange<Int>) -> Int? {
+            guard let raw, let data = try? JSONSerialization.data(withJSONObject:[raw]),
                   let values = try? JSONDecoder().decode([Int].self,from:data),
-                  let n = values.first, (1...4096).contains(n) else { return nil }
+                  let n = values.first, range.contains(n) else { return nil }
             return n
         }
+        private func page(_ args:Object) -> Int? { number(args["page"],1...4096) }
         private func error(_ message:String) -> Object { ["ok":false,"error":message] }
         private func compact(_ value:String, limit:Int = 360) -> String {
             guard !ChatTaskPrivacy.sensitive(value,keys:keys), !value.contains("://"), !value.contains("\\") else {
@@ -955,6 +958,10 @@ enum AnimationAgent {
                 if call.name == "inspect_shot_camera", let n = output["shot"] as? Int, plan.actions.isEmpty {
                     // This capability is scoped to the actual protected source shot.
                     offered.insert("inspect_shot_camera:\(n)")
+                }
+                if call.name == "inspect_master_picture", let shot = output["shot"] as? Int,
+                   let candidate = output["candidate"] as? Int, plan.actions.isEmpty {
+                    offered.insert("inspect_master_picture:\(shot):\(candidate)")
                 }
                 // For face_key a generic project inspection or unrelated
                 // track cannot prove the authored value. Absolute time and
@@ -991,7 +998,8 @@ enum AnimationAgent {
                     }
                 }
                 checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
-                    (checkedAfterEdit || (verifiesMatteDial(call,output:output) && verifiesLatestShutter(call,output:output)))
+                    (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
+                        verifiesLatestPupil(call,output:output) && verifiesLatestShutter(call,output:output)))
             }
             return output
         }
@@ -1032,8 +1040,27 @@ enum AnimationAgent {
                    dial["key_ease"] as? String == last.ease && abs(angle-last.rotate) <= 1e-6
         }
 
+        private func verifiesLatestPupil(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let last = plan.actions.last, last.preset == "depth_lens", last.shape == "pupil" else { return true }
+            guard call.name == "inspect_project", call.arguments["kind"] as? String == "scene",
+                  let lens = output["physical_pupil"] as? Object else { return false }
+            return lens["focal_mm"] as? Double == last.from && lens["base_f_number"] as? Double == last.to &&
+                lens["sensor_mm"] as? Double == last.value && lens["blades"] as? Int == Int(exactly:last.x) &&
+                lens["angle"] as? Double == last.rotate && lens["squeeze"] as? Double == last.y
+        }
+
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
             guard let last = plan.actions.last else { return true }
+            if last.preset == StudioMasterPicture.id {
+                guard call.name == "inspect_master_picture", let shot = Int(exactly:last.from),
+                      let candidate = Int(exactly:last.to), let start = Int(exactly:last.x),
+                      output["shot"] as? Int == shot, output["candidate"] as? Int == candidate,
+                      output["picture_source"] as? Int == candidate, output["picture_start"] as? Int == start
+                else { return false }
+                var expected = original
+                guard (try? expected.masterReplacePicture(at:shot-1,source:candidate,start:start)) != nil else { return false }
+                return draft == expected
+            }
             if last.preset == StudioShotFraming.id {
                 guard call.name == "inspect_shot_camera", let number = Int(exactly:last.from),
                       output["shot"] as? Int == number,
@@ -1090,13 +1117,23 @@ enum AnimationAgent {
                         scene["multiplane"] = ["enabled":lens.enabled,"legacy_blur":lens.aperture,
                                                "authored_focus_m":lens.focusDistance(at:at),
                                                "photographic":lens.photoDefocus != nil]
+                        if let photo = lens.photoDefocus, let iris = photo.iris {
+                            let actual = Pose(project:draft,time:at).depthPlanes?.resolvedLens.photoDefocus
+                            scene["physical_pupil"] = ["focal_mm":photo.focalMM,"base_f_number":photo.fNumber,
+                                "evaluated_f_number":(actual ?? photo).fNumber(at:at),"sensor_mm":photo.sensorMM,
+                                "blades":iris.blades,"angle":iris.angle,"squeeze":iris.squeeze,
+                                "rays":iris.footprint().taps.count,"scope":"configured_not_rendered",
+                                "correlated_projected_mattes":CompositeMaskGraph.usesSampledPupil(draft)] as Object
+                        }
                         if let settings = lens.stereo {
                             var stereo:Object = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
                                                  "convergence_m":settings.convergenceM,"layout":settings.layout.rawValue,
                                                  "swap_eyes":settings.swapEyes]
                             if lens.enabled, let graph = try? CompositeMaskGraph.plan(draft), graph.usesProjectedMattes {
-                                stereo["composite_matte_recipe"] = graph.usesGaussianMatte
-                                    ? "per_eye_sharp_alpha_then_plane_gaussian" : "per_eye_sharp_alpha"
+                                stereo["composite_matte_recipe"] = CompositeMaskGraph.usesSampledPupil(draft)
+                                    ? "per_eye_correlated_pupil_rays"
+                                    : (graph.usesGaussianMatte
+                                        ? "per_eye_sharp_alpha_then_plane_gaussian" : "per_eye_sharp_alpha")
                                 stereo["composite_sources"] = graph.order.count
                             }
                             scene["stereo"] = stereo
@@ -1222,6 +1259,7 @@ enum AnimationAgent {
                         "composite_sources":graph.order.count,"projected":graph.usesProjectedMattes,
                         "per_eye_projection":graph.usesProjectedMattes && draft.camera.multiplane?.stereo != nil,
                         "per_sample_projection":graph.usesProjectedMattes && draft.camera.exposure?.active == true,
+                        "per_pupil_projection":CompositeMaskGraph.usesSampledPupil(draft),
                         "gaussian_after_clip":graph.usesGaussianMatte && (pose.depthPlanes?.resolvedLens.aperture ?? 0) > 0,
                         "space":"matte_expression_not_pixel_coverage","items":rows]
             case "inspect_vector_pose":
@@ -1714,6 +1752,18 @@ enum AnimationAgent {
                 return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
+            case "inspect_master_picture":
+                guard Set(a.keys) == ["shot","candidate"], let shot = number(a["shot"],1...FilmMaster.maxCuts),
+                      let m = draft.filmMaster, let candidate = number(a["candidate"],0...m.sources.count),
+                      let row = StudioMasterPicture.Row(shot,in:draft),
+                      let frames = candidate == 0 ? (try? FilmMaster.sourceFrames(draft)) : m.sources[candidate-1].frames
+                else { return error("Choose an existing master cut and pre-staged source.") }
+                let c = row.cut
+                return ["ok":true,"shot":shot,"candidate":candidate,"candidate_frames":frames,
+                        "picture_source":c.pictureSource,"picture_start":c.pictureStart,
+                        "first":row.start,"count":c.count,"fps":draft.frameRate,
+                        "sound_source":c.source,"sound_start":c.start,"gain":c.gain,
+                        "lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
             case "inspect_master_timeline":
                 guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
                 let cuts = draft.filmMaster?.cuts ?? []
@@ -1722,8 +1772,12 @@ enum AnimationAgent {
                 var frame = cuts.prefix(start).reduce(0) { $0+$1.count }
                 var rows = [Object]()
                 for (i,c) in cuts.enumerated().dropFirst(start).prefix(5) {
-                    rows.append(["index":i,"at":frame,"source":c.source,"start":c.start,"count":c.count,
-                                 "gain":c.gain,"lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut])
+                    var row:Object = ["index":i,"at":frame,"source":c.source,"start":c.start,"count":c.count,
+                                      "gain":c.gain,"lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut]
+                    if c.pictureTake != nil {
+                        row["picture_source"] = c.pictureSource; row["picture_start"] = c.pictureStart
+                    }
+                    rows.append(row)
                     frame += c.count
                 }
                 return ["ok":true,"page":p,"total":cuts.count,"items":rows,"fps":draft.frameRate,
@@ -1779,7 +1833,7 @@ enum AnimationAgent {
                         "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioShotFraming.claims(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
@@ -1791,7 +1845,7 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioShotFraming.claims(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
@@ -1882,9 +1936,11 @@ enum AnimationAgent {
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
             guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit",
-                  !StudioShotFraming.claims(goal) || plan.actions.isEmpty, report.items.count < AnimationAgent.maximumEdits,
+                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal)) || plan.actions.isEmpty,
+                  report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
-                    (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil),
+                    (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil &&
+                     !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
                   let object = try? StudioDispatch.object(Data(raw.utf8)),
@@ -1895,12 +1951,20 @@ enum AnimationAgent {
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
+            if id == StudioMasterPicture.id {
+                guard let shot = Int(exactly:parsed.actions[0].from), let candidate = Int(exactly:parsed.actions[0].to),
+                      offered.contains("inspect_master_picture:\(shot):\(candidate)") else { return nil }
+            }
             if id == StudioShotFraming.id {
                 guard let shot = Int(exactly:parsed.actions[0].from),
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix) {
+            if goal.hasPrefix("有限光圈景深") {
+                guard let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                      exact.actions == parsed.actions, parsed.actions[0].shape == "pupil" else { return nil }
+                checked = parsed
+            } else if StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix) {
                 guard let literal = StudioWorkspace.literalRigPlan(goal), StudioBridge.allowed(literal),
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
@@ -2066,11 +2130,17 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
+            if id == StudioMasterPicture.id {
+                receipt["verify_with_inspect_master_picture"] = ["shot":Int(action.from),"candidate":Int(action.to)]
+            }
             if id == StudioShotFraming.id { receipt["verify_with_inspect_shot_camera"] = ["shot":Int(action.from)] }
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
+            if id == "depth_lens" && action.shape == "pupil" {
+                receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]
+            }
             if id == "shutter_set" {
                 if action.shape == "layer" {
                     receipt["verify_with_inspect_layer_pose"] = ["target":action.target,"time":at]
@@ -2187,7 +2257,7 @@ extension AppModel {
         let requiresRigApproval = prepared.scene.actions.contains {
             StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
         }
-        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ $0.preset == StudioShotFraming.id }) {
+        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id].contains($0.preset) }) {
             return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
         }
         // Explicit Agent goals authorize other reversible current-document

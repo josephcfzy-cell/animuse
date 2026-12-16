@@ -32,10 +32,24 @@ final class FilmMasterAcceptanceTests: XCTestCase {
         XCTAssertEqual(vm.project,draft)
         vm.undo(); XCTAssertEqual(vm.project,p)
         vm.redo(); XCTAssertEqual(vm.project,draft)
+        vm.plannerKind = .builtin
+        await vm.sendChat("母片换画面 镜1 源0 入70帧")
+        let take = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(take.initialTime,12/24.0)
+        XCTAssertEqual(vm.project,draft)
+        XCTAssertEqual(take.proposed.filmMaster?.cuts[0].pictureSource,0)
+        XCTAssertEqual(take.proposed.filmMaster?.cuts[0].source,1)
+        var onlyPicture = take.proposed
+        onlyPicture.filmMaster?.cuts[0].pictureTake = nil
+        XCTAssertEqual(onlyPicture,draft)
+        vm.finishStudioReview(take,apply:true)
+        let changedTake = vm.project
+        vm.undo(); XCTAssertEqual(vm.project,draft)
+        vm.redo(); XCTAssertEqual(vm.project,changedTake)
         let pack = root.appendingPathComponent("Master.animuse-pack")
         try ProjectPack.save(vm.project,audioURL:tone,to:pack)
         let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
-        XCTAssertEqual(reopened,draft)
+        XCTAssertEqual(reopened,changedTake)
         let movie = try await NativeFilmMaster.render(project:reopened,settings:.init(),directory:root) { _ in }
         XCTAssertEqual(movie.spec.frames,72); XCTAssertTrue(movie.spec.hasAudio)
         try await NativeBatchReel.verify(movie)
@@ -50,7 +64,7 @@ final class FilmMasterAcceptanceTests: XCTestCase {
         defer { if reader.status == .reading { reader.cancelReading() } }
         var index = 0
         while let sample = out.copyNextSampleBuffer() {
-            let expected = index < 24 ? 72 + index : index - 24
+            let expected = index < 24 ? 70 + index : index - 24
             let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
             guard CVPixelBufferLockBaseAddress(buffer,.readOnly) == kCVReturnSuccess else { throw Fixture.Failure.decoding }
             defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }

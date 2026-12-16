@@ -121,6 +121,64 @@ let beforeMix = try data("PreSplit.wav"), afterMix = try data("Mixed.wav")
 check(beforeMix == afterMix && beforeMix.count == 44 + 4*samples)
 reject { try FilmMasterMedia.mix(edit,pcm:pcm,to:url("Mixed.wav")) }
 reject { try FilmMasterMedia.mix(edit,pcm:[:],to:url("bad.wav")) }
+// Compare an alternate with different picture AND audio, but retain the
+// original source on the sound path, including both J/L boundary overlaps.
+let baseChecks = assertions
+var retake = again
+try retake.masterReplacePicture(at:0,source:2,start:17)
+var compare = retake; compare.filmMaster?.cuts[0].pictureTake = nil
+check(compare == again,"only picture override changed")
+let retakePlan = try plan(retake)
+check(retakePlan.spec == edit.spec && retakePlan.audioSources == [0,2])
+try FilmMasterMedia.mix(retakePlan,pcm:pcm,to:url("Retake.wav"))
+check(try data("Retake.wav") == afterMix,"full mix byte identical")
+for frame in 0..<75 {
+    let location = retake.filmMaster!.index(at:frame)!
+    if frame < 22 {
+        check(location.cut == 0 && location.source == 2 && location.frame == frame+17)
+        let view = try FilmMaster.picture(project:retake,frame:frame)
+        check(view.project == retakePlan.shots[2]?.picture && view.time == view.project.frameClock.seconds(frame+17))
+    } else {
+        let old = again.filmMaster!.index(at:frame)!
+        check(location.cut == old.cut && location.source == old.source && location.frame == old.frame)
+    }
+}
+var trimmed = retake
+try trimmed.masterTrim(at:0,start:5,count:21)
+check(trimmed.filmMaster?.cuts[0].pictureStart == 18)
+try trimmed.masterDuplicate(at:0,to:0)
+check(trimmed.filmMaster?.cuts[0] == trimmed.filmMaster?.cuts[1])
+var chopped = retake
+try chopped.masterSplit(at:0,offset:12)
+check(chopped.filmMaster?.cuts[1].pictureSource == 2 && chopped.filmMaster?.cuts[1].pictureStart == 29)
+let choppedPlan = try plan(chopped)
+try FilmMasterMedia.mix(choppedPlan,pcm:pcm,to:url("RetakeSplit.wav"))
+check(try data("RetakeSplit.wav") == afterMix,"overridden picture split preserved audio samples")
+var blocked = retake
+reject { try blocked.masterReplacePicture(at:0,source:2,start:62) }
+reject { try blocked.masterReplacePicture(at:0,source:2,start:Int.max) }
+reject { try blocked.masterReplacePicture(at:0,source:3,start:0) }
+reject { try blocked.masterReplacePicture(at:0,source:2,start:17) }
+reject { try blocked.masterTrim(at:0,start:52,count:10) }
+check(blocked == retake)
+try blocked.masterReplacePicture(at:0,source:0,start:4)
+check(blocked == again,"re-enter original picture address restores legacy EDL")
+var onlyAsPicture = host
+try FilmMasterMedia.add(green,to:&onlyAsPicture)
+try FilmMasterMedia.add(blue,to:&onlyAsPicture)
+try onlyAsPicture.masterInsert(source:0,start:4,count:22,at:0,scene:"岬角")
+try onlyAsPicture.masterReplacePicture(at:0,source:2,start:1)
+reject { try onlyAsPicture.masterDropSource(2) }
+reject { try FilmMasterMedia.add(data("short.animuse-pack"),to:&onlyAsPicture,replacing:2) }
+try onlyAsPicture.masterDropSource(1)
+check(onlyAsPicture.filmMaster?.cuts[0].pictureSource == 1 && onlyAsPicture.filmMaster?.cuts[0].source == 0)
+var corruptTake = retake
+corruptTake.filmMaster?.cuts[0].pictureTake?.offset = Int.max
+reject { _ = try ProjectFile.decode(JSONEncoder().encode(corruptTake)) }
+reject { _ = try FilmMaster.picture(project:retake,frame:75) }
+try ProjectPack.save(retake,audioURL:url("cue.wav"),to:url("Retake.animuse-pack"))
+check(try ProjectPack.load(data("Retake.animuse-pack")).0 == retake,"archive preserves both source addresses")
+print("PASS picture-only take: \(assertions-baseChecks) checks, J/L, original PCM, source retention, trim, split and pack")
 var bad = p; bad.filmMaster!.cuts[0].source = Int.min
 reject { _ = try ProjectFile.decode(JSONEncoder().encode(bad)) }
 bad = p; bad.fps = 30

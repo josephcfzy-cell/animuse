@@ -87,7 +87,9 @@ enum StudioInventory {
             let enabled = p.camera.multiplane?.enabled == true ? "" : "（当前景深层级停用）"
             result.append("立体相机\(enabled) · 基线 \(s.baselineMM) mm · 会聚 \(s.convergenceM) m · \(s.layout.title) · " + (s.swapEyes ? "交换眼序" : "正常眼序"))
             if enabled.isEmpty, let graph = try? CompositeMaskGraph.plan(p), graph.usesProjectedMattes {
-                let optics = graph.usesGaussianMatte ? "各眼先用清晰蒙版裁切，再按景深对接收平面做高斯模糊" : "各眼保持清晰"
+                let optics = CompositeMaskGraph.usesSampledPupil(p)
+                    ? "各眼对每条入瞳光线分别重算蒙版和接收图层"
+                    : (graph.usesGaussianMatte ? "各眼先用清晰蒙版裁切，再按景深对接收平面做高斯模糊" : "各眼保持清晰")
                 result.append("多平面组合成蒙版随左右眼分别求值；" + optics + "。普通画布和单眼导出仍用中心视图。")
             }
             let linked = p.layers.lazy.filter { $0.meshStage?.projectRadius != nil }.count

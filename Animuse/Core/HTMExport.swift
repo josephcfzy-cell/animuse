@@ -5,11 +5,12 @@ import Foundation
 /// vector sheets. SVG can project their paths into final pixel coordinates;
 /// the HTML CSS camera cannot project a shared composite inside a mask.
 enum ProjectedMatteOutput {
-    enum Format { case svg, web }
+    enum Format { case svg, web, pupilRaster }
     enum Problem: LocalizedError {
-        case webPinhole, webGaussianMatte, temporalRaster, vectorScope
+        case webPinhole, webGaussianMatte, temporalRaster, vectorScope, pupilRaster
         var errorDescription: String? {
             switch self {
+            case .pupilRaster: return "多平面组合蒙版的有限入瞳必须逐光线重算，SVG 和网页不能保留这个合成过程。请选择原生光栅图片或视频。"
             case .webPinhole: return "网页暂不支持三维透视下的组合成蒙版。可改用单眼原生图片或视频；纯矢量工程也可导出 SVG。"
             case .temporalRaster: return "多平面组合成蒙版与快门或颗粒需要离屏光栅合成。请选择位图或视频，不会改成单帧近似。"
             case .webGaussianMatte: return "网页暂不能保持多平面组合蒙版的高斯扩边。请用原生图片、视频或受支持的纯矢量 SVG。"
@@ -20,6 +21,7 @@ enum ProjectedMatteOutput {
 
     static func check(_ project:Project, plan:CompositeMaskGraph.Plan, format:Format) throws {
         guard plan.usesProjectedMattes else { return }
+        if format != .pupilRaster && CompositeMaskGraph.usesSampledPupil(project) { throw Problem.pupilRaster }
         if format == .web && project.camera.exposure?.active == true { throw Problem.temporalRaster }
         if format == .web && plan.usesGaussianMatte { throw Problem.webGaussianMatte }
         if format == .web && project.isPerspectiveCamera { throw Problem.webPinhole }

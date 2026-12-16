@@ -553,3 +553,93 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+enum ProjectedPupilFixture {
+    static let width = 128, height = 112
+    static let referenceDepths = [2.5,8.0,14.0]
+    static let rectangles = [
+        Rect(minX:12,minY:14,maxX:78,maxY:90),
+        Rect(minX:46,minY:36,maxX:118,maxY:108),
+        Rect(minX:20,minY:11,maxX:91,maxY:98)
+    ]
+    static let alpha = 0.8 * 0.7 * 0.9 * 0.85
+    static let goal = "有限光圈景深 焦距200mm 光圈1.3 感光面16mm 叶片3 角度27 宽高比1.65"
+
+    static func base(pinhole:Bool) throws -> Project {
+        var p = Project(name:"逐光圈组合成测试")
+        p.canvasWidth = Double(width); p.canvasHeight = Double(height)
+        p.transparentBackground = true; p.duration = 3.0/24; p.fps = 24
+        p.camera.multiplane = MultiplaneCamera(aperture:0,perspective:0,focus:Track(defaultValue:5))
+        if pinhole { p.camera.multiplane?.camera3D = Camera3D() }
+        let center = Vec2(Double(width)/2,Double(height)/2)
+        let labels = ["近处叶片","中间镂窗","远处红幕"]
+        p.layers = rectangles.enumerated().map { i,rect in
+            let z = referenceDepths[i]
+            let f = pinhole ? z/10 : 1
+            let lo = (Vec2(rect.minX,rect.minY)-center)*f+center
+            let hi = (Vec2(rect.maxX,rect.maxY)-center)*f+center
+            let box = Rect(minX:lo.x,minY:lo.y,maxX:hi.x,maxY:hi.y)
+            let art = VectorArt(shapes:[VectorShape(fillHex:i == 2 ? "#FF0000" : "#FFFFFF",commands:Shapes.rect(box))])
+            var l = Layer(name:labels[i],kind:.vector,order:i*2,art:art,bounds:art.bounds)
+            l.planeDistance = z
+            return l
+        }
+        let near = p.layers[0].id, middle = p.layers[1].id, receiver = p.layers[2].id
+        var invisible = p.layers[0]; invisible.id = UUID(); invisible.name = "透明遮罩层"
+        invisible.order = 1; invisible.anim.opacity.setKey(time:0,value:0,easing:.linear)
+        p.layers.append(invisible)
+        let a = try GroupCompositeEdit.create(name:"隐藏叶组",members:[near,invisible.id],in:&p)
+        try GroupCompositeEdit.apply(target:a,isolate:true,blend:.normal,opacity:0.8,at:0,in:&p)
+        let b = try GroupCompositeEdit.create(name:"两级窗蒙版",members:[a,middle],in:&p)
+        try GroupCompositeEdit.apply(target:b,isolate:true,blend:.normal,opacity:0.7,at:0,in:&p)
+        try GroupCompositeEdit.routeMask(target:b,policy:MemberMask(seed:.hide,
+            rules:[.init(child:a,role:.compositeAddHidden)]),in:&p)
+        p.layers[p.layerIndex(a)!].visible = false; p.layers[p.layerIndex(b)!].visible = false
+        p.layers[p.layerIndex(receiver)!].anim.opacity.setKey(time:0,value:0.85,easing:.linear)
+        try MaskStackEdit.apply(.set(target:receiver,entries:[.init(source:b,opacity:0.9,composited:true)]),in:&p)
+        try StereoEdit.set(baselineMM:380,convergenceM:7,layout:.pair,swapEyes:false).apply(to:&p)
+        return p
+    }
+
+    static func master(pinhole:Bool,blades:Int) throws -> Project {
+        var p = try base(pinhole:pinhole)
+        try PhotographicDepthEdit.setLens(focal:200,aperture:1.3,sensor:16,
+            iris:CineIris(blades:blades,angle:27,squeeze:1.65),in:&p)
+        try PhotographicDepthEdit.apply(.apertureKey(time:0,fNumber:1.3,ease:.linear),in:&p)
+        try PhotographicDepthEdit.apply(.apertureKey(time:2.0/24,fNumber:8,ease:.linear),in:&p)
+        return p
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testFinitePupilReprojectsEachDeepMatteInMetal() throws {
+        let w = ProjectedPupilFixture.width, h = ProjectedPupilFixture.height
+        let renderer = try XCTUnwrap(Renderer.make())
+        for pinhole in [false,true] {
+            let project = try ProjectedPupilFixture.master(pinhole:pinhole,blades:3)
+            let master = try ProjectFile.decode(JSONEncoder().encode(project))
+            XCTAssertEqual(master,project)
+            renderer.prepare(project:master,streamingShotAssets:true)
+            var first:[UInt8]?
+            for n in [0,2,1,0] {
+                let t = master.frameClock.seconds(n)
+                let l = try renderer.renderStereoBGRA(project:master.stereoView(.left),time:t,width:w,height:h)
+                let r = try renderer.renderStereoBGRA(project:master.stereoView(.right),time:t,width:w,height:h)
+                XCTAssertEqual(l.count,w*h*4); XCTAssertEqual(r.count,l.count)
+                XCTAssertNotEqual(l,r)
+                if n == 0 {
+                    if let first { XCTAssertEqual(first,l) }
+                    first = l
+                    let proxyTexture = try XCTUnwrap(renderer.renderOffscreen(
+                        project:master.stereoView(.left),time:t,width:w,height:h))
+                    let proxy = try XCTUnwrap(Renderer.readBytes(from:proxyTexture))
+                    let difference = stride(from:3,to:l.count,by:4).map { abs(Int(l[$0])-Int(proxy[$0])) }.max() ?? 0
+                    XCTAssertGreaterThan(difference,20,
+                        "post-clip proxy cannot stand in for correlated finite-pupil rays")
+                }
+            }
+        }
+    }
+}
+#endif

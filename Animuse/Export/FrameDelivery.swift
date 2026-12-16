@@ -117,6 +117,9 @@ struct FrameDeliveryRecipe: Hashable {
         if format != .svg {
             guard w * h <= 9_437_184 else { throw FrameDeliveryProblem.pixels }
             try FilmExposure.checkRenderSurface(in:project,width:w,height:h)
+            try ProjectedPupil.check(project,width:w,height:h)
+        } else if CompositeMaskGraph.usesSampledPupil(project) {
+            throw ProjectedMatteOutput.Problem.pupilRaster
         }
         let first: Int, last: Int
         if sequence {

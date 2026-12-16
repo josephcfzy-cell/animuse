@@ -31,7 +31,9 @@ struct PhotographicDepthControl: View {
                 if let saved { keyControls(saved) }
                 Text(blades < 0
                      ? "按镜头和对焦距离计算离焦圆，再用等方差高斯近似。"
-                     : "同距图层先合成，再按入瞳形状采样虚化。图示为采样位置，不改变画幅视角。计算量高于高斯。")
+                     : (!CompositeMaskGraph.sources(in:vm.project.layers).isEmpty
+                         ? "画布预览为裁切后虚化近似。原生光栅导出对每条入瞳光线重新合成蒙版，Web 和 SVG 不支持。"
+                         : "同距图层先合成，再按入瞳形状采样虚化。图示为采样位置，不改变画幅视角。计算量高于高斯。"))
                     .font(.footnote).foregroundStyle(.secondary)
                 if !errorMessage.isEmpty { Text(errorMessage).foregroundStyle(.orange) }
                 HStack {
@@ -126,8 +128,17 @@ struct PhotographicDepthControl: View {
         guard let a=number(f),let b=number(aperture),let c=number(sensor) else {
             errorMessage="请填入有效数字。";return
         }
-        commit([.lens(focalMM:a,fNumber:b,sensorMM:c),
-                blades < 0 ? .gaussian : .iris(blades:blades,angle:angle,squeeze:squeeze)])
+        if blades < 0 {
+            commit([.lens(focalMM:a,fNumber:b,sensorMM:c),.gaussian])
+        } else {
+            do {
+                var p = vm.project
+                try PhotographicDepthEdit.setLens(focal:a,aperture:b,sensor:c,
+                    iris:CineIris(blades:blades,angle:angle,squeeze:squeeze),in:&p)
+                if p != vm.project { vm.pause();vm.mutate(label:"摄影景深",coalesce:0) { $0=p } }
+                errorMessage = ""
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
     /// Lens calibration and pupil change either commit together or not at all.
     private func commit(_ edits:[PhotographicDepthEdit.Edit]) {

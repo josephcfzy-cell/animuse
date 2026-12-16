@@ -328,7 +328,10 @@ extension ReelWorker {
             }
         } else { p = try ProjectFile.decode(data) }
         let plan = try Media.Plan(project:p,currentAudio:current,scratch:scratch,settings:settings)
-        for shot in plan.shots.values { try StandaloneSVG.check(shot.picture) }
+        for n in Set(plan.master.cuts.map(\.pictureSource)) {
+            guard let shot = plan.shots[n] else { throw FilmMaster.Problem.source }
+            try StandaloneSVG.check(shot.picture)
+        }
         let spec = plan.spec, file = scratch.appendingPathComponent("film.mp4")
         let mix = scratch.appendingPathComponent("mix.wav")
         var rate = 0
@@ -356,10 +359,10 @@ extension ReelWorker {
                        "-framerate",spec.wireRate,"-i","pipe:0"] + tail) { handle in
             var cursor = 0
             for (index,c) in plan.master.cuts.enumerated() {
-                guard let shot = plan.shots[c.source] else { throw FilmMaster.Problem.source }
-                ReelRender.event(["event":"master_cut","index":index,"source":c.source,"frame":cursor,
-                                  "sourceFrame":c.start,"frames":c.count])
-                for f in c.start..<(c.start+c.count) {
+                guard let shot = plan.shots[c.pictureSource] else { throw FilmMaster.Problem.source }
+                ReelRender.event(["event":"master_cut","index":index,"source":c.pictureSource,"frame":cursor,
+                                  "sourceFrame":c.pictureStart,"frames":c.count])
+                for f in c.pictureStart..<(c.pictureStart+c.count) {
                     try Task.checkCancellation()
                     let pixels = try FilmExposureRenderer.render(project:shot.picture,time:spec.seconds(f),
                                                                  width:spec.width,height:spec.height,sample:SVGHost.pixels)

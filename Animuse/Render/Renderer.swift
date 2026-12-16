@@ -923,10 +923,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Serial export readback owns its scratch texture. Only copied bytes escape, so the
     /// next frame can reuse the allocation without mutating an earlier caller's texture.
     func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
-        if project.camera.exposure == nil {
-            return sampleBGRA(project: project, time: time, width: width, height: height)
-        }
         do {
+            if CompositeMaskGraph.usesSampledPupil(project) {
+                return try ProjectedPupil.render(project,time:time,width:width,height:height) { tap in
+                    try autoreleasepool {
+                        guard let pixels = self.sampleBGRA(project:project,time:time,width:width,height:height,pupil:tap)
+                        else { throw ExportError.renderFailed }
+                        return pixels
+                    }
+                }
+            }
+            if project.camera.exposure == nil {
+                return sampleBGRA(project: project, time: time, width: width, height: height)
+            }
             return try FilmExposureRenderer.render(project: project, time: time, width: width, height: height) { p, t, w, h in
                 try autoreleasepool {
                     guard let pixels = self.sampleBGRA(project: p, time: t, width: w, height: h) else {
@@ -935,6 +944,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     return pixels
                 }
             }
+        } catch let problem as ProjectedPupil.Problem {
+            setupError = "合成蒙版：" + problem.localizedDescription
+            return nil
         } catch let problem as CompositeMaskGraph.Problem {
             setupError = "合成蒙版：" + problem.localizedDescription
             return nil
@@ -945,7 +957,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     func renderStereoBGRA(project: Project, time: Double, width: Int, height: Int) throws -> [UInt8] {
-        try StereoMeshFrame.render(project:project,time:time,width:width,height:height) { p,t,w,h,meshes in
+        if CompositeMaskGraph.usesSampledPupil(project) {
+            return try ProjectedPupil.render(project,time:time,width:width,height:height) { tap in
+                try autoreleasepool {
+                    guard let pixels = self.sampleBGRA(project:project,time:time,width:width,height:height,pupil:tap)
+                    else { throw ExportError.renderFailed }
+                    return pixels
+                }
+            }
+        }
+        return try StereoMeshFrame.render(project:project,time:time,width:width,height:height) { p,t,w,h,meshes in
             try autoreleasepool {
                 let (pass,ids) = try meshes?.installing { plate in
                     try SequencePNG.encodeStraight(plate.rgba,width:plate.side,height:plate.side,color:.linearSRGB)
@@ -967,10 +988,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func sampleBGRA(project: Project, time: Double, width: Int, height: Int,
-                            meshTextures: Set<UUID> = []) -> [UInt8]? {
+                            meshTextures: Set<UUID> = [], pupil:Vec2? = nil) -> [UInt8]? {
         if readbackTexture?.width != width || readbackTexture?.height != height { readbackTexture = nil }
         guard let texture = renderOffscreen(project: project, time: time, width: width, height: height,
-                                            reusing: readbackTexture,meshTextures:meshTextures) else { return nil }
+                                            reusing: readbackTexture,meshTextures:meshTextures,pupil:pupil) else { return nil }
         readbackTexture = texture
         return Self.readBytes(from: texture)
     }
@@ -1044,11 +1065,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func renderOffscreen(project: Project, time: Double, width: Int, height: Int, reusing target: MTLTexture?,
-                                 meshTextures: Set<UUID> = []) -> MTLTexture? {
+                                 meshTextures: Set<UUID> = [], pupil:Vec2? = nil) -> MTLTexture? {
         guard width > 0, height > 0, project.canvasWidth > 0, project.canvasHeight > 0,
               pipeline != nil, sampler != nil else { return nil }
         if cache.lastRevision < 0 { prepare(project: project) }
-        let pose = Pose(project: project, time: time)
+        let pose:Pose
+        do {
+            pose = try pupil.map { try Pose.projectedPupil(project:project,time:time,tap:$0) } ??
+                Pose(project:project,time:time)
+        } catch {
+            setupError = "合成蒙版：" + error.localizedDescription
+            return nil
+        }
         if let window = shotTextureWindow {
             let active = window.active(in: pose)
             let expected = window.pinned.union(active.map(\.id))

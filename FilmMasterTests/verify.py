@@ -83,6 +83,33 @@ def prove(tool,root):
     other,_=invoke('presplit',source="BeforeSplit")
     base.check(base.hashes(other)==base.hashes(movie),'split changes decoded pictures')
     base.check(base.pcm(other,len(mix)//2)==decoded,'split changes decoded audio')
+    # This retake changes only the first cut's pictures (red -> blue),
+    # while the original red sound keeps its offset and J/L envelope.
+    retake,take_rows=invoke('retake',source='Retake')
+    base.check(base.timing(retake,75,29)==(w,h),'retake timing')
+    base.check([x['frame'] for x in take_rows[:-1]] == [0,22,31,41,59],'retake cut boundaries')
+    base.check([x['source'] for x in take_rows[:-1]] == [2,2,2,1,0],'retake picture sources')
+    base.check([x['sourceFrame'] for x in take_rows[:-1]] == [17,11,20,8,34],'retake picture frame address')
+    base.check(base.pcm(retake,len(mix)//2)==decoded,'retake changed one AAC sample')
+    base.check((root/'Retake.wav').read_bytes() == (root/'Mixed.wav').read_bytes(),'retake changed PCM file')
+    alternate=base.decode(retake,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    retake_error=[]
+    for frame_no in range(75):
+        index=frame_no*w*h*3
+        if frame_no < 22:
+            pixel=alternate[index:index+3]
+            base.check(pixel[2]>max(pixel[0],pixel[1])+45,'wrong alternate at '+str(frame_no))
+            row=alternate[index+(h//2)*w*3:index+(h//2+1)*w*3]
+            white=[j for j in range(w) if min(row[j*3:j*3+3])>210]
+            base.check(len(white)>6,('missing alternate frame stamp',frame_no))
+            retake_error.append(abs(sum(white)/len(white)+.5-(20+(w-40)*(17+frame_no)/63)))
+        else:
+            af,bf=alternate[index:index+w*h*3],bgra[index:index+w*h*3]
+            # Predictive coding can change a few LSBs after a content edit.
+            # Test decoded neighboring frames against the same presented clock.
+            errors=[abs(x-y) for x,y in zip(af,bf)]
+            base.check(sum(errors)/len(errors)<1.5,('changed neighboring shot',frame_no))
+    base.check(max(retake_error)<2.0,('alternate source frame',max(retake_error)))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -93,7 +120,9 @@ def prove(tool,root):
     result=dict(fps=29,frames=frame,pictureSize=[w,h],cutFrames=[0,22,31,41,59],
                 sourceStartFrames=[4,11,20,8,34],maxMarkerErrorPx=round(max(position),4),
                 stereoFrames=len(mix)//2,maxPCMSampleDelta=delta,AACCorrelation=[round(x,6) for x in corr],
-                splitPictureEqual=75,splitSamplesEqual=len(mix)//2,videoSHA256=base.sha(movie),
+                splitPictureEqual=75,splitSamplesEqual=len(mix)//2,retakePictureFrames=22,
+                retakeUnchangedNeighborFrames=53,retakeAudioSamplesEqual=len(mix)//2,
+                retakeMarkerErrorPx=round(max(retake_error),4),videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

@@ -13,6 +13,9 @@ extension StudioEditorial {
                 }.joined(separator:" "))
             }
             for (i,c) in m.cuts.prefix(4).enumerated() {
+                if c.pictureTake != nil {
+                    result.append("master_picture index=\(i) picture_source=\(c.pictureSource) picture_start=\(c.pictureStart)")
+                }
                 result.append("master_cut index=\(i) source=\(c.source) start=\(c.start) count=\(c.count) gain=\(c.gain) lead=\(c.lead) tail=\(c.tail) fade=\(c.fadeIn),\(c.fadeOut)")
             }
         }
@@ -79,6 +82,8 @@ extension StudioEditorial {
             }
             let next = cuts.count > offset+24 ? ["继续查看：检查母时间轴 镜\(offset+25)"] : []
             return ([p.masterSummary(start:offset)] + lines + next).joined(separator:"\n")
+        case "master_picture":
+            return StudioMasterPicture.Row(Int(a.target) ?? 0,in:p)?.text ?? "这个母片镜号不存在。未修改。"
         case "shot_camera":
             return StudioShotFraming.Shot(Int(a.target) ?? 0,in:p)?.report ?? "该镜头缺少独立的相机切点，或受其他通道控制。未修改。"
         case "master_frame":

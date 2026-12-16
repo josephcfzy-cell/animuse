@@ -4,36 +4,8 @@ import Foundation
 /// iOS and in animuse-reel. This layer has no dependency on AVFoundation.
 enum FilmMasterMedia {
     typealias Problem = FilmMaster.Problem
-    /// Embedded shots accept Animuse's stored, single-disk pack variant only.
-    /// Check the cumulative decoded size *before* invoking the common decoder.
-    /// Never follow a name from JSON to another file or nested project.
-    static func unpack(_ data: Data, in host: Project) throws -> (Project,Data?) {
-        guard data.startIndex == 0, (22...FilmMaster.byteLimit).contains(data.count) else { throw Problem.source }
-        let end = data.count - 22
-        guard ZipReader.u32(data,end) == 0x06054b50, ZipReader.u16(data,end+20) == 0 else { throw Problem.source }
-        let n = ZipReader.u16(data,end+10)
-        var pos = ZipReader.u32(data,end+16), remaining = data.count
-        guard (1...32).contains(n) else { throw Problem.source }
-        var names = Set<String>()
-        for _ in 0..<n {
-            guard pos + 46 <= end, ZipReader.u32(data,pos) == 0x02014b50,
-                  ZipReader.u16(data,pos+10) == 0 else { throw Problem.source }
-            let size = ZipReader.u32(data,pos+20), len = ZipReader.u16(data,pos+28)
-            guard size == ZipReader.u32(data,pos+24), size > 0, size <= remaining,
-                  pos+46+len <= end, let name = String(data:data[(pos+46)..<(pos+46+len)],encoding:.utf8),
-                  names.insert(name).inserted, name == "project.json" || name.hasPrefix("audio/") || name.hasPrefix("mixer/")
-            else { throw Problem.source }
-            remaining -= size
-            pos += 46 + len + ZipReader.u16(data,pos+30) + ZipReader.u16(data,pos+32)
-        }
-        guard pos == end else { throw Problem.source }
-        let (p,sound,name) = try ProjectPack.load(data)
-        guard p.filmMaster == nil else { throw Problem.nesting }
-        guard p.frameClock == host.frameClock, p.canvasWidth == host.canvasWidth, p.canvasHeight == host.canvasHeight else { throw Problem.format }
-        guard name == p.audio?.fileName, (sound == nil) == (p.audio == nil),
-              names.filter({ $0.hasPrefix("audio/") }).count == (p.audio == nil ? 0 : 1) else { throw Problem.source }
-        if let mix = p.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:p) { throw Problem.mix }
-        return (p,sound)
+    static func unpack(_ data:Data,in host:Project) throws -> (Project,Data?) {
+        try FilmMaster.unpack(data,in:host)
     }
 
     /// The only entry for newly selected sources. The model receives a numeric
@@ -75,7 +47,7 @@ enum FilmMasterMedia {
             try m.validate(in:project)
             let needsAudio = Set(m.cuts.lazy.filter { $0.gain > 0 && settings.includeAudio }.map(\.source))
             var inputs = [Int:Source]()
-            for id in Set(m.cuts.map(\.source)).sorted() {
+            for id in Set(m.cuts.map(\.pictureSource)).union(needsAudio).sorted() {
                 try Task.checkCancellation()
                 if id == 0 {
                     var live = project; live.filmMaster = nil

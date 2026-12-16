@@ -91,6 +91,8 @@ struct PreparedPlan {
             guidance = "请使用未绑定、无动画的独立 PNG，并检查每个角色的轮廓。无法完整拆分，原图未改动。"
         case "unknown character":
             guidance = "此角色没有对应的经典造型。请使用动画导演绘制或指定已有图层。"
+        case "bad master_picture":
+            guidance = "候选镜头和原镜头必须已存在、规格一致，并有足够画面帧数。请核对母时间轴镜号、源号、入点和片长；原片未修改。"
         case "bad shot_reframe":
             guidance = "需使用导演连续编号且有硬切保护的平面镜头；不支持跟拍、景深、智能驱动、受控或静音轨。请检查目标视窗未超出画布，倍率在 1–6 之间。"
         case "bad master_insert", "bad master_move", "bad master_move_scene", "bad master_trim", "bad master_audio", "bad master_scene", "bad master_remove", "bad master_split", "bad master_duplicate":

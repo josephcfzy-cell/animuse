@@ -66,7 +66,15 @@ struct StudioReview: Identifiable {
         return proposed
     }
 
+    var masterPictureRow: StudioMasterPicture.Row? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterPicture.id,
+              let shot = Int(exactly:a.from) else { return nil }
+        return StudioMasterPicture.Row(shot,in:proposed)
+    }
     var initialTime: Double {
+        if let row = masterPictureRow {
+            return proposed.frameClock.seconds(row.start+row.cut.count/2)
+        }
         if let a = report.items.last?.action, a.preset == StudioShotFraming.id, let n = Int(exactly:a.from),
            let shot = StudioShotFraming.Shot(n,in:proposed) {
             // Start on the changed end, not an unrelated playhead frame.

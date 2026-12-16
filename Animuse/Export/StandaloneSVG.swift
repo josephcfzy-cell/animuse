@@ -33,13 +33,23 @@ struct StandaloneSVG {
     private let projectedRasters: [UUID:ProjectedRaster]
 
     static func check(_ p: Project) throws {
+        try preflight(p,format:.svg)
+    }
+
+    /// Reference bitmap workers can use SVG as a PRIVATE sharp-ray drawing
+    /// command stream. A standalone SVG is not a finite-pupil deliverable.
+    static func checkRaster(_ p:Project) throws {
+        try preflight(p,format:.pupilRaster)
+    }
+
+    private static func preflight(_ p:Project,format:ProjectedMatteOutput.Format) throws {
         if p.isPerspectiveCamera {
             try p.camera.multiplane?.camera3D?.validate()
             guard !p.layers.contains(where:{ $0.art?.hasPointColors == true })
             else { throw PointColors.Problem.perspective }
         }
         let mattePlan = try CompositeMaskGraph.plan(p)
-        try ProjectedMatteOutput.check(p,plan:mattePlan,format:.svg)
+        try ProjectedMatteOutput.check(p,plan:mattePlan,format:format)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
         // Projection eligibility is evaluated on each *visible sampled* drawing.
         // Inactive switch children and unused assets must not block delivery.
@@ -77,6 +87,17 @@ struct StandaloneSVG {
 
     static func documentData(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
                              rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,margin:Double,minimumSigma:Double?) {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:rasterOverscan,bitmapSize:bitmapSize,pupil:nil)
+    }
+
+    static func rasterDocument(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
+                               bitmapSize:(Int,Int),pupil:Vec2?) throws -> (svg:Data,margin:Double,minimumSigma:Double?) {
+        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:true,bitmapSize:bitmapSize,pupil:pupil)
+    }
+
+    private static func documentData(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
+                                     rasterOverscan:Bool,bitmapSize:(Int,Int)?,pupil:Vec2?) throws
+        -> (svg:Data,margin:Double,minimumSigma:Double?) {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
         // Validate source/recipient scope before Pose can allocate instances.
@@ -84,9 +105,9 @@ struct StandaloneSVG {
         if mattePlan.usesProjectedMattes && p.camera.exposure?.active == true {
             throw ProjectedMatteOutput.Problem.temporalRaster
         }
-        try ProjectedMatteOutput.check(p,plan:mattePlan,format:.svg)
+        try ProjectedMatteOutput.check(p,plan:mattePlan,format:pupil == nil ? .svg : .pupilRaster)
         try CompositeMaskGraph.checkPortableParticleWork(mattePlan)
-        let pose = Pose(project: p, time: time)
+        let pose = try pupil.map { try Pose.projectedPupil(project:p,time:time,tap:$0) } ?? Pose(project:p,time:time)
         let z = max(0.01, pose.camera.zoom)
         let camera = AffineTransform.translation(Vec2(p.canvasWidth/2, p.canvasHeight/2))
             * AffineTransform.scale(z, z) * AffineTransform.translation(-pose.camera.center)

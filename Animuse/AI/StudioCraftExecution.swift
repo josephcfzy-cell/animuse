@@ -140,6 +140,11 @@ extension StudioCraft {
             case .lens:
                 guard a.target == "camera", (18...200).contains(a.from), (1.2...22).contains(a.to), (16...70).contains(a.value) else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value
+                if a.shape == "pupil" {
+                    guard let blades = Int(exactly:a.x), CineIris(blades:blades,angle:a.rotate,squeeze:a.y).valid
+                    else { return nil }
+                    c.shape = a.shape; c.x = a.x; c.rotate = a.rotate; c.y = a.y
+                } else if !a.shape.isEmpty { return nil }
             case .legacy:
                 guard a.target == "camera" else { return nil }
             case .subject,.removeSubject:
@@ -274,7 +279,13 @@ extension StudioCraft {
         do {
             switch self {
             case .lens:
-                try PhotographicDepthEdit.apply(.lens(focalMM:a.from,fNumber:a.to,sensorMM:a.value),in:&draft)
+                if a.shape == "pupil" {
+                    try PhotographicDepthEdit.setLens(focal:a.from,aperture:a.to,sensor:a.value,
+                        iris:CineIris(blades:Int(a.x),angle:a.rotate,squeeze:a.y),in:&draft)
+                    result = "有限光圈参数已保存；没有渲染"
+                } else {
+                    try PhotographicDepthEdit.apply(.lens(focalMM:a.from,fNumber:a.to,sensorMM:a.value),in:&draft)
+                }
             case .legacy:
                 try PhotographicDepthEdit.apply(.legacy,in:&draft)
             case .subject:

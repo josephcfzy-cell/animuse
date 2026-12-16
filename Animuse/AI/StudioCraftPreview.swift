@@ -30,7 +30,9 @@ extension StudioCraft {
         case .subject:
             return "\(result) · \(a.shape == "pan" ? "平移跟拍" : "自动构图") \(a.switchTo) · 留边 \(a.size) · 预判 \(a.x)s · 平滑 \(a.y)s · 过渡 \(a.value)"
         case .removeSubject: return "删除 \(result) 的跟拍设置；保留基础相机键"
-        case .lens: return "启用多平面 · \(a.from) mm · f/\(a.to) · 感光面宽 \(a.value) mm"
+        case .lens:
+            let finite = a.shape == "pupil" ? " · \(Int(a.x)) 叶 · \(a.rotate)° · 宽高比 \(a.y)" : ""
+            return "启用多平面 · \(a.from) mm · f/\(a.to) · 感光面宽 \(a.value) mm" + finite
         case .legacy: return "只清除物理镜头参数，保留当前多平面模式、焦点和图层距离"
         case .ripple: return result + " · 不会自动发布混音"
         case .addMesh: return "加入来自 \(a.switchTo) 的静态副本 · 共 \(result) 对象，共用深度 · 保留原图层"

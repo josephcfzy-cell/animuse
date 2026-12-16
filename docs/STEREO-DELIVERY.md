@@ -30,11 +30,11 @@
 2. 逐项审阅后，用「检查立体相机」查看设置。「打开立体输出」只打开本机面板，不会自动写文件。普通画布和单目导出保持中心视图。
 3. Agent 使用 `stereo_set` 和 `multiplane`（`shape: aperture`，0–36），`inspect_project(kind:scene)` 的 `stereo.composite_matte_recipe` 分别报告 `per_eye_sharp_alpha` 或 `per_eye_sharp_alpha_then_plane_gaussian`。另可用 `inspect_mask_stack` 核对来源、运算和场景的投影／景深配方。这是已配置的渲染方式，不代表每层都离焦或已经输出像素。
 
-不兼容的摄影景深、含文字的蒙版源组、组合粒子、像素外扩和真三维网格会被拒绝，原有图稿及镜头参数保持不变。立体交付在准备纹理和打开输出前检查首帧双眼各自的扩边预算；后续时刻按对应眼位、焦点和缩放复查，失败不发布半成品。参见[清晰双眼](../CompositedMaskTests/README.md#清晰双眼合成蒙版)和[双眼高斯复测](../ProjectedMatteTests/README.md)。
+摄影高斯、含文字的蒙版源组、组合粒子、像素外扩和真三维网格会被拒绝，原有图稿及镜头参数保持不变。立体交付在准备纹理和打开输出前检查首帧双眼各自的扩边预算；后续时刻按对应眼位、焦点和缩放复查，失败不发布半成品。参见[清晰双眼](../CompositedMaskTests/README.md#清晰双眼合成蒙版)和[双眼高斯复测](../ProjectedMatteTests/README.md)。
 
 **立体曝光**：也可一次发送 `景深强度设为24；立体相机 基线380 会聚9 独立 正常；摄影快门 360度 采样12 颗粒0 种子23 相位-0.375 三角；图层快门 前景蒙版 固定本帧`。用 Agent 时按原顺序复读每个相机参数，并核对实际锁定的图层，不接受只完成一部分。保存正文不等于导出；仍从「打开立体输出」确认格式、选区和保存位置。
 
-- 左、右眼各自重绘每次曝光的清晰蒙版，裁切接收平面后做传统高斯景深，并在每眼内部以预乘 Alpha、线性光积分。最后才适配制式和布局。画外仍纳入扩边；滚动快门按眼图像行采样，固定本帧只影响指定层自身。普通编辑窗保持清晰，单眼导出使用中心视图，透视摄影镜头的真实光瞳仍不支持深层组合蒙版。
+- 左、右眼各自重绘每次曝光的清晰蒙版，裁切接收平面后做传统高斯景深，并在每眼内部以预乘 Alpha、线性光积分。最后才适配制式和布局。画外仍纳入扩边；滚动快门按眼图像行采样，固定本帧只影响指定层自身。普通编辑窗保持清晰，单眼导出使用中心视图，有限入瞳不与活动快门共用，单独使用见下节。
 - 快门采样宽度按**项目帧钟**定义。PAL / NTSC 的每场中心采用**输出制式**的时刻，各场不复用相邻场的曝光；再按场序交织。颗粒用项目时钟与同一配方的确定性种子，两眼眼距为零时不会产生虚假视差。TIFF 清单的 `exposure` 记录实际配方、源时钟与积分发生的位置；MOV 像素已包含效果，不额外写入可编辑快门元数据。
 - 导出预算保留已完成的左眼和隔行时当前眼的第一场，右眼积分过程不保存多帧历史。蒙版面上限 192 MiB，立体曝光合计 416 MiB；分辨率不适配时在打开输出前拒绝，缩小尺寸后可重试。帧范围中个别射线不正确或取消时不发布半个归档。
 
@@ -71,3 +71,8 @@ bash Tools/StereoRender/build.sh ./animuse-stereo
 Swift 控制器在主机以 librsvg/Cairo 替换 Metal 读回；主机命令行继承[独立 SVG 的限制](FRAME-DELIVERY.md)，透视镜头支持纯色及可投影的渐变矢量路径和矢量蒙版；立体参考工具另外对已验证的工程镜头网格作逐像素逆投影，不支持任意位图或透视下的图层特效。独立图像复验解码 55 张 TIFF 和 53 个 MOV 帧，逐通道比对透明度及颜色，校准近、零、远和蒙版视差，检查两种隔行场序、左右交换、零眼距、打断清理和不覆盖。三维偏轴矩阵另有数值检验。另用 FFmpeg 逐样本核对控制器生成的有声 MOV，覆盖原始帧率、PAL、NTSC 跨段拼接、双声道次序、尾部静音和默认无声导出。实际 iOS Metal / ImageIO / AVFoundation 验收见 [StereoDeliveryAcceptanceTests](../NativeTests/StereoDeliveryAcceptanceTests.swift)。仍需设备测试不同颜色环境下的眼序、性能、交互、长序列内存与取消。不是任意多机位独立可编辑时间线，也不是多实体共享深度缓冲。
 
 参考：[Moho 14 工作区环绕](https://docs.google.com/document/d/1WINyn1cT3LscS1Z5a5E0II7JO34LzfFzPxhReDrzqLE/mobilebasic)、[Moho Pro 官方功能](https://moho.lostmarble.com/pages/features)、[Moho 13.5 官方立体渲染说明](https://lostmarble.com/manual/13.5/Moho%20Users%20Manual.pdf#page=402)、[Moho 官方工作区工具](https://www.lostmarble.com/moho/manual/workspace_tools.html)、[Apple QuickTime 视频样本](https://developer.apple.com/documentation/quicktime-file-format/video_sample_description)、[Google 立体布局标记](https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md)。
+
+
+## 有限入瞳与双眼嵌套蒙版
+
+先设置传统多平面与组合成蒙版，再在本机设置圆形／多边形有限光圈，或用[有限入瞳对话指令](MASK-STACK.md#有限入瞳离屏输出)。与传统高斯不同，每条光线都独立重建同一眼位的蒙版栈，远近平面的遮挡可随入瞳位置改变。左右眼共享焦面而非共享透明度，最后才合并布局。已配置的 Agent 配方标识为 `per_eye_correlated_pupil_rays`；确认设置并不触发渲染。活动快门和无有限入瞳的摄影高斯仍会被拒绝。导出预算为有界的逐眼离屏计算，不表示支持任意 4K 工作量。
