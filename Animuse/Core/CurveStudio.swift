@@ -1538,6 +1538,7 @@ enum CurveStudio {
         guard feet.count == 2,Set([root]+feet).count == 3 else { throw Problem.range }
         let selected = Set(feet)
         var joints = Set<UUID>(),handles = Set<UUID>()
+        var chains = [Set<UUID>](),ancestors = [Set<UUID>]()
         for id in feet {
             guard let tip = p.bone(id),let chain = tip.ikChain,chain.cuts.isEmpty,
                   let handleID = tip.ikTargetID,let handle = p.bone(handleID),
@@ -1552,10 +1553,15 @@ enum CurveStudio {
             var current = tip.parentID,seen:Set<UUID> = [tip.id]
             while let next = current,next != root,seen.insert(next).inserted { current = p.bone(next)?.parentID }
             guard current == root else { throw Problem.drivenHold }
+            chains.append(chainIDs)
+            ancestors.append(seen)
             guard !p.bones.contains(where:{ $0.id != id && ($0.ikHandles.contains(handleID) || $0.parentID == handleID) }),
                   !p.layers.contains(where:{ $0.boundBoneIDs.contains(handleID) }) else { throw Problem.drivenHold }
         }
-        guard p.bones.allSatisfy({ selected.contains($0.id) || ($0.ikTargetID == nil && $0.ikChain == nil) })
+        // Disjoint solved joints alone are insufficient: an IK leg
+        // must not be parented below a joint controlled by the other leg.
+        guard chains[0].isDisjoint(with:ancestors[1]),chains[1].isDisjoint(with:ancestors[0]),
+              p.bones.allSatisfy({ selected.contains($0.id) || ($0.ikTargetID == nil && $0.ikChain == nil) })
         else { throw Problem.drivenHold }
         try p.validateIKChains()
     }

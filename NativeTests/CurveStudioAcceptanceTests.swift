@@ -700,6 +700,20 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         let before = try CurveStudio.inspectPlantedTransition(root:root.id,feet:feet,first:1,last:8,cut:5,
             maxCrossing:6,maxVelocityDelta:100,contactTolerance:0.5,in:p)
         XCTAssertEqual(before.status,"outside_tolerance")
+        var moving = original
+        moving.bones[5].anim.x.keys = [
+            Keyframe(time:0,value:0,easing:.linear),Keyframe(time:8.0/24,value:8,easing:.linear)
+        ]
+        let movingOriginal = moving
+        let contactFailed = try CurveStudio.inspectPlantedTransition(root:root.id,feet:feet,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,contactTolerance:0.5,in:moving)
+        XCTAssertEqual(contactFailed.status,"contact_failed")
+        XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,maxShift:24,feet:feet,contactTolerance:0.5,in:&moving))
+        XCTAssertEqual(moving,movingOriginal)
+        XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,
+            maxCrossing:6,maxVelocityDelta:100,maxShift:24,feet:[l.id,l.id],contactTolerance:0.5,in:&p))
+        XCTAssertEqual(p,original)
         XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,
             maxCrossing:6,maxVelocityDelta:100,maxShift:24,in:&p))
         XCTAssertEqual(p,original)
