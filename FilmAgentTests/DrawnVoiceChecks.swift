@@ -290,6 +290,49 @@ extension FilmAgentTests {
             try ProjectFile.validate(fullProject)
             let fullRead = try ProjectFile.decode(JSONEncoder().encode(fullProject))
             check(fullRead == fullProject,"three-segment weighted actors survive project reopen")
+
+            // The real director action writer must use bones, not just
+            // install a dormant rig. Start with a fresh actor to exclude
+            // the manual terminal-edit test above.
+            var performance = Project(name:"Native director action")
+            performance.duration = 3; performance.fps = 24
+            let actorIndex = left ? 1 : 0
+            let performer = try DirectorStage.install(.drawing(full),name:"表演",index:actorIndex,original:Project(),into:&performance)
+            for (time,phase) in [(0.0,0.0),(0.5,0.5),(1.0,1.0)] {
+                DirectorStage.act(performer,"挥手",actorIndex,50,phase,time,&performance)
+            }
+            let arm = performance.layers[performer.joints["近臂"]!]
+            let armBones = arm.boundBoneIDs.compactMap { performance.bone($0) }
+            check(armBones.count == 3 && arm.anim.rotation.keys.isEmpty &&
+                  armBones.allSatisfy { $0.anim.rotation.keys.count == 3 },
+                  "director writes native shoulder, elbow and wrist keys, without duplicate layer rotation")
+            check(abs(armBones[0].anim.rotation.value(at:0.5))>30 &&
+                  abs(armBones[1].anim.rotation.value(at:0.5))>10 &&
+                  abs(armBones[2].anim.rotation.value(at:0.5))>5 &&
+                  armBones.allSatisfy { abs($0.anim.rotation.value(at:0))<1e-8 && abs($0.anim.rotation.value(at:1))<1e-8 },
+                  "wave articulates and returns to neutral")
+            let acting = Pose(project:performance,time:0.5)
+            guard let placement = acting.layerTransform[arm.id],
+                  let actualGrip = FilmPropFoley.Grip.layer(arm.id).point(in:performance,pose:acting) else {
+                throw DirectionFailure("missing native director hand contact")
+            }
+            check(actualGrip.distance(to:placement.apply(acting.boneTail(armBones[2])))<1e-8 &&
+                  actualGrip.distance(to:placement.apply(Vec2(arm.bounds.center.x,arm.bounds.maxY+22)))>10,
+                  "prop and catch audio use articulated hand, not obsolete bounds marker")
+            DirectorStage.act(performer,"蓄力",actorIndex,50,0.5,1.5,&performance)
+            let legLayer = performance.layers[performer.joints["远腿"]!]
+            let legBones = legLayer.boundBoneIDs.compactMap { performance.bone($0) }
+            check(legLayer.anim.rotation.keys.isEmpty && legBones.count == 3 &&
+                  abs(legBones[1].anim.rotation.value(at:1.5))>10 &&
+                  abs(legBones[2].anim.rotation.value(at:1.5))>5,
+                  "director crouch articulates knee and ankle")
+            DirectorStage.act(performer,"静候",actorIndex,50,0,2,&performance)
+            check((armBones+legBones).allSatisfy { id in
+                abs(performance.bone(id.id)!.anim.rotation.value(at:2))<1e-8
+            },"subsequent hold clears generated limb flex")
+            try ProjectFile.validate(performance)
+            let reopenedPerformance = try ProjectFile.decode(JSONEncoder().encode(performance))
+            check(reopenedPerformance == performance,"generated native action keys survive reopen")
             for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2],
                                 [40*sign,-100,55*sign,-20,55*sign,-20],
                                 [40*sign,-100,55*sign,-20,240*sign,0],

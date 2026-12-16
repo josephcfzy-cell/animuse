@@ -13,6 +13,9 @@ enum DirectorStage {
         var shadow:Int
         var reference:FilmReferenceRig.Motion? = nil
         var profileFacing:Double? = nil
+        // Only the newly constructed explicit limb chains. Do not adopt
+        // imported bones or alter legacy single-bone head/face tracks.
+        var drawnLimbs:[String:[Int]] = [:]
         var authoredFacing:Double? { reference?.facing ?? profileFacing }
     }
     static func vector(_ name:String,_ shapes:[VectorShape],_ order:Int) -> Layer {
@@ -348,11 +351,18 @@ enum DirectorStage {
                 p.layers[root].childIDs.append(layer.id)
                 p.layers.append(layer)
             }
-            if let bind { p.bones.append(contentsOf:bind.bones) }
+            var drawnLimbs:[String:[Int]] = [:]
+            if let bind {
+                let indices = Dictionary(uniqueKeysWithValues:bind.bones.enumerated().map { ($0.element.id,p.bones.count+$0.offset) })
+                for (label,ids) in bind.ids where ids.count > 1 {
+                    drawnLimbs[label] = ids.compactMap { indices[$0] }
+                }
+                p.bones.append(contentsOf:bind.bones)
+            }
             let facing:Double?
             if case .profile(_,let authored) = source { facing = authored }
             else { facing = nil }
-            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing)
+            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing,drawnLimbs:drawnLimbs)
         case .branch(let id):
             let count = p.layers.count
             let transfer = try LayerTransfer(id,from:original)
@@ -519,6 +529,7 @@ enum DirectorStage {
         }
         let armSwing = profileStep?.armSwing ?? cycle
         var lowest = -Double.infinity
+        var articulatedSupport:[Int] = []
         for (label,i) in rig.joints {
             let rotation:Double
             let leg = label == "近腿" || label == "远腿"
@@ -547,6 +558,37 @@ enum DirectorStage {
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
             default: continue
             }
+            if let chain = rig.drawnLimbs[label],chain.count >= 2 {
+                // All bones in the palette share the upper rotation, so
+                // writing it here replaces, rather than doubles, the old
+                // hinge transform. Lower and terminal channels articulate
+                // the existing action envelope, returning to neutral on holds.
+                let near = label == "近臂" || label == "近腿"
+                let flex:Double
+                if leg {
+                    let swing = run ? max(0,-sign*cos(phase))*min(1,16*u,16*(1-u)) : 0
+                    flex = side*(26*swing+18*crouch+(leap ? 32*hit : 0))
+                } else {
+                    let delivery = ["抛出","接住"].contains(action) && near
+                    let waveFlex = waving && near ? 24*gesture : 0
+                    let deliveryFlex = delivery ? 20*reach*reach*(3-2*reach) : 0
+                    let walkFlex = run && !(waving && near) ? 10*abs(armSwing) : 0
+                    let actionFlex = strike && near ? 12*prep : (leap ? 16*hit : 0)
+                    flex = -side*(waveFlex+deliveryFlex+walkFlex+actionFlex)
+                }
+                p.bones[chain[0]].anim.rotation.setKey(time:t,value:rotation,easing:.linear)
+                p.bones[chain[1]].anim.rotation.setKey(time:t,value:flex,easing:.linear)
+                if chain.count == 3 {
+                    // Counter some local bend to avoid a rigid continuation
+                    // of the shin/forearm; the wave adds a small wrist beat.
+                    let wrist = waving && near && !leg ? side*12*gesture*sin(6*Double.pi*u) : 0
+                    p.bones[chain[2]].anim.rotation.setKey(time:t,value:-0.5*flex+wrist,easing:.linear)
+                }
+                if p.layers[i].bounds.maxY >= -36 && (leg || label.hasSuffix("臂")) {
+                    articulatedSupport.append(i)
+                }
+                continue
+            }
             p.layers[i].anim.rotation.setKey(time:t,value:rotation,easing:.linear)
             // Solve support height in stage coordinates after each articulated pose.
             // Arms only count for a quadruped whose paw actually reaches the floor.
@@ -557,6 +599,22 @@ enum DirectorStage {
             let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad) + Vec2(0,lift)
             let scaled = Vec2(point.x*reflection*rig.scale*(1+0.05*crouch),point.y*sy)
             lowest = max(lowest,scaled.rotated(by:facing*lean*Angle.deg2rad).y)
+        }
+        if !articulatedSupport.isEmpty && jump < 1 {
+            // The old rigid bounds marker is no longer valid after flexion.
+            // Measure the native deformed vector contour, including the
+            // group scale/lean and authored layer lift, before leveling.
+            let pose = Pose(project:p,time:t)
+            let baselineY = p.layers[rig.base].anim.y.value(at:t)+pivot.y
+            for i in articulatedSupport {
+                let layer = p.layers[i]
+                if let ink = VectorPointPose(layer:layer,pose:pose) {
+                    let box = ink.canvas.bounds
+                    if !box.isEmpty,box.maxY.isFinite {
+                        lowest = max(lowest,box.maxY-baselineY)
+                    }
+                }
+            }
         }
         if let step = profileStep {
             let y = ground-pivot.y-restFloor*rig.scale+step.bodyRise
@@ -864,7 +922,7 @@ enum DirectorStage {
                         hold(&a.scaleX); hold(&a.scaleY); hold(&a.opacity)
                         p.layers[index].anim = a
                     }
-                    for index in rig.reference?.boneIndices ?? [] {
+                    for index in (rig.reference?.boneIndices ?? []) + rig.drawnLimbs.values.flatMap({ $0 }) {
                         hold(&p.bones[index].anim.rotation)
                     }
                 }
@@ -1105,8 +1163,11 @@ enum DirectorStage {
             hands.append(try rigs.enumerated().map { actor,rig in
                 if let arm = rig.joints["近臂"] {
                     let layer = p.layers[arm]
-                    if let transform = pose.layerTransform[layer.id] {
-                        return transform.apply(Vec2(layer.bounds.center.x,layer.bounds.maxY+22))
+                    if let point = FilmPropFoley.Grip.layer(layer.id).point(in:p,pose:pose) {
+                        return point
+                    }
+                    if rig.drawnLimbs["近臂"] != nil {
+                        throw DirectionFailure("无法读取原画演员的已绑定手部位置。")
                     }
                 }
                 if let arm = rig.reference?.arms.first {
@@ -1314,6 +1375,15 @@ enum FilmPropFoley {
             switch self {
             case .layer(let id):
                 guard let part = p.layer(id), pose.isVisible(part), let m = pose.layerTransform[id] else { return nil }
+                // A declared wrist/palm endpoint is in actor bind space.
+                // Apply the actual layer/group placement after bone FK.
+                // The same resolver is used for picture and catch Foley.
+                if part.boundBoneIDs.count >= 2,
+                   let id = part.boundBoneIDs.last,let bone = p.bone(id),
+                   bone.tags.contains("director:drawn-rig"),bone.tags.contains("director:part:近臂") {
+                    guard !pose.inactiveBoneIDs.contains(id),let world = pose.boneWorld[id] else { return nil }
+                    return m.apply(world.apply(Vec2(bone.length,0)))
+                }
                 return m.apply(Vec2(part.bounds.center.x,part.bounds.maxY+22))
             case .bone(let id):
                 guard let bone = p.bones.first(where: { $0.id == id }), let m = pose.boneWorld[id] else { return nil }
