@@ -722,6 +722,56 @@ extension StudioChatTests {
                   "Agent scene inspection preserves exact rational clock")
         }
         do {
+            var p = Project(name:"IK range audit")
+            try p.setFrameRate(numerator:24_000,denominator:1001)
+            let clock = p.frameClock
+            p.duration = clock.seconds(12)
+            let root = Bone(name:"RangeRoot",head:Vec2(100,100),length:60)
+            let handle = Bone(name:"RangeHandle",head:Vec2(190,125),isIKTarget:true)
+            let tip = Bone(name:"RangeTip",parentID:root.id,head:Vec2(60,0),length:60,ikTargetID:handle.id)
+            var moving = handle
+            moving.anim.x.setKey(time:0,value:0,easing:.linear)
+            moving.anim.x.setKey(time:clock.seconds(11),value:240,easing:.linear)
+            p.bones = [root,tip,moving]
+            var stage = AnimationAgent.Stage(project:p,goal:"检查 IK 误差",at:0)
+            let request = try call("inspect_ik_range",["target":"RangeTip","first_frame":2,"count":10,"tolerance_px":1.0])
+            let receipt = stage.read(request)
+            _ = try StudioToolSession.Exchange(call:request,output:receipt)
+            let errors = (2..<12).map { frame -> Double in
+                let pose = Pose(project:p,time:clock.seconds(frame))
+                return pose.boneTail(tip).distance(to:pose.boneHead(moving))
+            }
+            let outside = errors.filter { $0 > 1 }.count
+            check(receipt["ok"] as? Bool == true && receipt["fps_denominator"] as? Int == 1001 &&
+                  receipt["measured_count"] as? Int == 10 && receipt["outside_count"] as? Int == outside &&
+                  abs((receipt["peak_error_px"] as? Double ?? -1)-(errors.max() ?? 0))<1e-8 &&
+                  receipt["status"] as? String == (outside > 0 ? "outside_tolerance" : "within_tolerance"),
+                  "IK range uses actual native endpoint residuals and exact project clock")
+            check(!stage.observed && !stage.checkedAfterEdit && stage.draft == p,
+                  "IK diagnostic cannot verify an edit")
+            for args:[String:Any] in [
+                ["target":"RangeTip","first_frame":2,"count":11,"tolerance_px":1],
+                ["target":"RangeTip","first_frame":0,"count":1,"tolerance_px":0],
+                ["target":"RangeRoot","first_frame":0,"count":1,"tolerance_px":1],
+                ["target":"RangeTip","first_frame":true,"count":1,"tolerance_px":1],
+                ["target":"RangeTip","first_frame":0,"count":1,"tolerance_px":true]
+            ] {
+                check(stage.read(try call("inspect_ik_range",args))["ok"] as? Bool == false,
+                      "IK range rejects malformed or non-IK request")
+            }
+            var audit = AnimationAgent.Stage(project:p,goal:"只读检查：IK 误差",at:0)
+            check(AnimationAgent.inspectionNames.contains("inspect_ik_range") &&
+                  audit.read(request)["ok"] as? Bool == true && audit.draft == p,
+                  "IK range is available in read-only audit")
+            var absent = p
+            absent.bones.removeAll { $0.id == handle.id }
+            var missingStage = AnimationAgent.Stage(project:absent,goal:"检查 IK",at:0)
+            let missing = missingStage.read(request)
+            check(missing["status"] as? String == "insufficient_evidence" &&
+                  missing["missing_count"] as? Int == 10 && missing["missing_runs"] as? [[Int]] == [[2,11]],
+                  "missing IK handle cannot count as a passing sample")
+        }
+        do {
             var cameraProject = Project(name:"Camera motion audit")
             try cameraProject.setFrameRate(numerator:24_000,denominator:1001)
             let clock = cameraProject.frameClock

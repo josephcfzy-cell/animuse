@@ -870,6 +870,8 @@ enum AnimationAgent {
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"],"x":["type":"number"],"y":["type":"number"]]),
         schema("inspect_liquid","Inspect one liquid painter block at absolute clip time, chosen by any source shape index in that block. Reports sampled radius and actual resolved local vector bounds; not final pixels or skinned geometry.",
                ["target":["type":"string"],"time":["type":"number"],"shape":["type":"integer"]]),
+        schema("inspect_ik_range","Check an exact IK tip's native evaluated endpoint against its weighted world-space goal over 1–120 existing consecutive frames. Supply a positive stage-unit tolerance. Reports peak residual, inclusive violation and missing frame runs, and FK/IK influence range. Diagnostic only, not edit or pixel verification.",
+               ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
@@ -1814,7 +1816,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -3004,6 +3006,67 @@ enum AnimationAgent {
                         "resolved_commands":contours.reduce(0){ $0+$1.commands.count },
                         "bounds":[bounds.minX,bounds.minY,bounds.maxX,bounds.maxY],
                         "space":"authored_local_before_skinning"]
+            case "inspect_ik_range":
+                let clock = draft.frameClock
+                guard Set(a.keys) == ["target","first_frame","count","tolerance_px"],
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),bone.ikTargetID != nil,
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let total = clock.count(seconds:draft.duration),total > 0,
+                      let first = number(a["first_frame"],0...(total-1)),
+                      let count = number(a["count"],1...120),count <= total-first,
+                      let raw = a["tolerance_px"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let tolerance = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      tolerance.isFinite,tolerance > 0 else {
+                    return error("Specify a unique IK tip, an existing 1–120 frame window and a positive finite tolerance.")
+                }
+                var missing = [Int](),violations = [Int](),partial = 0
+                var peak:Double?,peakFrame:Int?,sum = 0.0
+                var minInfluence:Double?,maxInfluence:Double?
+                for frame in first..<(first+count) {
+                    if Task.isCancelled { return error("IK inspection cancelled.") }
+                    let time = clock.seconds(frame),pose = Pose(project:draft,time:time)
+                    let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+                    let influence = evaluated.ikChain?.influence.value(at:time) ?? 1
+                    guard influence.isFinite,(0...1).contains(influence),
+                          !pose.inactiveBoneIDs.contains(bone.id),pose.boneWorld[bone.id] != nil,
+                          let goal = evaluated.ikGoal(at:time,resolve:{ id in
+                              pose.inactiveBoneIDs.contains(id) ? nil : pose.boneWorld[id]?.apply(.zero)
+                          }) else { missing.append(frame); continue }
+                    let residual = pose.boneTail(evaluated).distance(to:goal)
+                    guard residual.isFinite,(sum+residual).isFinite else { missing.append(frame); continue }
+                    sum += residual
+                    minInfluence = min(minInfluence ?? influence,influence)
+                    maxInfluence = max(maxInfluence ?? influence,influence)
+                    if influence < 1 { partial += 1 }
+                    if peak.map({ residual > $0 }) ?? true { peak = residual; peakFrame = frame }
+                    if residual > tolerance { violations.append(frame) }
+                }
+                // Inclusive, absolute frame runs. Never hide violations behind
+                // a truncated page or treat inactive rig frames as a pass.
+                func runs(_ frames:[Int]) -> [[Int]] {
+                    var result = [[Int]]()
+                    for frame in frames {
+                        if let last = result.indices.last,result[last][1]+1 == frame {
+                            result[last][1] = frame
+                        } else { result.append([frame,frame]) }
+                    }
+                    return result
+                }
+                let measured = count-missing.count
+                var output:Object = ["ok":true,"tip":bone.id.uuidString,"first_frame":first,"count":count,
+                    "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                    "tolerance_px":tolerance,"measured_count":measured,"missing_count":missing.count,
+                    "outside_count":violations.count,"outside_runs":runs(violations),"missing_runs":runs(missing),
+                    "partial_influence_frames":partial,
+                    "status":!violations.isEmpty ? "outside_tolerance" : missing.isEmpty ? "within_tolerance" : "insufficient_evidence",
+                    "scope":"evaluated_ik_endpoint_to_weighted_goal","pixel_verified":false]
+                if let peak,let peakFrame,let minInfluence,let maxInfluence {
+                    output["peak_error_px"] = peak; output["peak_frame"] = peakFrame
+                    output["mean_error_px"] = sum/Double(measured)
+                    output["min_influence"] = minInfluence; output["max_influence"] = maxInfluence
+                }
+                return output
             case "inspect_ik":
                 guard Set(a.keys) == Set(["target","time","page"]),let p = page(a),
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
