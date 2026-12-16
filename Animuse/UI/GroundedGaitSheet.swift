@@ -189,6 +189,14 @@ struct GroundedGaitSheet: View {
             LabeledContent("已验证", value: "\(r.frames) 帧 · \(r.keys) 个新键")
             LabeledContent("双支撑 / 腾空", value: "\(r.doubleSupport) / \(r.airborne) 帧")
             LabeledContent("最大踝点误差", value: String(format: "%.5f px", r.maxError))
+            LabeledContent("支撑帧间中点抽检",value:"\(r.midpointChecks) 脚次 · 缺失 \(r.midpointMissing)")
+            if r.midpointChecks > 0 {
+                LabeledContent("最大踝/趾漂移",value:String(format:"%.4f px",r.maxMidpointDrift))
+                if let f = r.worstMidpointAfterFrame {
+                    LabeledContent("最大漂移位置",value:"F\(f)+0.5")
+                }
+                LabeledContent("最大脚骨角误差",value:String(format:"%.4f°",r.maxMidpointFootAngle))
+            }
             if draft.spec.autoReach {
                 LabeledContent("自动调胯",value:String(format:"%d 帧 · %.3f px",r.adjustedFrames,r.maxRootAdjustment))
             }
@@ -204,7 +212,7 @@ struct GroundedGaitSheet: View {
             }.accessibilityIdentifier("gait.commit")
             Button("返回修改", role: .cancel) { review = nil }
         } footer: {
-            Text("已核对骨骼坐标。自绘鞋底、蒙版、图层动画与摄影机仍需在画布复查。")
+            Text("已核对整数帧骨骼坐标，并抽检同一脚印相邻帧的中点；不是连续零滑步证明。自绘鞋底、蒙版、图层动画与摄影机仍需在画布复查。")
         }
         Section("着地帧 · 世界脚印") {
             ForEach(r.contacts.indices, id: \.self) { i in

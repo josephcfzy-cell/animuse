@@ -67,6 +67,27 @@ for f in 0...48 {
         expect(abs(pose.boneHead(other).y - 157) < 1e-8)
     }
 }
+// Independent midpoint oracle on the reopened authored tracks. Contacts
+// are grouped by exact world marks; each adjacent pair counts once per foot.
+var checkedMidpoints = 0, peakDrift = 0.0, peakYaw = 0.0
+for contact in preview.report.contacts where contact.last > contact.first {
+    let foot = reopened.bone(contact.near ? nearFoot : farFoot)!
+    let shin = reopened.bone(contact.near ? near : far)!
+    for f in contact.first..<contact.last {
+        let time = (reopened.frameClock.seconds(f)+reopened.frameClock.seconds(f+1))/2
+        let pose = Pose(project:reopened,time:time)
+        let ankle = pose.boneTail(shin).distance(to:contact.position)
+        let head = pose.boneHead(foot).distance(to:contact.position)
+        let toe = pose.boneTail(foot).distance(to:contact.position+Vec2(20,0))
+        peakDrift = max(peakDrift,ankle,head,toe)
+        peakYaw = max(peakYaw,abs(Angle.difference(pose.boneWorldAngle(foot),0))*Angle.rad2deg)
+        checkedMidpoints += 1
+    }
+}
+expect(checkedMidpoints > 0 && preview.report.midpointChecks == checkedMidpoints && preview.report.midpointMissing == 0)
+expect(abs(preview.report.maxMidpointDrift-peakDrift)<1e-8 && peakDrift > 1e-8,"midpoint detects actual FK interpolation drift")
+expect(abs(preview.report.maxMidpointFootAngle-peakYaw)<1e-8)
+expect(preview.report.worstMidpointAfterFrame.map { (0..<48).contains($0) } == true)
 try save(reopened, "Sole-Probe")
 
 // Swapped lead and easing share the same phase for feet, arms and root.
@@ -129,7 +150,8 @@ if let action = StudioPhrases.plan(reachCommand)?.actions.first {
     expect(StudioPerformance.gait.requiresExactRequest(action))
     var viaAgent = original
     let receipt = StudioPerformance.gait.apply(action,at:0,in:&viaAgent)
-    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("自动调胯"))
+    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("自动调胯") &&
+           receipt.status.contains("支撑帧间中点抽检"))
     expect(viaAgent != original)
 } else { expect(false,"exact auto-reach command missing") }
 var harbor = HarborRun()

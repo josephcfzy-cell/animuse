@@ -152,7 +152,10 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                     "\n抬脚 \(a.size) · 起伏 \(a.moveY) · 重叠 \(a.moveX) · 摆臂 \(a.rotate)° · 小腿/脚/臂（近、远）：\(a.switchTo)" +
                     "\n起步支撑 " + (["farLead","farLeadEase"].contains(a.hint) ? "远脚" : "近脚") + " · " + (["easeTravel","farLeadEase"].contains(a.hint) ? "缓起缓停" : "匀速") +
                     "\n写入 \(report.keys) 个键 · 双支撑 \(report.doubleSupport) 帧 · 腾空 \(report.airborne) 帧" +
-                    (a.shape == "autoReach" ? "\n自动调胯 \(report.adjustedFrames) 帧 · 最大 Y 修正 \(String(format:"%.3f",report.maxRootAdjustment)) px" : "")
+                    (a.shape == "autoReach" ? "\n自动调胯 \(report.adjustedFrames) 帧 · 最大 Y 修正 \(String(format:"%.3f",report.maxRootAdjustment)) px" : "") +
+                    "\n支撑帧间中点抽检 \(report.midpointChecks) 脚次 · 缺失 \(report.midpointMissing) · 最大踝/趾漂移 \(String(format:"%.4f",report.maxMidpointDrift)) px" +
+                    (report.worstMidpointAfterFrame.map { " @F\($0)+0.5" } ?? "") +
+                    " · 最大脚骨角误差 \(String(format:"%.4f",report.maxMidpointFootAngle))°"
             case .outline:
                 guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
                 let width = a.shape == "color" ? nil : a.size

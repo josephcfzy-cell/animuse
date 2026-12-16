@@ -47,6 +47,14 @@ struct GroundedGaitReport {
     var maxError = 0.0
     var adjustedFrames = 0
     var maxRootAdjustment = 0.0
+    // Midpoints of intervals with the same planted mark at both ends.
+    // Separate from exact integer-frame acceptance and never a claim
+    // of continuous zero sliding between all samples.
+    var midpointChecks = 0
+    var midpointMissing = 0
+    var maxMidpointDrift = 0.0
+    var maxMidpointFootAngle = 0.0
+    var worstMidpointAfterFrame: Int?
     struct Contact {
         let near: Bool
         let position: Vec2
@@ -435,6 +443,53 @@ private struct ProfileStride {
             report.frames += 1
         }
         if spec.overlap < 0 && report.airborne == 0 { throw Problem.flight }
+        // Linear FK angle interpolation is not linear in world space.
+        // Inspect the actual baked Pose at the middle of every sustained
+        // support interval, not another analytic goal or another bake.
+        // At most one additional pose per original output interval.
+        for index in 0..<(samples.count-1) {
+            try Task.checkCancellation()
+            let frame = spec.first+index
+            let candidates = legs.indices.filter { j in
+                let a = samples[index].1[j], b = samples[index+1].1[j]
+                return a.planted && b.planted && a.ankle.distance(to:b.ankle)<1e-6
+            }
+            guard !candidates.isEmpty else { continue }
+            let t = (clock.seconds(frame)+clock.seconds(frame+1))/2
+            let pose = Pose(project:stage,time:t)
+            for j in candidates {
+                let leg = legs[j], target = samples[index].1[j]
+                guard pose.boneWorld[leg.shin.id] != nil else {
+                    report.midpointMissing += 1; continue
+                }
+                let ankle = pose.boneTail(leg.shin).distance(to:target.ankle)
+                var drift = ankle, yawError = 0.0
+                if let foot = leg.foot {
+                    guard let world = pose.boneWorld[foot.id], let rest = pose.boneRest[foot.id],
+                          let base = initial.boneWorld[foot.id] else {
+                        report.midpointMissing += 1; continue
+                    }
+                    let mirror = base.a*base.d-base.b*base.c < 0
+                    guard mirror == (world.a*world.d-world.b*world.c < 0) else {
+                        report.midpointMissing += 1; continue
+                    }
+                    let yaw = mirror ? .pi-rest.rotation : rest.rotation
+                    yawError = abs(Angle.difference(world.rotation,yaw))*Angle.rad2deg
+                    let expectedToe = target.ankle+Vec2(cos(yaw),sin(yaw))*(foot.length*base.scaleX)
+                    drift = max(drift,pose.boneHead(foot).distance(to:target.ankle),
+                                pose.boneTail(foot).distance(to:expectedToe))
+                }
+                guard drift.isFinite, yawError.isFinite else {
+                    report.midpointMissing += 1; continue
+                }
+                report.midpointChecks += 1
+                if drift > report.maxMidpointDrift {
+                    report.maxMidpointDrift = drift
+                    report.worstMidpointAfterFrame = frame
+                }
+                report.maxMidpointFootAngle = max(report.maxMidpointFootAngle,yawError)
+            }
+        }
         var result = p
         result.bones = stage.bones
         try ProjectFile.validate(result)
