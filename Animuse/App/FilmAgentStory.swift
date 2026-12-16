@@ -663,6 +663,7 @@ enum FilmAgentStory {
             for (j,shapes) in mouths.enumerated() {
                 var cel = DirectorStage.vector(name + " · " + labels[j],shapes,mouth.order)
                 cel.parentID = mouth.id
+                DirectorStage.inheritDrawnHeadBinding(head,into:&cel,in:p)
                 mouth.childIDs.append(cel.id)
                 p.layers.append(cel)
             }
@@ -1625,6 +1626,8 @@ enum FilmAgentStory {
             space.minY = lower
             eye.tags.append("film-eyes"); brow.tags.append("film-brow")
             eye.parentID = parent; brow.parentID = parent
+            DirectorStage.inheritDrawnHeadBinding(p.layers[h],into:&eye,in:p)
+            DirectorStage.inheritDrawnHeadBinding(p.layers[h],into:&brow,in:p)
             for (k,cut) in cuts.enumerated() {
                 try Task.checkCancellation()
                 let first = cut.lowerBound, last = cut.upperBound-1

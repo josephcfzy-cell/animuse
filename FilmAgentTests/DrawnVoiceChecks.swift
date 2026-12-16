@@ -141,6 +141,45 @@ extension FilmAgentTests {
             let valid = try ordinary.parts()
             check(valid.allSatisfy { $0.art.bounds.contains($0.pivot) },
                   "cloud artwork pivots lie inside each corresponding parsed part")
+            var probe = Project(name:"Drawn native binding")
+            probe.duration = 2; probe.fps = 24
+            let rig = try DirectorStage.install(.drawing(valid),name:"角色",index:0,original:Project(),into:&probe)
+            let second = try DirectorStage.install(.drawing(valid),name:"角色",index:1,original:Project(),into:&probe)
+            check(probe.bones.count == valid.count*2 &&
+                  Set(probe.bones.map(\.name)).count == probe.bones.count,"distinct named bone graphs")
+            let roots = probe.bones.filter { $0.tags.contains("director:drawn-root") }
+            check(roots.count == 2 && roots.allSatisfy { $0.parentID == nil },"one native root per actor")
+            let pose = Pose(project:probe,time:0)
+            var firstIDs = Set<UUID>(), secondIDs = Set<UUID>()
+            for part in valid {
+                let a = probe.layers[rig.joints[part.joint]!], b = probe.layers[second.joints[part.joint]!]
+                guard a.boundBoneIDs.count == 1,b.boundBoneIDs.count == 1,
+                      let aid = a.boundBoneIDs.first,let bid = b.boundBoneIDs.first,
+                      let bone = probe.bone(aid) else { throw DirectionFailure("missing native part binding") }
+                firstIDs.insert(aid); secondIDs.insert(bid)
+                check(a.art == part.art && a.pivot == part.pivot && a.bindingMode == .rigid &&
+                      pose.restHead(bone).distance(to:part.pivot)<1e-7,
+                      "native binding preserves original contours and exact attachment pivot")
+                for point in [part.pivot,part.art.bounds.center] {
+                    check(pose.skinMatrix(forBone:aid).apply(point).distance(to:point)<1e-7,
+                          "unposed bone never changes generated pixels")
+                }
+            }
+            check(firstIDs.isDisjoint(with:secondIDs),"no shared native actor bones")
+            let headLayer = probe.layers[rig.joints["头"]!]
+            let headID = headLayer.boundBoneIDs[0]
+            let headIndex = probe.boneIndex(headID)!
+            probe.bones[headIndex].anim.rotation.setKey(time:1,value:25,easing:.linear)
+            let edited = Pose(project:probe,time:1)
+            let pivot = headLayer.pivot, point = pivot+Vec2(20,0)
+            check(edited.skinMatrix(forBone:headID).apply(pivot).distance(to:pivot)<1e-7 &&
+                  edited.skinMatrix(forBone:headID).apply(point).distance(to:pivot+Vec2(20,0).rotated(by:25*Angle.deg2rad))<1e-7,
+                  "native head bone rotates around supplied pivot")
+            check(secondIDs.allSatisfy { edited.skinMatrix(forBone:$0).apply(point).distance(to:point)<1e-7 },
+                  "editing one actor cannot deform the other")
+            try ProjectFile.validate(probe)
+            let reopenedRig = try ProjectFile.decode(JSONEncoder().encode(probe))
+            check(reopenedRig == probe,"native cutout rig reopens")
             check((try? JSONDecoder().decode(Drawing.self,from:data).checked()) != nil,
                   "speaking profile retains its valid pivots and mouths")
             guard var json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -213,6 +252,12 @@ extension FilmAgentTests {
             let original = try JSONDecoder().decode(Drawing.self,from:Fixture.drawing(left:i==1)).checked()
             let face = p.layers.first { $0.name == name+" · 面部" }!
             let parts = face.childIDs.compactMap { p.layer($0) }
+            if let head = parts.first,let id = head.boundBoneIDs.first,let mouth = parts.last {
+                let ink = Array(parts.prefix(3))+mouth.childIDs.compactMap { p.layer($0) }
+                check(ink.allSatisfy { $0.boundBoneIDs == [id] && $0.bindingMode == .rigid } &&
+                      p.bone(id)?.tags.contains("director:part:头") == true,
+                      "head, eyes, brows and every mouth exposure share the same native head bone")
+            } else { check(false,"drawn speaking actor lost native head binding") }
             check(parts.count == 4 && parts.map(\.name) == ["头","眼神","眉毛","口型"].map { name+" · "+$0 } &&
                   parts.prefix(3).compactMap(\.art).flatMap(\.shapes) == original.parts.first { $0.joint == "头" }!.art.shapes,
                   "exact eye, glint, brow and remaining head ink, in original paint order")

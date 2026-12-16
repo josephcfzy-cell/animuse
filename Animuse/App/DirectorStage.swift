@@ -216,7 +216,73 @@ enum DirectorStage {
         }
     }
 
+    /// Build the native bind graph from the provider's validated attachment
+    /// pivots, rather than reclassifying a named part from its bounding box.
+    /// Bone tails are editor handles (not inferred elbows/knees). All
+    /// matrices are identity in bind pose, so legacy director layer tracks
+    /// and rendering remain unchanged until a user edits a bone.
+    private struct DrawingBind {
+        let bones: [Bone]
+        let ids: [String:UUID]
+    }
+    private static func drawingBind(_ parts:[DirectorPart],name:String,index:Int,project p:Project) throws -> DrawingBind {
+        let labels = Set(parts.map(\.joint))
+        guard labels.count == parts.count, (4...9).contains(parts.count),
+              let torso = parts.first(where:{ $0.joint == "躯干" }), labels.contains("头"),
+              p.bones.count <= 8192-parts.count,
+              parts.allSatisfy({ !$0.art.isEmpty && !$0.art.bounds.isEmpty && $0.art.bounds.contains($0.pivot) &&
+                  $0.pivot.x.isFinite && $0.pivot.y.isFinite }) else {
+            throw DirectionFailure("原画部件或轴点不完整，不能建立原生绑定。")
+        }
+        var names = Set(p.bones.map(\.name))
+        func unique(_ label:String) -> String {
+            let base = name+" · 骨骼 · "+label
+            if names.insert(base).inserted { return base }
+            var n = 2
+            while !names.insert(base+" #"+String(n)).inserted { n += 1 }
+            return base+" #"+String(n)
+        }
+        let tag = "director:drawn-rig"
+        // Root orientation is zero so attachment coordinates are exactly
+        // relative to the declared torso pivot, not an estimated anatomy.
+        let root = Bone(name:unique("躯干"),head:torso.pivot,
+                        length:max(1,torso.art.bounds.height*0.4),
+                        tags:[tag,"director:drawn-root","director:actor:\(index)"])
+        var bones = [root], ids = ["躯干":root.id]
+        for part in parts where part.joint != "躯干" {
+            let b = part.art.bounds
+            var axis = b.center-part.pivot
+            if axis.length < 1 {
+                // A central pivot has no reliable distal landmark. Use
+                // only an editor handle along the longest bounds axis.
+                axis = b.height >= b.width ? Vec2(0,b.height*0.5) : Vec2(b.width*0.5,0)
+            }
+            let bone = Bone(name:unique(part.joint),parentID:root.id,
+                            head:part.pivot-root.head,length:max(1,axis.length),
+                            restAngle:axis.angle*Angle.rad2deg,
+                            tags:[tag,"director:actor:\(index)","director:part:"+part.joint])
+            bones.append(bone); ids[part.joint] = bone.id
+        }
+        return DrawingBind(bones:bones,ids:ids)
+    }
+
+    /// The original drawing's face overlays can share its exact head bind.
+    /// Do not infer bindings for stock or imported rigs.
+    static func inheritDrawnHeadBinding(_ head:Layer,into overlay:inout Layer,in p:Project) {
+        guard head.boundBoneIDs.count == 1,let id = head.boundBoneIDs.first,
+              let bone = p.bone(id),bone.tags.contains("director:drawn-rig"),
+              bone.tags.contains("director:part:头"),head.bindingMode == .rigid else { return }
+        overlay.boundBoneIDs = [id]
+        overlay.bindingMode = .rigid
+    }
+
     static func install(_ source:Source, name:String, index:Int, original:Project, into p:inout Project) throws -> Rig {
+        // Preflight before even adding the shadow: malformed cutouts must
+        // not leave a partially installed character in a caller's draft.
+        let bind:DrawingBind?
+        if case .drawing(let parts) = source {
+            bind = try drawingBind(parts,name:name,index:index,project:p)
+        } else { bind = nil }
         let shadow = p.layers.count
         let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
         p.layers.append(vector("投影 · "+name,[shape],-300+index))
@@ -228,16 +294,22 @@ enum DirectorStage {
             let order = 30+index*50
             var group = Layer(name:name,kind:.group,order:order,pivot:.zero,bounds:bounds,tags:["animuse:branch-transform",LinkedScene.stackTag])
             if case .profile = source { group.tags.append(FilmFootstepFoley.profileTag) }
+            if bind != nil { group.tags.append("director:drawn-rig") }
             p.layers.append(group)
             var joints:[String:Int] = [:]
             for part in parts {
                 var layer = vector(name+" · "+part.joint,part.art.shapes,order+1+joints.count)
                 layer.parentID = group.id
                 layer.pivot = part.pivot
+                if let id = bind?.ids[part.joint] {
+                    layer.boundBoneIDs = [id]
+                    layer.bindingMode = .rigid
+                }
                 joints[part.joint] = p.layers.count
                 p.layers[root].childIDs.append(layer.id)
                 p.layers.append(layer)
             }
+            if let bind { p.bones.append(contentsOf:bind.bones) }
             let facing:Double?
             if case .profile(_,let authored) = source { facing = authored }
             else { facing = nil }
