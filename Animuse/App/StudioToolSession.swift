@@ -2197,9 +2197,12 @@ enum AnimationAgent {
                         var copy = s; copy.bucketRole = nil; return copy
                     }
                     reply["authored_anchors"] = PointEditing.points(in:now).filter { $0.ref.role == .anchor }.count
+                    let intended = baseline.vectorArt(at:numbers[0],samplingPaint:false)
+                        .flatMap { try? VectorBucket.ringSelection(in:$0,seed:seed) }
+                    let persisted = Set(now.shapes.dropFirst().enumerated().compactMap { i,shape in shape.bucketRole == .rim ? i : nil })
+                    reply["ring_component"] = intended?.sorted() ?? []
                     reply["ring_verified"] = plan.actions == [exact] && now.hasBucketLoop && now.shapes.first?.bucketRole == .positive &&
-                        now.shapes.first?.commands.isEmpty == true &&
-                        now.shapes.dropFirst().allSatisfy({ $0.bucketRole == .rim }) &&
+                        now.shapes.first?.commands.isEmpty == true && intended == persisted &&
                         sources == old.shapes && layer.pointAnimation?.keys == baseline.pointAnimation?.keys &&
                         hit["shape"] as? Int == 0 && (hit["color"] as? String)?.uppercased() == exact.color.uppercased()
                 }

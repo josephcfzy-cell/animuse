@@ -384,6 +384,7 @@ enum StudioChatTests {
         try bucketStudioTests()
         #if ANIMUSE_CONTROLLER_HOST
         try await bucketRing440()
+        try await bucketMulti441()
         #endif
         #if ANIMUSE_CONTROLLER_HOST
         try await linkedBucket28()

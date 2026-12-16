@@ -658,7 +658,16 @@ extension VectorArt {
     /// source roles and reuse their existing two-way junction identities.
     func bucketLoopOrder() throws -> [(slot:Int,reversed:Bool)] {
         let sources = shapes.indices.filter { shapes[$0].bucketRole == .rim }
-        guard (2...32).contains(sources.count), let first = sources.first else { throw VectorPointError.topology }
+        let order = try bucketLoopComponents(sources)
+        guard order.count == 1, let ring = order.first else { throw VectorPointError.topology }
+        return ring
+    }
+
+    /// Entire connected components, by explicit two-way junction identity.
+    /// No geometric nearest-neighbor or angle-dependent traversal.
+    func bucketLoopComponents(_ sources:[Int]) throws -> [[(slot:Int,reversed:Bool)]] {
+        guard (2...128).contains(sources.count), Set(sources).count == sources.count,
+              sources.allSatisfy(shapes.indices.contains) else { throw VectorPointError.topology }
         struct End {
             let slot:Int
             let tail:Bool
@@ -677,28 +686,36 @@ extension VectorArt {
             ends[b,default:[]].append(.init(slot:i,tail:true))
             pairs[i] = (a,b); segments += commands.count-1
         }
-        guard (3...128).contains(segments), ends.values.allSatisfy({ $0.count == 2 }) else { throw VectorPointError.topology }
+        guard (3...512).contains(segments), ends.values.allSatisfy({ $0.count == 2 }) else { throw VectorPointError.topology }
         // An unrelated branch sharing a boundary junction is unqualified.
         let sourceSet = Set(sources)
         guard shapes.indices.filter({ !sourceSet.contains($0) }).allSatisfy({ i in
             (shapes[i].pointJunctions ?? [:]).values.allSatisfy { ends[$0] == nil }
         }) else { throw VectorPointError.topology }
-        var order = [(slot:Int,reversed:Bool)](), seen = Set<Int>()
-        var i = first, reverse = false
-        while seen.insert(i).inserted {
-            guard let pair = pairs[i], let next = ends[reverse ? pair.0 : pair.1]?.first(where:{ $0.slot != i })
+        var loops = [[(slot:Int,reversed:Bool)]](), seen = Set<Int>()
+        for first in sources where !seen.contains(first) {
+            var order = [(slot:Int,reversed:Bool)]()
+            var i = first, reverse = false, curves = 0
+            while seen.insert(i).inserted {
+                guard let pair = pairs[i], let next = ends[reverse ? pair.0 : pair.1]?.first(where:{ $0.slot != i })
+                else { throw VectorPointError.topology }
+                order.append((i,reverse)); curves += shapes[i].commands.count-1; i = next.slot; reverse = next.tail
+            }
+            guard i == first, !reverse, (2...32).contains(order.count), (3...128).contains(curves)
             else { throw VectorPointError.topology }
-            order.append((i,reverse)); i = next.slot; reverse = next.tail
+            loops.append(order)
+            guard loops.count <= 12 else { throw VectorPointError.topology }
         }
-        guard i == first, !reverse, order.count == sources.count else { throw VectorPointError.topology }
-        return order
+        return loops
     }
 
     /// For a convex anchor polygon, each curve occupies its own exterior
     /// half-plane and stays strictly inside all other edge half-planes
     /// except at shared corners. The Bézier convex-hull property plus
     /// monotone chord controls certifies disjoint sections without chords.
-    func bucketLoopPath() throws -> [PathCommand]? {
+    func bucketLoopPath() throws -> [PathCommand]? { try bucketLoopPath(try bucketLoopOrder()) }
+
+    func bucketLoopPath(_ order:[(slot:Int,reversed:Bool)]) throws -> [PathCommand]? {
         // The persisted path evaluator is also used by the offline master
         // renderer. It needs exact authored segments, not the interactive
         // bucket splitter/arrangement or any planar-graph dependencies.
@@ -714,7 +731,7 @@ extension VectorArt {
             }
         }
         var edges = [Edge]()
-        for (i,reverse) in try bucketLoopOrder() {
+        for (i,reverse) in order {
             let shape = shapes[i], commands = shape.commands
             guard shape.strokeWidth.isFinite, case .move(let start)? = commands.first,
                   VectorPointAnimation.valid(start) else { throw VectorPointError.topology }

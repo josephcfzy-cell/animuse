@@ -27,7 +27,7 @@ enum VectorBucket {
         var errorDescription: String? {
             switch self {
             case .linked: return "联动填色需要同层两条普通无填充描边：用直线贯穿凸曲线或简单多边形，或用一段单调的二次、三次曲线贯穿凸多边形。分界线须有两个明确交点；有节点动画时不能固定。"
-            case .ring: return "闭环原线填色需要同层 2–32 笔已有联动端点的无填充线稿。只处理单个凸闭环，拒绝分叉、多环、内弯或交叉。"
+            case .ring: return "闭环原线填色需要已有联动端点的凸闭环。多个闭环必须彼此分离；不处理接触、交叉、重叠、孔洞或分叉。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
             case .seed: return "请点选远离边线的区域内部。"
@@ -227,17 +227,103 @@ enum VectorBucket {
         return count
     }
 
+    /// Certify disjoint closed components by the separating-axis test on
+    /// their control hulls. Containment, touching and intersecting control
+    /// hulls fail closed, even where rendered outlines might barely miss.
+    static func ringSelection(in art:VectorArt, seed:Vec2) throws -> Set<Int> {
+        guard !art.hasBucketRegions, VectorPointAnimation.valid(seed),
+              art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.strokeWidth <= 512 })
+        else { throw Problem.ring }
+        struct Region {
+            let slots:Set<Int>
+            let curves:[BucketCurve]
+            let hull:[Vec2]
+            let strokeRadius:Double
+        }
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        func hull(_ points:[Vec2]) -> [Vec2] {
+            let sorted = Set(points).sorted { ($0.x,$0.y) < ($1.x,$1.y) }
+            func chain(_ points:[Vec2]) -> [Vec2] {
+                var out = [Vec2]()
+                for p in points {
+                    while out.count >= 2, cross(out[out.count-1]-out[out.count-2],p-out[out.count-1]) <= 0 {
+                        out.removeLast()
+                    }
+                    out.append(p)
+                }
+                return out
+            }
+            return Array(chain(sorted).dropLast()) + Array(chain(Array(sorted.reversed())).dropLast())
+        }
+        func separated(_ l:Region,_ r:Region) -> Bool {
+            let margin = l.strokeRadius+r.strokeRadius+1e-6
+            for polygon in [l.hull,r.hull] {
+                for i in polygon.indices {
+                    let edge = polygon[(i+1)%polygon.count]-polygon[i]
+                    guard edge.length > 1e-8 else { continue }
+                    let axis = edge.normalized.perpendicular
+                    let a = l.hull.map { $0.dot(axis) }, b = r.hull.map { $0.dot(axis) }
+                    if a.max()!+margin < b.min()! || b.max()!+margin < a.min()! { return true }
+                }
+            }
+            return false
+        }
+        var regions = [Region]()
+        do {
+            for order in try art.bucketLoopComponents(Array(art.shapes.indices)) {
+                guard let path = try art.bucketLoopPath(order) else { throw Problem.ring }
+                let curves = try BucketCurve.read(VectorShape(fillHex:"#000000",commands:path),shape:0)
+                let boundary = hull(curves.flatMap { [$0.a,$0.b]+$0.handles })
+                guard boundary.count >= 3 else { throw Problem.ring }
+                let slots = Set(order.map(\.slot))
+                let radius = slots.map { art.shapes[$0].strokeWidth*0.5 }.max() ?? 0
+                let region = Region(slots:slots,curves:curves,hull:boundary,strokeRadius:radius)
+                guard regions.allSatisfy({ separated($0,region) }) else { throw Problem.ring }
+                regions.append(region)
+            }
+        } catch { throw Problem.ring }
+        var selected:Set<Int>?
+        var budget = 25_000
+        for region in regions {
+            var winding = 0
+            // A Bézier piece lies within the same error tube as its
+            // control hull. If the click is outside every tube, replacing
+            // each piece by its chord cannot change winding at the click.
+            let error = 0.005
+            func certify(_ curve:BucketCurve,_ depth:Int) throws {
+                budget -= 1
+                guard budget > 0 else { throw Problem.complexity }
+                if curve.handles.allSatisfy({ $0.distanceToSegment(curve.a,curve.b) <= error }) {
+                    guard seed.distanceToSegment(curve.a,curve.b) > region.strokeRadius+error else { throw Problem.seed }
+                    winding += BucketCurve.winding(seed,curve.a,curve.b)
+                } else {
+                    guard depth > 0 else { throw Problem.complexity }
+                    let pair = curve.split(0.5)
+                    try certify(pair.0,depth-1); try certify(pair.1,depth-1)
+                }
+            }
+            for curve in region.curves { try certify(curve,12) }
+            if winding != 0 {
+                guard selected == nil else { throw Problem.ring }
+                selected = region.slots
+            }
+        }
+        guard let selected else { throw Problem.seed }
+        return selected
+    }
+
     /// Mark the author's explicit junction cycle. The fill slot itself
     /// has *zero* authored commands; no vertex or handle is inserted/moved.
     private static func linkLoop(index i:Int,seed:Vec2,color:String,time:Double,in p:inout Project) throws -> Int {
         var layer = p.layers[i]
-        guard var art = layer.art, !art.hasBucketRegions, (2...32).contains(art.shapes.count),
+        guard var art = layer.art, !art.hasBucketRegions, let sample = layer.vectorArt(at:time,samplingPaint:false),
               !layer.hasCurvers, layer.boundBoneIDs.isEmpty, !layer.hasPointRig,
               layer.weightOverrides?.isEmpty != false, layer.pointAnimation?.clothLayout == nil,
               !art.hasArtTracks, !art.hasInk, !layer.hasSmartPaint, !layer.hasPoseOffsets,
               art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.pointColors == nil })
         else { throw Problem.ring }
-        for j in art.shapes.indices { art.shapes[j].bucketRole = .rim }
+        let selected = try ringSelection(in:sample,seed:seed)
+        for j in selected { art.shapes[j].bucketRole = .rim }
         var paint = VectorShape(fillHex:color,commands:[]); paint.bucketRole = .positive
         art.shapes.insert(paint,at:0)
         do { try art.validatePointLabels() } catch { throw Problem.ring }

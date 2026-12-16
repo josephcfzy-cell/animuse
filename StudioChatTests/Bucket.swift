@@ -310,3 +310,130 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func bucketMulti441() async throws {
+        let begin = total, failuresBefore = failures.count
+        func closed(_ p:[Vec2],id:Int,cubic:Bool = false) -> [VectorShape] {
+            (0..<4).map { i in
+                let a = p[i], b = p[(i+1)%4]
+                let cmd:PathCommand = cubic && i == 0 ?
+                    .cubic(c1:a.lerp(b,0.30)-Vec2(0,14),c2:a.lerp(b,0.70)-Vec2(0,14),to:b) : .line(b)
+                var s = VectorShape(fillHex:"#00000000",strokeHex:"#244258",strokeWidth:2,commands:[.move(a),cmd])
+                s.pointJunctions = [0:id+i,1:id+(i+1)%4]; return s
+            }
+        }
+        let lp = [Vec2(20,22),Vec2(76,22),Vec2(76,101),Vec2(20,101)]
+        let rp = [Vec2(112,27),Vec2(184,27),Vec2(184,103),Vec2(112,103)]
+        let left = closed(lp,id:21), right = closed(rp,id:41,cubic:true)
+        func art(_ dxL:Double,_ dxR:Double,fold:Bool = false) -> VectorArt {
+            let l = VectorArt(shapes:left).transformed(by:.translation(Vec2(dxL,0))).shapes
+            var r = VectorArt(shapes:right).transformed(by:.translation(Vec2(dxR,0))).shapes
+            if fold { r[0].commands[1] = .cubic(c1:Vec2(132+dxR,44),c2:Vec2(164+dxR,44),to:rp[1]+Vec2(dxR,0)) }
+            return VectorArt(shapes:zip(l,r).flatMap { [$0.0,$0.1] })
+        }
+        let baseArt = art(0,0)
+        var layer = Layer(name:"双环线稿",kind:.vector,art:baseArt,bounds:baseArt.bounds)
+        try layer.keyVectorArt(baseArt,at:0,easing:.linear)
+        try layer.keyVectorArt(art(-6,16),at:0.5,easing:.linear)
+        try layer.keyVectorArt(art(94,83),at:1,easing:.linear)
+        try layer.keyVectorArt(art(94,83,fold:true),at:1.5,easing:.linear)
+        try layer.keyVectorArt(art(35,42),at:2,easing:.linear)
+        layer.pointAnimation!.keys[2].hold = true; layer.pointAnimation!.keys[3].hold = true
+        var base = Project(name:"两个由不同焊点串联的区域")
+        base.canvasWidth = 300; base.canvasHeight = 136; base.fps = 24; base.duration = 2.5
+        base.transparentBackground = true; base.layers = [layer]
+        try ProjectFile.validate(base)
+        let seed = Vec2(148,60), leftSeed = Vec2(48,60)
+        let leftIDs = Set([0,2,4,6]), rightIDs = Set([1,3,5,7])
+        check(try VectorBucket.ringSelection(in:baseArt,seed:seed) == rightIDs &&
+              VectorBucket.ringSelection(in:baseArt,seed:leftSeed) == leftIDs,
+              "two clickable disjoint cycles, interleaved shape order")
+        let diagonal = [Vec2(35,35),Vec2(87,87),Vec2(76,98),Vec2(24,46)]
+        let separated = VectorArt(shapes:closed(diagonal,id:1)+closed(diagonal.map { $0+Vec2(14,-14) },id:6))
+        check(try VectorBucket.ringSelection(in:separated,seed:Vec2(55,66)) == Set([0,1,2,3]),
+              "strict separating axis succeeds with overlapping AABBs")
+        for (label,other) in [("overlap",art(0,-41)),("edge touch",art(0,-36)),
+                             ("nested",VectorArt(shapes:left+VectorArt(shapes:right)
+                                .transformed(by:.translation(Vec2(4,25)) * .scale(0.30,0.30)).shapes))] {
+            var invalid = base
+            invalid.layers[0].pointAnimation = nil; invalid.layers[0].art = other
+            let old = invalid
+            do {
+                try VectorBucket.apply(layerID:layer.id,seed:leftSeed,gap:0,color:"#A632CE",mode:.ring,in:&invalid)
+                check(false,"ambiguous geometry committed "+label)
+            } catch { check(invalid == old,"ambiguous geometry fails atomically "+label) }
+        }
+        var native = base
+        try VectorBucket.apply(layerID:layer.id,seed:seed,gap:0,color:"#A632CE",mode:.ring,in:&native)
+        let stored = native.layers[0].art!
+        let marked = Set(stored.shapes.dropFirst().enumerated().compactMap { i,s in s.bucketRole == .rim ? i : nil })
+        check(marked == rightIDs && stored.shapes[0].commands.isEmpty &&
+              stored.shapes.dropFirst().map(\.commands) == baseArt.shapes.map(\.commands) &&
+              stored.shapes.dropFirst().map(\.pointJunctions) == baseArt.shapes.map(\.pointJunctions) &&
+              native.layers[0].pointAnimation?.keys == layer.pointAnimation?.keys,
+              "only clicked component tagged; zero added authoring commands and every source key unchanged")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(native))
+        check(reopened == native,"multi-loop roles round-trip in the existing format")
+        let goal = "闭环原线填色 双环线稿 148,60 #A632CE"
+        let vm = AppModel(); vm.project = base
+        await vm.sendChat(goal)
+        guard let review = vm.pendingStudioReview else { check(false,"multi-loop literal preview missing");return }
+        check(review.proposed == native && vm.project == base,"local exact preview not prematurely applied")
+        vm.finishStudioReview(review,apply:true)
+        check(vm.project == reopened,"reviewed paint updated native canvas")
+        vm.undo()
+        check(vm.project == base && !vm.history.canUndo,"multiloop undo")
+        var leftSample = base
+        try VectorBucket.apply(layerID:layer.id,seed:leftSeed,gap:0,color:"#009D7C",mode:.ring,in:&leftSample)
+        if let out = ProcessInfo.processInfo.environment["ANIMUSE_BUCKET_MULTI_EVIDENCE"] {
+            try FileManager.default.createDirectory(atPath:out,withIntermediateDirectories:true)
+            try StandaloneSVG.encode(leftSample,time:0).write(to:URL(fileURLWithPath:out).appendingPathComponent("L.svg"))
+        }
+        for f in 0..<60 {
+            let t = Double(f)/24
+            let hitDX = f < 12 ? Double(f)*16/12 : f < 24 ? 16+Double(f-12)*67/12 : f < 48 ? 83 : 42
+            let leftDX = f < 12 ? -Double(f)*6/12 : f < 24 ? -6+Double(f-12)*100/12 : f < 48 ? 94 : 35
+            let after = try reopened.layers[0].vectorArt(at:t)!.resolvingBucketRegions()
+            let active = !(36..<48).contains(f)
+            check(after.shapes[0].commands.isEmpty != active &&
+                  after.shapes.dropFirst().map(\.commands) == layer.vectorArt(at:t)!.shapes.map(\.commands),
+                  "display geometry honors original identities and failed pose")
+            let chosen = try? VectorBucket.sample(layerID:layer.id,seed:seed+Vec2(hitDX,0),time:t,in:reopened)
+            let ignored = try? VectorBucket.sample(layerID:layer.id,seed:leftSeed+Vec2(leftDX,0),time:t,in:reopened)
+            check(chosen?.color == (active ? "#A632CE" : nil) && ignored == nil,
+                  "unselected loop never fills even after arriving beneath the original tap")
+            if let out = ProcessInfo.processInfo.environment["ANIMUSE_BUCKET_MULTI_EVIDENCE"] {
+                try StandaloneSVG.encode(reopened,time:t)
+                    .write(to:URL(fileURLWithPath:out).appendingPathComponent("F"+String(f)+".svg"))
+            }
+        }
+        let exact:[String:Any] = ["target":"双环线稿","x":148,"y":60,"time":0,"page":1]
+        var wrong = exact; wrong["x"] = 48
+        var stage = AnimationAgent.Stage(project:base,goal:goal,at:0)
+        func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try StudioToolCall(id:UUID().uuidString,name:name,arguments:args)
+        }
+        let before = stage.read(try call("inspect_bucket",exact))
+        check(before["ring_component"] as? [Int] == rightIDs.sorted(),"Agent preflight resolves actual selected loop")
+        for page in 1...8 where !stage.discovered.contains("vector_bucket") {
+            _ = stage.read(try call("describe_tool",["id":"vector_bucket","page":page]))
+        }
+        let action = ##"{"preset":"vector_bucket","target":"双环线稿","shape":"ring","x":148,"y":60,"value":0,"color":"#A632CE"}"##
+        guard let accepted = stage.prepare(try call("apply_edit",["action_json":action]))
+        else { check(false,"Agent rejected clicked component");return }
+        _ = stage.receive(PreparedPlan(accepted,project:stage.draft,at:0),requested:accepted)
+        _ = stage.read(try call("inspect_bucket",wrong))
+        let finish = try call("finish_task",["outcome":"complete","note":"已校验环与种子"])
+        check(stage.read(finish)["ok"] as? Bool == false,"same-layer different loop does not verify")
+        let verified = stage.read(try call("inspect_bucket",exact))
+        check(verified["ring_component"] as? [Int] == rightIDs.sorted() && verified["ring_verified"] as? Bool == true &&
+              stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject == native,
+              "Agent verified exact persistent original component membership")
+        if failures.count == failuresBefore {
+            print("PASS disjoint bucket "+String(total-begin)+" checks, 60 moved frames, 2 independently chosen faces")
+        }
+    }
+}
+#endif
