@@ -379,3 +379,59 @@ do {
     check(try ProjectPack.load(data("Roll.animuse-pack")).0 == master)
     print("PASS rolling cut: \(assertions-oldAssert) checks; exact A/V takes and phase, two-sided handles, inverse and archive.")
 }
+
+do {
+    let beforeChecks = assertions
+    var master = again
+    let red = try FilmMaster.soundCapacity(0,in:master)
+    try master.masterReplacePicture(at:2,source:0,start:38)
+    try master.masterReplaceSound(at:2,source:0,start:37,limit:red)
+    try master.masterReplaceSound(at:3,source:0,start:38,limit:red)
+    try master.masterSound(at:3,gain:0.50,lead:2,tail:3,fadeIn:2,fadeOut:3)
+    let initial = master, old = master.filmMaster!
+    try master.masterSlide(at:2,by:4)
+    let new = master.filmMaster!
+    check(new.frames == old.frames && new.cuts.map(\.count) == [22,13,10,14,16])
+    check(new.cuts[2] == old.cuts[2] && new.sources == old.sources,"whole chosen A/V take, not two new takes")
+    check(new.cuts[3].soundStart == 42 && new.cuts[3].pictureStart == 12)
+    for frame in 0..<new.frames {
+        let a = old.index(at:frame)!, b = new.index(at:frame)!
+        switch frame {
+        case 31..<35: check(b.cut == 1 && b.source == 2 && b.frame == 11+frame-22,"left take extends")
+        case 35..<45: check(b.cut == 2 && b.source == 0 && b.frame == 38+frame-35,"exact whole middle take follows")
+        default: check(a.cut == b.cut && a.source == b.source && a.frame == b.frame,"neighbor stays phase-locked")
+        }
+    }
+    var back = master
+    try back.masterSlide(at:2,by:-4)
+    check(back == initial,"exact inverse including the two overrides")
+    let after = try plan(master), before = try plan(initial)
+    check(after.spec == before.spec && after.audioSources == before.audioSources)
+    check(after.cues.enumerated().allSatisfy { i,c in
+        i == 2 ? c.offset == after.spec.samples(2) : c.offset == before.cues[i].offset
+    },"only the middle audio clock follows the new placement")
+    try FilmMasterMedia.mix(after,pcm:pcm,to:url("Slide.wav"))
+    try FilmMasterMedia.mix(before,pcm:pcm,to:url("PreSlide.wav"))
+    let a = try data("PreSlide.wav"), b = try data("Slide.wav")
+    let lo = 44+after.spec.samples(31)*4, hi = 44+after.spec.samples(50)*4
+    check(a.prefix(lo) == b.prefix(lo) && a.suffix(a.count-hi) == b.suffix(b.count-hi) &&
+          a[lo..<hi] != b[lo..<hi],"sound outside the three-cut change and handles is identical")
+    reject { try master.masterSlide(at:0,by:1) }
+    reject { try master.masterSlide(at:4,by:-1) }
+    reject { try master.masterSlide(at:2,by:0) }
+    reject { try master.masterSlide(at:2,by:14) }
+    reject { try master.masterSlide(at:2,by:-13) }
+    var pictureShort = initial
+    try pictureShort.masterReplacePicture(at:1,source:0,start:53)
+    let withoutExtraPicture = pictureShort
+    reject { try pictureShort.masterSlide(at:2,by:4) }
+    check(pictureShort == withoutExtraPicture)
+    var audioShort = initial
+    try audioShort.masterReplaceSound(at:1,source:0,start:55,limit:64)
+    let withoutExtraSound = audioShort
+    reject { try audioShort.masterSlide(at:2,by:4) }
+    check(audioShort == withoutExtraSound)
+    try ProjectPack.save(master,audioURL:url("cue.wav"),to:url("Slide.animuse-pack"))
+    check(try ProjectPack.load(data("Slide.animuse-pack")).0 == master)
+    print("PASS three-cut slide: \(assertions-beforeChecks) checks; unchanged middle take, compensating neighbors, guarded A/V range, inverse, archive.")
+}

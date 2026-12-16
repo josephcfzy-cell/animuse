@@ -5763,6 +5763,28 @@ extension Project {
         }
     }
 
+    /// Slide the middle shot as a unit. The adjacent compensating edits
+    /// preserve their absolute source phase; the central take and its
+    /// original clip-relative phase are never rewritten.
+    mutating func masterSlide(at center:Int, by frames:Int) throws {
+        guard let original = filmMaster, original.cuts.count > 2,
+              (1..<(original.cuts.count-1)).contains(center),
+              (-1200...1200).contains(frames), frames != 0 else { throw FilmMaster.Problem.range }
+        try original.validate(in:self)
+        try editFilmMaster { m in
+            let left = center-1, right = center+1
+            let first = m.cuts[left].count+frames
+            let last = m.cuts[right].count-frames
+            guard first > 0, last > 0 else { throw FilmMaster.Problem.range }
+            m.cuts[left].count = first
+            m.cuts[right].count = last
+            m.cuts[right].start += frames
+            // The middle EDL record is bit-for-bit the one the user already
+            // selected. Only its timeline placement moved. In/out overrides
+            // on both neighbors keep their offsets against the base clock.
+        }
+    }
+
     /// A split must not reset an audible fade or lose a J/L handle. Refuse
     /// points in an active fade instead of silently changing its envelope.
     mutating func masterSplit(at:Int, offset:Int) throws {

@@ -715,6 +715,7 @@ enum AnimationAgent {
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
         schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
+        schema("inspect_master_slide","Inspect the three-shot window around a one-based existing MIDDLE cut. Returns two boundaries, duration, numeric picture/sound addresses and J/L/fades. Read same middle cut after sliding.",["shot":["type":"integer"]]),
         schema("inspect_master_roll","Inspect adjacent master cut pair. shot is the one-based left slot. Inspect this same slot before and after rolling; numeric picture and sound sources, timing, handles and fades only.",["shot":["type":"integer"]]),
         schema("inspect_master_sound_take","Inspect a one-based master cut and exactly selected candidate source. Numeric sound/picture addresses, lead, tail, gain, fades and candidate availability only.",["shot":["type":"integer"],"candidate":["type":"integer"]]),
         schema("inspect_master_picture","Inspect one master cut and a pre-staged candidate. shot one-based, candidate 0=current project or 1..64. Returns numeric picture and original sound address, timing, available candidate frames.",["shot":["type":"integer"],"candidate":["type":"integer"]]),
@@ -733,6 +734,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
+    For master_slide, inspect_master_slide at the stated MIDDLE shot before and after. Move both cut boundaries by the exact signed shift while preserving the selected shot content, outside anchors, neighbors’ source phase and the reel duration. Human preview/approval is required.
     For master_roll, inspect_master_roll at the stated left shot before and after. Positive delta moves the boundary later; negative earlier. Preserve duration and absolute source phase and do not trim or move other cuts. Wait for human approval.
     For master_sound_take, inspect_master_sound_take with the exact master cut and candidate before and after. Refuse a silent candidate or insufficient J/L room; preserve the existing picture and edit boundaries. A human reviews sound locally.
     For master_picture, inspect_master_picture with the stated shot and candidate source before and after. Only the exact single picture take is allowed. Leave the existing original sound and all boundaries alone.
@@ -948,6 +950,13 @@ enum AnimationAgent {
             return String(value.prefix(limit))
         }
 
+        private func masterWitness(_ row:StudioMasterPicture.Row) -> Object {
+            let c = row.cut
+            return ["first":row.start,"count":c.count,"picture_source":c.pictureSource,
+                    "picture_start":c.pictureStart,"sound_source":c.soundSource,"sound_start":c.soundStart,
+                    "lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut,"gain":c.gain]
+        }
+
         /// Read and discovery calls have no access to asset bytes, file paths,
         /// rendered images, project JSON, or credentials.
         mutating func read(_ call:StudioToolCall) -> Object {
@@ -968,8 +977,9 @@ enum AnimationAgent {
                    let shot = output["shot"] as? Int, let candidate = output["candidate"] as? Int, plan.actions.isEmpty {
                     offered.insert("\(call.name):\(shot):\(candidate)")
                 }
-                if call.name == "inspect_master_roll", let shot = output["shot"] as? Int, plan.actions.isEmpty {
-                    offered.insert("inspect_master_roll:\(shot)")
+                if ["inspect_master_roll","inspect_master_slide"].contains(call.name),
+                   let shot = output["shot"] as? Int, plan.actions.isEmpty {
+                    offered.insert("\(call.name):\(shot)")
                 }
                 // For face_key a generic project inspection or unrelated
                 // track cannot prove the authored value. Absolute time and
@@ -1080,6 +1090,16 @@ enum AnimationAgent {
 
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
             guard let last = plan.actions.last else { return true }
+            if last.preset == StudioMasterSlide.id {
+                guard call.name == "inspect_master_slide", let shot = Int(exactly:last.from),
+                      output["shot"] as? Int == shot, let delta = Int(exactly:last.x),
+                      let initial = StudioMasterSlide.Window(shot,in:original),
+                      output["first_cut"] as? Int == initial.middle.start+delta,
+                      output["second_cut"] as? Int == initial.right.start+delta else { return false }
+                var expected = original
+                guard (try? expected.masterSlide(at:shot-1,by:delta)) != nil else { return false }
+                return draft == expected
+            }
             if last.preset == StudioMasterRoll.id {
                 guard call.name == "inspect_master_roll", let shot = Int(exactly:last.from),
                       output["shot"] as? Int == shot, let delta = Int(exactly:last.x),
@@ -1812,18 +1832,20 @@ enum AnimationAgent {
                 return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
+            case "inspect_master_slide":
+                guard Set(a.keys) == ["shot"], let shot = number(a["shot"],2...(FilmMaster.maxCuts-1)),
+                      let window = StudioMasterSlide.Window(shot,in:draft), let master = draft.filmMaster
+                else { return error("Choose an existing middle cut with both neighboring slots.") }
+                return ["ok":true,"shot":shot,"first_cut":window.middle.start,"second_cut":window.right.start,
+                        "total_frames":master.frames,"fps":draft.frameRate,
+                        "left":masterWitness(window.left),"middle":masterWitness(window.middle),
+                        "right":masterWitness(window.right)]
             case "inspect_master_roll":
                 guard Set(a.keys) == ["shot"], let shot = number(a["shot"],1...(FilmMaster.maxCuts-1)),
                       let pair = StudioMasterRoll.Boundary(shot,in:draft), let master = draft.filmMaster
                 else { return error("Choose an existing left cut followed by another cut.") }
-                func witness(_ row:StudioMasterPicture.Row) -> Object {
-                    let c = row.cut
-                    return ["first":row.start,"count":c.count,"picture_source":c.pictureSource,
-                            "picture_start":c.pictureStart,"sound_source":c.soundSource,"sound_start":c.soundStart,
-                            "lead":c.lead,"tail":c.tail,"fadeIn":c.fadeIn,"fadeOut":c.fadeOut,"gain":c.gain]
-                }
                 return ["ok":true,"shot":shot,"boundary":pair.right.start,"total_frames":master.frames,
-                        "left":witness(pair.left),"right":witness(pair.right),"fps":draft.frameRate]
+                        "left":masterWitness(pair.left),"right":masterWitness(pair.right),"fps":draft.frameRate]
             case "inspect_master_picture","inspect_master_sound_take":
                 guard Set(a.keys) == ["shot","candidate"], let shot = number(a["shot"],1...FilmMaster.maxCuts),
                       let m = draft.filmMaster, let candidate = number(a["candidate"],0...m.sources.count),
@@ -1909,7 +1931,7 @@ enum AnimationAgent {
                         "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
@@ -1921,7 +1943,7 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
@@ -2018,7 +2040,7 @@ enum AnimationAgent {
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
             guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit",
-                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal)) || plan.actions.isEmpty,
+                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal) || StudioMasterSlide.claims(goal)) || plan.actions.isEmpty,
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
@@ -2033,6 +2055,10 @@ enum AnimationAgent {
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
+            if id == StudioMasterSlide.id {
+                guard let shot = Int(exactly:parsed.actions[0].from),
+                      offered.contains("inspect_master_slide:\(shot)") else { return nil }
+            }
             if id == StudioMasterRoll.id {
                 guard let shot = Int(exactly:parsed.actions[0].from),
                       offered.contains("inspect_master_roll:\(shot)") else { return nil }
@@ -2229,6 +2255,7 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
+            if id == StudioMasterSlide.id { receipt["verify_with_inspect_master_slide"] = ["shot":Int(action.from)] }
             if id == StudioMasterRoll.id { receipt["verify_with_inspect_master_roll"] = ["shot":Int(action.from)] }
             if id == StudioMasterSoundTake.id {
                 receipt["verify_with_inspect_master_sound_take"] = ["shot":Int(action.from),"candidate":Int(action.to)]
@@ -2367,7 +2394,7 @@ extension AppModel {
         let requiresRigApproval = prepared.scene.actions.contains {
             StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
         }
-        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id].contains($0.preset) }) {
+        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterSlide.id].contains($0.preset) }) {
             return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
         }
         // Explicit Agent goals authorize other reversible current-document

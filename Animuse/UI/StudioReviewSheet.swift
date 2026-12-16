@@ -52,7 +52,9 @@ private struct StudioReviewSheet: View {
     private var isMasterPicture: Bool { review.masterPictureRow != nil }
     private var isMasterSound: Bool { review.masterSoundRow != nil }
     private var isMasterRoll: Bool { review.masterRollPair != nil }
-    private var masterPlayback: Bool { isMasterPicture || isMasterSound || isMasterRoll }
+    private var isMasterSlide: Bool { review.masterSlideWindow != nil }
+    private var masterPlayback: Bool { isMasterPicture || isMasterSound || isMasterRoll || isMasterSlide }
+    private var hasAudioReview: Bool { isMasterSound || isMasterRoll || isMasterSlide }
     private var lastTime: Double {
         if masterPlayback, let m = review.proposed.filmMaster {
             return max(0.01,m.frameClock.seconds(max(0,m.frames-1)))
@@ -95,7 +97,19 @@ private struct StudioReviewSheet: View {
                         Text("预演结果").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if let pair = review.masterRollPair {
+                    if let slide = review.masterSlideWindow {
+                        Text(verbatim:(before ? slide.before : slide.after).text)
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("studioReview.masterSlide")
+                        HStack {
+                            Button("到左切点") {
+                                time = review.proposed.frameClock.seconds(min(slide.before.middle.start,slide.after.middle.start))
+                            }
+                            Button("到右切点") {
+                                time = review.proposed.frameClock.seconds(min(slide.before.right.start,slide.after.right.start))
+                            }
+                        }
+                    } else if let pair = review.masterRollPair {
                         let edge = before ? pair.before : pair.after
                         Text(verbatim:edge.text).font(.footnote).foregroundStyle(.secondary)
                             .accessibilityIdentifier("studioReview.masterRoll")
@@ -149,15 +163,20 @@ private struct StudioReviewSheet: View {
                             let a = pair.before.right.start, b = pair.after.right.start
                             if (min(a,b)..<max(a,b)).contains(number) { sawNewTake = true }
                         }
+                        if !key.before, !failed, let slide = review.masterSlideWindow {
+                            let lo = min(slide.before.middle.start,slide.after.middle.start)
+                            let hi = max(slide.before.right.start,slide.after.right.start)
+                            if (lo..<hi).contains(number) { sawNewTake = true }
+                        }
                     }
                     HStack {
                         Slider(value: $time, in: 0...lastTime)
                             .accessibilityLabel("预演时间")
                         Text(String(format: "%.2f 秒", time)).monospacedDigit().font(.caption)
                     }
-                    if isMasterSound || isMasterRoll {
+                    if hasAudioReview {
                         HStack {
-                            Button(before ? "试听原声音" : (isMasterRoll ? "试听移动切点后" : "试听换声后")) { playAudition() }
+                            Button(before ? "试听原声音" : (isMasterSlide ? "试听滑移后" : (isMasterRoll ? "试听移动切点后" : "试听换声后"))) { playAudition() }
                                 .disabled(renderingSound || !valid)
                                 .accessibilityIdentifier("studioReview.soundPlay")
                             if renderingSound { ProgressView() }
@@ -165,7 +184,7 @@ private struct StudioReviewSheet: View {
                                 Button("停止") { stopAudition() }
                             }
                         }
-                        Text(soundIssue ?? (isMasterRoll ? "试听播放头附近最多8秒，跨镜声音和淡入淡出长度不变。"
+                        Text(soundIssue ?? ((isMasterRoll || isMasterSlide) ? "试听播放头附近最多8秒，跨镜声音和淡入淡出长度不变。"
                              : "试听播放头附近最多8秒，包含跨镜声音和淡入淡出。画面不变。"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -184,7 +203,7 @@ private struct StudioReviewSheet: View {
                         .padding(12)
                         .animuseGlass(cornerRadius: 15)
                     }
-                    Text(isMasterSound || isMasterRoll ? "试听不会改变工程、导出或替换源文件。应用后可一次撤销。"
+                    Text(hasAudioReview ? "试听不会改变工程、导出或替换源文件。应用后可一次撤销。"
                          : "仅预览画面，不播放或合成声音。应用后所有操作可一次撤销。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.padding()
@@ -201,7 +220,7 @@ private struct StudioReviewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") { vm.finishStudioReview(review, apply: true) }
-                        .disabled(!valid || ((isMasterPicture || isMasterRoll) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
+                        .disabled(!valid || ((isMasterPicture || isMasterRoll || isMasterSlide) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
                 }
             }
         }

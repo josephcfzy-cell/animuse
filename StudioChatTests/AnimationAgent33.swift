@@ -1893,3 +1893,224 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterSlideProof() async throws -> Set<String> {
+        typealias Step = (String,Agent33Transport.Object)
+        let start = total, before = failures.count
+        let id = StudioMasterSlide.id, goal = StudioMasterSlide.example
+        let raw = #"{"preset":"master_slide","target":"master","from":2,"x":6}"#
+        let wire = try StudioBridge.scopedPlan("{\"actions\":["+raw+"]}")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:home) }
+
+        func make(_ fps:Int,_ denominator:Int) throws -> Project {
+            var p = try editorialFixture()
+            try p.setFrameRate(numerator:fps,denominator:denominator)
+            p.duration = p.frameClock.seconds(144)
+            var q = p; q.name = "PRIVATE_SLIDE_BANK"; q.backgroundHex = "#365692"
+            let pack = home.appendingPathComponent("bank-\(fps)-\(denominator).animuse-pack")
+            try ProjectPack.save(q,audioURL:nil,to:pack)
+            try FilmMasterMedia.add(Data(contentsOf:pack),to:&p)
+            try p.masterInsert(source:0,start:3,count:12,at:0,scene:"PRIVATE_SLIDE_SCENE")
+            try p.masterInsert(source:0,start:20,count:22,at:1,scene:"PRIVATE_SLIDE_SCENE")
+            try p.masterInsert(source:0,start:48,count:20,at:2,scene:"PRIVATE_SLIDE_SCENE")
+            try p.masterInsert(source:1,start:80,count:14,at:3,scene:"PRIVATE_SLIDE_SCENE")
+            try p.masterReplacePicture(at:1,source:1,start:31)
+            return p
+        }
+        let p = try make(24,1)
+        let exact = try await builtin(goal,p)
+        check(exact.actions == wire.actions && StudioActions.checkedModelPlan(wire,prompt:goal).actions == exact.actions,
+              "slide exact local and model plan")
+        check(StudioDirectory.items.contains { $0.id == id && $0.group == .edit && $0.prompt == goal },
+              "slide discoverable as distinct from trim, roll or list reorder")
+        for bad in ["母片滑移镜头 镜1 后移6帧","母片滑移镜头 镜2 后移0帧","母片滑移镜头 镜2 后移6帧；清空画布",
+                    "母片滑移镜头 镜2 前移6帧","母片滑移镜头 镜2 后移9帧","母片滚动切点 镜2 后移6帧"] {
+            check(StudioActions.checkedModelPlan(wire,prompt:bad).actions.isEmpty,"slide native command must have exact slot and direction")
+        }
+        for bad in [raw.replacingOccurrences(of:",\"x\":6",with:""),raw.replacingOccurrences(of:"\"from\":2",with:"\"from\":true"),
+                    raw.replacingOccurrences(of:"\"x\":6",with:"\"x\":6,\"text\":\"unexpected\"")] {
+            let decoded = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(decoded.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,"slide malformed wire refused")
+        }
+        for rate in [(24,1),(30_000,1001),(120,1)] {
+            let base = rate == (24,1) ? p : try make(rate.0,rate.1)
+            let backwards = try await builtin("母片滑移镜头 镜2 前移6帧",base)
+            for delta in [-6,6] {
+                let candidate = PreparedPlan(delta > 0 ? exact : backwards,project:base,at:0)
+                guard let q = candidate.editedProject, let a = base.filmMaster, let b = q.filmMaster else {
+                    check(false,"slide \(rate) needs native review (\(candidate.failure ?? ""))");continue
+                }
+                check(b.sources == a.sources && b.cuts[1] == a.cuts[1] && b.frames == a.frames,
+                      "slide selected take remains byte-identical")
+                for frame in 0..<b.frames {
+                    let old = a.index(at:frame)!, new = b.index(at:frame)!
+                    switch frame {
+                    case (12+delta)..<(34+delta):
+                        check(new.cut == 1 && new.source == 1 && new.frame == 31+frame-12-delta,"slide center phase at \(rate),\(frame)")
+                    case min(12,12+delta)..<min(34,34+delta):
+                        check(new.cut == 0 && new.source == 0 && new.frame == frame+3,"slide left compensating range")
+                    case max(12,12+delta)..<max(34,34+delta) where frame >= 34+delta:
+                        check(new.cut == 2 && new.source == 0 && new.frame == frame-34+48,"slide right compensating range")
+                    default:
+                        check(old.cut == new.cut && old.source == new.source && old.frame == new.frame,"slide untouched master frame")
+                    }
+                }
+            }
+        }
+        for bad in ["母片滑移镜头 镜4 后移1帧","母片滑移镜头 镜2 后移20帧","母片滑移镜头 镜2 前移12帧"] {
+            let invalid = try await builtin(bad,p)
+            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"slide needs all three nonempty candidates")
+        }
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat("检查母片滑移 镜2")
+        check(local.chatMessages.last?.text.contains("第12帧 / 第34帧") == true && local.lookupCount == 0,"slide local inspection")
+        await local.sendChat(goal+"；导出MP4")
+        check(local.pendingStudioReview == nil && local.project == p && local.lookupCount == 0,"slide unsupported mixed request no fallback")
+        await local.sendChat(goal)
+        guard let preview = local.pendingStudioReview, let windows = preview.masterSlideWindow else {
+            check(false,"slide missing local preview \(local.chatMessages.map(\.text))");return []
+        }
+        check(windows.before.middle.start == 12 && windows.after.middle.start == 18 &&
+              windows.before.right.start == 34 && windows.after.right.start == 40 &&
+              preview.initialTime == p.frameClock.seconds(12) && local.project == p,
+              "slide two reviewed cut points")
+        local.finishStudioReview(preview,apply:false)
+        check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"slide cancel")
+        await local.sendChat(goal)
+        if let pending = local.pendingStudioReview {
+            local.mutate(label:"Date stamp") { $0.name = "Reviewed later" }
+            let changed = local.project
+            local.finishStudioReview(pending,apply:true)
+            check(local.project == changed && local.lastStudioReceipt == nil,"slide stale revision")
+        } else { check(false,"slide stale proposal absent") }
+
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let find:Step = ("find_capabilities",["query":id,"page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let read:Step = ("inspect_master_slide",["shot":2])
+        let nearby:Step = ("inspect_master_slide",["shot":3])
+        let roll:Step = ("inspect_master_roll",["shot":2])
+        let apply:Step = ("apply_edit",["action_json":raw])
+        let wrong:Step = ("apply_edit",["action_json":raw.replacingOccurrences(of:"\"x\":6",with:"\"x\":-6")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"review both cut points"])
+        let steps = [scene,find,describe,apply,roll,apply,read,wrong,apply,roll,finish,nearby,finish,read,finish]
+        var proven = Set<String>()
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_SLIDE_BANK","PRIVATE_SLIDE_SCENE"],reviewScript:steps)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == steps.count-1 else {
+                check(false,"slide Agent \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [3,5,7,10,12],
+                  "slide distinct exact read path and direction")
+            check(trace[6]["first_cut"] as? Int == 12 && trace[13]["first_cut"] as? Int == 18 &&
+                  trace[6]["second_cut"] as? Int == 34 && trace[13]["second_cut"] as? Int == 40 &&
+                  (trace[13]["middle"] as? Agent33Transport.Object)?["picture_start"] as? Int == 31 &&
+                  trace[6]["total_frames"] as? Int == trace[13]["total_frames"] as? Int,
+                  "slide transport preserves middle and checks both boundaries")
+            check(vm.project == p && review.proposed == preview.proposed,"slide exact native proposal no implicit commit")
+            vm.finishStudioReview(review,apply:true)
+            let file = home.appendingPathComponent("slide-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            check(try ProjectPack.load(Data(contentsOf:file)).0 == vm.project && vm.lastStudioReceipt?.tools == [id] &&
+                  vm.history.undoStack.count == 1,"slide one reviewed commit and intact archive")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.undo(); check(vm.project == p,"slide one native undo")
+        }
+        if let film = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let alt = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterSlideFilm(URL(fileURLWithPath:film),candidate:URL(fileURLWithPath:alt),home:home)
+        }
+        if failures.count == before {
+            print("PASS master_slide: \(total-start) checks; 3 provider mocks, rational/120Hz, real approval/readback/reopen/undo, no runtime changes.")
+        }
+        return proven
+    }
+
+    @MainActor static func masterSlideFilm(_ film:URL,candidate two:URL,home:URL) async throws {
+        var p = try ProjectPack.stageAudio(Data(contentsOf:film),in:home).project
+        guard let audio = p.audio, let count = p.frameClock.count(seconds:p.duration) else { return }
+        let starts = p.markersList.map { Int(($0.time*p.frameRate).rounded()) }
+        guard starts.count == 5, starts[1] == 23, starts[2] == 75 else { check(false,"slide proof fixture");return }
+        let cuts = starts + [count]
+        try FilmMasterMedia.add(Data(contentsOf:two),to:&p)
+        for i in starts.indices { try p.masterInsert(source:0,start:cuts[i],count:cuts[i+1]-cuts[i],at:i,scene:"Scene") }
+        try p.masterReplacePicture(at:1,source:1,start:35)
+        try p.masterReplaceSound(at:1,source:1,start:40,limit:try FilmMaster.soundCapacity(1,in:p))
+        try p.masterSound(at:0,gain:0.6,lead:0,tail:4,fadeIn:2,fadeOut:4)
+        try p.masterSound(at:1,gain:0.7,lead:4,tail:5,fadeIn:3,fadeOut:4)
+        try p.masterSound(at:2,gain:0.8,lead:5,tail:3,fadeIn:4,fadeOut:3)
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat("母片滑移镜头 镜2 后移6帧")
+        guard let review = vm.pendingStudioReview, let slide = review.masterSlideWindow else {
+            check(false,"slide film proposal \(vm.chatMessages.map(\.text))");return
+        }
+        check(slide.before.middle.cut == slide.after.middle.cut && slide.after.middle.start == 29 &&
+              slide.after.right.start == 81 && review.initialTime == p.frameClock.seconds(23),"slide whole real take")
+        vm.finishStudioReview(review,apply:true)
+        let active = home.appendingPathComponent(audio.fileName)
+        let archive = home.appendingPathComponent("slid-film.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:active,to:archive,sourceDirectory:home)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:archive))
+        check(reopened.project == vm.project && reopened.sources.count == 3,"slide exact reopened master and dry stems")
+        let old = try FilmMasterMedia.Plan(project:p,currentAudio:active,scratch:home,settings:.init())
+        let new = try FilmMasterMedia.Plan(project:reopened.project,currentAudio:active,scratch:home,settings:.init())
+        check(old.spec == new.spec && old.cues[1].offset != new.cues[1].offset &&
+              old.cues.prefix(1).map(\.offset) == new.cues.prefix(1).map(\.offset) &&
+              old.cues.dropFirst(2).map(\.offset) == new.cues.dropFirst(2).map(\.offset),"slide shifts only the selected absolute audio placement")
+        var changed = 0
+        for frame in 0..<count {
+            guard let a = old.master.index(at:frame), let b = new.master.index(at:frame),
+                  let srcA = old.shots[a.source]?.picture, let srcB = new.shots[b.source]?.picture else {
+                check(false,"slide real frame route");return
+            }
+            let previous = try StandaloneSVG.encode(srcA,time:srcA.frameClock.seconds(a.frame))
+            let revised = try StandaloneSVG.encode(srcB,time:srcB.frameClock.seconds(b.frame))
+            if previous != revised { changed += 1 }
+            if (23..<29).contains(frame) {
+                let source = old.shots[0]!.picture
+                let ref = try StandaloneSVG.encode(source,time:p.frameClock.seconds(frame))
+                check(revised == ref && b.source == 0 && b.frame == frame,"slide extends real left before the moved take")
+            } else if (29..<81).contains(frame) {
+                let source = old.shots[1]!.picture, index = 35+frame-29
+                let ref = try StandaloneSVG.encode(source,time:p.frameClock.seconds(index))
+                check(revised == ref && b.source == 1 && b.frame == index,"slide real middle source retime by placement only")
+            } else {
+                check(previous == revised && a.source == b.source && a.frame == b.frame,"slide real unchanged picture")
+            }
+        }
+        func pcm(_ plan:FilmMasterMedia.Plan,_ tag:String) throws -> [Int:URL] {
+            var files = [Int:URL]()
+            for id in plan.audioSources {
+                let bytes = try plan.shots[id]?.sound.map { try Data(contentsOf:$0) } ?? Data()
+                guard bytes.count > 44, String(decoding:bytes[36..<40],as:UTF8.self) == "data"
+                else { check(false,"slide real PCM fixture format");return [:] }
+                let path = home.appendingPathComponent("\(tag)-\(id).s16")
+                try bytes.dropFirst(44).write(to:path)
+                files[id] = path
+            }
+            return files
+        }
+        let a = home.appendingPathComponent("before-slide.wav"), b = home.appendingPathComponent("after-slide.wav")
+        try FilmMasterMedia.mix(old,pcm:pcm(old,"old"),to:a)
+        try FilmMasterMedia.mix(new,pcm:pcm(new,"new"),to:b)
+        let x = try Data(contentsOf:a), y = try Data(contentsOf:b)
+        let lo = 44+new.spec.samples(19)*4, hi = 44+new.spec.samples(86)*4
+        check(x.count == y.count && x.prefix(lo) == y.prefix(lo) && x.suffix(x.count-hi) == y.suffix(y.count-hi) &&
+              x[lo..<hi] != y[lo..<hi],"slide retains PCM beyond moved sound and compensating envelopes")
+        vm.undo(); check(vm.project == p,"slide real movie undo")
+        print("ARCHIVE master_slide: \(changed)/\(count) SVG frames differ in editable three-cut span; 23/75→29/81, PCM outside 19…85 unchanged.")
+    }
+}
+#endif

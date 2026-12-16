@@ -62,7 +62,7 @@ enum StudioDiscovery {
         "inspect stage":"overview", "inspect tools":"tools", "inspect actions":"actions",
         "inspect sheets":"sheets", "inspect vectors":"vectors", "inspect tracking":"tracking"
     ]
-    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","master_picture","master_sound_take","master_roll","shot_camera","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
+    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","master_picture","master_sound_take","master_roll","master_slide","shot_camera","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") { return StudioTool.localPlan(prompt) }
         if prompt.hasPrefix("执行编辑命令") {
@@ -140,6 +140,11 @@ enum StudioDiscovery {
                 var no = PlanSpec(); no.reply = "请单独发送「检查逐点绑定 图层名 形状0 从节点0」。"; return no
             }
             a.shape = "point_rig"; a.target = m[1]; a.from = Double(m[2]) ?? 0; a.to = Double(m[3]) ?? 0
+        }
+        else if raw.hasPrefix("检查母片滑移") {
+            guard let m = StudioPhrases.match(#"检查母片滑移\s+镜([1-9][0-9]{0,3})"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查母片滑移 镜2」。") }
+            a.shape = "master_slide"; a.target = m[1]
         }
         else if raw.hasPrefix("检查母片切点") {
             guard let m = StudioPhrases.match(#"检查母片切点\s+镜([1-9][0-9]{0,3})"#,raw)
@@ -233,6 +238,10 @@ enum StudioDiscovery {
         }
         if a.shape == "sound_design" { return a.target.isEmpty || StudioSound.automationQuery(a.target) != nil }
         if a.shape == "moho_overlay" { return a.target.isEmpty || StudioSuite.validName(a.target) }
+        if a.shape == "master_slide" {
+            guard let n = Int(a.target) else { return false }
+            return (2..<FilmMaster.maxCuts).contains(n) && String(n) == a.target
+        }
         if a.shape == "master_roll" {
             guard let n = Int(a.target) else { return false }
             return (1..<FilmMaster.maxCuts).contains(n) && String(n) == a.target

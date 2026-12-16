@@ -29,7 +29,7 @@ extension StudioActions {
     static func isSetupRequest(_ prompt: String) -> Bool {
         let s = prompt.lowercased()
         let normalized = s.filter { !$0.isWhitespace }
-        if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) || StudioMasterSoundTake.claims(normalized) || StudioMasterRoll.claims(normalized) { return true }
+        if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) || StudioMasterSoundTake.claims(normalized) || StudioMasterRoll.claims(normalized) || StudioMasterSlide.claims(normalized) { return true }
         if StudioBoneSquashStretch.mentions(normalized) { return true }
         if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
         if StudioProduction.multiRequest(normalized) { return true }
@@ -66,7 +66,7 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
-        if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
+        if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterSlide.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
         let editing = plan.actions.contains { setupPresets.contains($0.preset) }
         let exports = plan.actions.filter { $0.preset == "export" }
@@ -85,6 +85,11 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioMasterSlide.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterSlide.id }) {
+            guard let exact = StudioMasterSlide.command(prompt), !plan.clearFirst, plan.actions == [exact]
+            else { return StudioToolScope.reply(StudioMasterSlide.help) }
+            return plan
+        }
         if StudioMasterRoll.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterRoll.id }) {
             guard let exact = StudioMasterRoll.command(prompt), !plan.clearFirst, plan.actions == [exact]
             else { return StudioToolScope.reply(StudioMasterRoll.help) }

@@ -621,3 +621,73 @@ struct StudioMasterRoll: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// A three-cut slide is distinct from moving an item in the list or rolling
+/// one boundary. The center travels with its source, not its neighbors' phase.
+struct StudioMasterSlide: StudioOperation {
+    static let id = "master_slide"
+    static let example = "母片滑移镜头 镜2 后移6帧"
+    static let help = "请单独说「母片滑移镜头 镜2 后移6帧」或「母片滑移镜头 镜2 前移6帧」。镜2是整段移动的中间镜头，须有前后两镜；每次1–1200帧，保留中间镜头声画入点、片长及母片总时长。"
+    let rawValue = Self.id
+    let title = "母片滑移镜头"
+    let spec = "Exact literal 母片滑移镜头 镜2 后移6帧. target=master; from=ONE-based MIDDLE cut (not boundary); x=signed frame delta ±1..1200 (later positive). inspect_master_slide same shot before/after. Move the middle shot intact; adjust both neighbors with locked absolute source phase. Keep outer boundaries, all other edits, source references and J/L/fade lengths. Refuse exhausted handles. Review only."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.x]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ text:String) -> Bool {
+        text.filter { !$0.isWhitespace }.hasPrefix("母片滑移镜头")
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(#"母片滑移镜头\s+镜\s*([1-9][0-9]{0,3})\s+(前移|后移)\s*([1-9][0-9]{0,3})\s*帧"#,text),
+              let cut = Double(m[1]), let offset = Double(m[3]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"; a.from = cut; a.x = m[2] == "后移" ? offset : -offset
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard StudioSuite.integer(a.from,2...(FilmMaster.maxCuts-1)),
+              StudioSuite.integer(a.x,-1200...1200), a.x != 0 else { return false }
+        var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
+        expected.from = a.from; expected.x = a.x
+        return expected == a
+    }
+    func prerequisite(in p:Project) -> String? {
+        (p.filmMaster?.cuts.count ?? 0) >= 3 ? nil : "needs_three_master_cuts"
+    }
+    struct Window {
+        let left:StudioMasterPicture.Row, middle:StudioMasterPicture.Row, right:StudioMasterPicture.Row
+        init?(_ shot:Int,in p:Project) {
+            guard (2..<FilmMaster.maxCuts).contains(shot),
+                  let a = StudioMasterPicture.Row(shot-1,in:p), let b = StudioMasterPicture.Row(shot,in:p),
+                  let c = StudioMasterPicture.Row(shot+1,in:p) else { return nil }
+            left = a; middle = b; right = c
+        }
+        var text:String {
+            "镜\(middle.shot) 左右切点：第\(middle.start)帧 / 第\(right.start)帧。\n" +
+              middle.text + "\n前一镜：" + left.text + "\n后一镜：" + right.text
+        }
+    }
+    func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), let old = Window(Int(a.from),in:p) else { return (time,"bad "+rawValue) }
+        var draft = p
+        do {
+            try draft.masterSlide(at:Int(a.from)-1,by:Int(a.x))
+            guard let next = Window(Int(a.from),in:draft), let m = draft.filmMaster else { return (time,"bad "+rawValue) }
+            var capacity = [Int:Int]()
+            // A formerly padded legacy look must not silently extend into
+            // missing samples. Check real published sources on both sides.
+            for row in [next.left,next.middle,next.right] where row.cut.gain > 0 {
+                let cut = row.cut, id = cut.soundSource
+                if id == 0 ? draft.audio == nil : !m.sources[id-1].hasAudio { continue }
+                let limit = try capacity[id] ?? FilmMaster.soundCapacity(id,in:draft)
+                capacity[id] = limit
+                guard cut.soundStart+cut.count+cut.tail <= limit else { return (time,"bad "+rawValue) }
+            }
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,"镜\(old.middle.shot)的两端切点 \(old.middle.start)/\(old.right.start) → \(next.middle.start)/\(next.right.start)。镜头本身的声画取景、时长和总片长不变，只调整相邻两镜；保留原有跨镜及淡化长度。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

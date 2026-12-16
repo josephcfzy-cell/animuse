@@ -177,6 +177,43 @@ def prove(tool,root):
     roll_snd=base.pcm(rolled,len(roll_pcm)//2)
     roll_corr=[base.correlation(roll_snd[i::2],roll_pcm[i::2]) for i in [0,1]]
     base.check(min(roll_corr)>.995,('roll decoded AAC',roll_corr))
+    slide,slide_rows=invoke('slide',source='Slide')
+    base.check([x['frame'] for x in slide_rows[:-1]] == [0,22,35,45,59],'slide both boundaries and no ripple')
+    base.check([x['source'] for x in slide_rows[:-1]] == [0,2,0,1,0],'slide source identity')
+    base.check([x['sourceFrame'] for x in slide_rows[:-1]] == [4,11,38,12,34],'slide source phase')
+    base.check(base.timing(slide,75,29)==(w,h),'slide format and total length')
+    art=base.decode(slide,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    slide_errors=[]
+    for j,(source,local) in enumerate([(source,k) for source,lo,n in [(0,4,22),(2,11,13),(0,38,10),(1,12,14),(0,34,16)]
+                                       for k in range(lo,lo+n)]):
+        at=j*w*h*3
+        rgb=art[at:at+3]
+        base.check(rgb[source]>max(rgb[(source+1)%3],rgb[(source+2)%3])+45,('slide source',j))
+        row=art[at+(h//2)*w*3:at+(h//2+1)*w*3]
+        stamp=[x for x in range(w) if min(row[x*3:x*3+3])>210]
+        base.check(len(stamp)>6,('slide decoded stamp',j))
+        slide_errors.append(abs(sum(stamp)/len(stamp)+.5-(20+(w-40)*local/63)))
+    base.check(max(slide_errors)<2.0,('slide source phase',max(slide_errors)))
+    slide_pcm=array.array('h')
+    with wave.open(str(root/'Slide.wav'),'rb') as snd:
+        slide_pcm.frombytes(snd.readframes(len(mix)//2))
+    if sys.byteorder != 'little': slide_pcm.byteswap()
+    slide_oracle=[0]*len(slide_pcm)
+    for out,count,src,gain,j,l,fi,fo,ch,tone in [
+        (0,22,4,.65,0,4,3,7,0,440),(22,13,11,.42,3,0,7,0,1,880),
+        (35,10,37,.42,0,5,0,5,0,440),(45,14,42,.50,2,3,2,3,0,440),(59,16,34,.75,2,0,3,2,0,440)]:
+        lo,hi=f(out-j),f(out+count+l)
+        attack,release=f(out-j+fi),f(out+count+l-fo)
+        shift=f(abs(src-out))*(1 if src>=out else -1)
+        for sample in range(lo,hi):
+            weight=min(1,(sample-lo)/(attack-lo-1) if fi else 1,(hi-sample-1)/(hi-release-1) if fo else 1)
+            slide_oracle[sample*2+ch]+=base.sine(sample+shift,tone)*gain*weight
+    def sample16(x): return max(-32768,min(32767,int(math.copysign(math.floor(abs(x)+.5),x))))
+    slide_peak=max(abs(sample16(a)-b) for a,b in zip(slide_oracle,slide_pcm))
+    base.check(slide_peak<=1,('slide independent J/L and A/V phase',slide_peak))
+    slide_audio=base.pcm(slide,len(slide_pcm)//2)
+    slide_corr=[base.correlation(slide_audio[i::2],slide_pcm[i::2]) for i in [0,1]]
+    base.check(min(slide_corr)>.995,('slide AAC after new placement',slide_corr))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -194,7 +231,9 @@ def prove(tool,root):
                 soundRetakeAACCorrelation=[round(x,6) for x in sound_corr],
                 rollBoundaryBefore=41,rollBoundaryAfter=45,rollEditedFrames=4,rollUnaffectedFrames=71,
                 rollMarkerErrorPx=round(max(roll_error),4),rollPCMMaxDelta=peak,
-                rollAACCorrelation=[round(x,6) for x in roll_corr],videoSHA256=base.sha(movie),
+                rollAACCorrelation=[round(x,6) for x in roll_corr],slideCutFrames=[0,22,35,45,59],
+                slideCenterFrames=10,slideMarkerErrorPx=round(max(slide_errors),4),slidePCMMaxDelta=slide_peak,
+                slideAACCorrelation=[round(x,6) for x in slide_corr],videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

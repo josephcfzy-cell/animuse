@@ -85,6 +85,8 @@ extension StudioEditorial {
             }
             let next = cuts.count > offset+24 ? ["继续查看：检查母时间轴 镜\(offset+25)"] : []
             return ([p.masterSummary(start:offset)] + lines + next).joined(separator:"\n")
+        case "master_slide":
+            return StudioMasterSlide.Window(Int(a.target) ?? 0,in:p)?.text ?? "需要一个前后均有镜头的中间镜号。"
         case "master_roll":
             return StudioMasterRoll.Boundary(Int(a.target) ?? 0,in:p)?.text ?? "此母片镜号后没有相邻镜头，不能滚动。"
         case "master_picture", "master_sound_take":

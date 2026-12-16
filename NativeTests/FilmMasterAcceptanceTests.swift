@@ -179,6 +179,55 @@ final class FilmMasterAcceptanceTests: XCTestCase {
         vm.undo(); XCTAssertEqual(vm.project,p)
     }
 
+    @MainActor
+    func testMasterSlideMovesWholeCenterAndReviewsBothEdges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let voice = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        try Fixture.writeCues(voice)
+        defer { try? FileManager.default.removeItem(at:voice) }
+        var p = Fixture.scene()
+        p.audio = .init(fileName:voice.lastPathComponent, displayName:"Audition",duration:4)
+        var q = p; q.backgroundHex = "#7DA03F"
+        let staged = root.appendingPathComponent("stage-slide.animuse-pack")
+        try ProjectPack.save(q,audioURL:voice,to:staged)
+        p = try await NativeFilmMaster.stage(url:staged,project:p,replacing:nil)
+        try p.masterInsert(source:0,start:8,count:22,at:0,scene:"A")
+        try p.masterInsert(source:0,start:43,count:24,at:1,scene:"B")
+        try p.masterInsert(source:0,start:72,count:14,at:2,scene:"C")
+        try p.masterReplacePicture(at:1,source:1,start:14)
+        try p.masterReplaceSound(at:1,source:1,start:5,limit:try FilmMaster.soundCapacity(1,in:p))
+        try p.masterSound(at:1,gain:0.75,lead:3,tail:2,fadeIn:3,fadeOut:2)
+        let vm = AppModel(); vm.project = p; vm.plannerKind = .builtin
+        await vm.sendChat("母片滑移镜头 镜2 后移5帧")
+        let review = try XCTUnwrap(vm.pendingStudioReview)
+        let slide = try XCTUnwrap(review.masterSlideWindow)
+        XCTAssertEqual(slide.before.middle.cut,slide.after.middle.cut)
+        XCTAssertEqual(slide.before.middle.start,22)
+        XCTAssertEqual(slide.after.middle.start,27)
+        XCTAssertEqual(slide.before.right.start,46)
+        XCTAssertEqual(slide.after.right.start,51)
+        XCTAssertEqual(vm.project,p)
+        let a = try await NativeFilmMaster.audition(project:p,near:22)
+        let b = try await NativeFilmMaster.audition(project:review.proposed,near:22)
+        XCTAssertEqual(a.prefix(44),b.prefix(44))
+        XCTAssertNotEqual(a,b)
+        vm.finishStudioReview(review,apply:true)
+        let output = root.appendingPathComponent("Slid.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:voice,to:output)
+        let reopened = try ProjectPack.load(Data(contentsOf:output)).0
+        XCTAssertEqual(reopened,review.proposed)
+        let m = try XCTUnwrap(reopened.filmMaster)
+        XCTAssertEqual(m.frames,60)
+        for frame in 27..<51 {
+            let at = try XCTUnwrap(m.index(at:frame))
+            XCTAssertEqual(at.source,1)
+            XCTAssertEqual(at.frame,14+frame-27)
+        }
+        vm.undo(); XCTAssertEqual(vm.project,p)
+    }
+
     private static func verifyAudio(asset:AVAsset,track:AVAssetTrack) throws {
         let reader = try AVAssetReader(asset:asset)
         let options:[String:Any] = [AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,

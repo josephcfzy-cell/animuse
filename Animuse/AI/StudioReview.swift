@@ -84,7 +84,16 @@ struct StudioReview: Identifiable {
               let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
         return (before,after)
     }
+    var masterSlideWindow: (before:StudioMasterSlide.Window, after:StudioMasterSlide.Window)? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterSlide.id,
+              let shot = Int(exactly:a.from), let before = StudioMasterSlide.Window(shot,in:original),
+              let after = StudioMasterSlide.Window(shot,in:proposed) else { return nil }
+        return (before,after)
+    }
     var initialTime: Double {
+        if let window = masterSlideWindow {
+            return proposed.frameClock.seconds(min(window.before.middle.start,window.after.middle.start))
+        }
         if let pair = masterRollPair {
             return proposed.frameClock.seconds(min(pair.before.right.start,pair.after.right.start))
         }
