@@ -264,3 +264,181 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// Re-direct one numbered shot on the current timeline. Never treat the
+/// one-based director number as seconds, a movie file, or a FilmMaster slot.
+/// Each protected cut is an existing frame-aligned, outgoing step on all
+/// three tracks, so another shot cannot interpolate towards this replacement.
+struct StudioShotFraming: StudioOperation {
+    static let id = "shot_reframe"
+    static let example = "把第2镜改成缓慢推近12%"
+    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」或「单镜构图 第2镜 移到中心1080,510 倍率1.4」。使用从 1 起连续编号、已有硬切保护的平面镜头。"
+    let rawValue = Self.id
+    let title = "单镜构图"
+    let spec = "Standalone only. target camera. from=ONE-based director shot, NOT time. 把第2镜改成缓慢推近12%: shape push, value=12, closing zoom relative to first. 缓慢拉远: pull, tight opening relative to last. Percent is 1..80 integer, default 12. 定镜: hold, value=0. 单镜构图 第2镜 移到中心1080,510 倍率1.4: shape move, x,y endpoint px, value end zoom 1..6. Inspect with inspect_shot_camera before and after. Only existing protected flat shots. Replace this shot's camera curves, never regenerate artwork, sound or a file."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    func prerequisite(in p:Project) -> String? {
+        Shot.starts(p) != nil ? nil : "needs_flat_numbered_shots"
+    }
+
+    static func claims(_ prompt:String) -> Bool {
+        let s = prompt.filter { !$0.isWhitespace }
+        return s.hasPrefix("单镜构图") || s.range(of:#"^(?:请)?(?:把|将)?第[0-9]+镜(?:头)?(?:改为|改成)"#,options:.regularExpression) != nil
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let s = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！!")))
+        let shot = #"第\s*([1-9][0-9]?)\s*镜(?:头)?"#
+        let n = #"([0-9]{1,5}(?:\.[0-9]{1,6})?)"#
+        var a = ActionSpec(); a.preset = id; a.target = "camera"
+        if let m = StudioPhrases.match(#"(?:请\s*)?(?:[把将]\s*)?"# + shot + #"\s*改[成为]\s*((?:缓慢)?推近|(?:缓慢)?拉远|定镜)(?:\s*([1-9][0-9]?)\s*[%％])?"#,s),
+           let index = Double(m[1]) {
+            a.from = index
+            if m[2] == "定镜" {
+                guard m[3].isEmpty else { return nil }
+                a.shape = "hold"
+            } else {
+                a.shape = m[2].hasSuffix("推近") ? "push" : "pull"
+                a.value = Double(m[3]) ?? 12
+            }
+        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+移到中心\s*"# + n + #"\s*[,，]\s*"# + n + #"\s+倍率\s*"# + n,s),
+                  let index = Double(m[1]), let x = Double(m[2]), let y = Double(m[3]), let z = Double(m[4]) {
+            a.shape = "move"; a.from = index; a.x = x; a.y = y; a.value = z
+        } else { return nil }
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard StudioSuite.integer(a.from,1...99) else { return false }
+        var c = ActionSpec(); c.preset = rawValue; c.target = "camera"
+        c.shape = a.shape; c.from = a.from
+        switch a.shape {
+        case "push","pull":
+            guard StudioSuite.integer(a.value,1...80) else { return false }
+            c.value = a.value
+        case "move":
+            guard (1...6).contains(a.value), (0...8192).contains(a.x), (0...8192).contains(a.y) else { return false }
+            c.x = a.x; c.y = a.y; c.value = a.value
+        case "hold": break
+        default: return false
+        }
+        return c == a
+    }
+    struct Shot {
+        let number:Int, first:Int, last:Int
+        let begin:Double, end:Double
+        let camera:CameraAnimation
+        let width:Double, height:Double
+
+        static func starts(_ p:Project) -> [Int]? {
+            let c = p.camera
+            guard c.useTrackCenter, c.multiplane == nil, c.smartChannels == nil, c.subjectCues == nil,
+                  let count = p.frameClock.count(seconds:p.duration), count > 1 else { return nil }
+            var frames = [Int]()
+            for m in p.markersList.sorted(by:{ $0.time < $1.time }) {
+                let s = m.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                let prefix = s.prefix { !$0.isWhitespace && $0 != "：" && $0 != ":" }
+                if prefix.uppercased() == "CUT" || prefix == "切镜" { return nil }
+                guard !prefix.isEmpty, prefix.allSatisfy({ $0.isASCII && $0.isNumber }),
+                      s.dropFirst(prefix.count).hasPrefix(" · ") else { continue }
+                guard prefix.count <= 2, Int(prefix) == frames.count + 1,
+                      let frame = Int(exactly:(m.time*p.frameRate).rounded()),
+                      (0..<count).contains(frame), m.time == p.frameClock.seconds(frame),
+                      frames.last.map({ frame > $0 }) ?? (frame == 0) else { return nil }
+                frames.append(frame)
+            }
+            guard !frames.isEmpty else { return nil }
+            return frames + [count]
+        }
+
+        init?(_ number:Int, in p:Project) {
+            guard let marks = Self.starts(p), number > 0, number < marks.count else { return nil }
+            let first = marks[number-1], last = marks[number]-1
+            let begin = p.frameClock.seconds(first), end = p.frameClock.seconds(last)
+            guard last > first else { return nil }
+            for track in [p.camera.x,p.camera.y,p.camera.zoom] {
+                let keys = track.keys
+                guard !track.isMuted, !track.isDiscrete, track.modifier == nil,
+                      keys.allSatisfy({ $0.motion == nil }),
+                      zip(keys,keys.dropFirst()).allSatisfy({ $0.time < $1.time }),
+                      let start = keys.firstIndex(where:{ $0.time == begin }),
+                      let finish = keys.lastIndex(where:{ $0.time == end }) else { return nil }
+                // Removing the final numbered marker leaves the preceding
+                // numbers consecutive. An interior step can still be a lost
+                // cut: do not overwrite it. A locked shot has only two equal
+                // keys with a hold spanning the whole shot, not an inner cut.
+                if keys[start..<finish].contains(where:{ $0.easing == .segmentStep }) {
+                    guard finish == start+1, keys[start].value == keys[finish].value else { return nil }
+                }
+                if first > 0 {
+                    guard start > 0, keys[start-1].time == p.frameClock.seconds(first-1),
+                          keys[start-1].easing == .segmentStep, keys[start-1].curveWindow == nil else { return nil }
+                }
+                if number+1 < marks.count {
+                    guard finish+1 < keys.count, keys[finish+1].time == p.frameClock.seconds(last+1),
+                          keys[finish].easing == .segmentStep else { return nil }
+                } else if finish+1 < keys.count && keys[finish+1].time < p.duration { return nil }
+            }
+            self.first = first; self.last = last; self.number = number
+            self.begin = begin; self.end = end; camera = p.camera
+            width = p.canvasWidth; height = p.canvasHeight
+        }
+
+        /// No names or scene descriptions in provider receipts.
+        func sample(_ t:Double) -> [Double] {
+            [camera.x.value(at:t),camera.y.value(at:t),camera.zoom.value(at:t)]
+        }
+        var report:String {
+            let a = sample(begin), b = sample(end)
+            return "第\(number)镜 · 第\(first)–\(last)帧 · 中心 (\(a[0]),\(a[1])) → (\(b[0]),\(b[1])) · 倍率 \(a[2]) → \(b[2])"
+        }
+        func replacement(_ a:ActionSpec) -> CameraAnimation? {
+            guard StudioShotFraming().valid(a), a.from == Double(number) else { return nil }
+            var start = sample(begin), finish = sample(end)
+            switch a.shape {
+            case "push": finish = start; finish[2] *= 1+a.value/100
+            case "pull": start = finish; start[2] *= 1+a.value/100
+            case "move": finish = [a.x,a.y,a.value]
+            default: finish = start
+            }
+            // 1/z is convex. One common monotone progress curve for all
+            // channels keeps the viewport inside the canvas between endpoints.
+            for point in [start,finish] {
+                let z = point[2]
+                guard (1...6).contains(z), min(point[0],width-point[0])+1e-7 >= width/(2*z),
+                      min(point[1],height-point[1])+1e-7 >= height/(2*z) else { return nil }
+            }
+            var result = camera
+            // Preserve every key ID, time and editorial label. Each existing
+            // interval samples a slice of one eased path; never restart an ease
+            // on each frame of an already densely keyed conversation.
+            func replace(_ track:inout Track, _ index:Int) {
+                for i in track.keys.indices {
+                    let time = track.keys[i].time
+                    guard begin <= time && time <= end else { continue }
+                    let phase = (time-begin)/(end-begin)
+                    let u = Easing.segmentSmooth.apply(phase)
+                    let value = time == end ? finish[index] : start[index]+(finish[index]-start[index])*u
+                    var key = track.keys[i]
+                    key.value = value; key.cp1 = nil; key.cp2 = nil
+                    key.easing = time == end ? .segmentStep : .segmentSmooth
+                    key.curveWindow = time == end ? nil : Vec2(phase,(track.keys[i+1].time-begin)/(end-begin))
+                    track.keys[i] = key
+                }
+            }
+            replace(&result.x,0); replace(&result.y,1); replace(&result.zoom,2)
+            return result
+        }
+    }
+    func apply(_ a:ActionSpec, at t:Double, in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), t.isFinite, t >= 0, t <= p.duration,
+              let shot = Shot(Int(a.from),in:p), let camera = shot.replacement(a) else { return (t,"bad " + rawValue) }
+        guard camera != p.camera else { return (t,"bad unchanged edit") }
+        var draft = p; draft.camera = camera
+        guard (try? ProjectFile.validate(draft)) != nil, let next = Shot(shot.number,in:draft) else { return (t,"bad " + rawValue) }
+        p = draft
+        return (t,next.report + "。仅重写本镜的平面相机曲线。角色、台词和剪辑点不变，请检查主体是否出框。")
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

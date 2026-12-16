@@ -14,6 +14,12 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 root = Path(sys.argv[1])
+mandarin = "--mandarin-timing" in sys.argv[2:]
+# Checked against the source fixture clock directly, NOT estimated from WAV
+# loudness. Each opening, closure or rounding carries four equally loud frames.
+timing = ("__mmmmaaaa__uuuu","__uuuu__mmmmaaaa")
+pose_for = {"_":0,"m":0,"a":3,"u":4}
+labels = {0:"闭合",3:"大开口",4:"口型 · 圆唇"}
 decode = ["ffmpeg", "-v", "error", "-xerror", "-threads", "2", "-i", str(root/"Film.mp4")]
 width, height, fps, frames = 1920, 1080, 24, 192
 names = ("林舟", "阿洛")
@@ -65,7 +71,17 @@ with zipfile.ZipFile(root/"Film.animuse-pack") as package:
         dry.extend([0]*((end-first)*2000-len(dry)))
         motion = [math.sqrt(sum(x*x for x in dry[k:k+2000])/2000) for k in range(0,len(dry),2000)]
         energy = motion[:1]+[(motion[k-1]+2*motion[k]+motion[k+1])/4 for k in range(1,len(motion)-1)]+motion[-1:]
-        expected[actor][first:end] = [bisect.bisect_right([.12,.34,.62],value/max(energy)) for value in energy]
+        if mandarin:
+            cue = timing[actor]
+            for n,symbol in enumerate(cue):
+                if symbol == "_":
+                    assert motion[n] == 0
+                else:
+                    assert abs(motion[n]/32767-math.sqrt(.03125)) < .0001
+                expected[actor][first+n] = pose_for[symbol]
+            assert not any(motion[len(cue):])
+        else:
+            expected[actor][first:end] = [bisect.bisect_right([.12,.34,.62],value/max(energy)) for value in energy]
     assert min(speech_scores) > .75
 
 layers = {l["id"]: l for l in p["layers"]}
@@ -93,6 +109,21 @@ def luma(image, point, radius):
     return min(min(image[j*width+x-radius:j*width+x+radius+1]) for j in range(y-radius,y+radius+1))
 
 
+def ink(image, group, actor):
+    # The source expression changes with each shot. Sample a fixed local
+    # jaw region in the encoded movie, not the expected path or its bounds.
+    a,b,c,d,tx,ty = xform(group)
+    sign = 1-2*actor
+    count = 0
+    for v in range(-390,-344):
+        for u in range(38,93):
+            x,y = round(sign*u*a+v*c+tx),round(sign*u*b+v*d+ty)
+            assert 0 <= x < width and 0 <= y < height
+            count += int(image[x+width*y] < 100)
+    return count
+
+
+measurements = {shot:{s:[] for s in "mau_"} for shot in (1,2,3)}
 hashes, eyeline, contrasts, lenses = set(), [], [], set()
 with subprocess.Popen(decode+["-an","-vsync","0","-pix_fmt","gray","-threads","1","-f","rawvideo","-"],
                       stdout=subprocess.PIPE) as proc:
@@ -121,6 +152,16 @@ with subprocess.Popen(decode+["-an","-vsync","0","-pix_fmt","gray","-threads","1
                 assert actor not in seen and fill == lips[actor][expected[actor][f]], (f,actor,fill)
                 seen.add(actor)
         assert seen == {0,1}
+        if mandarin:
+            for actor,name in enumerate(names):
+                label = labels[expected[actor][f]]
+                assert name+" · "+label in groups, (actor,f,label)
+            if speaker is not None:
+                offset = f-cuts[shot]
+                if offset < len(timing[speaker]):
+                    symbol = timing[speaker][offset]
+                    group = groups[names[speaker]+" · "+labels[pose_for[symbol]]]
+                    measurements[shot][symbol].append(ink(image,group,speaker))
         if speaker is None:
             assert eye_xy[0][0] < 700 < 1240 < eye_xy[1][0], (f,eye_xy)
         else:
@@ -141,6 +182,14 @@ with subprocess.Popen(decode+["-an","-vsync","0","-pix_fmt","gray","-threads","1
     assert not proc.stdout.read(1) and proc.wait() == 0
 assert len(hashes) == frames and len(contrasts) == cuts[-2]-cuts[1]
 assert min(contrasts) > 60 and len(lenses) == 1 and min(lenses) >= 1.8, (min(contrasts),lenses)
+if mandarin:
+    for shot, sample in measurements.items():
+        assert all(len(values)==4 for values in sample.values())
+        assert min(sample["m"]) > 50
+        assert max(sample["m"]+sample["_"])*1.35 < min(sample["u"]), (shot,sample)
+        assert max(sample["u"])*1.75 < min(sample["a"]), (shot,sample)
+    print("PASS: 48 decoded, independently labelled Mandarin timing frames including equal-volume /m/ /a/ /u/ "
+          "and silent gaps. Synthetic tones, not recorded or synthesized Mandarin speech.")
 print(f"PASS: {len(hashes)}/{frames} distinct decoded frames; {len(contrasts)} isolated eyes in three "
       f"matched close-ups, max eye-height error {max(eyeline):.3f}px; min decoded iris contrast {min(contrasts)}; "
-      f"384 dry-WAV→SVG mouth selections, AAC correlation {mix_score:.5f}, minimum dry correlation {min(speech_scores):.4f}.")
+      f"384 independently checked SVG mouth selections, AAC correlation {mix_score:.5f}, minimum dry correlation {min(speech_scores):.4f}.")

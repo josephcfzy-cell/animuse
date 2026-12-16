@@ -62,7 +62,7 @@ enum StudioDiscovery {
         "inspect stage":"overview", "inspect tools":"tools", "inspect actions":"actions",
         "inspect sheets":"sheets", "inspect vectors":"vectors", "inspect tracking":"tracking"
     ]
-    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
+    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","shot_camera","point_rig","rig_steps","rig_point"]).union(StudioPictureQC.shapes).sorted() }
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") { return StudioTool.localPlan(prompt) }
         if prompt.hasPrefix("执行编辑命令") {
@@ -141,6 +141,11 @@ enum StudioDiscovery {
             }
             a.shape = "point_rig"; a.target = m[1]; a.from = Double(m[2]) ?? 0; a.to = Double(m[3]) ?? 0
         }
+        else if raw.hasPrefix("检查单镜构图") {
+            guard let m = StudioPhrases.match(#"检查单镜构图\s+第([1-9][0-9]?)镜"#,raw)
+            else { return StudioToolScope.reply("请单独说「检查单镜构图 第2镜」。") }
+            a.shape = "shot_camera"; a.target = m[1]
+        }
         else if let m = StudioPhrases.match(#"检查母时间轴\s+镜([1-9][0-9]{0,3})"#,raw), let n = Int(m[1]) {
             a.shape = "master"; a.target = String(n - 1)
         }
@@ -213,6 +218,10 @@ enum StudioDiscovery {
         }
         if a.shape == "sound_design" { return a.target.isEmpty || StudioSound.automationQuery(a.target) != nil }
         if a.shape == "moho_overlay" { return a.target.isEmpty || StudioSuite.validName(a.target) }
+        if a.shape == "shot_camera" {
+            guard let n = Int(a.target) else { return false }
+            return (1...99).contains(n) && String(n) == a.target
+        }
         if a.shape == "master" && a.target.isEmpty { return true }
         if a.shape == "master_frame" || a.shape == "master" {
             guard let index = Int(a.target), String(index) == a.target else { return false }

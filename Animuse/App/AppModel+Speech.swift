@@ -114,25 +114,56 @@ extension AppModel {
 
     // MARK: Synthesis
 
+    /// Restrict automatic casting to regular Apple system voices. Do not
+    /// request Personal Voice access or pass local dialogue to an extension.
+    private nonisolated static func filmVoice(_ voice:AVSpeechSynthesisVoice) -> FilmVoiceCasting.Voice? {
+        guard voice.identifier.hasPrefix("com.apple."),
+              !voice.voiceTraits.contains(.isPersonalVoice), !voice.voiceTraits.contains(.isNoveltyVoice),
+              let language = FilmVoiceCasting.Language(locale:voice.language) else { return nil }
+        return .init(id:voice.identifier,name:voice.name,language:language,quality:voice.quality.rawValue)
+    }
+
+    nonisolated static func availableFilmVoices() -> [FilmVoiceCasting.Voice] {
+        AVSpeechSynthesisVoice.speechVoices().compactMap { voice in
+            guard let candidate = filmVoice(voice), let resolved = AVSpeechSynthesisVoice(identifier:candidate.id),
+                  filmVoice(resolved) == candidate else { return nil }
+            return candidate
+        }
+    }
+
     /// Renders speech to mono float samples with the system voice. An empty buffer ends the stream;
     /// a synthesizer that never reports the end is cut off after 25 s instead of hanging.
-    nonisolated static func renderSpeech(_ text: String, style: String, sampleRate: Double) async throws -> [Float] {
+    nonisolated static func renderSpeech(_ text: String, style: String, sampleRate: Double,
+                                         timing: FilmSpeechTiming.Capture? = nil) async throws -> [Float] {
         let synthesizer = AVSpeechSynthesizer()
         let s = style.lowercased()
-        let lang = (s.contains("english") || s.contains("英文")) ? "en-US" : (Visemes.isCJK(text) ? "zh-CN" : "en-US")
-        guard let voice = AVSpeechSynthesisVoice(language: lang) ?? AVSpeechSynthesisVoice(language: "en-US")
-            ?? AVSpeechSynthesisVoice(language: Locale.current.identifier) else { throw LipSyncError.synthesisUnavailable }
+        let take = FilmVoiceCasting.current.get()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
+        if let take {
+            guard let voice = AVSpeechSynthesisVoice(identifier:take.voice.id), filmVoice(voice) == take.voice else {
+                throw LipSyncError.synthesisUnavailable
+            }
+            utterance.voice = voice
+        } else {
+            let lang = (s.contains("english") || s.contains("英文")) ? "en-US" : (Visemes.isCJK(text) ? "zh-CN" : "en-US")
+            guard let voice = AVSpeechSynthesisVoice(language:lang) ?? AVSpeechSynthesisVoice(language:"en-US")
+                ?? AVSpeechSynthesisVoice(language:Locale.current.identifier) else { throw LipSyncError.synthesisUnavailable }
+            utterance.voice = voice
+        }
         let base = AVSpeechUtteranceDefaultSpeechRate
-        utterance.rate = s.contains("slow") || s.contains("慢") ? base * 0.62 : s.contains("fast") || s.contains("快") ? base * 1.3 : base * 0.96
-        utterance.pitchMultiplier = (s.contains("high") ? 1.35 : s.contains("low") ? 0.72 : 1.0) * (s.contains("shout") ? 1.1 : 1.0)
-        utterance.volume = s.contains("soft") ? 0.5 : 0.9
+        // Preserve the normal fast-fit retry; only the first pass varies its
+        // tempo with the direction. Never compress/crop a completed waveform.
+        let pace = take?.pace ?? 1
+        utterance.rate = s.contains("slow") || s.contains("慢") ? base * 0.62 :
+            s.contains("fast") || s.contains("快") ? base * 1.3 : base * 0.96 * pace
+        let pitch: Float = (s.contains("high") ? 1.35 : s.contains("low") ? 0.72 : 1.0) * (s.contains("shout") ? 1.1 : 1.0)
+        utterance.pitchMultiplier = pitch * (take?.pitch ?? 1)
+        utterance.volume = take?.volume ?? (s.contains("soft") ? 0.5 : 0.9)
         utterance.preUtteranceDelay = 0.05
         let operation = VoiceOperation<[Float]>()
         let samples = SpeechBuffer()
         return try await operation.run(timeout: 25, timeoutError: LipSyncError.synthesisTimedOut) { resolve in
-            synthesizer.write(utterance) { buffer in
+            let receive: AVSpeechSynthesizer.BufferCallback = { buffer in
                 guard let pcm = buffer as? AVAudioPCMBuffer else {
                     resolve(.failure(LipSyncError.synthesisUnavailable))
                     return
@@ -142,8 +173,24 @@ extension AppModel {
                     return
                 }
                 let chunk = Self.resample(pcm, to: sampleRate)
+                timing?.pcm(frames:Int(pcm.frameLength),channels:Int(pcm.format.channelCount),
+                            bytesPerFrame:Int(pcm.format.streamDescription.pointee.mBytesPerFrame),
+                            rate:pcm.format.sampleRate,converted:chunk.count)
                 if chunk.isEmpty { resolve(.failure(LipSyncError.synthesisUnavailable)) }
                 else if !samples.append(chunk) { resolve(.failure(LipSyncError.mixTooLarge)) }
+            }
+            if let timing {
+                synthesizer.write(utterance,toBufferCallback:receive,toMarkerCallback:{ markers in
+                    for marker in markers {
+                        switch marker.mark {
+                        case .phoneme: timing.add(.sound(marker.phoneme),atByte:marker.byteSampleOffset)
+                        case .word: timing.add(.word(marker.textRange),atByte:marker.byteSampleOffset)
+                        default: continue
+                        }
+                    }
+                })
+            } else {
+                synthesizer.write(utterance,toBufferCallback:receive)
             }
             // Retain the synthesizer until a terminal callback; a timeout must not commit a partial line.
             return { _ = synthesizer.stopSpeaking(at: .immediate) }

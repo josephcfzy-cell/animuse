@@ -6,6 +6,14 @@ import FoundationNetworking
 // Public model/host interfaces only. Linux substitutes independent SVG rendering,
 // WAV decoding and FFmpeg for Metal/AVFoundation, never the actual runner.
 enum PlannerKind { case builtin, onDevice, cloud }
+
+enum HostVoiceInventory {
+    static let a = FilmVoiceCasting.Voice(id:"a",name:"甲",language:.mandarin,quality:2)
+    static let b = FilmVoiceCasting.Voice(id:"b",name:"乙",language:.mandarin,quality:2)
+    static let english = FilmVoiceCasting.Voice(id:"rms",name:"rms",language:.english,quality:1)
+    static let otherEnglish = FilmVoiceCasting.Voice(id:"slt",name:"slt",language:.english,quality:1)
+    static let available = TaskLocal(wrappedValue:[b,otherEnglish,english,a])
+}
 enum DiagLog {
     static func note(_ category:String,_ message:String) {}
     static func error(_ category:String,_ message:String) {}
@@ -213,15 +221,20 @@ final class AppModel {
             } catch { print("Host export failed: \(error)") }
         }
     }
+    nonisolated static func availableFilmVoices() -> [FilmVoiceCasting.Voice] { HostVoiceInventory.available.get() }
+
     func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
-    nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double) async throws -> [Float] {
+    nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double,
+                                         timing:FilmSpeechTiming.Capture? = nil) async throws -> [Float] {
         let fixtures = [(DrawnVoiceFixture.lines,"ANIMUSE_DRAWN_DIALOGUE_EXPORT"),
                         (ReverseShotFixture.lines,"ANIMUSE_REVERSE_SHOT_EXPORT")]
         for (lines, option) in fixtures {
             guard let role = lines.firstIndex(of:line) else { continue }
             if let path = ProcessInfo.processInfo.environment[option], !path.isEmpty {
                 // Fixed, allowlisted test lines only, not user-controlled filter syntax.
-                let voice = role.isMultiple(of:2) ? "rms" : "slt"
+                guard let voice = FilmVoiceCasting.current.get()?.voice.id, ["rms","slt"].contains(voice) else {
+                    throw DirectionFailure("Missing Flite voice assignment")
+                }
                 let pcm = try FilmAgentMedia.command(["ffmpeg","-v","error","-threads","1","-f","lavfi","-i",
                     "flite=text="+lines[role]+":voice="+voice,"-ac","1","-ar","48000","-f","s16le","-"])
                 return pcm.withUnsafeBytes { $0.bindMemory(to:Int16.self).map { Float(Int16(littleEndian:$0))/32768 } }
@@ -231,6 +244,34 @@ final class AppModel {
                 let level = [0.20,0,0.48,0.74,0,0.31][i/4000]
                 return Float(level * sin(Double(i) * (0.045+Double(role)*0.02)))
             }
+        }
+        if ["马，乌。","乌，马。"].contains(line) {
+            // Equal RMS throughout /m/, /a/ and /u/; NOT synthesized speech.
+            // The 24 kHz Float32 source and 160-sample prefix at 48 kHz
+            // deliberately differ from the edited movie / mixer clock.
+            let forward = line == "马，乌。"
+            let order = forward ? [(80,"m"),(4080,"a"),(8080,"sil"),(10080,"u"),(14080,"sil")]
+                                : [(80,"u"),(4080,"sil"),(6080,"m"),(10080,"a"),(14080,"sil")]
+            timing?.pcm(frames:8_000,channels:1,bytesPerFrame:4,rate:24_000,converted:16_000)
+            for (offset,phone) in order { timing?.add(.sound(phone),atByte:offset*4) }
+            timing?.pcm(frames:8_000,channels:1,bytesPerFrame:4,rate:24_000,converted:16_000)
+            var pcm = [Float](repeating:0,count:32_000)
+            for n in 0..<28_000 {
+                if (forward ? 16_000..<20_000 : 8_000..<12_000).contains(n) { continue }
+                pcm[n+160] = Float(0.25*sin(Double(n)*(forward ? 288.0 : 480.0)*2*Double.pi/48_000.0))
+            }
+            return pcm
+        }
+        if line == "听见了" {
+            // One identical line for every speaker. Only the bound voice
+            // and pitch determine this fixture's samples, never the words.
+            guard let take = FilmVoiceCasting.current.get(), HostVoiceInventory.available.get().contains(take.voice) else {
+                throw DirectionFailure("No local casting")
+            }
+            if style.isEmpty { return Array(repeating:0.2,count:48000*7) } // require the same casting on a fast retry
+            let hz = (take.voice.id == "a" ? 400.0 : 600.0) * Double(take.pitch)
+            let level = Double(take.volume) / 3
+            return (0..<24_000).map { Float(level * sin(2 * .pi * hz * Double($0) / sampleRate)) }
         }
         if line == "一路有光" {
             return (0..<24000).map { Float(sin(Double($0) * 0.05) * 0.3) }

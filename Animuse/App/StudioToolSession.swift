@@ -714,6 +714,7 @@ enum AnimationAgent {
         schema("inspect_rig_point","Read one original vector point of a live instance. Shape, path command and frame are zero-based. role=anchor (endpoint), controlIn (quadratic control or cubic C2), controlOut (cubic C1). Returns private offset, exact key if present, key count and pre-skin local source/instance pair. Not pixels.",
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
+        schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -729,6 +730,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
+    For shot_reframe, use inspect_shot_camera with the exact (one-based) shot number before and after. Never substitute camera_move or change an adjacent shot.
     For shutter_set and exact combined stereo/shutter/legacy-aperture requests, apply only the next explicitly stated optical edit. Before any later edit or finish, read the receipt's exact inspect_project scene (camera optics) or inspect_layer_pose target (local shutter hold). These are settings, never finished pixels.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
@@ -950,6 +952,10 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if call.name == "inspect_shot_camera", let n = output["shot"] as? Int, plan.actions.isEmpty {
+                    // This capability is scoped to the actual protected source shot.
+                    offered.insert("inspect_shot_camera:\(n)")
+                }
                 // For face_key a generic project inspection or unrelated
                 // track cannot prove the authored value. Absolute time and
                 // stable layer identity come from the native write receipt.
@@ -1028,6 +1034,13 @@ enum AnimationAgent {
 
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
             guard let last = plan.actions.last else { return true }
+            if last.preset == StudioShotFraming.id {
+                guard call.name == "inspect_shot_camera", let number = Int(exactly:last.from),
+                      output["shot"] as? Int == number,
+                      let previous = StudioShotFraming.Shot(number,in:original),
+                      let camera = previous.replacement(last) else { return false }
+                return draft.camera == camera
+            }
             if last.preset != "shutter_set" {
                 guard literalShutterRequest != nil else { return true }
                 guard call.name == "inspect_project", call.arguments["kind"] as? String == "scene" else { return false }
@@ -1690,6 +1703,17 @@ enum AnimationAgent {
                 result["private_track"] = total > 0
                 result["total"] = total
                 return result
+            case "inspect_shot_camera":
+                guard Set(a.keys) == ["shot"], let raw = a["shot"],
+                      let number = page(["page":raw]),
+                      let shot = StudioShotFraming.Shot(number,in:draft)
+                else { return error("Not a protected, independently editable flat shot. Check the one-based director number.") }
+                let counts = [shot.camera.x,shot.camera.y,shot.camera.zoom].map { axis in
+                    axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
+                }
+                return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
+                        "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
+                        "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
             case "inspect_master_timeline":
                 guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
                 let cuts = draft.filmMaster?.cuts ?? []
@@ -1755,6 +1779,7 @@ enum AnimationAgent {
                         "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                      !StudioShotFraming.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
@@ -1766,6 +1791,7 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                      !StudioShotFraming.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
@@ -1855,7 +1881,8 @@ enum AnimationAgent {
         /// One edit per tool call, with no implicit clear or privileged effects.
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
-            guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit", report.items.count < AnimationAgent.maximumEdits,
+            guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit",
+                  !StudioShotFraming.claims(goal) || plan.actions.isEmpty, report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil),
                   Set(call.arguments.keys) == Set(["action_json"]),
@@ -1868,6 +1895,10 @@ enum AnimationAgent {
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
+            if id == StudioShotFraming.id {
+                guard let shot = Int(exactly:parsed.actions[0].from),
+                      offered.contains("inspect_shot_camera:\(shot)") else { return nil }
+            }
             let checked:PlanSpec
             if StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix) {
                 guard let literal = StudioWorkspace.literalRigPlan(goal), StudioBridge.allowed(literal),
@@ -2035,6 +2066,7 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
+            if id == StudioShotFraming.id { receipt["verify_with_inspect_shot_camera"] = ["shot":Int(action.from)] }
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
@@ -2155,7 +2187,7 @@ extension AppModel {
         let requiresRigApproval = prepared.scene.actions.contains {
             StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
         }
-        if preview || requiresRigApproval {
+        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ $0.preset == StudioShotFraming.id }) {
             return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
         }
         // Explicit Agent goals authorize other reversible current-document

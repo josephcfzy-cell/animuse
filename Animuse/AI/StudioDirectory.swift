@@ -19,6 +19,7 @@ enum StudioDirectory {
     }
 
     static let inspectionExamples = [
+        "shot_camera":"检查单镜构图 第2镜",
         "tool_lookup":"查找AI工具 样式", "tool_contract":"检查AI工具 point_bend",
         "layer":"检查图层 星", "point_rig":"检查逐点绑定 星", "master_frame":"检查母片帧 0",
         "rig_point":StudioWorkspaceReadback.pointListExample,
@@ -51,6 +52,7 @@ enum StudioDirectory {
         "view_track_seek":"定位轨道 曝光 眼神 第1轨 第2处","view_track_close":"关闭轨道筛选"
     ]
     static let editExamples = [
+        StudioShotFraming.id:StudioShotFraming.example,
         "link_rig_point_offset":"角色引用节点偏移 《分身》 原层《围巾》 形状0 锚点1 偏移8,-4",
         "link_rig_point_key":"角色引用节点键 《分身》 原层《围巾》 形状0 入柄1 第12帧 偏移0,-6；第24帧 偏移0,0",
         "link_rig_point_delete":"角色引用节点删键 《分身》 原层《围巾》 形状0 入柄1 第12帧",

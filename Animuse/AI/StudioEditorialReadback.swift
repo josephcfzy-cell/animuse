@@ -79,6 +79,8 @@ extension StudioEditorial {
             }
             let next = cuts.count > offset+24 ? ["继续查看：检查母时间轴 镜\(offset+25)"] : []
             return ([p.masterSummary(start:offset)] + lines + next).joined(separator:"\n")
+        case "shot_camera":
+            return StudioShotFraming.Shot(Int(a.target) ?? 0,in:p)?.report ?? "该镜头缺少独立的相机切点，或受其他通道控制。未修改。"
         case "master_frame":
             guard let f = Int(a.target), let m = p.filmMaster, let which = m.index(at:f) else { return "此帧不在母时间轴范围内。" }
             return "母片第 \(f) 帧 → 镜\(which.cut+1) · 源\(which.source) 第 \(which.frame) 帧。未读取镜头文件。"

@@ -296,3 +296,147 @@ extension FilmAgentTests {
               "invalid lip art stops after one planning correction and before speech approval")
     }
 }
+
+extension FilmAgentTests {
+    static func mandarinTimingChecks() async throws {
+        typealias Timing = FilmSpeechTiming
+        let loud = [Double](repeating:0.2,count:12)
+        let old = AudioEnvelope.levels(loud)
+        func analyse(_ text:String,_ take:Timing.Take?) -> Timing.Motion {
+            Timing.motion(text:text,take:take,raw:loud,energy:old)
+        }
+        func chunked(_ offsets:[Int],channels:Int = 1,mismatched:Bool = false) -> Timing.Take? {
+            let c = Timing.Capture()
+            c.pcm(frames:6_000,channels:channels,bytesPerFrame:2,rate:24_000,converted:12_000)
+            for (n,offset) in offsets.enumerated() { c.add(.sound(n == 0 ? "a" : "u"),atByte:offset) }
+            c.pcm(frames:6_000,channels:1,bytesPerFrame:mismatched ? 4 : 2,rate:24_000,converted:12_000)
+            return c.finish(count:24_000)
+        }
+        let good = chunked([0,16_000])
+        check(analysedOffsets(good) == [0,16_000],"byte clock through two resampled 24 kHz chunks")
+        check(analyse("啊呜",good).levels == Array(repeating:3,count:8)+Array(repeating:4,count:4),
+              "no pre-roll when PCM fills slot")
+        for invalid in [chunked([0,8_000]),chunked([0,12_000]),chunked([0,16_000,10_000]),
+                        chunked([0,16_000,16_000]),chunked([0,16_001]),chunked([0,24_000]),
+                        chunked([0,Int.max]),chunked([-1,16_000]),chunked([0,16_000],channels:2),
+                        chunked([0,16_000],mismatched:true)] {
+            check(invalid == nil,"ambiguous, resetting, malformed or unsupported clocks are not used")
+        }
+        let one = Timing.Capture()
+        one.add(.sound("m"),atByte:0); one.add(.sound("ɑː"),atByte:8_000); one.add(.sound("u"),atByte:20_000)
+        one.pcm(frames:12_000,channels:1,bytesPerFrame:4,rate:24_000,converted:24_000)
+        let phones = one.finish(count:24_000)
+        one.add(.sound("i"),atByte:30_000)
+        check(one.finish(count:24_000) == nil,"attempt is sealed; stale callbacks are ignored")
+        let aligned = analyse("马呜",phones)
+        check(aligned.source == .phones && aligned.levels == [0,0,3,3,3,4,4,4,4,4,4,4],
+              "three distinct switches at matched amplitude, including a voiced closure")
+        let closed = Timing.Take(count:24_000,phones:[(0,"m")],words:[])
+        let hum = analyse("嗯",closed)
+        check(analyse("马",closed).source == .energy,"a missing final vowel must not be mistaken for humming")
+        check(hum.source == .phones && hum.active == 0..<12 && hum.levels.allSatisfy { $0 == 0 },
+              "a genuine held /m/ remains closed even at full volume")
+        let partial = Timing.Take(count:24_000,phones:[(0,"a"),(12_000,"sil")],words:[])
+        check(analyse("啊呜",partial).source == .energy &&
+              analyse("啊呜啊",phones).source == .energy && analyse("啊A",phones).source == .energy,
+              "missing vowels, not enough syllables and mixed-language phone streams fail closed")
+        let attempt = Timing.LastAttempt()
+        attempt.set(phones); attempt.set(nil)
+        let retry = analyse("马呜",attempt.take)
+        check(retry.source == .energy && retry.levels == old,"a retry with missing marks cannot inherit the first voice")
+        let words = Timing.Capture()
+        words.pcm(frames:24_000,channels:1,bytesPerFrame:2,rate:48_000,converted:24_000)
+        words.add(.word(NSRange(location:0,length:1)),atByte:0)
+        words.add(.word(NSRange(location:2,length:1)),atByte:32_000)
+        words.add(.sound("unknown"),atByte:0)
+        let wordTake = words.finish(count:24_000)
+        let wordResult = analyse("马，乌。",wordTake)
+        check(wordResult.source == .words && wordResult.levels == [0,0,3,3,3,3,3,3,4,4,4,4],
+              "valid word onsets with distinctly labelled estimated internal syllable timing")
+        for line in ["马，乌云。","马，A。","😀，乌。","马，"] {
+            let unusable = analyse(line,wordTake)
+            check(unusable.source == .energy && unusable.levels == old,"incomplete / mixed-language word ranges revert")
+        }
+
+        var prompt = ReverseShotFixture.prompt
+        for (i,text) in ReverseShotFixture.lines.enumerated() {
+            prompt = prompt.replacingOccurrences(of:text,with:i == 1 ? "乌，马。" : "马，乌。")
+        }
+        guard let brief = DirectorRequest.agentFilmBrief(prompt) else { throw DirectionFailure("Agent route") }
+        let vm = AppModel()
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        vm.plannerKind = .cloud
+        vm.cloudBaseURL = "https://example.invalid/reverse-shot"
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_MANDARIN_TIMING_EXPORT"], !path.isEmpty {
+            if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
+                throw DirectionFailure("口型测试请选择一个空目录。")
+            }
+            vm.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
+        }
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+        check(vm.commits == 1 && FilmFixture.calls.count == 3 && MiMoOfflineProtocol.calls == 0 &&
+              vm.filmAgent.steps.filter { $0.contains(Timing.Source.phones.rawValue) }.count == 3 &&
+              !FilmFixture.calls.contains(where:{ $0.contains("乌，马") || $0.contains("马，乌") }) &&
+              (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
+              "marker-aware actual film runner and private dialogue \(vm.notes) \(vm.filmAgent.steps)")
+        let folder = ProjectStore.audioDirectory
+        let package = folder.appendingPathComponent("test-mandarin.animuse-pack")
+        let mix = folder.appendingPathComponent(vm.project.audio!.fileName)
+        try ProjectPack.save(vm.project,audioURL:mix,to:package,sourceDirectory:folder)
+        let bytes = try Data(contentsOf:package)
+        let reopened = try ProjectPack.loadSources(bytes)
+        let p = reopened.project, clip = p.audioArrangement!.fileClips
+        check(p == vm.project && clip.count == 3 && reopened.sources.count == 3 &&
+              bytes.range(of:Data("马，乌".utf8)) == nil && bytes.range(of:Data("乌，马".utf8)) == nil,
+              "editable pack carries dry sources but no transcript")
+        let cuts = p.markersList.map { Int(($0.time*24).rounded()) }
+        check(cuts.count == 5 && p.duration == 8,"5 shot mandarin fixture")
+        let rows = [[0,0,0,0,0,0,3,3,3,3,0,0,4,4,4,4],[0,0,4,4,4,4,0,0,0,0,0,0,3,3,3,3]]
+        for (n,source) in clip.enumerated() {
+            let pcm = VoiceSamples.readWAV(folder.appendingPathComponent(source.source.fileName),sampleRate:48_000)!
+            check(pcm.count == 32_000 && Int((source.start*24).rounded()) == cuts[n+1],"compact 16-frame stem")
+            for f in 0..<16 {
+                let power = pcm[(f*2000)..<((f+1)*2000)].reduce(0.0) { $0 + Double($1)*Double($1) }/2000
+                let silent = f < 2 || (n == 1 ? (6...7) : (10...11)).contains(f)
+                check(silent ? power == 0 : abs(power-0.03125) < 0.00002,"matched mean power, including voiced /m/")
+            }
+        }
+        for (i,name) in DrawnVoiceFixture.cast.enumerated() {
+            let mouth = p.layers.first { $0.name == name+" · 口型" }!
+            check(mouth.childIDs.count == 5 && mouth.anim.switchIndex.keys.contains { $0.value == 4 },"one reusable fifth cel")
+            let rounded = p.layer(mouth.childIDs[4])!, open = p.layer(mouth.childIDs[2])!
+            let shaped = rounded.pointAnimation!.keys, original = open.pointAnimation!.keys
+            check(rounded.tags.contains("film-rounded-vowel") && shaped.count == 5 &&
+                  shaped.map(\.time) == original.map(\.time) && shaped.allSatisfy(\.hold) &&
+                  rounded.bounds.width < open.bounds.width &&
+                  abs(rounded.bounds.height-open.bounds.height) < 1e-8,"rounded geometry inherits cut-specific expression")
+            for (new,old) in zip(shaped,original) {
+                check(new.positions.count == old.positions.count && zip(new.positions,old.positions).allSatisfy {
+                    abs(($0.x-open.bounds.center.x)-0.45*($1.x-open.bounds.center.x)) < 1e-8 && $0.y == $1.y
+                },"each lip/tongue contour and control retains pose and vertical opening")
+            }
+            var pins = Array(repeating:0,count:192)
+            for shot in i == 0 ? [1,3] : [2] { pins.replaceSubrange(cuts[shot]..<(cuts[shot]+16),with:rows[i]) }
+            for f in pins.indices {
+                let pose = Pose(project:p,time:Double(f)/24)
+                check(pose.activeSwitchChild(mouth)?.id == mouth.childIDs[pins[f]],"voiced closure, rounded, silence or listener \(name) F\(f)")
+            }
+            var foreign = p
+            let keep = try FilmAgentStory.exposures([0,3,4],target:mouth.id,generated:false,in:&foreign)
+            check(foreign == p && keep == [0,3,1],"never reinterpret or add a customer's fifth exposure")
+            let before = mouth.anim.switchIndex.keys.filter { $0.time < Double(cuts[1])/24 }
+            try FilmAgentStory.applySpeech(hum.levels,target:mouth.id,startFrame:cuts[1],active:hum.active,to:&foreign)
+            let switchTrack = foreign.layer(mouth.id)!.anim.switchIndex
+            check((0..<12).allSatisfy { switchTrack.value(at:Double(cuts[1]+$0)/24) == 0 } &&
+                  switchTrack.keys.filter { $0.time < Double(cuts[1])/24 } == before,
+                  "a hummed take suppresses all inherited mouth keys within its interval")
+            check((try? FilmAgentStory.applySpeech(hum.levels,target:mouth.id,to:&foreign)) == nil,
+                  "unmarked silent energy cannot overwrite a performance")
+        }
+        print("PASS Mandarin synthetic markers: matched /m/ /a/ /u/, 2 actors · 5 shots · 384 reopened actor-frames")
+    }
+
+    private static func analysedOffsets(_ take:FilmSpeechTiming.Take?) -> [Int]? {
+        take?.phones.map { $0.0 }
+    }
+}

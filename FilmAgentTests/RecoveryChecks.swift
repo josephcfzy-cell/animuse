@@ -153,6 +153,29 @@ extension FilmAgentTests {
             check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"verified reopened film: \(vm.notes)")
         }
 
+        // A temporary loss of an assigned voice must stop *before* any
+        // more drawing requests. Newly preferred voices cannot silently
+        // recast the saved board on a later explicit resume.
+        let dialogue = brief + "，0秒 小狐台词：“听见了”；3秒 海獭台词：“听见了”"
+        let held = configured(), original = held.project
+        let a = HostVoiceInventory.a, b = HostVoiceInventory.b
+        let new = FilmVoiceCasting.Voice(id:"later",name:"丙",language:.mandarin,quality:3)
+        HTTP.script([.ok,.ok,.timeout,.ok])
+        await HostVoiceInventory.available.withValue([b,a]) { await run(held,dialogue) }
+        let firstVoice = try expect(held)
+        await HostVoiceInventory.available.withValue([b,new]) {
+            await held.continueConversationFilm(firstVoice,protocolClass:HTTP.self)
+        }
+        check(held.filmAgent.failure?.contains("恢复原音色") == true && HTTP.calls == ["board","fox","otter"] &&
+              held.commits == 0 && original == held.project,"no paid artwork retry without the original local voice")
+        let restored = try expect(held)
+        await HostVoiceInventory.available.withValue([a,new,b]) {
+            await held.continueConversationFilm(restored,protocolClass:HTTP.self)
+        }
+        let takes = held.filmAgent.steps.filter { $0.contains("本机语音 · 普通话") }
+        check(held.commits == 1 && HTTP.calls == ["board","fox","otter","otter"] &&
+              takes.count == 2 && takes[0].hasSuffix(" · 甲") && takes[1].hasSuffix(" · 乙") &&
+              MiMoOfflineProtocol.calls == 1, "restore takes in their original voices, no new Xiaomi request: \(held.notes)")
         // Stale settings, a swapped document, revision, direct uncommitted
         // project edit and draft edit→revert must never reissue a request.
         for scenario in 0..<10 {

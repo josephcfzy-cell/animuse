@@ -67,6 +67,11 @@ struct StudioReview: Identifiable {
     }
 
     var initialTime: Double {
+        if let a = report.items.last?.action, a.preset == StudioShotFraming.id, let n = Int(exactly:a.from),
+           let shot = StudioShotFraming.Shot(n,in:proposed) {
+            // Start on the changed end, not an unrelated playhead frame.
+            return a.shape == "pull" ? shot.begin : shot.end
+        }
         if let anchored = report.items.last(where:{$0.action.preset == "point_key" && $0.action.hint == "frame"}),
            let frame = Int(exactly:anchored.action.value) {
             return max(0,min(proposed.duration,proposed.frameClock.seconds(frame)))

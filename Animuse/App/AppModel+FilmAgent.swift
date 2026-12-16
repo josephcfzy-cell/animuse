@@ -46,6 +46,120 @@ enum FilmInterruption: String {
     case stop = "停止按钮", background = "进入后台", voice = "配音未确认"
 }
 
+/// Dialogue casting is local to one film, not keyed by text or by cue order.
+/// A cast index is resolved *after* aliases/lead names; nil is a separate narrator.
+/// Retain only the assignments, never the full device inventory, in a drawing hold.
+enum FilmVoiceCasting {
+    enum Language: String, Hashable, Sendable {
+        case mandarin = "普通话", english = "英语"
+
+        init?(locale:String) {
+            switch locale.replacingOccurrences(of:"_",with:"-").lowercased() {
+            case "zh-cn", "zh-hans-cn", "cmn-cn", "cmn-hans-cn": self = .mandarin
+            case "en-us": self = .english
+            default: return nil
+            }
+        }
+
+        static func forLine(_ line:String) -> Self {
+            // Chinese quotation marks / a full-width stop alone shouldn't
+            // select a Mandarin voice for an English sentence.
+            Visemes.isCJK(line.filter(\.isLetter)) ? .mandarin : .english
+        }
+    }
+
+    struct Voice: Hashable, Sendable {
+        let id: String
+        let name: String
+        let language: Language
+        let quality: Int
+
+        // Basic/enhanced/premium installs of one named speaker aren't
+        // distinct actors. Apple may append a localized quality suffix.
+        var family: String {
+            String(name.prefix { $0 != "(" && $0 != "（" })
+                .folding(options:[.caseInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX"))
+                .filter { !$0.isWhitespace && $0 != "-" }
+        }
+    }
+
+    struct Take: Equatable, Sendable {
+        let actor: Int?
+        let voice: Voice
+        let pitch: Float
+        var pace: Float = 1
+        var volume: Float = 0.9
+
+        // Direction comes only from the validated, unquoted acting suffix.
+        // Keep identity and baseline pitch stable even when the mood changes.
+        func directed(_ cue:String) -> Self {
+            var take = self
+            if cue.contains("低声") || cue.contains("轻声") {
+                take.pace = 0.93; take.volume = 0.66
+            } else if cue.contains("大声") || cue.contains("喊") || cue.contains("生气") {
+                take.pace = 1.06; take.volume = 1
+            } else if cue.contains("难过") || cue.contains("伤心") || cue.contains("担心") {
+                take.pace = 0.94; take.volume = 0.81
+            } else if cue.contains("惊讶") || cue.contains("惊喜") || cue.contains("开心") || cue.contains("吃惊") {
+                take.pace = 1.05; take.volume = 0.96
+            }
+            return take
+        }
+
+        var label: String {
+            let adjusted = pitch == 1 ? "" : " · 音高 \(Int((pitch*100).rounded()))%"
+            return voice.language.rawValue + " · " + voice.name + adjusted
+        }
+    }
+
+    // A task-local binding isolates simultaneous windows; both the ordinary
+    // render and a fast retry inherit exactly this actor, not a global preset.
+    static let current = TaskLocal<Take?>(wrappedValue:nil)
+
+    static func preflight(_ languages:Set<Language>, voices:[Voice]) throws {
+        for language in languages where !voices.contains(where:{ $0.language == language && !$0.family.isEmpty }) {
+            throw DirectionFailure("本机缺少可用的\(language.rawValue)系统音色，请先安装后重试。不会改用其他语言或云端。")
+        }
+    }
+
+    static func assign(_ slots:[FilmAgentStory.VoicePlan.Slot], roles:[Int:Int], voices:[Voice]) throws -> [Take] {
+        let languages = slots.map { Language.forLine($0.text) }
+        try preflight(Set(languages),voices:voices)
+        var choices = [Language:[Int?:Take]]()
+        for language in Set(languages) {
+            let matches = voices.filter { $0.language == language && !$0.family.isEmpty }
+                .sorted { $0.quality == $1.quality ? $0.id < $1.id : $0.quality > $1.quality }
+            var families = Set<String>()
+            let pool = matches.filter { families.insert($0.family).inserted }
+            let cast = Set(slots.indices.filter { languages[$0] == language }.map { roles[$0] })
+                .sorted { ($0 ?? Int.max) < ($1 ?? Int.max) }
+            // At most three actors and the narrator. Reused voices get
+            // different pitch settings, not a claim of distinct voice assets.
+            let pitches: [Float] = [1,1.12,0.89,1.2]
+            guard cast.count <= pitches.count, !pool.isEmpty else { throw DirectionFailure("无法匹配本机配音角色。") }
+            for (i,actor) in cast.enumerated() {
+                choices[language,default:[:]][actor] = Take(actor:actor,voice:pool[i % pool.count],pitch:pitches[i / pool.count])
+            }
+        }
+        return try slots.indices.map { i in
+            guard (slots[i].actor != nil) == (roles[i] != nil),
+                  let take = choices[languages[i]]?[roles[i]] else { throw DirectionFailure("台词与配音角色不一致。") }
+            return take.directed(slots[i].acting)
+        }
+    }
+
+    static func note(_ takes:[Take]) -> String {
+        let parts = [Language.mandarin,.english].compactMap { language -> String? in
+            let group = takes.filter { $0.voice.language == language }
+            guard !group.isEmpty else { return nil }
+            let actors = Set(group.map(\.actor)).count, voices = Set(group.map(\.voice.id)).count
+            if actors > voices { return "\(language.rawValue) \(actors) 个角色共用 \(voices) 种系统音色，以音高区分" }
+            return "\(language.rawValue) \(actors) 个角色、\(voices) 种系统音色"
+        }
+        return parts.isEmpty ? "" : "本机配音：" + parts.joined(separator:"；") + "。"
+    }
+}
+
 /// One window, in memory only. This contains already-validated generated art,
 /// never a URL, API key, credential hash, project snapshot, imported bytes,
 /// staged filename, importer closure, audio, or previous consent. On resume
@@ -56,6 +170,7 @@ private struct FilmDrawingHold {
     let revision: Int
     let configuration: UUID
     let voiceConfiguration: UUID?
+    let localVoices: [FilmVoiceCasting.Take]
     let request: DirectorRequest
     let draft: String
     let previewOnly: Bool
@@ -285,10 +400,22 @@ extension AppModel {
             if let track = assets.source?.audio, FilmAgentStory.muted(brief), !track.fileName.isEmpty {
                 throw DirectionFailure("附件含音轨，请先移除音轨，或取消静音要求。")
             }
+            let worker = FilmAgentWorker()
+            var localVoices = resume?.localVoices ?? []
+            var inventory: [FilmVoiceCasting.Voice] = []
+            if !assets.previewOnly, !voicePlan.cues.isEmpty {
+                phase = "检查本机配音"
+                inventory = await worker.voiceInventory()
+                try check()
+                // Never recast an interrupted production behind the user's back.
+                guard localVoices.allSatisfy({ inventory.contains($0.voice) }) else {
+                    throw DirectionFailure("续画所用的系统音色已不可用。请恢复原音色再续画，或重新发起制作。")
+                }
+                try FilmVoiceCasting.preflight(Set(voicePlan.cues.map { .forLine($0.text) }),voices:inventory)
+            }
             pause()
             paused = true
             let source = assets.source ?? original
-            let worker = FilmAgentWorker()
             var script: FilmAgentStory.Script
             let origin: String
             var deviceDraft: ShortFilmDraft?
@@ -341,7 +468,11 @@ extension AppModel {
                 }
                 try check()
                 slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
-                let spokenRoles = Set(try timedRoles(board.cast).values)
+                let resolved = try timedRoles(board.cast)
+                if !assets.previewOnly, resume == nil {
+                    localVoices = try FilmVoiceCasting.assign(slots,roles:resolved,voices:inventory)
+                }
+                let spokenRoles = Set(resolved.values)
                 let ready = resume == nil ? "分镜完成" : "复用分镜"
                 let corrected = adjusted > 0 ? " · 已校正 \(adjusted) 镜站位" : ""
                 update("搭建场景",0.18,"\(ready) · \(board.cast.count) 位演员，\(board.shots.count) 镜" + corrected)
@@ -352,7 +483,8 @@ extension AppModel {
                    assets.basketID != nil || (assets.source == nil && assets.actorIDs.isEmpty && !assets.hasBackdrop &&
                                                assets.decorate == nil && assets.finish == nil) {
                     hold = FilmDrawingHold(epoch:start,revision:version,configuration:configuration,
-                        voiceConfiguration:voiceSetup?.version,request:request,draft:assets.draft ?? request.brief,
+                        voiceConfiguration:voiceSetup?.version,localVoices:localVoices,
+                        request:request,draft:assets.draft ?? request.brief,
                         previewOnly:assets.previewOnly,basketID:assets.basketID,localActors:assets.actorIDs.count,
                         hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted)
                 }
@@ -457,6 +589,13 @@ extension AppModel {
             }
             slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
             let roles = try timedRoles(board.cast)
+            if !assets.previewOnly {
+                if !usesCloud { localVoices = try FilmVoiceCasting.assign(slots,roles:roles,voices:inventory) }
+                guard localVoices.count == slots.count, slots.indices.allSatisfy({ i in
+                    localVoices[i].actor == roles[i] && localVoices[i].voice.language == .forLine(slots[i].text)
+                }) else { throw DirectionFailure("分镜与本机配音角色不一致，已停止。") }
+            }
+            let castingNote = FilmVoiceCasting.note(localVoices)
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
@@ -631,10 +770,12 @@ extension AppModel {
                     mix.clips.append(.init(source:voice.track))
                     filmAgent.steps.append(role + "已合成 · " + (remote.map { "小米 MiMo · " + $0.voice } ?? "本机语音"))
                     if let speaker {
-                        try FilmAgentStory.applySpeech(voice.levels,target:speaker,to:&film)
-                        filmAgent.steps.append("已按独立人声写入主角口型")
+                        let drawn = drawnMouths[0] != nil || (!usesCloud && assets.actorIDs.isEmpty && deviceDraft == nil)
+                        let levels = try FilmAgentStory.exposures(voice.motion.levels,target:speaker,generated:drawn,in:&film)
+                        try FilmAgentStory.applySpeech(levels,target:speaker,active:voice.motion.active,to:&film)
+                        filmAgent.steps.append("已按独立人声写入主角口型 · " + voice.motion.source.rawValue)
                         try await worker.prepare(film)
-                        if let frame = voice.levels.firstIndex(of:3) {
+                        if let frame = levels.firstIndex(of:3) ?? levels.firstIndex(where:{ $0 > 0 }) {
                             let image = try await worker.sample(frame)
                             try check()
                             filmAgent.preview = image
@@ -643,6 +784,7 @@ extension AppModel {
                     }
                 }
                 if !slots.isEmpty {
+                    filmAgent.steps.append(castingNote)
                     var performance: [FilmAgentStory.Phonation] = []
                     for (i,slot) in slots.enumerated() {
                         try check()
@@ -652,8 +794,10 @@ extension AppModel {
                         update("本机合成 \(i+1)/\(slots.count) · \(role)",0.59)
                         let voice: FilmAgentAudio.Stem
                         do {
-                            voice = try await FilmAgentAudio.speech(slot.text,seconds:Double(slot.frames.count)/24,
-                                                                    role:role,remote:nil,compact:true)
+                            voice = try await FilmVoiceCasting.current.withValue(localVoices[i]) {
+                                try await FilmAgentAudio.speech(slot.text,seconds:Double(slot.frames.count)/24,
+                                                                role:role,remote:nil,compact:true)
+                            }
                         } catch {
                             try check()
                             throw DirectionFailure("第 \(i+1) 句（\(role)）："+((error as? DirectionFailure)?.message ?? "本机语音失败。"))
@@ -669,10 +813,13 @@ extension AppModel {
                         }
                         mix.clips.append(.init(source:track,start:film.frameClock.seconds(startFrame),pan:pan))
                         if let index, let target = timedSpeakers[index] {
-                            try FilmAgentStory.applySpeech(voice.levels,target:target,startFrame:startFrame,to:&film)
-                            performance.append(.init(target:target,frame:startFrame,levels:voice.levels))
+                            let generated = drawnMouths[index] != nil || (!usesCloud && !assets.actorIDs.indices.contains(index))
+                            let levels = try FilmAgentStory.exposures(voice.motion.levels,target:target,generated:generated,in:&film)
+                            try FilmAgentStory.applySpeech(levels,target:target,startFrame:startFrame,active:voice.motion.active,to:&film)
+                            performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
+                            filmAgent.steps.append(role + "口型 · " + voice.motion.source.rawValue)
                         }
-                        filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · 本机语音")
+                        filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · 本机语音 · \(localVoices[i].label)")
                     }
                     let revised = try await worker.frameSpeech(performance,cuts:starts,film:film)
                     try check()
@@ -749,7 +896,7 @@ extension AppModel {
             let findingLabels = shownFindings + (remainingFindings > 0 ? ["另有 \(remainingFindings) 条同类提示未展开。"] : [])
             filmAgent.steps.append(contentsOf:findingLabels)
             update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound) · \(pictureNote)")
-            assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(pictureNote)" +
+            assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(castingNote)\(pictureNote)" +
                 (findingLabels.isEmpty ? "" : "\n" + findingLabels.joined(separator:"\n")))
             trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐帧闪帧与镜内停顿复核 · 音轨=\(options.includeAudio)")
         } catch {
@@ -773,7 +920,7 @@ extension AppModel {
                     chatDraft = assets.draft ?? ((restore ? "只用本机，" : "") + request.brief)
                 }
                 if var saved = hold, saved.matches(self), saved.draft == chatDraft, original == project,
-                   phase.hasPrefix("绘制角色") || cancelled {
+                   phase.hasPrefix("绘制角色") || phase == "检查本机配音" || cancelled {
                     saved.id = UUID()
                     filmAgent.drawingHold = saved
                 }
@@ -798,6 +945,8 @@ extension AppModel {
 /// One serial renderer per job; only the most recent sample reaches the UI.
 private actor FilmAgentWorker {
     private let media = FilmAgentMedia()
+
+    func voiceInventory() -> [FilmVoiceCasting.Voice] { AppModel.availableFilmVoices() }
 
     func compile(_ script:FilmAgentStory.Script, brief:String, seconds:Int, source:Project,
                  hasBackdrop:Bool, deviceDraft:ShortFilmDraft?) throws -> Project {
@@ -858,6 +1007,227 @@ private actor FilmAgentWorker {
     func release() { media.release() }
 }
 
+/// The local synthesizer may return phoneme or word markers. Neither the
+/// planner nor the transcript can supply timings. Bytes and text ranges
+/// live for one synthesis attempt only, never in saved project metadata.
+enum FilmSpeechTiming {
+    enum Mark: Sendable {
+        case sound(String)
+        case word(NSRange)
+    }
+    enum Source: String {
+        case phones = "系统音素时间标记"
+        case words = "系统词边界 · 词内拼音估算"
+        case energy = "干声音量估算（无可用时间标记）"
+    }
+    struct Motion {
+        let source: Source
+        let levels: [Int]
+        /// Includes voiced closures, which must not reveal an imported key.
+        let active: Range<Int>?
+    }
+    /// A capture is never reused by a faster retry. The callback may be
+    /// invoked before PCM arrives, so resolve byte offsets after completion.
+    final class Capture: @unchecked Sendable {
+        private struct Chunk {
+            var start: Int
+            var count: Int
+            var output: Int
+            var samples: Int
+        }
+        private let lock = NSLock()
+        private var chunks = [Chunk]()
+        private var marks = [(Int,Mark)]()
+        private var width: Int?
+        private var rate: Double?
+        private var valid = true
+        private var totalBytes = 0
+        private var totalSamples = 0
+        func pcm(frames:Int, channels:Int, bytesPerFrame:Int, rate:Double, converted:Int) {
+            lock.lock(); defer { lock.unlock() }
+            guard valid, (1...4_096).contains(chunks.count+1), channels == 1,
+                  [2,4].contains(bytesPerFrame), width == nil || width == bytesPerFrame,
+                  (8_000...192_000).contains(rate), self.rate == nil || self.rate == rate,
+                  frames > 0, frames <= VoiceSamples.maximumCount,
+                  converted > 0, converted <= VoiceSamples.maximumCount-totalSamples,
+                  totalBytes <= VoiceSamples.maximumCount*4-frames*bytesPerFrame,
+                  abs(Double(frames)*ShortFilmAudio.sampleRate/rate-Double(converted)) <= 1 else {
+                valid = false; return
+            }
+            width = bytesPerFrame
+            self.rate = rate
+            chunks.append(.init(start:totalBytes,count:frames*bytesPerFrame,output:totalSamples,samples:converted))
+            totalBytes += frames*bytesPerFrame
+            totalSamples += converted
+        }
+        func add(_ marker:Mark, atByte offset:Int) {
+            lock.lock(); defer { lock.unlock() }
+            guard valid, marks.count < 1_024, offset >= 0 else { valid = false; return }
+            if case .sound(let sound) = marker, sound.utf8.count > 48 { valid = false; return }
+            marks.append((offset,marker))
+        }
+        func finish(count:Int) -> Take? {
+            lock.lock(); defer { valid = false; lock.unlock() }
+            guard valid, count == totalSamples, let width, let rate,
+                  let longest = chunks.map(\.count).max(), !marks.isEmpty else { return nil }
+            // Markers describe a byte offset in an audio buffer. Multiple
+            // buffers with offsets all inside one buffer are ambiguous:
+            // never guess which chunk a callback belongs to. Only accept a
+            // monotone, demonstrably stream-relative clock per marker type.
+            func times<T>(_ get:(Mark)->T?) -> [(Int,T)] {
+                let selected = marks.compactMap { pos,mark in get(mark).map { (pos,$0) } }
+                guard chunks.count == 1 || (selected.last?.0 ?? 0) > longest else { return [] }
+                var output = [(Int,T)](), i = 0
+                for (byte,token) in selected {
+                    guard byte < totalBytes, byte.isMultiple(of:width) else { return [] }
+                    while i+1 < chunks.count && chunks[i+1].start <= byte { i += 1 }
+                    let chunk = chunks[i]
+                    guard byte >= chunk.start else { return [] }
+                    let frame = (byte-chunk.start)/width
+                    let sample = chunk.output + Int((Double(frame)*ShortFilmAudio.sampleRate/rate).rounded())
+                    guard sample < chunk.output+chunk.samples, sample > (output.last?.0 ?? -1) else { return [] }
+                    output.append((sample,token))
+                }
+                return output
+            }
+            let phones:[(Int,String)] = times { if case .sound(let t) = $0 { return t }; return nil }
+            let words:[(Int,NSRange)] = times { if case .word(let t) = $0 { return t }; return nil }
+            guard !phones.isEmpty || !words.isEmpty else { return nil }
+            return .init(count:count,phones:phones,words:words)
+        }
+    }
+
+    /// ShortFilmAudio may retry at a different speed. Publish *only* the
+    /// accepted PCM's metadata, including nil if that attempt has no marks.
+    final class LastAttempt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Take?
+        func set(_ take:Take?) { lock.withLock { value = take } }
+        var take: Take? { lock.withLock { value } }
+    }
+
+    struct Take: Sendable {
+        let count: Int
+        let phones: [(Int,String)]
+        let words: [(Int,NSRange)]
+    }
+
+    /// 0...3 are the existing exposures. 4 is a rounded vowel, not a
+    /// louder voice. Never assume a customer's fifth child means /u/.
+    private static func token(_ raw:String) -> String {
+        raw.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+            .trimmingCharacters(in:CharacterSet(charactersIn:"012345˥˦˧˨˩ːˈˌ"))
+    }
+
+    private static func phone(_ sound:String) -> Int? {
+        switch sound {
+        case "sil","sp","pau","m","b","p","pʰ": return 0
+        case "i","j","ɪ","ɿ","ʅ","s","sh","ʂ","ɕ","x","f","v","z","zh","c","ch","tɕ","tɕʰ","ts","tsʰ","tʂ","tʂʰ": return 1
+        case "e","ê","ɤ","ɛ","ə","ɚ","er","n","ng","ŋ","l","r","ɻ","d","t","tʰ","g","k","kʰ","h": return 2
+        case "a","ɑ","æ","ɐ","aɪ","aʊ","ai","ao","an","ang": return 3
+        case "u","ü","y","w","o","ɔ","ʊ","ou","u̯","ɥ","uo","ong": return 4
+        default: return nil
+        }
+    }
+
+    private static func syllables(_ text:String) -> [[Int]]? {
+        guard let latin = text.applyingTransform(.toLatin,reverse:false)?
+            .applyingTransform(.stripCombiningMarks,reverse:false)?.lowercased() else { return nil }
+        let pieces = latin.split(whereSeparator:\.isWhitespace)
+        guard pieces.count == text.count else { return nil }
+        var result = [[Int]]()
+        for part in pieces {
+            let s = String(part)
+            guard s.utf8.allSatisfy({ (97...122).contains($0) }), s.rangeOfCharacter(from:CharacterSet(charactersIn:"aeiou")) != nil else { return nil }
+            let vowel = ["u","o","ou","uo","ong"].contains(where:s.hasSuffix) ? 4 : Visemes.index(forPinyin:s)
+            result.append(["b","p","m"].contains(s.prefix(1)) ? [0,vowel] : [vowel])
+        }
+        return result
+    }
+
+    static func motion(text:String,take:Take?,raw:[Double],energy:[Int]) -> Motion {
+        let fallback = Motion(source:.energy,levels:energy,active:nil)
+        guard let take, raw.count == energy.count, (1...720).contains(raw.count),
+              (1...raw.count*2000).contains(take.count), Visemes.isCJK(text),
+              text.utf8.count <= 660, let peak = raw.max(), peak > 0.004 else { return fallback }
+        let separators = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
+        let expected = text.unicodeScalars.filter { !separators.contains($0) }
+        guard !expected.isEmpty, expected.allSatisfy({ (0x3400...0x9fff).contains($0.value) }) else { return fallback }
+        let gate = max(1.0/32767,peak*0.015)
+        let audible = raw.indices.filter { raw[$0] >= gate }
+        guard let first = audible.first, let last = audible.last else { return fallback }
+        let lead = ShortFilmAudio.leadSamples(slot:raw.count*2000,voice:take.count)
+        // A frame represents the interval [n/24,(n+1)/24). Select the sound
+        // active at its centre, with an exact half-frame tie going forward.
+        func frame(_ sample:Int) -> Int { (lead+sample+999)/2000 }
+        let active = first..<(last+1)
+        func envelope(_ events:[(Int,[[Int]])],source:Source) -> Motion? {
+            guard let start = events.first?.0, start <= first+1 else { return nil }
+            var levels = [Int](repeating:0,count:raw.count)
+            for (j,event) in events.enumerated() {
+                let next = j+1 == events.count ? active.upperBound : events[j+1].0
+                let cells = event.1
+                let from = j == 0 ? first : event.0
+                // A partial or incorrectly scaled callback must not hold one
+                // vowel for the rest of the line. Discard the entire tier.
+                let positions = audible.filter { $0 >= from && $0 < next }
+                guard positions.count <= 18*cells.count else { return nil }
+                if source == .phones {
+                    for f in positions { levels[f] = cells[0][0] }
+                } else {
+                    guard positions.count >= cells.count else { return nil }
+                    for (i,syllable) in cells.enumerated() {
+                        let a = i*positions.count/cells.count, b = (i+1)*positions.count/cells.count
+                        let closure = syllable.count > 1 && b-a >= 2 ? max(1,(b-a)/4) : 0
+                        for k in a..<b {
+                            levels[positions[k]] = k < a+closure ? 0 : syllable.last!
+                        }
+                    }
+                }
+            }
+            return .init(source:source,levels:levels,active:active)
+        }
+
+        // Reject partial callbacks (e.g. just the first vowel of a long
+        // utterance). A pause label is not a syllable, and a vowel with
+        // no nearby energy is not reliable evidence of the audio clock.
+        let marks = take.phones.map { (frame($0.0),token($0.1)) }
+        let phones = marks.compactMap { onset,sound in
+            phone(sound).map { (onset,[[$0]]) }
+        }
+        let nuclei = marks.filter { _,sound in
+            !["sil","sp","pau"].contains(sound) &&
+            sound.rangeOfCharacter(from:CharacterSet(charactersIn:"aeêiouüyɑæɐɤɛəɚɔʊɪɿʅ")) != nil
+        }
+        let hummed = expected.count == 1 && expected.first == "嗯" &&
+            marks.contains(where:{ $0.1 == "m" && active.contains($0.0) }) &&
+            marks.allSatisfy { ["m","sil","sp","pau"].contains($0.1) }
+        let complete = nuclei.count >= expected.count && nuclei.allSatisfy { start,_ in
+            audible.contains { abs($0-start) <= 1 }
+        }
+        if phones.count == take.phones.count, complete || hummed,
+           let hit = envelope(phones,source:.phones), hummed || hit.levels.contains(where:{ $0 > 0 }) { return hit }
+
+        // Accept a word track only when non-overlapping UTF-16 ranges
+        // account for every spoken Han character. No English/numeric guesses.
+        var events = [(Int,[[Int]])](), cursor = 0
+        var covered = ""
+        for (sample,range) in take.words {
+            guard range.location >= cursor, range.location < text.utf16.count, range.length > 0,
+                  range.length <= text.utf16.count-range.location,
+                  let r = Range(range,in:text) else { return fallback }
+            let word = String(text[r]).trimmingCharacters(in:separators)
+            guard !word.isEmpty, word.unicodeScalars.allSatisfy({ (0x3400...0x9fff).contains($0.value) }),
+                  let sequence = syllables(word) else { return fallback }
+            cursor = range.location+range.length
+            covered += word
+            events.append((frame(sample),sequence))
+        }
+        guard !events.isEmpty, covered.unicodeScalars.elementsEqual(expected) else { return fallback }
+        return envelope(events,source:.words) ?? fallback
+    }
+}
+
 private enum FilmAgentAudio {
     struct Synthesis {
         let samples: [Float]
@@ -867,7 +1237,7 @@ private enum FilmAgentAudio {
     struct Stem {
         let url: URL
         let track: AudioTrack
-        let levels: [Int]
+        let motion: FilmSpeechTiming.Motion
     }
 
     /// Isolate CPU and WAV I/O from the UI actor. Use the dry track, never
@@ -876,11 +1246,15 @@ private enum FilmAgentAudio {
         let duration = seconds
         let rate = ShortFilmAudio.sampleRate
         var samples: [Float]
+        let latest = FilmSpeechTiming.LastAttempt()
         do {
             samples = try await ShortFilmAudio.track(duration:duration,lines:[.init(duration:duration,text:line)],
                                                       policy:remote == nil ? .system : .remote) { text, style in
                 if let remote { return remote.samples }
-                return try await AppModel.renderSpeech(text,style:style,sampleRate:rate)
+                let capture = Visemes.isCJK(text.filter(\.isLetter)) ? FilmSpeechTiming.Capture() : nil
+                let pcm = try await AppModel.renderSpeech(text,style:style,sampleRate:rate,timing:capture)
+                latest.set(capture?.finish(count:pcm.count))
+                return pcm
             }
         } catch {
             try Task.checkCancellation()
@@ -906,6 +1280,8 @@ private enum FilmAgentAudio {
         }
         let levels = AudioEnvelope.levels(envelope.rms(smoothing:true))
         guard levels.contains(where:{ $0 > 0 }) else { throw DirectionFailure("配音音量过低，未写入空白音轨。") }
+        let motion = FilmSpeechTiming.motion(text:line,take:latest.take,
+                                             raw:envelope.rms(smoothing:false),energy:levels)
         if compact, let tail = samples.lastIndex(where:{ abs($0) >= 0.5/32767 }) {
             // Remove only PCM16 silence, leaving first-frame alignment and
             // every audible sample intact. Real timeline clips can be moved
@@ -927,7 +1303,7 @@ private enum FilmAgentAudio {
         }
         let name = remote.map { "小米 MiMo · " + $0.voice + " · " + role } ?? "本机" + role
         let span = Double(samples.count)/rate
-        return .init(url:url,track:AudioTrack(fileName:url.lastPathComponent,displayName:name,duration:span),levels:levels)
+        return .init(url:url,track:AudioTrack(fileName:url.lastPathComponent,displayName:name,duration:span),motion:motion)
     }
 }
 

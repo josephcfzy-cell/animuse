@@ -200,6 +200,25 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    private func assertMandarinCasting(_ vm:AppModel, speakers:Int) throws {
+        let voices = AppModel.availableFilmVoices().filter { $0.language == .mandarin && !$0.family.isEmpty }
+        let count = min(speakers,Set(voices.map(\.family)).count)
+        XCTAssertGreaterThan(count,0)
+        let summary = try XCTUnwrap(vm.filmAgent.steps.first { $0.hasPrefix("本机配音：普通话") })
+        XCTAssertTrue(summary.contains("\(speakers) 个角色") && summary.contains("\(count) 种系统音色"))
+        XCTAssertEqual(summary.contains("以音高区分"), count < speakers)
+        XCTAssertTrue(vm.chatMessages.contains { $0.role == .assistant && $0.text.contains(summary) })
+        let labels = vm.filmAgent.steps.compactMap { $0.components(separatedBy:"本机语音 · 普通话 · ").dropFirst().first }
+        XCTAssertEqual(labels.count,speakers)
+        XCTAssertEqual(Set(labels).count,speakers)
+        XCTAssertEqual(labels.filter { $0.contains(" · 音高 ") }.count,speakers-count)
+        XCTAssertTrue(labels.allSatisfy { label in
+            voices.contains { label == $0.name || label.hasPrefix($0.name+" · 音高 ") }
+        })
+        XCTAssertNil(FilmVoiceCasting.current.get())
+    }
+
+    @MainActor
     func testExpressiveParagraphThroughSendChat() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
@@ -225,6 +244,7 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         let clips = try XCTUnwrap(p.audioArrangement?.fileClips)
         XCTAssertEqual(shots.count,5)
         XCTAssertEqual(clips.map(\.source.displayName),["本机小狐狸台词 · 镜3","本机小兔台词 · 镜4"])
+        try assertMandarinCasting(vm,speakers:2)
         guard shots.count == 5, clips.count == 2 else { return }
         let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
         let audio = try await movie.loadTracks(withMediaType:.audio)
@@ -236,7 +256,18 @@ final class FilmAgentAcceptanceTests: XCTestCase {
             XCTAssertEqual(clips[i].start,shots[i+2],accuracy:0.0001)
             XCTAssertLessThanOrEqual(clips[i].start+clips[i].length,shots[i+3]+0.0001)
             let mouth = try XCTUnwrap(p.layers.first { $0.name == name+" · 口型" })
-            XCTAssertEqual(mouth.childIDs.count,4)
+            let choices = [FilmSpeechTiming.Source.phones,.words,.energy]
+            let receipts = vm.filmAgent.steps.filter { step in
+                step.hasPrefix(name+"台词口型 · ") && choices.contains { step.hasSuffix($0.rawValue) }
+            }
+            XCTAssertEqual(receipts.count,1)
+            let puckered = mouth.anim.switchIndex.keys.contains { $0.value == 4 }
+            XCTAssertEqual(mouth.childIDs.count,puckered ? 5 : 4)
+            if puckered {
+                let id = try XCTUnwrap(mouth.childIDs.last)
+                XCTAssertTrue(p.layer(id)?.tags.contains("film-rounded-vowel") == true)
+                XCTAssertFalse(receipts.first?.hasSuffix(FilmSpeechTiming.Source.energy.rawValue) == true)
+            }
             for child in mouth.childIDs {
                 let cel = try XCTUnwrap(p.layer(child))
                 let keys = try XCTUnwrap(cel.pointAnimation?.keys)
@@ -290,6 +321,7 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         let stems = original.audioArrangement?.fileClips ?? []
         XCTAssertEqual(stems.map(\.start),[0.5,3,5.5])
         XCTAssertEqual(stems.map(\.source.displayName),["本机小狐狸台词","本机小兔台词","本机旁白"])
+        try assertMandarinCasting(vm,speakers:3)
         let actors = original.layers.filter { $0.tags.contains("mouth") && $0.kind == .switchLayer }
         XCTAssertEqual(actors.count,2)
         let fox = try XCTUnwrap(actors.first { $0.name == "小狐狸 · 口型" })
@@ -424,6 +456,33 @@ extension FilmAgentAcceptanceTests {
             XCTAssertEqual(image.width,1920)
             XCTAssertEqual(image.height,1080)
         }
+
+        // Edit the actual installed film, not a synthetic camera or the
+        // previously exported movie. The local edit must not call a model.
+        vm.plannerKind = .builtin
+        await vm.sendChat("把第2镜改成缓慢推近12%")
+        let review = try XCTUnwrap(vm.pendingStudioReview)
+        let last = p.frameClock.seconds(Int((cuts[2]*p.frameRate).rounded())-1)
+        XCTAssertEqual(review.initialTime,last)
+        XCTAssertEqual(vm.project,p)
+        vm.finishStudioReview(review,apply:true)
+        let q = vm.project
+        var onlyCamera = p
+        onlyCamera.camera = q.camera
+        XCTAssertEqual(q,onlyCamera)
+        XCTAssertEqual(q.camera.zoom.value(at:last),p.camera.zoom.value(at:cuts[1])*1.12,accuracy:1e-8)
+        let frames = try XCTUnwrap(p.frameClock.count(seconds:p.duration))
+        for frame in 0..<frames {
+            let t = p.frameClock.seconds(frame)
+            if t <= cuts[1] || t >= cuts[2] {
+                let old = Pose(project:p,time:t).camera, new = Pose(project:q,time:t).camera
+                XCTAssertEqual(old.center,new.center)
+                XCTAssertEqual(old.zoom,new.zoom)
+            }
+        }
+        XCTAssertEqual(DrawnDialogueProtocol.calls,3)
+        vm.undo()
+        XCTAssertEqual(vm.project,p)
     }
 
     @MainActor

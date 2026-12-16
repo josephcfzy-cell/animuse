@@ -1184,11 +1184,14 @@ extension StudioChatTests {
             }
             let scene = ["kind":"scene","page":1] as Object
             let finish = ["outcome":"complete","note":"已核对拨杆，并未渲染。"] as Object
+            var script:[(String,Object)] = [("inspect_project",scene)]
             _ = try query("inspect_project",scene)
             for name in ["smart_channel","smart_driver"] {
                 var i = 1, count = 1, text = ""
                 while i <= count {
-                    let desc = try query("describe_tool",["id":name,"page":i])
+                    let args:Object = ["id":name,"page":i]
+                    script.append(("describe_tool",args))
+                    let desc = try query("describe_tool",args)
                     check(desc["ok"] as? Bool == true,"dial Agent reads paginated contract")
                     text += desc["contract"] as? String ?? ""
                     count = min(6,desc["pages"] as? Int ?? 1); i += 1
@@ -1213,6 +1216,8 @@ extension StudioChatTests {
                 guard let lookup = receipt["verify_with_inspect_bone_pose"] as? Object else {
                     check(false,"missing dial verification address \(receipt)"); return
                 }
+                script.append(("apply_edit",call.arguments))
+                script.append(("inspect_bone_pose",lookup))
                 let time = step == 0 ? 0.0 : 0.5
                 check(lookup["target"] as? String == "光斑" && lookup["time"] as? Double == time,"exact key address")
                 _ = try query("inspect_project",scene)
@@ -1243,6 +1248,10 @@ extension StudioChatTests {
             let done = try query("finish_task",finish)
             guard done["completed"] as? Bool == true, let staged = agent.sealed()?.editedProject else {
                 check(false,"unsealed valid dial proposal"); return
+            }
+            if pinhole {
+                script.append(("finish_task",finish))
+                try await dialMatteWire(master:master,expected:staged,script:script)
             }
             for (route,project) in [("chat",chat),("agent",staged)] {
                 let reopened = try ProjectFile.decode(JSONEncoder().encode(project))

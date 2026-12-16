@@ -41,6 +41,11 @@ enum ShortFilmAudio {
         }
     }
 
+    /// Used by both the PCM writer and local-synthesis marker alignment.
+    static func leadSamples(slot:Int,voice:Int) -> Int {
+        min(Int(0.08 * sampleRate), (slot - voice) / 2)
+    }
+
     /// One fixed-size PCM track. Line boundaries are rounded cumulatively, never
     /// per clip, so rounding cannot move the final syllable into a later shot.
     static func track(duration: Double, lines: [Line], policy: Policy = .system,
@@ -106,7 +111,7 @@ enum ShortFilmAudio {
                     if style.isEmpty { continue }
                     throw Failure.tooLong(shot, lines[index].duration)
                 }
-                let lead = min(Int(0.08 * sampleRate), (slot.range.count - samples.count) / 2)
+                let lead = leadSamples(slot:slot.range.count,voice:samples.count)
                 let first = slot.range.lowerBound + lead
                 pcm.replaceSubrange(first..<(first + samples.count), with: samples)
                 break

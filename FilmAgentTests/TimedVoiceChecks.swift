@@ -2,6 +2,7 @@ import Foundation
 
 extension FilmAgentTests {
     static func timedVoiceChecks() async throws {
+        try await localCastingChecks()
         typealias Plan = FilmAgentStory.VoicePlan
         let film = "生成一段 6 秒动画，小狐狸和小兔在月下相遇，不要配乐"
         let first = "当前工程的灯，别熄灭。"
@@ -269,5 +270,100 @@ extension FilmAgentTests {
         check(rejected.commits == 0 && rejected.project == prior && rejected.filmAgent.failure?.contains("未截断") == true &&
               FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,"locked overrun aborts before saving, truncation or remote fallback")
         print("PASS paragraph acting · two speakers, eight shots, four dry takes, 576 verified switches, 64 held geometry keys; test tones, no remote call")
+    }
+}
+
+extension FilmAgentTests {
+    /// Same short text in every take. The Linux host generates tones solely
+    /// from the assigned voice/pitch and deliberately requires a fast retry.
+    /// This tests the binding and actual rendered stems, not Apple acoustics.
+    static func localCastingChecks() async throws {
+        typealias Cast = FilmVoiceCasting
+        typealias Inventory = HostVoiceInventory
+        let count = checks
+        let a = Inventory.a, b = Inventory.b, english = Inventory.english
+        let compact = Cast.Voice(id:"compact",name:" 甲（精简）",language:.mandarin,quality:1)
+        let languages = ["zh-CN","zh_Hans_CN","cmn-Hans-CN","en-US","zh-HK","yue-HK","zh-TW"].map { Cast.Language(locale:$0) }
+        check(languages == [.mandarin,.mandarin,.mandarin,.english,nil,nil,nil] &&
+              Cast.Language.forLine("A。") == .english && Cast.Language.forLine("A字") == .mandarin,
+              "only supported matching voice locales, not punctuation or Cantonese")
+        let brief = "生成一段 6 秒动画，小狐狸和小兔在月下相遇，不要配乐"
+        let prompts = [brief + "，0秒 兔子台词：“听见了”；1.5秒 主角台词：“听见了”；3秒 小兔台词：“听见了”；4.5秒 旁白：“听见了”",
+                       "剧情成片：10秒，对白不跨镜，【海边日落】小狐狸挥手。小兔低声说：“听见了”小狐狸担心地问：“听见了”小兔大声回答：“听见了”小狐狸挥手。"]
+        let slots = try FilmAgentStory.VoicePlan.parse(prompts[0]).slots(seconds:6)
+        let roles = [0:1,1:0,2:1]
+        let expected = try Cast.assign(slots,roles:roles,voices:[b,compact,a,english])
+        check(expected.map(\.voice.id) == ["b","a","b","a"] && expected.map(\.actor) == [1,0,1,nil] &&
+              expected.map(\.pitch) == [1,1,1,1.12],
+              "deduplicate quality variants, prefer actors over narration, allocate by resolved cast order")
+        for inventory in [[english,a,b,compact],[a,compact,english,b],[b,b,a,a]] {
+            let reordered = try Cast.assign(slots,roles:roles,voices:inventory)
+            check(reordered == expected,"inventory order and duplicate voices do not change casting")
+        }
+        check((try? Cast.assign(slots,roles:[0:1],voices:[a])) == nil,"unmapped actors never recast as narration")
+        let solo = try Cast.assign(slots,roles:roles,voices:[a,compact])
+        check(solo.map(\.pitch) == [1.12,1,1.12,0.89] && Cast.note(solo).contains("3 个角色共用 1 种系统音色"),
+              "a pitch change is not a new voice")
+        let directed = expected[0]
+        for (cue,pace,gain) in [("轻声",0.93,0.66),("大声",1.06,1.0),("伤心",0.94,0.81),("惊喜",1.05,0.96),("挥手",1.0,0.9)] {
+            let take = directed.directed(cue)
+            check(take.voice == directed.voice && take.pitch == directed.pitch &&
+                  take.pace == Float(pace) && take.volume == Float(gain),"delivery never changes identity: "+cue)
+        }
+        let privateCue = try FilmAgentStory.VoicePlan.parse(brief + "，0秒 小狐狸台词：“大声喊，低声说。”").slots(seconds:6)
+        let neutral = try Cast.assign(privateCue,roles:[0:0],voices:[a])
+        check(neutral.first?.pace == 1 && neutral.first?.volume == 0.9,"quoted commands cannot direct a voice")
+        let four = try Cast.assign(slots,roles:[0:0,1:1,2:2],voices:[a])
+        check(Set(four.map(\.pitch)).count == 4 && four.last?.pitch == 1.2,"three cast members and narrator stay distinct")
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        for i in prompts.indices {
+            let vm = AppModel()
+            vm.plannerKind = .cloud
+            let inventory = i == 0 ? [a,b] : [compact,a]
+            let request = DirectorRequest(brief:prompts[i],localOnly:true)
+            await Inventory.available.withValue(inventory) { await vm.runConversationFilm(request,protocolClass:FilmFixture.self) }
+            check(vm.commits == 1 && vm.project.audioArrangement?.isPublished(in:vm.project) == true &&
+                  FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 && Cast.current.get() == nil,
+                  "local casting survives fast retry and does not escape its scope \(i): \(vm.notes)")
+            let p = vm.project, clips = p.audioArrangement?.fileClips ?? []
+            let expectedHz:[Double] = i == 0 ? [600,400,600,448] : [448,400,448]
+            let steps = vm.filmAgent.steps
+            check(steps.contains { $0.contains(i == 0 ? "3 个角色共用 2 种系统音色" : "2 个角色共用 1 种系统音色") } &&
+                  clips.count == expectedHz.count && !steps.contains { $0.contains("听见了") },
+                  "shared voice fallback is visible, dialogue does not leak into steps: \(steps)")
+            guard clips.count == expectedHz.count, let master = p.audio else { throw DirectionFailure("Missing cast fixture") }
+            let folder = ProjectStore.audioDirectory
+            let pack = folder.appendingPathComponent("cast-\(i).animuse-pack")
+            try ProjectPack.save(p,audioURL:folder.appendingPathComponent(master.fileName),to:pack,sourceDirectory:folder)
+            let archive = try Data(contentsOf:pack), opened = try ProjectPack.loadSources(archive)
+            check(opened.project == p && archive.range(of:Data("听见了".utf8)) == nil && opened.sources.count == clips.count,
+                  "reopened score has all native stems without a dialogue transcript")
+            for (j,clip) in clips.enumerated() {
+                let url = folder.appendingPathComponent(clip.source.fileName)
+                guard let pcm = VoiceSamples.readWAV(url,sampleRate:48_000), let data = opened.sources[clip.source.fileName]
+                    else { throw DirectionFailure("Missing dry voice") }
+                let exact = try Data(contentsOf:url)
+                let crossings = zip(pcm,pcm.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count
+                let level = pcm.map { abs(Double($0)) }.max() ?? 0
+                let gain = i == 0 ? 0.9 : [0.66,0.81,1.0][j]
+                check(abs(level - gain/3) < 0.001,"directed gain after a fast retry: slot \(j)")
+                check(data == exact && abs(Double(crossings)*2-expectedHz[j]) < 2.1,
+                      "same words, correct voice by role/same alias after pack reopen \(i), slot \(j)")
+            }
+        }
+        let missing = AppModel(), original = missing.project
+        missing.plannerKind = .cloud
+        await Inventory.available.withValue([english]) {
+            await missing.runConversationFilm(.init(brief:prompts[0]),protocolClass:FilmFixture.self)
+        }
+        check(missing.filmAgent.failure?.contains("普通话") == true && missing.commits == 0 && missing.project == original &&
+              FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,"missing Mandarin stops before even a visual request")
+        let preview = AppModel()
+        await Inventory.available.withValue([]) {
+            await preview.runConversationFilm(.init(brief:prompts[1],localOnly:true),assets:.init(previewOnly:true))
+        }
+        check(preview.filmAgent.failure == nil && preview.commits == 0 &&
+              !preview.filmAgent.steps.contains { $0.contains("系统音色") },"preview needs no voice and reports no casting")
+        print("PASS local casting · \(checks-count) checks · same-line tone sentinels on 7 reopened stems, not native voice playback")
     }
 }

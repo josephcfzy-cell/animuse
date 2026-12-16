@@ -102,3 +102,7 @@ fi
 if [[ -n "${ANIMUSE_REVERSE_SHOT_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-reverse-shot.py "$ANIMUSE_REVERSE_SHOT_EXPORT"
 fi
+
+if [[ -n "${ANIMUSE_MANDARIN_TIMING_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-reverse-shot.py "$ANIMUSE_MANDARIN_TIMING_EXPORT" --mandarin-timing
+fi

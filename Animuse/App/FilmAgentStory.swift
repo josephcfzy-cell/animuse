@@ -520,14 +520,57 @@ enum FilmAgentStory {
         return mouth.id
     }
 
-    static func applySpeech(_ levels:[Int], target:UUID, startFrame:Int = 0, to p:inout Project) throws {
+    /// Build a separate puckered exposure only on our own fresh vector rigs.
+    /// Squeeze the open cel towards its centre, including all authored mood
+    /// keys. Do not replace any of the four drawings or animate the listener.
+    static func exposures(_ levels:[Int],target:UUID,generated:Bool,in p:inout Project) throws -> [Int] {
+        guard levels.contains(4) else { return levels }
+        let small = levels.map { $0 == 4 ? 1 : $0 }
+        guard generated, let i = p.layerIndex(target), p.layers[i].kind == .switchLayer,
+              p.layers[i].tags.contains("mouth") else { return small }
+        let ids = p.layers[i].childIDs
+        if ids.count == 5, p.layer(ids[4])?.tags.contains("film-rounded-vowel") == true { return levels }
+        guard ids.count == 4, let open = p.layer(ids[2]), open.parentID == target,
+              let base = open.art, !open.bounds.isEmpty else { return small }
+        let centre = open.bounds.center
+        let squeeze = AffineTransform(a:0.45,b:0,c:0,d:1,tx:0.55*centre.x,ty:0)
+        let shaped = base.transformed(by:squeeze)
+        var cel = DirectorStage.vector(p.layers[i].name+" · 圆唇",shaped.shapes,open.order)
+        cel.parentID = target
+        cel.tags = ["film-rounded-vowel"]
+        if let mood = open.pointAnimation {
+            var track = VectorPointAnimation(art:shaped)
+            for key in mood.keys {
+                let points = key.positions.map { squeeze.apply($0) }
+                guard key.hold, let pose = shaped.replacingPositions(points) else { return small }
+                track.keys.append(VectorPointKey(time:key.time,positions:points,easing:key.easing,hold:true))
+                cel.bounds = cel.bounds.union(pose.bounds)
+            }
+            try track.validate(for:shaped)
+            cel.pointAnimation = track
+            cel.tags.append("film-mouth-expression")
+        }
+        p.layers[i].childIDs.append(cel.id)
+        p.layers.append(cel)
+        return levels
+    }
+
+    static func applySpeech(_ levels:[Int], target:UUID, startFrame:Int = 0,
+                            active:Range<Int>? = nil, to p:inout Project) throws {
         let clock = p.frameClock
-        guard let first = levels.firstIndex(where:{ $0 > 0 }), let last = levels.lastIndex(where:{ $0 > 0 }) else {
+        // A marked hum can be audible with a closed mouth for its entire
+        // duration. Only verified timing, never a silent energy take, allows it.
+        if let active, active.isEmpty || active.lowerBound < 0 || active.upperBound > levels.count {
+            throw DirectionFailure("口型标记超出当前声音片段。")
+        }
+        guard let first = levels.firstIndex(where:{ $0 > 0 }) ?? active?.first,
+              let last = levels.lastIndex(where:{ $0 > 0 }) ?? active?.last else {
             throw DirectionFailure("人声过轻，无法生成口型。")
         }
         // Preserve every imported key outside the actual take. End with a
         // closed frame if space allows, then restore the pre-existing pose.
-        let start = max(0,first-1), end = min(levels.count,last+2)
+        let start = max(0,min(first,active?.lowerBound ?? first)-1)
+        let end = min(levels.count,max(last+1,active?.upperBound ?? last+1)+1)
         guard MouthTrack.apply(levels:Array(levels[start..<end]),clock:clock,to:&p,offset:clock.seconds(startFrame+start),
                                overlay:true,targetID:target),
               let mouth = p.layer(target) else { throw DirectionFailure("主角口型轨道不可写。") }
@@ -542,6 +585,7 @@ enum FilmAgentStory {
         let target: UUID
         let frame: Int
         let levels: [Int]
+        var active: Range<Int>? = nil
     }
 
     /// Ensure every speaking frame really selects the intended mouth cel in
@@ -557,7 +601,7 @@ enum FilmAgentStory {
             var bad = Set<Int>()
             for take in takes {
                 guard let mouth = project.layer(take.target), !mouth.childIDs.isEmpty else { throw invalid }
-                for (i,value) in take.levels.enumerated() where value > 0 {
+                for (i,value) in take.levels.enumerated() where value > 0 || take.active?.contains(i) == true {
                     try Task.checkCancellation()
                     let frame = take.frame+i
                     guard let shot = shots.firstIndex(where:{ $0.contains(frame) }) else { throw invalid }

@@ -292,6 +292,11 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        try await mandarinTimingChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_MANDARIN_TIMING_ONLY"] == "1" {
+            print("PASS Mandarin timing: \(checks) assertions")
+            return
+        }
         try await dialogueCoverageChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_DIALOGUE_COVERAGE_ONLY"] == "1" {
             print("PASS Dialogue coverage: \(checks) assertions")

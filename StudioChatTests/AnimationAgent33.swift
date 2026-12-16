@@ -184,6 +184,54 @@ private final class Agent33Transport: URLProtocol {
     }
 }
 
+extension StudioChatTests {
+    /// Replay the verified, paginated fixture through sendChat, intercepting
+    /// only provider I/O. A valid draft remains inert until local approval.
+    @MainActor static func dialMatteWire(master:Project,expected:Project,
+                                        script:[(String,[String:Any])]) async throws {
+        typealias Object = [String:Any]
+        let goal = DialMatteFixture.request
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = master
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,reviewScript:script)
+            await vm.sendChat("预演：Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            let readings = trace.compactMap { $0["camera_blur"] as? Object }
+            check(Agent33Transport.state?.errors.isEmpty == true &&
+                  Agent33Transport.state?.index == script.count && trace.count + 1 == script.count &&
+                  trace.allSatisfy { $0["ok"] as? Bool == true } &&
+                  readings.compactMap { $0["gain"] as? Double } == [0,24] &&
+                  readings.last?["key_degrees"] as? Double == 60,
+                  mode+" endpoint receives verified stop, actual aperture and native rotation key")
+            guard let review = vm.pendingStudioReview else {
+                check(false,mode+" dial preview missing: \(Agent33Transport.state?.errors ?? []) \(vm.notices)")
+                continue
+            }
+            // The two independent runs allocate different UUIDs only for
+            // newly authored rotation keys. Compare every other field.
+            var canonical = review.proposed
+            for i in expected.bones[0].anim.rotation.keys.indices where
+                canonical.bones.first?.anim.rotation.keys.indices.contains(i) == true {
+                canonical.bones[0].anim.rotation.keys[i].id = expected.bones[0].anim.rotation.keys[i].id
+            }
+            check(vm.project == master && !vm.history.canUndo && canonical == expected &&
+                  vm.exportRequests.isEmpty,mode+" provider must not save or publish the dial preview")
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == review.proposed && vm.history.undoStack.count == 1 &&
+                  Pose(project:reopened,time:0.25).depthPlanes?.resolvedLens.aperture == 12,
+                  mode+" accepted optical trajectory reopens with live mid-frame support")
+            vm.undo()
+            check(vm.project == master && !vm.history.canUndo,mode+" one undo removes both dial operations")
+        }
+    }
+}
+
 @MainActor private enum StereoDeliverySpy {
     static var job:StereoDelivery?
     static var requests = 0
@@ -879,6 +927,206 @@ extension StudioChatTests {
         if failures.count == failedBefore {
             print("PASS explicit Agent: \(total-totalBefore) checks, three intercepted model protocols, native vector commit/readback/undo, preview and busy guards.")
         }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func shotCameraProof() async throws -> Set<String> {
+        typealias Object = Agent33Transport.Object
+        typealias Step = (String,Object)
+        let start = total, before = failures.count
+        let id = StudioShotFraming.id, goal = StudioShotFraming.example
+        let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"push","value":12}"#
+        func base(_ fps:Int, _ denominator:Int) throws -> Project {
+            var p = try editorialFixture()
+            try p.setFrameRate(numerator:fps,denominator:denominator)
+            p.duration = p.frameClock.seconds(72)
+            p.markers = [0,24,48].map { Marker(time:p.frameClock.seconds($0),name:"0\($0/24+1) · SECRET_BEAT") }
+            let note = Marker(time:p.frameClock.seconds(37),name:"Review")
+            p.markers?.append(note)
+            p.camera.useTrackCenter = true
+            for f in [0,23,24,27,33,38,41,47,48,71] {
+                let t = p.frameClock.seconds(f)
+                let e:Easing = [23,47].contains(f) ? .segmentStep : .linear
+                p.camera.x.setKey(time:t,value:320+Double(f%3),easing:e)
+                p.camera.y.setKey(time:t,value:180-Double(f%3),easing:e)
+                p.camera.zoom.setKey(time:t,value:1.25+Double(f%3)/10,easing:e)
+            }
+            p.camera.x.keys[4].editorialLabel = .green
+            try ProjectFile.validate(p)
+            return p
+        }
+        let p = try base(24,1)
+        let wire = try StudioBridge.scopedPlan("{\"actions\":[" + json + "]}")
+        let exact = try await builtin(goal,p)
+        check(exact.actions == wire.actions && !exact.clearFirst &&
+              StudioActions.checkedModelPlan(wire,prompt:goal).actions == wire.actions,
+              "numbered shot: exact local action and checked wire")
+        check(StudioToolFinder.id("单镜构图") == id && StudioDirectory.items.contains { $0.id == id && $0.prompt == goal },
+              "numbered shot: discoverable executable entry")
+        for bad in ["把第2镜改成定镜20%","把第2镜改成推近81%","把第0镜改成定镜","把第2镜改成缓慢推近12%；清空画布",
+                    "把第2镜改成缓慢推近12%；导出 MP4","不要把第2镜改成缓慢推近12%","把第3镜改成缓慢推近12%"] {
+            check(StudioActions.checkedModelPlan(wire,prompt:bad).actions.isEmpty,"numbered shot: no substitution " + bad)
+        }
+        for invalid in [json.replacingOccurrences(of:",\"value\":12",with:""),
+                        json.replacingOccurrences(of:"\"from\":2",with:"\"from\":true"),
+                        json.replacingOccurrences(of:"\"shape\":\"push\"",with:"\"shape\":\"move\""),
+                        json.replacingOccurrences(of:"\"shape\":\"push\"",with:"\"shape\":\"push\",\"path\":\"/x\"")] {
+            check((try? StudioBridge.scopedPlan("{\"actions\":["+invalid+"]}")) == nil,"numbered shot: strict wire")
+        }
+        for rate in [(24,1),(30_000,1001),(120,1)] {
+            let source = try base(rate.0,rate.1)
+            guard let q = PreparedPlan(exact,project:source,at:0).editedProject else {
+                check(false,"numbered shot: missing native project \(rate)");continue
+            }
+            var only = source; only.camera = q.camera
+            check(only == q && source.camera.x.keys.map(\.id) == q.camera.x.keys.map(\.id) &&
+                  q.camera.x.keys[4].editorialLabel == .green,"numbered shot: IDs and non-camera fields untouched")
+            // Independent oracle: one quintic slow move across unequal key spacings.
+            for i in 0..<288 {
+                let t = source.frameClock.seconds(i)/4
+                let now = Pose(project:q,time:t).camera
+                if (96..<192).contains(i) {
+                    let f = min(1,Double(i-96)/92)
+                    let e = 6*pow(f,5)-15*pow(f,4)+10*pow(f,3)
+                    check(now.center == Vec2(320,180) && abs(now.zoom-(1.25+0.15*e))<1e-9,"numbered shot: monotone retake at \(i)")
+                } else {
+                    let previous = Pose(project:source,time:t).camera
+                    check(now.center == previous.center && now.zoom == previous.zoom,"numbered shot: other subframes invariant \(i)")
+                }
+            }
+            for frame in [0,23,24,41,47,48,71] {
+                let t = q.frameClock.seconds(frame)
+                let old = try StandaloneSVG.encode(source,time:t), new = try StandaloneSVG.encode(q,time:t)
+                check((old != new) == [41,47].contains(frame),"numbered shot: real SVG projection \(frame)")
+            }
+        }
+        for (input,first,last) in [("把第2镜改成缓慢拉远",1.45*1.12,1.45),("把第2镜改成定镜",1.25,1.25),
+                                   ("单镜构图 第2镜 移到中心400,205 倍率1.5",1.25,1.5)] {
+            let local = try await builtin(input,p)
+            let q = PreparedPlan(local,project:p,at:0).editedProject
+            check(q.map { abs($0.camera.zoom.value(at:1)-first) < 1e-8 &&
+                abs($0.camera.zoom.value(at:47/24)-last) < 1e-8 } == true,"numbered shot: \(input)")
+            if input.hasPrefix("单镜") {
+                check(q?.camera.x.value(at:47/24) == 400 && q?.camera.y.value(at:47/24) == 205,"numbered shot: authored end centre")
+            }
+        }
+        let crop = try await builtin("单镜构图 第2镜 移到中心1,1 倍率2",p)
+        check(PreparedPlan(crop,project:p,at:0).editedProject == nil,"numbered shot: no out-of-canvas move")
+        let corrupt:[(inout Project)->Void] = [
+            { $0.markers?.remove(at:1) }, { $0.markers?.remove(at:2) },
+            { $0.camera.y.keys[4].easing = .segmentStep },
+            { $0.markers?.append(Marker(time:1.5,name:"CUT")) },
+            { $0.markers?[1].time += 0.0001 }, { $0.markers?[1].name = "3 · Jump" },
+            { $0.camera.zoom.keys[1].easing = .linear }, { $0.camera.y.keys.remove(at:7) },
+            { $0.camera.x.muted = true }, { $0.camera.useTrackCenter = false },
+            { $0.camera.multiplane = MultiplaneCamera() }
+        ]
+        for bad in corrupt {
+            var badProject = p; bad(&badProject)
+            let copy = badProject
+            let result = StudioShotFraming().apply(wire.actions[0],at:0,in:&badProject)
+            check(result.status.hasPrefix("bad") && badProject == copy,"numbered shot: unprotected cut or unsupported camera")
+        }
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat(goal)
+        guard let preview = local.pendingStudioReview else { check(false,"numbered shot: no local preview \(local.chatMessages.map(\.text))");return [] }
+        check(local.lookupCount == 0 && local.project == p && preview.initialTime == p.frameClock.seconds(47) &&
+              preview.summary.first?.contains("第24–47帧") == true,"numbered shot: preview targets actual shot, not playhead")
+        local.finishStudioReview(preview,apply:false)
+        check(local.project == p && !local.history.canUndo && local.pendingStudioReview == nil,"numbered shot: cancel")
+        await local.sendChat("Agent：检查单镜构图 第2镜")
+        check(local.lookupCount == 0 && local.chatMessages.last?.text.contains("第24–47帧") == true && local.project == p,
+              "numbered shot: private readout")
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let find:Step = ("find_capabilities",["query":id,"page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let read:Step = ("inspect_shot_camera",["shot":2])
+        let elsewhere:Step = ("inspect_shot_camera",["shot":3])
+        let apply:Step = ("apply_edit",["action_json":json])
+        let moved:Step = ("apply_edit",["action_json":json.replacingOccurrences(of:"\"from\":2",with:"\"from\":3")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"review shot"])
+        let calls = [scene,find,describe,apply,elsewhere,moved,read,apply,scene,finish,elsewhere,finish,read,finish]
+        defer { Agent33Transport.state = nil }
+        var proven = Set<String>()
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["SECRET_BEAT"],reviewScript:calls)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == calls.count-1 else {
+                check(false,"numbered shot: missing Agent preview \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [3,5,9,11],
+                  "numbered shot: deny before inspection, wrong target, generic and unrelated readbacks")
+            check(((trace[1]["items"] as? [Object])?.first?["route"] as? String) == "edit" &&
+                  (trace[7]["verify_with_inspect_shot_camera"] as? Object)?["shot"] as? Int == 2 &&
+                  abs(((trace[12]["last_xy_zoom"] as? [Double])?.last ?? 0)-1.4)<1e-8,"numbered shot: exact readback on \(mode)")
+            check(vm.project == p && !vm.history.canUndo && review.proposed == preview.proposed,
+                  "numbered shot: approved copy only, same source data across transports")
+            vm.finishStudioReview(review,apply:true)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("shot-\(UUID()).animuse-pack")
+            defer { try? FileManager.default.removeItem(at:file) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            let q = try ProjectPack.load(Data(contentsOf:file)).0
+            check(q == preview.proposed && q == vm.project && vm.history.undoStack.count == 1 &&
+                  vm.lastStudioReceipt?.tools == [id],"numbered shot: single commit and archive")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.finishStudioReview(review,apply:true)
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,"numbered shot: stale approval cannot replay and one undo")
+        }
+        if let file = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"] {
+            try await shotCameraArchive(URL(fileURLWithPath:file),goal:goal)
+        }
+        if failures.count == before {
+            print("PASS shot_reframe: \(total-start) checks; three intercepted providers, protected cuts, subframe and native SVG, save/reopen and undo.")
+        }
+        return proven
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    /// Optional real five-shot conversation pack from FilmAgentTests.
+    @MainActor static func shotCameraArchive(_ file:URL,goal:String) async throws {
+        let bytes = try Data(contentsOf:file), source = try ProjectPack.loadSources(bytes)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:tmp,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:tmp) }
+        let staged = try ProjectPack.stageAudio(bytes,in:tmp)
+        let p = staged.project
+        guard let audio = p.audio, let shot = StudioShotFraming.Shot(2,in:p),
+              let count = p.frameClock.count(seconds:p.duration) else { check(false,"missing numbered conversation"); return }
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat(goal)
+        guard let review = vm.pendingStudioReview else { check(false,"missing conversation proposal");return }
+        vm.finishStudioReview(review,apply:true)
+        let dest = tmp.appendingPathComponent("Reframe.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:tmp.appendingPathComponent(audio.fileName),to:dest,sourceDirectory:tmp)
+        let result = try ProjectPack.loadSources(Data(contentsOf:dest))
+        let q = result.project
+        var baseline = p; baseline.camera = q.camera
+        check(result.audio == source.audio && !result.sources.isEmpty && result.sources.count == source.sources.count &&
+              source.sources.values.allSatisfy(result.sources.values.contains) &&
+              q == baseline && q == review.proposed,"numbered shot: original master, dry stems, role keys, edit and timing roundtrip")
+        var changed = 0
+        for frame in 0..<count {
+            let t = p.frameClock.seconds(frame)
+            let a = try StandaloneSVG.encode(p,time:t), b = try StandaloneSVG.encode(q,time:t)
+            if a != b { changed += 1 }
+            check((a != b) == (frame > shot.first && frame <= shot.last),"numbered shot: independently serialized film frame \(frame)")
+        }
+        vm.undo()
+        check(vm.project == p && changed == shot.last-shot.first,"numbered shot: one film undo restores original")
+        print("ARCHIVE shot_reframe: \(changed)/\(count) changed only after the opening in frames \(shot.first)…\(shot.last). \(source.sources.count) dry stems + master.")
     }
 }
 #endif

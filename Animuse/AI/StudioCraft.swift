@@ -19,7 +19,7 @@ extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
     static func supportsLongReel(_ id:String) -> Bool {
-        id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
+        id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
         StudioPointRig(rawValue:id) != nil || StudioWorkspace(rawValue:id) != nil || StudioEditorial(rawValue:id) != nil ||
             StudioLayerEffect(rawValue:id) != nil || StudioPerformance(rawValue:id) != nil || StudioInk(rawValue:id) != nil ||
             StudioContinuity(rawValue:id) != nil || StudioTimeline(rawValue:id) != nil || StudioSound(rawValue:id) != nil
@@ -42,6 +42,7 @@ enum StudioRegistry {
         list.append(contentsOf: StudioBatchEdit.allCases.map { $0 as any StudioOperation })
         list.append(contentsOf: StudioDrawing.allCases.map { $0 as any StudioOperation })
         list.append(StudioBoneSquashStretch())
+        list.append(StudioShotFraming())
         return list
     }()
     static let byID = Dictionary(uniqueKeysWithValues: operations.map { ($0.rawValue, $0) })

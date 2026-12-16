@@ -29,6 +29,7 @@ extension StudioActions {
     static func isSetupRequest(_ prompt: String) -> Bool {
         let s = prompt.lowercased()
         let normalized = s.filter { !$0.isWhitespace }
+        if StudioShotFraming.claims(normalized) { return true }
         if StudioBoneSquashStretch.mentions(normalized) { return true }
         if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
         if StudioProduction.multiRequest(normalized) { return true }
@@ -65,7 +66,7 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
-        if let dedicated = plan.actions.first(where: { $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
+        if let dedicated = plan.actions.first(where: { $0.preset == StudioShotFraming.id || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
         let editing = plan.actions.contains { setupPresets.contains($0.preset) }
         let exports = plan.actions.filter { $0.preset == "export" }
@@ -84,6 +85,12 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioShotFraming.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioShotFraming.id }) {
+            guard let exact = StudioShotFraming.command(prompt), !plan.clearFirst, plan.actions == [exact] else {
+                return StudioToolScope.reply(StudioShotFraming.help)
+            }
+            return plan
+        }
         if let cycle = plan.actions.first(where: { $0.preset == "cycle" }) {
             guard plan.actions.count == 1, !plan.clearFirst, TimelineCycle.accepts(cycle),
                   ScenePlanner.requestsCycle(prompt) else {

@@ -18,6 +18,11 @@ enum StudioPhrases {
             // “刷新引用”. Do not classify those data as an external command.
             return StudioWorkspace.literalRigPlan(prompt) ?? StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt))
         }
+        if StudioShotFraming.claims(prompt) {
+            guard let a = StudioShotFraming.command(prompt) else { return StudioToolScope.reply(StudioShotFraming.help) }
+            var result = PlanSpec(); result.title = StudioShotFraming().title; result.actions = [a]
+            return result
+        }
         if let cycle = ScenePlanner.cyclePlan(prompt) { return cycle }
         if let lookup = StudioDiscovery.localPlan(prompt) { return lookup }
         if let qc = StudioPictureQC.natural(prompt) { return qc }

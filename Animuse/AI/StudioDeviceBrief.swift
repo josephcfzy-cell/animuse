@@ -60,6 +60,7 @@ struct StudioDeviceBrief {
         ("骨骼效果驱动 bone_effect_bake","bone_effect_bake"),
         ("分发蒙版 mask_distribute","mask_distribute"),
         ("分段变速 layer_time_map","layer_time_map"),
+        ("单镜构图 缓慢推近 缓慢拉远 改成定镜 shot_reframe","shot_reframe"),
         ("立体运镜 camera_path3d","camera_path3d"),
         ("区间审片 review_range","review_range"),
         ("色板 swatch","swatch_new swatch_select swatch_collect swatch_apply swatch_replace swatch_delete"),
