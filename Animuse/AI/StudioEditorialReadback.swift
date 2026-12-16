@@ -85,6 +85,7 @@ extension StudioEditorial {
             }
             let next = cuts.count > offset+24 ? ["继续查看：检查母时间轴 镜\(offset+25)"] : []
             return ([p.masterSummary(start:offset)] + lines + next).joined(separator:"\n")
+        case "master_overwrite": return StudioMasterOverwrite.read(a,in:p)
         case "master_extract":
             guard let first = Int(exactly:a.from), let last = Int(exactly:a.to), first >= 0,
                   first <= last, last < FrameClock.maxProductionFrames else { return "请核对母片帧段。" }

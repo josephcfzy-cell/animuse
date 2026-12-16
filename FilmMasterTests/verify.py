@@ -288,6 +288,43 @@ def prove(tool,root):
     extract_audio=base.pcm(extract,len(extract_pcm)//2)
     extract_corr=[base.correlation(extract_audio[i::2],extract_pcm[i::2]) for i in [0,1]]
     base.check(min(extract_corr)>.995,('extract AAC after removing marked range',extract_corr))
+    overwrite,overwrite_rows=invoke('overwrite',source='Overwrite')
+    base.check([x['frame'] for x in overwrite_rows[:-1]] == [0,22,31,36,52,59],'overwrite fixed outer timing with overwrite cut')
+    base.check([x['source'] for x in overwrite_rows[:-1]] == [0,2,2,2,1,0],'overwrite source identity')
+    base.check([x['sourceFrame'] for x in overwrite_rows[:-1]] == [4,11,20,44,19,34],'overwrite source phase')
+    base.check(base.timing(overwrite,75,29)==(w,h),'overwrite format and same duration')
+    art=base.decode(overwrite,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    overwrite_errors=[]
+    for j,(source,local) in enumerate([(source,k) for source,lo,n in [(0,4,22),(2,11,9),(2,20,5),(2,44,16),(1,19,7),(0,34,16)]
+                                       for k in range(lo,lo+n)]):
+        at=j*w*h*3
+        rgb=art[at:at+3]
+        base.check(rgb[source]>max(rgb[(source+1)%3],rgb[(source+2)%3])+45,('overwrite source',j))
+        row=art[at+(h//2)*w*3:at+(h//2+1)*w*3]
+        stamp=[x for x in range(w) if min(row[x*3:x*3+3])>210]
+        base.check(len(stamp)>6,('overwrite decoded stamp',j))
+        overwrite_errors.append(abs(sum(stamp)/len(stamp)+.5-(20+(w-40)*local/63)))
+    base.check(max(overwrite_errors)<2.0,('overwrite source phase',max(overwrite_errors)))
+    overwrite_pcm=array.array('h')
+    with wave.open(str(root/'Overwrite.wav'),'rb') as snd:
+        overwrite_pcm.frombytes(snd.readframes(f(75)))
+    if sys.byteorder != 'little': overwrite_pcm.byteswap()
+    base.check(len(overwrite_pcm)==f(75)*2,'overwrite PCM length')
+    overwrite_oracle=[0]*len(overwrite_pcm)
+    for out,count,src,gain,j,l,fi,fo,ch,tone in [
+        (0,22,4,.65,0,4,3,7,0,440),(22,9,11,.42,3,0,7,0,1,880),
+        (31,5,20,.42,0,0,0,0,1,880),(36,16,44,1,0,0,0,0,1,880),(59,16,34,.75,2,0,3,2,0,440)]:
+        lo,hi=f(out-j),f(out+count+l)
+        attack,release=f(out-j+fi),f(out+count+l-fo)
+        shift=f(abs(src-out))*(1 if src>=out else -1)
+        for sample in range(lo,hi):
+            weight=min(1,(sample-lo)/(attack-lo-1) if fi else 1,(hi-sample-1)/(hi-release-1) if fo else 1)
+            overwrite_oracle[sample*2+ch]+=base.sine(sample+shift,tone)*gain*weight
+    overwrite_peak=max(abs(sample16(a)-b) for a,b in zip(overwrite_oracle,overwrite_pcm))
+    base.check(overwrite_peak<=1,('overwrite independent J/L and A/V phase',overwrite_peak))
+    overwrite_audio=base.pcm(overwrite,len(overwrite_pcm)//2)
+    overwrite_corr=[base.correlation(overwrite_audio[i::2],overwrite_pcm[i::2]) for i in [0,1]]
+    base.check(min(overwrite_corr)>.995,('overwrite AAC after replacing marked range',overwrite_corr))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -311,7 +348,9 @@ def prove(tool,root):
                 slipMarkerErrorPx=round(max(slip_errors),4),slipPCMMaxDelta=slip_peak,
                 slipAACCorrelation=[round(x,6) for x in slip_corr],extractCutFrames=[0,22,31,36,43],
                 extractFrames=59,extractMarkerErrorPx=round(max(extract_errors),4),extractPCMMaxDelta=extract_peak,
-                extractAACCorrelation=[round(x,6) for x in extract_corr],videoSHA256=base.sha(movie),
+                extractAACCorrelation=[round(x,6) for x in extract_corr],overwriteCutFrames=[0,22,31,36,52,59],
+                overwriteFrames=75,overwriteMarkerErrorPx=round(max(overwrite_errors),4),overwritePCMMaxDelta=overwrite_peak,
+                overwriteAACCorrelation=[round(x,6) for x in overwrite_corr],videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

@@ -53,17 +53,19 @@ private struct StudioReviewSheet: View {
     private var isMasterSound: Bool { review.masterSoundRow != nil }
     private var isMasterRoll: Bool { review.masterRollPair != nil }
     private var isMasterSlide: Bool { review.masterSlideWindow != nil }
+    private var isMasterOverwrite: Bool { review.masterOverwriteRange != nil }
     private var isMasterExtract: Bool { review.masterExtractRange != nil }
     private var isMasterSlip: Bool { review.masterSlipRow != nil }
     private var auditionTitle:String {
         if before { return "试听原声音" }
+        if isMasterOverwrite { return "试听覆盖后" }
         if isMasterExtract { return "试听接点" }
         if isMasterSlip { return "试听滑动素材后" }
         if isMasterSlide { return "试听滑移后" }
         return isMasterRoll ? "试听移动切点后" : "试听换声后"
     }
-    private var masterPlayback: Bool { isMasterPicture || isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract }
-    private var hasAudioReview: Bool { isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract }
+    private var masterPlayback: Bool { isMasterPicture || isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite }
+    private var hasAudioReview: Bool { isMasterSound || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite }
     private var lastTime: Double {
         if masterPlayback, let m = (before ? review.original : review.proposed).filmMaster {
             return max(0.01,m.frameClock.seconds(max(0,m.frames-1)))
@@ -106,7 +108,19 @@ private struct StudioReviewSheet: View {
                         Text("预演结果").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if let range = review.masterExtractRange,
+                    if let range = review.masterOverwriteRange, let plan = (before ? review.original : review.proposed).filmMaster {
+                        Text("声画覆盖第 \(range.lowerBound)–\(range.upperBound-1) 帧，片长 \(plan.frames) 帧不变")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("studioReview.masterOverwrite")
+                        if !before, let location = plan.index(at:range.lowerBound) {
+                            Text("源\(location.source)第\(location.frame)帧起 · 同步取用画面和已发布声音")
+                                .font(.caption)
+                        }
+                        HStack {
+                            Button("到首帧") { time = plan.frameClock.seconds(range.lowerBound) }
+                            Button("到尾帧") { time = plan.frameClock.seconds(range.upperBound-1) }
+                        }
+                    } else if let range = review.masterExtractRange,
                        let old = review.original.filmMaster, let new = review.proposed.filmMaster {
                         Text("删除第 \(range.lowerBound)–\(range.upperBound-1) 帧 · \(old.frames) → \(new.frames) 帧")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -196,6 +210,9 @@ private struct StudioReviewSheet: View {
                             let a = pair.before.right.start, b = pair.after.right.start
                             if (min(a,b)..<max(a,b)).contains(number) { sawNewTake = true }
                         }
+                        if !key.before, !failed, let range = review.masterOverwriteRange, range.contains(number) {
+                            sawNewTake = true
+                        }
                         if !key.before, !failed, let range = review.masterExtractRange,
                            (range.lowerBound-1...range.lowerBound).contains(number) {
                             sawNewTake = true
@@ -221,7 +238,8 @@ private struct StudioReviewSheet: View {
                                 Button("停止") { stopAudition() }
                             }
                         }
-                        Text(soundIssue ?? (isMasterExtract ? "试听接点附近最多8秒。不自动裁掉保留段的跨镜或淡化声音。"
+                        Text(soundIssue ?? (isMasterOverwrite ? "试听播放头附近最多8秒。覆盖区外的声音不变。"
+                             : isMasterExtract ? "试听接点附近最多8秒。不自动裁掉保留段的跨镜或淡化声音。"
                              : (isMasterRoll || isMasterSlide || isMasterSlip) ? "试听播放头附近最多8秒，跨镜声音和淡入淡出长度不变。"
                              : "试听播放头附近最多8秒，包含跨镜声音和淡入淡出。画面不变。"))
                             .font(.footnote).foregroundStyle(.secondary)
@@ -259,7 +277,7 @@ private struct StudioReviewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") { vm.finishStudioReview(review, apply: true) }
-                        .disabled(!valid || ((isMasterPicture || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
+                        .disabled(!valid || ((isMasterPicture || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
                 }
             }
         }

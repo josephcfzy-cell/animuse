@@ -91,6 +91,8 @@ struct PreparedPlan {
             guidance = "请使用未绑定、无动画的独立 PNG，并检查每个角色的轮廓。无法完整拆分，原图未改动。"
         case "unknown character":
             guidance = "此角色没有对应的经典造型。请使用动画导演绘制或指定已有图层。"
+        case "bad master_overwrite":
+            guidance = "请核对母片起止帧、已导入的有声源及源入点。不能影响区外仍有用的跨镜或淡化；请先检查母片覆盖。没有改动母片。"
         case "bad master_extract":
             guidance = "请先「检查母片波纹 31–40帧」核对范围。请选择母片帧并避开保留区的先入、延出或淡化，且至少保留一帧。母片未改动。"
         case "bad master_slip":

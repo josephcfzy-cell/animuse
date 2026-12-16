@@ -14,6 +14,7 @@ struct FilmMasterSheet: View {
     @State private var source = 0
     @State private var extractFirst = 0
     @State private var extractLast = 0
+    @State private var overwriteIn = 0
     @State private var cursor = 0
     @State private var edit: FilmCutDraft?
     @State private var replacing: Int?
@@ -264,8 +265,8 @@ struct FilmMasterSheet: View {
             .onMove { indices, destination in
                 change { p in try p.editFilmMaster { $0.cuts.move(fromOffsets:indices,toOffset:destination) } }
             }
-            if master.frames > 1 {
-                DisclosureGroup("波纹删除帧段") {
+            if master.frames > 0 {
+                DisclosureGroup("编辑帧段 · 删除或覆盖声画") {
                     HStack {
                         TextField("起始帧",value:$extractFirst,format:.number.grouping(.never))
                             .keyboardType(.numberPad)
@@ -280,7 +281,7 @@ struct FilmMasterSheet: View {
                     }
                     let valid = extractFirst >= 0 && extractFirst <= extractLast && extractLast < master.frames
                     if valid {
-                        Text("含首尾：第 \(extractFirst)–\(extractLast) 帧。删除后，后段自动提前。")
+                        Text("含首尾：第 \(extractFirst)–\(extractLast) 帧。仅波纹删除会让后段提前。")
                             .font(.caption)
                     }
                     Button("从草稿删除并接合") {
@@ -294,6 +295,27 @@ struct FilmMasterSheet: View {
                     }
                     .disabled(!valid || (extractFirst == 0 && extractLast == master.frames-1))
                     .accessibilityIdentifier("master.extract")
+                    Divider()
+                    HStack {
+                        Text("待用声画源\(source) · 入点")
+                        TextField("源入点",value:$overwriteIn,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.overwrite.in")
+                    }
+                    Button("在草稿覆盖声画 · 不改片长") {
+                        guard valid else { return }
+                        let first = extractFirst, to = extractLast
+                        let staged = source, offset = overwriteIn
+                        var next = draft
+                        do {
+                            try next.masterOverwrite(first..<(to+1),source:staged,start:offset)
+                            update(next); jump(first)
+                        } catch { problem = error.localizedDescription }
+                    }
+                    .disabled(!valid || overwriteIn < 0 || overwriteIn >= frames(source))
+                    .accessibilityIdentifier("master.overwrite")
+                    Text("沿用上方已选的镜头源。需有已发布声音及足够帧数；覆盖区外不变。")
+                        .font(.caption)
                     Text("保留原素材。影响保留段的跨镜声音或淡化时会拒绝。正式应用前可在母片草稿内撤销。")
                         .font(.caption)
                 }

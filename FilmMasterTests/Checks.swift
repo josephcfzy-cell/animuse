@@ -507,3 +507,36 @@ do {
     try FilmMasterMedia.mix(plan(draft),pcm:pcm,to:url("Extract.wav"))
     print("PASS master extract: \(assertions-beforeChecks) checks; exact preserved phase, real A/V and rejected unsafe cut points.")
 }
+
+do {
+    let begin = assertions
+    var revised = again
+    try revised.masterOverwrite(36..<52,source:2,start:44)
+    let old = again.filmMaster!, new = revised.filmMaster!
+    check(new.frames == 75 && new.cuts.map(\.count) == [22,9,5,16,7,16] && new.sources == old.sources)
+    let insert = new.cuts[3]
+    check(insert.pictureStart == 44 && insert.soundStart == 44 && insert.soundSource == 2 &&
+          insert.pictureSource == 2 && insert.soundTake?.limit == 64 &&
+          insert.lead == 0 && insert.tail == 0 && insert.fadeIn == 0 && insert.fadeOut == 0)
+    for frame in 0..<75 {
+        let a = old.index(at:frame)!, b = new.index(at:frame)!
+        if (36..<52).contains(frame) { check(b.source == 2 && b.frame == 44+frame-36) }
+        else { check(a.source == b.source && a.frame == b.frame) }
+    }
+    for test in [(36..<52,1,44),(36..<52,2,49),(41..<52,2,33),(36..<45,2,33),((-1)..<33,2,10)] {
+        var previous = again
+        reject { try previous.masterOverwrite(test.0,source:test.1,start:test.2) }
+        check(previous == again)
+    }
+    let unchanged = revised
+    reject { try revised.masterOverwrite(36..<52,source:2,start:44) }
+    check(revised == unchanged)
+    try ProjectPack.save(revised,audioURL:url("cue.wav"),to:url("Overwrite.animuse-pack"))
+    check(try ProjectPack.load(data("Overwrite.animuse-pack")).0 == revised)
+    try FilmMasterMedia.mix(plan(revised),pcm:pcm,to:url("Overwrite.wav"))
+    let before = try data("Mixed.wav"), after = try data("Overwrite.wav"), spec = try plan(revised).spec
+    let lo = 44+spec.samples(36)*4, hi = 44+spec.samples(52)*4
+    check(before.count == after.count && before.prefix(lo) == after.prefix(lo) &&
+          before.suffix(before.count-hi) == after.suffix(after.count-hi) && before[lo..<hi] != after[lo..<hi])
+    print("PASS master overwrite: \(assertions-begin) checks; linked exact A/V at identical length, safe source capacity and edges.")
+}

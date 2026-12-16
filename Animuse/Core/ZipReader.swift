@@ -334,3 +334,42 @@ extension Project {
         try editFilmMaster { $0.cuts[index].start += frames }
     }
 }
+
+extension Project {
+    /// A non-ripple, three-point overwrite. Timeline In/Out fixes the
+    /// duration; one source In selects perfectly linked picture and sound.
+    /// There is no public intermediate deletion or change to source media.
+    mutating func masterOverwrite(_ range:Range<Int>, source:Int, start:Int) throws {
+        guard let old = filmMaster, !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= old.frames, (0...old.sources.count).contains(source),
+              (0..<FrameClock.maxProductionFrames).contains(start)
+        else { throw FilmMaster.Problem.range }
+        try old.validate(in:self)
+        guard let first = old.index(at:range.lowerBound) else { throw FilmMaster.Problem.range }
+        let capacity = try FilmMaster.soundCapacity(source,in:self)
+        guard start < capacity, range.count <= capacity-start else { throw FilmMaster.Problem.mix }
+        var cut = FilmMaster.Cut(source:source,start:start,count:range.count,scene:old.cuts[first.cut].scene)
+        // Explicit linked audio requires usable source samples again on
+        // export; do not reintroduce legacy silent padding after an update.
+        cut.soundTake = .init(source:source,offset:0,limit:capacity)
+        var draft = self
+        if range.count == old.frames {
+            try draft.editFilmMaster { $0.cuts = [cut] }
+        } else {
+            try draft.masterExtract(range)
+            try draft.editFilmMaster { m in
+                var cursor = 0
+                var slot = 0
+                while slot < m.cuts.count && cursor < range.lowerBound {
+                    cursor += m.cuts[slot].count
+                    slot += 1
+                }
+                guard cursor == range.lowerBound else { throw FilmMaster.Problem.range }
+                m.cuts.insert(cut,at:slot)
+            }
+        }
+        guard draft.filmMaster?.frames == old.frames else { throw FilmMaster.Problem.range }
+        guard draft != self else { throw FilmMaster.Problem.noChange }
+        self = draft
+    }
+}

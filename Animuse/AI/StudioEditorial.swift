@@ -807,3 +807,62 @@ struct StudioMasterExtract: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// The held output duration makes overwrite distinct from insert/extract.
+/// The source handles must support the entire protected sound/picture take.
+struct StudioMasterOverwrite: StudioOperation {
+    static let id = "master_overwrite"
+    static let example = "母片覆盖声画 31–40帧 源1 入13帧"
+    static let help = "请单独说「母片覆盖声画 31–40帧 源1 入13帧」。母片帧和源帧均从0起，含首尾；源必须已导入并且有足够已发布声音。覆盖声画、不改片长；先「检查母片覆盖 31–40帧 源1 入13帧」核对。"
+    let rawValue = Self.id
+    let title = "母片覆盖声画"
+    let spec = "Exact standalone 母片覆盖声画 31–40帧 源1 入13帧. target=master; from and to inclusive zero-based master frames, x=pre-staged audible source, y=source in-frame. Read inspect_master_overwrite with exact first,last,source,start before/after. Replace linked picture and audio only in this range; preserve reel duration, outside phase and published sources. Refuse short samples or outside-span J/L/fade damage. Review only."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.to,.x,.y]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ text:String) -> Bool {
+        text.filter { !$0.isWhitespace }.hasPrefix("母片覆盖声画")
+    }
+    static func command(_ prompt:String,prefix:String = "母片覆盖声画") -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(prefix + #"\s+(0|[1-9][0-9]{0,5})\s*(?:–|-|到|至)\s*(0|[1-9][0-9]{0,5})\s*帧\s+源\s*(0|[1-9][0-9]?)\s+入\s*(0|[1-9][0-9]{0,5})\s*帧"#,t),
+              let first = Double(m[1]), let last = Double(m[2]),
+              let source = Double(m[3]), let start = Double(m[4]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"
+        a.from = first; a.to = last; a.x = source; a.y = start
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        let f = 0...(FrameClock.maxProductionFrames-1)
+        guard StudioSuite.integer(a.from,f), StudioSuite.integer(a.to,f), a.from <= a.to,
+              StudioSuite.integer(a.x,0...FilmMaster.maxSources), StudioSuite.integer(a.y,f) else { return false }
+        var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
+        expected.from = a.from; expected.to = a.to; expected.x = a.x; expected.y = a.y
+        return a == expected
+    }
+    func prerequisite(in p:Project) -> String? { p.filmMaster?.cuts.isEmpty == false ? nil : "needs_master_cut" }
+    static func read(_ a:ActionSpec,in p:Project) -> String {
+        var edit = a; edit.preset = id
+        edit.shape = ""
+        guard Self().valid(edit) else { return help }
+        var copy = p
+        let first = Int(a.from), last = Int(a.to), source = Int(a.x), start = Int(a.y)
+        do {
+            try copy.masterOverwrite(first..<(last+1),source:source,start:start)
+            return "母片第\(first)–\(last)帧拟换为源\(source)第\(start)–\(start+last-first)帧的声画，片长维持\(copy.filmMaster?.frames ?? 0)帧。尚未改动。"
+        } catch { return "无法安全覆盖：" + error.localizedDescription + " 没有改动母片。" }
+    }
+    func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a) else { return (time,"bad "+rawValue) }
+        let first = Int(a.from), last = Int(a.to), source = Int(a.x), start = Int(a.y)
+        var draft = p
+        do {
+            try draft.masterOverwrite(first..<(last+1),source:source,start:start)
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,"母片第\(first)–\(last)帧覆盖为源\(source)第\(start)–\(start+last-first)帧的同步声画；片长和两边源地址不变。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

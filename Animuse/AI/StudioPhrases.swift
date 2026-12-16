@@ -18,6 +18,11 @@ enum StudioPhrases {
             // “刷新引用”. Do not classify those data as an external command.
             return StudioWorkspace.literalRigPlan(prompt) ?? StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt))
         }
+        if StudioMasterOverwrite.claims(prompt) {
+            guard let a = StudioMasterOverwrite.command(prompt) else { return StudioToolScope.reply(StudioMasterOverwrite.help) }
+            var result = PlanSpec(); result.title = StudioMasterOverwrite().title; result.actions = [a]
+            return result
+        }
         if StudioMasterExtract.claims(prompt) {
             guard let a = StudioMasterExtract.command(prompt) else { return StudioToolScope.reply(StudioMasterExtract.help) }
             var result = PlanSpec(); result.title = StudioMasterExtract().title; result.actions = [a]

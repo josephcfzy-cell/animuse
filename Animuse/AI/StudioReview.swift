@@ -84,6 +84,11 @@ struct StudioReview: Identifiable {
               let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
         return (before,after)
     }
+    var masterOverwriteRange: Range<Int>? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterOverwrite.id,
+              StudioMasterOverwrite().valid(a) else { return nil }
+        return Int(a.from)..<(Int(a.to)+1)
+    }
     var masterExtractRange: Range<Int>? {
         guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterExtract.id,
               StudioMasterExtract().valid(a) else { return nil }
@@ -101,6 +106,9 @@ struct StudioReview: Identifiable {
         return (before,after)
     }
     var initialTime: Double {
+        if let range = masterOverwriteRange {
+            return proposed.frameClock.seconds(range.lowerBound+(range.count-1)/2)
+        }
         if let range = masterExtractRange, let master = proposed.filmMaster {
             return master.frameClock.seconds(min(range.lowerBound,master.frames-1))
         }
