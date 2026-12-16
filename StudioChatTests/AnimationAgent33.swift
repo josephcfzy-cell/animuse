@@ -659,6 +659,13 @@ extension StudioChatTests {
                   clockReceipt["last_timecode"] as? String == clockProject.frameClock.timecode(119),
                   "Agent scene inspection preserves exact rational clock")
         }
+        let metrics = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2)
+        check(metrics?["distance"] as? Double == 3 && metrics?["max_speed"] as? Double == 4 &&
+              metrics?["max_acceleration"] as? Double == 4,"native motion finite differences")
+        let gapMetrics = AnimationAgent.motionMetrics([[0,0],nil,[100,0]],rate:24)
+        check(gapMetrics?["velocity_samples"] as? Int == 0 && gapMetrics?["max_speed"] == nil,
+              "motion metrics never bridge inactive frames")
+        check(AnimationAgent.motionMetrics([[Double.infinity,0]],rate:24) == nil,"nonfinite motion rejected")
         var motionStage = AnimationAgent.Stage(project:native.project,goal:"检查骨骼运动",at:0)
         check(motionStage.read(try call("inspect_bone_motion",["target":"","first_frame":0,"count":9]))["ok"] as? Bool == false,
               "bone motion rejects invalid target and oversized sample window")

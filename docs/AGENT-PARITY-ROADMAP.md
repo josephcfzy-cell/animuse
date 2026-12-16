@@ -172,3 +172,5 @@ Scene inspection exposes the exact frame-rate numerator and denominator, frame c
 `inspect_frame_address(frame)` resolves a zero-based existing picture to native start and exclusive end seconds, SMPTE timecode and rational rate. It is available in read-only audits, never moves the playhead and cannot satisfy edit verification. Out-of-range frames are rejected rather than clamped.
 
 `inspect_bone_motion` samples up to eight consecutive existing frames using the native rational clock and evaluated Pose, reporting active state and world head/tail coordinates. It is a diagnostic only, not a substitute for specialized contact/transition verification or rendered review.
+
+Bone motion inspection also reports head/tail traveled distance, peak speed and peak finite-difference acceleration in native stage units and seconds. Inactive frames break derivative continuity; insufficient samples omit unavailable metrics. No artistic pass/fail threshold is inferred.
