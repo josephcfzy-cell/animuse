@@ -481,6 +481,9 @@ extension AppModel {
             }
             if paragraph && !usesCloud && deviceDraft == nil {
                 try FilmAgentStory.performFaces(board,seconds:seconds,in:&film)
+                if film.layers.contains(where:{ $0.tags.contains("film-mouth-expression") }) {
+                    filmAgent.steps.append("表情已按镜头写入口型画稿 · 与对白开合分轨")
+                }
             }
             guard film.duration == Double(seconds), film.fps == 24, film.canvasWidth == 1920,
                   film.canvasHeight == 1080, film.layers.contains(where:\.isRenderable),
@@ -617,7 +620,13 @@ extension AppModel {
                         scratch.append(voice.url)
                         try check()
                         let pan = index.map { board.cast.count == 1 ? 0 : $0 == 0 ? -0.12 : $0 == board.cast.count-1 ? 0.12 : 0 } ?? 0
-                        mix.clips.append(.init(source:voice.track,start:film.frameClock.seconds(startFrame),pan:pan))
+                        var track = voice.track
+                        if paragraph, let shot = starts.firstIndex(of:startFrame) {
+                            // Distinct labels keep retakes by the same actor
+                            // addressable without storing the words in metadata.
+                            track.displayName += " · 镜\(shot+1)"
+                        }
+                        mix.clips.append(.init(source:track,start:film.frameClock.seconds(startFrame),pan:pan))
                         if let index, let target = timedSpeakers[index] {
                             try FilmAgentStory.applySpeech(voice.levels,target:target,startFrame:startFrame,to:&film)
                             performance.append(.init(target:target,frame:startFrame,levels:voice.levels))
@@ -825,7 +834,7 @@ private enum FilmAgentAudio {
                 throw DirectionFailure("小米配音为空或不可用。")
             }
             if compact, case ShortFilmAudio.Failure.tooLong = error {
-                throw DirectionFailure("这句放不进给定时段，未截断。请缩短文字，或将下一句往后移。")
+                throw DirectionFailure("这句放不进给定时段，未截断。请缩短文字、延长镜头，或将下一句定时台词往后移。")
             }
             throw DirectionFailure("本机语音无法完整放入短片。请缩短台词或检查语音设置。")
         }

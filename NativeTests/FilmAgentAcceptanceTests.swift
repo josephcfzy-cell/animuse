@@ -159,6 +159,61 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testExpressiveParagraphThroughSendChat() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"zh-CN") == nil, "Install an offline Chinese system voice")
+        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
+        defer {
+            vm.pause()
+            vm.plannerKind = planner
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .builtin
+        await vm.sendChat("仅本机，Agent：剧情成片：12秒，对白不跨镜，【海边日落】小狐狸挥手。小兔点头。小狐狸担心地问：“迷路了？”【灯塔湾】小兔惊讶地回答：“看，灯亮了！”小狐狸微笑。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(id,prior)
+        let p = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(p,vm.project)
+        let shots = p.markersList.map(\.time)
+        let clips = try XCTUnwrap(p.audioArrangement?.fileClips)
+        XCTAssertEqual(shots.count,5)
+        XCTAssertEqual(clips.map(\.source.displayName),["本机小狐狸台词 · 镜3","本机小兔台词 · 镜4"])
+        guard shots.count == 5, clips.count == 2 else { return }
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let audio = try await movie.loadTracks(withMediaType:.audio)
+        XCTAssertEqual(audio.count,1)
+        let grab = AVAssetImageGenerator(asset:movie)
+        grab.requestedTimeToleranceBefore = .zero
+        grab.requestedTimeToleranceAfter = .zero
+        for (i,name) in ["小狐狸","小兔"].enumerated() {
+            XCTAssertEqual(clips[i].start,shots[i+2],accuracy:0.0001)
+            XCTAssertLessThanOrEqual(clips[i].start+clips[i].length,shots[i+3]+0.0001)
+            let mouth = try XCTUnwrap(p.layers.first { $0.name == name+" · 口型" })
+            XCTAssertEqual(mouth.childIDs.count,4)
+            for child in mouth.childIDs {
+                let cel = try XCTUnwrap(p.layer(child))
+                let keys = try XCTUnwrap(cel.pointAnimation?.keys)
+                XCTAssertTrue(cel.tags.contains("film-mouth-expression"))
+                XCTAssertEqual(keys.map(\.time),shots)
+                XCTAssertTrue(keys.allSatisfy(\.hold))
+                XCTAssertEqual(Set(keys.map(\.positions)).count,2)
+            }
+            let open = try XCTUnwrap(mouth.anim.switchIndex.keys.first { $0.value > 0 })
+            XCTAssertGreaterThanOrEqual(open.time,shots[i+2])
+            XCTAssertLessThan(open.time,shots[i+3])
+            let sample = try await grab.image(at:CMTime(seconds:open.time,preferredTimescale:24)).image
+            XCTAssertEqual(sample.width,1920)
+            XCTAssertEqual(sample.height,1080)
+        }
+    }
+
+    @MainActor
     func testTimedDialogueThroughSendChat() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

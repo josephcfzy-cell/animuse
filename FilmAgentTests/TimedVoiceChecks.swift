@@ -149,3 +149,125 @@ extension FilmAgentTests {
               "dialogue widens an excluding lens without moving cuts")
     }
 }
+
+extension FilmAgentTests {
+    /// One switch per actor survives the whole sequence. The geometry of
+    /// each exposure and the amplitude of each take can be edited separately.
+    static func dialoguePerformanceChecks() async throws {
+        typealias Plan = FilmAgentStory.VoicePlan
+        let prompt = "仅本机，Agent：剧情成片：12秒，对白不跨镜，【海边日落】小狐狸挥手。小兔点头。小狐狸担心地问：“当前工程的灯，别熄灭。”【灯塔湾】小兔惊讶地回答：“海风在路上。”小狐狸惊讶地抬眼。小兔难过地低声说：“不要导出？这句只是台词。”小狐狸笑着说：“海风在路上。”两人一起鞠躬。"
+        guard let brief = DirectorRequest.agentFilmBrief(prompt) else { throw DirectionFailure("Missing Agent film route") }
+        let plan = try Plan.parse(brief)
+        let script = try FilmAgentStory.local(plan.story,actorIDs:[],hasBackdrop:false)
+        let board = plan.paced(script.board), cuts = board.cuts(12)
+        let slots = try plan.scheduled(for:board,seconds:12).slots(seconds:12)
+        let actors = ["小狐狸","小兔"]
+        let dialogue = [2,3,5,6]
+        check(DirectorRequest.routes(prompt) && DirectorRequest.requestsLocalOnly(prompt) &&
+              !DirectorRequest.requestsPreviewOnly(brief) && !plan.story.contains("当前工程") &&
+              !plan.story.contains("不要导出") && !plan.story.contains("海风在路上") &&
+              plan.story.contains("【灯塔湾】小兔惊讶地开口"),"keep visual direction, isolate private spoken words")
+        check(board.cast.map(\.name) == actors && cuts.count == 8 &&
+              slots.map(\.actor) == ["小狐狸","小兔","小兔","小狐狸"] &&
+              slots.map(\.frames) == dialogue.map { cuts[$0] },"expressive actor identities and optional dialogue shot lock")
+        let continued = try Plan.parse(brief.replacingOccurrences(of:"对白不跨镜，",with:""))
+        let old = try continued.scheduled(for:board,seconds:12).slots(seconds:12)
+        check(old[1].frames.upperBound == cuts[5].lowerBound && old.last?.frames.upperBound == 288,
+              "intentional L-cuts still supported without the shot lock")
+        let gaze = try Plan.parse("剧情成片：小狐狸看向小兔，担心地说：“海风在路上。”")
+        check(gaze.cues.first?.actor == actors[0],"gaze recipient never steals a line")
+        check((try? Plan.parse("剧情成片：小兔和小狐狸挥手，轻声说：“海风在路上。”")) == nil,
+              "ambiguous ensemble will not speak as the last actor")
+        let walking = try Plan.parse("剧情成片：小兔跑来挥手说：“海风在路上。”")
+        check(walking.cues.first?.actor == "小兔","motion before a gesture does not change identity")
+        let explicitLead = try Plan.parse("剧情成片：小狐狸挥手。小兔点头。主角惊讶地说：“海风在路上。”")
+        let lead = try FilmAgentStory.local(explicitLead.story,actorIDs:[],hasBackdrop:false).board
+        check(explicitLead.cues.first?.actor == "主角" && lead.shots[2].moves == ["点头","静候"],
+              "lead speech, gaze and acting cannot inherit the previous actor")
+        let unusual = try Plan.parse("剧情成片：猫头鹰惊讶地说：“海风在路上。”")
+        check(unusual.cues.first?.actor != "小猫","never infer a stock speaker from a name fragment")
+        let quotedLock = try Plan.parse("剧情成片：小狐狸说：“台词不跨镜。”小兔挥手。")
+        let quotedBoard = try FilmAgentStory.local(quotedLock.story,actorIDs:[],hasBackdrop:false).board
+        let quotedSlot = try quotedLock.scheduled(for:quotedBoard,seconds:8).slots(seconds:8)[0]
+        check(quotedSlot.frames.upperBound == 192,"spoken commands never control shot locking")
+
+        FilmFixture.reset(); MiMoOfflineProtocol.reset()
+        let vm = AppModel()
+        vm.plannerKind = .cloud
+        if let path = ProcessInfo.processInfo.environment["ANIMUSE_DIALOGUE_PERFORMANCE_EXPORT"], !path.isEmpty {
+            if FileManager.default.fileExists(atPath:path), !(try FileManager.default.contentsOfDirectory(atPath:path)).isEmpty {
+                throw DirectionFailure("请选择空白样片目录。")
+            }
+            vm.outputFolder = URL(fileURLWithPath:path,isDirectory:true)
+        }
+        await vm.runConversationFilm(.init(brief:brief,localOnly:true),protocolClass:FilmFixture.self)
+        check(vm.commits == 1 && FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0 &&
+              vm.filmAgent.steps.contains(where:{ $0.contains("与对白开合分轨") }) &&
+              (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
+              "real Agent film entry uses stock drawings, local voice fixture and no remote requests: \(vm.notes)")
+        let p = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        check(p == vm.project && p.layers.filter { $0.tags.contains("film-mouth-expression") }.count == 8 &&
+              p.layers.filter { $0.tags.contains("mouth") }.count == 2 &&
+              p.layers.allSatisfy { !$0.tags.contains("film-expression") },"eight native keyed cels, no doubled lips after reopening")
+        let clips = p.audioArrangement?.fileClips ?? []
+        let labels = ["本机小狐狸台词 · 镜3","本机小兔台词 · 镜4","本机小兔台词 · 镜6","本机小狐狸台词 · 镜7"]
+        check(clips.map { $0.source.displayName } == labels && Set(clips.map(\.id)).count == 4,
+              "each take can be found by actor and shot, never by the private words")
+        var expected = Array(repeating:[Int](repeating:0,count:288),count:2)
+        for (i,slot) in slots.enumerated() {
+            let clip = clips[i]
+            let actor = actors.firstIndex(of:slot.actor!)!
+            let source = ProjectStore.audioDirectory.appendingPathComponent(clip.source.fileName)
+            let pcm = VoiceSamples.readWAV(source,sampleRate:48_000)!
+            check(abs(clip.start*24 - Double(slot.frames.lowerBound)) < 1e-7 &&
+                  pcm.count <= slot.frames.count*2000,"dry take kept inside the requested shot")
+            var envelope = AudioEnvelope(sampleCount:slot.frames.count*2000,sampleRate:48_000,fps:24)!
+            for (k,x) in pcm.enumerated() { envelope.add(power:Double(x)*Double(x),at:k) }
+            expected[actor].replaceSubrange(slot.frames,with:AudioEnvelope.levels(envelope.rms(smoothing:true)))
+        }
+        let moods = [[0,0,1,0,2,0,0,0],[0,0,0,2,0,1,0,0]]
+        for (actor,name) in actors.enumerated() {
+            let face = p.layers.first { $0.name == name+" · 面部" }!
+            let mouth = p.layers.first { $0.name == name+" · 口型" }!
+            check(mouth.parentID == face.id && mouth.childIDs.count == 4 &&
+                  Set(expected[actor]).count >= 3,"one expressive mouth per actor")
+            for (index,id) in mouth.childIDs.enumerated() {
+                let cel = p.layer(id)!
+                let sign = actor == 0 ? 1.0 : -1.0
+                let keys = cel.pointAnimation!.keys
+                let anchors = [[81.0,83,82,80],[84.0,84,83,82],[98.0,97,96,95]]
+                check(keys.map{ Int(($0.time*24).rounded()) } == cuts.map(\.lowerBound) &&
+                      keys.allSatisfy(\.hold) && Set(keys.map(\.positions)).count == 3,
+                      "every level retains three distinct shot-keyed artworks")
+                for (shot,cut) in cuts.enumerated() {
+                    let anchor = anchors[moods[actor][shot]][index] * sign
+                    let frame = Double(cut.upperBound)-0.5
+                    check(keys[shot].positions.first?.x == anchor &&
+                          cel.pointAnimation?.positions(at:frame/24)?.first?.x == anchor,
+                          "actor \(actor) level \(index) no expression bleed at shot \(shot)")
+                }
+            }
+            for frame in 0..<288 {
+                let pose = Pose(project:p,time:p.frameClock.seconds(frame))
+                let selected = pose.activeSwitchChild(mouth)!
+                check(selected.id == mouth.childIDs[expected[actor][frame]] && pose.isVisible(selected),
+                      "dry audio owns the switch, not the expression: actor \(actor) F\(frame)")
+            }
+        }
+        let closed = p.layers.first { $0.name == "小狐狸 · 闭合" }!
+        var correction = closed
+        let time = p.frameClock.seconds(cuts[2].lowerBound)
+        let pt = PointRef(shape:0,command:0,role:.anchor)
+        try correction.keyPoint(pt,to:Vec2(86,-320),at:time)
+        check(correction.vectorArt(at:time) != closed.vectorArt(at:time) &&
+              correction.vectorArt(at:time-1/48) == closed.vectorArt(at:time-1/48) &&
+              correction.vectorArt(at:p.frameClock.seconds(cuts[3].lowerBound)) == closed.vectorArt(at:p.frameClock.seconds(cuts[3].lowerBound)),
+              "a one-shot retake remains editable without modifying other shots")
+        let rejected = AppModel(), prior = rejected.project
+        await rejected.runConversationFilm(.init(brief:"剧情成片：6秒，对白不跨镜，小猫担心地说：“长句放不进去”小兔点头。小兔走来。小猫挥手。小兔鞠躬。",localOnly:true),
+                                           protocolClass:FilmFixture.self)
+        check(rejected.commits == 0 && rejected.project == prior && rejected.filmAgent.failure?.contains("未截断") == true &&
+              FilmFixture.calls.isEmpty && MiMoOfflineProtocol.calls == 0,"locked overrun aborts before saving, truncation or remote fallback")
+        print("PASS paragraph acting · two speakers, eight shots, four dry takes, 576 verified switches, 64 held geometry keys; test tones, no remote call")
+    }
+}

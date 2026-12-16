@@ -83,6 +83,9 @@ enum FilmAgentStory {
             let startFrame: Int
             let actor: String?
             let text: String
+            // Optional shot lock for explicit paragraph dialogue only.
+            // Timed takes and off-camera narration may continue across cuts.
+            var shotEnd: Int? = nil
         }
         struct Slot {
             let frames: Range<Int>
@@ -158,7 +161,8 @@ enum FilmAgentStory {
         func slots(seconds: Int) throws -> [Slot] {
             let last = seconds * 24
             return try cues.enumerated().map { i,cue in
-                let end = i + 1 == cues.count ? last : cues[i+1].startFrame
+                let next = i + 1 == cues.count ? last : cues[i+1].startFrame
+                let end = min(cue.shotEnd ?? next,next)
                 guard cue.startFrame < last, end <= last, end-cue.startFrame >= 12 else {
                     throw DirectionFailure("第 \(i+1) 句超出片长或与下一句重叠。请按时间顺序为每句留至少 0.5 秒。")
                 }
@@ -166,6 +170,9 @@ enum FilmAgentStory {
                 return .init(frames:cue.startFrame..<stop,actor:cue.actor,text:cue.text)
             }
         }
+
+        private static let aliases: [Set<String>] = [["小狐狸","狐狸","小狐","fox"],["小兔","兔子","兔","rabbit","bunny"],
+            ["小猫","猫咪","猫","cat","kitten"],["机器人","小机器人","robot"]]
 
         /// Match exact cast names (spacing-insensitive) first. Use only the
         /// four known aliases, never guessed substring identity on user art.
@@ -178,8 +185,6 @@ enum FilmAgentStory {
             if wanted == "主角" { return 0 }
             var matches = cast.indices.filter { normalized(cast[$0].name) == wanted }
             if matches.isEmpty {
-                let aliases: [Set<String>] = [["小狐狸","狐狸","小狐","fox"],["小兔","兔子","兔","rabbit","bunny"],
-                    ["小猫","猫咪","猫","cat","kitten"],["机器人","小机器人","robot"]]
                 if let names = aliases.first(where:{ $0.contains(wanted) }) {
                     matches = cast.indices.filter { names.contains(normalized(cast[$0].name)) }
                 }
@@ -210,12 +215,40 @@ enum FilmAgentStory {
         // duration, permission, cast, cloud planning and task-history decisions.
         var speakingBeats: [Int] = []
         var beatCount = 0
+        /// Keep acting directions in the visual beat, never in the actor ID.
+        /// Match complete stock aliases, not arbitrary names containing 猫/兔.
+        private static func paragraphSpeaker(_ speaker:String, previous:String) throws -> String {
+            let suffix = #"(?:(?:挥手|点头|摇头|鞠躬|眨眼|闭眼|睁眼|抬眼|垂眼|微笑|笑|轻声|低声|大声|喊|惊讶|惊喜|吃惊|开心|难过|伤心|担心|皱眉|生气)(?:着|地)?){1,4}$"#
+            guard let direction = speaker.range(of:suffix,options:.regularExpression) else { return speaker }
+            let name = String(speaker[..<direction.lowerBound])
+            if !name.isEmpty {
+                // Preserve a preceding walk/turn in e.g. 小兔跑来挥手说;
+                // never silently collapse an unknown proper name to a stock role.
+                let subject = name.replacingOccurrences(of:#"(?:(?:向左|向右|往左|往右|朝左|朝右|向前|走来|跑来|走过来|跑过来|回头|转身|轻轻|慢慢|突然|又)){1,3}$"#,
+                                                        with:"",options:.regularExpression)
+                if subject == "主角" { return subject }
+                guard aliases.contains(where:{ $0.contains(subject.lowercased()) }) else { return speaker }
+                return subject
+            }
+            let beat = FilmAgentStory.storyBeats(previous).last ?? ""
+            let clauses = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+            for clause in clauses.reversed() {
+                let actors = FilmAgentStory.cast(clause)
+                if actors.count == 1 { return actors[0] }
+                if actors.count > 1 {
+                    if actors.count == 2, FilmAgentStory.gazeRecipient(clause,names:actors) == 1 { return actors[0] }
+                    break
+                }
+            }
+            throw DirectionFailure("请在对白前写明说话角色。")
+        }
+
         static func paragraph(_ rawBody:String) throws -> Self {
             // A closing quotation mark can itself end a Chinese sentence.
             let body = rawBody.replacingOccurrences(of:#"([”」』]|[。！？!?]")(?=\s*[^\s，,。；;！!？?])"#,
                                                      with:"$1。",options:.regularExpression)
             guard !body.isEmpty, body.utf8.count <= 4800 else { throw cueExample }
-            let pattern = #"(^|[，,。；;！!？?\n])\s*([\p{L}\p{N}_·]{1,22}?)(?:说道|回答|说|问|答|喊)\s*[:：]?\s*(“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*")"#
+            let pattern = #"(^|[，,。；;！!？?\n])\s*(?:【[^】\n\r]{1,36}】\s*)?([\p{L}\p{N}_·]{1,22}?)(?:说道|回答|说|问|答|喊)\s*[:：]?\s*(“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*")"#
             let regex = try NSRegularExpression(pattern:pattern)
             let matches = regex.matches(in:body,range:NSRange(body.startIndex...,in:body))
             guard matches.count <= 12 else { throw DirectionFailure("剧情成片每片最多 12 句对白。") }
@@ -225,18 +258,7 @@ enum FilmAgentStory {
                 guard let full = Range(match.range,in:body), let who = Range(match.range(at:2),in:body),
                       let words = Range(match.range(at:3),in:body) else { throw cueExample }
                 let speaker = String(body[who])
-                let named = FilmAgentStory.cast(speaker)
-                let role:String
-                if named.count == 1, speaker.range(of:#"(挥手|点头|摇头|鞠躬|笑着|轻声|大声|喊着|低声)$"#,options:.regularExpression) != nil {
-                    role = named[0]
-                }
-                else if ["挥手","点头","摇头","鞠躬","微笑着","笑着","轻声","大声"].contains(speaker) {
-                    let previous = FilmAgentStory.storyBeats(visual+String(body[cursor..<who.lowerBound])).last ?? ""
-                    guard let actor = FilmAgentStory.cast(previous).last else {
-                        throw DirectionFailure("请在对白前写明说话角色。")
-                    }
-                    role = actor
-                } else { role = speaker }
+                let role = try paragraphSpeaker(speaker,previous:visual+String(body[cursor..<who.lowerBound]))
                 let line = body[words].dropFirst().dropLast().trimmingCharacters(in:.whitespacesAndNewlines)
                 try checkLine(line)
                 visual += body[cursor..<who.upperBound] + "开口"
@@ -279,11 +301,15 @@ enum FilmAgentStory {
                 throw DirectionFailure("镜头数量与对白不一致，请按句号分镜。")
             }
             var result = self
+            // Preserve intentional L-cuts by default. The control brief has
+            // already had all spoken words removed.
+            let lockDialogue = story.contains("对白不跨镜") || story.contains("台词不跨镜")
             for (i,index) in speakingBeats.enumerated() {
                 let shot = index + (beatCount == 1 ? 1 : 0)
                 guard cuts.indices.contains(shot) else { throw Self.cueExample }
                 let cue = cues[i]
-                result.cues[i] = Cue(startFrame:cuts[shot].lowerBound,actor:cue.actor,text:cue.text)
+                result.cues[i] = Cue(startFrame:cuts[shot].lowerBound,actor:cue.actor,text:cue.text,
+                                     shotEnd:lockDialogue && cue.actor != nil ? cuts[shot].upperBound : nil)
             }
             return result
         }
@@ -586,6 +612,83 @@ enum FilmAgentStory {
         return actors
     }
 
+    /// Keep the speech track strictly 0...3. Mood is editable point animation
+    /// on each of the same four cels, not another switch or a second mouth.
+    /// The paths match the topology of prepareSpeaker, including tongue/teeth.
+    private enum MouthMood: Int {
+        case smile, worried, surprised
+
+        func drawings(reflected: Bool) -> [VectorArt] {
+            let paths: [String]
+            switch self {
+            case .smile: return [] // use each authored cel unchanged
+            case .worried:
+                paths = [
+                    "7E3A32 M84 -323 Q111 -349 134 -333 Q108 -339 84 -323 Z",
+                    "643032 M84 -323 Q109 -349 133 -332 Q109 -333 84 -323 Z",
+                    """
+                    462333 M83 -323 Q109 -350 133 -332 Q109 -315 83 -323 Z
+                    ED967D M94 -322 Q106 -328 117 -324 Q107 -321 94 -322 Z
+                    """,
+                    """
+                    3A2133 M82 -323 Q108 -355 133 -332 Q108 -303 82 -323 Z
+                    FBD7BB M91 -331 Q110 -345 126 -335 Q110 -336 91 -331 Z
+                    ED806D M94 -319 Q105 -327 116 -321 Q106 -315 94 -319 Z
+                    """
+                ]
+            case .surprised:
+                paths = [
+                    "7E3A32 M98 -331 Q109 -336 121 -333 Q111 -326 98 -331 Z",
+                    "643032 M97 -331 Q109 -344 122 -333 Q111 -318 97 -331 Z",
+                    """
+                    462333 M96 -331 Q109 -351 123 -333 Q112 -310 96 -331 Z
+                    ED967D M103 -325 Q109 -329 117 -325 Q110 -320 103 -325 Z
+                    """,
+                    """
+                    3A2133 M95 -331 Q109 -359 124 -333 Q110 -302 95 -331 Z
+                    FBD7BB M101 -339 Q110 -348 118 -340 Q110 -339 101 -339 Z
+                    ED806D M101 -323 Q110 -328 118 -323 Q110 -315 101 -323 Z
+                    """
+                ]
+            }
+            return paths.map { path in
+                let part = DirectorPart("口型",0,0,path)
+                return (reflected ? part.lookingLeft() : part).art
+            }
+        }
+    }
+
+    private static func performMouth(_ moods:[MouthMood], cuts:[Range<Int>], face:Layer,
+                                     reflected:Bool, in p:inout Project) throws {
+        guard moods.contains(where:{ $0 != .smile }) else { return }
+        let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
+        guard moods.count == cuts.count,
+              let owner = p.layers.firstIndex(where:{ $0.parentID == face.id && $0.kind == .switchLayer && $0.tags.contains("mouth") }),
+              p.layers[owner].childIDs.count == 4 else { throw invalid }
+        let worried = MouthMood.worried.drawings(reflected:reflected)
+        let surprised = MouthMood.surprised.drawings(reflected:reflected)
+        let ids = p.layers[owner].childIDs
+        for (level,id) in ids.enumerated() {
+            guard let i = p.layerIndex(id), let base = p.layers[i].art, p.layers[i].parentID == p.layers[owner].id,
+                  p.layers[i].pointAnimation == nil else { throw invalid }
+            var cel = p.layers[i]
+            let poses = [base,worried[level],surprised[level]]
+            guard poses.allSatisfy({ $0.pointTopology == base.pointTopology }) else { throw invalid }
+            var track = VectorPointAnimation(art:base)
+            for (shot,mood) in moods.enumerated() {
+                let art = poses[mood.rawValue]
+                cel.bounds = cel.bounds.union(art.bounds)
+                track.keys.append(VectorPointKey(time:p.frameClock.seconds(cuts[shot].lowerBound),
+                    positions:PointEditing.points(in:art).map(\.position),easing:.linear,hold:true))
+            }
+            try track.validate(for:base)
+            cel.tags.append("film-mouth-expression")
+            cel.pointAnimation = track
+            p.layers[i] = cel
+            p.layers[owner].bounds = p.layers[owner].bounds.union(cel.bounds)
+        }
+    }
+
     /// Split only our own profile drawings. Preserve the existing animated
     /// parent, including an already installed dialogue switch.
     static func performFaces(_ board:DirectorBoard,seconds:Int,in p:inout Project) throws {
@@ -646,6 +749,7 @@ enum FilmAgentStory {
             brow.tags.append("film-brow")
             let sign:Double = actor == 0 ? 1 : -1
             var closed = false
+            var moods = [MouthMood]()
             var subject = 0
             for (k,shot) in board.shots.enumerated() {
                 try Task.checkCancellation()
@@ -656,6 +760,7 @@ enum FilmAgentStory {
                 var screenDirection:Double?
                 for phrase in shot.beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
                     if let mentioned = cast(phrase).first, let i = board.cast.firstIndex(where:{ $0.name == mentioned }) { subject = i }
+                    else if phrase.contains("主角") { subject = 0 }
                     let plural = coordinatedSubjects(phrase)
                     let ensemble = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
                     let addressed = !plural.isEmpty ? plural.contains(name) : ensemble || actor == subject
@@ -674,9 +779,10 @@ enum FilmAgentStory {
                 let sad = ["难过","伤心","担心"].contains(where:cue.contains)
                 let angry = ["生气","皱眉"].contains(where:cue.contains)
                 let joy = ["开心","笑"].contains(where:cue.contains)
+                let mood: MouthMood = wide ? .surprised : (angry || sad ? .worried : .smile)
+                moods.append(mood)
                 for j in lips.indices {
-                    let selected = wide ? 2 : (angry || sad ? 1 : 0)
-                    lips[j].anim.opacity.setKey(time:Double(first)/24,value:j == selected ? 1 : 0,easing:.segmentStep)
+                    lips[j].anim.opacity.setKey(time:Double(first)/24,value:j == mood.rawValue ? 1 : 0,easing:.segmentStep)
                 }
                 let before = closed
                 if cue.contains("闭眼") { closed = true }
@@ -722,6 +828,9 @@ enum FilmAgentStory {
                     brow.anim.y.setKey(time:time,value:lift*amount,easing:ease)
                     brow.anim.rotation.setKey(time:time,value:sign*tilt*amount,easing:ease)
                 }
+            }
+            if speaking && !robot {
+                try performMouth(moods,cuts:cuts,face:face,reflected:actor != 0,in:&p)
             }
             for var part in lips + (robot ? [eye] : [eye,brow]) {
                 part.parentID = face.id
@@ -792,6 +901,7 @@ enum FilmAgentStory {
             for phrase in beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
                 let actors = cast(phrase).compactMap { names.firstIndex(of:$0) }
                 if let actor = actors.first { subject = actor }
+                else if phrase.contains("主角") { subject = 0 }
                 let group = phrase.contains("一起") || phrase.contains("两人") || phrase.contains("大家")
                 let namedGroup = coordinatedSubjects(phrase).compactMap { names.firstIndex(of:$0) }
                 let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]

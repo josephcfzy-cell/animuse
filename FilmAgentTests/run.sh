@@ -86,3 +86,7 @@ fi
 if [[ -n "${ANIMUSE_FILM_CARRY_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-carry.py "$ANIMUSE_FILM_CARRY_EXPORT"
 fi
+
+if [[ -n "${ANIMUSE_DIALOGUE_PERFORMANCE_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-dialogue-performance.py "$ANIMUSE_DIALOGUE_PERFORMANCE_EXPORT"
+fi

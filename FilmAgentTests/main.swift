@@ -285,6 +285,7 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        try await dialoguePerformanceChecks()
         try await propContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_ONLY"] == "1" {
             print("PASS Film carry: \(checks) assertions")
