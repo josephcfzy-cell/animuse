@@ -22,6 +22,7 @@ struct GroundedGaitSheet: View {
     @State private var swing = 20.0
     @State private var farLeads = false
     @State private var easedTravel = false
+    @State private var autoReach = false
     @State private var review: GroundedGaitReview?
     @State private var job: Task<Void, Never>?
     @State private var problem = ""
@@ -50,7 +51,7 @@ struct GroundedGaitSheet: View {
                                 first: first, last: last, distance: left ? -distance : distance, ankleY: ankleY,
                                 steps: steps, lift: lift, bounce: bounce, overlap: overlap, nearArm: nearArm,
                                 farArm: farArm, swing: nearArm == nil && farArm == nil ? 0 : swing,
-                                farLeads:farLeads,easedTravel:easedTravel)
+                                farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach)
     }
 
     var body: some View {
@@ -158,6 +159,12 @@ struct GroundedGaitSheet: View {
                 .font(.caption2).foregroundStyle(.secondary)
             number("抬脚 · px", $lift)
             number("身体起伏 · px", $bounce)
+            Toggle("自动调胯 · 双腿可达域",isOn:$autoReach)
+                .accessibilityIdentifier("gait.autoReach")
+            if autoReach {
+                Text("保持世界脚印与水平节奏，只在两腿共同可达范围内微调根骨高度；最多短腿总长的 25%。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             LabeledContent("两脚交接", value: overlap.formatted(.percent.precision(.fractionLength(0))))
             Slider(value: $overlap, in: -0.35...0.35, step: 0.05)
         } header: {
@@ -182,6 +189,9 @@ struct GroundedGaitSheet: View {
             LabeledContent("已验证", value: "\(r.frames) 帧 · \(r.keys) 个新键")
             LabeledContent("双支撑 / 腾空", value: "\(r.doubleSupport) / \(r.airborne) 帧")
             LabeledContent("最大踝点误差", value: String(format: "%.5f px", r.maxError))
+            if draft.spec.autoReach {
+                LabeledContent("自动调胯",value:String(format:"%d 帧 · %.3f px",r.adjustedFrames,r.maxRootAdjustment))
+            }
             LabeledContent("起步支撑 / 节奏",value:(draft.spec.farLeads ? "远脚" : "近脚")+" / "+(draft.spec.easedTravel ? "缓起缓停" : "匀速"))
             let elapsed = draft.result.frameClock.seconds(draft.spec.last)-draft.result.frameClock.seconds(draft.spec.first)
             LabeledContent("平均步频 / 步距",value:String(format:"%.1f 步/秒 · %.1f px",Double(draft.spec.steps)/elapsed,abs(draft.spec.distance)/Double(draft.spec.steps)))

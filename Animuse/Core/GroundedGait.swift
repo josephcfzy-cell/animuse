@@ -23,6 +23,9 @@ struct GroundedGaitSpec: Equatable {
     // Defaults preserve existing clips and literal commands.
     var farLeads: Bool = false
     var easedTravel: Bool = false
+    // Explicit opt-in: keep the shared foot targets and adjust only root Y
+    // within a bounded reach envelope. No change to legacy gait clips.
+    var autoReach: Bool = false
 
     /// Reparameterize the entire performance, never the root alone.
     /// Cubic easing is monotonic with zero endpoint velocity; the peak
@@ -42,6 +45,8 @@ struct GroundedGaitReport {
     var doubleSupport = 0
     var airborne = 0
     var maxError = 0.0
+    var adjustedFrames = 0
+    var maxRootAdjustment = 0.0
     struct Contact {
         let near: Bool
         let position: Vec2
@@ -79,11 +84,11 @@ extension Project {
                                    first: Int, last: Int, distance: Double, ankleY: Double,
                                    steps: Int, lift: Double, bounce: Double = 0, overlap: Double = 0.1,
                                    nearArm: UUID? = nil, farArm: UUID? = nil, swing: Double = 0,
-                                   farLeads:Bool = false,easedTravel:Bool = false) throws -> GroundedGaitReport {
+                                   farLeads:Bool = false,easedTravel:Bool = false,autoReach:Bool = false) throws -> GroundedGaitReport {
         try bakeGroundedGait(GroundedGaitSpec(root: root, nearShin: nearShin, farShin: farShin,
             nearFoot: nearFoot, farFoot: farFoot, first: first, last: last, distance: distance,
             ankleY: ankleY, steps: steps, lift: lift, bounce: bounce, overlap: overlap,
-            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel))
+            nearArm: nearArm, farArm: farArm, swing: swing,farLeads:farLeads,easedTravel:easedTravel,autoReach:autoReach))
     }
 
     @discardableResult
@@ -236,6 +241,51 @@ private struct ProfileStride {
         return Goal(ankle: Vec2(mark, spec.ankleY - spec.lift * arc), planted: u == 0 || u == 1, pitch: pitch)
     }
 
+    /// Intersect both legs' vertical reach intervals at the requested X.
+    /// For each leg, ankle must remain below its hip, outside the folded
+    /// singularity and inside the extended singularity. Coordinates are
+    /// world pixels; uniform parent bases are required as in solve().
+    /// A nil interval cannot be repaired by changing root Y alone.
+    static func verticalInterval(hip:Vec2,ankle:Vec2,upper:Double,lower:Double,
+                                 scale:Double) -> ClosedRange<Double>? {
+        let margin = 1e-5*scale
+        let outer = upper+lower-margin
+        let inner = abs(upper-lower)+margin
+        let dx = abs(ankle.x-hip.x)
+        guard scale > 0, outer > inner, dx < outer else { return nil }
+        let highGap = sqrt(max(0,(outer-dx)*(outer+dx)))
+        let lowGap = max(margin,sqrt(max(0,(inner-dx)*(inner+dx))))
+        guard highGap >= lowGap else { return nil }
+        let gap = ankle.y-hip.y
+        let lo = gap-highGap, hi = gap-lowGap
+        guard lo.isFinite, hi.isFinite else { return nil }
+        return lo...hi
+    }
+
+    private func correctedDelta(_ delta:Vec2,goals:[Goal],pose:Pose,frame:Int) throws -> Vec2 {
+        var lo = -Double.infinity, hi = Double.infinity, limit = Double.infinity
+        for (leg,goal) in zip(legs,goals) {
+            let parent = pose.parentBasis(of:leg.thigh)
+            let determinant = parent.a*parent.d-parent.b*parent.c
+            guard abs(determinant) > 1e-8, abs(parent.scaleX-parent.scaleY) < 1e-7,
+                  abs(parent.a*parent.c+parent.b*parent.d) < 1e-7 else { throw Problem.geometry(leg.thigh.name) }
+            let hip = pose.boneHead(leg.thigh)
+            let upper = pose.boneHead(leg.shin).distance(to:hip)
+            let lower = pose.boneTail(leg.shin).distance(to:pose.boneHead(leg.shin))
+            guard let interval = Self.verticalInterval(hip:hip+delta,ankle:goal.ankle,
+                upper:upper,lower:lower,scale:parent.scaleX) else { throw Problem.unreachable(leg.shin.name,frame) }
+            lo = max(lo,interval.lowerBound); hi = min(hi,interval.upperBound)
+            // Cap the correction relative to the shorter available leg.
+            limit = min(limit,0.25*(upper+lower))
+        }
+        lo = max(lo,-limit); hi = min(hi,limit)
+        guard lo <= hi else { throw Problem.unreachable(root.name,frame) }
+        // Closest feasible value to zero. Both legs share exactly this
+        // root correction; foot marks and horizontal timing never change.
+        let correction = max(lo,min(hi,0))
+        return delta+Vec2(0,correction)
+    }
+
     private func solve(_ leg: Leg, goal: Goal, at pose: Pose, delta: Vec2, frame: Int) throws -> [UUID: Double] {
         let thigh = leg.thigh, shin = leg.shin
         let parent = pose.parentBasis(of: thigh)
@@ -291,13 +341,20 @@ private struct ProfileStride {
             // stance, apex at the flight beat. Enter and exit on the ground.
             let envelope = min(1, 2 * q, 2 * (Double(spec.steps) - q))
             let rise = spec.overlap < 0 ? cos(.pi * q) * sin(envelope * .pi / 2) : sin(.pi * q)
-            let position = origin + Vec2(progress * spec.distance, -spec.bounce * rise * rise)
-            let delta = position - pose.boneHead(root)
+            let requested = origin + Vec2(progress * spec.distance, -spec.bounce * rise * rise)
+            let goals = legs.map { goal(leg: $0, phase: q, x: origin.x) }
+            let rawDelta = requested-pose.boneHead(root)
+            let delta = spec.autoReach ? try correctedDelta(rawDelta,goals:goals,pose:pose,frame:f) : rawDelta
+            let adjustment = abs(delta.y-rawDelta.y)
+            if adjustment > 1e-7 {
+                report.adjustedFrames += 1
+                report.maxRootAdjustment = max(report.maxRootAdjustment,adjustment)
+            }
+            let position = spec.autoReach ? requested+Vec2(0,delta.y-rawDelta.y) : requested
             let tx = root.anim.x.value(at: time) + delta.x, ty = root.anim.y.value(at: time) + delta.y
             guard abs(tx) <= 1e7, abs(ty) <= 1e7 else { throw Problem.geometry(root.name) }
             x.append(Keyframe(time: time, value: tx, easing: .linear))
             y.append(Keyframe(time: time, value: ty, easing: .linear))
-            let goals = legs.map { goal(leg: $0, phase: q, x: origin.x) }
             samples.append((position, goals))
             var local: [UUID: Double] = [:]
             for (leg, target) in zip(legs, goals) {

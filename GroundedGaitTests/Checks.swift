@@ -98,6 +98,40 @@ if let pacedAction {
     expect(!receipt.status.hasPrefix("bad"))
     expect(abs(Pose(project:replay,time:0.25).boneHead(replay.bone(walker)!).x-Pose(project:alternate,time:0.25).boneHead(alternate.bone(walker)!).x)<1e-5)
 }
+// Opt-in shared reach repair preserves the world marks at every planted
+// sample, while the same overextended legacy request is rejected atomically.
+var overextended = spec
+overextended.ankleY = 180
+rejected(original,overextended)
+overextended.autoReach = true
+var repaired = original
+let repair = try repaired.bakeGroundedGait(overextended)
+expect(repair.adjustedFrames > 0 && repair.maxRootAdjustment > 3 &&
+       repair.maxRootAdjustment <= 77*0.25 && repair.maxError < 1e-5)
+for f in 0...48 {
+    let pose = Pose(project:repaired,time:Double(f)/24)
+    let active = (f/12)%2 == 0 ? nearFoot : farFoot
+    let mark = Vec2(120+40*Double(f/12),180)
+    expect(pose.boneHead(repaired.bone(active)!).distance(to:mark) < 1e-5,"corrected planted mark")
+    expect(abs(pose.boneHead(repaired.bone(walker)!).x-100-Double(f)*160/48)<1e-5,"horizontal timing unchanged")
+}
+let repairedStart = Pose(project:repaired,time:0)
+let expectedY = 180-sqrt(pow(77-1e-5,2)-400)
+expect(abs(repairedStart.boneHead(repaired.bone(walker)!).y-expectedY)<1e-5,"minimum common root correction")
+var impossibleReach = overextended
+impossibleReach.ankleY = 230
+rejected(original,impossibleReach)
+impossibleReach = overextended; impossibleReach.distance = 1000
+rejected(original,impossibleReach)
+let reachCommand = pacedCommand.replacingOccurrences(of:"踝高169",with:"踝高180")+" 自动调胯"
+if let action = StudioPhrases.plan(reachCommand)?.actions.first {
+    expect(action.shape == "autoReach" && action.hint == "farLeadEase")
+    expect(StudioPerformance.gait.requiresExactRequest(action))
+    var viaAgent = original
+    let receipt = StudioPerformance.gait.apply(action,at:0,in:&viaAgent)
+    expect(!receipt.status.hasPrefix("bad") && receipt.status.contains("自动调胯"))
+    expect(viaAgent != original)
+} else { expect(false,"exact auto-reach command missing") }
 var harbor = HarborRun()
 try harbor.exportedStride()
 print("PASS controller review, stale source and input, history, independent ankle, toe and arm checks", count)
