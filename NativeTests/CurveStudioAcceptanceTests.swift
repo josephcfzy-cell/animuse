@@ -258,7 +258,7 @@ final class CurveStudioAcceptanceTests: XCTestCase {
                                                               first:0,last:121,tolerance:2,in:p))
     }
 
-    func testMovingGripRepairPreservesPropAndGuards() throws {
+    func testMovingGripRepairPreservesPropAndGuards() async throws {
         var p = Project(name:"握持修正")
         p.fps = 24; p.duration = 2
         let root = Bone(name:"臂",head:Vec2(100,100),length:60)
@@ -292,6 +292,39 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         let snapshot = dependent
         XCTAssertThrowsError(try CurveStudio.repairPlant(tipID:tip.id,referenceID:prop.id,first:12,last:24,tolerance:0.5,in:&dependent))
         XCTAssertEqual(dependent,snapshot)
+
+        // The provider cannot swap the moving reference for a static anchor
+        // or seal its draft using an unrelated successful project read.
+        var stage = AnimationAgent.Stage(project:original,goal:prompt,at:0)
+        let id = action.preset
+        let desc = stage.read(try StudioToolCall(id:"d1",name:"describe_tool",arguments:["id":id,"page":1]))
+        let pages = try XCTUnwrap(desc["pages"] as? Int)
+        if pages > 1 {
+            for page in 2...pages {
+                _ = stage.read(try StudioToolCall(id:"d"+String(page),name:"describe_tool",arguments:["id":id,"page":page]))
+            }
+        }
+        let exact:[String:Any] = ["preset":id,"target":"手","switchTo":"道具","from":12,"to":24,"value":0.5]
+        let data = try JSONSerialization.data(withJSONObject:exact)
+        let edit = try StudioToolCall(id:"apply",name:"apply_edit",arguments:["action_json":String(decoding:data,as:UTF8.self)])
+        _ = stage.read(try StudioToolCall(id:"scene",name:"inspect_project",arguments:["kind":"scene","page":1]))
+        XCTAssertNil(stage.prepare(edit))
+        let query:[String:Any] = ["target":"手","kind":"boneTail","reference":"道具","reference_kind":"layerPivot",
+            "shape":-1,"point":-1,"first":12,"last":24,"tolerance_px":0.5]
+        let inspection = stage.read(try StudioToolCall(id:"before",name:"inspect_moving_contact",arguments:query))
+        XCTAssertEqual(inspection["status"] as? String,"outside_tolerance")
+        let request = try XCTUnwrap(stage.prepare(edit))
+        let native = await PreparedPlan.prepareForEditor(request,project:stage.draft,at:0)
+        let receipt = stage.receive(native,requested:request)
+        XCTAssertEqual(receipt["ok"] as? Bool,true)
+        XCTAssertNotNil(receipt["verify_with_inspect_moving_contact"])
+        _ = stage.read(try StudioToolCall(id:"unrelated",name:"inspect_project",arguments:["kind":"scene","page":1]))
+        let finish = try StudioToolCall(id:"finish",name:"finish_task",arguments:["outcome":"complete","note":"已复检"])
+        XCTAssertEqual(stage.read(finish)["ok"] as? Bool,false)
+        let verified = stage.read(try StudioToolCall(id:"after",name:"inspect_moving_contact",arguments:query))
+        XCTAssertEqual(verified["status"] as? String,"within_tolerance")
+        XCTAssertEqual(stage.read(finish)["ok"] as? Bool,true)
+        XCTAssertNotNil(stage.sealed())
     }
 
     func testSavedGroupCurveUndoRedo() throws {

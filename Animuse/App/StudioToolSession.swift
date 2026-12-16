@@ -1031,7 +1031,10 @@ enum AnimationAgent {
             return exact
         }
 
-        private var claimsPlantRepair:Bool { goal.hasPrefix("IK锁地修正") || goal.hasPrefix("IK握持修正") }
+        private var claimsPlantRepair:Bool {
+            let text = goal.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            return text.hasPrefix("ik锁地修正") || text.hasPrefix("ik握持修正")
+        }
         private var literalPlantRepair:PlanSpec? {
             guard claimsPlantRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.plant.rawValue else { return nil }
@@ -3569,6 +3572,21 @@ enum AnimationAgent {
                   (try? ProjectFile.validate(result)) != nil else {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
+            }
+            if id == StudioDynamics.plant.rawValue {
+                let edit = requested.actions[0]
+                guard prepared.scene.actions == [edit],
+                      let tip = StudioActions.exactBone(edit.target,in:draft),
+                      let handle = tip.ikTargetID,let index = draft.boneIndex(handle),
+                      let repaired = result.bone(handle) else {
+                    rejectedID = id; return error("The repair did not retain the exact IK handle.")
+                }
+                var expected = draft
+                expected.bones[index].anim.x = repaired.anim.x
+                expected.bones[index].anim.y = repaired.anim.y
+                guard expected == result else {
+                    rejectedID = id; return error("The repair would change another object or non-handle track.")
+                }
             }
             if StudioActionEdit.isSource(id), literalSources != nil || at > 600 {
                 guard let op = StudioActionEdit(rawValue:id), prepared.scene.actions == requested.actions,
