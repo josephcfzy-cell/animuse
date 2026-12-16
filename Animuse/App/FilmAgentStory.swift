@@ -764,6 +764,16 @@ enum FilmAgentStory {
         let invalid = DirectionFailure("说话角色的口型不可见或被其他动作覆盖，请检查素材。")
         let outside = DirectionFailure("说话角色超出画框，请调整素材后重试。")
         let clock = p.frameClock, w = Double(p.canvasWidth)/2, h = Double(p.canvasHeight)/2
+        guard let total = clock.count(seconds:p.duration), total > 0, total <= 1440,
+              cuts.count >= 2, cuts.count <= 25, cuts.first == 0,cuts.last == total,
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+              w.isFinite,h.isFinite,w > 0,h > 0,
+              takes.allSatisfy({ take in
+                  take.frame >= 0 && take.frame < total && !take.levels.isEmpty &&
+                  take.levels.count <= total-take.frame &&
+                  take.levels.allSatisfy { (0...4).contains($0) } &&
+                  (take.active.map { !$0.isEmpty && $0.lowerBound >= 0 && $0.upperBound <= take.levels.count } ?? true)
+              }) else { throw invalid }
         let shots = zip(cuts,cuts.dropFirst()).map { $0..<$1 }
         func scan(_ takes: [Phonation], project: Project) throws -> Set<Int> {
             var bad = Set<Int>()
@@ -782,6 +792,8 @@ enum FilmAgentStory {
                     let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
                         .map { m.apply($0) }
                     let z = pose.camera.zoom, center = pose.camera.center
+                    guard pose.depthPlanes == nil,z.isFinite,z > 0,center.x.isFinite,center.y.isFinite,
+                          !b.isEmpty,points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { throw outside }
                     let limit = Rect(minX:center.x-w/z,minY:center.y-h/z,maxX:center.x+w/z,maxY:center.y+h/z)
                     if points.contains(where:{ !limit.contains($0) }) { bad.insert(shot) }
                 }
@@ -803,12 +815,27 @@ enum FilmAgentStory {
             track.setKey(time:t0,value:value,easing:.segmentStep)
             track.setKey(time:t1,value:value,easing:.segmentStep)
         }
+        // A failed reframe must not leave a partially rewritten camera.
+        var candidate = p
         for shot in cropped.sorted() {
-            widen(&p.camera.x,to:w,shot:shots[shot])
-            widen(&p.camera.y,to:h,shot:shots[shot])
-            widen(&p.camera.zoom,to:1,shot:shots[shot])
+            try Task.checkCancellation()
+            widen(&candidate.camera.x,to:w,shot:shots[shot])
+            widen(&candidate.camera.y,to:h,shot:shots[shot])
+            widen(&candidate.camera.zoom,to:1,shot:shots[shot])
         }
-        guard try scan(takes,project:p).isEmpty else { throw outside }
+        // Check adjacent/unaffected picture frames using their authored camera
+        // tracks: replacing a cut may otherwise change interpolation outside it.
+        for (i,range) in shots.enumerated() where !cropped.contains(i) {
+            for frame in range {
+                try Task.checkCancellation()
+                let t = clock.seconds(frame)
+                let before = [p.camera.x.value(at:t),p.camera.y.value(at:t),p.camera.zoom.value(at:t)]
+                let after = [candidate.camera.x.value(at:t),candidate.camera.y.value(at:t),candidate.camera.zoom.value(at:t)]
+                guard before == after,before.allSatisfy(\.isFinite) else { throw outside }
+            }
+        }
+        guard try scan(takes,project:candidate).isEmpty else { throw outside }
+        p = candidate
         return cropped.sorted()
     }
 

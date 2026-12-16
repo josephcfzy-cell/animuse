@@ -291,7 +291,44 @@ enum FilmAgentTests {
         print("Prop continuity · \(measured) held frames, \(arc) flight frames, five exact cut seams, two set changes · one native prop")
     }
 
+    static func fullFramePresenceChecks() throws {
+        var p = Project(name:"Frame presence")
+        p.canvasWidth = 480; p.canvasHeight = 270; p.fps = 24; p.duration = 1
+        p.camera.useTrackCenter = true
+        p.camera.x.setKey(time:0,value:240)
+        p.camera.y.setKey(time:0,value:135)
+        p.camera.zoom.setKey(time:0,value:1)
+        let bounds = Rect(minX:30,minY:30,maxX:110,maxY:90)
+        var actor = DirectorStage.vector("Actor",[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))],0)
+        for (frame,x) in [(0,0.0),(4,0.0),(5,600.0),(6,0.0),(23,0.0)] {
+            actor.anim.x.setKey(time:p.frameClock.seconds(frame),value:x)
+        }
+        p.layers = [actor]
+        do {
+            try DirectorStage.validateShotPresence(cuts:[0..<24],members:[[actor]],required:[[0]],project:p)
+            fatalError("accepted an interior out-of-frame actor")
+        } catch {
+            check(error.localizedDescription.contains("第 5 帧"),"every-frame presence catches excursion missed by three samples")
+        }
+        actor.anim.x.setKey(time:p.frameClock.seconds(5),value:0)
+        p.layers = [actor]
+        try DirectorStage.validateShotPresence(cuts:[0..<24],members:[[actor]],required:[[0]],project:p)
+        check(true,"every-frame presence accepts a visible actor")
+        let original = p
+        let invalid = FilmAgentStory.Phonation(target:actor.id,frame:0,levels:[-1])
+        do {
+            _ = try FilmAgentStory.frameSpeech([invalid],cuts:[0,24],in:&p)
+            fatalError("accepted negative mouth exposure")
+        } catch { check(p == original,"invalid exposure leaves project unchanged") }
+        let take = FilmAgentStory.Phonation(target:actor.id,frame:0,levels:[1])
+        do {
+            _ = try FilmAgentStory.frameSpeech([take],cuts:[0,20,10,24],in:&p)
+            fatalError("accepted descending shot cut")
+        } catch { check(p == original,"invalid cut order leaves project unchanged") }
+    }
+
     static func main() async throws {
+        try fullFramePresenceChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_J_CUT_ONLY"] == "1" {
             try await dialogueOverlapChecks()
             print("PASS J cuts: \(checks) checks")

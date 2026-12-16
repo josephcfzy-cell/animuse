@@ -987,21 +987,41 @@ enum DirectorStage {
             let ids = Set(p.descendants(ofLayer:p.layers[rig.base].id))
             return p.layers.filter { ids.contains($0.id) && $0.isRenderable }
         }
+        let required = board.shots.map { shot in
+            DirectorBoard.focusIndex(shot.lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
+        }
+        try validateShotPresence(cuts:cuts,members:members,required:required,project:p)
+    }
+
+    /// Scan every existing picture frame, not only the first/middle/last.
+    /// This is a drawable rest-box presence check, not a pixel/silhouette audit.
+    static func validateShotPresence(cuts:[Range<Int>],members:[[Layer]],required:[[Int]],project p:Project) throws {
+        let clock = p.frameClock
+        guard let total = clock.count(seconds:p.duration), total > 0, total <= 1440,
+              !cuts.isEmpty, cuts.count == required.count, cuts.first?.lowerBound == 0,
+              cuts.last?.upperBound == total, cuts.allSatisfy({ !$0.isEmpty }),
+              zip(cuts,cuts.dropFirst()).allSatisfy({ $0.0.upperBound == $0.1.lowerBound }),
+              required.allSatisfy({ !$0.isEmpty && $0.allSatisfy { members.indices.contains($0) } }),
+              p.canvasWidth.isFinite,p.canvasHeight.isFinite,p.canvasWidth > 0,p.canvasHeight > 0
+        else { throw DirectionFailure("无法检查完整分镜画格或角色清单。") }
         var seen = Set<Int>()
         for (k,cut) in cuts.enumerated() {
-            let lens = board.shots[k].lens
-            let required = DirectorBoard.focusIndex(lens,count:rigs.count).map { [$0] } ?? Array(rigs.indices)
-            for frame in [cut.lowerBound,cut.lowerBound+cut.count/2,cut.upperBound-1] {
+            for frame in cut {
                 try Task.checkCancellation()
-                let pose = Pose(project:p,time:Double(frame)/24)
-                let c = pose.camera.center
-                let w = 960/pose.camera.zoom, h = 540/pose.camera.zoom
-                for i in required {
+                let pose = Pose(project:p,time:clock.seconds(frame))
+                let c = pose.camera.center, z = pose.camera.zoom
+                guard pose.depthPlanes == nil, c.x.isFinite,c.y.isFinite,z.isFinite,z > 0 else {
+                    throw DirectionFailure("镜 \(k+1) 第 \(frame) 帧无法检查二维机位。")
+                }
+                let w = p.canvasWidth/(2*z), h = p.canvasHeight/(2*z)
+                for i in required[k] {
                     let visible = members[i].contains { layer in
                         guard pose.isVisible(layer), let m = pose.layerTransform[layer.id] else { return false }
                         let b = layer.bounds
-                        let points = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.minX,b.maxY),Vec2(b.maxX,b.maxY)]
-                        let box = Rect.bounding(points:points.map { m.apply($0) })
+                        guard !b.isEmpty else { return false }
+                        let points = [Vec2(b.minX,b.minY),Vec2(b.minX,b.maxY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY)].map { m.apply($0) }
+                        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
+                        let box = Rect.bounding(points:points)
                         let dx = min(c.x+w,box.maxX)-max(c.x-w,box.minX)
                         let dy = min(c.y+h,box.maxY)-max(c.y-h,box.minY)
                         return dx > 8 && dy > 8
@@ -1011,7 +1031,7 @@ enum DirectorStage {
                 }
             }
         }
-        guard seen.count == rigs.count else { throw DirectionFailure("部分角色没有出镜，请至少安排一个全景。") }
+        guard seen.count == members.count else { throw DirectionFailure("部分角色没有出镜，请至少安排一个全景。") }
     }
 }
 
