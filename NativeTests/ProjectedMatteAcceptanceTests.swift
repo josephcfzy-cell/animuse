@@ -994,12 +994,23 @@ enum MatteRevisionFixture {
 enum PupilPlateRegistrationFixture {
     static let target = PupilGrowFixture.growTarget
     static let source = PupilPNGFixture.name
-    static func command(angle:Int,mirror:Bool) -> String {
-        "蒙版胶片 \(target) \(source) 旋转\(angle)度 \(mirror ? "镜像" : "正常")"
+    static let variants:[(String,Int,Bool,Bool)] = [
+        ("base",0,false,false),("three-quarter",270,false,false),
+        ("mirror",0,true,false),("mirror-three-quarter",270,true,false),
+        ("vertical",0,false,true),("vertical-three-quarter",270,false,true),
+        ("both",0,true,true),("both-three-quarter",270,true,true)
+    ]
+    static func hint(mirror:Bool,mirrorY:Bool) -> String {
+        mirrorY ? (mirror ? "both" : "vertical") : (mirror ? "mirror" : "normal")
+    }
+    static func command(angle:Int,mirror:Bool,mirrorY:Bool = false) -> String {
+        let mode = mirrorY ? (mirror ? "双轴镜像" : "垂直镜像") : (mirror ? "镜像" : "正常")
+        return "蒙版胶片 \(target) \(source) 旋转\(angle)度 \(mode)"
     }
 
-    static func wire(angle:Int,mirror:Bool) -> String {
-        #"{"preset":"mask_stack","target":"\#(target)","switchTo":"\#(source)","shape":"plate","rotate":\#(angle),"hint":"\#(mirror ? "mirror" : "normal")"}"#
+    static func wire(angle:Int,mirror:Bool,mirrorY:Bool = false) -> String {
+        let mode = hint(mirror:mirror,mirrorY:mirrorY)
+        return #"{"preset":"mask_stack","target":"\#(target)","switchTo":"\#(source)","shape":"plate","rotate":\#(angle),"hint":"\#(mode)"}"#
     }
 
     static func base() throws -> Project {
@@ -1016,11 +1027,12 @@ enum PupilPlateRegistrationFixture {
 
     /// Independent authored result, no chat/controller calls and no new
     /// bitmap. Geometry has an asymmetric 48×40 source and a stable pivot.
-    static func expected(_ original:Project,angle:Int,mirror:Bool) -> Project {
+    static func expected(_ original:Project,angle:Int,mirror:Bool,mirrorY:Bool = false) -> Project {
         var next = original
         let i = next.layers.firstIndex { $0.name == source }!
         next.layers[i].anim.rotation = Track(defaultValue:Double(angle))
         next.layers[i].anim.scaleX = Track(defaultValue:mirror ? -1 : 1)
+        next.layers[i].anim.scaleY = Track(defaultValue:mirrorY ? -1 : 1)
         return next
     }
 }

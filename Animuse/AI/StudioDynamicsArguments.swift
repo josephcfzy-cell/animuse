@@ -149,7 +149,8 @@ extension StudioDynamics {
                 if StudioDynamics.isMaskRevision(a) {
                     var local = [a.target,a.switchTo]
                     if a.shape == "plate" {
-                        guard [0.0,270].contains(a.rotate), ["normal","mirror"].contains(a.hint) else { return nil }
+                        guard [0.0,270].contains(a.rotate),
+                              MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:a.hint) != nil else { return nil }
                         c.rotate = a.rotate; c.hint = a.hint
                     } else if a.shape == "strength" {
                         guard (0...1).contains(a.opacity) else { return nil }

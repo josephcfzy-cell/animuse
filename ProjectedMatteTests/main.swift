@@ -1030,32 +1030,32 @@ let registrationStart = checks
 let plateOriginal = try PupilPlateRegistrationFixture.base()
 let plateSource = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.source }!
 let plateReceiver = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.target }!
-for (suffix,angle,mirror) in [("base",0,false),("three-quarter",270,false),
-                             ("mirror",0,true),("mirror-three-quarter",270,true)] {
+for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants {
     var p = plateOriginal
-    if angle != 0 || mirror {
-        let desired = MaskStackEdit.PupilPlateRegistration(degrees:angle,mirrored:mirror)!
+    if angle != 0 || mirror || mirrorY {
+        let desired = MaskStackEdit.PupilPlateRegistration(degrees:angle,mirrored:mirror,mirroredY:mirrorY)!
         try MaskStackEdit.registerPupilPlate(target:plateReceiver.id,source:plateSource.id,desired,in:&p)
     }
     let saved = try ProjectFile.decode(JSONEncoder().encode(p))
     try StandaloneSVG.checkRaster(saved)
-    prove(saved == PupilPlateRegistrationFixture.expected(plateOriginal,angle:angle,mirror:mirror),
+    prove(saved == PupilPlateRegistrationFixture.expected(plateOriginal,angle:angle,mirror:mirror,mirrorY:mirrorY),
           "rotation/reflection never writes XY, alpha source bytes, cutoff, or another layer")
     let registered = MaskStackEdit.pupilPlateRegistration(target:plateReceiver.id,source:plateSource.id,in:saved)
-    prove(registered?.degrees == angle && registered?.mirrored == mirror,
+    prove(registered?.degrees == angle && registered?.mirrored == mirror && registered?.mirroredY == mirrorY,
           "eligibility after round-trip retains fixed registration and mirror independently")
     for t in [0.0,1.5/24,3.0/24] {
         let matrix = Pose(project:saved,time:t).layerTransform[plateSource.id]!
-        let sign = mirror ? -1.0 : 1.0
-        let u = angle == 0 ? Vec2(sign,0) : Vec2(0,-sign)
-        let v = angle == 0 ? Vec2(0,1) : Vec2(1,0)
+        let x = mirror ? -1.0 : 1.0
+        let y = mirrorY ? -1.0 : 1.0
+        let u = angle == 0 ? Vec2(x,0) : Vec2(0,-x)
+        let v = angle == 0 ? Vec2(0,y) : Vec2(y,0)
         prove((matrix.applyVector(Vec2(1,0))-u).length < 1e-10 &&
               (matrix.applyVector(Vec2(0,1))-v).length < 1e-10,
-              "actual optical basis applies X reflection before orientation, including at subframes")
+              "actual optical basis applies both signed axes before orientation, including at subframes")
     }
     do { try StandaloneSVG.check(saved); fatalError("portable SVG claimed to reproduce optical PNG mirror") }
     catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"standalone file refuses unsupported pupil optics") }
-    if mirror {
+    if mirror || mirrorY {
         var restored = saved
         try MaskStackEdit.registerPupilPlate(target:plateReceiver.id,source:plateSource.id,
             .init(degrees:0,mirrored:false)!,in:&restored)
@@ -1063,8 +1063,11 @@ for (suffix,angle,mirror) in [("base",0,false),("three-quarter",270,false),
         var disabled = saved
         disabled.camera.multiplane?.enabled = false
         let disabledBasis = Pose(project:disabled,time:0).layerTransform[plateSource.id]!
-        prove(disabledBasis.a*disabledBasis.d-disabledBasis.b*disabledBasis.c > 0,
-              "disabled optical path keeps the unchanged ordinary empty-scale priority")
+        let disabledX = angle == 0 ? Vec2(1,0) : Vec2(0,-1)
+        let disabledY = angle == 0 ? Vec2(0,1) : Vec2(1,0)
+        prove((disabledBasis.applyVector(Vec2(1,0))-disabledX).length < 1e-10 &&
+              (disabledBasis.applyVector(Vec2(0,1))-disabledY).length < 1e-10,
+              "disabled optics keep original empty-scale priority for both axes")
     }
     if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
         let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("register-"+suffix+".animuse")
@@ -1082,17 +1085,24 @@ do {
 } catch MaskStackEdit.Problem.plateRegistration { prove(sharedPlate == unchangedPlate,"shared source refusal is atomic") }
 var ordinary = plateOriginal
 var unrelatedPNG = plateSource; unrelatedPNG.id = UUID(); unrelatedPNG.name = "普通图层"
-unrelatedPNG.anim.scaleX = Track(defaultValue:-1); unrelatedPNG.visible = true; unrelatedPNG.order += 100
+unrelatedPNG.anim.scaleX = Track(defaultValue:-1); unrelatedPNG.anim.scaleY = Track(defaultValue:-1)
+unrelatedPNG.visible = true; unrelatedPNG.order += 100
 ordinary.layers.append(unrelatedPNG)
 let oldOrdinary = Pose(project:ordinary,time:0).layerTransform[unrelatedPNG.id]!
-prove(oldOrdinary.a*oldOrdinary.d-oldOrdinary.b*oldOrdinary.c > 0,
+prove(oldOrdinary.applyVector(Vec2(1,0)) == Vec2(1,0) &&
+      oldOrdinary.applyVector(Vec2(0,1)) == Vec2(0,1),
       "unrelated visible images do not inherit a different empty-scale convention")
-for (angle,axis,keys) in [(90.0,1.0,false),(270.0,-1.2,false),(90.0,-1.0,false),(270.0,-1.0,true)] {
+for (angle,sx,sy,keyRotation,keyY) in [
+    (90.0,1.0,1.0,false,false),(270.0,-1.2,1.0,false,false),(90.0,-1.0,1.0,false,false),
+    (270.0,-1.0,1.0,true,false),(270.0,1.0,-1.2,false,false),(270.0,-1.0,-1.0,false,true)
+] {
     var bad = plateOriginal
     let i = bad.layerIndex(plateSource.id)!
     bad.layers[i].anim.rotation.defaultValue = angle
-    bad.layers[i].anim.scaleX.defaultValue = axis
-    if keys { bad.layers[i].anim.rotation.setKey(time:0,value:270,easing:.linear) }
+    bad.layers[i].anim.scaleX.defaultValue = sx
+    bad.layers[i].anim.scaleY.defaultValue = sy
+    if keyRotation { bad.layers[i].anim.rotation.setKey(time:0,value:270,easing:.linear) }
+    if keyY { bad.layers[i].anim.scaleY.setKey(time:0,value:-1,easing:.linear) }
     do { _ = try CompositeMaskGraph.plan(bad); fatalError("non-isometric or animated plate admitted") }
     catch CompositeMaskGraph.Problem.expandedPupil { prove(true,"reject non-isometric or animated bitmap without fallback") }
 }

@@ -303,9 +303,57 @@ struct ReelWorker: BatchRenderWorker {
 }
 
 extension ReelWorker {
+    /// Cache only independently decodable silent cuts. Keep the common final
+    /// A/V clock and lay back the original J/L mix once, without AAC seams.
+    private func recoverMaster(_ plan:FilmMasterMedia.Plan,source:String,cache:BatchSliceCache,
+                               engine:String,scratch:URL,mix:URL,to output:URL) async throws {
+        let spec = plan.spec
+        let ranges = try MasterCutRecovery.ranges(plan.master.cuts.map(\.count),through:spec.frames)
+        let byStart = Dictionary(uniqueKeysWithValues:ranges.enumerated().map { ($0.element.lowerBound,$0.offset) })
+        let watched = cache.withObserver { info in
+            guard let index = byStart[info.lastSpan.lowerBound] else { return }
+            let c = plan.master.cuts[index]
+            ReelRender.event(["event":"master_cut","index":index,"source":c.pictureSource,"frame":info.lastSpan.lowerBound,
+                              "sourceFrame":c.pictureStart,"frames":c.count,"reused":info.reusedLast])
+        }
+        let parts = try await watched.collect(spec:spec,ranges:ranges,source:source,engine:engine,
+                          scratch:scratch,progress:{ _ in },verify:{ movie in try await verify(movie.spec,at:movie.url) }) { span,chunk,dest in
+            guard let i = byStart[span.lowerBound], let shot = plan.shots[plan.master.cuts[i].pictureSource]
+            else { throw FilmMaster.Problem.source }
+            let start = plan.master.cuts[i].pictureStart
+            var tail = finish(chunk,sound:mix,url:dest)
+            tail.insert(contentsOf:["-c:v","libx264","-pix_fmt","yuv420p","-bf","0","-g","\(2*chunk.fps)",
+                                    "-preset","fast","-crf","16","-threads:v","1"],at:tail.count-1)
+            try await run(["-f","rawvideo","-pix_fmt","bgra","-video_size","\(chunk.width)x\(chunk.height)",
+                           "-framerate",chunk.wireRate,"-i","pipe:0"] + tail) { handle in
+                for f in start..<(start+span.count) {
+                    try Task.checkCancellation()
+                    let pixels = try SVGHost.exposedPixels(shot.picture,spec.seconds(f),spec.width,spec.height)
+                    guard pixels.count == spec.width*spec.height*4 else { throw FrameDeliveryProblem.pixels }
+                    try pixels.withUnsafeBytes { try handle.write(contentsOf:$0) }
+                }
+            }
+        }
+        let raw = scratch.appendingPathComponent("verified-master.h264")
+        let stream = try create(raw)
+        defer { try? stream.close() }
+        for part in parts {
+            try await run(["-protocol_whitelist","file","-f","mov","-i",part.url.path,"-map","0:v:0","-c:v","copy",
+                           "-bsf:v","h264_mp4toannexb","-f","h264","pipe:1"],stream:stream)
+        }
+        try stream.close()
+        var tail = finish(spec,sound:mix,url:output)
+        if spec.hasAudio { tail.replaceSubrange(0..<6,with:["-f","wav"]) }
+        let ticks = spec.videoScale, step = spec.ticksPerFrame
+        tail.insert(contentsOf:["-c:v","copy","-bsf:v","setts=pts=N*\(step):dts=N*\(step):duration=\(step):time_base=1/\(ticks)"],
+                    at:tail.count-1)
+        try await run(["-fflags","+genpts","-r",spec.wireRate,"-f","h264","-i",raw.path] + tail)
+    }
+
     /// Render the explicitly selected edit, not a queue of reduced intermediate
     /// movies. Each frame is sampled directly from the unchanged source scene.
-    func renderMaster(id:String, settings:BatchRenderSettings, directory:URL) async throws {
+    func renderMaster(id:String,settings:BatchRenderSettings,directory:URL,
+                      recovery:Bool = false,resume:Bool = false) async throws {
         typealias Media = FilmMasterMedia
         guard let source = sources[id] else { throw BatchRenderProblem.invalidSource }
         let (data, hash) = try Self.input(source)
@@ -332,6 +380,17 @@ extension ReelWorker {
             try StandaloneSVG.checkRaster(shot.picture)
         }
         let spec = plan.spec, file = scratch.appendingPathComponent("film.mp4")
+        let target = directory.appendingPathComponent("Animuse-Master.mp4")
+        guard !fm.fileExists(atPath:target.path) else { throw CLIProblem("Final master already exists. Nothing was overwritten.") }
+        let engine = recovery
+            ? try "master-v1-linux-svg-x264-crf16|" + BatchCheckpoint.digest(ffmpeg.resolvingSymlinksInPath()) +
+                    "|" + BatchCheckpoint.digest(ffprobe.resolvingSymlinksInPath())
+            : ""
+        let cache = recovery ? BatchSliceCache(parent:directory,job:MasterCutRecovery.cliJob) : nil
+        if cache != nil {
+            try MasterCutRecovery(revision:1,source:id,engine:engine,settings:settings,spec:spec)
+                .open(in:directory,resume:resume)
+        }
         let mix = scratch.appendingPathComponent("mix.wav")
         var rate = 0
         if spec.hasAudio {
@@ -347,34 +406,38 @@ extension ReelWorker {
             }
             rate = try Media.mix(plan,pcm:files,to:mix)
         }
-        var tail = finish(spec,sound:mix,url:file)
-        if spec.hasAudio {
-            // The common WAV carries the same PCM clock as the native muxer.
-            tail.replaceSubrange(0..<6,with:["-f","wav"])
-        }
-        tail.insert(contentsOf:["-c:v","libx264","-pix_fmt","yuv420p","-bf","0","-g","\(2 * spec.fps)",
-                                "-preset","fast","-crf","16","-threads:v","1"],at:tail.count-1)
-        try await run(["-f","rawvideo","-pix_fmt","bgra","-video_size","\(spec.width)x\(spec.height)",
-                       "-framerate",spec.wireRate,"-i","pipe:0"] + tail) { handle in
-            var cursor = 0
-            for (index,c) in plan.master.cuts.enumerated() {
-                guard let shot = plan.shots[c.pictureSource] else { throw FilmMaster.Problem.source }
-                ReelRender.event(["event":"master_cut","index":index,"source":c.pictureSource,"frame":cursor,
-                                  "sourceFrame":c.pictureStart,"frames":c.count])
-                for f in c.pictureStart..<(c.pictureStart+c.count) {
-                    try Task.checkCancellation()
-                    let pixels = try SVGHost.exposedPixels(shot.picture,spec.seconds(f),spec.width,spec.height)
-                    guard pixels.count == spec.width * spec.height * 4 else { throw FrameDeliveryProblem.pixels }
-                    try pixels.withUnsafeBytes { try handle.write(contentsOf:$0) }
-                    cursor += 1
-                }
+        if let cache {
+            try await recoverMaster(plan,source:id,cache:cache,engine:engine,scratch:scratch,mix:mix,to:file)
+        } else {
+            var tail = finish(spec,sound:mix,url:file)
+            if spec.hasAudio {
+                // The common WAV carries the same PCM clock as the native muxer.
+                tail.replaceSubrange(0..<6,with:["-f","wav"])
             }
-            guard cursor == spec.frames else { throw FilmMaster.Problem.range }
+            tail.insert(contentsOf:["-c:v","libx264","-pix_fmt","yuv420p","-bf","0","-g","\(2 * spec.fps)",
+                                    "-preset","fast","-crf","16","-threads:v","1"],at:tail.count-1)
+            try await run(["-f","rawvideo","-pix_fmt","bgra","-video_size","\(spec.width)x\(spec.height)",
+                           "-framerate",spec.wireRate,"-i","pipe:0"] + tail) { handle in
+                var cursor = 0
+                for (index,c) in plan.master.cuts.enumerated() {
+                    guard let shot = plan.shots[c.pictureSource] else { throw FilmMaster.Problem.source }
+                    ReelRender.event(["event":"master_cut","index":index,"source":c.pictureSource,"frame":cursor,
+                                      "sourceFrame":c.pictureStart,"frames":c.count])
+                    for f in c.pictureStart..<(c.pictureStart+c.count) {
+                        try Task.checkCancellation()
+                        let pixels = try SVGHost.exposedPixels(shot.picture,spec.seconds(f),spec.width,spec.height)
+                        guard pixels.count == spec.width * spec.height * 4 else { throw FrameDeliveryProblem.pixels }
+                        try pixels.withUnsafeBytes { try handle.write(contentsOf:$0) }
+                        cursor += 1
+                    }
+                }
+                guard cursor == spec.frames else { throw FilmMaster.Problem.range }
+            }
         }
         try await verify(spec,at:file)
         try Task.checkCancellation()
-        let target = directory.appendingPathComponent("Animuse-Master.mp4")
         try fm.moveItem(at:file,to:target)
+        cache?.discard()
         ReelRender.event(["event":"completed","kind":"master","file":target.lastPathComponent,
                           "frames":spec.frames,"fps":spec.rate,"fpsNumerator":spec.numerator,"fpsDenominator":spec.denominator,"width":spec.width,"height":spec.height,
                           "audio":spec.hasAudio,"stereoSampleFrames":rate,"cuts":plan.master.cuts.count])

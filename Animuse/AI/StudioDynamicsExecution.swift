@@ -72,7 +72,9 @@ extension StudioDynamics {
                 let target = try Self.reviseMask(a,in:&draft)
                 guard let row = draft.layer(target) else { return (t,bad) }
                 if a.shape == "plate" {
-                    status = "「\(a.switchTo)」固定旋转 \(Int(a.rotate))° · \(a.hint == "mirror" ? "水平镜像" : "无镜像")；不修改蒙版栈及原始图像"
+                    guard let reflection = MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:a.hint)
+                    else { return (t,bad) }
+                    status = "「\(a.switchTo)」固定旋转 \(Int(a.rotate))° · \(reflection.label)；不修改蒙版栈及原始图像"
                 } else if a.shape == "strength" {
                     status = "「\(a.switchTo)」强度 \(a.opacity)；其余 \(row.maskStencils.count-1) 项、顺序和来源不变"
                 } else {

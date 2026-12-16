@@ -1338,8 +1338,10 @@ enum AnimationAgent {
                       item["composited"] as? Bool == (e.composited == true),
                       item["begins_product"] as? Bool == e.beginsProduct else { return false }
                 if action.shape == "plate", StudioActions.exactLayer(action.switchTo,in:draft)?.id == e.source {
-                    guard item["plate_degrees"] as? Int == Int(exactly:action.rotate),
-                          item["plate_mirrored"] as? Bool == (action.hint == "mirror"),
+                    guard let reflection = MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:action.hint),
+                          item["plate_degrees"] as? Int == Int(exactly:action.rotate),
+                          item["plate_mirrored"] as? Bool == reflection.xReversed,
+                          item["plate_mirrored_y"] as? Bool == reflection.yReversed,
                           item["source_display_gate"] as? Bool == false else { return false }
                 }
             }
@@ -1786,12 +1788,13 @@ enum AnimationAgent {
                         // Report only a witnessed signed local basis, not a
                         // scale flag that the actual projection ignored.
                         let expected = AffineTransform.rotation(radians:Double(registration.degrees)*Angle.deg2rad)
-                            * AffineTransform.scale(registration.mirrored ? -1 : 1,1)
+                            * AffineTransform.scale(registration.mirrored ? -1 : 1,registration.mirroredY ? -1 : 1)
                         let residual = abs(matrix.a-expected.a)+abs(matrix.b-expected.b)
                             + abs(matrix.c-expected.c)+abs(matrix.d-expected.d)
                         if residual <= 1e-8 {
                             row["plate_degrees"] = registration.degrees
                             row["plate_mirrored"] = registration.mirrored
+                            row["plate_mirrored_y"] = registration.mirroredY
                         }
                     }
                     if entry.composited == true {

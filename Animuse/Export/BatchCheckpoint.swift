@@ -276,9 +276,27 @@ struct BatchSliceCache: Sendable {
                  progress: @escaping @Sendable (Double) -> Void,
                  make: (Range<Int>, BatchMovieSpec, URL) async throws -> Void) async throws -> [BatchMovie] {
         let ranges = try Self.spans(spec:spec,seconds:seconds)
-        guard ranges.count >= 2, !source.isEmpty, source.utf8.count <= 512, !engine.isEmpty, engine.utf8.count <= 256 else {
-            throw BatchRenderProblem.checkpoint
+        guard ranges.count >= 2 else { throw BatchRenderProblem.checkpoint }
+        return try await collect(spec:spec,ranges:ranges,source:source,engine:engine,scratch:scratch,
+                                 progress:progress,make:make)
+    }
+
+    /// Also support prevalidated native master cuts of unequal durations. A
+    /// reused silent part is decoded with the caller's backend before reuse.
+    func collect(spec:BatchMovieSpec,ranges:[Range<Int>],source:String,engine:String,scratch:URL,
+                 progress: @escaping @Sendable (Double) -> Void,
+                 verify: ((BatchMovie) async throws -> Void)? = nil,
+                 make: (Range<Int>, BatchMovieSpec, URL) async throws -> Void) async throws -> [BatchMovie] {
+        try spec.validate()
+        guard (1...3600).contains(ranges.count), !source.isEmpty, source.utf8.count <= 512,
+              !engine.isEmpty, engine.utf8.count <= 256 else { throw BatchRenderProblem.checkpoint }
+        var edge = 0
+        for range in ranges {
+            guard !range.isEmpty, range.lowerBound == edge, range.upperBound <= spec.frames
+            else { throw BatchRenderProblem.checkpoint }
+            edge = range.upperBound
         }
+        guard edge == spec.frames else { throw BatchRenderProblem.checkpoint }
         try ensureFolder()
         var movies: [BatchMovie] = [], reused = 0
         for (i, range) in ranges.enumerated() {
@@ -290,7 +308,13 @@ struct BatchSliceCache: Sendable {
                                        frameRateDenominator:spec.frameRateDenominator)
             let digest: String
             let hit: Bool
-            if let saved = try matching(stamp,metadata:meta,video:video) {
+            let candidate = try matching(stamp,metadata:meta,video:video)
+            // A digest mismatch is an invalid local part. A decoder error on
+            // intact bytes can be environmental; stop and preserve that part.
+            if let saved = candidate, let verify {
+                try await verify(BatchMovie(url:video,spec:chunk,digest:saved))
+            }
+            if let saved = candidate {
                 digest = saved
                 reused += 1
                 hit = true
@@ -299,6 +323,7 @@ struct BatchSliceCache: Sendable {
                 let pending = scratch.appendingPathComponent("span-" + UUID().uuidString + ".mp4")
                 defer { try? FileManager.default.removeItem(at:pending) }
                 try await make(range,chunk,pending)
+                if let verify { try await verify(BatchMovie(url:pending,spec:chunk)) }
                 try Task.checkCancellation()
                 digest = try BatchCheckpoint.digest(pending)
                 let receipt = try JSONEncoder().encode(Receipt(stamp:stamp,digest:digest))
@@ -322,5 +347,59 @@ struct BatchSliceCache: Sendable {
             guard try BatchCheckpoint.digest(movie.url) == movie.digest else { throw BatchRenderProblem.badMedia }
         }
         return movies
+    }
+}
+
+
+/// Recovery identifies a fixed master snapshot, backend and options. No
+/// arbitrary paths, media or commands enter through its small private journal.
+struct MasterCutRecovery: Codable, Equatable, Sendable {
+    let revision: Int
+    let source: String
+    let engine: String
+    let settings: BatchRenderSettings
+    let spec: BatchMovieSpec
+
+    // The CLI holds an exclusive output-directory lease.
+    static let cliJob = UUID(uuid:(0x41,0x4e,0x49,0x4d,0x55,0x53,0x45,0x2d,0x4d,0x41,0x53,0x54,0x45,0x52,0,1))
+    static func ranges(_ cuts:[Int],through total:Int) throws -> [Range<Int>] {
+        guard !cuts.isEmpty, cuts.count <= 2048, total > 0 else { throw BatchRenderProblem.checkpoint }
+        var head = 0, result = [Range<Int>]()
+        for cut in cuts {
+            guard cut > 0, cut <= total-head else { throw BatchRenderProblem.checkpoint }
+            result.append(head..<(head+cut)); head += cut
+        }
+        guard head == total else { throw BatchRenderProblem.checkpoint }
+        return result
+    }
+
+    static func job(_ key:String) throws -> UUID {
+        let chars = Array(key.prefix(32))
+        guard chars.count == 32 else { throw BatchRenderProblem.checkpoint }
+        let bytes = stride(from:0,to:32,by:2).compactMap {
+            UInt8(String(chars[$0...($0+1)]),radix:16)
+        }
+        guard bytes.count == 16 else { throw BatchRenderProblem.checkpoint }
+        return UUID(uuid:(bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],
+                          bytes[8],bytes[9],bytes[10],bytes[11],bytes[12],bytes[13],bytes[14],bytes[15]))
+    }
+
+    func open(in folder:URL,resume:Bool) throws {
+        let url = folder.appendingPathComponent("master-recovery.json")
+        if resume {
+            let attrs = try FileManager.default.attributesOfItem(atPath:url.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular,
+                  let size = attrs[.size] as? NSNumber, (1...4096).contains(size.intValue) else {
+                throw BatchRenderProblem.checkpoint
+            }
+            let data = try Data(contentsOf:url)
+            guard data.count == size.intValue, try JSONDecoder().decode(Self.self,from:data) == self else {
+                throw BatchRenderProblem.checkpoint
+            }
+        } else {
+            let data = try JSONEncoder().encode(self)
+            guard data.count <= 4096 else { throw BatchRenderProblem.checkpoint }
+            try data.write(to:url,options:.withoutOverwriting)
+        }
     }
 }

@@ -178,12 +178,16 @@ private struct MaskStackEditor: View {
                     source:row.source,in:vm.project) {
                 let setting = registrations[row.source] ?? initial
                 Picker("胶片旋转",selection:Binding(get:{ setting.degrees },
-                    set:{ angle in requestRegistration(row.source,degrees:angle,mirrored:setting.mirrored,initial:initial) })) {
+                    set:{ angle in requestRegistration(row.source,degrees:angle,mirrored:setting.mirrored,mirroredY:setting.mirroredY,initial:initial) })) {
                     ForEach([0,270],id:\.self) { Text("\($0)°").tag($0) }
                 }.accessibilityIdentifier("mask.stack.plateRotation." + row.source.uuidString)
                 Toggle("胶片水平镜像",isOn:Binding(get:{ setting.mirrored },set:{ mirror in
-                    requestRegistration(row.source,degrees:setting.degrees,mirrored:mirror,initial:initial)
+                    requestRegistration(row.source,degrees:setting.degrees,mirrored:mirror,mirroredY:setting.mirroredY,initial:initial)
                 })).accessibilityIdentifier("mask.stack.plateMirror." + row.source.uuidString)
+                Toggle("胶片垂直镜像",isOn:Binding(get:{ setting.mirroredY },set:{ mirror in
+                    requestRegistration(row.source,degrees:setting.degrees,mirrored:setting.mirrored,
+                        mirroredY:mirror,initial:initial)
+                })).accessibilityIdentifier("mask.stack.plateMirrorY." + row.source.uuidString)
             }
             HStack {
                 Text("强度")
@@ -204,8 +208,10 @@ private struct MaskStackEditor: View {
         }
     }
 
-    private func requestRegistration(_ id:UUID,degrees:Int,mirrored:Bool,initial:MaskStackEdit.PupilPlateRegistration) {
-        guard let value = MaskStackEdit.PupilPlateRegistration(degrees:degrees,mirrored:mirrored) else { return }
+    private func requestRegistration(_ id:UUID,degrees:Int,mirrored:Bool,mirroredY:Bool,
+                                     initial:MaskStackEdit.PupilPlateRegistration) {
+        guard let value = MaskStackEdit.PupilPlateRegistration(degrees:degrees,mirrored:mirrored,
+                                                               mirroredY:mirroredY) else { return }
         registrations[id] = value == initial ? nil : value
         error = ""
     }

@@ -23,5 +23,14 @@ extension ProjectedMatteAcceptanceTests {
         XCTAssertNotEqual(mirrored,actual)
         XCTAssertEqual(mirrored,try render(reflectedAndTurned,.left),"seek back to the same eye and retain authored mirror")
         XCTAssertEqual(actual,try render(turned,.left),"seek back to the same eye and retain authored rotation")
+        let vertical = PupilPlateRegistrationFixture.expected(original,angle:270,mirror:false,mirrorY:true)
+        let dual = PupilPlateRegistrationFixture.expected(original,angle:270,mirror:true,mirrorY:true)
+        let verticalLeft = try render(vertical,.left)
+        let dualLeft = try render(dual,.left)
+        XCTAssertNotEqual(verticalLeft,actual)
+        XCTAssertNotEqual(dualLeft,mirrored)
+        XCTAssertNotEqual(dualLeft,verticalLeft)
+        XCTAssertNotEqual(dualLeft,try render(dual,.right))
+        XCTAssertEqual(dualLeft,try render(dual,.left),"preserve independently toggled Y after seek")
     }
 }

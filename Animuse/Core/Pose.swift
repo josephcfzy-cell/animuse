@@ -372,9 +372,12 @@ public struct Pose {
         // Only a scoped finite-pupil alpha plate interprets an unkeyed -1
         // as registration. Keep the legacy empty-track scale precedence for
         // every ordinary image, vector, rig, and disabled optical path.
-        let mayReflectPlate = source.layers.contains {
-            !$0.visible && $0.kind == .image && $0.anim.scaleX.defaultValue == -1
-        }
+        let optics = source.camera.multiplane
+        let mayReflectPlate = optics?.enabled == true && optics?.photoDefocus?.iris != nil &&
+            source.layers.contains {
+                !$0.visible && $0.kind == .image &&
+                    ($0.anim.scaleX.defaultValue == -1 || $0.anim.scaleY.defaultValue == -1)
+            }
         let reflectedPlateCandidates = mayReflectPlate ? CompositeMaskGraph.pupilAlphaPlateIDs(in:source) : []
         for (index, layer) in project.layers.enumerated() {
             let pin = layer.holdLocalShutter == true && held != nil
@@ -385,11 +388,12 @@ public struct Pose {
             let dx = (a.x.isEmpty ? (smartLayerX[layer.id] ?? 0) : a.x.value(at: t)) + (d[.layerX] ?? 0)
             let dy = (a.y.isEmpty ? (smartLayerY[layer.id] ?? 0) : a.y.value(at: t)) + (d[.layerY] ?? 0)
             let sc = smartLayerScale[layer.id]
-            let reflectedPlate = reflectedPlateCandidates.contains(layer.id) && !layer.visible &&
-                MaskStackEdit.PupilPlateRegistration(layer:layer)?.mirrored == true
-            let sx = SmartChannelTrack.scale(a.scaleX.isEmpty ? (sc ?? (reflectedPlate ? -1 : 1)) : a.scaleX.value(at: t),
+            let plate = reflectedPlateCandidates.contains(layer.id) && !layer.visible
+                ? MaskStackEdit.PupilPlateRegistration(layer:layer) : nil
+            let sx = SmartChannelTrack.scale(a.scaleX.isEmpty ? (sc ?? (plate?.mirrored == true ? -1 : 1)) : a.scaleX.value(at: t),
                                              d[.layerScaleX] ?? 0)
-            let sy = SmartChannelTrack.scale(a.scaleY.isEmpty ? (sc ?? 1) : a.scaleY.value(at: t), d[.layerScaleY] ?? 0)
+            let sy = SmartChannelTrack.scale(a.scaleY.isEmpty ? (sc ?? (plate?.mirroredY == true ? -1 : 1)) : a.scaleY.value(at: t),
+                                             d[.layerScaleY] ?? 0)
             let rotation = a.rotation.value(at: t) + (d[.layerRotation] ?? 0)
             let m = AffineTransform.translation(pivot + Vec2(dx, dy))
                 * AffineTransform.rotation(radians: rotation * Angle.deg2rad)

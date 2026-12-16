@@ -146,4 +146,4 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
     ANIMUSE_PLATE_REGISTER_AGENT="$root/chat" bash StudioChatTests/run.sh
     python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plate-registration" --registration "$root/chat"
 
-独立像素参考在每只眼和快门子帧，反解固定旋转、源 X 镜像、原枢轴和单独透明度，再取九点最大值。比较原始、仅 270°、仅镜像、镜像后再转 270° 四套真实 TIFF。检测镜像顺序颠倒、镜像被忽略、枢轴误用和忽略平移关键帧的反例。可选的三个 Agent 草案必须逐像素匹配原生 TIFF。CRC 正确但不能解码的镜像胶片仍不得发布。
+独立像素参考在每只眼和快门子帧，反解固定旋转、源 X/Y 镜像、原枢轴和单独透明度，再取九点最大值。比较 0°/270° 各自与无镜像、仅 X、仅 Y、双轴组合成的八套真实 TIFF。检测镜像顺序颠倒、漏单轴、枢轴误用和忽略平移关键帧的反例。可选的七个 Agent 草案必须逐像素匹配原生 TIFF。CRC 正确但不能解码的双轴镜像胶片仍不得发布。

@@ -1939,16 +1939,16 @@ extension StudioChatTests {
 
 extension StudioChatTests {
     @MainActor static func plateRegistrationComposer() async throws {
-        for (suffix,angle,mirror) in [("three-quarter",270,false),("mirror",0,true),("mirror-three-quarter",270,true)] {
-            try await checkPlateRegistration(suffix:suffix,angle:angle,mirror:mirror)
+        for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants where suffix != "base" {
+            try await checkPlateRegistration(suffix:suffix,angle:angle,mirror:mirror,mirrorY:mirrorY)
         }
     }
 
-    @MainActor private static func checkPlateRegistration(suffix:String,angle:Int,mirror:Bool) async throws {
+    @MainActor private static func checkPlateRegistration(suffix:String,angle:Int,mirror:Bool,mirrorY:Bool) async throws {
         let totalBefore = total, failedBefore = failures.count
         let original = try PupilPlateRegistrationFixture.base()
-        let goal = PupilPlateRegistrationFixture.command(angle:angle,mirror:mirror)
-        let expected = PupilPlateRegistrationFixture.expected(original,angle:angle,mirror:mirror)
+        let goal = PupilPlateRegistrationFixture.command(angle:angle,mirror:mirror,mirrorY:mirrorY)
+        let expected = PupilPlateRegistrationFixture.expected(original,angle:angle,mirror:mirror,mirrorY:mirrorY)
         let local = AppModel()
         local.project = original
         await local.sendChat("预演："+goal)
@@ -1957,13 +1957,13 @@ extension StudioChatTests {
         }
         check(review.proposed == expected && local.project == original &&
               review.proposed.assets == original.assets && local.exportRequests.isEmpty,
-              "change only the two native registration axes; no bitmap import or render")
+              "change only the native signed axes and angle; no bitmap import or render")
         local.finishStudioReview(review,apply:true)
         let reopened = try ProjectFile.decode(JSONEncoder().encode(local.project))
         check(reopened == expected,"encoded fixed angle/flip and all XY keys remain editable")
         local.undo()
         check(local.project == original,"one undo retains original raw PNG, controls and stack")
-        if mirror {
+        if mirror || mirrorY {
             let reset = AppModel()
             reset.project = reopened
             await reset.sendChat("预演："+PupilPlateRegistrationFixture.command(angle:0,mirror:false))
@@ -1995,22 +1995,23 @@ extension StudioChatTests {
             pages = min(6,r["pages"] as? Int ?? 1); page += 1
         }
         check(spec.contains("hint normal (required)") && spec.contains("mirror for source-local X before rotation") &&
-              spec.contains("embedded bytes unchanged"),
+              spec.contains("vertical for Y, both for X and Y") && spec.contains("embedded bytes unchanged"),
               "discover exact registration parameters and no destructive conversion")
-        let wire = PupilPlateRegistrationFixture.wire(angle:angle,mirror:mirror)
+        let wire = PupilPlateRegistrationFixture.wire(angle:angle,mirror:mirror,mirrorY:mirrorY)
         let intended = try write(wire)
         check(stage.prepare(intended) == nil && stage.draft == original,"read receiver before touching its hidden source")
         let gotBefore = try read("inspect_mask_stack",stack)
         let prior = (gotBefore["items"] as? [Obj])?.last
-        check(prior?["plate_degrees"] as? Int == 0 && prior?["plate_mirrored"] as? Bool == false,
+        check(prior?["plate_degrees"] as? Int == 0 && prior?["plate_mirrored"] as? Bool == false &&
+              prior?["plate_mirrored_y"] as? Bool == false,
               "observe registered degrees and reflection separately from matte amount")
         script.append(("inspect_mask_stack",stack))
-        let hint = mirror ? "mirror" : "normal"
+        let hint = PupilPlateRegistrationFixture.hint(mirror:mirror,mirrorY:mirrorY)
         let unsupported = try write(wire.replacingOccurrences(of:#""rotate":\#(angle)"#,with:#""rotate":90"#))
         let missing = try write(wire.replacingOccurrences(of:#","rotate":\#(angle)"#,with:""))
         let noDirection = try write(wire.replacingOccurrences(of:#","hint":"\#(hint)""#,with:""))
-        let wrongAxis = try write(wire.replacingOccurrences(of:hint,with:"vertical"))
-        let flipped = try write(wire.replacingOccurrences(of:hint,with:mirror ? "normal" : "mirror"))
+        let wrongAxis = try write(wire.replacingOccurrences(of:hint,with:"diagonal"))
+        let flipped = try write(wire.replacingOccurrences(of:hint,with:hint == "normal" ? "mirror" : "normal"))
         let wrong = try write(wire.replacingOccurrences(of:"磨砂胶片",with:"两级窗蒙版"))
         check([unsupported,missing,noDirection,wrongAxis,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
               stage.draft == original,"reject unsupported angles/axis, missing required fields, or disagreeing intent/source")
@@ -2027,6 +2028,7 @@ extension StudioChatTests {
         let gotAfter = try read("inspect_mask_stack",witness)
         let edited = (gotAfter["items"] as? [Obj])?.last
         check(edited?["plate_degrees"] as? Int == angle && edited?["plate_mirrored"] as? Bool == mirror &&
+              edited?["plate_mirrored_y"] as? Bool == mirrorY &&
               prior?["opacity"] as? Double == edited?["opacity"] as? Double &&
               edited?["source_display_gate"] as? Bool == false &&
               edited?["source_id"] as? String == prior?["source_id"] as? String,
