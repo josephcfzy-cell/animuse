@@ -545,6 +545,7 @@ enum FilmAgentStory {
 
     static func storyBeats(_ text:String) -> [String] {
         text.replacingOccurrences(of:#"[，,]\s*(?=然后|接着|随后|最后|紧接着)"#,with:"。",options:.regularExpression)
+            .replacingOccurrences(of:#"(?<=[走跑步手])(?=然后|接着|随后|紧接着)"#,with:"。",options:.regularExpression)
             .components(separatedBy:CharacterSet(charactersIn:"。！？!?；;\r\n"))
             .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -698,7 +699,8 @@ enum FilmAgentStory {
                     let shut = (f == first ? before : closed) || (blink && (beat...beat+1).contains(f))
                     let squint = shut ? 0.08 : 1+(strength-1)*amount
                     let ease:Easing = f == last ? .segmentStep : .easeInOut
-                    var dx = ["望向","注视","看向","看着","望着"].contains(where:cue.contains) ? sign*7*amount : 0
+                    let reflection = p.layers[root].anim.scaleX.value(at:time) < 0 ? -1.0 : 1.0
+                    var dx = ["望向","注视","看向","看着","望着"].contains(where:cue.contains) ? sign*reflection*7*amount : 0
                     var dy = gaze*amount
                     // If specified, the named recipient or screen direction
                     // takes precedence over the inferred prop-follow cue.
@@ -710,7 +712,9 @@ enum FilmAgentStory {
                         dx = min(9,max(-9,(prop.anim.x.value(at:time)-(stageX(actor,time) ?? p.layers[root].anim.x.value(at:time)))/32))*amount
                         dy = min(9,max(-9,(prop.anim.y.value(at:time)-486)/24))*amount
                     }
-                    eye.anim.x.setKey(time:time,value:dx,easing:ease)
+                    // dx is in screen coordinates; write it in the authored
+                    // head's coordinates under a potentially mirrored root.
+                    eye.anim.x.setKey(time:time,value:dx*reflection,easing:ease)
                     eye.anim.y.setKey(time:time,value:dy,easing:ease)
                     eye.anim.scaleY.setKey(time:time,value:squint,easing:ease)
                     brow.anim.y.setKey(time:time,value:lift*amount,easing:ease)
@@ -747,6 +751,21 @@ enum FilmAgentStory {
         for i in selected { positions[i] += step }
     }
 
+    private static func walkingDirection(_ phrase:String) -> Int? {
+        let left = ["向左","往左","朝左","从右往左","从右向左","从右到左","右往左","右向左","walk left","walk to the left","run left","run to the left"]
+        let right = ["向右","往右","朝右","从左往右","从左向右","从左到右","左往右","左向右","walk right","walk to the right","run right","run to the right"]
+        let intent = phrase.replacingOccurrences(of:#"(?:向|朝|往)[左右](?:看|望|挥手|招手|横移|摇镜|推镜)"#,with:"",options:.regularExpression)
+        let leftward = left.contains(where:intent.contains)
+        let rightward = right.contains(where:intent.contains)
+        return leftward == rightward ? nil : leftward ? -1 : 1
+    }
+
+    private static func wantsWave(_ phrase:String) -> Bool {
+        let cue = phrase.replacingOccurrences(of:#"(?:不要|不用|不再|不必|并未|没有|不)\s*(?:挥手|招手)|(?:do not|don't|without)\s+(?:wave|waving)"#,
+                                              with:"",options:.regularExpression)
+        return ["挥手","招手","wave","waving"].contains(where:cue.contains)
+    }
+
     private static func paragraphShots(_ brief:String, names:[String]) throws -> [DirectorBoard.Shot]? {
         guard let body = storyBody(brief) else { return nil }
         var beats = storyBeats(body)
@@ -781,7 +800,10 @@ enum FilmAgentStory {
                     subject = actors[1]
                     continue
                 }
-                if phrase.contains("挥手") || phrase.contains("招手") { verb = "挥手" }
+                let walk = ["走","跑","奔","前行","靠近","追","散步","迈步","walk","run"].contains(where:phrase.contains)
+                let wave = wantsWave(phrase)
+                if walk && wave { verb = "前行挥手" }
+                else if wave { verb = "挥手" }
                 else if phrase.contains("点头") { verb = "点头" }
                 else if phrase.contains("摇头") { verb = "摇头" }
                 else if phrase.contains("鞠躬") || phrase.contains("弯腰") { verb = "鞠躬" }
@@ -790,26 +812,30 @@ enum FilmAgentStory {
                 else if phrase.contains("蹲") || phrase.contains("蓄力") { verb = "蓄力" }
                 else if phrase.contains("回头") || phrase.contains("回望") { verb = "回望" }
                 else if phrase.contains("退场") || phrase.contains("离开") { verb = "退场" }
-                else if ["走","跑","奔","前行","靠近","追","散步","迈步"].contains(where:phrase.contains) { verb = "前行" }
+                else if walk { verb = "前行" }
                 else if phrase.contains("开口") { verb = "点头" }
                 else if expressionWords.contains(where:phrase.contains) { verb = "表情" }
                 else { continue }
-                let left = ["向左","往左","朝左"].contains(where:phrase.contains)
-                let right = ["向右","往右","朝右"].contains(where:phrase.contains)
-                let traveling = ["前行","退场","扑跃"].contains(verb)
+                let direction = walkingDirection(phrase)
+                let traveling = DirectorBoard.isWalk(verb) || verb == "扑跃"
+                func combined(_ a:Int) -> String {
+                    if (verb == "挥手" && ["前行","前行挥手"].contains(moves[a])) ||
+                        (verb == "前行" && moves[a] == "挥手") { return "前行挥手" }
+                    return verb
+                }
                 let distance = verb == "扑跃" ? 8 : phrase.contains("跑") ? 24 : 15
-                if traveling && targets.count > 1 && left != right {
+                if traveling && targets.count > 1, let direction {
                     // An explicit direction applies to all named performers,
                     // but never the stationary third actor.
-                    for a in targets { moves[a] = verb }
-                    moveFormation(&positions,actors:targets,displacement:left ? -distance : distance)
+                    for a in targets { moves[a] = combined(a) }
+                    moveFormation(&positions,actors:targets,displacement:direction*distance)
                     continue
                 }
                 for a in targets {
                     if (phrase.contains("开口") || verb == "表情") && moves[a] != "静候" { continue }
-                    moves[a] = verb
+                    moves[a] = combined(a)
                     guard traveling else { continue }
-                    let sign = left ? -1 : right ? 1 : (a == 0 ? 1 : -1) * (verb == "退场" ? -1 : 1)
+                    let sign = direction ?? (a == 0 ? 1 : -1) * (verb == "退场" ? -1 : 1)
                     let lo = a == 0 ? 12 : positions[a-1]+25
                     let hi = a == n-1 ? 88 : positions[a+1]-25
                     positions[a] = min(hi,max(lo,positions[a]+sign*distance))
@@ -829,7 +855,7 @@ enum FilmAgentStory {
             else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "中间角色"
             } else { lens = n == 2 ? "双人" : "推进" }
-            let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : action == "前行" ? 5 : 3
+            let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : DirectorBoard.isWalk(action) ? 5 : 3
             let prop = PropFactory.names.first { prop in
                 guard let label = PropFactory.labels[prop] else { return false }
                 return beat.contains(label)
@@ -960,11 +986,11 @@ enum FilmAgentStory {
         let sources = names.enumerated().map { i, name -> DirectorStage.Source in
             if actorIDs.indices.contains(i) { return .branch(actorIDs[i]) }
             let parts = FilmAgentArt.character(name)
-            return .drawing(i == 0 ? parts : parts.map { $0.lookingLeft() })
+            return .profile(i == 0 ? parts : parts.map { $0.lookingLeft() }, facing:i == 0 ? 1 : -1)
         }
-        let reverse = n == 1 && actorIDs.count == 1 &&
-            ["向左走","往左走","朝左走","从右往左","walk left","walk to the left"].contains(where:s.contains) &&
-            !["向右走","往右走","朝右走","从左往右","walk right","walk to the right"].contains(where:s.contains)
+        let reverse = n == 1 && walkingDirection(s) == -1
+        let walkingMove = n == 1 && wantsWave(s) &&
+            ["走","跑","奔","前行","散步","迈步","walk","run"].contains(where:s.contains) ? "前行挥手" : "前行"
         let end:[Int] = n == 1 ? [reverse ? 14 : 63] : n == 2 ? [37,65] : n == 3 ? [25,50,75] : []
         let near:[Int] = n == 1 ? [reverse ? 26 : 44] : n == 2 ? [30,74] : n == 3 ? [21,50,79] : []
         let leap = ["跳","跃","飞起","jump","leap"].contains(where:s.contains)
@@ -975,12 +1001,12 @@ enum FilmAgentStory {
         } ?? (s.contains("星") ? "star" : nil)
         let lens = n > 1 ? "双人" : "主角"
         let shots:[DirectorBoard.Shot] = [
-            .init(beat:scenic ? "远景初现" : "循光入画", lens:"全景",
-                  moves:Array(repeating:"前行",count:n),end:near,weight:4),
+            .init(beat:scenic ? "远景初现" : walkingMove == "前行挥手" ? "边走边挥手" : "循光入画", lens:"全景",
+                  moves:Array(repeating:walkingMove,count:n),end:near,weight:4),
             .init(beat:scenic ? "缓缓靠近" : "停步，发现微光", lens:scenic ? "推进" : lens,
                   moves:(0..<n).map { $0 == 0 && leap ? "蓄力" : "回望" },end:near,weight:2,prop:prop),
             .init(beat:scenic ? "光影掠过" : leap ? "纵身一跃" : fast ? "追向远方" : "再向前几步",lens:"推进",
-                  moves:(0..<n).map { $0 == 0 && leap ? "扑跃" : "前行" },end:end,weight:fast ? 2 : 4,prop:prop),
+                  moves:(0..<n).map { $0 == 0 && leap ? "扑跃" : walkingMove },end:end,weight:fast ? 2 : 4,prop:prop),
             .init(beat:scenic ? "余韵" : "回身，目送",lens:"拉远",moves:Array(repeating:"回望",count:n),end:end,weight:3)
         ]
         let movie = names.first.map { $0 + " · " + (hasBackdrop ? "相遇" : title) } ?? (hasBackdrop ? "镜里时光" : title)

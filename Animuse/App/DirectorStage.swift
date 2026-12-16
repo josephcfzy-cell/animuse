@@ -3,6 +3,7 @@ import Foundation
 enum DirectorStage {
     enum Source {
         case drawing([DirectorPart])
+        case profile([DirectorPart], facing:Double)
         case branch(UUID)
     }
     struct Rig {
@@ -11,6 +12,8 @@ enum DirectorStage {
         var scale:Double
         var shadow:Int
         var reference:FilmReferenceRig.Motion? = nil
+        var profileFacing:Double? = nil
+        var authoredFacing:Double? { reference?.facing ?? profileFacing }
     }
     static func vector(_ name:String,_ shapes:[VectorShape],_ order:Int) -> Layer {
         let art = VectorArt(shapes:shapes)
@@ -217,7 +220,7 @@ enum DirectorStage {
         let shape = VectorShape(fillHex:"#1B1E27",commands:Shapes.ellipse(center:.zero,rx:212,ry:22),opacity:0.52)
         p.layers.append(vector("投影 · "+name,[shape],-300+index))
         switch source {
-        case .drawing(let parts):
+        case .drawing(let parts), .profile(let parts, _):
             let bounds = VectorArt(shapes:parts.flatMap { $0.art.shapes }).bounds
             guard !bounds.isEmpty,parts.allSatisfy({ !$0.art.isEmpty }) else { throw DirectionFailure("角色缺少有效轮廓。") }
             let root = p.layers.count
@@ -233,7 +236,10 @@ enum DirectorStage {
                 p.layers[root].childIDs.append(layer.id)
                 p.layers.append(layer)
             }
-            return Rig(base:root,joints:joints,scale:1,shadow:shadow)
+            let facing:Double?
+            if case .profile(_,let authored) = source { facing = authored }
+            else { facing = nil }
+            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing)
         case .branch(let id):
             let count = p.layers.count
             let transfer = try LayerTransfer(id,from:original)
@@ -260,8 +266,10 @@ enum DirectorStage {
         }
     }
 
-    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, referenceFacing:Double? = nil) {
+    static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
         let side = actor == 0 ? 1.0 : -1.0
+        let facing = screenFacing ?? rig.authoredFacing ?? side
+        let reflection = facing*(rig.authoredFacing ?? facing)
         let pulse = sin(Double.pi*u)
         // Phase is derived from the eased distance travelled, not just wall
         // time. A short shuffle and a long crossing should not take two identical
@@ -269,10 +277,11 @@ enum DirectorStage {
         let loops = max(1, min(8, Int((abs(travel)/188).rounded())))
         let phase = u*u*(3-2*u)*Double(loops)*2*Double.pi
         let cycle = sin(phase)
-        let legStroke = asin(min(1,max(-1,cycle))) * 2 / Double.pi * travel / (4*Double(loops))
+        let legStroke = asin(min(1,max(-1,cycle))) * 2 / Double.pi * (travel*reflection) / (4*Double(loops))
         let prep = max(0,1-abs(u-0.18)/0.18)
         let hit = max(0,1-abs(u-0.58)/0.32)
-        let run = action == "前行" || action == "退场"
+        let run = DirectorBoard.isWalk(action) && abs(travel) > 1
+        let waving = action == "挥手" || action == "前行挥手"
         let leap = action == "扑跃"
         let evade = action == "闪避"
         let strike = action == "反击"
@@ -283,20 +292,20 @@ enum DirectorStage {
         let shake = action == "摇头" ? gesture * sin(6*Double.pi*u) * 13 : 0
         let handPhase = action == "接住" ? 1-u : u
         let reach = min(1,max(0,min(handPhase/0.19,(0.58-handPhase)/0.29)))
-        let wave = action == "挥手" ? min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
+        let wave = waving ? min(1,gesture*2.5) * (119 + 17*sin(6*Double.pi*u)) :
             ["抛出","接住"].contains(action) ? 91*reach*reach*(3-2*reach) : 0
         let bow = action == "鞠躬" ? gesture * 24 : 0
         let lean = (evade ? -10*pulse : strike ? 11*hit : 0)+3*crouch+bow
         let ground = 869.0 + Double(actor)*11
         let pivot = p.layers[rig.base].pivot
         let bob = run ? -7*abs(cycle) : 0
-        let px = x*19.2 + side*(strike ? 92*hit : 0)
+        let px = x*19.2 + facing*(strike ? 92*hit : 0)
         let sy = rig.scale*(1-0.16*crouch-0.06*hit*(evade ? 1 : 0))
         var a = p.layers[rig.base].anim
         a.x.setKey(time:t,value:px-pivot.x,easing:.linear)
         a.y.setKey(time:t,value:ground-pivot.y-jump+bob,easing:.linear)
-        a.rotation.setKey(time:t,value:side*lean,easing:.linear)
-        a.scaleX.setKey(time:t,value:rig.scale*(1+0.05*crouch),easing:.linear)
+        a.rotation.setKey(time:t,value:facing*lean,easing:.linear)
+        a.scaleX.setKey(time:t,value:reflection*rig.scale*(1+0.05*crouch),easing:.linear)
         a.scaleY.setKey(time:t,value:sy,easing:.linear)
         p.layers[rig.base].anim = a
         p.layers[rig.shadow].anim.x.setKey(time:t,value:px,easing:.linear)
@@ -304,13 +313,12 @@ enum DirectorStage {
         p.layers[rig.shadow].anim.scaleX.setKey(time:t,value:1-jump/430)
         p.layers[rig.shadow].anim.opacity.setKey(time:t,value:1-jump/250)
         if let reference = rig.reference {
-            let facing = referenceFacing ?? reference.facing
-            let drop = reference.pose(u:u,time:t,travel:travel,scale:rig.scale,walking:run && abs(travel) > 1,
-                                      lookBack:action == "回望",in:&p)
+            let drop = reference.pose(u:u,time:t,travel:travel,scale:rig.scale,walking:run,
+                                      lookBack:action == "回望",wave:wave,in:&p)
             // Reflect only pixels already confirmed to be a true profile.
             // Apply uniform scale after the editable limbs; leveling the
             // root keeps the computed ground contacts on the same plane.
-            p.layers[rig.base].anim.scaleX.setKey(time:t,value:rig.scale*facing*reference.facing,easing:.linear)
+            p.layers[rig.base].anim.scaleX.setKey(time:t,value:rig.scale*reflection,easing:.linear)
             p.layers[rig.base].anim.scaleY.setKey(time:t,value:rig.scale,easing:.linear)
             p.layers[rig.base].anim.rotation.setKey(time:t,value:0,easing:.linear)
             p.layers[rig.base].anim.y.setKey(time:t,value:ground-pivot.y-jump+drop*rig.scale,easing:.linear)
@@ -332,7 +340,7 @@ enum DirectorStage {
                 rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6+nod+shake+bow*0.8)
                 if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
-            case "近臂": rotation = side*(run ? -21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
+            case "近臂": rotation = side*(waving ? 9*pulse-wave : run ? -21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
             case "远臂": rotation = side*(run ? 20*cycle : leap ? -25*hit : strike ? -12*hit : 15*pulse)
             case "近腿": rotation = run ? stride : leap ? -30*hit : 0
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
@@ -346,8 +354,8 @@ enum DirectorStage {
             let hinge = p.layers[i].pivot
             let foot = Vec2(bounds.center.x,bounds.maxY)
             let point = hinge + (foot-hinge).rotated(by:rotation*Angle.deg2rad) + Vec2(0,lift)
-            let scaled = Vec2(point.x*rig.scale*(1+0.05*crouch),point.y*sy)
-            lowest = max(lowest,scaled.rotated(by:side*lean*Angle.deg2rad).y)
+            let scaled = Vec2(point.x*reflection*rig.scale*(1+0.05*crouch),point.y*sy)
+            lowest = max(lowest,scaled.rotated(by:facing*lean*Angle.deg2rad).y)
         }
         if lowest.isFinite && jump < 1 {
             let corrected = ground-pivot.y-jump-min(48,max(-18,lowest))
@@ -376,6 +384,14 @@ enum DirectorStage {
             try Task.checkCancellation()
             rigs.append(try install(sources[i],name:board.cast[i].name,index:i,original:original,into:&p))
         }
+        for i in rigs.indices where board.shots.contains(where:{ $0.moves[i] == "前行挥手" }) {
+            let rig = rigs[i]
+            let canWave = rig.reference.map { !$0.arms.isEmpty } ??
+                (rig.joints["近臂"] != nil && rig.joints["近腿"] != nil && rig.joints["远腿"] != nil)
+            guard canWave else {
+                throw DirectionFailure("所选角色缺少可编辑的手臂或双腿，无法边走边挥手。请换一位内置角色，或使用肢体清楚的全身侧面素材。")
+            }
+        }
         let intent = FilmAgentStory.routingBrief(brief).lowercased()
         let paragraph = FilmAgentStory.storyBody(brief) != nil
         let profileRequested = ["侧身","侧面","侧脸","profile","side-on","side view"].contains(where:intent.contains) &&
@@ -383,12 +399,12 @@ enum DirectorStage {
         if profileRequested {
             for (i,source) in sources.enumerated() {
                 guard case .branch(let id) = source, original.layer(id)?.tags.contains(FilmReferenceRig.flat) == true,
-                      board.shots.contains(where:{ ["前行","退场","扑跃","闪避"].contains($0.moves[i]) }) else { continue }
+                      board.shots.contains(where:{ DirectorBoard.isWalk($0.moves[i]) || ["扑跃","闪避"].contains($0.moves[i]) }) else { continue }
                 throw DirectionFailure("这张图未通过单人全身侧面和双脚检查，未生成假侧面走路。请选一张面向侧面且双脚清楚的全身图，或改作背景。")
             }
         }
         var from = rigs.count == 1 ? [34] : rigs.count == 2 ? [19,84] : [16,50,84]
-        var directions = rigs.map { $0.reference?.facing }
+        var directions = rigs.map(\.authoredFacing)
         var transfers = [(shot:Int,layer:Int,sender:Int,receiver:Int)]()
         var held = Set<String>()
         let cuts = board.cuts(seconds)
@@ -396,8 +412,21 @@ enum DirectorStage {
             try Task.checkCancellation()
             let cut = cuts[k]
             p.markers?.append(Marker(time:Double(cut.lowerBound)/24,name:"\(k+1) · \(shot.beat)",colorHex:"#FAB956"))
-            for i in directions.indices where rigs[i].reference != nil && shot.end[i] != from[i] {
-                directions[i] = shot.end[i] > from[i] ? 1 : -1
+            for i in directions.indices where directions[i] != nil && shot.end[i] != from[i] {
+                // Keep the established facing on holds and evasions; a stock
+                // profile should turn only before purposeful travel.
+                let action = shot.moves[i]
+                guard DirectorBoard.isWalk(action) || action == "扑跃" || rigs[i].reference != nil else { continue }
+                let facing:Double = shot.end[i] > from[i] ? 1 : -1
+                if facing != directions[i], k > 0 {
+                    // Mirroring across a cut is a hold, not a tween through
+                    // zero width (including shutter/subframe samples).
+                    let previous = Double(cut.lowerBound-1)/24
+                    var track = p.layers[rigs[i].base].anim.scaleX
+                    track.setKey(time:previous,value:track.value(at:previous),easing:.segmentStep)
+                    p.layers[rigs[i].base].anim.scaleX = track
+                }
+                directions[i] = facing
             }
             if let prop = shot.prop, !held.contains(prop) || shot.moves.contains("抛出") {
                 if held.contains(prop), let previous = transfers.last(where:{ board.shots[$0.shot].prop == prop }),
@@ -428,7 +457,7 @@ enum DirectorStage {
                 }
                 p.layers.append(layer)
             }
-            let isTravel = shot.moves.contains(where:{ $0 == "前行" || $0 == "退场" })
+            let isTravel = shot.moves.contains(where:DirectorBoard.isWalk)
             let gestures = shot.moves.contains { ["挥手","点头","摇头","鞠躬"].contains($0) }
             let steps = min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
@@ -441,7 +470,7 @@ enum DirectorStage {
                     let x = Double(from[i])+Double(shot.end[i]-from[i])*eased
                     positions.append(x)
                     act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(shot.end[i]-from[i])*19.2,
-                        referenceFacing:directions[i])
+                        screenFacing:directions[i])
                 }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0

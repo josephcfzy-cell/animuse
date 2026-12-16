@@ -723,7 +723,7 @@ enum AnimationAgent {
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     Use inspect_bone_pose after smart-bone, parenting or rig changes; compare actual world endpoints and evaluated local rotation rather than authored rotation alone.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
-    Check authored scalar keys with inspect_track. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
+    Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
@@ -755,6 +755,20 @@ enum AnimationAgent {
         private(set) var completed = false
         private(set) var note = ""
 
+        private struct FaceKeyCheck: Hashable {
+            let layer: UUID
+            let channel: LayerProperty
+            let time: Double
+
+            func exists(in project: Project, value: Double) -> Bool {
+                guard let track = project.layer(layer)?.anim[channel], !track.isMuted,
+                      track.modifier == nil else { return false }
+                return track.keys.contains { $0.time == time && $0.value == value }
+            }
+        }
+        private var faceKeys = [FaceKeyCheck:Double]()
+        private var unreadFaceKeys = Set<FaceKeyCheck>()
+
         init(project:Project,goal:String,at:Double,keys:[String] = []) {
             original = project; draft = project; self.goal = goal; self.at = at; self.keys = keys
             plan.title = "动画 Agent"
@@ -784,7 +798,21 @@ enum AnimationAgent {
                 // or oversized reply is not proof and cannot seal a draft.
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
-                observed = true; checkedAfterEdit = true
+                observed = true
+                // For face_key a generic project inspection or unrelated
+                // track cannot prove the authored value. Absolute time and
+                // stable layer identity come from the native write receipt.
+                if call.name == "inspect_track", call.arguments["kind"] as? String == "layer",
+                   let name = call.arguments["target"] as? String,
+                   let layer = StudioActions.exactLayer(name,in:draft),
+                   let raw = output["channel"] as? String, let channel = LayerProperty(rawValue:raw),
+                   let time = output["time"] as? Double, let sample = output["sample"] as? Double {
+                    let key = FaceKeyCheck(layer:layer.id,channel:channel,time:time)
+                    if let value = faceKeys[key], sample == value, key.exists(in:draft,value:value) {
+                        unreadFaceKeys.remove(key)
+                    }
+                }
+                checkedAfterEdit = unreadFaceKeys.isEmpty
             }
             return output
         }
@@ -1352,6 +1380,8 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) })
+                    else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
                     guard observed, checkedAfterEdit, rejectedID == nil, !unresolvedRejection, !report.items.isEmpty,
                           draft != original else { return error("No verified completed edit, or outstanding failure. Inspect/fix or finish blocked.") }
                 }
@@ -1393,17 +1423,54 @@ enum AnimationAgent {
                 rejectedID = id
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
             }
+            var keyReceipt: Object?
+            if id == "face_key" {
+                let action = requested.actions[0]
+                let requestedTime = prepared.report.items[0].endTime
+                guard let layer = StudioActions.exactLayer(action.target,in:result),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                      let channel = StudioProfessional.faceKeyChannel(action.shape),
+                      let storedKey = layer.anim[channel].keys.first(where:{ abs($0.time-requestedTime) <= 1e-8 })
+                else {
+                    rejectedID = id
+                    return error("The authored face track cannot be read back.")
+                }
+                let time = storedKey.time
+                let key = FaceKeyCheck(layer:layer.id,channel:channel,time:time)
+                let value = StudioProfessional.faceKeyValue(action)
+                guard key.exists(in:result,value:value) else {
+                    rejectedID = id
+                    return error("The authored face key cannot be read back.")
+                }
+                // Preserve the permitted exact label/ordinal. UUIDs remain
+                // internal to the check: privacy filtering can reject them as
+                // tool targets even for otherwise discoverable layers.
+                let matching = result.layers.filter { TargetResolver.normalize($0.name) == TargetResolver.normalize(layer.name) }
+                let ordinal = matching.firstIndex { $0.id == layer.id }.map { layer.name + "#" + String($0+1) }
+                guard let address = ([action.target,layer.name]+(ordinal.map { [$0] } ?? [])).first(where:{
+                    AnimationAgent.safeLabel($0,keys:keys) != nil && StudioActions.exactLayer($0,in:result)?.id == layer.id
+                }) else {
+                    rejectedID = id
+                    return error("The authored face track has no inspectable label.")
+                }
+                faceKeys[key] = value
+                unreadFaceKeys.insert(key)
+                keyReceipt = ["kind":"layer","target":address,"channel":channel.rawValue,"time":time,"page":1]
+            }
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
             report.items += prepared.report.items
             report.end = max(report.end,prepared.report.end)
-            return ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
-                    "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
-                    "edits":report.items.count]
+            var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
+                                  "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
+                                  "edits":report.items.count]
+            if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
+            return receipt
         }
 
         func sealed() -> PreparedPlan? {
             guard ended, completed, rejectedID == nil, !unresolvedRejection, checkedAfterEdit, draft != original,
+                  unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
                   !report.items.isEmpty, (try? ProjectFile.validate(draft)) != nil else { return nil }
             return PreparedPlan(scene:plan,report:report,verifiedProject:draft)
         }

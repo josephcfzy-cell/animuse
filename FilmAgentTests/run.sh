@@ -16,6 +16,12 @@ fi
 if [[ -n "${ANIMUSE_FILM_RECOVERY_EXPORT:-}" && -d "$ANIMUSE_FILM_RECOVERY_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_RECOVERY_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_RECOVERY_EXPORT directory." >&2; exit 1
 fi
+if [[ -n "${ANIMUSE_FILM_DIRECTION_EXPORT:-}" ]]; then
+  mkdir -p -- "$ANIMUSE_FILM_DIRECTION_EXPORT"
+  if [[ -n "$(ls -A -- "$ANIMUSE_FILM_DIRECTION_EXPORT")" ]]; then
+    echo "Use a fresh, empty ANIMUSE_FILM_DIRECTION_EXPORT directory." >&2; exit 1
+  fi
+fi
 sw="${SWIFTC:-swiftc}"
 sources=()
 if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi

@@ -80,7 +80,90 @@ enum FilmAgentTests {
         checks += 1
     }
 
+    static func directionalFilmChecks() async throws {
+        let cases:[(String,String,Int,Bool)] = [
+            ("left","做一段 8 秒动画，小狐狸向左走",-1,false),
+            ("right","做一段 8 秒动画，小狐狸向右走",1,false),
+            ("profile","剧情成片：8秒，固定机位小狐狸侧身从右往左走。",-1,false),
+            ("wave","剧情成片：8秒，固定机位小狐狸向左走，挥手。",-1,true),
+            ("conjunction","剧情成片：8秒，固定机位小狐狸向左走并挥手。",-1,true),
+            ("simpleWave","做一段8秒动画，小狐狸向左走并挥手",-1,true),
+            ("sequence","剧情成片：8秒，小狐狸向左走，然后挥手。",-1,false)
+        ]
+        let folder = ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_EXPORT"]
+        var control:[String:[Double]] = [:]
+        for (id,brief,sign,waves) in cases {
+            let raw = "只用本机，"+brief
+            let local = DirectorRequest.requestsLocalOnly(raw)
+            check(local && DirectorRequest.routes(DirectorRequest.withoutLocalPrefix(raw)),"\(id) routes as a local film")
+            FilmFixture.reset()
+            let vm = AppModel()
+            vm.plannerKind = .cloud
+            if let folder, ["left","right","profile","wave"].contains(id) {
+                vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true).appendingPathComponent(id,isDirectory:true)
+            }
+            await vm.runConversationFilm(.init(brief:DirectorRequest.withoutLocalPrefix(raw),localOnly:local),protocolClass:FilmFixture.self)
+            check(vm.commits == 1 && FilmFixture.calls.isEmpty,"\(id) native offline film installed")
+            if vm.outputFolder != nil {
+                check(vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil,"\(id) real reopened film and verified MP4")
+            }
+            let saved = vm.project
+            let p = try ProjectFile.decode(JSONEncoder().encode(saved))
+            check(p == saved && p.duration == 8 && p.fps == 24 && p.audioArrangement?.isPublished(in:p) == true,"\(id) native project and soundtrack survive reopening")
+            let body = p.layers.first{$0.name == "小狐狸"}!
+            let head = p.layers.first{$0.name == "小狐狸 · 头"}!
+            let leg = p.layers.first{$0.name == "小狐狸 · 近腿"}!
+            let farLeg = p.layers.first{$0.name == "小狐狸 · 远腿"}!
+            let arm = p.layers.first{$0.name == "小狐狸 · 近臂"}!
+            var x:[Double] = []
+            var both = 0, active = 0, waveOnHold = 0
+            let last = 191
+            for frame in 0...last {
+                let t = Double(frame)/24
+                let pose = Pose(project:p,time:t)
+                let base = pose.layerTransform[body.id]!.apply(body.pivot).x
+                x.append(base)
+                let wave = abs(arm.anim.rotation.value(at:t)) > 45
+                if frame > 0 && abs(base-x[frame-1]) > 0.25 {
+                    active += 1
+                    let h = pose.layerTransform[head.id]!
+                    let nose = h.apply(Vec2(142,-359)).x, eye = h.apply(Vec2(57,-389)).x
+                    check(Double(sign)*(base-x[frame-1]) > 0 && Double(sign)*(nose-eye) > 65,
+                          "\(id) direction and rendered head transform at frame \(frame)")
+                    let heelMotion = max(abs(leg.anim.rotation.value(at:t)),abs(farLeg.anim.rotation.value(at:t)))
+                    let lift = min(leg.anim.y.value(at:t),farLeg.anim.y.value(at:t))
+                    if heelMotion > 3 && lift < -1 && wave { both += 1 }
+                } else if wave { waveOnHold += 1 }
+            }
+            check(active > 35 && Double(sign)*(x[last]-x[0]) > 250,"\(id) actual displacement")
+            check(waves ? both > 10 : both == 0,"\(id) simultaneous gait, lift and gesture only if requested")
+            if id == "sequence" { check(waveOnHold > 12,"explicit sequence still stops before waving") }
+            control[id] = x
+        }
+        check(abs(control["left"]!.last!-268.8) < 0.001 &&
+              abs(control["right"]!.last!-1209.6) < 0.001,"ordinary left and right hit signed endpoints; preserve existing right composition")
+
+        let reversal = "剧情成片：8秒，固定机位小狐狸向左走。固定机位小狐狸向右走。固定机位小狐狸向左走。"
+        let script = try FilmAgentStory.local(reversal,actorIDs:[],hasBackdrop:false)
+        let p = try DirectorStage.compile(script.board,brief:reversal,seconds:8,sources:script.sources,original:Project())
+        let track = p.layers.first{$0.name == "小狐狸"}!.anim.scaleX
+        for cut in script.board.cuts(8).dropFirst() {
+            let after = Double(cut.lowerBound)/24
+            let before = after-1/24
+            let middle = after-1/48
+            check(abs(track.value(at:middle)) > 0.9 &&
+                  track.value(at:middle) == track.value(at:before) &&
+                  track.value(at:before)*track.value(at:after) < 0,"direction cut holds silhouette between frames")
+        }
+        print("Film direction · 7 offline stories, signed screen nose, simultaneous gait/wave, independent cuts and reopened audio")
+    }
+
     static func main() async throws {
+        try await directionalFilmChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_ONLY"] == "1" {
+            print("PASS Film direction: \(checks) assertions")
+            return
+        }
         await directorWireChecks()
         do {
             var audit = try FilmDeliveryAudit(duration:1)
@@ -169,8 +252,8 @@ enum FilmAgentTests {
         check(formation.shots[2].lens == "双人","shared action stays in shared shot")
         let trioStory = "剧情成片：小狐狸挥手。小兔点头。小猫朝左走。小狐狸和小兔朝右走。小猫鞠躬。"
         let trio = try FilmAgentStory.local(trioStory,actorIDs:[],hasBackdrop:false).board
-        let prior = trio.shots[2].end, shifted = trio.shots[3].end
-        check(shifted[2] == prior[2] && shifted[0]-prior[0] == shifted[1]-prior[1] &&
+        let priorFormation = trio.shots[2].end, shifted = trio.shots[3].end
+        check(shifted[2] == priorFormation[2] && shifted[0]-priorFormation[0] == shifted[1]-priorFormation[1] &&
               shifted[2]-shifted[1] >= 25 && trio.shots[3].lens == "全景",
               "formation respects stationary actor and ensemble framing")
         do {

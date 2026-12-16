@@ -66,6 +66,50 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testChatWalksLeftWhileWaving() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        vm.plannerKind = .builtin
+        let prior = try XCTUnwrap(vm.docID)
+        defer {
+            vm.pause()
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        await vm.sendChat("只用本机，剧情成片：8秒，固定机位小狐狸向左走，挥手。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure)
+        let result = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(result,prior)
+        let saved = try ProjectStore.library.open(id:result).0
+        XCTAssertEqual(saved,vm.project)
+        let root = try XCTUnwrap(saved.layers.first{$0.name == "小狐狸"})
+        let head = try XCTUnwrap(saved.layers.first{$0.name == "小狐狸 · 头"})
+        let leg = try XCTUnwrap(saved.layers.first{$0.name == "小狐狸 · 近腿"})
+        let arm = try XCTUnwrap(saved.layers.first{$0.name == "小狐狸 · 近臂"})
+        XCTAssertLessThan(root.anim.x.value(at:7)-root.anim.x.value(at:0),-250)
+        let mask = (1..<192).filter { frame in
+            let t = Double(frame)/24
+            return root.anim.x.value(at:t) < root.anim.x.value(at:t-1/24)-0.25 &&
+                abs(leg.anim.rotation.value(at:t)) > 3 && abs(arm.anim.rotation.value(at:t)) > 45
+        }
+        XCTAssertGreaterThan(mask.count,10)
+        let t = Double(try XCTUnwrap(mask.first))/24
+        let pose = Pose(project:saved,time:t)
+        let transform = try XCTUnwrap(pose.layerTransform[head.id])
+        XCTAssertLessThan(transform.apply(Vec2(142,-359)).x,transform.apply(Vec2(57,-389)).x)
+        let film = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let audio = try await film.loadTracks(withMediaType:.audio)
+        XCTAssertEqual(audio.count,1)
+        let generator = AVAssetImageGenerator(asset:film)
+        let frame = try await generator.image(at:CMTime(seconds:t,preferredTimescale:24)).image
+        XCTAssertEqual(frame.width,1920)
+        XCTAssertEqual(frame.height,1080)
+    }
+
+    @MainActor
     func testCancelAtFirstRealPreviewPreservesOriginal() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

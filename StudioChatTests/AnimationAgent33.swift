@@ -12,6 +12,7 @@ private final class Agent33Transport: URLProtocol {
     static let key = "fixture-agent-credential-never-body"
     static let goal = "在画布坐标64,48放一个静止的黄色星星道具"
     static let steps = ["inspect_project","describe_tool","apply_edit","inspect_project","finish_task"]
+    enum FaceReadCase { case correct, unrelated }
     struct State {
         var index = 0
         var errors = [String]()
@@ -20,6 +21,14 @@ private final class Agent33Transport: URLProtocol {
         var expectedFacts = [String]()
         var expectedGoal = Agent33Transport.goal
         var excluded = [String]()
+        var face: FaceReadCase?
+        var steps: [String] {
+            switch face {
+            case .correct: return ["inspect_project","describe_tool","apply_edit","inspect_track","finish_task"]
+            case .unrelated: return ["inspect_project","describe_tool","apply_edit","inspect_master_timeline","finish_task","finish_task"]
+            case nil: return Agent33Transport.steps
+            }
+        }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -49,8 +58,8 @@ private final class Agent33Transport: URLProtocol {
 
     enum Wrong:Error { case route, request, authorization, system, goal, schema, history, receipt }
     @MainActor func fixture(at step:Int) throws -> (HTTPURLResponse,Data,[Object]) {
-        guard let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
-              Self.steps.indices.contains(step) else { throw Wrong.route }
+        guard let state = Self.state, let url = request.url, url.host == "example.invalid", request.httpMethod == "POST",
+              state.steps.indices.contains(step) else { throw Wrong.route }
         let wire:StudioDispatch.Wire
         switch url.path {
         case "/v1/chat/completions": wire = .completions
@@ -69,7 +78,7 @@ private final class Agent33Transport: URLProtocol {
         let system = wire == .completions ? messages.first?["content"] as? String
             : envelope[wire == .messages ? "system" : "instructions"] as? String
         guard system == AnimuseTaskManual.cloud + AnimationAgent.instructions else { throw Wrong.system }
-        guard let state = Self.state,messages.count == offset + step*2,
+        guard messages.count == offset + step*2,
               let user = messages[offset-1]["content"] as? String,
               wire != .responses || envelope["store"] as? Bool == false else { throw Wrong.goal }
         if state.expectedFacts.isEmpty {
@@ -88,7 +97,7 @@ private final class Agent33Transport: URLProtocol {
         var history = [Object]()
         for i in 0..<step {
             let call = messages[offset+i*2], result = messages[offset+i*2+1]
-            let id = "agent-fixture-\(i)", name = Self.steps[i]
+            let id = "agent-fixture-\(i)", name = state.steps[i]
             let output:String?
             switch wire {
             case .responses:
@@ -107,27 +116,48 @@ private final class Agent33Transport: URLProtocol {
                       result["tool_call_id"] as? String == id else { throw Wrong.history }
                 output = result["content"] as? String
             }
-            guard let output,let parsed = try JSONSerialization.jsonObject(with:Data(output.utf8)) as? Object,
-                  parsed["ok"] as? Bool == true else { throw Wrong.receipt }
-            switch i {
-            case 0: guard parsed["layers"] as? Int == 0 else { throw Wrong.receipt }
-            case 1: guard parsed["id"] as? String == "prop",parsed["pages"] as? Int == 1 else { throw Wrong.receipt }
-            case 2: guard parsed["tool"] as? String == "prop",parsed["layers"] as? Int == 1,
+            guard let output,let parsed = try JSONSerialization.jsonObject(with:Data(output.utf8)) as? Object
+            else { throw Wrong.receipt }
+            if state.face == .unrelated && i == 4 {
+                guard parsed["ok"] as? Bool == false else { throw Wrong.receipt }
+                history.append(parsed)
+                continue
+            }
+            guard parsed["ok"] as? Bool == true else { throw Wrong.receipt }
+            switch (state.face,i) {
+            case (.some,0): guard parsed["layers"] as? Int == 1 else { throw Wrong.receipt }
+            case (.some,1): guard parsed["id"] as? String == "face_key" else { throw Wrong.receipt }
+            case (.some,2): guard parsed["tool"] as? String == "face_key",parsed["verify_with_inspect_track"] is Object else { throw Wrong.receipt }
+            case (.correct,3): guard parsed["sample"] as? Double == 0.08 else { throw Wrong.receipt }
+            case (.unrelated,3): guard parsed["total"] as? Int == 0 else { throw Wrong.receipt }
+            case (nil,0): guard parsed["layers"] as? Int == 0 else { throw Wrong.receipt }
+            case (nil,1): guard parsed["id"] as? String == "prop",parsed["pages"] as? Int == 1 else { throw Wrong.receipt }
+            case (nil,2): guard parsed["tool"] as? String == "prop",parsed["layers"] as? Int == 1,
                           parsed["edits"] as? Int == 1 else { throw Wrong.receipt }
-            case 3: guard parsed["layers"] as? Int == 1,parsed["edits"] as? Int == 1 else { throw Wrong.receipt }
+            case (nil,3): guard parsed["layers"] as? Int == 1,parsed["edits"] as? Int == 1 else { throw Wrong.receipt }
             default: throw Wrong.history
             }
             history.append(parsed)
         }
 
-        let name = Self.steps[step], id = "agent-fixture-\(step)"
+        let name = state.steps[step], id = "agent-fixture-\(step)"
         let args: Object
-        switch step {
-        case 0,3: args = ["kind":"scene","page":1]
-        case 1: args = ["id":"prop","page":1]
-        case 2:
+        switch (state.face,step) {
+        case (.some,0): args = ["kind":"scene","page":1]
+        case (.some,1): args = ["id":"face_key","page":1]
+        case (.some,2):
+            args = ["action_json": #"{"preset":"face_key","target":"兔子眼睛","start":0.25,"shape":"openness","value":0.08}"#]
+        case (.correct,3):
+            guard let readback = history.last?["verify_with_inspect_track"] as? Object else { throw Wrong.receipt }
+            args = readback
+        case (.unrelated,3): args = ["page":1]
+        case (.some,4): args = ["outcome":"complete","note":"已验收"]
+        case (.unrelated,5): args = ["outcome":"blocked","note":"未核验修改的眼睛轨道"]
+        case (nil,0),(nil,3): args = ["kind":"scene","page":1]
+        case (nil,1): args = ["id":"prop","page":1]
+        case (nil,2):
             args = ["action_json": ##"{"preset":"prop","shape":"star","text":"黄色星星","x":64,"y":48,"size":30,"color":"#FFDD11","hint":"static"}"##]
-        case 4: args = ["outcome":"complete","note":"已核实星星原生图层"]
+        case (nil,4): args = ["outcome":"complete","note":"已核实星星原生图层"]
         default: throw Wrong.history
         }
         let text = String(decoding:try JSONSerialization.data(withJSONObject:args),as:UTF8.self)
@@ -153,21 +183,37 @@ extension StudioChatTests {
         var eyes = DirectorStage.vector("小兔 · 眼神",[VectorShape(fillHex:"#102030",commands:Shapes.circle(center:Vec2(70,70),r:10))],1)
         eyes.tags = ["film-eyes"]
         eyes.anim.scaleY.setKey(time:0.25,value:1,easing:.segmentStep)
-        p.layers = [eyes]
-        var session = AnimationAgent.Stage(project:p,goal:"把小兔 · 眼神在0.25秒闭合",at:0)
+        var otherEyes = eyes
+        otherEyes.id = UUID(); otherEyes.name = "小狐狸 · 眼神"
+        otherEyes.anim.scaleY.setKey(time:0.25,value:0.08)
+        p.layers = [eyes,otherEyes]
+        var session = AnimationAgent.Stage(project:p,goal:"把小兔 · 眼神在0.25秒闭合",at:0.125)
         _ = session.read(try StudioToolCall(id:"inspect",name:"inspect_master_timeline",arguments:["page":1]))
         _ = session.read(try StudioToolCall(id:"discover",name:"describe_tool",arguments:["id":"face_key","page":1]))
-        let json = #"{"preset":"face_key","target":"小兔 · 眼神","start":0.25,"shape":"openness","value":0.08}"#
+        let json = #"{"preset":"face_key","target":"小兔 · 眼神","start":0.125,"shape":"openness","value":0.08}"#
         let call = try StudioToolCall(id:"pose",name:"apply_edit",arguments:["action_json":json])
         guard let requested = session.prepare(call), let action = requested.actions.first else { check(false,"face_key discovery/prepare"); return }
-        let prepared = PreparedPlan(requested,project:session.draft,at:0)
+        let prepared = PreparedPlan(requested,project:session.draft,at:0.125)
         let accepted = session.receive(prepared,requested:requested)
         check(accepted["ok"] as? Bool == true && !session.checkedAfterEdit,"staged native edit requires a fresh read")
+        guard let verifyArgs = accepted["verify_with_inspect_track"] as? [String:Any] else {
+            check(false,"face receipt declares exact required readback"); return
+        }
+        check(verifyArgs["target"] as? String == eyes.name && verifyArgs["channel"] as? String == "scaleY" &&
+              verifyArgs["time"] as? Double == 0.25,"face receipt returns exact layer and absolute authored time")
         let finish = try StudioToolCall(id:"finish",name:"finish_task",arguments:["outcome":"complete","note":"checked eye track"])
         check(session.read(finish)["ok"] as? Bool == false && !session.ended,"cannot finish without a post-edit inspection")
         let invalid = try StudioToolCall(id:"bad",name:"inspect_track",arguments:["kind":"layer","target":eyes.name,"channel":"scaleY","time":0.25,"page":99])
         check(session.read(invalid)["ok"] as? Bool == false && !session.checkedAfterEdit,"failed inspection does not verify")
-        let verified = try StudioToolCall(id:"verify",name:"inspect_track",arguments:["kind":"layer","target":eyes.name,"channel":"scaleY","time":0.25,"page":1])
+        let irrelevant = try StudioToolCall(id:"other-read",name:"inspect_master_timeline",arguments:["page":1])
+        check(session.read(irrelevant)["ok"] as? Bool == true && !session.checkedAfterEdit,"unrelated master read cannot verify expression edit")
+        for (i,target,channel,time) in [(0,otherEyes.name,"scaleY",0.25),(1,eyes.name,"x",0.25),(2,eyes.name,"scaleY",0.5)] {
+            let wrong = try StudioToolCall(id:"wrong-\(i)",name:"inspect_track",arguments:["kind":"layer","target":target,"channel":channel,"time":time,"page":1])
+            check(session.read(wrong)["ok"] as? Bool == true && !session.checkedAfterEdit,
+                  "successful read of a different target/channel/time cannot verify the key")
+        }
+        check(session.read(finish)["ok"] as? Bool == false && !session.ended,"irrelevant successful reads cannot finish")
+        let verified = try StudioToolCall(id:"verify",name:"inspect_track",arguments:verifyArgs)
         check(session.read(verified)["sample"] as? Double == 0.08 && session.checkedAfterEdit,"specialized track read verifies the staged edit")
         check(session.read(finish)["ok"] as? Bool == true && session.sealed() != nil,"verified edit seals for review, not direct mutation")
         check(p.layers[0].anim.scaleY.value(at:0.25) == 1,"source remains unchanged before review")
@@ -589,6 +635,32 @@ extension StudioChatTests {
             await vm.sendChat(request)
             check(Agent33Transport.state?.index == 5 && Agent33Transport.state?.errors.isEmpty == true &&
                   vm.project.layers.count == 1,"new cloud destination does not inherit old facts")
+        }
+
+        for wire in [StudioDispatch.Wire.completions,.messages,.responses] {
+            for mode in [Agent33Transport.FaceReadCase.correct,.unrelated] {
+                let vm = configured(wire)
+                var eyes = DirectorStage.vector("兔子眼睛",[VectorShape(fillHex:"#102030",commands:Shapes.circle(center:Vec2(70,70),r:10))],1)
+                eyes.tags = ["film-eyes"]
+                var project = baseline
+                project.layers = [eyes]
+                vm.project = project
+                let goal = "把兔子眼睛在0.25秒闭合成比例0.08"
+                Agent33Transport.state = .init(expectedGoal:goal,face:mode)
+                await vm.sendChat("Agent：" + goal)
+                let state = Agent33Transport.state
+                check(state?.index == (mode == .correct ? 5 : 6) && state?.errors.isEmpty == true,
+                      "\(wire) precise face verification wire: \(state?.errors ?? []) \(vm.chatMessages.map(\.text))")
+                if mode == .correct {
+                    let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+                    check(reopened.layer(eyes.id)?.anim.scaleY.value(at:0.25) == 0.08 && vm.history.canUndo,
+                          "\(wire) exact key read commits and reopens")
+                    vm.undo()
+                } else {
+                    check(!vm.history.canUndo,"\(wire) unrelated successful read never creates undo")
+                }
+                check(vm.project == project,"\(wire) failed verification rolls back or undo restores source")
+            }
         }
 
         let drawer = configured()

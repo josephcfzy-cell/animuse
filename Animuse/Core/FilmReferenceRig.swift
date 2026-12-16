@@ -260,7 +260,7 @@ enum FilmReferenceRig {
         /// During the middle of each gait, stance targets cancel actual eased
         /// travel, not just a timer. Plant each measured sole at stage height.
         /// Return the necessary pelvis drop in unscaled source coordinates.
-        func pose(u:Double,time:Double,travel:Double,scale:Double,walking:Bool,lookBack:Bool,in p:inout Project) -> Double {
+        func pose(u:Double,time:Double,travel:Double,scale:Double,walking:Bool,lookBack:Bool,wave:Double = 0,in p:inout Project) -> Double {
             let distance = walking ? abs(travel)/scale : 0
             let strideLimit = max(8,(legs.map { $0.hip.distance(to:$0.knee)+$0.knee.distance(to:$0.ankle) }.min() ?? height)*0.65)
             let loops = max(1,Int(ceil(distance/strideLimit)))
@@ -299,8 +299,13 @@ enum FilmReferenceRig {
             let arc = distance > 1 ? sin(cycle*2 * .pi)*env : 0
             for (i,arm) in arms.enumerated() {
                 let side = i == 0 ? 1.0 : -1.0
-                set(arm.upper,-side*facing*15*arc)
-                set(arm.lower,side*facing*(5*arc+3*abs(arc)))
+                if i == 0 && wave > 0 {
+                    set(arm.upper,-facing*wave)
+                    set(arm.lower,-facing*min(35,wave*0.3))
+                } else {
+                    set(arm.upper,-side*facing*15*arc)
+                    set(arm.lower,side*facing*(5*arc+3*abs(arc)))
+                }
             }
             if let head { set(head,facing*(lookBack ? -8*sin(.pi*u) : 2*arc)) }
             return dip

@@ -247,6 +247,21 @@ enum StudioProfessional {
         }
     }
 
+    /// Shared with the Agent's authored-track verification.
+    static func faceKeyChannel(_ shape: String) -> LayerProperty? {
+        switch shape {
+        case "openness": return .scaleY
+        case "lookX": return .x
+        case "lookY", "lift": return .y
+        case "tilt": return .rotation
+        default: return nil
+        }
+    }
+
+    static func faceKeyValue(_ action: ActionSpec) -> Double {
+        action.shape == "lift" ? -action.value : action.value
+    }
+
     static func apply(_ a: ActionSpec, at t: Double, in p: inout Project) -> (end: Double, status: String) {
         if StudioSuite.edits.contains(a.preset) { return StudioSuite.apply(a, at:t, in:&p) }
         guard valid(a), t.isFinite, t >= 0, t <= p.duration else { return (t,"bad studio range") }
@@ -336,18 +351,12 @@ enum StudioProfessional {
                       !staged.linkedSceneList.contains(where:{ $0.layers.values.contains(l.id) }),
                       l.kind == .vector, l.tags.contains(brow ? "film-brow" : "film-eyes"),
                       let index = staged.layers.firstIndex(where:{ $0.id == l.id }) else { return (t,"bad face target") }
-                let path:WritableKeyPath<LayerAnimation,Track>
-                switch a.shape {
-                case "openness": path = \.scaleY
-                case "lookX": path = \.x
-                case "tilt": path = \.rotation
-                default: path = \.y
-                }
-                var track = l.anim[keyPath:path]
+                guard let channel = faceKeyChannel(a.shape) else { return (t,"bad face channel") }
+                var track = l.anim[channel]
                 guard !track.isMuted, track.modifier == nil, !track.isDiscrete else { return (t,"bad face channel") }
                 let ease = track.keys.first(where:{ abs($0.time-t) < 1e-8 })?.easing ?? .easeInOut
-                track.setKey(time:t,value:a.shape == "lift" ? -a.value : a.value,easing:ease)
-                staged.layers[index].anim[keyPath:path] = track
+                track.setKey(time:t,value:faceKeyValue(a),easing:ease)
+                staged.layers[index].anim[channel] = track
             case "face_demo":
                 let n = try FacePerformance.demo(in: &staged, start: t, name: a.target)
                 guard n > 0 else { return (t, "bad face demo") }
