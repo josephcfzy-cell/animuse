@@ -839,6 +839,7 @@ enum AnimationAgent {
     static let schemas: [Object] = [
         schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
+        schema("inspect_camera_motion","Measure evaluated camera center and zoom over 3–120 consecutive existing frames. Exact project clock; pan in stage units and log2 zoom in stops. Returns sampled distance, peak speed and acceleration with absolute end frames. No pixel or 3D optical verification, and no edit authorization.",["first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_frame_address","Resolve a zero-based project frame to exact native seconds and SMPTE timecode. Does not move the playhead or verify an edit.",
                ["frame":["type":"integer"]]),
         schema("inspect_moho_exchange","Read the current staged document's native Moho exchange preflight by page (1-based): omitted, approximation and limit finding codes and counts. No files, names or source fingerprints. Does not prove compatibility with desktop Moho or verify an edit.",
@@ -978,6 +979,7 @@ enum AnimationAgent {
     Before proposing a delivery, use preflight_delivery with the discovered output ID and exact path-free recipe. Use the native resolved frame range, codec and color settings; a successful preflight does not render or authorize delivery, and cannot verify an edit. If blocked, do not claim an output exists.
     Use inspect_geometry before editing numbered shapes, anchors or handles, and after an edit at its actual absolute clip time. Shape -2 lists the existing geometry keys; -1 lists shapes, then request a particular shape to read actual local coordinates. The sample is authored local geometry, not the final skinned or projected image. Distinguish the command index from the point list index. Project inspection returns IDs alongside names for duplicate-name disambiguation. Never use the redacted labels as targets.
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
+    Use inspect_camera_motion to diagnose abrupt pans and zooms across exact consecutive frames before and after camera adjustments. Compare the numeric peaks at matching frame windows; camera-center and logarithmic zoom rates are not screen-space or 3D optical motion. This diagnostic cannot seal an edit; verify the actual authored camera track or scene separately.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
     For ink_edge, inspect_ink at the current clip time on the exact layer, shape and command page before editing. Afterward, read the requested command's stored hidden_edge using the receipt. A different command, shape, layer or page does not verify the edit.
@@ -1801,7 +1803,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
+                if ["inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -2448,6 +2450,40 @@ enum AnimationAgent {
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
+            case "inspect_camera_motion":
+                let clock = draft.frameClock
+                guard Set(a.keys) == ["first_frame","count"],
+                      let total = clock.count(seconds:draft.duration), total >= 3,
+                      let first = number(a["first_frame"],0...(total-1)),
+                      let count = number(a["count"],3...120), count <= total-first else {
+                    return error("Specify 3–120 existing consecutive project frames.")
+                }
+                var centers = [[Double]?](), stops = [[Double]?](), zooms = [Double]()
+                var multiplaneFrames = 0
+                for frame in first..<(first+count) {
+                    let pose = Pose(project:draft,time:clock.seconds(frame))
+                    let camera = pose.camera
+                    guard [camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),
+                          camera.zoom > 0 else { return error("Evaluated camera motion is unavailable.") }
+                    let stop = log2(camera.zoom)
+                    guard stop.isFinite else { return error("Evaluated camera zoom is unavailable.") }
+                    centers.append([camera.center.x,camera.center.y])
+                    stops.append([stop,0]); zooms.append(camera.zoom)
+                    if pose.depthPlanes != nil { multiplaneFrames += 1 }
+                }
+                guard let pan = AnimationAgent.motionMetrics(centers,rate:clock.rate,firstFrame:first),
+                      let zoom = AnimationAgent.motionMetrics(stops,rate:clock.rate,firstFrame:first),
+                      let firstCenter = centers.first ?? nil, let lastCenter = centers.last ?? nil,
+                      let firstZoom = zooms.first, let lastZoom = zooms.last,
+                      let minZoom = zooms.min(), let maxZoom = zooms.max() else {
+                    return error("Camera motion metrics are unavailable.")
+                }
+                return ["ok":true,"first_frame":first,"count":count,
+                        "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                        "first_center":firstCenter,"last_center":lastCenter,
+                        "first_zoom":firstZoom,"last_zoom":lastZoom,"min_zoom":minZoom,"max_zoom":maxZoom,
+                        "pan":pan,"zoom_stops":zoom,"multiplane_frames":multiplaneFrames,
+                        "scope":"evaluated_camera_center_and_log2_zoom_only","pixel_verified":false]
             case "inspect_frame_address":
                 let clock = draft.frameClock
                 guard Set(a.keys) == ["frame"],

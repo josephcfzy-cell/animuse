@@ -721,6 +721,42 @@ extension StudioChatTests {
                   clockReceipt["last_timecode"] as? String == clockProject.frameClock.timecode(119),
                   "Agent scene inspection preserves exact rational clock")
         }
+        do {
+            var cameraProject = Project(name:"Camera motion audit")
+            try cameraProject.setFrameRate(numerator:24_000,denominator:1001)
+            let clock = cameraProject.frameClock
+            cameraProject.duration = clock.seconds(12)
+            cameraProject.camera.x.setKey(time:0,value:100)
+            cameraProject.camera.x.setKey(time:clock.seconds(11),value:240)
+            cameraProject.camera.y.setKey(time:0,value:90)
+            cameraProject.camera.zoom.setKey(time:0,value:1)
+            cameraProject.camera.zoom.setKey(time:clock.seconds(11),value:2)
+            var cameraStage = AnimationAgent.Stage(project:cameraProject,goal:"检查镜头运动",at:0)
+            let request = try call("inspect_camera_motion",["first_frame":2,"count":10])
+            let receipt = cameraStage.read(request)
+            _ = try StudioToolSession.Exchange(call:request,output:receipt)
+            let poses = (2..<12).map { Pose(project:cameraProject,time:clock.seconds($0)).camera }
+            let expectedPan = AnimationAgent.motionMetrics(poses.map { [$0.center.x,$0.center.y] },rate:clock.rate,firstFrame:2)
+            let expectedZoom = AnimationAgent.motionMetrics(poses.map { [log2($0.zoom),0] },rate:clock.rate,firstFrame:2)
+            check(receipt["ok"] as? Bool == true && receipt["fps_denominator"] as? Int == 1001 &&
+                  receipt["first_center"] as? [Double] == [poses[0].center.x,poses[0].center.y] &&
+                  receipt["last_zoom"] as? Double == poses[9].zoom &&
+                  (receipt["pan"] as? [String:Any])?["max_speed"] as? Double == expectedPan?["max_speed"] as? Double &&
+                  (receipt["zoom_stops"] as? [String:Any])?["max_acceleration"] as? Double == expectedZoom?["max_acceleration"] as? Double,
+                  "camera scan measures native evaluated poses using the exact rational clock")
+            check(!cameraStage.observed && !cameraStage.checkedAfterEdit && cameraStage.draft == cameraProject,
+                  "camera diagnostic cannot verify a staged edit or mutate the document")
+            for args:[String:Any] in [["first_frame":true,"count":3],["first_frame":0,"count":2],
+                                      ["first_frame":10,"count":3],["first_frame":0,"count":121],
+                                      ["first_frame":0,"count":3,"path":"private.mov"]] {
+                check(cameraStage.read(try call("inspect_camera_motion",args))["ok"] as? Bool == false,
+                      "camera scan rejects invalid range or external input")
+            }
+            var cameraAudit = AnimationAgent.Stage(project:cameraProject,goal:"只读检查：镜头运动",at:0)
+            check(AnimationAgent.inspectionNames.contains("inspect_camera_motion") &&
+                  cameraAudit.read(request)["ok"] as? Bool == true &&
+                  cameraAudit.draft == cameraProject,"camera scan available in read-only audit")
+        }
         let metrics = AnimationAgent.motionMetrics([[0,0],[1,0],[3,0]],rate:2)
         check(metrics?["distance"] as? Double == 3 && metrics?["max_speed"] as? Double == 4 &&
               metrics?["max_acceleration"] as? Double == 4,"native motion finite differences")
