@@ -4,6 +4,8 @@ import Foundation
 #endif
 #if !ANIMUSE_FILM_HOST
 import CoreGraphics
+import CoreImage
+import CoreVideo
 #endif
 
 /// A single, ephemeral question. The response channel cannot be decoded from a
@@ -683,20 +685,23 @@ extension AppModel {
                   values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? 0) > 0 else {
                 throw DirectionFailure("未收到完整视频文件。")
             }
-            update("核对逐帧时钟、镜头解码与音轨",0.99)
+            update("正在逐帧复核视频和音轨",0.99)
             let pictureFindings = try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts)
             try Task.checkCancellation()
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket,
                   exportResult == url else { throw CancellationError() }
             filmAgent.outputURL = url
             let reviewShots = Set(pictureFindings.map(\.shot)).count
-            let pictureNote = pictureFindings.isEmpty ? "镜头抽样未发现规定的近单色或静止信号。" :
-                "镜头抽样有 \(reviewShots) 镜、\(pictureFindings.count) 处待复核（可能是有意停格、淡入淡出等）。"
-            filmAgent.steps.append(contentsOf:pictureFindings.map(\.label))
+            let pictureNote = pictureFindings.isEmpty ? "逐帧低分辨率检查未发现镜头内部近单色异常，静止抽样也未见异常。" :
+                "成片检出 \(reviewShots) 镜、\(pictureFindings.count) 条待复核提示（可能是有意停格、淡入淡出等）。"
+            let shownFindings = pictureFindings.prefix(16).map(\.label)
+            let remainingFindings = pictureFindings.count - shownFindings.count
+            let findingLabels = shownFindings + (remainingFindings > 0 ? ["另有 \(remainingFindings) 条同类提示未展开。"] : [])
+            filmAgent.steps.append(contentsOf:findingLabels)
             update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound) · \(pictureNote)")
             assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(pictureNote)" +
-                (pictureFindings.isEmpty ? "" : "\n" + pictureFindings.map(\.label).joined(separator:"\n")))
-            trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐镜解码抽查 · 音轨=\(options.includeAudio)")
+                (findingLabels.isEmpty ? "" : "\n" + findingLabels.joined(separator:"\n")))
+            trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐帧近单色复核与静止抽样 · 音轨=\(options.includeAudio)")
         } catch {
             guard documentEpoch == (committed ?? start) else {
                 filmAgent = FilmAgentState()
@@ -891,13 +896,15 @@ struct FilmDeliveryAudit {
         time.isFinite && abs(time-Double(frame)/24) <= 0.001
     }
 
-    mutating func record(_ timestamp:Double) throws {
+    @discardableResult
+    mutating func record(_ timestamp:Double) throws -> Int {
         guard timestamp.isFinite, timestamp >= -0.001,
               timestamp <= Double(frameCount)/24,
               let frame = Int(exactly:(timestamp*24).rounded()),
               (0..<frameCount).contains(frame),
               Self.matches(timestamp,frame:frame) else { throw Problem.timestamp }
         guard seen.insert(frame).inserted else { throw Problem.duplicate(frame) }
+        return frame
     }
 
     func finish() throws {
@@ -930,9 +937,8 @@ struct FilmDeliveryAudit {
     }
 }
 
-/// Bounded analysis of the same independently decoded shot samples used by
-/// delivery validation. Findings are review candidates, never artistic
-/// judgements. Do not infer full-shot coverage from sparse image samples.
+/// Technical signals, not artistic judgements. Solid-frame excursions are
+/// classified on every thumbnail; near-still comparison remains sampled.
 enum FilmShotPictureAudit {
     static let width = 64, height = 36
     static let byteCount = width*height*4
@@ -953,9 +959,11 @@ enum FilmShotPictureAudit {
         let first: Int
         let last: Int
         let kind: Kind
+        var sampled = true
         var label: String {
             let frames = first == last ? "F\(first)" : "F\(first)–\(last)"
-            return "镜 \(shot) · \(frames) · \(kind.title)（待复核）"
+            let signal = sampled ? kind.title : "逐帧" + kind.title.dropFirst(2)
+            return "镜 \(shot) · \(frames) · \(signal)（待复核）"
         }
     }
 
@@ -999,9 +1007,12 @@ enum FilmShotPictureAudit {
         return changed*200 <= n && sum <= n
     }
 
-    static func review(audit:FilmDeliveryAudit,starts:[Int],pictures:[Int:[UInt8]]) throws -> [Finding] {
+    static func review(audit:FilmDeliveryAudit,starts:[Int],pictures:[Int:[UInt8]],
+                       allSolids:[Kind?]? = nil) throws -> [Finding] {
         let expected = try audit.samples(starts:starts)
-        guard Set(pictures.keys) == Set(expected) else { throw FilmDeliveryAudit.Problem.shots }
+        guard Set(pictures.keys) == Set(expected),
+              allSolids.map({ $0.count == audit.frameCount && !$0.contains(.still) }) ?? true
+        else { throw FilmDeliveryAudit.Problem.shots }
         for frame in expected {
             guard pictures[frame]?.count == byteCount else { throw FilmDeliveryAudit.Problem.decode(frame) }
         }
@@ -1012,6 +1023,29 @@ enum FilmShotPictureAudit {
             let indices = FilmDeliveryAudit.shotSamples(first:first,end:end)
             let images = indices.compactMap { pictures[$0] }
             let kinds = images.map { solid($0) }
+            if let allSolids {
+                if let solid = allSolids[first], allSolids[first..<end].allSatisfy({ $0 == solid }) {
+                    findings.append(.init(shot:i+1,first:first,last:end-1,kind:solid,sampled:false))
+                } else {
+                    // Keep each reported range exact and do not cross a cut.
+                    // Edge fades can be intentional, so report only interior
+                    // solid runs bracketed immediately by detailed frames.
+                    var cursor = first
+                    while cursor < end {
+                        guard let solid = allSolids[cursor] else { cursor += 1; continue }
+                        let start = cursor
+                        repeat { cursor += 1 } while cursor < end && allSolids[cursor] == solid
+                        if start > first, cursor < end, allSolids[start-1] == nil, allSolids[cursor] == nil {
+                            findings.append(.init(shot:i+1,first:start,last:cursor-1,kind:solid,sampled:false))
+                        }
+                    }
+                }
+                if end-first >= 12, images.count >= 3, allSolids[first..<end].allSatisfy({ $0 == nil }),
+                   allPairsNearlyStill(images) {
+                    findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still))
+                }
+                continue
+            }
             if let kind = kinds[0], kinds.allSatisfy({ $0 == kind }) {
                 findings.append(.init(shot:i+1,first:first,last:end-1,kind:kind))
             } else {
@@ -1026,20 +1060,23 @@ enum FilmShotPictureAudit {
                         }
                     }
                 }
-                if end-first >= 12 && images.count >= 3 && kinds.allSatisfy({ $0 == nil }) {
-                    var still = true
-                    for j in images.indices {
-                        for k in images.indices where k > j {
-                            if !nearStill(images[j],images[k]) { still = false; break }
-                        }
-                        if !still { break }
-                    }
-                    if still { findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still)) }
+                if end-first >= 12 && images.count >= 3 && kinds.allSatisfy({ $0 == nil }),
+                   allPairsNearlyStill(images) {
+                    findings.append(.init(shot:i+1,first:first,last:end-1,kind:.still))
                 }
             }
         }
         return findings
     }
+    private static func allPairsNearlyStill(_ images:[[UInt8]]) -> Bool {
+        for i in images.indices {
+            for j in images.indices where j > i {
+                if !nearStill(images[i],images[j]) { return false }
+            }
+        }
+        return true
+    }
+
 }
 
 #if !ANIMUSE_FILM_HOST
@@ -1123,46 +1160,49 @@ private final class FilmAgentMedia {
                   }) else { throw DirectionFailure("成片音轨未满足完整 48 kHz 立体声交付条件。") }
         }
         var audit = try FilmDeliveryAudit(duration:duration)
-        let samples = try audit.samples(starts:starts)
+        let samples = Set(try audit.samples(starts:starts))
         let reader = try AVAssetReader(asset:item)
-        let stream = AVAssetReaderTrackOutput(track:video,outputSettings:nil)
+        let stream = AVAssetReaderTrackOutput(track:video,outputSettings:[
+            kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA
+        ])
         stream.alwaysCopiesSampleData = false
         guard reader.canAdd(stream) else { throw DirectionFailure("无法读取成片视频帧。") }
         reader.add(stream)
         guard reader.startReading() else { throw reader.error ?? DirectionFailure("视频帧读取失败。") }
         defer { if reader.status == .reading { reader.cancelReading() } }
-        // No full-resolution frame buffers are accumulated in memory. The
-        // encoded sample stream proves completeness independently of the
-        // writer's expected frame count. B-frame ordering is permitted.
-        while let timestamp = try autoreleasepool(invoking: { () throws -> Double? in
+
+        // Decode the final video once. Presentation stamps, not sample order,
+        // identify the frames. Keep only classifications and the sparse
+        // thumbnails used for near-still checks (never full-size buffers).
+        let context = CIContext(options:[.cacheIntermediates:false])
+        guard let space = CGColorSpace(name:CGColorSpace.sRGB) else {
+            throw DirectionFailure("无法建立成片复核色彩空间。")
+        }
+        let w = FilmShotPictureAudit.width, h = FilmShotPictureAudit.height
+        let bounds = CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h))
+        var allSolids = Array<FilmShotPictureAudit.Kind?>(repeating:nil,count:audit.frameCount)
+        var pictures = [Int:[UInt8]]()
+        while try autoreleasepool(invoking: { () throws -> Bool in
             try Task.checkCancellation()
-            guard let sample = stream.copyNextSampleBuffer() else { return nil }
+            guard let sample = stream.copyNextSampleBuffer() else { return false }
             guard CMSampleBufferGetNumSamples(sample) == 1 else { throw FilmDeliveryAudit.Problem.timestamp }
-            return CMSampleBufferGetPresentationTimeStamp(sample).seconds
-        }) { try audit.record(timestamp) }
+            let frame = try audit.record(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+            guard let buffer = CMSampleBufferGetImageBuffer(sample),
+                  CVPixelBufferGetWidth(buffer) == 1920, CVPixelBufferGetHeight(buffer) == 1080 else {
+                throw FilmDeliveryAudit.Problem.decode(frame)
+            }
+            let image = CIImage(cvPixelBuffer:buffer).transformed(by:CGAffineTransform(
+                scaleX:CGFloat(w)/1920, y:CGFloat(h)/1080))
+            guard let thumbnail = context.createCGImage(image,from:bounds,format:.RGBA8,colorSpace:space),
+                  let pixels = auditPixels(thumbnail) else { throw FilmDeliveryAudit.Problem.decode(frame) }
+            allSolids[frame] = FilmShotPictureAudit.solid(pixels)
+            if samples.contains(frame) { pictures[frame] = pixels }
+            return true
+        }) {}
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? DirectionFailure("视频帧读取未完整结束。") }
         try audit.finish()
-        // Independently decode actual boundary and interior pictures from each
-        // shot, with no nearest-keyframe substitution. This is technical
-        // delivery validation, not a claim about the artistic performance.
-        let generator = AVAssetImageGenerator(asset:item)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width:640,height:360)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        var pictures = [Int:[UInt8]]()
-        for frame in samples {
-            try Task.checkCancellation()
-            let result = try await generator.image(at:CMTime(value:CMTimeValue(frame),timescale:24))
-            guard FilmDeliveryAudit.matches(result.actualTime.seconds,frame:frame),
-                  result.image.width > 0, result.image.height > 0,
-                  abs(Double(result.image.width)/Double(result.image.height)-16.0/9) < 0.01,
-                  let pixels = auditPixels(result.image)
-            else { throw FilmDeliveryAudit.Problem.decode(frame) }
-            pictures[frame] = pixels
-        }
-        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures)
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids)
     }
 }
 #endif

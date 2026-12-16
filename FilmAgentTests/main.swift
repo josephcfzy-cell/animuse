@@ -91,6 +91,7 @@ enum FilmAgentTests {
             ("sequence","剧情成片：8秒，小狐狸向左走，然后挥手。",-1,false)
         ]
         let folder = ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_EXPORT"]
+        let exportCase = ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_EXPORT_CASE"]
         var control:[String:[Double]] = [:]
         for (id,brief,sign,waves) in cases {
             let raw = "只用本机，"+brief
@@ -99,7 +100,7 @@ enum FilmAgentTests {
             FilmFixture.reset()
             let vm = AppModel()
             vm.plannerKind = .cloud
-            if let folder, ["left","right","profile","wave"].contains(id) {
+            if let folder, ["left","right","profile","wave"].contains(id), exportCase == nil || exportCase == id {
                 vm.outputFolder = URL(fileURLWithPath:folder,isDirectory:true).appendingPathComponent(id,isDirectory:true)
             }
             await vm.runConversationFilm(.init(brief:DirectorRequest.withoutLocalPrefix(raw),localOnly:local),protocolClass:FilmFixture.self)
@@ -158,13 +159,73 @@ enum FilmAgentTests {
         print("Film direction · 7 offline stories, signed screen nose, simultaneous gait/wave, independent cuts and reopened audio")
     }
 
+    static func stockGaitChecks() throws {
+        var total = 0, worstDrift = 0.0, highestLift = 0.0
+        for (direction,sign,seconds) in [("左",-1.0,8),("右",1.0,8),("左",-1.0,36)] {
+            let brief = "剧情成片：\(seconds)秒，固定机位小狐狸向\(direction)走并挥手。固定机位小狐狸点头。固定机位小狐狸定格。"
+            let script = try FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false)
+            let p = try DirectorStage.compile(script.board,brief:brief,seconds:seconds,sources:script.sources,original:Project())
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+            check(p == reopened,"stock contact channels survive project reopen")
+            let lead = p.layers.first{$0.name == "小狐狸"}!
+            let feet = ["近腿","远腿"].map{ label in p.layers.first{$0.name == "小狐狸 · "+label}! }
+            let arm = p.layers.first{$0.name == "小狐狸 · 近臂"}!
+            let farArm = p.layers.first{$0.name == "小狐狸 · 远臂"}!
+            let cuts = script.board.cuts(seconds)
+            let ground = 869.0, tolerance = 1e-6
+            var previous:[Vec2] = [], planted = [0,0], lifted = [0,0], leadX = 0.0
+            var composed = 0
+            func points(_ pose:Pose) -> [Vec2] {
+                feet.map { f in pose.layerTransform[f.id]!.apply(Vec2(f.bounds.center.x,f.bounds.maxY)) }
+            }
+            for frame in cuts[0] {
+                let time = Double(frame)/24
+                let pose = Pose(project:reopened,time:time)
+                let current = points(pose)
+                let x = pose.layerTransform[lead.id]!.apply(lead.pivot).x
+                check(abs(current.map(\.y).max()!-ground) < tolerance,"one sole marker is always on the floor")
+                check(pose.camera.zoom == 1 && pose.camera.center == Vec2(960,540),"fixed lens continuity")
+                for i in feet.indices {
+                    let lift = ground-current[i].y
+                    highestLift = max(highestLift,lift)
+                    if lift > 5 { lifted[i] += 1 }
+                    if !previous.isEmpty, lift < tolerance, abs(previous[i].y-ground) < tolerance {
+                        let drift = abs(current[i].x-previous[i].x)
+                        worstDrift = max(worstDrift,drift)
+                        check(drift < tolerance,"signed stock stance is world locked")
+                        planted[i] += 1
+                    }
+                }
+                let swing = farArm.anim.rotation.value(at:time)
+                if current[1].y < ground-5 { check(swing > 0,"far arm opposes the advancing far leg") }
+                if current[0].y < ground-5 { check(swing < 0,"far arm swings opposite the advancing near leg") }
+                if !previous.isEmpty, sign*(x-leadX) > 0.25,
+                   current.map(\.y).min()! < ground-5, abs(arm.anim.rotation.value(at:time)) > 45 { composed += 1 }
+                leadX = x
+                previous = current
+            }
+            check(planted.allSatisfy{$0 > 12} && lifted.allSatisfy{$0 > 10} &&
+                  composed > 12,"both contacts alternate while torso moves and arm waves")
+            if seconds == 36 { check(cuts[0].count > 96,"long-shot regression exceeds old sparse key cap") }
+            let firstStill = Pose(project:p,time:Double(cuts[1].lowerBound)/24)
+            let lastWalk = Pose(project:p,time:Double(cuts[0].upperBound-1)/24)
+            check(zip(points(firstStill),points(lastWalk)).allSatisfy{ $0.distance(to:$1) < tolerance },
+                  "walk to held gesture cuts preserve world sole positions")
+            check(firstStill.layerTransform[lead.id] == lastWalk.layerTransform[lead.id],"walk to hold has no torso jump")
+            total += planted.reduce(0,+)
+        }
+        print("Stock profile contact · \(total) planted pairs, max drift \(worstDrift) px, max swing \(highestLift) px · 3 fixed-camera walk/hold seams")
+    }
+
     static func main() async throws {
+        try stockGaitChecks()
         try await directionalFilmChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_DIRECTION_ONLY"] == "1" {
             print("PASS Film direction: \(checks) assertions")
             return
         }
         await directorWireChecks()
+        try await fullPictureChecks()
         do {
             var audit = try FilmDeliveryAudit(duration:1)
             // B-frame decode ordering is not presentation ordering.

@@ -48,7 +48,7 @@ sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
     "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
     Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,main}.swift -o "$scratch/tests"
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,main}.swift -o "$scratch/tests"
 "$scratch/tests"
 
 # SVG container metadata includes a serial frame number. Verify actual decoded

@@ -78,28 +78,33 @@ final class FilmAgentMedia {
               !audio || (sounds.first?["sample_rate"] as? String == "48000" && sounds.first?["channels"] as? Int == 2)
         else { throw DirectionFailure("Host ffprobe failed") }
         var audit = try FilmDeliveryAudit(duration:duration)
-        let samples = try audit.samples(starts:starts)
+        let samples = Set(try audit.samples(starts:starts))
         guard let frames = json?["frames"] as? [[String:Any]] else { throw FilmDeliveryAudit.Problem.timestamp }
+        var presentation = [Int]()
         for frame in frames where frame["media_type"] as? String == "video" {
             guard let text = frame["best_effort_timestamp_time"] as? String, let stamp = Double(text)
             else { throw FilmDeliveryAudit.Problem.timestamp }
-            try audit.record(stamp)
+            presentation.append(try audit.record(stamp))
         }
         try audit.finish()
-        // Decode the selected presentation pictures from the final MP4,
-        // not the SVG source or a hash of its markup.
-        let selection = samples.map { "eq(n\\,\($0))" }.joined(separator:"+")
+        // FFmpeg's decoded output comes in presentation order. Bind it to
+        // the separately verified stamps, never to the editable SVG source.
+        guard presentation == Array(0..<audit.frameCount) else { throw FilmDeliveryAudit.Problem.timestamp }
         let size = "\(FilmShotPictureAudit.width):\(FilmShotPictureAudit.height)"
         let pixels = try command(["ffmpeg","-v","error","-threads","2","-i",url.path,
-                                  "-an","-vf","select="+selection+",scale="+size+":flags=area,format=rgba",
+                                  "-an","-vf","scale="+size+":flags=area,format=rgba",
                                   "-vsync","0","-threads","1","-f","rawvideo","-pix_fmt","rgba","-"])
         let stride = FilmShotPictureAudit.byteCount
-        guard pixels.count == samples.count*stride else { throw FilmDeliveryAudit.Problem.shots }
+        guard pixels.count == audit.frameCount*stride else { throw FilmDeliveryAudit.Problem.shots }
         var pictures = [Int:[UInt8]]()
-        for (i,frame) in samples.enumerated() {
-            pictures[frame] = Array(pixels[(i*stride)..<((i+1)*stride)])
+        var allSolids = Array<FilmShotPictureAudit.Kind?>(repeating:nil,count:audit.frameCount)
+        for frame in presentation {
+            try Task.checkCancellation()
+            let thumbnail = Array(pixels[(frame*stride)..<((frame+1)*stride)])
+            allSolids[frame] = FilmShotPictureAudit.solid(thumbnail)
+            if samples.contains(frame) { pictures[frame] = thumbnail }
         }
-        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures)
+        return try FilmShotPictureAudit.review(audit:audit,starts:starts,pictures:pictures,allSolids:allSolids)
     }
 
     static func export(_ film:Project, to folder:URL) async throws -> URL {

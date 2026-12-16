@@ -266,6 +266,65 @@ enum DirectorStage {
         }
     }
 
+    /// A stock profile is drawn as two rigid hinged cutouts. Lock the
+    /// bottom-center sole marker in stage coordinates through each stance;
+    /// the foot's curved outline may still roll around that marker.
+    private struct ProfileStep {
+        let stance: Int
+        let progress: Double
+        let travelled: Double
+        let distance: Double
+        let steps: Int
+
+        init(distance:Double,progress:Double) {
+            self.distance = distance
+            travelled = distance*progress
+            // Split in distance, not seconds: starts and stops ease without
+            // the support foot sliding when the torso accelerates or brakes.
+            // The shortest passages still get one step with each foot.
+            steps = max(2,Int(ceil(distance/68)))
+            let phase = progress*Double(steps)
+            stance = min(steps-1,Int(phase))
+            self.progress = phase-Double(stance)
+        }
+
+        var armSwing:Double { sin(.pi*(Double(stance)+progress)) }
+        var liftEnvelope:Double { pow(sin(.pi*progress),2) }
+        var bodyRise:Double { -5*liftEnvelope*min(1,distance/72) }
+
+        private func anchor(_ interval:Int) -> Double {
+            if interval <= 0 { return 0 }
+            if interval >= steps-1 { return distance }
+            return (Double(interval)+0.5)*distance/Double(steps)
+        }
+
+        func position(near:Bool) -> (offset:Double,lift:Double) {
+            // At a contact hand-off both feet land. First and last anchors
+            // are the neutral positions so neighboring held shots do not pop.
+            let planted = near == (stance % 2 == 0)
+            if planted { return (anchor(stance)-travelled,0) }
+            let blend = progress*progress*(3-2*progress)
+            let before = anchor(stance-1), after = anchor(stance+1)
+            let lift = 25*liftEnvelope*min(1,distance/72)
+            return (before+(after-before)*blend-travelled,lift)
+        }
+    }
+
+    private static func profileLeg(_ layer:Layer, step:ProfileStep, near:Bool, authoredFacing:Double,
+                                   scale:Double, restFloor:Double) -> (angle:Double,y:Double) {
+        let marker = Vec2(layer.bounds.center.x,layer.bounds.maxY)
+        let distal = marker-layer.pivot
+        let target = step.position(near:near)
+        let x = distal.x+target.offset*authoredFacing/scale
+        let radius = max(1,distal.length)
+        let rotation = acos(min(1,max(-1,x/radius)))-distal.angle
+        // Keep the same root and hinge. The vertical leg channel compensates
+        // for the rigid arc and the small body rise; the swing leg adds lift.
+        let rotatedMarker = layer.pivot+distal.rotated(by:rotation)
+        let y = restFloor-rotatedMarker.y-(step.bodyRise+target.lift)/scale
+        return (rotation*Angle.rad2deg,y)
+    }
+
     static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = screenFacing ?? rig.authoredFacing ?? side
@@ -324,10 +383,27 @@ enum DirectorStage {
             p.layers[rig.base].anim.y.setKey(time:t,value:ground-pivot.y-jump+drop*rig.scale,easing:.linear)
             return
         }
+        let profileStep:ProfileStep?
+        let restFloor:Double
+        if run, rig.profileFacing != nil, let near = rig.joints["近腿"], let far = rig.joints["远腿"] {
+            profileStep = ProfileStep(distance:abs(travel),progress:u*u*(3-2*u))
+            restFloor = max(p.layers[near].bounds.maxY,p.layers[far].bounds.maxY)
+        } else {
+            profileStep = nil
+            restFloor = 0
+        }
+        let armSwing = profileStep?.armSwing ?? cycle
         var lowest = -Double.infinity
         for (label,i) in rig.joints {
             let rotation:Double
             let leg = label == "近腿" || label == "远腿"
+            if let step = profileStep, leg, let authoredFacing = rig.profileFacing {
+                let solved = profileLeg(p.layers[i],step:step,near:label == "近腿",
+                                        authoredFacing:authoredFacing,scale:rig.scale,restFloor:restFloor)
+                p.layers[i].anim.rotation.setKey(time:t,value:solved.angle,easing:.linear)
+                p.layers[i].anim.y.setKey(time:t,value:solved.y,easing:.linear)
+                continue
+            }
             let sign = label == "近腿" ? 1.0 : -1.0
             let reach = max(64,p.layers[i].bounds.maxY-p.layers[i].pivot.y)
             let stride = asin(min(0.49,max(-0.49,legStroke/reach))) / Angle.deg2rad
@@ -340,8 +416,8 @@ enum DirectorStage {
                 rotation = side*((action == "回望" ? -14 : -3)*pulse-lean*0.6+nod+shake+bow*0.8)
                 if action == "摇头" { p.layers[i].anim.x.setKey(time:t,value:shake*0.8,easing:.linear) }
             case "尾","飘带","衣带": rotation = (label == "尾" ? 19 : 10)*sin(t*5+u)+13*hit
-            case "近臂": rotation = side*(waving ? 9*pulse-wave : run ? -21*cycle : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
-            case "远臂": rotation = side*(run ? 20*cycle : leap ? -25*hit : strike ? -12*hit : 15*pulse)
+            case "近臂": rotation = side*(waving ? 9*pulse-wave : run ? -21*armSwing : strike ? -89*hit : leap ? -41*hit : 9*pulse-wave)
+            case "远臂": rotation = side*(run ? 20*armSwing : leap ? -25*hit : strike ? -12*hit : 15*pulse)
             case "近腿": rotation = run ? stride : leap ? -30*hit : 0
             case "远腿": rotation = run ? -stride : leap ? -17*hit : 0
             default: continue
@@ -357,7 +433,10 @@ enum DirectorStage {
             let scaled = Vec2(point.x*reflection*rig.scale*(1+0.05*crouch),point.y*sy)
             lowest = max(lowest,scaled.rotated(by:facing*lean*Angle.deg2rad).y)
         }
-        if lowest.isFinite && jump < 1 {
+        if let step = profileStep {
+            let y = ground-pivot.y-restFloor*rig.scale+step.bodyRise
+            p.layers[rig.base].anim.y.setKey(time:t,value:y,easing:.linear)
+        } else if lowest.isFinite && jump < 1 {
             let corrected = ground-pivot.y-jump-min(48,max(-18,lowest))
             p.layers[rig.base].anim.y.setKey(time:t,value:corrected,easing:.linear)
         }
@@ -459,7 +538,12 @@ enum DirectorStage {
             }
             let isTravel = shot.moves.contains(where:DirectorBoard.isWalk)
             let gestures = shot.moves.contains { ["挥手","点头","摇头","鞠躬"].contains($0) }
-            let steps = min(cut.count-1,isTravel || gestures ? 96 : 24)
+            // Exact contact on the exported 24 fps clock even in long
+            // wides; do not skip gait samples at a foot-plant hand-off.
+            let exactProfile = rigs.indices.contains { i in
+                rigs[i].profileFacing != nil && DirectorBoard.isWalk(shot.moves[i]) && shot.end[i] != from[i]
+            }
+            let steps = exactProfile ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
                 let frame = cut.lowerBound + (cut.count-1)*j/steps
                 let t = Double(frame)/24
