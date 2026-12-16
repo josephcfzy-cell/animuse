@@ -20,7 +20,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
         case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
         case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. If asked to preserve pressure on a local pen, set hint=relative in width or both mode (0.01..512 px) or color mode (size 0). On a uniform imported Moho pen the local swatch also reaches its pressure knots. No topology/fill edits."
-        case .shapeFill: return "target one exact writable vector layer, from one zero-based shape index, color nontransparent #RRGGBB[AA]. Change ONLY its existing closed solid fill. No gradient, bucket region, liquid or point colors. Preserve stroke, shared width, opacity, paths and keys. Inspect the selected local seed with inspect_bucket."
+        case .shapeFill: return "target exact vector layer, from zero-based shape. Existing closed local solid fill. With no shape field: set color nontransparent #RRGGBB[AA], no existing fill keys; inspect_bucket. Only exact 调整填色键: shape=key, to=zero-based project frame >=1, color #RRGGBB[AA] including zero alpha. Inspect this shape/time with inspect_solid_fill before editing and read the same authored key after. Preserve setup color, other keys, pen, points; no gradient, shared fill, liquid, bucket or point colors."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -37,6 +37,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
     func requiresExactRequest(_ a:ActionSpec) -> Bool {
         self == .rate || (self == .outline && a.shape != "color" && a.size == 0)
             || (self == .lip && ["silence","shift"].contains(a.shape))
+            || (self == .shapeFill && a.shape == "key")
     }
     func prerequisite(in p:Project) -> String? {
         switch self {
@@ -45,7 +46,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .gait: return p.bones.count >= 5 ? nil : "needs_profile_rig"
         case .outline: return p.layers.contains { $0.kind == .vector } ? nil : "needs_vector_art"
         case .shapeFill:
-            return p.layers.contains { $0.kind == .vector && $0.art?.shapes.contains(where:VectorSolidFillEdit.eligible) == true }
+            return p.layers.contains { $0.kind == .vector && $0.art?.shapes.contains(where:{ VectorSolidFillEdit.eligible($0) || VectorSolidFillEdit.keyEligible($0) }) == true }
                 ? nil : "needs_existing_solid_fill"
         }
     }
@@ -106,7 +107,12 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             guard a.hint.isEmpty || (a.hint == "relative" && (a.shape == "color" || a.size >= 0.01)) else { return false }
             c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color; c.hint = a.hint
         case .shapeFill:
-            guard StudioSuite.integer(a.from,0...65535), VectorSolidFillEdit.color(a.color) != nil else { return false }
+            guard StudioSuite.integer(a.from,0...65535) else { return false }
+            if a.shape == "key" {
+                guard StudioSuite.integer(a.to,1...FrameClock.maxProductionFrames),
+                      VectorOutlineEdit.rgba(a.color) != nil else { return false }
+                c.shape = a.shape; c.to = a.to
+            } else if VectorSolidFillEdit.color(a.color) == nil { return false }
             c.from = a.from; c.color = a.color
         }
         return c == a
@@ -159,8 +165,13 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                        : a.hint == "relative" ? " · 原有压力节点按比例缩放" : "")
             case .shapeFill:
                 guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
-                try VectorSolidFillEdit.apply(layer:layer.id,shape:Int(a.from),colorHex:a.color,in:&draft)
-                description = "形状 \(Int(a.from)) · 纯色填充 \(a.color) · 只改填色，描边、线宽和控制点不变"
+                if a.shape == "key" {
+                    try VectorSolidFillEdit.applyKey(layer:layer.id,shape:Int(a.from),frame:Int(a.to),colorHex:a.color,in:&draft)
+                    description = "形状 \(Int(a.from)) · 第 \(Int(a.to)) 帧填色 \(a.color) · 连续 RGBA，保留设置色及描边"
+                } else {
+                    try VectorSolidFillEdit.apply(layer:layer.id,shape:Int(a.from),colorHex:a.color,in:&draft)
+                    description = "形状 \(Int(a.from)) · 纯色填充 \(a.color) · 只改填色，描边、线宽和控制点不变"
+                }
             }
             guard draft != p else { return (t,bad) }
             try ProjectFile.validate(draft)
@@ -189,6 +200,7 @@ extension StudioPerformance {
     调整轮廓 nose 形状0 描边保留 宽3.375 保持压力比例
     调整轮廓 nose 形状0 描边#FF000080 宽6.75 保持压力比例
     调整填色 nose 形状0 #A56900
+    调整填色键 nose 形状0 24帧 #2271AC80（仅独立纯色填充，保留设置色；可用 00 透明度）
     """
     static func matchesVocabulary(_ s:String) -> Bool {
         s.contains("图层效果键") || s.contains("layer_fx") || allCases.contains { s.contains($0.title) || s.contains($0.rawValue) }
@@ -219,6 +231,10 @@ extension StudioPerformance {
             a.from = Double(m[8]) ?? -1; a.to = Double(m[9]) ?? -1; a.value = Double(m[10]) ?? -1
             a.x = Double(m[11]) ?? .nan; a.y = Double(m[12]) ?? .nan; a.size = Double(m[13]) ?? .nan
             a.moveY = Double(m[14]) ?? .nan; a.moveX = Double(m[15]) ?? .nan; a.rotate = Double(m[16]) ?? .nan
+        } else if let m = StudioPhrases.match(#"调整填色键\s+"# + name + #"\s+形状\s*"# + f + #"\s+"# + f +
+                  #"帧\s+(#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)"#,s) {
+            a.preset = shapeFill.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1
+            a.shape = "key"; a.to = Double(m[3]) ?? -1; a.color = m[4]
         } else if let m = StudioPhrases.match(#"调整填色\s+"# + name + #"\s+形状\s*"# + f +
                   #"\s+(#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)"#,s) {
             a.preset = shapeFill.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1; a.color = m[3]

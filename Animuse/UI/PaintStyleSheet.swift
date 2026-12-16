@@ -143,7 +143,7 @@ struct PaintStyleSheet: View {
                         }
                     }
                     .disabled(locked)
-                    if let current, VectorSolidFillEdit.eligible(current) {
+                    if let current, VectorSolidFillEdit.eligible(current) || VectorSolidFillEdit.keyEligible(current) {
                         Section("所选形状 · 纯色填充") {
                             HStack {
                                 ColorPicker("填充颜色",selection:Binding(get:{ Color(hexString:solidHex) },
@@ -152,11 +152,18 @@ struct PaintStyleSheet: View {
                                     .textInputAutocapitalization(.characters).autocorrectionDisabled()
                                     .accessibilityIdentifier("paint.solid.rgba")
                             }
-                            Button("应用纯色",action:saveSolidFill)
-                                .disabled(VectorSolidFillEdit.color(solidHex) == nil ||
-                                          VectorSolidFillEdit.color(solidHex) == VectorSolidFillEdit.color(current.fillHex))
-                                .accessibilityIdentifier("paint.solid.commit")
-                            Text("只改所选形状的填色，保留描边、共享线宽与控制点。")
+                            if VectorSolidFillEdit.eligible(current) {
+                                Button("应用纯色",action:saveSolidFill)
+                                    .disabled(VectorSolidFillEdit.color(solidHex) == nil ||
+                                              VectorSolidFillEdit.color(solidHex) == VectorSolidFillEdit.color(current.fillHex))
+                                    .accessibilityIdentifier("paint.solid.commit")
+                            }
+                            if VectorSolidFillEdit.keyEligible(current), let frame = solidFrame {
+                                Button("在第 \(frame) 帧写入填色键") { saveSolidFillKey(frame) }
+                                    .disabled(VectorOutlineEdit.rgba(solidHex) == nil)
+                                    .accessibilityIdentifier("paint.solid.key")
+                            }
+                            Text("只改所选形状。填色键连续插值 RGBA，保留设置色、描边、共享线宽与控制点；先移动播放头（第 1 帧或以后）。")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }.disabled(locked)
                     }
@@ -373,7 +380,7 @@ struct PaintStyleSheet: View {
         let names = Set(vm.project.paintStyles.map(\.name))
         while names.contains("渐变 \(i)") { i += 1 }
         draft.load(source,at:keyed ? vm.currentTime : nil,defaultName:"渐变 \(i)")
-        solidHex = source.fillHex
+        solidHex = source.paintStyle?.sample(at:vm.currentTime).fromHex ?? source.fillHex
         solidRevision = vm.revision
         status = ""
     }
@@ -385,6 +392,26 @@ struct PaintStyleSheet: View {
                                        epoch:epoch,revision:solidRevision)
             reload()
             status = "已修改所选形状的填色"
+            vm.showToast(status)
+        } catch {
+            failure = error.localizedDescription
+            reload()
+        }
+    }
+
+    private var solidFrame:Int? {
+        guard let n = Int(exactly:(vm.currentTime * vm.project.frameRate).rounded()),
+              VectorSolidFillEdit.keyTime(n,in:vm.project) != nil else { return nil }
+        return n
+    }
+
+    private func saveSolidFillKey(_ frame:Int) {
+        guard let epoch, let solidRevision else { return }
+        do {
+            try vm.editVectorSolidFillKey(layer:layerID,shape:shapeIndex,frame:frame,colorHex:solidHex,
+                                          epoch:epoch,revision:solidRevision)
+            reload()
+            status = "已写入第 \(frame) 帧填色键"
             vm.showToast(status)
         } catch {
             failure = error.localizedDescription

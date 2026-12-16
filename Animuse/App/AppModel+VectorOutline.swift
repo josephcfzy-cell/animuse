@@ -24,4 +24,12 @@ extension AppModel {
         try ProjectFile.validate(next)
         mutate(label:"修改形状填色",coalesce:0) { $0 = next }
     }
+    func editVectorSolidFillKey(layer:UUID,shape:Int,frame:Int,colorHex:String,epoch:UUID,revision expected:Int) throws {
+        guard documentEpoch == epoch, revision == expected else { throw VectorSolidFillEdit.Failure.stale }
+        var next = project
+        try VectorSolidFillEdit.applyKey(layer:layer,shape:shape,frame:frame,colorHex:colorHex,in:&next)
+        try ProjectFile.validate(next)
+        mutate(label:"修改纯色填充关键帧",coalesce:0) { $0 = next }
+    }
+
 }

@@ -77,6 +77,7 @@ final class MohoSplice {
     func insertArray(_ path:[String], after:[Int:[Any]]) throws {
         let node = try locate(path)
         guard node.insertions.isEmpty, !after.isEmpty else { throw Failure.collision }
+        guard after.count <= 40_000-count else { throw Failure.budget }
         for (index,entries) in after {
             guard index >= 0, !entries.isEmpty else { throw Failure.structure }
             let values = try JSONSerialization.data(withJSONObject:entries,options:[.sortedKeys,.withoutEscapingSlashes])

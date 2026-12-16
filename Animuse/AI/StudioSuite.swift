@@ -55,6 +55,7 @@ enum StudioSuite {
     // Registration supplies the unshaped (legacy) defaults. Keep the decoder
     // and every discovery surface on the same per-shape exceptions.
     static let numberOverrides: [String: [String: [ActionSpec.CodingKeys]]] = [
+        "shape_fill":["key":[.from,.to]],
         StudioShotFraming.id: ["move":[.from,.x,.y,.value]],
         "depth_lens":["pupil":[.from,.to,.value,.x,.rotate,.y]],
         StudioWorkspace.rig.rawValue: ["place": [.from, .x, .y, .scaleX, .rotate, .opacity]],

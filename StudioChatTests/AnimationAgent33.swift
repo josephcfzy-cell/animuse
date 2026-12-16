@@ -3696,3 +3696,93 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoFillKeysInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let failuresBefore = failures.count, checksBefore = total
+        let original = try MohoExchange.load(source).project
+        guard let layer = StudioActions.exactLayer("can6",in:original),
+              let old = layer.art?.shapes.first else { check(false,"official can6 fixture missing"); return }
+        var expected = original
+        try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:24,colorHex:"#2271AC80",in:&expected)
+        try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:48,colorHex:"#E3571900",in:&expected)
+        let id = StudioPerformance.shapeFill.rawValue
+        let goal = "调整填色键 can6 形状0 24帧 #2271AC80；调整填色键 can6 形状0 48帧 #E3571900"
+        let first:Step = ("apply_edit",["action_json":##"{"preset":"shape_fill","target":"can6","shape":"key","from":0,"to":24,"color":"#2271AC80"}"##])
+        let last:Step = ("apply_edit",["action_json":##"{"preset":"shape_fill","target":"can6","shape":"key","from":0,"to":48,"color":"#E3571900"}"##])
+        func read(_ frame:Int,shape:Int = 0) -> Step { ("inspect_solid_fill",["target":"can6","shape":shape,"frame":frame]) }
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对所选形状两个填色键"])
+        let steps:[Step] = [("inspect_project",["kind":"scene","page":1]),("find_capabilities",["query":id,"page":1]),
+                            ("describe_tool",["id":id,"page":1]),read(24),first,read(23),finish,
+                            read(24),read(48),last,read(47),finish,read(48),finish]
+        let exact = StudioPhrases.plan(goal)
+        check(exact?.actions.count == 2 && exact?.actions[0].to == 24 && exact?.actions[1].color == "#E3571900","exact literal selected RGBA")
+        check(StudioSuite.requiredNumbersByShape(id)?["key"] == ["from","to"],"filled key exact required fields")
+        let direct = AppModel(); direct.project = original
+        try direct.editVectorSolidFillKey(layer:layer.id,shape:0,frame:24,colorHex:"#2271AC80",
+                                          epoch:direct.documentEpoch,revision:direct.revision)
+        check(direct.project.layer(layer.id)?.art?.shapes[0].paintStyle?.keys.count == 2,"native sheet controller key")
+        let stale = direct.project
+        check((try? direct.editVectorSolidFillKey(layer:layer.id,shape:0,frame:48,colorHex:"#E3571900",
+                                                 epoch:direct.documentEpoch,revision:direct.revision-1)) == nil &&
+              direct.project == stale,"native stale swatch refused")
+        direct.undo(); check(direct.project == original,"native sheet one undo")
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let review = vm.pendingStudioReview else { check(false,"local fill review missing: \(vm.chatMessages.map(\.text))");continue }
+                vm.finishStudioReview(review,apply:false)
+                check(vm.project == original && !vm.history.canUndo,"local fill cancellation")
+                await vm.sendChat(goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == original && !vm.history.canUndo,mode+" native draft only")
+                },expectedGoal:goal,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:steps)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == steps.count-1 else {
+                    check(false,mode+" fill trace \(trace.count)/\(steps.count-1) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))"); continue
+                }
+                let errors = trace.enumerated().compactMap { n,row in (row["error"] as? String).map { "\(n):\($0)" } }
+                check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [6,11],
+                      mode+" unfinished and wrong-frame completion blocked "+errors.joined(separator:"; "))
+                for (edit,prior,after,frame,hex) in [(4,3,7,24,"#2271AC80"),(9,8,12,48,"#E3571900")] {
+                    let receipt = trace[edit]["verify_with_inspect_solid_fill"] as? Object
+                    check(receipt?["target"] as? String == "can6" && receipt?["shape"] as? Int == 0 &&
+                          receipt?["frame"] as? Int == frame,mode+" exact fill write receipt")
+                    check(trace[prior]["has_key"] as? Bool == false && trace[after]["has_key"] as? Bool == true &&
+                          trace[after]["layer"] as? String == layer.id.uuidString && trace[after]["frame"] as? Int == frame &&
+                          trace[after]["key_rgba"] as? String == hex && trace[after]["setup_rgba"] as? String == old.fillHex,
+                          mode+" verifies actual editable local key, setup independent")
+                }
+            }
+            guard let proposal = vm.pendingStudioReview else { check(false,mode+" no fill proposal"); continue }
+            check(proposal.proposed == expected && vm.project == original && vm.lookupCount == 0 &&
+                  proposal.initialTime == original.frameClock.seconds(24),
+                  mode+" native proposal only, opens at the authored key")
+            vm.finishStudioReview(proposal,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,
+                  mode+" one atomic native edit, no model file write")
+            let pack = scratch.appendingPathComponent("Private-Moho-FillKeys-"+mode+".animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let fromPack = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(fromPack == expected,mode+" identical reopened Animuse document")
+            let native = try MohoOverlay.preview(fromPack,original:source)
+            try native.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-FillKeys-"+mode+".moho"))
+            check(native.receipt.changedValues == 4 && native.output.preview.project.layer(layer.id)?.art == expected.layer(layer.id)?.art,
+                  mode+" source overlay and reread exact selected RGBA keys")
+            vm.undo(); check(vm.project == original,mode+" whole literal undo")
+        }
+        if failures.count == failuresBefore { print("PASS selected animated solid RGBA: \(total-checksBefore) native, Chat and three provider mock checks") }
+    }
+}
+#endif

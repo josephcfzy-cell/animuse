@@ -50,6 +50,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try combinedMohoPenChecks(src)
     try mohoStrokeExposureChecks(root)
     try mohoVisibilityChecks(root)
+    try mohoFillAnimationChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -1140,4 +1141,104 @@ func mohoVisibilityChecks(_ course:URL) throws {
         }
     }
     print("PASS visibility: 960 whole/half-frame app states, one-token edit, clear, exact source frame 7, separate animated alpha, six refusals")
+}
+
+func mohoFillAnimationChecks(_ root:URL) throws {
+    let authored = [(24,"#2271AC80"),(48,"#E3571900"),(72,"#59A180")]
+    for (file,name) in [("Kusi","nose"),("Cans","can6")] {
+        let original = root.appendingPathComponent(file+".moho")
+        let untouched = try Data(contentsOf:original)
+        let base = try MohoExchange.load(original).project
+        let layer = base.layers.first(where:{ $0.name == name })!
+        let old = layer.art!.shapes[0]
+        var target = base
+        for (slot,color) in authored { try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:slot,colorHex:color,in:&target) }
+        let proof = try MohoOverlay.preview(target,original:original)
+        check(proof.receipt.changedValues == 4 && proof.receipt.sampledFrames == 240)
+        check(proof.receipt.preservedJSONBytes == proof.receipt.originalJSONBytes-5)
+        let reopened = proof.output.preview.project
+        check(reopened.layer(layer.id)?.art == target.layer(layer.id)?.art)
+        let put = reopened.layer(layer.id)!.art!.shapes[0]
+        var otherChannels = put; otherChannels.paintStyle = nil; otherChannels.gradient = nil
+        check(otherChannels == old,"pen, pressure, fill setup and original path unchanged")
+        // Moho bone/editor IDs are regenerated on fresh import. Compare
+        // authored draft equality and native re-opened geometry instead.
+        check(target.layers.filter { $0.id != layer.id } == base.layers.filter { $0.id != layer.id })
+        check(target.bones == base.bones && target.sharedStyles == base.sharedStyles)
+        check(reopened.bones.map(\.name) == base.bones.map(\.name))
+        check(reopened.sharedStyles.map(\.values) == base.sharedStyles.map(\.values))
+        let track = put.paintStyle!
+        check(track.base.fromHex == old.fillHex && track.keys.first?.gradient.fromHex == old.fillHex)
+        for (slot,color) in authored {
+            check(track.keys.first(where:{ $0.time == base.frameClock.seconds(slot) })?.gradient.fromHex == color)
+        }
+        check(HexColor.parse(track.sample(at:base.frameClock.seconds(36)).fromHex).a > 0 &&
+              HexColor.parse(track.sample(at:base.frameClock.seconds(36)).fromHex).a < 128.0/255)
+        if let clock = base.frameClock.count(seconds:base.duration) {
+            for frame in 0..<clock {
+                let t = base.frameClock.seconds(frame)
+                check(track.sample(at:t) == target.layer(layer.id)?.art?.shapes[0].paintStyle?.sample(at:t))
+            }
+        }
+        let saved = work.appendingPathComponent("Private-Moho-FillKeys-(file).moho")
+        try proof.output.bytes.write(to:saved)
+        var edit = try MohoExchange.load(saved).project
+        try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:24,colorHex:"#2271AD80",in:&edit)
+        try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:60,colorHex:"#CC440040",in:&edit)
+        let repeated = try MohoOverlay.preview(edit,original:saved)
+        check(repeated.receipt.changedValues == 4 && repeated.output.preview.project.layer(layer.id)?.art == edit.layer(layer.id)?.art)
+        try repeated.output.bytes.write(to:work.appendingPathComponent("Private-Moho-FillKeys-(file)-Repeated.moho"))
+        let sourceBytes = try Data(contentsOf:original)
+        check(sourceBytes == untouched)
+        for (slot,color) in [(0,"#2271AC80"),(240,"#2271AC80"),(24,"#2271AC80"),(60,"#FF000C0")] {
+            var invalid = target
+            check((try? VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:slot,colorHex:color,in:&invalid)) == nil && invalid == target)
+        }
+        if file == "Cans" {
+            typealias Row = [String:Any]
+            let source = try MohoExchange.prepared(untouched).1
+            func modified(_ row:(inout Row,inout Row,inout Row,inout Row)->Void) throws -> URL {
+                var doc = source, settings = doc["project_data"] as! Row
+                var roots = doc["layers"] as! [Row], children = roots[0]["layers"] as! [Row]
+                var mesh = children[0]["mesh"] as! Row, shapes = mesh["shapes"] as! [Row]
+                var shape = shapes[0], style = shape["style"] as! Row, fill = style["fill_color"] as! Row
+                row(&settings,&shape,&style,&fill)
+                style["fill_color"] = fill; shape["style"] = style
+                shapes[0] = shape; mesh["shapes"] = shapes; children[0]["mesh"] = mesh
+                roots[0]["layers"] = children; doc["layers"] = roots; doc["project_data"] = settings
+                let url = work.appendingPathComponent(UUID().uuidString+".mohoproj")
+                try JSONSerialization.data(withJSONObject:doc).write(to:url)
+                return url
+            }
+            let custom = try modified { settings,_,_,_ in settings["start_frame"] = 7 }
+            defer { try? FileManager.default.removeItem(at:custom) }
+            var q = try MohoExchange.load(custom).project
+            try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:24,colorHex:"#2271AC80",in:&q)
+            let shifted = try MohoOverlay.preview(q,original:custom)
+            let result = try MohoExchange.prepared(shifted.output.bytes).1
+            let rootRow = (result["layers"] as! [Row])[0]
+            let can = (rootRow["layers"] as! [Row])[0], mesh = can["mesh"] as! Row
+            let style = (mesh["shapes"] as! [Row])[0]["style"] as! Row
+            check((style["fill_color"] as! Row)["when"] as? [Int] == [0,7,31])
+            check(shifted.output.preview.project.layer(layer.id)?.art == q.layer(layer.id)?.art)
+            for corrupt:(inout Row,inout Row,inout Row,inout Row)->Void in [
+                { _,_,_,fill in fill["ref"] = true },
+                { _,_,_,fill in fill["mute"] = true },
+                { _,_,_,fill in fill["future_branch"] = "Unknown" },
+                { _,_,_,fill in
+                    var mode = fill["interp"] as! [Row]; mode[0]["h"] = 3; fill["interp"] = mode
+                },
+                { _,shape,_,_ in shape["fill_allowed"] = false },
+                { _,_,style,_ in style["effect_two"] = ["type":"Unknown"] },
+                { _,shape,_,_ in shape["inherited_style2_name"] = "Unresolved secondary style" },
+            ] {
+                let raw = try modified(corrupt)
+                defer { try? FileManager.default.removeItem(at:raw) }
+                var draft = try MohoExchange.load(raw).project
+                try VectorSolidFillEdit.applyKey(layer:layer.id,shape:0,frame:24,colorHex:"#2271AC80",in:&draft)
+                check((try? MohoOverlay.preview(draft,original:raw)) == nil,"unproven channel or owner refused")
+            }
+        }
+    }
+    print("PASS official Kusi/Cans animated local RGBA: setup/color keys/ranges preserve source; 480 timeline probes and seven malformed or linked channels refused")
 }

@@ -122,7 +122,7 @@ final class MohoOverlay {
                         sampledFrames: plan.sampledFrames)
         // Clean-writer omissions do not describe this path. Unknown source
         // content remains in the original representation, NOT the preview.
-        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。修改的连续轨按整帧取样，不保留原插值；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
+        decoded.notes.insert("保留模式：只改列明的主轨、属性或层序，原动作和其他字段不重建。需采样的连续轨不保留原插值；独立实色键按定位写入；缩略图不复制。预览仍仅显示本地可解读的部分。", at: 0)
         decoded.notes.append("原件与回写副本已核对结构计数：" + MohoPreflight.SourceReview.counts(sourceCounts)
             + "。计数一致不等于全部通道均可编辑。")
         return Preview(output: .init(bytes: archive, preview: decoded), receipt: r)

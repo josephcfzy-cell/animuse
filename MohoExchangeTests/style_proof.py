@@ -328,6 +328,73 @@ def visibility_payload(original, label):
     return out,key
 
 
+def verify_fill_animation(work, root):
+    """Prove the exact bytes outside documented RGBA leaves and insertions."""
+    def rgba(hexcode):
+        rgba_hex = hexcode + "FF" if len(hexcode) == 6 else hexcode
+        return dict(zip("rgba", [int(rgba_hex[i:i+2], 16)/255 for i in range(0, 8, 2)]))
+
+    def at(data, key):
+        for part in key:
+            data = data[part]
+        return data
+
+    def patch(original, edits):
+        for left, right, inserted in sorted(edits, reverse=True):
+            original = original[:left] + inserted + original[right:]
+        return original
+
+    interpolation = {"im":1, "v1":0.1, "v2":0.5, "in":1, "h":0, "s":False, "t":0}
+    for file, layer in (("Kusi", ("layers",0,"layers",6,"layers",2)), ("Cans", ("layers",0,"layers",0))):
+        name = file + ".moho"
+        asset = root / name
+        assert sha256(asset.read_bytes()).hexdigest() == DOCUMENTS[name][1]
+        original = raw(asset)
+        style = layer + ("mesh","shapes",0,"style")
+        channel = style + ("fill_color",)
+        setup = at(json.loads(original), channel)
+        assert setup["when"] == [0]
+        for file_name, keys in [(f"Private-Moho-FillKeys-{file}.moho", [(25,"2271AC80"),(49,"E3571900"),(73,"59A180")])] + (
+            [(f"Private-Moho-FillKeys-{mode}.moho",[(25,"2271AC80"),(49,"E3571900")])
+             for mode in ("Chat","completions","messages","responses")
+             if (work / f"Private-Moho-FillKeys-{mode}.moho").is_file()] if file == "Cans" else []):
+            edited = raw(work / file_name, True)
+            tape = at(json.loads(edited),channel)
+            assert tape["when"] == [0,1] + [t for t,_ in keys]
+            assert tape["val"] == setup["val"]*2 + [rgba(c) for _,c in keys]
+            assert tape["interp"] == setup["interp"] + [interpolation]*(1+len(keys))
+            patches = [(*scalar_span(original,style+("define_fill_color",)),"true")]
+            for kind in ("when","val","interp"):
+                key = channel+(kind,)
+                pos = scalar_span(original,key+(0,))[1]
+                begin = scalar_span(edited,key+(0,))[1]
+                end = scalar_span(edited,key+(len(tape[kind])-1,))[1]
+                assert edited[begin] == ","
+                patches.append((pos,pos,edited[begin:end]))
+            assert edited == patch(original,patches)
+        first = raw(work / f"Private-Moho-FillKeys-{file}.moho",True)
+        repeated = raw(work / f"Private-Moho-FillKeys-{file}-Repeated.moho",True)
+        actual = at(json.loads(repeated),channel)
+        base_tape = at(json.loads(first),channel)
+        colors = base_tape["val"].copy()
+        colors[2] = rgba("2271AD80")
+        colors.insert(4,rgba("CC440040"))
+        assert actual["when"] == [0,1,25,49,61,73]
+        assert actual["val"] == colors
+        assert actual["interp"] == setup["interp"] + [interpolation]*5
+        blue = channel+("val",2,"b")
+        a,b = scalar_span(repeated,blue)
+        edits = [(*scalar_span(first,blue),repeated[a:b])]
+        for kind in ("when","val","interp"):
+            key = channel+(kind,)
+            pos = scalar_span(first,key+(3,))[1]
+            begin = scalar_span(repeated,key+(3,))[1]
+            end = scalar_span(repeated,key+(4,))[1]
+            edits.append((pos,pos,repeated[begin:end]))
+        assert repeated == patch(first,edits)
+    print("PASS official Kusi/Cans RGBA: independent exact source splices leave setup/all other channels verbatim; one B leaf + three insertions on re-edit")
+
+
 def verify_visibility(work, root):
     for label in ("Kusi","Cans"):
         source = root / (label + ".moho")
@@ -357,6 +424,7 @@ def verify(work):
     verify_can_pen(work, Path(root) / "Cans.moho")
     verify_exposure(work,Path(root))
     verify_visibility(work,Path(root))
+    verify_fill_animation(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
