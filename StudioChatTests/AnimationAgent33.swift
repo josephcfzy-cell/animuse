@@ -668,6 +668,11 @@ extension StudioChatTests {
         let stationary = AnimationAgent.motionMetrics([[0,0],[0,0],[0,0]],rate:24,firstFrame:10)
         check(stationary?["max_speed_end_frame"] as? Int == 11 &&
               stationary?["max_acceleration_end_frame"] as? Int == 12,"stationary motion retains valid zero peak addresses")
+        if let metrics {
+            check(AnimationAgent.motionAssessment(metrics,count:3,speedLimit:4,accelerationLimit:4)["status"] as? String == "within_limits", "motion limits include equality")
+            check(AnimationAgent.motionAssessment(metrics,count:3,speedLimit:3,accelerationLimit:4)["status"] as? String == "outside_limits", "motion limit detects measured peak")
+            check(AnimationAgent.motionAssessment(metrics,count:4,speedLimit:4,accelerationLimit:4)["status"] as? String == "insufficient_evidence", "partial window cannot pass motion limits")
+        }
         let gapMetrics = AnimationAgent.motionMetrics([[0,0],nil,[100,0]],rate:24)
         check(gapMetrics?["velocity_samples"] as? Int == 0 && gapMetrics?["max_speed"] == nil,
               "motion metrics never bridge inactive frames")
