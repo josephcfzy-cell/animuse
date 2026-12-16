@@ -1547,6 +1547,117 @@ enum CurveStudio {
         return String(format:"支撑参照最大越界 %.3f → %.3f px；双脚位置及相邻帧已复检",before.worstOutside,after.worstOutside)
     }
 
+    /// Repair explicitly declared stance drift first, then the horizontal
+    /// body reference. Both stages are private until the original anchors,
+    /// swing feet, center height and movement limits all pass.
+    static func repairSupportContacts(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,
+                                      floorY:Double,tolerance:Double,halfWidth:Double,maxShift:Double,
+                                      maxFootShift:Double,in p:inout Project) throws -> String {
+        let samples = try supportSamples(center:center,left:left,right:right,schedule:schedule,in:p)
+        let before = try summarizeSupport(samples,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+        guard before.missing == 0,before.status == "outside_tolerance",
+              (0.001...10000).contains(maxShift),(0.001...10000).contains(maxFootShift),
+              let body = p.bone(center),body.parentID == nil,body.ikTargetID == nil,body.ikChain == nil,
+              let l = p.bone(left),let r = p.bone(right),let lc = l.ikChain,let rc = r.ikChain,
+              let lh = l.ikTargetID,let rh = r.ikTargetID,lh != rh,lc.cuts.isEmpty,rc.cuts.isEmpty,
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,p.smartBoneList.isEmpty,
+              p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false })
+        else { throw Problem.drivenHold }
+        func lineage(_ bone:Bone) -> Set<UUID> {
+            var ids:Set<UUID> = [bone.id],cursor = bone.parentID
+            while let id = cursor,ids.insert(id).inserted { cursor = p.bone(id)?.parentID }
+            return ids
+        }
+        let lj = Set(p.ikJoints(for:l,length:lc.count).map(\.id))
+        let rj = Set(p.ikJoints(for:r,length:rc.count).map(\.id))
+        guard lj.count == lc.count,rj.count == rc.count,
+              lineage(l).contains(center),lineage(r).contains(center),
+              !lj.contains(center),!rj.contains(center),
+              lj.isDisjoint(with:lineage(r)),rj.isDisjoint(with:lineage(l)) else { throw Problem.drivenHold }
+        var draft = p
+        for (tip,span,isLeft) in [(l,schedule.left,true),(r,schedule.right,false)] {
+            guard let chain = tip.ikChain,let id = tip.ikTargetID,let handle = p.bone(id),
+                  handle.isIKTarget,handle.parentID == nil,handle.ikTargetID == nil,
+                  handle.ikChain == nil,handle.dynamics == nil,
+                  (schedule.first...schedule.last).allSatisfy({ abs(chain.influence.value(at:p.frameClock.seconds($0))-1) <= 1e-10 }),
+                  !p.bones.contains(where:{ $0.id != tip.id && ($0.ikHandles.contains(id) || $0.parentID == id) }),
+                  !p.layers.contains(where:{ $0.boundBoneIDs.contains(id) }) else { throw Problem.drivenHold }
+            let points = try samples.filter { span.contains($0.frame) }.map { sample -> Vec2 in
+                guard let point = isLeft ? sample.left : sample.right,point.x.isFinite,point.y.isFinite else { throw Problem.drivenHold }
+                return point
+            }
+            guard let anchor = points.first,abs(anchor.y-floorY) <= tolerance,
+                  points.allSatisfy({ $0.distance(to:anchor) <= maxFootShift }) else { throw Problem.drivenHold }
+            if points.contains(where:{ $0.distance(to:anchor) > tolerance }) {
+                _ = try repairPlant(tipID:tip.id,first:span.lowerBound,last:span.upperBound,
+                                    tolerance:tolerance,in:&draft)
+            }
+        }
+        let planted = try supportBalance(center:center,left:left,right:right,schedule:schedule,
+                                         floorY:floorY,tolerance:tolerance,halfWidth:halfWidth,in:draft)
+        guard planted.missing == 0,planted.sliding == 0,planted.offFloor == 0 else { throw Problem.drivenHold }
+        if planted.outside > 0 {
+            _ = try repairSupport(center:center,left:left,right:right,schedule:schedule,floorY:floorY,
+                                  tolerance:tolerance,halfWidth:halfWidth,maxShift:maxShift,in:&draft)
+        }
+        try verifySupportContacts(center:center,left:left,right:right,schedule:schedule,floorY:floorY,
+            tolerance:tolerance,halfWidth:halfWidth,maxShift:maxShift,maxFootShift:maxFootShift,before:p,after:draft)
+        let after = try supportBalance(center:center,left:left,right:right,schedule:schedule,
+                                       floorY:floorY,tolerance:tolerance,halfWidth:halfWidth,in:draft)
+        p = draft
+        return String(format:"支撑越界 %.3f → %.3f px，锁地漂移 %.3f → %.3f px；双脚及根骨复检",
+                      before.worstOutside,after.worstOutside,before.worstDrift,after.worstDrift)
+    }
+
+    static func verifySupportContacts(center:UUID,left:UUID,right:UUID,schedule:SupportSchedule,
+                                      floorY:Double,tolerance:Double,halfWidth:Double,maxShift:Double,
+                                      maxFootShift:Double,before p:Project,after draft:Project) throws {
+        let old = try supportSamples(center:center,left:left,right:right,schedule:schedule,in:p)
+        let new = try supportSamples(center:center,left:left,right:right,schedule:schedule,in:draft)
+        let before = try summarizeSupport(old,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+        let after = try summarizeSupport(new,schedule:schedule,floorY:floorY,tolerance:tolerance,halfWidth:halfWidth)
+        guard before.missing == 0,before.status == "outside_tolerance",after.status == "within_tolerance",
+              (0.001...10000).contains(maxShift),(0.001...10000).contains(maxFootShift),
+              let lh = p.bone(left)?.ikTargetID,let rh = p.bone(right)?.ikTargetID,
+              Set([center,lh,rh]).count == 3,
+              let la = old[schedule.left.lowerBound-schedule.first].left,
+              let ra = old[schedule.right.lowerBound-schedule.first].right,
+              abs(la.y-floorY) <= tolerance,abs(ra.y-floorY) <= tolerance,
+              p.duration == draft.duration,p.frameClock.numerator == draft.frameClock.numerator,
+              p.frameClock.denominator == draft.frameClock.denominator else { throw Problem.drivenHold }
+        var isolated = p
+        for id in [center,lh,rh] {
+            guard let i = isolated.boneIndex(id),let b = draft.bone(id) else { throw Problem.drivenHold }
+            isolated.bones[i].anim.x = b.anim.x
+            if id != center { isolated.bones[i].anim.y = b.anim.y }
+        }
+        guard isolated == draft else { throw Problem.drivenHold }
+        for (a,b) in zip(old,new) {
+            if Task.isCancelled { throw Problem.drivenHold }
+            guard let ac = a.center,let bc = b.center,let al = a.left,let bl = b.left,let ar = a.right,let br = b.right,
+                  abs(ac.y-bc.y) <= 1e-6,abs(ac.x-bc.x) <= maxShift+1e-6 else { throw Problem.drivenHold }
+            for (on,original,edited,anchor) in [(schedule.left.contains(a.frame),al,bl,la),(schedule.right.contains(a.frame),ar,br,ra)] {
+                if on {
+                    guard edited.distance(to:anchor) <= tolerance,edited.distance(to:original) <= maxFootShift+1e-6 else { throw Problem.drivenHold }
+                } else {
+                    guard original.distance(to:edited) <= 1e-6 else { throw Problem.drivenHold }
+                }
+            }
+        }
+        let clock = p.frameClock,end = clock.seconds(schedule.last)
+        let guards = (schedule.first > 0 ? [clock.seconds(schedule.first-1)] : []) +
+            (end < p.duration ? [min(clock.seconds(schedule.last+1),p.duration)] : [])
+        for time in guards {
+            let a = Pose.unprojected(project:p,time:time),b = Pose.unprojected(project:draft,time:time)
+            for id in [center,left,right] {
+                guard !a.inactiveBoneIDs.contains(id),!b.inactiveBoneIDs.contains(id),
+                      let x = a.boneWorld[id],let y = b.boneWorld[id],
+                      zip(x.array,y.array).allSatisfy({ abs($0.0-$0.1) <= 1e-6 }) else { throw Problem.drivenHold }
+            }
+        }
+    }
+
     struct PlantGroupReport {
         let reports:[ContactReport]
         var missingCount:Int { reports.reduce(0) { $0+$1.missingCount } }

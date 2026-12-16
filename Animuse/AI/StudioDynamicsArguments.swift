@@ -119,6 +119,10 @@ extension StudioDynamics {
                       (0.001...10000).contains(a.value),(0.001...10000).contains(a.moveX) else { return nil }
                 c.from = a.from; c.to = a.to; c.x = a.x; c.y = a.y; c.floorY = a.floorY
                 c.size = a.size; c.value = a.value; c.moveX = a.moveX; c.text = a.text; c.switchTo = a.switchTo
+                if a.shape == "contactSupport" {
+                    guard (0.001...10000).contains(a.moveY) else { return nil }
+                    c.shape = a.shape; c.moveY = a.moveY
+                }
             case .handoff:
                 guard Self.unique([a.target,a.text,a.switchTo]),
                       StudioSuite.integer(a.from,0...Int(Int32.max)),(0.001...10000).contains(a.value) else { return nil }

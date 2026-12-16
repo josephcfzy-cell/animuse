@@ -102,10 +102,11 @@ extension StudioPhrases {
             a.value = number(m[4]); a.x = number(m[5]); a.y = number(m[6]); a.size = number(m[7])
             return StudioDynamics.transition.valid(a) ? a : nil
         }
-        if let m = match("支撑参照修正" + target + #"\s+左脚\s+"# + name + frames + #"\s+右脚\s+"# + name + frames + #"\s+地面\s*"# + n + #"\s+半宽\s*"# + n + #"\s+容差\s*"# + n + #"\s+限移\s*"# + n,t) {
+        if let m = match("支撑参照修正" + target + #"\s+左脚\s+"# + name + frames + #"\s+右脚\s+"# + name + frames + #"\s+地面\s*"# + n + #"\s+半宽\s*"# + n + #"\s+容差\s*"# + n + #"\s+限移\s*"# + n + #"(?:\s+脚限移\s*"# + n + ")?",t) {
             a.preset = "support_repair"; a.target = m[1]; a.text = m[2]; a.from = number(m[3]); a.to = number(m[4])
             a.switchTo = m[5]; a.x = number(m[6]); a.y = number(m[7]); a.floorY = number(m[8])
             a.size = number(m[9]); a.value = number(m[10]); a.moveX = number(m[11])
+            if !m[12].isEmpty { a.shape = "contactSupport"; a.moveY = number(m[12]) }
             return StudioDynamics.support.valid(a) ? a : nil
         }
         if let m = match("道具骨交接" + target + #"\s+从\s+"# + name + #"\s+到\s+"# + name + #"\s+第([0-9]{1,10})帧\s+容差\s*"# + n,t) {

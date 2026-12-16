@@ -731,6 +731,66 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(offFloor,snapshot)
     }
 
+    func testCombinedSupportContactsPreserveSwingAndLimitShift() throws {
+        var p = Project(name:"联合支撑修正")
+        p.fps = 24; p.duration = 2
+        let root = Bone(name:"Hip",head:Vec2(100,100),length:10)
+        let a = Bone(name:"LegL",parentID:root.id,head:.zero,length:60,restAngle:90)
+        let b = Bone(name:"LegR",parentID:root.id,head:.zero,length:60,restAngle:90)
+        let l = Bone(name:"FootL",parentID:a.id,head:Vec2(60,0),length:60)
+        let r = Bone(name:"FootR",parentID:b.id,head:Vec2(60,0),length:60)
+        var lh = Bone(name:"HandleL",head:Vec2(80,180),isIKTarget:true)
+        var rh = Bone(name:"HandleR",head:Vec2(145,180),isIKTarget:true)
+        lh.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:12,easing:.linear)]
+        rh.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:-12,easing:.linear)]
+        p.bones = [root,a,b,l,r,lh,rh]
+        try IK.configureChain(tipID:l.id,count:2,targetID:lh.id,in:&p)
+        try IK.configureChain(tipID:r.id,count:2,targetID:rh.id,in:&p)
+        let original = p,schedule = CurveStudio.SupportSchedule(left:6...18,right:12...24)
+        let before = try CurveStudio.supportBalance(center:root.id,left:l.id,right:r.id,schedule:schedule,
+                                                    floorY:180,tolerance:0.5,halfWidth:5,in:p)
+        XCTAssertGreaterThan(before.sliding,0); XCTAssertGreaterThan(before.outside,0)
+        XCTAssertThrowsError(try CurveStudio.repairSupportContacts(center:root.id,left:l.id,right:r.id,schedule:schedule,
+            floorY:180,tolerance:0.5,halfWidth:5,maxShift:60,maxFootShift:1,in:&p))
+        XCTAssertEqual(p,original)
+        _ = try CurveStudio.repairSupportContacts(center:root.id,left:l.id,right:r.id,schedule:schedule,
+            floorY:180,tolerance:0.5,halfWidth:5,maxShift:60,maxFootShift:20,in:&p)
+        XCTAssertEqual(try CurveStudio.supportBalance(center:root.id,left:l.id,right:r.id,schedule:schedule,
+            floorY:180,tolerance:0.5,halfWidth:5,in:p).status,"within_tolerance")
+        try CurveStudio.verifySupportContacts(center:root.id,left:l.id,right:r.id,schedule:schedule,
+            floorY:180,tolerance:0.5,halfWidth:5,maxShift:60,maxFootShift:20,before:original,after:p)
+        var invalid = original
+        invalid.bones[6].anim.x.keys[0].easing = .easeIn
+        let snapshot = invalid
+        XCTAssertThrowsError(try CurveStudio.repairSupportContacts(center:root.id,left:l.id,right:r.id,schedule:schedule,
+            floorY:180,tolerance:0.5,halfWidth:5,maxShift:60,maxFootShift:20,in:&invalid))
+        XCTAssertEqual(invalid,snapshot)
+        let goal = "支撑参照修正 Hip 左脚 FootL 6到18帧 右脚 FootR 12到24帧 地面180 半宽5 容差0.5 限移60 脚限移20"
+        let action = try XCTUnwrap(StudioPhrases.plan(goal)?.actions.first)
+        XCTAssertEqual(action.shape,"contactSupport"); XCTAssertEqual(action.moveY,20)
+        var agent = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        let args:[String:Any] = ["center":"Hip","left":"FootL","right":"FootR","left_first":6,"left_last":18,
+            "right_first":12,"right_last":24,"floor_y":180,"foot_half_width_px":5,"tolerance_px":0.5]
+        let query = try StudioToolCall(id:"support-combined",name:"inspect_support_balance",arguments:args)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"outside_tolerance")
+        let contract = agent.read(try StudioToolCall(id:"support-discover",name:"describe_tool",arguments:["id":"support_repair","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try StudioToolCall(id:"support-discover",name:"describe_tool",arguments:["id":"support_repair","page":page]))
+            }
+        }
+        let raw = #"{"preset":"support_repair","shape":"contactSupport","target":"Hip","text":"FootL","switchTo":"FootR","from":6,"to":18,"x":12,"y":24,"floorY":180,"size":5,"value":0.5,"moveX":60,"moveY":20}"#
+        let request = try XCTUnwrap(agent.prepare(try StudioToolCall(id:"support-write",name:"apply_edit",arguments:["action_json":raw])))
+        let receipt = agent.receive(PreparedPlan(request,project:agent.draft,at:0),requested:request)
+        XCTAssertEqual(receipt["ok"] as? Bool,true)
+        XCTAssertNotNil(receipt["verify_with_inspect_support_balance"])
+        let finish = try StudioToolCall(id:"support-finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["completed"] as? Bool,true)
+        XCTAssertNotNil(agent.sealed())
+    }
+
     func testGaitCandidatesSplitAtMotionAndMissing() throws {
         let clock = try FrameClock(numerator:24,denominator:1)
         let positions:[Vec2?] = [Vec2(0,100),Vec2(0,100),Vec2(0,100),Vec2(6,100),Vec2(12,100),

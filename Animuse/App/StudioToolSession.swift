@@ -1064,7 +1064,8 @@ enum AnimationAgent {
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
-    For exact 支撑参照修正 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
+    For exact 支撑参照修正 with explicit 脚限移, use inspect_support_balance with identical schedule, floor, width and tolerance before and after. Require outside_tolerance and zero missing, then support_repair shape contactSupport with exact moveY foot shift cap and moveX center shift cap. Afterward require within_tolerance, zero sliding and off_floor. Original stance anchors and swing endpoints are independently checked; do not split into separate edits.
+    For exact 支撑参照修正 without 脚限移 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
     For exact 落地步态 with optional 先远脚 or 缓起缓停, retain the exact lead and pace in gait_bake hint. Do not substitute uniform motion or swap foot identities. Eased gait uses at least six frames per step; verify native results with inspect_gait_candidates on the two named shin tails and explicit ankle floor. Candidate inspection is not rendered-pixel proof.
     For exact 双脚衔接修正, use inspect_planted_transition with the literal root, both feet, interval, cut and thresholds. Require outside_tolerance before (both feet already planted) and within_tolerance afterward. Apply only transition_repair shape plantedRoot. Native solver verifies unchanged original foot anchors and sampled positions. Do not substitute ordinary root repair.
     For exact 多骨衔接修正 use inspect_rotation_transition with the literal ordered bones, cut and angular thresholds before (outside_tolerance) and after (within_tolerance). Apply only transition_repair shape rotationGroup; all native FK rotation edits are atomic, do not wrap authored angles or claim foot contact.
@@ -1479,9 +1480,9 @@ enum AnimationAgent {
                   output["left_frames"] as? [Int] == [Int(a.from),Int(a.to)],
                   output["right_frames"] as? [Int] == [Int(a.x),Int(a.y)],
                   output["floor_y"] as? Double == a.floorY,output["foot_half_width_px"] as? Double == a.size,
-                  output["tolerance_px"] as? Double == a.value,output["missing_count"] as? Int == 0,
-                  output["sliding_count"] as? Int == 0,output["off_floor_count"] as? Int == 0 else { return false }
-            return true
+                  output["tolerance_px"] as? Double == a.value,output["missing_count"] as? Int == 0 else { return false }
+            if a.shape == "contactSupport",plan.actions.isEmpty { return true }
+            return output["sliding_count"] as? Int == 0 && output["off_floor_count"] as? Int == 0
         }
 
         private var claimsPropHandoff:Bool {
@@ -1983,7 +1984,9 @@ enum AnimationAgent {
                     }
                 }
                 if matchesSupport(call,output:output) {
-                    if plan.actions.isEmpty,(output["outside_count"] as? Int ?? 0) > 0 {
+                    if plan.actions.isEmpty, (output["outside_count"] as? Int ?? 0) > 0 ||
+                        (plan.actions.isEmpty && literalSupportRepair?.actions.first?.shape == "contactSupport" &&
+                         output["status"] as? String == "outside_tolerance") {
                         offered.insert("support-before")
                     } else if plan.actions == literalSupportRepair?.actions,output["status"] as? String == "within_tolerance" {
                         offered.insert("support-after")
@@ -5487,7 +5490,19 @@ enum AnimationAgent {
                 }
                 var expected = draft
                 expected.bones[index].anim.x = repaired.anim.x
-                guard expected == result else { rejectedID = id; return error("Support repair modified more than the center X track.") }
+                if edit.shape == "contactSupport" {
+                    guard let left = StudioActions.exactBone(edit.text,in:draft),let right = StudioActions.exactBone(edit.switchTo,in:draft) else {
+                        rejectedID = id; return error("Missing declared support feet.")
+                    }
+                    let schedule = CurveStudio.SupportSchedule(left:Int(edit.from)...Int(edit.to),right:Int(edit.x)...Int(edit.y))
+                    guard (try? CurveStudio.verifySupportContacts(center:center.id,left:left.id,right:right.id,schedule:schedule,
+                        floorY:edit.floorY,tolerance:edit.value,halfWidth:edit.size,maxShift:edit.moveX,maxFootShift:edit.moveY,
+                        before:draft,after:result)) != nil else {
+                        rejectedID = id; return error("Combined support repair failed original anchors, swing, isolation or displacement verification.")
+                    }
+                } else {
+                    guard expected == result else { rejectedID = id; return error("Support repair modified more than the center X track.") }
+                }
             }
             if id == StudioDynamics.handoff.rawValue {
                 let edit = requested.actions[0]
