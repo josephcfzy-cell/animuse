@@ -96,7 +96,7 @@ fi
 sources+=(StudioChatTests/PointRig.swift Animuse/App/AppModel+PointRig.swift)
 if [[ "${ANIMUSE_POINT_RIG_BRIDGE:-0}" == 1 ]]; then
   python3 -B StudioChatTests/point_rig_bridge.py before
-  sources+=(-DANIMUSE_POINT_RIG_BRIDGE StudioChatTests/PointRigNative.swift Animuse/IO/Moho*.swift)
+  sources+=(-DANIMUSE_POINT_RIG_BRIDGE StudioChatTests/PointRigNative.swift Animuse/IO/Moho*.swift Animuse/App/AppModel+VectorOutline.swift)
 fi
 sources+=(StudioChatTests/MoviePitch21.swift)
 sources+=(Animuse/App/AppModel+MovieClip.swift StudioChatTests/MovieClip.swift Animuse/Audio/{AudioMixEngine,VoiceSamples}.swift)

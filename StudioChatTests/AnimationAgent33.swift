@@ -1130,3 +1130,66 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    /// Pinned real artwork: the intercepted provider must read the authored
+    /// pen before and after, rather than claim a visible match from a receipt.
+    @MainActor static func selectedOutlineAgent(original:Project,expected:Project,source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        guard let nose = StudioActions.exactLayer("nose",in:original), let old = nose.art?.shapes.first,
+              let new = expected.layer(nose.id)?.art?.shapes.first else { check(false,"Kusi Agent outline missing"); return }
+        let goal = "只把 nose 图层的第一个形状线宽改为 13.5 像素，保留描边色和压力比例。"
+        let id = StudioPerformance.outline.rawValue
+        let read:Step = ("inspect_ink",["target":"nose","shape":0,"time":0,"page":1])
+        let action = #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":13.5}"#
+        let script:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                             ("find_capabilities",["query":id,"page":1]),
+                             ("describe_tool",["id":id,"page":1]), read,
+                             ("apply_edit",["action_json":action]), read,
+                             ("finish_task",["outcome":"complete","note":"已核对指定轮廓的三个压力点"])]
+        func widths(_ response:Object) -> [(Int,Double)] {
+            (response["stops"] as? [Object] ?? []).compactMap { row in
+                guard let j = row["command"] as? Int, let width = row["width"] as? Double else { return nil }
+                return (j,width)
+            }
+        }
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(beforeSend:{ _ in
+                check(vm.project == original && !vm.history.canUndo && vm.exportRequests.isEmpty && vm.imported.isEmpty,
+                      mode+" Kusi Agent draft never touches live original")
+            },expectedGoal:goal,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:script)
+            await vm.sendChat("预演：Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == script.count-1 else {
+                check(false,mode+" Kusi Agent review missing: \(Agent33Transport.state?.errors ?? []) \(vm.notices) \(trace)")
+                continue
+            }
+            let before = widths(trace[3]), after = widths(trace[5])
+            check(Agent33Transport.state?.errors.isEmpty == true &&
+                  trace.allSatisfy({ $0["ok"] as? Bool == true }) &&
+                  trace[4]["tool"] as? String == id && trace[3]["layer"] as? String == nose.id.uuidString &&
+                  trace[5]["layer"] as? String == nose.id.uuidString && before.count >= 3 && before.count == after.count &&
+                  zip(before,after).allSatisfy { a,b in
+                      a.0 == b.0 && abs(a.1/old.strokeWidth - b.1/new.strokeWidth) <= 1e-8
+                  },mode+" Kusi Agent exact pen scope and pressure checks")
+            check(vm.project == original && !vm.history.canUndo && review.proposed == expected,
+                  mode+" Kusi Agent draft equals manual inspector")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.lastStudioReceipt?.tools == [id] &&
+                  vm.lookupCount == 0 && vm.exportRequests.isEmpty,mode+" Kusi Agent single accepted native edit")
+            let result = try MohoOverlay.preview(vm.project,original:source)
+            try result.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-SelectedWidth-\(mode).moho"))
+            vm.undo()
+            check(vm.project == original && !vm.history.canUndo,mode+" Kusi Agent exact undo")
+        }
+    }
+}
+#endif

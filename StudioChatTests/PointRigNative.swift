@@ -11,6 +11,7 @@ extension StudioChatTests {
         let scratch = URL(fileURLWithPath:env["TMPDIR"]!,isDirectory:true)
         try await mohoOrderAndEnd(course:course,scratch:scratch)
         try await inheritedWidthInChat(course:course,scratch:scratch)
+        try await selectedOutlineInChat(course:course,scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
@@ -186,6 +187,72 @@ extension StudioChatTests {
         check(restore.project == stored && !restore.history.canUndo,label+" relink undo")
         if failures.count == count { print("PASS W06 sendChat style_detach + update + rename → 47 linked + 1 protected → undo → pack → .moho → style_link → 48 → one flag → undo") }
 
+    }
+
+
+    @MainActor static func selectedOutlineInChat(course:URL,scratch:URL) async throws {
+        let first = failures.count
+        let source = course.appendingPathComponent("Kusi.moho")
+        let original = try MohoExchange.load(source).project
+        let fileBytes = try MohoExchange.readSource(source)
+        guard let nose = StudioActions.exactLayer("nose",in:original), let drawing = nose.art?.shapes.first,
+              drawing.ink?.stops.count == 3, let owner = drawing.styleLinks?.width else {
+            check(false,"Kusi outline: pinned fixture missing"); return
+        }
+        let native = AppModel()
+        native.project = original
+        let epoch = native.documentEpoch, revision = native.revision
+        try native.editVectorOutline(layer:nose.id,shape:0,colorHex:drawing.strokeHex,strokeWidth:13.5,
+                                     epoch:epoch,revision:revision)
+        let expected = native.project
+        check(native.history.undoStack.count == 1 && expected.layer(nose.id)?.art?.shapes.first?.strokeWidth == 13.5 &&
+              expected.sharedStyles == original.sharedStyles && StyleBook.counts(in:expected)[owner] == 47,
+              "Kusi outline: actual manual inspector command writes only selected width")
+        do {
+            try native.editVectorOutline(layer:nose.id,shape:0,colorHex:nil,strokeWidth:3,
+                                         epoch:epoch,revision:revision)
+            check(false,"Kusi outline: stale inspector applied")
+        } catch VectorOutlineEdit.Failure.stale {}
+        check(native.project == expected,"Kusi outline: deferred panel cannot overwrite")
+        native.undo()
+        check(native.project == original && !native.history.canUndo,"Kusi outline: manual undo")
+
+        let vm = AppModel()
+        vm.project = original
+        vm.plannerKind = .cloud
+        for value in [0,0.009] {
+            await vm.sendChat("调整轮廓 nose 形状0 描边保留 宽\(value)")
+            check(vm.project == original && vm.pendingStudioReview == nil && !vm.history.canUndo
+                  && vm.lookupCount == 0 && vm.imported.isEmpty && vm.exportRequests.isEmpty,
+                  "Kusi outline: bad pressure-producing width blocked without model access")
+        }
+        let goal = "调整轮廓 nose 形状0 描边保留 宽13.5"
+        for apply in [false,true] {
+            await vm.sendChat(goal)
+            guard let review = vm.pendingStudioReview else {
+                check(false,"Kusi outline: no selected width approval"); return
+            }
+            check(vm.project == original && !vm.history.canUndo && vm.lookupCount == 0
+                  && review.plan.actions.map(\.preset) == ["shape_outline"] && review.proposed == expected
+                  && review.summary.first?.contains("保留压力比例") == true,
+                  "Kusi outline: exact local preview and visible pressure result")
+            vm.finishStudioReview(review,apply:apply)
+            check(vm.project == (apply ? expected : original) && vm.history.undoStack.count == (apply ? 1 : 0)
+                  && vm.imported.isEmpty && vm.exportRequests.isEmpty,"Kusi outline: exact apply/decline")
+        }
+        let path = scratch.appendingPathComponent("Private-Moho-SelectedWidth-Chat.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:nil,to:path)
+        let reopened = try ProjectPack.load(Data(contentsOf:path)).0
+        check(reopened == expected,"Kusi outline: approved edit reopens byte-safe native pack")
+        let proof = try MohoOverlay.preview(reopened,original:source)
+        check(proof.receipt.changedValues == 2 && proof.output.preview.project.sharedStyles == original.sharedStyles,
+              "Kusi outline: original .moho only two values, shared width does not move")
+        try proof.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-SelectedWidth-Chat.moho"))
+        await vm.sendChat("撤销")
+        let retained = try MohoExchange.readSource(source)
+        check(vm.project == original && !vm.history.canUndo && retained == fileBytes,"Kusi outline: original safe and single undo")
+        try await selectedOutlineAgent(original:original,expected:expected,source:source,scratch:scratch)
+        if failures.count == first { print("PASS Kusi selected outline 13.5 px: native inspector + local chat + three Agent protocols → source proof, undo, private pack") }
     }
 
     /// Keep the existing exact command grammars. The model stages project

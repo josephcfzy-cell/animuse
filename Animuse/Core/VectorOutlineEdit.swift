@@ -3,11 +3,12 @@ import Foundation
 /// Edit the actual stored shape, not the preview's mesh or the global brush.
 enum VectorOutlineEdit {
     enum Failure: LocalizedError {
-        case target, settings, noChange, stale
+        case target, settings, relativeWidth, noChange, stale
         var errorDescription: String? {
             switch self {
             case .target: return "请选择本机可编辑的矢量形状。"
             case .settings: return "使用 #RRGGBB 或 #RRGGBBAA；宽度须为 0–512 像素。打开描边时须有颜色。"
+            case .relativeWidth: return "Moho 共享描边的本地线宽须为 0.01–512 像素，且缩放后的压力不能超过 512 像素。未更改工程。"
             case .noChange: return "描边没有变化。"
             case .stale: return "工程已改动，请重新打开描边面板。"
             }
@@ -22,6 +23,11 @@ enum VectorOutlineEdit {
         return HexColor.parse(value)
     }
 
+    static func inheritsMohoWidth(_ shape: VectorShape, in project: Project) -> Bool {
+        guard let id = shape.styleLinks?.width else { return false }
+        return project.sharedStyles.contains { $0.id == id && $0.mohoLineWidth == true }
+    }
+
     static func apply(layer: UUID, shape: Int, colorHex: String?, strokeWidth: Double?, in project: inout Project) throws {
         guard let i = project.layerIndex(layer), project.layers[i].kind == .vector,
               !project.linkedSceneList.contains(where: { $0.layers.values.contains(layer) || $0.groupID == layer }),
@@ -31,7 +37,25 @@ enum VectorOutlineEdit {
               colorHex.map({ rgba($0) != nil }) ?? true else { throw Failure.settings }
         let old = art.shapes[shape]
         if let colorHex { art.shapes[shape].strokeHex = colorHex.uppercased() }
-        if let strokeWidth { art.shapes[shape].strokeWidth = strokeWidth }
+        if let strokeWidth, strokeWidth != old.strokeWidth {
+            // Imported Moho knots are percentages of the base pen. Apply
+            // the new base to every saved knot before the width observer
+            // creates the selected shape's override. Ordinary Animuse ink
+            // has absolute widths and must not get rescaled here.
+            if inheritsMohoWidth(old,in:project) {
+                guard old.strokeWidth > 0, (0.01...512).contains(strokeWidth) else { throw Failure.relativeWidth }
+                if var ink = old.ink, !ink.stops.isEmpty {
+                    let scale = strokeWidth / old.strokeWidth
+                    for j in ink.stops.indices {
+                        let width = ink.stops[j].width * scale
+                        guard (0...512).contains(width) else { throw Failure.relativeWidth }
+                        ink.stops[j].width = width
+                    }
+                    art.shapes[shape].ink = ink
+                }
+            }
+            art.shapes[shape].strokeWidth = strokeWidth
+        }
         let value = art.shapes[shape]
         guard value.strokeWidth == 0 || value.strokeHex != nil else { throw Failure.settings }
         guard value != old else { throw Failure.noChange }

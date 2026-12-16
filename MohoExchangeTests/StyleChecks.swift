@@ -25,6 +25,10 @@ func sharedLineWidthLegacyChecks() throws {
     let report = try StyleBook.apply(.update(style.id,StyleValues(width:7)),in:&p)
     check(report.changed == 1 && p.layers[0].art?.shapes[0].strokeWidth == 7)
     check(p.layers[0].art?.shapes[0].ink == ink,"generic styled pressure was rescaled")
+    var ordinary = p
+    try VectorOutlineEdit.apply(layer:ordinary.layers[0].id,shape:0,colorHex:nil,strokeWidth:3,in:&ordinary)
+    check(ordinary.layers[0].art?.shapes[0].strokeWidth == 3 && ordinary.layers[0].art?.shapes[0].ink == ink,
+          "ordinary outline width edit must preserve absolute pressure")
     print("PASS ordinary legacy width archive decodes and preserves independently authored pressure")
 }
 
@@ -39,6 +43,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     }
     check(p.sharedStyles.count == 1 && w.id == styleID && w.name == "Line1" && w.mohoLineWidth == true)
     try localWidthChecks(source:src,project:p,styleID:styleID)
+    try selectedMohoWidthChecks(source:src,project:p,styleID:styleID)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -260,4 +265,81 @@ private func localWidthChecks(source:URL,project p:Project,styleID:UUID) throws 
     check(restoredOne.receipt.changedValues == 2 && count(restoredOne.output.preview.project) == 1)
     near(shape(restoredOne.output.preview.project).strokeWidth,6.75)
     print("PASS Kusi width overrides: hold one nose + rename + edit 47, restore 48 with 3 pressures, all-local roundtrip, one-use restoration, mismatched pressure refused")
+}
+
+// The requested new width, rather than just a freeze at the existing width,
+// travels through the original Moho percentage-valued point pressure curve.
+private func selectedMohoWidthChecks(source:URL,project p:Project,styleID:UUID) throws {
+    let sourceBytes = try MohoExchange.readSource(source)
+    let n = p.layers.firstIndex(where:{ $0.name == "nose" })!
+    let id = p.layers[n].id
+    let original = p.layers[n].art!.shapes[0], width = 13.5
+    guard let stops = original.ink?.stops, stops.count == 3, original.styleLinks?.width == styleID
+    else { fatalError("Kusi selected width fixture drifted") }
+    var q = p
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,in:&q)
+    check(q.sharedStyles == p.sharedStyles && StyleBook.counts(in:q)[styleID] == 47)
+    var expected = original
+    expected.strokeWidth = width
+    for j in stops.indices { expected.ink!.stops[j].width *= width/original.strokeWidth }
+    check(q.layers[n].art?.shapes[0] == expected)
+    check(q.layers[n].art?.shapes.dropFirst() == p.layers[n].art?.shapes.dropFirst())
+    var unchanged = q
+    unchanged.layers[n] = p.layers[n]
+    check(unchanged == p)
+    let feedback = try MohoOverlay.preview(q,original:source)
+    check(feedback.receipt.changedValues == 2 && feedback.receipt.changes.count == 1)
+    let derivative = work.appendingPathComponent("Private-Moho-SelectedWidth.moho")
+    try feedback.output.bytes.write(to:derivative)
+    try JSONEncoder().encode(feedback.receipt).write(to:work.appendingPathComponent("Private-Moho-SelectedWidth.json"))
+    let reopened = try MohoExchange.load(derivative).project
+    let shape = reopened.layers[n].art!.shapes[0]
+    check(shape.strokeHex == original.strokeHex && shape.fillHex == original.fillHex
+          && shape.commands == original.commands && shape.styleLinks == nil)
+    near(shape.strokeWidth,width)
+    check(shape.ink?.stops.count == 3)
+    for (a,b) in zip(stops,shape.ink!.stops) {
+        near(a.width/original.strokeWidth,b.width/width)
+        check(a.command == b.command && a.hex == b.hex && a.time == b.time)
+    }
+    check(reopened.sharedStyles == p.sharedStyles && StyleBook.counts(in:reopened)[styleID] == 47)
+    let stillOriginal = try MohoExchange.readSource(source)
+    check(stillOriginal == sourceBytes)
+    if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+        try saveHTML(q,"Private-Moho-SelectedWidthTarget")
+        try saveHTML(reopened,"Private-Moho-SelectedWidthReadback")
+    }
+    for value in [0,0.009] {
+        var invalid = p
+        do {
+            try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:"#123456",strokeWidth:value,in:&invalid)
+            fatalError("nonpositive Moho outline working width accepted")
+        } catch VectorOutlineEdit.Failure.relativeWidth {}
+        check(invalid == p,"failed shape edit changed color, width or links")
+    }
+    var tooWide = p
+    tooWide.layers[n].art!.shapes[0].ink!.stops[0].width = 511
+    let pressureBaseline = tooWide
+    do {
+        try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:13.5,in:&tooWide)
+        fatalError("oversized pressure accepted")
+    } catch VectorOutlineEdit.Failure.relativeWidth {}
+    check(tooWide == pressureBaseline)
+    var frozen = p
+    // Test actual animated pressure entries as well as real-file static
+    // entries. Tuples (time, command, color) and reveal keys stay untouched.
+    var live = frozen.layers[n].art!.shapes[0].ink!
+    let j = live.stops[0].command
+    live.stops.insert(.init(command:j,width:0,hex:"#010203",time:0.5),at:1)
+    live.stops.insert(.init(command:j,width:9,hex:"#050607",time:1.0),at:2)
+    live.keys = [.init(time:0.5,start:0.2,end:0.8,widthScale:1)]
+    frozen.layers[n].art!.shapes[0].ink = live
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,in:&frozen)
+    let changed = frozen.layers[n].art!.shapes[0].ink!
+    check(changed.keys == live.keys && changed.hiddenEdges == live.hiddenEdges)
+    for (a,b) in zip(live.stops,changed.stops) {
+        near(a.width/original.strokeWidth,b.width/width)
+        check(a.time == b.time && a.command == b.command && a.hex == b.hex)
+    }
+    print("PASS Kusi native selected width 4.50036→13.5, 3 pressure ratios, 47 shared users; zero/overflow atomically refused")
 }

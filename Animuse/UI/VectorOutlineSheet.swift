@@ -53,7 +53,9 @@ struct VectorOutlineSheet: View {
                             .opacity(width > 0 ? 1 : 0.15)
                             .accessibilityLabel("描边色样")
                     }
-                    Text("宽度为 0 时隐藏这条描边，原有锚点与颜色仍保留。")
+                    Text(shapes.indices.contains(selection) && VectorOutlineEdit.inheritsMohoWidth(shapes[selection],in:vm.project)
+                         ? "更改线宽只覆写此形状，并保留压力比例。此处不支持设为 0。"
+                         : "宽度为 0 时隐藏这条描边，原有锚点与颜色仍保留。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let message { Text(message).foregroundStyle(.red) }
                 }

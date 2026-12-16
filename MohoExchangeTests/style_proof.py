@@ -61,6 +61,26 @@ def scalar_span(source, path):
     return find(0, path)
 
 
+def selected_width_payload(original):
+    nose = json.loads(original)["layers"][0]["layers"][6]["layers"][2]
+    assert nose["name"] == "nose"
+    shape = nose["mesh"]["shapes"][0]
+    assert shape["inherited_style_uuid"].lower() == UUID
+    assert shape["style"]["define_line_width"] is False
+    assert shape["style"]["line_width"] == 0.005556
+    local = ("layers", 0, "layers", 6, "layers", 2, "mesh", "shapes", 0, "style")
+    replacements = [
+        (*scalar_span(original, local + ("define_line_width",)), "true"),
+        (*scalar_span(original, local + ("line_width",)), "0.0125"),
+    ]
+    expected = original
+    preserved = len(original.encode())
+    for lo, hi, token in sorted(replacements, reverse=True):
+        preserved -= len(original[lo:hi].encode())
+        expected = expected[:lo] + token + expected[hi:]
+    return expected, preserved
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
@@ -142,6 +162,18 @@ def verify(work):
           "restore changed exactly one flag, source pressure and UUID bytes unchanged")
 
 
+    # Independently compare the direct numeric edit, not the existing
+    # detach-and-freeze case. No source UUID, pressure channel, library
+    # value, fill, key, whitespace, or opaque field may change.
+    numeric = raw(work / "Private-Moho-SelectedWidth.moho", True)
+    expected, preserved = selected_width_payload(original)
+    assert numeric == expected
+    receipt = json.loads((work / "Private-Moho-SelectedWidth.json").read_text())
+    assert receipt["changedValues"] == 2 and receipt["preservedJSONBytes"] == preserved
+    assert not receipt["verifiedInDesktopMoho"]
+    print(f"PASS selected width 13.5 px: exactly two original JSON fields, {preserved:,} other bytes unchanged")
+
+
 def pixels(work, render):
     if not os.getenv("MOHO_COURSE_FIXTURES"):
         return
@@ -172,3 +204,9 @@ def pixels(work, render):
     assert all(a != b for a, b in zip(saved, restored))
     print("PASS nose pressure: six 960×540 librsvg frames held/reopened identical; "
           "all differ from resumed, all resumed equal uniform shared-width target")
+
+
+    numeric = picture(work / "Private-Moho-SelectedWidthTarget.html")
+    assert len(numeric) == 6 and numeric == picture(work / "Private-Moho-SelectedWidthReadback.html")
+    assert all(a != b for a, b in zip(numeric, picture(work / "Private-Line1-Source.html")))
+    print("PASS selected width 13.5 px: six 960×540 frames match exact reread, all differ from source")
