@@ -732,6 +732,72 @@ enum CurveStudio {
         return try summarizeContact(samples,tolerance:tolerance)
     }
 
+    /// Repair only a dedicated, full-weight, single-handle IK chain.
+    /// Keep the existing rig and all non-handle tracks; guard neighboring
+    /// frame positions. Linear-only inputs permit exact exterior interpolation.
+    struct PlantRepair {
+        let before:ContactReport
+        let after:ContactReport
+        let handle:UUID
+        var summary:String {
+            String(format:"骨尾锁地最大漂移 %.3f → %.3f px，已逐帧复检",before.maxDrift,after.maxDrift)
+        }
+    }
+
+    static func repairPlant(tipID:UUID,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
+        let before = try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:p)
+        guard before.missingCount == 0 else { throw Problem.drivenHold }
+        guard before.violationCount > 0 else { throw Problem.unchanged }
+        guard let tip = p.bone(tipID),let chain = tip.ikChain,chain.cuts.isEmpty,
+              let handleID = tip.ikTargetID,let i = p.boneIndex(handleID),
+              p.linkedSceneList.isEmpty,p.rigSets?.isEmpty != false,
+              p.smartBoneList.isEmpty,p.actionInstanceList.allSatisfy({ $0.muted || $0.weight == 0 }),
+              !p.bones.contains(where:{ $0.fkFollow != nil || $0.smartChannels?.isEmpty == false || $0.parentCuts?.isEmpty == false }),
+              !p.bones.contains(where:{ $0.id != tipID && ($0.ikHandles.contains(handleID) || $0.parentID == handleID) }),
+              !p.layers.contains(where:{ $0.boundBoneIDs.contains(handleID) })
+        else { throw Problem.drivenHold }
+        let handle = p.bones[i],clock = p.frameClock
+        guard handle.isIKTarget,handle.parentID == nil,handle.ikTargetID == nil,
+              handle.dynamics == nil,handle.ikChain == nil else { throw Problem.drivenHold }
+        let a = clock.seconds(first),b = clock.seconds(last)
+        guard (first...last).allSatisfy({ abs(chain.influence.value(at:clock.seconds($0))-1) <= 1e-10 })
+        else { throw Problem.drivenHold }
+        let next = clock.seconds(last+1)
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) + (next <= p.duration ? [next] : [])
+        func locked(_ original:Track,_ value:Double) throws -> Track {
+            guard !original.isMuted,!original.isDiscrete,original.modifier == nil,
+                  original.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil }),
+                  abs(value) <= 1e6 else { throw Problem.drivenHold }
+            var track = original
+            // Keep exact existing IDs; reject near-but-not-identical knots.
+            for stamp in guards+[a,b] {
+                if track.keys.contains(where:{ $0.time != stamp && abs($0.time-stamp) <= 1e-8 }) { throw Problem.order }
+                IK.setChainKey(original.value(at:stamp),at:stamp,on:&track)
+            }
+            for j in track.keys.indices where (a...b).contains(track.keys[j].time) { track.keys[j].value = value }
+            guard track.keys.count <= 65_536 else { throw Problem.selection }
+            return track
+        }
+        var draft = p
+        draft.bones[i].anim.x = try locked(handle.anim.x,before.anchor.x-handle.head.x)
+        draft.bones[i].anim.y = try locked(handle.anim.y,before.anchor.y-handle.head.y)
+        try ProjectFile.validate(draft)
+        try draft.validateIKChains()
+        let after = try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:draft)
+        guard after.status == "within_tolerance",after.anchor.distance(to:before.anchor) <= tolerance,
+              after.maxDrift+after.anchor.distance(to:before.anchor) <= tolerance else { throw Problem.drivenHold }
+        // The edited handle must produce the same endpoint at adjacent
+        // original frames; no repair is published if the solver disagrees.
+        for time in guards {
+            let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+            guard !old.inactiveBoneIDs.contains(tipID),!new.inactiveBoneIDs.contains(tipID),
+                  old.boneWorld[tipID] != nil,new.boneWorld[tipID] != nil,
+                  old.boneTail(tip).distance(to:new.boneTail(tip)) <= 1e-6 else { throw Problem.drivenHold }
+        }
+        p = draft
+        return PlantRepair(before:before,after:after,handle:handleID)
+    }
+
     static func summarizeContact(_ samples:[MotionSample],tolerance:Double) throws -> ContactReport {
         guard (2...121).contains(samples.count),tolerance.isFinite,(0.001...10000).contains(tolerance),
               let first = samples.first,let last = samples.last,let anchor = first.position,

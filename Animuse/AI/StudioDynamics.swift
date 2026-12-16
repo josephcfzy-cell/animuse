@@ -10,6 +10,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
     case curves = "curve_group", removeGroup = "curve_remove", transform = "curve_transform", handles = "curve_handles"
     case cycle = "action_cycle", stopCycle = "action_cycle_clear"
     case easeGroup = "curve_ease", values = "curve_value", view = "curve_view", holdFrames = "curve_hold_frames"
+    case plant = "ik_plant_repair"
     case reflect = "pose_reflect"
     case tint = "trace_tint", resetTint = "trace_reset"
     case rigid = "rigid_bake"
@@ -41,6 +42,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .view: return "曲线组视图"
         case .cycle: return "动作循环"
         case .stopCycle: return "解除动作循环"
+        case .plant: return "IK锁地修正"
         case .reflect: return "姿态镜像"
         case .tint: return "洋葱皮着色"
         case .resetTint: return "重置洋葱皮着色"
@@ -75,6 +77,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .view: return "target curve group. from/to inclusive absolute seconds to select keys; shape shared|normalized|stacked. switchTo comma-separated palette indices 0..15, one per track in order. Stores graph view only."
         case .cycle: return "target existing action placement name, NOT clip. shape loop|pingPong|hold, value speed 0.125..8, from phase 0..1, hint forward|reverse. Preserves source, placement length and legacy repeat count."
         case .stopCycle: return "target placement. Only on 解除动作循环; restore repeat count without deleting the instance."
+        case .plant: return "Only exact IK锁地修正 TIP FIRST到LAST帧 容差N. target existing IK chain tip, from/to inclusive zero-based frames (2..121), value tolerance pixels 0.001..10000. Fixed first-frame bone tail, single dedicated full-weight handle, linear XY tracks only; preserve outside neighboring frames and verify every frame or reject atomically. No inferred foot interval or new rig."
         case .reflect: return "target common root, shape swap|firstToSecond|secondToFirst, switchTo alternating distinct FK names (1..32 pairs), never guess. hint singleFrame ONLY for exact 单帧姿态镜像 胸 第12帧 互换 左腕,右腕: from zero-based frame, reflect endpoints across parents, preserve adjacent frames. Default bind vertical; text localX/localY only if 根骨X轴/根骨Y轴 follows 帧. Otherwise omit hint: from seconds, relative pose, also pair distinct parents."
         case .tint: return "target past|future onion skin, color #RRGGBB, value opacity 0..1. Stored in project for editor only; not rendered in output."
         case .resetTint: return "target past|future. Only on 重置洋葱皮着色; reset only that viewer tint to default."
@@ -89,7 +92,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .follow: return [.from,.to,.x,.y,.value,.rotate,.moveY]
         case .editFollow: return [.from,.value,.rotate,.moveY]
         case .easeGroup,.view: return [.from,.to]
-        case .values: return [.from,.to,.value]
+        case .values,.plant: return [.from,.to,.value]
         case .progress,.cycle: return [.from,.value]
         case .dropProgress,.dropCageKey,.reflect: return [.from]
         case .cage: return [.from,.x,.y,.value,.moveX,.moveY,.hold]
@@ -146,7 +149,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
     func requiresExactRequest(_ a: ActionSpec) -> Bool {
         switch self {
         case .dropProgress,.unfollow,.unmask,.dropCageKey,.removeCage,.removeGroup,.stopCycle,.resetTint: return true
-        case .cloth,.holdFrames: return true
+        case .cloth,.holdFrames,.plant: return true
         case .mask: return Self.isMaskRevision(a) || a.text.contains(":expand") || a.text.contains(":composite")
         case .rigid: return a.hint == "roll" || !a.side.isEmpty
         case .transform: return a.shape == "snapFrames"
@@ -170,6 +173,7 @@ enum StudioDynamics: String, CaseIterable, StudioOperation {
         case .unmask: return p.layers.contains { !$0.maskStencils.isEmpty } ? nil : "needs_mask"
         case .cage: return p.layers.contains { $0.kind == .vector || $0.kind == .image } ? nil : "needs_art"
         case .dropCageKey,.removeCage,.split,.flip,.rebind: return p.layers.contains { $0.warpCage != nil } ? nil : "needs_cage"
+        case .plant: return p.bones.contains(where:{ $0.ikChain != nil }) ? nil : "needs_ik_chain"
         case .reflect: return p.bones.count < 3 ? "needs_bone_pair" : nil
         case .curves,.tint: return nil
         case .removeGroup,.transform,.handles,.easeGroup,.view,.values,.holdFrames: return p.curveGroups?.isEmpty == false ? nil : "needs_curve_group"

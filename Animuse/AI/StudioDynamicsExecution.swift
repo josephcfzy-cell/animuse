@@ -22,6 +22,9 @@ extension StudioDynamics {
         func bone(_ name: String) -> UUID? { StudioActions.exactBone(name,in:p)?.id }
         do {
             switch self {
+            case .plant:
+                guard let id = bone(a.target) else { return (t,bad) }
+                status = try CurveStudio.repairPlant(tipID:id,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
             case .cloth:
                 guard let settings = args.clothSettings, let id = layer(a.target) else { return (t,bad) }
                 let circle = a.switchTo.isEmpty ? nil : layer(a.switchTo)

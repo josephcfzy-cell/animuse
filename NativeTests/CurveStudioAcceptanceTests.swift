@@ -175,6 +175,41 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(p,original)
     }
 
+    func testPlantRepairSingleHandleAndOutsideFrames() throws {
+        var p = Project(name:"锁地修正")
+        p.fps = 24; p.duration = 2
+        let root = Bone(name:"腿",head:Vec2(100,100),length:60)
+        let tip = Bone(name:"脚",parentID:root.id,head:Vec2(60,0),length:60)
+        var handle = Bone(name:"手柄",head:Vec2(180,120),isIKTarget:true)
+        handle.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:-20,easing:.linear)]
+        p.bones = [root,tip,handle]
+        try IK.configureChain(tipID:tip.id,count:2,targetID:handle.id,in:&p)
+        let original = p
+        let before = try CurveStudio.contact(.boneTail(tip.id),first:12,last:24,tolerance:0.5,in:p)
+        XCTAssertEqual(before.status,"outside_tolerance")
+        let report = try CurveStudio.repairPlant(tipID:tip.id,first:12,last:24,tolerance:0.5,in:&p)
+        XCTAssertEqual(report.after.status,"within_tolerance")
+        XCTAssertEqual(p.bone(root.id),original.bone(root.id))
+        XCTAssertEqual(p.bone(tip.id),original.bone(tip.id))
+        for f in [0,11,25,48] {
+            let t = p.frameClock.seconds(f)
+            XCTAssertLessThan(Pose.unprojected(project:p,time:t).boneTail(tip).distance(to:Pose.unprojected(project:original,time:t).boneTail(tip)),1e-6)
+        }
+        let action = try XCTUnwrap(StudioPhrases.plan("IK锁地修正 脚 12到24帧 容差0.5")?.actions.first)
+        XCTAssertEqual(action.preset,"ik_plant_repair")
+        XCTAssertTrue(StudioDynamics.plant.requiresExactRequest(action))
+        var replay = original
+        _ = StudioDynamics.plant.apply(action,at:0,in:&replay)
+        XCTAssertEqual(replay.bone(tip.id),p.bone(tip.id))
+        let check = try CurveStudio.contact(.boneTail(tip.id),first:12,last:24,tolerance:0.5,in:replay)
+        XCTAssertEqual(check.status,"within_tolerance")
+        var invalid = original
+        invalid.bones[2].anim.x.keys[0].easing = .easeIn
+        let snapshot = invalid
+        XCTAssertThrowsError(try CurveStudio.repairPlant(tipID:tip.id,first:12,last:24,tolerance:0.5,in:&invalid))
+        XCTAssertEqual(invalid,snapshot)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

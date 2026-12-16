@@ -358,6 +358,18 @@ struct CurveStudioSheet: View {
                         }
                     }.buttonStyle(.bordered).accessibilityIdentifier("curves.contactCheck")
                 }
+                Button("预演 IK 锁地修正") {
+                    attempt {
+                        let range = try readRange()
+                        guard let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                              let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9))
+                        else { throw CurveStudio.Problem.range }
+                        try draft.repairPlant(tip:id,first:first,last:last,tolerance:try number(contactTolerance))
+                    }
+                }.buttonStyle(.bordered).accessibilityIdentifier("curves.contactRepair")
+                .disabled(p.bone(id)?.ikChain == nil)
+                Text("仅支持独占单手柄、全权重、线性轨的现有 IK 链。相邻帧保护，复检不合格则整批拒绝；应用后才写入工程。")
+                    .font(.caption2).foregroundStyle(.secondary)
                 Text("先选择已知脚掌应静止的区间，逐帧检查（最多121帧）。容差由你指定。")
                     .font(.caption2).foregroundStyle(.secondary)
             }

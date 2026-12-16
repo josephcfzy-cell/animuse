@@ -115,6 +115,12 @@ struct CurveSession: Identifiable {
         }
     }
 
+    mutating func repairPlant(tip:UUID,first:Int,last:Int,tolerance:Double) throws {
+        try change { state in
+            try CurveStudio.repairPlant(tipID:tip,first:first,last:last,tolerance:tolerance,in:&state.project).summary
+        }
+    }
+
     mutating func stepFrames(from first: Int, to last: Int, step: Int, phase: Int) throws {
         try change { draft in
             draft.selected = try CurveStudio.holdFrames(draft.lanes.map(\.row),from:first,to:last,

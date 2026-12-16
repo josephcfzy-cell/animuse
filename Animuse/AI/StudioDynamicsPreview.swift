@@ -9,7 +9,7 @@ extension StudioDynamics {
             guard let settings = Arguments(kind,a)?.clothSettings else { return nil }
             let anchor = settings.trigger == .frame ? Int(settings.threshold) : settings.first
             time = p.frameClock.seconds((anchor+settings.last+1)/2)
-        case .rigid,.spring,.holdFrames:
+        case .rigid,.spring,.holdFrames,.plant:
             guard Arguments(kind,a) != nil else { return nil }
             time = p.frameClock.seconds((Int(a.from) + Int(a.to))/2)
         case .easeGroup:
@@ -97,6 +97,7 @@ extension StudioDynamics {
             default: detail = a.shape
             }
             return "\(window) · 出发键 \(detail)\n\(result)"
+        case .plant: return "\(a.target) · 第 \(Int(a.from))–\(Int(a.to)) 帧 · 容差 \(a.value) px · 仅改独占 IK 手柄，逐帧复检\n"+result
         case .holdFrames: return "从第 \(Int(a.from)) 帧到第 \(Int(a.to)) 帧 · 每 \(Int(a.value)) 帧 · 相位 \(Int(a.x))\n"+result
         case .values: return "\(window) · 所选键均改为 \(a.value)\n\(result)"
         case .view:
