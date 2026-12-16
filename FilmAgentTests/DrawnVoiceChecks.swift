@@ -333,6 +333,47 @@ extension FilmAgentTests {
             try ProjectFile.validate(performance)
             let reopenedPerformance = try ProjectFile.decode(JSONEncoder().encode(performance))
             check(reopenedPerformance == performance,"generated native action keys survive reopen")
+            // Exercise the same shot repair called by the film compiler.
+            // Give both legs verified ankle/toe landmarks, not a guessed sole.
+            var walkingPieces = articulated
+            let nearLegIndex = walkingPieces.firstIndex { $0["part"] as? String == "近腿" }!
+            walkingPieces[nearLegIndex]["limb"] = [-40*sign,-100,-48*sign,-30,-5*sign,-10]
+            json["pieces"] = walkingPieces
+            let walkingData = try JSONSerialization.data(withJSONObject:json)
+            let walkingArt = try JSONDecoder().decode(DirectorDrawing.self,from:walkingData).parts()
+            var walking = Project(name:"Native foot lock")
+            walking.duration = 3; walking.fps = 24
+            let walker = try DirectorStage.install(.drawing(walkingArt),name:"行走",index:actorIndex,original:Project(),into:&walking)
+            let direction = Double(sign)
+            for frame in 0...48 {
+                let u = Double(frame)/48, q = u*u*(3-2*u)
+                DirectorStage.act(walker,"前行",actorIndex,50+direction*5*q,u,Double(frame)/24,&walking,travel:direction*96)
+            }
+            let baseline = walking
+            let locked = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&walking)
+            check(locked,"eligible original dual-leg shot accepts a common reachable root height")
+            let start = Pose(project:walking,time:0)
+            let base = baseline.layers[walker.base]
+            let nearPart = walking.layers[walker.joints["近腿"]!],farPart = walking.layers[walker.joints["远腿"]!]
+            let nearToe = walking.bone(nearPart.boundBoneIDs.last!)!,farToe = walking.bone(farPart.boundBoneIDs.last!)!
+            let markNear = start.layerTransform[nearPart.id]!.apply(start.boneTail(nearToe))
+            let markFar = start.layerTransform[farPart.id]!.apply(start.boneTail(farToe))+Vec2(direction*96,0)
+            for frame in 0...48 {
+                let t = Double(frame)/24, pose = Pose(project:walking,time:t)
+                check(walking.layers[walker.base].anim.x.value(at:t) == base.anim.x.value(at:t),
+                      "root travel timing preserved")
+                let part = frame<24 ? nearPart : farPart, toe = frame<24 ? nearToe : farToe
+                let mark = frame<24 ? markNear : markFar
+                check(pose.layerTransform[part.id]!.apply(pose.boneTail(toe)).distance(to:mark)<1e-5,
+                      "independent fixed stance mark at each output frame")
+            }
+            let loadedWalk = try ProjectFile.decode(JSONEncoder().encode(walking))
+            check(loadedWalk == walking,"locked shot native tracks reopen")
+            var impossible = baseline
+            impossible.layers[walker.base].anim.x.setKey(time:1,value:5000,easing:.linear)
+            let unchanged = impossible
+            let rejected = try DirectorStage.lockDrawnWalk(walker,cut:0..<49,in:&impossible)
+            check(!rejected && impossible == unchanged,"unreachable/nonmonotone trial never changes the baseline")
             for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2],
                                 [40*sign,-100,55*sign,-20,55*sign,-20],
                                 [40*sign,-100,55*sign,-20,240*sign,0],

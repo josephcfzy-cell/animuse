@@ -440,6 +440,141 @@ enum DirectorStage {
         }
     }
 
+    // Shared vertical translation of the two hips. Stay above the ankle
+    // and inside the two-link reach annulus; never accept IK's clamped goal.
+    static func drawnReachInterval(hip:Vec2,ankle:Vec2,upper:Double,lower:Double) -> ClosedRange<Double>? {
+        let dx = abs(ankle.x-hip.x), gap = ankle.y-hip.y
+        let outer = upper+lower-1e-5, inner = abs(upper-lower)+1e-5
+        guard dx.isFinite,gap.isFinite,outer.isFinite,inner.isFinite,outer>inner,dx<outer else { return nil }
+        let maxGap = sqrt(max(0,(outer-dx)*(outer+dx)))
+        let minGap = max(1e-5,sqrt(max(0,(inner-dx)*(inner+dx))))
+        guard maxGap>=minGap else { return nil }
+        return (gap-maxGap)...(gap-minGap)
+    }
+
+    /// Only newly generated, explicitly three-bone legs in an ordinary
+    /// untranslated-in-bind-space drawing qualify. Stage targets are
+    /// defined independently of the candidate pose. Commit all or none.
+    static func lockDrawnWalk(_ rig:Rig,cut:Range<Int>,in p:inout Project) throws -> Bool {
+        guard cut.count>=3,cut.count<=1440, p.frameClock.rate == 24,
+              let near = rig.drawnLimbs["近腿"],let far = rig.drawnLimbs["远腿"],
+              near.count == 3,far.count == 3,Set(near+far).count == 6,
+              let nearLayer = rig.joints["近腿"],let farLayer = rig.joints["远腿"] else { return false }
+        let base = p.layers[rig.base], first = p.frameClock.seconds(cut.lowerBound)
+        let last = p.frameClock.seconds(cut.upperBound-1)
+        guard base.parentID == nil,base.pivot == .zero,rig.scale == 1 else { return false }
+        let startX = base.anim.x.value(at:first),endX = base.anim.x.value(at:last)
+        let startY = base.anim.y.value(at:first)
+        let travel = endX-startX, distance = abs(travel), direction = travel>0 ? 1.0 : -1.0
+        guard distance>1, distance<=1920, abs(base.anim.y.value(at:last)-startY)<1e-5 else { return false }
+        let rest = Pose(project:p,time:first)
+        struct Leg {
+            let chain:[Int]
+            let layer:Int
+            let hip:Vec2
+            let ankle:Vec2
+            let toe:Vec2
+            let upper:Bone
+            let lower:Bone
+            let foot:Bone
+            let bend:Double
+            let yaw:Double
+        }
+        var legs:[Leg] = []
+        for (chain,layer) in [(near,nearLayer),(far,farLayer)] {
+            let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]]
+            guard b.parentID == a.id,d.parentID == b.id,
+                  p.layers[layer].boundBoneIDs == [a.id,b.id,d.id],
+                  [a,b,d].allSatisfy({ rest.boneRest[$0.id] != nil &&
+                      rest.boneWorld[$0.id] != nil && !$0.isIKTarget && $0.ikTargetID == nil &&
+                      abs($0.anim.rotation.value(at:first))<1e-6 && abs($0.anim.rotation.value(at:last))<1e-6 }),
+                  let rootID = a.parentID,let root = p.bone(rootID),root.tags.contains("director:drawn-root"),
+                  abs(root.restAngle)<1e-8 else { return false }
+            let hip = rest.restHead(a),ankle = rest.restHead(d),toe = rest.restTail(d)
+            guard ankle.y>hip.y,abs(rest.restTail(a).distance(to:rest.restHead(b)))<1e-7,
+                  rest.restTail(b).distance(to:ankle)<1e-7,
+                  let yaw = rest.boneRest[d.id]?.rotation else { return false }
+            let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : direction
+            legs.append(.init(chain:chain,layer:layer,hip:hip,ankle:ankle,toe:toe,
+                              upper:a,lower:b,foot:d,bend:bend,yaw:yaw))
+        }
+        let limit = (legs.map { $0.upper.length+$0.lower.length }.min() ?? 0)*0.25
+        var candidate = p
+        var marks:[[Vec2]] = []
+        var priorAngles = [[0.0,0,0],[0.0,0,0]]
+        var previousProgress = 0.0
+        for frame in cut {
+            try Task.checkCancellation()
+            let time = p.frameClock.seconds(frame)
+            let x = base.anim.x.value(at:time)
+            let q = (x-startX)/travel
+            guard q.isFinite,q>=previousProgress-1e-9,q >= -1e-9,q<=1+1e-9,
+                  abs(base.anim.rotation.value(at:time))<1e-7,
+                  abs(base.anim.scaleX.value(at:time)-1)<1e-7,
+                  abs(base.anim.scaleY.value(at:time)-1)<1e-7 else { return false }
+            previousProgress = q
+            let step = ProfileStep(distance:distance,progress:max(0,min(1,q)))
+            let targets = legs.enumerated().map { i,leg -> Vec2 in
+                let target = step.position(near:i==0)
+                return Vec2(startX+leg.toe.x+direction*(step.travelled+target.offset),
+                            startY+leg.toe.y-target.lift)
+            }
+            let endpoint = frame == cut.lowerBound || frame == cut.upperBound-1
+            let baselineY = startY+step.bodyRise
+            var lo = -limit, hi = limit
+            if !endpoint {
+                for (leg,toe) in zip(legs,targets) {
+                    let ankle = toe-(leg.toe-leg.ankle)-Vec2(x,baselineY)
+                    guard let interval = drawnReachInterval(hip:leg.hip,ankle:ankle,
+                        upper:leg.upper.length,lower:leg.lower.length) else { return false }
+                    lo = max(lo,interval.lowerBound); hi = min(hi,interval.upperBound)
+                }
+                guard lo<=hi else { return false }
+            }
+            let y = endpoint ? startY : baselineY+max(lo,min(hi,0))
+            candidate.layers[rig.base].anim.y.setKey(time:time,value:y,easing:.linear)
+            for (i,leg) in legs.enumerated() {
+                let ankle = targets[i]-(leg.toe-leg.ankle)-Vec2(x,y)
+                let angles:[Double]
+                if endpoint {
+                    guard ankle.distance(to:leg.ankle)<1e-6 else { return false }
+                    angles = [0,0,0]
+                } else {
+                    let sol = IK.solve(root:leg.hip,l1:leg.upper.length,l2:leg.lower.length,target:ankle,bend:leg.bend)
+                    angles = [sol.a*Angle.rad2deg-leg.upper.restAngle,
+                              (sol.b-sol.a)*Angle.rad2deg-leg.lower.restAngle,
+                              (leg.yaw-sol.b)*Angle.rad2deg-leg.foot.restAngle]
+                }
+                for (j,index) in leg.chain.enumerated() {
+                    let prior = priorAngles[i][j]
+                    let angle = prior+Angle.difference(angles[j]*Angle.deg2rad,prior*Angle.deg2rad)*Angle.rad2deg
+                    guard angle.isFinite,abs(angle-prior)<180,
+                          abs((candidate.bones[index].constraints?.clamp(angle) ?? angle)-angle)<1e-6 else { return false }
+                    priorAngles[i][j] = angle
+                    candidate.bones[index].anim.rotation.setKey(time:time,value:angle,easing:.linear)
+                }
+                // The old layer lift would otherwise move the solved foot
+                // a second time. Preserve all unrelated animation channels.
+                candidate.layers[leg.layer].anim.y.setKey(time:time,value:0,easing:.linear)
+            }
+            marks.append(targets)
+        }
+        for (i,frame) in cut.enumerated() {
+            try Task.checkCancellation()
+            let pose = Pose(project:candidate,time:p.frameClock.seconds(frame))
+            for (j,leg) in legs.enumerated() {
+                let layer = candidate.layers[leg.layer]
+                guard let m = pose.layerTransform[layer.id],
+                      let foot = pose.boneWorld[leg.foot.id],!pose.inactiveBoneIDs.contains(leg.foot.id),
+                      abs(Angle.difference(foot.rotation,leg.yaw))<1e-6,
+                      m.apply(pose.boneTail(leg.foot)).distance(to:marks[i][j])<1e-5,
+                      m.apply(pose.boneHead(leg.foot)).distance(to:marks[i][j]-(leg.toe-leg.ankle))<1e-5 else { return false }
+            }
+        }
+        p = candidate
+        return true
+    }
+
     private static func profileLeg(_ layer:Layer, step:ProfileStep, near:Bool, authoredFacing:Double,
                                    scale:Double, restFloor:Double) -> (angle:Double,y:Double) {
         let marker = Vec2(layer.bounds.center.x,layer.bounds.maxY)
@@ -788,7 +923,9 @@ enum DirectorStage {
             // Exact contact on the exported 24 fps clock even in long
             // wides; do not skip gait samples at a foot-plant hand-off.
             let exactProfile = rigs.indices.contains { i in
-                rigs[i].profileFacing != nil && DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i]
+                (rigs[i].profileFacing != nil ||
+                    (rigs[i].drawnLimbs["近腿"]?.count == 3 && rigs[i].drawnLimbs["远腿"]?.count == 3)) &&
+                    DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i]
             }
             let steps = exactProfile ? cut.count-1 : min(cut.count-1,isTravel || gestures ? 96 : 24)
             for j in 0...steps {
@@ -902,6 +1039,11 @@ enum DirectorStage {
                     act(rigs[i],match.gesture.rawValue,i,Double(from[i]),match.phase(frame),
                         Double(frame)/24,&p,screenFacing:directions[i])
                 }
+            }
+            for i in rigs.indices where DirectorBoard.isWalk(shot.moves[i]) && end[i] != from[i] {
+                guard case .drawing = sources[i],passage[i] == nil else { continue }
+                let locked = try lockDrawnWalk(rigs[i],cut:cut,in:&p)
+                p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+(locked ? "ok" : "fallback"))
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

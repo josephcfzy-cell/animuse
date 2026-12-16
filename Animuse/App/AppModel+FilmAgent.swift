@@ -896,6 +896,22 @@ extension AppModel {
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
                                                 hasBackdrop:assets.hasBackdrop,deviceDraft:deviceDraft)
             try check()
+            if deviceDraft == nil && !script.scenic {
+                for (i,role) in board.cast.enumerated() {
+                    guard script.sources.indices.contains(i),case .drawing = script.sources[i],
+                          let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }
+                    let prefix = "director:drawn-foot-lock:"
+                    for tag in root.tags where tag.hasPrefix(prefix) {
+                        let fields = tag.dropFirst(prefix.count).split(separator:":")
+                        guard fields.count == 2,let shot = Int(fields[0]) else { continue }
+                        if fields[1] == "ok" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 原画双腿 IK 脚点逐帧复检通过")
+                        } else if fields[1] == "fallback" {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 未能锁定原画脚点，保留原表演")
+                        }
+                    }
+                }
+            }
             for (i,visit) in returned.enumerated() {
                 if let previous = visit.recalled {
                     let camera = visit.matchCamera ? "、起始机位" : ""
