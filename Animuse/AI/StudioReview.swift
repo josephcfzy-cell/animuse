@@ -84,6 +84,12 @@ struct StudioReview: Identifiable {
               let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
         return (before,after)
     }
+    var masterRelocateRanges: (original:Range<Int>,destination:Range<Int>)? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterRelocate.id,
+              StudioMasterRelocate().valid(a) else { return nil }
+        let first = Int(a.from), last = Int(a.to), target = StudioMasterRelocate.target(first,last,Int(a.x))
+        return (first..<(last+1),target..<(target+last-first+1))
+    }
     var masterOverwriteRange: Range<Int>? {
         guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterOverwrite.id,
               StudioMasterOverwrite().valid(a) else { return nil }
@@ -106,6 +112,9 @@ struct StudioReview: Identifiable {
         return (before,after)
     }
     var initialTime: Double {
+        if let moved = masterRelocateRanges {
+            return proposed.frameClock.seconds(moved.destination.lowerBound)
+        }
         if let range = masterOverwriteRange {
             return proposed.frameClock.seconds(range.lowerBound+(range.count-1)/2)
         }

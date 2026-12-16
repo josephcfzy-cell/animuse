@@ -962,3 +962,31 @@ enum PupilPNGFixture {
             .init(source:plate.id,operation:.subtract,opacity:0.75,expandPixel:true)]),in:&p)
     }
 }
+
+enum MatteRevisionFixture {
+    static let target = PupilGrowFixture.growTarget
+    static let strength = "蒙版权重 远处红幕 折痕 0.24"
+    static let order = "蒙版顺序 远处红幕 窗框 移到 隐藏叶组 之前"
+    static let wireStrength = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"折痕","shape":"strength","opacity":0.24}"#
+    static let wireOrder = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"窗框","shape":"before","text":"隐藏叶组"}"#
+
+    static func base(pinhole:Bool = true) throws -> Project {
+        var p = try PupilStackFixture.base(pinhole:pinhole)
+        try PupilStackFixture.apply(to:&p)
+        return p
+    }
+
+    /// Independent authored reference, not a call to revise() or the Agent.
+    static func expected(_ input:Project,sequence:Bool) -> Project {
+        var p = input
+        let receiver = p.layers.firstIndex { $0.name == target }!
+        var rows = p.layers[receiver].maskStencils
+        precondition(rows.count == 8)
+        if sequence {
+            let frame = rows.remove(at:5)
+            rows.insert(frame,at:2)
+        } else { rows[7].opacity = 0.24 }
+        p.layers[receiver].installMaskStack(rows)
+        return p
+    }
+}

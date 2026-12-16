@@ -68,6 +68,14 @@ extension StudioDynamics {
                 } else if self == .dropProgress {
                     try draft.removePathProgress(target:id,time:a.from)
                 } else { try draft.clearPathFollow(target:id) }
+            case .mask where Self.isMaskRevision(a):
+                let target = try Self.reviseMask(a,in:&draft)
+                guard let row = draft.layer(target) else { return (t,bad) }
+                if a.shape == "strength" {
+                    status = "「\(a.switchTo)」强度 \(a.opacity)；其余 \(row.maskStencils.count-1) 项、顺序和来源不变"
+                } else {
+                    status = "「\(a.switchTo)」移动到「\(a.text)」\(a.shape == "after" ? "之后" : "之前")；保留全部 \(row.maskStencils.count) 项和设置"
+                }
             case .mask,.unmask:
                 guard let id = layer(a.target), let art = draft.layer(id) else { return (t,bad) }
                 if self == .unmask {

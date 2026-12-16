@@ -29,7 +29,7 @@ extension StudioActions {
     static func isSetupRequest(_ prompt: String) -> Bool {
         let s = prompt.lowercased()
         let normalized = s.filter { !$0.isWhitespace }
-        if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) || StudioMasterSoundTake.claims(normalized) || StudioMasterRoll.claims(normalized) || StudioMasterOverwrite.claims(normalized) || StudioMasterExtract.claims(normalized) || StudioMasterSlip.claims(normalized) || StudioMasterSlide.claims(normalized) { return true }
+        if StudioShotFraming.claims(normalized) || StudioMasterPicture.claims(normalized) || StudioMasterSoundTake.claims(normalized) || StudioMasterRoll.claims(normalized) || StudioMasterRelocate.claims(normalized) || StudioMasterOverwrite.claims(normalized) || StudioMasterExtract.claims(normalized) || StudioMasterSlip.claims(normalized) || StudioMasterSlide.claims(normalized) { return true }
         if StudioBoneSquashStretch.mentions(normalized) { return true }
         if StudioBatchEdit.allCases.contains(where:{ normalized.contains($0.title.lowercased()) }) { return true }
         if StudioProduction.multiRequest(normalized) { return true }
@@ -66,7 +66,7 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
-        if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
+        if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
         let editing = plan.actions.contains { setupPresets.contains($0.preset) }
         let exports = plan.actions.filter { $0.preset == "export" }
@@ -85,6 +85,11 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioMasterRelocate.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterRelocate.id }) {
+            guard let exact = StudioMasterRelocate.command(prompt), !plan.clearFirst, plan.actions == [exact]
+            else { return StudioToolScope.reply(StudioMasterRelocate.help) }
+            return plan
+        }
         if StudioMasterOverwrite.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterOverwrite.id }) {
             guard let exact = StudioMasterOverwrite.command(prompt), !plan.clearFirst, plan.actions == [exact]
             else { return StudioToolScope.reply(StudioMasterOverwrite.help) }
@@ -149,6 +154,14 @@ extension StudioActions {
             guard !plan.clearFirst, let exact = StudioWorkspace.literalRigPlan(prompt), plan.actions == exact.actions
             else {
                 return StudioToolScope.reply(StudioWorkspace.rigEditHelp(prompt,attempted:plan))
+            }
+            return plan
+        }
+        if StudioDynamics.claimsMaskRevision(prompt) || plan.actions.contains(where:StudioDynamics.isMaskRevision) {
+            guard !plan.clearFirst, let exact = StudioPhrases.plan(prompt), exact.actions.count == 1,
+                  exact.actions == plan.actions, let action = exact.actions.first,
+                  StudioDynamics.isMaskRevision(action) else {
+                return StudioToolScope.reply("请一次明确一个接收层和蒙版；修改顺序时再指定前／后的锚点。未修改工程。")
             }
             return plan
         }

@@ -342,6 +342,44 @@ final class FilmMasterAcceptanceTests: XCTestCase {
         vm.undo(); XCTAssertEqual(vm.project,p)
     }
 
+    @MainActor
+    func testMasterRelocatePermutesEditablePictureAndStereoPCM() async throws {
+        let voice = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        let pulse = (0..<(4*48_000)).flatMap { k -> [Float] in
+            let t = Double(k)/48_000
+            return [Float(sin(2*Double.pi*(220*t+16*t*t))*0.23),
+                    Float(sin(2*Double.pi*(440*t+12*t*t))*0.16)]
+        }
+        try VoiceSamples.writeWAV(voice,samples:pulse,sampleRate:48_000,channels:2)
+        defer { try? FileManager.default.removeItem(at:voice) }
+        var p = Fixture.scene()
+        p.audio = .init(fileName:voice.lastPathComponent,displayName:"Native audition",duration:4)
+        try p.masterInsert(source:0,start:0,count:40,at:0,scene:"A")
+        try p.masterInsert(source:0,start:44,count:52,at:1,scene:"B")
+        let vm = AppModel(); vm.project = p; vm.plannerKind = .builtin
+        await vm.sendChat("母片移段 28–44帧 到第72帧前")
+        let r = try XCTUnwrap(vm.pendingStudioReview)
+        XCTAssertEqual(r.masterRelocateRanges?.original,28..<45)
+        XCTAssertEqual(r.masterRelocateRanges?.destination,55..<72)
+        XCTAssertEqual(r.proposed.filmMaster?.frames,92)
+        XCTAssertEqual(r.initialTime,p.frameClock.seconds(55))
+        let old = try await NativeFilmMaster.audition(project:p,near:28)
+        let new = try await NativeFilmMaster.audition(project:r.proposed,near:55)
+        func sample(_ frame:Int) -> Int { 44+frame*48_000/Fixture.fps*4 }
+        let reordered = old[44..<sample(28)] + old[sample(45)..<sample(72)] +
+                        old[sample(28)..<sample(45)] + old[sample(72)...]
+        XCTAssertEqual(new.dropFirst(44),reordered)
+        XCTAssertNotEqual(new,old)
+        XCTAssertEqual(vm.project,p)
+        vm.finishStudioReview(r,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        XCTAssertEqual(reopened.filmMaster?.index(at:27)?.frame,27)
+        XCTAssertEqual(reopened.filmMaster?.index(at:28)?.frame,49)
+        XCTAssertEqual(reopened.filmMaster?.index(at:55)?.frame,28)
+        XCTAssertEqual(reopened.filmMaster?.index(at:71)?.frame,48)
+        vm.undo(); XCTAssertEqual(vm.project,p)
+    }
+
     private static func verifyAudio(asset:AVAsset,track:AVAssetTrack) throws {
         let reader = try AVAssetReader(asset:asset)
         let options:[String:Any] = [AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,

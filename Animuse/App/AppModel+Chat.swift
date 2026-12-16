@@ -202,6 +202,19 @@ extension AppModel {
             return
         }
 
+        if stepInspection.hasPrefix("检查母片移段") {
+            answered = true
+            let query = StudioDiscovery.localPlan(stepInspection)
+            let note = query?.actions.first.map { StudioDiscovery.answer($0,in:project,at:playhead) } ??
+                query?.reply ?? StudioMasterRelocate.help
+            if inChat { assistantNote(note) } else { showToast(note) }
+            return
+        }
+        if StudioMasterRelocate.claims(stepInspection), StudioMasterRelocate.command(stepInspection) == nil {
+            answered = true
+            if inChat { assistantNote(StudioMasterRelocate.help) } else { showToast(StudioMasterRelocate.help,error:true) }
+            return
+        }
         if stepInspection.hasPrefix("检查母片覆盖") {
             answered = true
             let query = StudioDiscovery.localPlan(stepInspection)
@@ -635,7 +648,7 @@ extension AppModel {
             return
         }
         let literalNote = literalBatch != nil || (scope == nil && StudioPhrases.containsLiteralNote(job ?? text))
-        var kind: PlannerKind = (literalNote || localOnly || StudioShotFraming.claims(text) || StudioMasterPicture.claims(text) || StudioMasterSoundTake.claims(text) || StudioMasterRoll.claims(text) || StudioMasterOverwrite.claims(text) || StudioMasterExtract.claims(text) || StudioMasterSlip.claims(text) || StudioMasterSlide.claims(text)) ? .builtin : effectivePlannerKind
+        var kind: PlannerKind = (literalNote || localOnly || StudioShotFraming.claims(text) || StudioMasterPicture.claims(text) || StudioMasterSoundTake.claims(text) || StudioMasterRoll.claims(text) || StudioMasterRelocate.claims(text) || StudioMasterOverwrite.claims(text) || StudioMasterExtract.claims(text) || StudioMasterSlip.claims(text) || StudioMasterSlide.claims(text)) ? .builtin : effectivePlannerKind
         var settingsMatch = settingsCheck()
         func current() -> Bool {
             guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return false }

@@ -97,6 +97,12 @@ def main(stage):
             assert style_raw(staging / f"Private-Moho-Exposure-{mode}.moho", True) == expected, mode
         print(f"PASS Kusi: local chat and three intercepted Agents wrote identical stroke exposure ({count} insertions)")
 
+        from style_proof import visibility_payload
+        expected, key = visibility_payload(style_raw(root / "Kusi.moho"),"Kusi")
+        for mode in ("Chat", "completions", "messages", "responses"):
+            assert style_raw(staging / f"Private-Moho-Visibility-{mode}.moho", True) == expected, mode
+        print("PASS Kusi: all four reviewed routes wrote identical original-key Boolean gates")
+
         if "ANIMUSE_PERFORMANCE_EVIDENCE" in os.environ:
             path = Path(os.environ["ANIMUSE_PERFORMANCE_EVIDENCE"]) / "PointRig-native.json"
             path.write_text(json.dumps(receipts, indent=2) + "\n")

@@ -306,12 +306,57 @@ def verify_exposure(work, root):
         print(f"PASS {label} native stroke exposure: {len(original.encode()):,} original JSON bytes untouched, {count} precise tail insertions")
 
 
+def visibility_payload(original, label):
+    pair = {"Kusi":(2,"hand 2",[25,37]),"Cans":(0,"can6",[13,25])}
+    layer, title, keys = pair[label]
+    path = ("layers",0,"layers",layer)
+    row = json.loads(original)["layers"][0]["layers"][layer]
+    mode = {"im":1,"v1":0.1,"v2":0.5,"in":1,"h":0,"s":False,"t":0}
+    assert row["name"] == title and row["visible"] is True and row["animated_layer_effects"] is False
+    gate = row["layer_effects"]["visibility"]
+    assert gate["when"] == [0] and gate["val"] == [True] and gate["interp"] == [mode]
+    key = path + ("layer_effects","visibility")
+    lo, hi = scalar_span(original,path+("animated_layer_effects",))
+    assert original[lo:hi] == "false"
+    spans = [(lo,hi,"true")]
+    for field, after in {"when":keys,"val":[False,True],"interp":[mode,mode]}.items():
+        _, offset = scalar_span(original,key+(field,0))
+        spans.append((offset,offset,"," + json.dumps(after,sort_keys=True,separators=(",",":"))[1:-1]))
+    out = original
+    for lo,hi,token in sorted(spans,reverse=True):
+        out = out[:lo]+token+out[hi:]
+    return out,key
+
+
+def verify_visibility(work, root):
+    for label in ("Kusi","Cans"):
+        source = root / (label + ".moho")
+        assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
+        original = raw(source)
+        expected,key = visibility_payload(original,label)
+        output = work / ("Private-Moho-Visibility-" + label + ".moho")
+        assert raw(output,True) == expected
+        receipt = json.loads(output.with_suffix(".json").read_text())
+        assert receipt["preservedJSONBytes"] == len(original.encode()) - 5 and receipt["changedValues"] == 4
+        assert receipt["sampledFrames"] == 240 and not receipt["verifiedInDesktopMoho"]
+        if label == "Kusi":
+            revised,_ = replace_tokens(expected,{key+("val",1):"true"})
+            assert raw(work/"Private-Moho-Visibility-Reedit.moho",True) == revised
+            cleared,_ = replace_tokens(original,{("layers",0,"layers",2,"animated_layer_effects"):"true"})
+            assert raw(work/"Private-Moho-Visibility-Clear.moho",True) == cleared
+            active = raw(work/"Private-Moho-Visibility-Active.moho")
+            same,_ = replace_tokens(active,{key+("val",2):"true"})
+            assert raw(work/"Private-Moho-Visibility-ActiveEdited.moho",True) == same
+        print(f"PASS {label}: exactly one native flag change and three Bool track insertions; {receipt['preservedJSONBytes']:,} original bytes retained")
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
         return
     verify_can_pen(work, Path(root) / "Cans.moho")
     verify_exposure(work,Path(root))
+    verify_visibility(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
@@ -501,3 +546,12 @@ def pixels(work, render):
     assert len(exposure) == 6 and exposure == picture(work / "Private-Moho-ExposureReadback.html")
     assert all(a != b for a, b in zip(exposure, picture(work / "Private-Moho-ExposureSource.html")))
     print("PASS Kusi stroke exposure: six full-frame reads match; partial line differs from source")
+
+    def switched(name):
+        path = work / ("Private-Moho-Visibility" + name + ".html")
+        return [sha256(raw).digest() for _,raw in
+                render.frames(path,render.extract(path)[1],960,540,1,[0,23,24,35,36,119])]
+    prior, gates, reopened = (switched(name) for name in ("Source","Target","Readback"))
+    assert len(gates) == 6 and gates == reopened
+    assert [a != b for a,b in zip(prior,gates)] == [False,False,True,True,False,False]
+    print("PASS Kusi visibility at 960×540: exact off/on boundary pixels and exact reread")

@@ -19,7 +19,7 @@ extension StudioDirector: StudioOperation {}
 
 enum StudioRegistry {
     static func supportsLongReel(_ id:String) -> Bool {
-        id == StudioMasterOverwrite.id || id == StudioMasterExtract.id || id == StudioMasterSlip.id || id == StudioMasterSlide.id || id == StudioMasterRoll.id || id == StudioMasterSoundTake.id || id == StudioMasterPicture.id || id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
+        id == StudioMasterRelocate.id || id == StudioMasterOverwrite.id || id == StudioMasterExtract.id || id == StudioMasterSlip.id || id == StudioMasterSlide.id || id == StudioMasterRoll.id || id == StudioMasterSoundTake.id || id == StudioMasterPicture.id || id == StudioShotFraming.id || id == StudioBoneSquashStretch.id || StudioBatchEdit(rawValue:id) != nil || StudioDrawing(rawValue:id) != nil || (id.hasPrefix("style_") && StudioCraft(rawValue:id) != nil) ||
         StudioPointRig(rawValue:id) != nil || StudioWorkspace(rawValue:id) != nil || StudioEditorial(rawValue:id) != nil ||
             StudioLayerEffect(rawValue:id) != nil || StudioPerformance(rawValue:id) != nil || StudioInk(rawValue:id) != nil ||
             StudioContinuity(rawValue:id) != nil || StudioTimeline(rawValue:id) != nil || StudioSound(rawValue:id) != nil
@@ -46,6 +46,7 @@ enum StudioRegistry {
         list.append(StudioMasterPicture())
         list.append(StudioMasterSoundTake())
         list.append(StudioMasterRoll())
+        list.append(StudioMasterRelocate())
         list.append(StudioMasterOverwrite())
         list.append(StudioMasterExtract())
         list.append(StudioMasterSlip())

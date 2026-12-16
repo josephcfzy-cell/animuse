@@ -5114,8 +5114,35 @@ enum MaskStackEdit {
         case set(target: UUID, entries: [MaskStencil])
         case clear(target: UUID)
     }
+    enum Revision {
+        case strength(Double)
+        case before(UUID)
+        case after(UUID)
+    }
+
+    /// A named operand replaces one field or moves one row. All flags,
+    /// original operands and nested/live references remain authored.
+    @discardableResult static func revise(target:UUID,source:UUID,_ edit:Revision,
+                                          in p:inout Project) throws -> UUID {
+        guard let owner = p.layer(target), var stack = owner.maskStack,
+              let i = stack.firstIndex(where:{ $0.source == source }) else { throw Problem.settings }
+        switch edit {
+        case .strength(let amount):
+            guard (0...1).contains(amount) else { throw Problem.settings }
+            stack[i].opacity = amount
+        case .before(let anchor),.after(let anchor):
+            guard source != anchor else { throw Problem.settings }
+            let item = stack.remove(at:i)
+            guard let j = stack.firstIndex(where:{ $0.source == anchor }) else { throw Problem.settings }
+            if case .after = edit { stack.insert(item,at:j+1) }
+            else { stack.insert(item,at:j) }
+        }
+        guard stack != owner.maskStencils else { throw Problem.unchanged }
+        return try apply(.set(target:target,entries:stack),in:&p)
+    }
+
     enum Problem: LocalizedError {
-        case target, owner, settings, source, nested, png, fillOnly
+        case target, owner, settings, source, nested, png, fillOnly, unchanged
         var errorDescription: String? {
             switch self {
             case .target: return "选择图像、矢量、文字、隔离合成组或支持组合成的粒子作为受蒙版影响的内容。缝补层不支持。"
@@ -5124,6 +5151,7 @@ enum MaskStackEdit {
             case .source: return "普通蒙版源须为无特效矢量或未变形的 PNG。把隔离组用作来源时请选择组合成蒙版。"
             case .nested: return "普通蒙版不能以自身或另一层的蒙版结果为来源。请用无循环的组合成蒙版。"
             case .png: return "蒙版源的 PNG 素材缺失或无效。"
+            case .unchanged: return "指定蒙版的位置或强度没有变化。"
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
             }
         }
@@ -5967,6 +5995,60 @@ extension Project {
             guard !result.isEmpty else { throw FilmMaster.Problem.empty }
             m.cuts = result
         }
+    }
+
+    /// Relocate a contiguous master-frame range, resolving the landing point
+    /// in the ORIGINAL clock. Preserve the exact ordered source intervals and
+    /// internal transitions; no survivor loses J/L or retained fade samples.
+    /// Refuse an ambiguous or unsafe splice rather than auto-fading a boundary.
+    mutating func masterRelocate(_ range:Range<Int>, before landing:Int) throws {
+        guard let original = filmMaster, !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= original.frames, (0...original.frames).contains(landing),
+              landing < range.lowerBound || landing > range.upperBound else { throw FilmMaster.Problem.range }
+        try original.validate(in:self)
+
+        // "Solo" an interval without rebuilding the source clocks. The same
+        // protected partition as ripple extract validates both edges; prefixes
+        // are removed last so neither boundary is interpreted in a shifted clock.
+        func solo(_ project:Project, from:Int,to:Int) throws -> [FilmMaster.Cut] {
+            let total = project.filmMaster?.frames ?? 0
+            guard (0...total).contains(from), from <= to, to <= total else { throw FilmMaster.Problem.range }
+            if from == to { return [] }
+            var draft = project
+            if to < total { try draft.masterExtract(to..<total) }
+            if from > 0 { try draft.masterExtract(0..<from) }
+            guard let section = draft.filmMaster, section.frames == to-from else { throw FilmMaster.Problem.range }
+            return section.cuts
+        }
+
+        var rest = self
+        try rest.masterExtract(range)
+        let moved = try solo(self,from:range.lowerBound,to:range.upperBound)
+        let target = landing > range.upperBound ? landing-range.count : landing
+        let before = try solo(rest,from:0,to:target)
+        let after = try solo(rest,from:target,to:original.frames-range.count)
+        // An envelope clipped by the original reel's head/tail would
+        // otherwise become newly audible when that edge moves inside. Check
+        // the complete cue window for every cut, including non-edge cuts
+        // whose long handle can extend outside their segment.
+        func protects(_ cuts:[FilmMaster.Cut],head:Bool,tail:Bool) -> Bool {
+            let total = cuts.reduce(0) { $0+$1.count }
+            var start = 0
+            for c in cuts {
+                let end = start+c.count
+                if c.gain > 0 && ((!head && start-c.lead < 0) || (!tail && end+c.tail > total)) {
+                    return false
+                }
+                start = end
+            }
+            return true
+        }
+        guard protects(before,head:true,tail:false),
+              protects(moved,head:before.isEmpty,tail:after.isEmpty),
+              protects(after,head:false,tail:true) else { throw FilmMaster.Problem.audio }
+        let cuts = before + moved + after
+        guard cuts.reduce(0,{ $0+$1.count }) == original.frames else { throw FilmMaster.Problem.range }
+        try editFilmMaster { $0.cuts = cuts }
     }
 
     /// A split must not reset an audible fade or lose a J/L handle. Refuse

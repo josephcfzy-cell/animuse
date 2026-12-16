@@ -699,7 +699,7 @@ enum AnimationAgent {
         schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
-        schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity or switchIndex), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity, switchIndex, or held visibility), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
@@ -717,6 +717,7 @@ enum AnimationAgent {
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
         schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
+        schema("inspect_master_relocate","Test all three protected master boundaries and report numeric source ranges. Use FIRST/LAST inclusive and LANDING on the original clock both times.",["first":["type":"integer"],"last":["type":"integer"],"landing":["type":"integer"]]),
         schema("inspect_master_overwrite","Inspect exact original master range plus staged linked sound-and-picture source. Return only numeric source addresses and protected handle status.",["first":["type":"integer"],"last":["type":"integer"],"source":["type":"integer"],"start":["type":"integer"]]),
         schema("inspect_master_extract","Inspect a bounded inclusive span of master frames before and after extracting. Reply uses numeric source/frame addresses only.",["first":["type":"integer"],"last":["type":"integer"]]),
         schema("inspect_master_slip","Check linked picture/sound source handles and fixed edit positions at one existing shot. Re-read the same shot after slipping.",["shot":["type":"integer"]]),
@@ -738,7 +739,8 @@ enum AnimationAgent {
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
-    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group.
+    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重 or 蒙版顺序 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
+    For master_relocate read inspect_master_relocate with matching FIRST, LAST, and original LANDING before and after. Verify the moved window's exact phase and total length.
     For master_overwrite read inspect_master_overwrite with matching first/last and source/start before and after. Check both selected sound and picture, duration and unchanged outer addresses.
     For master_extract read inspect_master_extract with the same original first/last twice. Confirm compact duration and correct source phase on each surviving side. Do not substitute a per-cut deletion or trim.
     For master_slip read inspect_master_slip before and after: change both source in-points by the requested signed amount; keep master boundaries fixed.
@@ -754,9 +756,10 @@ enum AnimationAgent {
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
+    For exact 时间块 visibility keys, apply only the stated layer, operation and frame in order. Read the returned verify_with_inspect_track (layer visibility) before the next edit or finish; the saved eye, opacity and ancestor visibility are independent.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
     For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
-    For 复制角色实例表演 call inspect_rig_take with the literal donor and recipient, then propose link_live_rig shape=copy_take, and call inspect_rig_take with the same pair after the edit. Require verified=true before finish.
+    For 复制角色实例表演 or 移植角色实例轴 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig copy_take or copy_span. Require verified=true before finish.
     For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
@@ -947,6 +950,32 @@ enum AnimationAgent {
         private var faceKeys = [FaceKeyCheck:Double]()
         private var unreadFaceKeys = Set<FaceKeyCheck>()
 
+        private struct VisibilityKeyCheck:Hashable {
+            let layer:UUID
+            let time:Double
+        }
+        private enum VisibilityKeyValue:Equatable {
+            case key(Bool), removed
+            func matches(_ layer:Layer,_ time:Double) -> Bool {
+                let found = layer.timelineBlock?.gates.first(where:{ $0.time == time })
+                switch self {
+                case .key(let shown): return found?.shown == shown
+                case .removed: return found == nil
+                }
+            }
+        }
+        private var visibilityKeys = [VisibilityKeyCheck:VisibilityKeyValue]()
+        private var unreadVisibility = Set<VisibilityKeyCheck>()
+
+        private static func visibilityEdit(_ a:ActionSpec) -> Bool {
+            a.preset == StudioTimeline.sequence.rawValue && ["hide","show","remove"].contains(a.shape)
+        }
+        private var literalVisibility:PlanSpec? {
+            guard goal.hasPrefix("时间块 "), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  !exact.actions.isEmpty, exact.actions.allSatisfy(Self.visibilityEdit) else { return nil }
+            return exact
+        }
+
         init(project:Project,goal:String,at:Double,keys:[String] = []) {
             original = project; draft = project; self.goal = goal; self.at = at; self.keys = keys
             plan.title = "动画 Agent"
@@ -985,6 +1014,11 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if call.name == "inspect_mask_stack", plan.actions.isEmpty,
+                   output["time"] as? Double == at, output["inherited_or_routed"] as? Bool == false,
+                   let layer = output["layer"] as? String, let p = output["page"] as? Int {
+                    offered.insert("authored-mask:\(layer):\(p)")
+                }
                 if call.name == "inspect_rig_take", plan.actions.isEmpty { offered.insert(call.name) }
                 if call.name == "inspect_shot_camera", let n = output["shot"] as? Int, plan.actions.isEmpty {
                     // This capability is scoped to the actual protected source shot.
@@ -994,6 +1028,11 @@ enum AnimationAgent {
                    (call.name != "inspect_master_sound_take" || output["candidate_has_audio"] as? Bool == true),
                    let shot = output["shot"] as? Int, let candidate = output["candidate"] as? Int, plan.actions.isEmpty {
                     offered.insert("\(call.name):\(shot):\(candidate)")
+                }
+                if call.name == "inspect_master_relocate", plan.actions.isEmpty,
+                   let first = output["first"] as? Int, let last = output["last"] as? Int,
+                   let landing = output["landing"] as? Int, output["can_relocate"] as? Bool == true {
+                    offered.insert("inspect_master_relocate:\(first):\(last):\(landing)")
                 }
                 if call.name == "inspect_master_overwrite", plan.actions.isEmpty,
                    let first = output["first"] as? Int, let last = output["last"] as? Int,
@@ -1044,12 +1083,19 @@ enum AnimationAgent {
                         if unreadRigSteps[check]?.matches(output) == true { unreadRigSteps[check] = nil }
                     }
                 }
-                checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
+                if call.name == "inspect_track", output["channel"] as? String == "visibility",
+                   let id = (output["layer_id"] as? String).flatMap(UUID.init(uuidString:)),
+                   let time = output["time"] as? Double, let row = draft.layer(id) {
+                    let address = VisibilityKeyCheck(layer:id,time:time)
+                    if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
+                }
+                checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty && unreadVisibility.isEmpty &&
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
                         verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
                         verifiesLatestPupilGrowth(call,output:output) &&
-                        verifiesLatestPupilRoute(call,output:output) && verifiesLatestShutter(call,output:output) &&
-                        (plan.actions.last?.shape != "copy_take" ||
+                        verifiesLatestPupilRoute(call,output:output) &&
+                        verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
+                        (!StudioWorkspace.rigCopyShapes.contains(plan.actions.last?.shape ?? "") ||
                          (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
             return output
@@ -1148,6 +1194,54 @@ enum AnimationAgent {
                 (args.mattes.count <= 4 || offered.contains("pupil-growth-read:2"))
         }
 
+        private var latestMatteRevision:ActionSpec? {
+            guard let a = plan.actions.last, StudioDynamics.isMaskRevision(a) else { return nil }
+            return a
+        }
+
+        private func matteRevisionWitness(_ action:ActionSpec,in result:Project) -> Layer? {
+            let names = [action.target,action.switchTo]+(action.shape == "strength" ? [] : [action.text])
+            guard names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }) else { return nil }
+            var expected = original
+            guard let id = try? StudioDynamics.reviseMask(action,in:&expected), expected == result,
+                  let receiver = result.layer(id),
+                  let resolved = try? MemberMask.resolve(result.sortedLayers),
+                  resolved.first(where:{ $0.id == id })?.maskStencils == receiver.maskStencils,
+                  receiver.maskStencils.allSatisfy({ item in
+                      result.layer(item.source).flatMap { AnimationAgent.safeLabel($0.name,keys:keys) } != nil
+                  }) else { return nil }
+            return receiver
+        }
+
+        // A provider cannot seal a change from the old revision, a generic
+        // scene read or page 1 alone if another page contains untouched rows.
+        private mutating func verifiesLatestMatteRevision(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let action = latestMatteRevision else { return true }
+            guard call.name == "inspect_mask_stack", let receiver = matteRevisionWitness(action,in:draft),
+                  output["layer"] as? String == receiver.id.uuidString, output["time"] as? Double == at,
+                  output["authored_total"] as? Int == receiver.maskStencils.count,
+                  output["resolved_total"] as? Int == receiver.maskStencils.count,
+                  output["inherited_or_routed"] as? Bool == false, output["page_size"] as? Int == 4,
+                  let page = output["page"] as? Int, (1...2).contains(page),
+                  let rows = output["items"] as? [Object] else { return false }
+            let first = (page-1)*4, edges = receiver.maskStencils
+            guard first < edges.count, rows.count == min(4,edges.count-first) else { return false }
+            for (offset,item) in rows.enumerated() {
+                let i = first+offset, e = edges[i]
+                guard item["index"] as? Int == i, item["source_id"] as? String == e.source.uuidString,
+                      item["kind"] as? String == draft.layer(e.source)?.kind.rawValue,
+                      item["operation"] as? String == e.operation.rawValue, item["opacity"] as? Double == e.opacity,
+                      item["inverted"] as? Bool == e.inverted,
+                      item["exclude_strokes"] as? Bool == (e.excludeStrokes == true),
+                      item["expand_pixel"] as? Bool == (e.expandPixel == true),
+                      item["composited"] as? Bool == (e.composited == true),
+                      item["begins_product"] as? Bool == e.beginsProduct else { return false }
+            }
+            offered.insert("matte-revision-read:\(page)")
+            return offered.contains("matte-revision-read:1") &&
+                (edges.count <= 4 || offered.contains("matte-revision-read:2"))
+        }
+
         private func isPupilRoute(_ a:ActionSpec) -> Bool {
             a.preset == StudioEditorial.maskMembers.rawValue && ["expand","unexpand"].contains(a.shape)
         }
@@ -1244,6 +1338,25 @@ enum AnimationAgent {
 
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
             guard let last = plan.actions.last else { return true }
+            if last.preset == StudioMasterRelocate.id {
+                guard call.name == "inspect_master_relocate", let first = Int(exactly:last.from),
+                      let tail = Int(exactly:last.to), let landing = Int(exactly:last.x),
+                      output["first"] as? Int == first, output["last"] as? Int == tail,
+                      output["landing"] as? Int == landing,
+                      let old = original.filmMaster, let new = draft.filmMaster, new.frames == old.frames
+                else { return false }
+                let target = StudioMasterRelocate.target(first,tail,landing)
+                guard output["placed"] as? Int == target else { return false }
+                for (edge,start,end) in [("left",first,target),("right",tail,target+tail-first)] {
+                    let sound = StudioMasterRelocate.soundWitness(new,at:end)
+                    guard StudioMasterExtract.witness(old,at:start).dropFirst().elementsEqual(
+                            StudioMasterExtract.witness(new,at:end).dropFirst()),
+                          output["sound_"+edge] as? [Int] == sound,
+                          sound == StudioMasterRelocate.soundWitness(old,at:start) else { return false }
+                }
+                var expected = original
+                return (try? expected.masterRelocate(first..<(tail+1),before:landing)) != nil && expected == draft
+            }
             if last.preset == StudioMasterOverwrite.id {
                 guard call.name == "inspect_master_overwrite", let first = Int(exactly:last.from),
                       let tail = Int(exactly:last.to), let source = Int(exactly:last.x), let start = Int(exactly:last.y),
@@ -1892,6 +2005,19 @@ enum AnimationAgent {
                 } else if kind == "layer", AnimationAgent.safeLabel(target,keys:keys) != nil,
                           let layer = StudioActions.exactLayer(target,in:draft),
                           AnimationAgent.safeLabel(layer.name,keys:keys) != nil {
+                    if property == "visibility" {
+                        let block = layer.timelineBlock ?? TimelineBlock()
+                        let rows = block.gates.dropFirst((p-1)*6).prefix(6)
+                        guard p == 1 || !rows.isEmpty else { return error("Page out of range.") }
+                        let here = block.gates.first(where:{ $0.time == time })
+                        let keys:[Object] = rows.map { ["time":$0.time,"shown":$0.shown] }
+                        var result:Object = ["ok":true,"channel":"visibility","layer_id":layer.id.uuidString,"page":p,
+                            "total":block.gates.count,"time":time,"keys":keys,"has_key":here != nil,
+                            "sample_shown":block.shown(at:time),"saved_eye":layer.visible,"playable_start":block.start,
+                            "basis":"authored_hold_before_eye_parent_opacity"]
+                        result["key_shown"] = here?.shown
+                        return result
+                    }
                     if property == "switchIndex", layer.kind == .switchLayer { row = .switchLayer(layer.id) }
                     else if let prop = LayerProperty(rawValue:property) { row = .layer(layer.id,prop) }
                     else { return error("Unsupported layer channel.") }
@@ -1955,24 +2081,46 @@ enum AnimationAgent {
                 receipt["offset_y"] = hit.offset?.y
                 return receipt
             case "inspect_rig_take":
-                guard let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first, exact.shape == "copy_take",
+                guard let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first, StudioWorkspace.rigCopyShapes.contains(exact.shape),
                       Set(a.keys) == ["donor","recipient"],
                       a["donor"] as? String == exact.target, a["recipient"] as? String == exact.switchTo,
                       AnimationAgent.safeLabel(exact.target,keys:keys) != nil,
                       AnimationAgent.safeLabel(exact.switchTo,keys:keys) != nil,
                       let donor = StudioActions.exactLiveRig(exact.target,in:original),
                       let recipient = StudioActions.exactLiveRig(exact.switchTo,in:original),
-                      let expected = LinkedScenes.rigTakeTransferred(donor,to:recipient), expected != recipient,
                       let current = StudioActions.exactLiveRig(exact.switchTo,in:draft)
                 else { return error("Choose the exact donor and recipient in the current same-source copy command.") }
+                let expected: LinkedScene?
+                var details: Object = [:]
+                if exact.shape == "copy_span" {
+                    guard AnimationAgent.safeLabel(exact.text,keys:keys) != nil,
+                          let requested = StudioWorkspace.rigSpan(exact),
+                          let source = StudioWorkspace.rigSpanOriginal(exact.text,axis:requested.axis,from:donor,in:original)
+                    else { return error("Unknown exact original scalar channel.") }
+                    let span = requested.span
+                    expected = try? LinkedScenes.rigScalarSpanTransferred(from:donor,to:recipient,source:source,
+                                                                            axis:requested.axis,span:span,in:original)
+                    details = ["axis":requested.axis.code,"source_first":span.first,"source_last":span.last,
+                               "destination_first":span.destination,"destination_last":span.placedLast,
+                               "destination_keys":requested.axis.privateTrack(source,in:current)?.keys.count ?? 0]
+                    if let track = requested.axis.privateTrack(source,in:current) {
+                        let low = original.frameClock.seconds(span.destination), high = original.frameClock.seconds(span.placedLast)
+                        details["start_sample"] = track.value(at:low)
+                        details["quarter_sample"] = track.value(at:low+(high-low)*0.25)
+                        details["end_sample"] = track.value(at:high)
+                    }
+                } else { expected = LinkedScenes.rigTakeTransferred(donor,to:recipient) }
+                guard let expected, expected != recipient else { return error("Copy is unchanged or the requested span is unavailable.") }
                 let verified = plan.actions == [exact] && current == expected &&
                     StudioActions.exactLiveRig(exact.target,in:draft) == donor &&
                     original.layer(recipient.groupID) == draft.layer(recipient.groupID) &&
                     original.layer(donor.groupID) == draft.layer(donor.groupID)
-                return ["ok":true,"donor_tracks":LinkedScenes.privateTakeCount(donor),
-                        "recipient_tracks_before":LinkedScenes.privateTakeCount(recipient),
-                        "recipient_tracks_now":LinkedScenes.privateTakeCount(current),
-                        "verified":verified]
+                details["ok"] = true
+                details["donor_tracks"] = LinkedScenes.privateTakeCount(donor)
+                details["recipient_tracks_before"] = LinkedScenes.privateTakeCount(recipient)
+                details["recipient_tracks_now"] = LinkedScenes.privateTakeCount(current)
+                details["verified"] = verified
+                return details
             case "inspect_rig_channel":
                 guard Set(a.keys) == ["instance","source","kind","channel","frame"],
                       let wrapper = a["instance"] as? String, let source = a["source"] as? String,
@@ -2051,6 +2199,24 @@ enum AnimationAgent {
                 return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
+            case "inspect_master_relocate":
+                guard let m = draft.filmMaster, m.frames > 1, Set(a.keys) == ["first","last","landing"],
+                      let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
+                      let landing = number(a["landing"],0...m.frames), first <= last,
+                      (landing < first || landing > last+1)
+                else { return error("Choose an exact master interval and original landing outside it.") }
+                var copy = draft
+                let after = plan.actions.last?.preset == StudioMasterRelocate.id
+                let can = !after && (try? copy.masterRelocate(first..<(last+1),before:landing)) != nil
+                let at = after ? StudioMasterRelocate.target(first,last,landing) : first
+                return ["ok":true,"first":first,"last":last,"landing":landing,
+                        "can_relocate":can,"total_frames":m.frames,"placed":at,
+                        "left":StudioMasterExtract.witness(m,at:at),
+                        "right":StudioMasterExtract.witness(m,at:at+last-first),
+                        "sound_left":StudioMasterRelocate.soundWitness(m,at:at),
+                        "sound_right":StudioMasterRelocate.soundWitness(m,at:at+last-first),
+                        "neighbor_before":StudioMasterExtract.witness(m,at:at-1),
+                        "neighbor_after":StudioMasterExtract.witness(m,at:at+last-first+1)]
             case "inspect_master_overwrite":
                 let bounds = 0...(FrameClock.maxProductionFrames-1)
                 guard Set(a.keys) == ["first","last","source","start"],
@@ -2191,7 +2357,8 @@ enum AnimationAgent {
                         "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
+                      !StudioDynamics.claimsMaskRevision(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
@@ -2203,7 +2370,8 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
+                      !StudioDynamics.claimsMaskRevision(goal),
+                      !goal.hasPrefix("有限光圈景深"), !StudioShotFraming.claims(goal), !StudioMasterPicture.claims(goal), !StudioMasterSoundTake.claims(goal), !StudioMasterRoll.claims(goal), !StudioMasterRelocate.claims(goal), !StudioMasterOverwrite.claims(goal), !StudioMasterExtract.claims(goal), !StudioMasterSlip.claims(goal), !StudioMasterSlide.claims(goal),
                       !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
@@ -2256,6 +2424,9 @@ enum AnimationAgent {
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
                     guard unreadRigSteps.isEmpty
                     else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
+                    guard literalVisibility.map({ $0.actions == plan.actions }) ?? true, unreadVisibility.isEmpty,
+                          visibilityKeys.allSatisfy({ key,value in draft.layer(key.layer).map { value.matches($0,key.time) } == true })
+                    else { return error("Finish the exact visibility key list and read each receipt's own layer and time.") }
                     guard observed, checkedAfterEdit, rejectedID == nil, !unresolvedRejection, !report.items.isEmpty,
                           draft != original else { return error("No verified completed edit, or outstanding failure. Inspect/fix or finish blocked.") }
                 }
@@ -2300,11 +2471,11 @@ enum AnimationAgent {
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
             guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit",
-                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal) || StudioMasterOverwrite.claims(goal) || StudioMasterExtract.claims(goal) || StudioMasterSlip.claims(goal) || StudioMasterSlide.claims(goal)) || plan.actions.isEmpty,
+                  !(StudioShotFraming.claims(goal) || StudioMasterPicture.claims(goal) || StudioMasterSoundTake.claims(goal) || StudioMasterRoll.claims(goal) || StudioMasterRelocate.claims(goal) || StudioMasterOverwrite.claims(goal) || StudioMasterExtract.claims(goal) || StudioMasterSlip.claims(goal) || StudioMasterSlide.claims(goal)) || plan.actions.isEmpty,
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
-                     latestPupilGrowth == nil && latestPupilRoute == nil &&
+                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -2316,13 +2487,19 @@ enum AnimationAgent {
                   let data = try? JSONSerialization.data(withJSONObject:["actions":[object],"clearFirst":false]),
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
+            if id == StudioMasterRelocate.id {
+                let parsed = parsed.actions[0]
+                guard let first = Int(exactly:parsed.from), let last = Int(exactly:parsed.to),
+                      let landing = Int(exactly:parsed.x),
+                      offered.contains("inspect_master_relocate:\(first):\(last):\(landing)") else { return nil }
+            }
             if id == StudioMasterOverwrite.id {
                 let parsed = parsed.actions[0]
                 guard let first = Int(exactly:parsed.from), let last = Int(exactly:parsed.to),
                       let source = Int(exactly:parsed.x), let start = Int(exactly:parsed.y),
                       offered.contains("inspect_master_overwrite:\(first):\(last):\(source):\(start)") else { return nil }
             }
-            if id == StudioWorkspace.rig.rawValue && parsed.actions[0].shape == "copy_take" {
+            if id == StudioWorkspace.rig.rawValue && StudioWorkspace.rigCopyShapes.contains(parsed.actions[0].shape) {
                 guard offered.contains("inspect_rig_take") else { return nil }
             }
             if id == StudioMasterExtract.id {
@@ -2355,7 +2532,22 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if projectedGrowthRequest(parsed.actions[0]) ||
+            if StudioDynamics.claimsMaskRevision(goal) || StudioDynamics.isMaskRevision(parsed.actions[0]) {
+                let a = parsed.actions[0]
+                guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                      exact.actions == parsed.actions, StudioDynamics.isMaskRevision(a),
+                      let owner = StudioActions.exactLayer(a.target,in:original), let entries = owner.maskStack,
+                      offered.contains("authored-mask:\(owner.id.uuidString):1"),
+                      entries.count <= 4 || offered.contains("authored-mask:\(owner.id.uuidString):2")
+                else { return nil }
+                checked = parsed
+            } else if Self.visibilityEdit(parsed.actions[0]) || literalVisibility != nil {
+                guard let literal = literalVisibility, unreadVisibility.isEmpty,
+                      literal.actions.starts(with:plan.actions+parsed.actions),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
+                else { return nil }
+                checked = parsed
+            } else if projectedGrowthRequest(parsed.actions[0]) ||
                 (original.camera.multiplane?.photoDefocus?.iris != nil &&
                  StudioPhrases.plan(goal)?.actions.contains(where:projectedGrowthRequest) == true) {
                 guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
@@ -2416,6 +2608,26 @@ enum AnimationAgent {
                 return error(compact(prepared.failure ?? "Native edit did not produce a validated change."))
             }
             var keyReceipt: Object?
+            if Self.visibilityEdit(requested.actions[0]) {
+                let a = requested.actions[0]
+                guard let next = StudioActions.exactLayer(a.target,in:result),
+                      let prior = draft.layer(next.id), AnimationAgent.safeLabel(a.target,keys:keys) != nil,
+                      AnimationAgent.safeLabel(next.name,keys:keys) != nil,
+                      prior.visible == next.visible, prior.anim.opacity == next.anim.opacity,
+                      let frame = Int(exactly:a.from) else {
+                    rejectedID = id
+                    return error("Cannot verify an independent visibility edit.")
+                }
+                let time = result.frameClock.seconds(frame), address = VisibilityKeyCheck(layer:next.id,time:time)
+                let expectation:VisibilityKeyValue = a.shape == "remove" ? .removed : .key(a.shape == "show")
+                guard expectation.matches(next,time) else {
+                    rejectedID = id
+                    return error("The exact visibility key could not be read back.")
+                }
+                visibilityKeys[address] = expectation
+                unreadVisibility.insert(address)
+                keyReceipt = ["kind":"layer","target":a.target,"channel":"visibility","time":time,"page":1]
+            }
             if id == "face_key" {
                 let action = requested.actions[0]
                 let requestedTime = prepared.report.items[0].endTime
@@ -2451,6 +2663,14 @@ enum AnimationAgent {
             }
             let action = requested.actions[0]
             var routeVerification:Object?
+            var matteRevision:Layer?
+            if StudioDynamics.isMaskRevision(action) {
+                guard let exact = matteRevisionWitness(action,in:result) else {
+                    rejectedID = id
+                    return error("This request must identify one authored stack with no inherited layer masks. Use the local member-mask editor for inherited rules.")
+                }
+                matteRevision = exact
+            }
             if CompositeMaskGraph.usesSampledPupil(original), isPupilRoute(action) {
                 guard let (receiver,slot,_) = pupilRouteWitness(action,in:result) else {
                     rejectedID = id
@@ -2560,6 +2780,10 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
+            if id == StudioMasterRelocate.id {
+                receipt["verify_with_inspect_master_relocate"] = [
+                    "first":Int(action.from),"last":Int(action.to),"landing":Int(action.x)]
+            }
             if id == StudioMasterOverwrite.id {
                 receipt["verify_with_inspect_master_overwrite"] = [
                     "first":Int(action.from),"last":Int(action.to),"source":Int(action.x),"start":Int(action.y)]
@@ -2578,11 +2802,17 @@ enum AnimationAgent {
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
-            if id == StudioWorkspace.rig.rawValue && action.shape == "copy_take" {
+            if id == StudioWorkspace.rig.rawValue && StudioWorkspace.rigCopyShapes.contains(action.shape) {
                 receipt["verify_with_inspect_rig_take"] = ["donor":action.target,"recipient":action.switchTo]
             }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
             if let routeVerification { receipt["verify_with_inspect_mask_stack"] = routeVerification }
+            if let matteRevision {
+                receipt["verify_with_inspect_mask_stack"] = ["target":action.target,"time":at,"page":1] as Object
+                if matteRevision.maskStencils.count > 4 {
+                    receipt["verify_with_inspect_mask_stack_page_2"] = ["target":action.target,"time":at,"page":2] as Object
+                }
+            }
             if latestPupilGrowth != nil {
                 receipt["verify_with_inspect_mask_stack"] = ["target":action.target,"time":at,"page":1] as Object
                 if let args = StudioDynamics.Arguments(.mask,action), args.mattes.count > 4 {
@@ -2715,7 +2945,7 @@ extension AppModel {
         let requiresRigApproval = prepared.scene.actions.contains {
             StudioWorkspace(rawValue:$0.preset)?.alwaysReviewsLiveRig == true
         }
-        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) }) {
+        if preview || requiresRigApproval || prepared.scene.actions.contains(where:{ [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) }) {
             return "Agent 已完成 \(prepared.report.items.count) 项原生编辑的结构验证，请查看预演。尚未提交。"
         }
         // Explicit Agent goals authorize other reversible current-document

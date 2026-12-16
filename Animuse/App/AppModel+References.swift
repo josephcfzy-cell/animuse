@@ -464,4 +464,16 @@ extension AppModel {
         selection = .layer(to)
         return to
     }
+
+    @discardableResult func copyRigScalarSpan(from donor:UUID, to target:UUID, source:UUID,
+                                              axis:LinkedScenes.RigScalarAxis, span:LinkedScenes.RigScalarSpan,
+                                              epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.transferRigScalarSpan(from:donor,to:target,source:source,axis:axis,span:span,in:&draft)
+        pause()
+        mutate(label:"移植角色实例轴",coalesce:0) { $0 = draft }
+        selection = .layer(target)
+        return target
+    }
 }

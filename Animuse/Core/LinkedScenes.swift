@@ -1266,6 +1266,133 @@ extension LinkedScenes {
         try installRigOverride(replacement,at:index,in:&p)
     }
 
+    enum RigScalarAxis: Hashable {
+        case bone(BoneProperty), layer(LayerProperty)
+
+        init?(code:String) {
+            let parts = code.split(separator:".")
+            guard parts.count == 2 else { return nil }
+            switch parts[0] {
+            case "bone":
+                guard let axis = BoneProperty(rawValue:String(parts[1])) else { return nil }
+                self = .bone(axis)
+            case "layer":
+                guard let axis = LayerProperty(rawValue:String(parts[1])) else { return nil }
+                self = .layer(axis)
+            default: return nil
+            }
+            guard self.code == code else { return nil }
+        }
+
+        var code:String {
+            switch self {
+            case .bone(let axis): return "bone." + axis.rawValue
+            case .layer(let axis): return "layer." + axis.rawValue
+            }
+        }
+
+        func privateTrack(_ source:UUID, in link:LinkedScene) -> Track? {
+            switch self {
+            case .bone(let axis):
+                return link.rigBoneChannelList.first { $0.source == source && $0.channel == axis }?.track
+            case .layer(let axis):
+                return link.rigLayerChannelList.first { $0.source == source && $0.channel == axis }?.track
+            }
+        }
+    }
+
+    struct RigScalarSpan: Hashable {
+        let first:Int
+        let last:Int
+        let destination:Int
+
+        var placedLast:Int { destination + last - first }
+
+        init?(first:Int, last:Int, destination:Int) {
+            let bounds = 0...7_000_000
+            guard bounds.contains(first), bounds.contains(last), bounds.contains(destination),
+                  last > first, bounds.contains(destination+last-first) else { return nil }
+            self.first = first; self.last = last; self.destination = destination
+        }
+    }
+
+    /// Crop the function, not a frame bake. Interior authored keys are kept;
+    /// cut endpoints inherit the appropriate subinterval of the original curve.
+    /// The relocated clip holds its first/last value outside the copied span.
+    private static func rigScalarClip(_ track:Track, source:UUID, axis:RigScalarAxis,
+                                      span:RigScalarSpan, clock:FrameClock, owner:UUID) throws -> Track {
+        let start = clock.seconds(span.first), finish = clock.seconds(span.last)
+        let placed = clock.seconds(span.destination)
+        let times = [start] + track.keys.map(\.time).filter { $0 > start && $0 < finish } + [finish]
+        guard times.count <= LinkedScene.rigChannelKeyLimit else { throw RigFailure.limit }
+        let token = "scalar-clip/\(axis.code)/\(span.first):\(span.last):\(span.destination)"
+        var result = Track(defaultValue:track.defaultValue)
+        var previousTime = -1.0
+        for (i,t) in times.enumerated() {
+            // Author keys that are exact whole frames on the project's rational
+            // clock at exact destination frames. Do not round imported subframes.
+            let f = Int((t*clock.rate).rounded())
+            let relocated = clock.seconds(f) == t ?
+                clock.seconds(span.destination + f-span.first) : placed + t-start
+            guard relocated > previousTime+1e-8 else { throw RigFailure.channelValue }
+            previousTime = relocated
+            let matching = track.key(at:t,tolerance:0)
+            var key = Keyframe(id:scoped(source,in:owner,domain:token+"/\(i)"),time:relocated,
+                               value:matching?.value ?? track.value(at:t),easing:.linear)
+            key.editorialLabel = matching?.editorialLabel
+            if i+1 < times.count, let next = track.keys.firstIndex(where:{ $0.time > t }), next > 0 {
+                let left = track.keys[next-1], right = track.keys[next], dt = right.time-left.time
+                guard dt > 1e-8, times[i+1] <= right.time else { throw RigFailure.channelValue }
+                key.easing = left.easing
+                if left.easing != .linear, left.easing != .segmentStep, left.value != right.value {
+                    let old = left.curveWindow ?? Vec2(0,1)
+                    let a = min(1,max(0,(t-left.time)/dt)), b = min(1,max(0,(times[i+1]-left.time)/dt))
+                    let lo = old.x+a*(old.y-old.x), hi = old.x+b*(old.y-old.x)
+                    guard hi > lo, left.baseCurve(hi)-left.baseCurve(lo) > 1e-9 else { throw RigFailure.channelValue }
+                    key.curveWindow = lo == 0 && hi == 1 ? nil : Vec2(lo,hi)
+                } else if left.value == right.value {
+                    key.easing = .linear
+                }
+            }
+            result.keys.append(key)
+        }
+        return result
+    }
+
+    static func rigScalarSpanTransferred(from donor:LinkedScene, to target:LinkedScene, source:UUID,
+                                          axis:RigScalarAxis, span:RigScalarSpan, in p:Project) throws -> LinkedScene {
+        guard mayTransferRigTake(donor,to:target), p.layerCompRestore == nil,
+              let count = p.frameClock.count(seconds:p.duration), span.last < count, span.placedLast < count,
+              let track = axis.privateTrack(source,in:donor) else { throw RigFailure.changed }
+        let clip = try rigScalarClip(track,source:source,axis:axis,span:span,clock:p.frameClock,owner:target.id)
+        var replacement = target
+        switch axis {
+        case .bone(let b):
+            guard target.bones[source] != nil else { throw RigFailure.changed }
+            replacement.rigBoneChannels = target.rigBoneChannelList.filter { $0.source != source || $0.channel != b }
+                + [.init(source:source,channel:b,track:clip)]
+        case .layer(let l):
+            guard target.layers[source] != nil else { throw RigFailure.changed }
+            replacement.rigLayerChannels = target.rigLayerChannelList.filter { $0.source != source || $0.channel != l }
+                + [.init(source:source,channel:l,track:clip)]
+        }
+        return replacement
+    }
+
+    static func transferRigScalarSpan(from donor:UUID, to target:UUID, source:UUID,
+                                      axis:RigScalarAxis, span:RigScalarSpan, in p:inout Project) throws {
+        guard let from = p.liveRigReferences.first(where:{ $0.groupID == donor }),
+              let index = p.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == target }) else {
+            throw RigFailure.changed
+        }
+        let to = p.linkedSceneList[index]
+        try validateOwnership(from,in:p)
+        try validateOwnership(to,in:p)
+        let replacement = try rigScalarSpanTransferred(from:from,to:to,source:source,axis:axis,span:span,in:p)
+        guard replacement != to else { throw RigFailure.changed }
+        try installRigOverride(replacement,at:index,in:&p)
+    }
+
     private static func installRigOverride(_ link:LinkedScene, at index:Int, in p:inout Project) throws {
         var draft = p
         draft.linkedScenes?[index] = link

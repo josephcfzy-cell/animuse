@@ -5,7 +5,7 @@ extension StudioWorkspace {
         StudioContinuity.matchesVocabulary(text) || StudioTimeline.matchesVocabulary(text) || StudioSound.matchesVocabulary(text) ||
         StudioPerformance.matchesVocabulary(text) || StudioInk.matchesVocabulary(text) ||
         StudioEditorial.matchesVocabulary(text) || allCases.contains { text.contains($0.title) || text.contains($0.rawValue) } ||
-        [rigTakeCommand,"散景叶片","制作标签","检查组隔离","检查引用组","检查光阑","检查分段渲染","筛选制作层"].contains(where:text.contains)
+        [rigTakeCommand,rigSpanCommand,"散景叶片","制作标签","检查组隔离","检查引用组","检查光阑","检查分段渲染","筛选制作层"].contains(where:text.contains)
     }
 
     static let examples = """
@@ -50,13 +50,15 @@ extension StudioWorkspace {
 
     static let rigCommand = "新建实时角色引用"
     static let rigTakeCommand = "复制角色实例表演"
+    static let rigSpanCommand = "移植角色实例轴"
+    static let rigSpanHelp = "例如「移植角色实例轴 《领舞》 到《替身》 原骨《前臂》 横移 第12帧至第36帧 放到第48帧 替换此轴」。先有私有轨，同源，目标段需在片长内。只替换接收的同一轴，段外保持端点。也可用原层与不透明度。"
     static let rigTakeHelp = "例如「复制角色实例表演 《领舞》 到《替身》 替换私有轨」。两个现有实例必须跟随同一原稿，领舞须有私有轨。替换只在确认后发生，不复制摆放。"
     static let rigBoneKeyCommand = "角色引用骨骼键"
     static let rigBoneFollowCommand = "角色引用骨骼恢复跟随"
     static let rigLayerKeyCommand = "角色引用图层键"
     static let rigLayerFollowCommand = "角色引用图层恢复跟随"
     static let rigSteppedTools = allCases.filter { $0.rigStepKind != nil }
-    static let rigEditCommands = [rigCommand,rigTakeCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
+    static let rigEditCommands = [rigCommand,rigTakeCommand,rigSpanCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
         rigSteppedTools.map(\.title) + rigPointTools.map(\.title)
     static let rigPointTools = allCases.filter(\.isRigPointEdit)
     static let rigPointHelp = "例如「角色引用节点键 《分身》 原层《围巾》 形状0 锚点1 第12帧 偏移10,-4；第24帧 偏移0,0」。每次可为同一点按时间顺序写 1–8 键。形状、路径命令、帧从 0 起；可把锚点换成入柄（二次控制点或三次 C2）、出柄（三次 C1）。「角色引用节点删键」加地址和帧号，只删该帧；「角色引用节点恢复跟随」只加地址，清除该点的全部本地偏移。无键时用「角色引用节点偏移」加地址和偏移设置常量。重名请填 UUID。"
@@ -76,6 +78,7 @@ extension StudioWorkspace {
 
     static func rigEditHelp(_ prompt:String, attempted:PlanSpec? = nil) -> String {
         let operations = attempted?.actions.compactMap { StudioWorkspace(rawValue:$0.preset) } ?? []
+        if prompt.hasPrefix(rigSpanCommand) || attempted?.actions.first?.shape == "copy_span" { return rigSpanHelp }
         if prompt.hasPrefix(rigTakeCommand) || attempted?.actions.first?.shape == "copy_take" { return rigTakeHelp }
         if prompt.hasPrefix(rigCommand) || operations.contains(.rig) { return rigCommandHelp }
         if rigPointTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigPointHelp }
@@ -252,6 +255,21 @@ extension StudioPhrases {
                 a.target = m[1]; a.switchTo = m[2]; a.shape = code(m[3]); return a
             }
             return nil
+        }
+        if source.hasPrefix(StudioWorkspace.rigSpanCommand) {
+            let name = #"《([^《》/\\;；\n\r]{1,160})》"#
+            let axis = #"(旋转|横移|纵移|横向缩放|纵向缩放|不透明度)"#
+            let frames = #"\s+第([0-9]{1,7})帧\s*至\s*第([0-9]{1,7})帧\s+放到第([0-9]{1,7})帧\s+替换此轴"#
+            guard let m = match(StudioWorkspace.rigSpanCommand + #"\s+"# + name + #"\s+到\s*"# + name +
+                                #"\s+原(骨|层)\s*"# + name + #"\s+"# + axis + frames,source) else { return nil }
+            let labels = ["旋转":"rotation","横移":"x","纵移":"y","横向缩放":"scaleX","纵向缩放":"scaleY","不透明度":"opacity"]
+            guard let key = labels[m[5]] else { return nil }
+            a.preset = StudioWorkspace.rig.rawValue; a.shape = "copy_span"
+            a.target = m[1].trimmingCharacters(in:.whitespaces); a.switchTo = m[2].trimmingCharacters(in:.whitespaces)
+            a.text = m[4].trimmingCharacters(in:.whitespaces)
+            a.hint = (m[3] == "骨" ? "bone." : "layer.") + key
+            a.from = number(m[6]); a.to = number(m[7]); a.value = number(m[8])
+            return a
         }
         if source.hasPrefix(StudioWorkspace.rigTakeCommand) {
             let name = #"《([^《》/\\;；\n\r]{1,160})》"#

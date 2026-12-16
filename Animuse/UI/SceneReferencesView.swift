@@ -539,6 +539,21 @@ private struct LiveRigTracksSheet: View {
     struct Source: Identifiable { let id:UUID; let name:String }
     @State private var source:UUID?
     @State private var channel:Axis
+    @State private var spanRecipient:UUID?
+    @State private var spanFirst = ""
+    @State private var spanLast = ""
+    @State private var spanAt = ""
+    @State private var spanReview:SpanReview?
+
+    private struct SpanReview {
+        let target:UUID
+        let name:String
+        let original:UUID
+        let axis:LinkedScenes.RigScalarAxis
+        let span:LinkedScenes.RigScalarSpan
+        let epoch:UUID
+        let revision:Int
+    }
     @State private var outgoing:Easing?
     @State private var frame = ""
     @State private var value = ""
@@ -579,6 +594,51 @@ private struct LiveRigTracksSheet: View {
     }
     private var maxFrame:Int {
         max(0,(vm.project.frameClock.count(seconds:vm.project.duration) ?? 1)-1)
+    }
+
+    private var spanAxis:LinkedScenes.RigScalarAxis {
+        switch channel {
+        case .bone(let b): return .bone(b)
+        case .layer(let l): return .layer(l)
+        }
+    }
+
+    @ViewBuilder private var spanTransferSection:some View {
+        if let donor = link, let original = source, local != nil {
+            let all = vm.project.liveRigReferences
+            let candidates = all.filter { LinkedScenes.mayTransferRigTake(donor,to:$0) }
+            if !candidates.isEmpty {
+                Section {
+                    DisclosureGroup("移植所选私有轴") {
+                        Picker("同源接收实例",selection:$spanRecipient) {
+                            Text("选一个接收实例").tag(Optional<UUID>.none)
+                            ForEach(candidates) { target in
+                                let name = vm.project.layer(target.groupID)?.name ?? "同源实例"
+                                let order = (all.firstIndex(where:{ $0.id == target.id }) ?? 0) + 1
+                                Text(name + " · 实例 \(order)").tag(Optional(target.groupID))
+                            }
+                        }
+                        TextField("原段起始帧（0–\(maxFrame)）",text:$spanFirst).keyboardType(.numberPad)
+                        TextField("原段末帧（含）",text:$spanLast).keyboardType(.numberPad)
+                        TextField("接收起始帧",text:$spanAt).keyboardType(.numberPad)
+                        Button("审阅轴片段移植") {
+                            guard let recipient = candidates.first(where:{ $0.groupID == spanRecipient }),
+                                  let a = Int(spanFirst), let b = Int(spanLast), let c = Int(spanAt),
+                                  let span = LinkedScenes.RigScalarSpan(first:a,last:b,destination:c),
+                                  b <= maxFrame, span.placedLast <= maxFrame
+                            else { problem = "请选择同源实例并填写有效的整帧区间；起帧须早于末帧，接收片段不能超过片长。"; return }
+                            let name = vm.project.layer(recipient.groupID)?.name ?? "同源实例"
+                            spanReview = .init(target:recipient.groupID,name:name,original:original,axis:spanAxis,span:span,
+                                               epoch:vm.documentEpoch,revision:vm.revision)
+                        }
+                        .accessibilityIdentifier("references.liveRig.copySpan")
+                        .disabled(spanRecipient == nil)
+                        Text("只替换接收实例的同一轴。原段两端外保持值，其他轨、摆放与来源不动。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 
     var body:some View {
@@ -624,6 +684,7 @@ private struct LiveRigTracksSheet: View {
                         "这条局部曲线只替代实例所选图层属性与同属性的来源动作。其余属性、换画、显隐和素材继续跟随。首次在非零帧打键会以来源第零帧的值为起点。" :
                         "局部曲线只替代本实例所选骨骼轴的动画与来源动作；其他轴和画稿继续跟随。首次在非零帧打键会以来源第零帧的姿势为起点。IK、智能骨骼和约束仍参与解算。")
                 }
+                spanTransferSection
                 Section(local == nil ? "跟随来源" : "本地覆盖 · 关键帧与出段") {
                     if let local {
                         ForEach(local.keys) { key in
@@ -648,6 +709,20 @@ private struct LiveRigTracksSheet: View {
                     }
                 }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
+            }
+            .confirmationDialog("替换接收实例的这一轴？",
+                                isPresented:Binding(get:{ spanReview != nil },set:{ if !$0 { spanReview = nil } }),
+                                titleVisibility:.visible,presenting:spanReview) { review in
+                Button("移植并只替换此轴",role:.destructive) {
+                    do {
+                        try vm.copyRigScalarSpan(from:wrapper,to:review.target,source:review.original,
+                                                 axis:review.axis,span:review.span,epoch:review.epoch,revision:review.revision)
+                        vm.showToast("已移植轴片段，可撤销")
+                    } catch { problem = error.localizedDescription }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { review in
+                Text("「\(review.name)」\(review.axis.code)：F\(review.span.first)–F\(review.span.last) 移至 F\(review.span.destination)–F\(review.span.placedLast)。片段两端外持有端点值。")
             }
             .navigationTitle(title)
             .toolbar {

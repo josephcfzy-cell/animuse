@@ -540,3 +540,32 @@ do {
           before.suffix(before.count-hi) == after.suffix(after.count-hi) && before[lo..<hi] != after[lo..<hi])
     print("PASS master overwrite: \(assertions-begin) checks; linked exact A/V at identical length, safe source capacity and edges.")
 }
+
+do {
+    let begin = assertions
+    var staged = again
+    try staged.masterRelocate(36..<52,before:75)
+    let old = again.filmMaster!, m = staged.filmMaster!
+    check(m.frames == 75 && m.cuts.map(\.count) == [22,9,5,7,16,5,11] && m.sources == old.sources)
+    check(m.cuts[5].soundStart == 25 && m.cuts[5].tail == 5 && m.cuts[5].fadeOut == 5 &&
+          m.cuts[6].pictureStart == 8 && m.cuts[4] == old.cuts[4],"intact internal L-cut and final survivor")
+    for frame in 0..<75 {
+        let prior = (36..<59).contains(frame) ? frame+16 : frame >= 59 ? frame-23 : frame
+        let a = old.index(at:prior)!, b = m.index(at:frame)!
+        check(a.source == b.source && a.frame == b.frame)
+    }
+    for (range,at) in [(36..<52,36),(36..<52,52),(36..<52,41),(36..<52,22),(36..<52,76),
+                      (36..<45,75),(41..<52,75),(0..<75,75),(0..<0,9)] {
+        var untouched = again
+        reject { try untouched.masterRelocate(range,before:at) }
+        check(untouched == again,"no side effects on any unsafe seam")
+    }
+    try ProjectPack.save(staged,audioURL:url("cue.wav"),to:url("Relocate.animuse-pack"))
+    check(try ProjectPack.load(data("Relocate.animuse-pack")).0 == staged)
+    try FilmMasterMedia.mix(plan(staged),pcm:pcm,to:url("Relocate.wav"))
+    let original = try data("Mixed.wav"), moved = try data("Relocate.wav")
+    let untouched = 44+(try plan(staged)).spec.samples(36)*4
+    check(original.count == moved.count && original.prefix(untouched) == moved.prefix(untouched) &&
+          original != moved,"same length, retained prefix unchanged")
+    print("PASS master relocate: \(assertions-begin) checks; real ordered source phases, interior L-cut and exact atomic protection.")
+}

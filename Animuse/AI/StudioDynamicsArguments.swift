@@ -146,6 +146,19 @@ extension StudioDynamics {
                 }
             case .unfollow,.unmask,.removeCage,.removeGroup,.stopCycle: break
             case .mask:
+                if StudioDynamics.isMaskRevision(a) {
+                    var local = [a.target,a.switchTo]
+                    if a.shape == "strength" {
+                        guard (0...1).contains(a.opacity) else { return nil }
+                        c.opacity = a.opacity
+                    } else {
+                        local.append(a.text)
+                        c.text = a.text
+                    }
+                    guard Self.unique(local), local.allSatisfy({ StudioSuite.names($0) == [$0] }) else { return nil }
+                    c.shape = a.shape; c.switchTo = a.switchTo
+                    break
+                }
                 let sources = StudioSuite.names(a.switchTo)
                 let tokens = a.text.split(separator:" ",omittingEmptySubsequences:false)
                 guard (1...MaskStencil.limit).contains(sources.count), tokens.count == sources.count,

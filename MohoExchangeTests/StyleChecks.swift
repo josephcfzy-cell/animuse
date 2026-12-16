@@ -49,6 +49,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try unstyledMohoPenChecks(root.appendingPathComponent("Cans.moho"))
     try combinedMohoPenChecks(src)
     try mohoStrokeExposureChecks(root)
+    try mohoVisibilityChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -1019,4 +1020,124 @@ func mohoStrokeExposureChecks(_ course:URL) throws {
         }
     }
     print("PASS native stroke exposure: 480 original course frames, both or one endpoint, preserve raw setup and pressure, sparse re-edit, 9 refusals")
+}
+
+func mohoVisibilityChecks(_ course:URL) throws {
+    for (label,name,first,last) in [("Kusi","hand 2",24,36),("Cans","can6",12,24)] {
+        let source = course.appendingPathComponent(label+".moho")
+        let sourceBytes = try MohoExchange.readSource(source)
+        let p = try MohoExchange.load(source).project
+        let i = p.layers.firstIndex(where:{ $0.name == name })!
+        let layer = p.layers[i], clock = p.frameClock
+        check(layer.timelineBlock == nil && layer.visible,"Ordinary native static true creates no dummy gate")
+        let neutral = try MohoOverlay.preview(p,original:source)
+        check(neutral.receipt.changedValues == 0 && neutral.receipt.originalJSONBytes == neutral.receipt.preservedJSONBytes)
+        var q = p
+        try LayerSequencer.apply(.hide,layer:layer.id,frame:first,in:&q)
+        try LayerSequencer.apply(.show,layer:layer.id,frame:last,in:&q)
+        let file = work.appendingPathComponent("Private-Moho-Visibility-"+label+".moho")
+        let result = try MohoOverlay.preview(q,original:source)
+        check(result.receipt.changedValues == 4 && result.receipt.sampledFrames == 240)
+        check(result.receipt.originalJSONBytes-result.receipt.preservedJSONBytes == 5,"Only original activation bool was replaced")
+        try result.output.bytes.write(to:file)
+        try JSONEncoder().encode(result.receipt).write(to:file.deletingPathExtension().appendingPathExtension("json"))
+        let reread = try MohoExchange.load(file).project
+        check(reread.layers[i].timelineBlock == q.layers[i].timelineBlock && reread.layers[i].visible == layer.visible)
+        check(reread.layers[i].art == layer.art && reread.layers[i].anim.opacity == layer.anim.opacity)
+        for frame in 0..<240 {
+            let ticks = [clock.seconds(frame),clock.seconds(frame)+0.5/clock.rate]
+            for t in ticks {
+                check(reread.layers[i].timelineBlock?.shown(at:t) == (frame < first || frame >= last))
+                near(reread.layers[i].anim.opacity.value(at:t),1)
+            }
+        }
+        let fresh = try MohoExchange.readSource(source)
+        check(fresh == sourceBytes)
+
+        if label == "Kusi" {
+            if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+                try saveHTML(p,"Private-Moho-VisibilitySource")
+                try saveHTML(q,"Private-Moho-VisibilityTarget")
+                try saveHTML(reread,"Private-Moho-VisibilityReadback")
+            }
+            var revise = reread
+            try LayerSequencer.apply(.show,layer:layer.id,frame:first,in:&revise)
+            let rerevised = try MohoOverlay.preview(revise,original:file)
+            check(rerevised.receipt.changedValues == 1)
+            try rerevised.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Visibility-Reedit.moho"))
+            var clear = reread
+            try LayerSequencer.apply(.remove,layer:layer.id,frame:first,in:&clear)
+            try LayerSequencer.apply(.remove,layer:layer.id,frame:last,in:&clear)
+            let cleared = try MohoOverlay.preview(clear,original:file)
+            check(cleared.receipt.changedValues == 3 && cleared.output.preview.project.layers[i].timelineBlock == nil)
+            try cleared.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Visibility-Clear.moho"))
+            var continuous = p
+            continuous.layers[i].anim.opacity = Track(defaultValue:0.75)
+            let opacityOnly = try MohoOverlay.preview(continuous,original:source)
+            check(opacityOnly.receipt.changedValues == 4 && opacityOnly.output.preview.project.layers[i].timelineBlock == nil)
+            near(opacityOnly.output.preview.project.layers[i].anim.opacity.value(at:0.66),0.75)
+
+            // Exercise non-1 source start, an originally hidden setup,
+            // continuous opacity and a separate, closed saved eye.
+            typealias Row = MohoExchange.Object
+            let doc = try MohoExchange.prepared(sourceBytes).1
+            func variant(_ update:(inout Row,inout Row,inout Row)->Void) throws ->Data {
+                var raw = doc, top = raw["layers"] as! [Row], rig = top[0]["layers"] as! [Row]
+                var target = rig[2], effects = target["layer_effects"] as! Row
+                var settings = raw["project_data"] as! Row
+                update(&target,&effects,&settings)
+                target["layer_effects"] = effects; rig[2] = target; top[0]["layers"] = rig
+                raw["layers"] = top; raw["project_data"] = settings
+                return try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw))
+            }
+            let derived = work.appendingPathComponent("Private-Moho-Visibility-Active.moho")
+            let active = try variant { row,effects,settings in
+                settings["start_frame"] = 7
+                row["visible"] = false
+                row["animated_layer_effects"] = true
+                var gate = effects["visibility"] as! Row, alpha = effects["alpha"] as! Row
+                let mode = (gate["interp"] as! [Row])[0]
+                gate["when"] = [0,7,25,49]; gate["val"] = [false,true,false,true]; gate["interp"] = [mode,mode,mode,mode]
+                alpha["when"] = [0,7,31,55]; alpha["val"] = [0.8,0.4,0.9,0.3]; alpha["interp"] = [mode,mode,mode,mode]
+                effects["visibility"] = gate; effects["alpha"] = alpha
+            }
+            try active.write(to:derived)
+            var activeProject = try MohoExchange.load(derived).project
+            let untouched = activeProject.layers[i]
+            check(untouched.visible == false && untouched.timelineBlock?.gates.map(\.time) == [0,0.75,1.75])
+            near(untouched.anim.opacity.value(at:1),0.9)
+            check(untouched.timelineBlock?.shown(at:1) == false)
+            try LayerSequencer.apply(.show,layer:layer.id,frame:18,in:&activeProject)
+            let activeResult = try MohoOverlay.preview(activeProject,original:derived)
+            check(activeResult.receipt.changedValues == 1 && activeResult.output.preview.project.layers[i].visible == false)
+            for f in 0..<234 {
+                let t = clock.seconds(f)
+                near(activeResult.output.preview.project.layers[i].anim.opacity.value(at:t),untouched.anim.opacity.value(at:t))
+            }
+            try activeResult.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Visibility-ActiveEdited.moho"))
+
+            for n in 0...5 {
+                let malformed = try variant { row,effects,settings in
+                    var gate = effects["visibility"] as! Row
+                    switch n {
+                    case 0:
+                        var alpha = effects["alpha"] as! Row
+                        alpha["val"] = [0.5]; effects["alpha"] = alpha
+                    case 1: effects["unknown_effect"] = true
+                    case 2: gate["mute"] = true
+                    case 3: gate["original_action_branch"] = "unknown"
+                    case 4: row["timing_offset"] = 1
+                    default: row["masking"] = 1
+                    }
+                    effects["visibility"] = gate
+                }
+                let altered = work.appendingPathComponent("Private-Moho-Visibility-Refused-\(n).moho")
+                try malformed.write(to:altered)
+                var bad = try MohoExchange.load(altered).project
+                try LayerSequencer.apply(.hide,layer:layer.id,frame:first,in:&bad)
+                rejected { _ = try MohoOverlay.preview(bad,original:altered) }
+            }
+        }
+    }
+    print("PASS visibility: 960 whole/half-frame app states, one-token edit, clear, exact source frame 7, separate animated alpha, six refusals")
 }

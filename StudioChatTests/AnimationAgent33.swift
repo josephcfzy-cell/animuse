@@ -3143,3 +3143,307 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoVisibilityInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let first = failures.count, beginning = total
+        let original = try MohoExchange.load(source).project
+        guard let layer = StudioActions.exactLayer("hand 2",in:original), layer.timelineBlock == nil else {
+            check(false,"Kusi hand should have an ordinary visible setup"); return
+        }
+        var expected = original
+        try LayerSequencer.apply(.hide,layer:layer.id,frame:24,in:&expected)
+        try LayerSequencer.apply(.show,layer:layer.id,frame:36,in:&expected)
+        let command = "时间块 hand 2 隐藏 24帧；时间块 hand 2 显示 36帧"
+        let id = StudioTimeline.sequence.rawValue
+        let hide:Step = ("apply_edit",["action_json":#"{"preset":"sequence_layer","target":"hand 2","from":24,"shape":"hide"}"#])
+        let show:Step = ("apply_edit",["action_json":#"{"preset":"sequence_layer","target":"hand 2","from":36,"shape":"show"}"#])
+        func read(_ t:Double) -> Step {
+            ("inspect_track",["kind":"layer","target":"hand 2","channel":"visibility","time":t,"page":1])
+        }
+        let inspect:Step = ("inspect_project",["kind":"scene","page":1])
+        let script:[Step] = [inspect,("find_capabilities",["query":id,"page":1]),("describe_tool",["id":id,"page":1]),
+                            read(1),hide,read(0.99),show,read(1),show,read(1.5),
+                            ("finish_task",["outcome":"complete","note":"核对两帧各自的原生显隐键"])]
+        func matches(_ output:Object,_ t:Double,_ has:Bool,_ shown:Bool) -> Bool {
+            output["ok"] as? Bool == true && output["channel"] as? String == "visibility" &&
+                output["layer_id"] as? String == layer.id.uuidString && output["time"] as? Double == t &&
+                output["has_key"] as? Bool == has && output["sample_shown"] as? Bool == shown &&
+                output["saved_eye"] as? Bool == true
+        }
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(command)
+                guard let cancelled = vm.pendingStudioReview else { check(false,"Kusi visibility local review missing"); continue }
+                vm.finishStudioReview(cancelled,apply:false)
+                check(vm.project == original && !vm.history.canUndo,"Kusi visibility local cancellation")
+                await vm.sendChat(command)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == original && !vm.history.canUndo,mode+" drafts only before approval")
+                },expectedGoal:command,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:script)
+                await vm.sendChat("预演：Agent："+command)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == script.count-1 else {
+                    check(false,mode+" visibility trace missing \(Agent33Transport.state?.errors ?? [])"); continue
+                }
+                let errors = trace.enumerated().compactMap { n,row in (row["error"] as? String).map { "\(n):\($0)" } }
+                check(trace[6]["ok"] as? Bool == false && trace.enumerated().allSatisfy { $0.offset == 6 || $0.element["ok"] as? Bool == true },
+                      mode+" only wrong-time readback attempt blocked "+errors.joined(separator:"; "))
+                check(matches(trace[3],1,false,true) && matches(trace[5],0.99,false,true),mode+" no exact key before its frame")
+                check(matches(trace[7],1,true,false) && matches(trace[9],1.5,true,true),mode+" two exact held key reads")
+                for (step,time) in [(4,1.0),(8,1.5)] {
+                    let request = trace[step]["verify_with_inspect_track"] as? Object
+                    check(trace[step]["tool"] as? String == id && request?["target"] as? String == "hand 2" &&
+                          request?["kind"] as? String == "layer" && request?["channel"] as? String == "visibility" &&
+                          request?["time"] as? Double == time,mode+" exact native verification receipt")
+                }
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" visibility review missing"); continue }
+            check(review.proposed == expected && vm.project == original && review.plan.actions.map(\.shape) == ["hide","show"],
+                  mode+" both gates only, one atomic review")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.lookupCount == 0 &&
+                  vm.imported.isEmpty && vm.exportRequests.isEmpty,mode+" approval never authorizes model file writes")
+            let pack = scratch.appendingPathComponent("Private-Moho-Visibility-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let decoded = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(decoded == expected,mode+" pack preserves held visibility")
+            let output = try MohoOverlay.preview(decoded,original:source)
+            check(output.receipt.changedValues == 4,mode+" only three raw arrays and activation")
+            try output.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-Visibility-\(mode).moho"))
+            await vm.sendChat("撤销")
+            check(vm.project == original && !vm.history.canUndo,mode+" exact one-step undo")
+        }
+        if failures.count == first { print("PASS Kusi authored visibility keys: \(total-beginning) checks, native controller, exact local chat and three Agent mocks") }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterRelocateProof() async throws -> Set<String> {
+        typealias Step = (String,Agent33Transport.Object)
+        let start = total, before = failures.count
+        let id = StudioMasterRelocate.id, goal = StudioMasterRelocate.example
+        let command = #"{"preset":"master_relocate","target":"master","from":31,"to":40,"x":60}"#
+        let wire = try StudioBridge.scopedPlan("{\"actions\":["+command+"]}")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:home) }
+        func fixture(_ rate:(Int,Int)) throws -> Project {
+            var p = try editorialFixture()
+            try p.setFrameRate(numerator:rate.0,denominator:rate.1)
+            p.duration = p.frameClock.seconds(144)
+            var q = p; q.name = "PRIVATE_RELOCATE_BANK"; q.backgroundHex = "#365692"
+            let pack = home.appendingPathComponent("bank-\(rate.0)-\(rate.1).animuse-pack")
+            try ProjectPack.save(q,audioURL:nil,to:pack)
+            try FilmMasterMedia.add(Data(contentsOf:pack),to:&p)
+            for (i,row) in [(3,12),(20,22),(48,20),(80,14)].enumerated() {
+                try p.masterInsert(source:i == 3 ? 1 : 0,start:row.0,count:row.1,at:i,scene:"PRIVATE_RELOCATE_SCENE")
+            }
+            try p.masterReplacePicture(at:1,source:1,start:31)
+            try p.masterSound(at:1,gain:0.5,lead:2,tail:0,fadeIn:2,fadeOut:3)
+            try p.masterSound(at:2,gain:0.7,lead:1,tail:3,fadeIn:2,fadeOut:3)
+            return p
+        }
+        let p = try fixture((24,1)), exact = try await builtin(goal,p)
+        check(wire.actions == exact.actions && StudioActions.checkedModelPlan(wire,prompt:goal).actions == exact.actions,
+              "relocate exact local and cloud contract")
+        check(StudioDirectory.items.contains { $0.id == id && $0.group == .edit && $0.prompt == goal },"relocate discoverable")
+        for bad in ["母片移段 40–31帧 到第60帧前","母片移段 31–40帧 到第61帧前","母片移段 31–40帧 到第60帧前；清空画布","母片删镜 镜2"] {
+            check(StudioActions.checkedModelPlan(wire,prompt:bad).actions.isEmpty,"relocate bound to each requested frame")
+        }
+        for bad in [command.replacingOccurrences(of:",\"to\":40",with:""),
+                    command.replacingOccurrences(of:"\"from\":31",with:"\"from\":true"),
+                    command.replacingOccurrences(of:"\"to\":40",with:"\"to\":40.5")] {
+            let decoded = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(decoded.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,"relocate malformed wire refused")
+        }
+        var expected:Project?
+        for rate in [(24,1),(30_000,1001),(120,1)] {
+            let base = rate == (24,1) ? p : try fixture(rate)
+            let result = PreparedPlan(exact,project:base,at:0)
+            guard let changed = result.editedProject, let a = base.filmMaster, let b = changed.filmMaster else {
+                check(false,"relocation missing \(rate) proposal: \(result.failure ?? "")");continue
+            }
+            if rate == (24,1) { expected = changed }
+            check(b.frames == 68 && a.sources == b.sources && b.cuts.map(\.count) == [12,19,13,6,3,7,8] &&
+                  b.cuts[0] == a.cuts[0] && b.cuts[4].fadeOut == 3 &&
+                  b.cuts[5].fadeIn == 2 && b.cuts[5].lead == 1,
+                  "relocate retains internal J/fades as well as source pool and duration")
+            for frame in 0..<b.frames {
+                let prior = (31..<50).contains(frame) ? frame+10 : (50..<60).contains(frame) ? frame-19 : frame
+                let old = a.index(at:prior), new = b.index(at:frame)
+                check(old?.source == new?.source && old?.frame == new?.frame,"forward relocation source phase \(rate) \(frame)")
+            }
+            var backwards = base
+            try backwards.masterRelocate(31..<41,before:6)
+            check(backwards.filmMaster?.frames == 68,"backward relocation duration and in-shot insertion")
+            for frame in 0..<68 {
+                let prior = (6..<16).contains(frame) ? frame+25 : (16..<41).contains(frame) ? frame-10 : frame
+                let old = a.index(at:prior), new = backwards.filmMaster?.index(at:frame)
+                check(old?.source == new?.source && old?.frame == new?.frame,"backward relocation source phase \(rate) \(frame)")
+            }
+        }
+        for (range,dest) in [(31..<41,31),(31..<41,41),(31..<41,35),(31..<41,12),(31..<41,69),
+                             (32..<41,60),(31..<34,60),(34..<41,60),(20..<20,60)] {
+            var bad = p
+            check((try? bad.masterRelocate(range,before:dest)) == nil && bad == p,"atomic protected relocation \(range) at \(dest)")
+        }
+        for dest in [0,68] {
+            var edge = p
+            try edge.masterRelocate(31..<41,before:dest)
+            check(edge.filmMaster?.frames == 68,"relocate allows original reel beginning/end")
+        }
+        // A physically clipped old reel edge must stay clipped; moving
+        // another range ahead of it must not reveal its hidden handle.
+        var head = p; try head.masterSound(at:0,gain:0.8,lead:2,tail:0,fadeIn:0,fadeOut:0)
+        var tail = p; try tail.masterSound(at:3,gain:0.8,lead:0,tail:4,fadeIn:0,fadeOut:0)
+        for (original,span,dest) in [(head,31..<41,0),(head,0..<10,60),(tail,31..<41,68),(tail,60..<68,0)] {
+            var q = original
+            check((try? q.masterRelocate(span,before:dest)) == nil && q == original,
+                  "relocating a clipped original reel edge cannot expose a previously unheard handle")
+        }
+        let local = AppModel(); local.plannerKind = .cloud; local.project = p
+        await local.sendChat("检查母片移段 31–40帧 到第60帧前")
+        check(local.chatMessages.last?.text.contains("片长维持68帧") == true && local.lookupCount == 0,"relocate local numeric inspection")
+        await local.sendChat(goal+"；导出MP4")
+        check(local.pendingStudioReview == nil && local.project == p && local.lookupCount == 0,"relocate mixed goal cannot fall back")
+        await local.sendChat(goal)
+        guard let proposal = local.pendingStudioReview, let expected else {
+            check(false,"relocate local preview missing: \(local.chatMessages.map(\.text))");return []
+        }
+        check(proposal.proposed == expected && proposal.masterRelocateRanges?.original == 31..<41 &&
+              proposal.masterRelocateRanges?.destination == 50..<60 &&
+              proposal.initialTime == p.frameClock.seconds(50) && local.project == p,"local correct relocate preview")
+        local.finishStudioReview(proposal,apply:false)
+        check(local.project == p && !local.history.canUndo,"relocate cancel")
+        await local.sendChat(goal)
+        if let stale = local.pendingStudioReview {
+            local.mutate(label:"Later unrelated edit") { $0.name = "Changed later" }
+            let changed = local.project; local.finishStudioReview(stale,apply:true)
+            check(local.project == changed && local.lastStudioReceipt == nil,"relocate stale review refused")
+        } else { check(false,"relocate stale review absent") }
+
+        let inspect:Step = ("inspect_master_relocate",["first":31,"last":40,"landing":60])
+        let another:Step = ("inspect_master_relocate",["first":31,"last":40,"landing":61])
+        let edit:Step = ("apply_edit",["action_json":command])
+        let wrong:Step = ("apply_edit",["action_json":command.replacingOccurrences(of:"\"x\":60",with:"\"x\":61")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"Verified both relocated source edges and duration"])
+        let steps:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                           ("find_capabilities",["query":id,"page":1]),("describe_tool",["id":id,"page":1]),
+                           another,edit,inspect,wrong,edit,another,finish,inspect,finish]
+        var proven = Set<String>()
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_RELOCATE_BANK","PRIVATE_RELOCATE_SCENE"],reviewScript:steps)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == steps.count-1 else {
+                check(false,"relocate Agent \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [4,6,9],
+                  "relocate Agent exact span before and after")
+            func address(_ x:[Int]?) -> [Int] { Array((x ?? []).dropFirst()) }
+            check(trace[5]["total_frames"] as? Int == 68 && trace[10]["total_frames"] as? Int == 68 &&
+                  trace[5]["placed"] as? Int == 31 && trace[10]["placed"] as? Int == 50 &&
+                  address(trace[5]["left"] as? [Int]) == address(trace[10]["left"] as? [Int]) &&
+                  address(trace[5]["right"] as? [Int]) == address(trace[10]["right"] as? [Int]) &&
+                  trace[5]["sound_left"] as? [Int] == [0,39] &&
+                  trace[10]["sound_left"] as? [Int] == [0,39] &&
+                  trace[5]["sound_right"] as? [Int] == [0,54] &&
+                  trace[10]["sound_right"] as? [Int] == [0,54],
+                  "Agent verified exact before/after picture phase, independent sound addresses and duration")
+            check(vm.project == p && review.proposed == expected && vm.exportRequests.isEmpty,
+                  "relocate exact native proposal, never implicit apply or export")
+            vm.finishStudioReview(review,apply:true)
+            let file = home.appendingPathComponent("relocate-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            check(try ProjectPack.load(Data(contentsOf:file)).0 == expected &&
+                  vm.lastStudioReceipt?.tools == [id] && vm.history.undoStack.count == 1,"relocate readable single commit")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.undo(); check(vm.project == p,"relocate one undo")
+        }
+        if let a = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let b = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterRelocateFilm(URL(fileURLWithPath:a),candidate:URL(fileURLWithPath:b),home:home)
+        }
+        if failures.count == before { print("PASS master_relocate: \(total-start) checks; explicit Agent proof and native archive edit.") }
+        return proven
+    }
+
+    @MainActor static func masterRelocateFilm(_ film:URL,candidate two:URL,home:URL) async throws {
+        var p = try ProjectPack.stageAudio(Data(contentsOf:film),in:home).project
+        guard let audio = p.audio, let count = p.frameClock.count(seconds:p.duration) else { check(false,"relocate real audio");return }
+        let starts = p.markersList.map { Int(($0.time*p.frameRate).rounded()) }
+        guard starts.count == 5, count == 192 else { check(false,"relocate real fixture");return }
+        let cuts = starts + [count]
+        try FilmMasterMedia.add(Data(contentsOf:two),to:&p)
+        for i in starts.indices { try p.masterInsert(source:0,start:cuts[i],count:cuts[i+1]-cuts[i],at:i,scene:"Scene") }
+        try p.masterReplacePicture(at:1,source:1,start:35)
+        try p.masterReplaceSound(at:1,source:1,start:40,limit:try FilmMaster.soundCapacity(1,in:p))
+        try p.masterSound(at:0,gain:0.6,lead:0,tail:4,fadeIn:2,fadeOut:4)
+        try p.masterSound(at:1,gain:0.7,lead:4,tail:5,fadeIn:3,fadeOut:4)
+        try p.masterSound(at:2,gain:0.8,lead:5,tail:3,fadeIn:4,fadeOut:3)
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat("母片移段 56–98帧 到第168帧前")
+        guard let review = vm.pendingStudioReview, review.masterRelocateRanges?.original == 56..<99,
+              review.masterRelocateRanges?.destination == 125..<168 else {
+            check(false,"relocate real preview: \(vm.chatMessages.map(\.text))");return
+        }
+        vm.finishStudioReview(review,apply:true)
+        let active = home.appendingPathComponent(audio.fileName)
+        let archive = home.appendingPathComponent("relocated-film.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:active,to:archive,sourceDirectory:home)
+        let open = try ProjectPack.loadSources(Data(contentsOf:archive))
+        check(open.project == vm.project && open.sources.count == 3,"relocate real archive and original dry stems")
+        let old = try FilmMasterMedia.Plan(project:p,currentAudio:active,scratch:home,settings:.init())
+        let new = try FilmMasterMedia.Plan(project:open.project,currentAudio:active,scratch:home,settings:.init())
+        check(new.spec == old.spec && new.master.sources == old.master.sources,"relocate 43 frames; duration and sources intact")
+        for frame in 0..<192 {
+            let original = (56..<125).contains(frame) ? frame+43 : (125..<168).contains(frame) ? frame-69 : frame
+            guard let a = old.master.index(at:original), let b = new.master.index(at:frame),
+                  let left = old.shots[a.source]?.picture, let right = new.shots[b.source]?.picture else {
+                check(false,"relocate missing real frame");return
+            }
+            let before = try StandaloneSVG.encode(left,time:left.frameClock.seconds(a.frame))
+            let after = try StandaloneSVG.encode(right,time:right.frameClock.seconds(b.frame))
+            check(a.source == b.source && a.frame == b.frame && before == after,"relocate maps real frame to byte-exact source phase")
+        }
+        func mix(_ s:FilmMasterMedia.Plan,_ tag:String) throws -> Data {
+            var pcm = [Int:URL]()
+            for id in s.audioSources {
+                let bytes = try s.shots[id]?.sound.map { try Data(contentsOf:$0) } ?? Data()
+                guard bytes.count > 44, String(decoding:bytes[36..<40],as:UTF8.self) == "data"
+                else { throw FilmMaster.Problem.mix }
+                let url = home.appendingPathComponent("\(tag)-\(id).s16")
+                try bytes.dropFirst(44).write(to:url); pcm[id] = url
+            }
+            let url = home.appendingPathComponent("\(tag).wav")
+            try FilmMasterMedia.mix(s,pcm:pcm,to:url)
+            return try Data(contentsOf:url)
+        }
+        let a = try mix(old,"pre"), b = try mix(new,"relocated")
+        func mark(_ frame:Int) -> Int { 44+old.spec.samples(frame)*4 }
+        let expected = a[44..<mark(56)] + a[mark(99)..<mark(168)] + a[mark(56)..<mark(99)] + a[mark(168)...]
+        check(a.count == b.count && b.dropFirst(44) == expected,"384,000 whole-film stereo frames match independently permuted PCM")
+        vm.undo(); check(vm.project == p,"relocate real undo")
+        print("ARCHIVE master_relocate: moved 43 frames 56–98 → 125–167; all 192 SVG and 384,000 stereo samples match original frames in new order.")
+    }
+}
+#endif

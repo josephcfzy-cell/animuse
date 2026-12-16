@@ -293,7 +293,214 @@ extension StudioChatTests {
         if failures.count == failed { print("PASS rig take \(total-start) checks; 243 fractional-clock poses with distinct placement, all five track families, source reorder, review, pack, undo, 3 intercepted wires") }
     }
 
+    /// Independent analytic source functions, tested on reopened native
+    /// artwork placement and authored curves including step endpoints.
+    @MainActor static func liveRigScalarSpanChat() async throws {
+        let start = total, failed = failures.count
+        var base = Project(name:"在同源替身上移植一段表演"); base.duration = 2
+        try base.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = base.frameClock
+        var root = Layer(name:"人偶",kind:.group)
+        let bone = Bone(name:"前臂",head:.zero,length:24)
+        let art = VectorArt(shapes:[.init(fillHex:"#DDA3BE",commands:Shapes.rect(.init(minX:0,minY:0,maxX:24,maxY:10)))])
+        let scarf = Layer(name:"围巾",kind:.vector,parentID:root.id,order:1,art:art,bounds:art.bounds,
+                          boundBoneIDs:[bone.id],bindingMode:.rigid)
+        root.childIDs = [scarf.id]; base.layers = [root,scarf]; base.bones = [bone]
+        let aID = try base.makeRigReference(to:root.id), bID = try base.makeRigReference(to:root.id)
+        let a = base.liveRigReferences[0], b = base.liveRigReferences[1]
+        let aArm = a.bones[bone.id]!, bArm = b.bones[bone.id]!
+        let aScarf = a.layers[scarf.id]!, bScarf = b.layers[scarf.id]!
+        try base.editRigReferenceLayerChannel(aID,sourceLayer:scarf.id,channel:.opacity,
+                                              edit:.key(frame:0,value:1,outgoing:.segmentSmooth))
+        try base.editRigReferenceLayerChannel(aID,sourceLayer:scarf.id,channel:.opacity,
+                                              edit:.key(frame:80,value:0.2))
+        // Two nested slices: production ripple first keeps old smootherstep
+        // phase on either side; a later copy starts/ends within its right window.
+        _ = try TimelineRipple.apply(atFrame:24,frames:8,in:&base)
+        let frames:[(Int,Double,Easing)] = [(0,0,.segmentSmooth),(48,90,.segmentStep),(72,65,.easeOut),(96,45,.linear)]
+        for (f,v,e) in frames {
+            try base.editRigReferenceChannel(aID,sourceBone:bone.id,channel:.x,edit:.key(frame:f,value:v,outgoing:e))
+        }
+        try base.editRigReferenceChannel(bID,sourceBone:bone.id,channel:.x,edit:.key(frame:0,value:8))
+        try base.editRigReferenceChannel(bID,sourceBone:bone.id,channel:.y,edit:.key(frame:0,value:11))
+        try base.editRigReferenceLayerChannel(bID,sourceLayer:scarf.id,channel:.opacity,edit:.key(frame:0,value:0.88))
+        try LinkedScenes.place(a.id,at:0,x:14,y:6,scale:1,rotation:0,opacity:1,in:&base)
+        try LinkedScenes.place(b.id,at:0,x:120,y:-8,scale:1,rotation:0,opacity:1,in:&base)
+        base.layers[base.layerIndex(aID)!].name = "领舞"
+        base.layers[base.layerIndex(bID)!].name = "替身"
+        let prefix = "移植角色实例轴 《领舞》 到《替身》 "
+        let boneGoal = prefix + "原骨《前臂》 横移 第12帧至第84帧 放到第18帧 替换此轴"
+        let layerGoal = prefix + "原层《围巾》 不透明度 第39帧至第58帧 放到第5帧 替换此轴"
+        let boneSpan = LinkedScenes.RigScalarSpan(first:12,last:84,destination:18)!
+        let layerSpan = LinkedScenes.RigScalarSpan(first:39,last:58,destination:5)!
+        var nativeBone = base, nativeLayer = base
+        try LinkedScenes.transferRigScalarSpan(from:aID,to:bID,source:bone.id,axis:.bone(.x),span:boneSpan,in:&nativeBone)
+        try LinkedScenes.transferRigScalarSpan(from:aID,to:bID,source:scarf.id,axis:.layer(.opacity),span:layerSpan,in:&nativeLayer)
+        check(["复制角色实例表演","移植角色实例轴"].allSatisfy { name in
+            StudioToolFinder.matches(name).contains { $0.id == "link_live_rig" }
+        },"same capability is discoverable by both Chinese workflow names")
+        var subframes = base
+        let originalSubframe = (clock.seconds(48)+clock.seconds(49))*0.5
+        // Imported authored subframe, not a wall-clock approximation.
+        subframes.linkedScenes![0].rigBoneChannels![0].track.keys[1].time = originalSubframe
+        subframes.linkedScenes![0].rigBoneChannels![0].track.keys[1].editorialLabel = .turquoise
+        try subframes.refreshRigReferences(previous:base)
+        try LinkedScenes.transferRigScalarSpan(from:aID,to:bID,source:bone.id,axis:.bone(.x),span:boneSpan,in:&subframes)
+        let exactSubframe = subframes.bone(bArm)!.anim.x.keys[1]
+        check(abs(exactSubframe.time-54.5/clock.rate) < 1e-12 && exactSubframe.editorialLabel == .turquoise &&
+              exactSubframe.easing == .segmentStep,"private subframe and key color are preserved, not rounded")
+        var outside = base
+        var different = Layer(name:"另一套人偶",kind:.group)
+        let differentBone = Bone(name:"前臂",head:.zero,length:24)
+        let differentScarf = Layer(name:"围巾",kind:.vector,parentID:different.id,order:outside.maxOrder+1,
+                                   art:art,bounds:art.bounds,boundBoneIDs:[differentBone.id],bindingMode:.rigid)
+        different.childIDs = [differentScarf.id]
+        outside.layers += [different,differentScarf]; outside.bones.append(differentBone)
+        let other = try outside.makeRigReference(to:different.id), beforeOutside = outside
+        do {
+            try LinkedScenes.transferRigScalarSpan(from:aID,to:other,source:bone.id,axis:.bone(.x),span:boneSpan,in:&outside)
+            check(false,"span crossed a different matching-name rig source")
+        } catch { check(outside == beforeOutside,"same labels alone do not qualify different source") }
+        let boneTrack = nativeBone.bone(bArm)!.anim.x
+        check(boneTrack.keys.count == 4 && boneTrack.keys.map(\.time) == [18,54,78,90].map(clock.seconds) &&
+              boneTrack.keys[0].curveWindow == Vec2(0.25,1) &&
+              boneTrack.keys[1].easing == .segmentStep &&
+              (boneTrack.keys[2].curveWindow?.distance(to:Vec2(0,0.5)) ?? 1) < 1e-7,
+              "cropped continuous boundaries and interior step stay authored")
+        let lw = nativeLayer.layer(bScarf)!.anim.opacity.keys.first?.curveWindow
+        check((lw?.distance(to:Vec2(31.0/80,50.0/80)) ?? 1) < 1e-7,
+              "ripple ease window is restricted, not restarted a second time")
+        let vm = AppModel(); vm.project = base
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:settings)
+        defer { session.invalidateAndCancel() }
+        func configure(_ provider:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:provider,session:session)
+        }
+        configure(.openAI)
+        do {
+            _ = try vm.copyRigScalarSpan(from:aID,to:bID,source:bone.id,axis:.bone(.x),span:boneSpan,
+                                         epoch:vm.documentEpoch,revision:vm.revision+1)
+            check(false,"stale native span applied")
+        } catch { check(vm.project == base && !vm.history.canUndo,"stale native confirmation fails closed") }
+        _ = try vm.copyRigScalarSpan(from:aID,to:bID,source:bone.id,axis:.bone(.x),span:boneSpan,
+                                     epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == nativeBone,"native editor applies only chosen span and axis")
+        vm.undo()
+        check(vm.project == base && !vm.history.canUndo,"native copy span undo")
+        LiveRigCreationTransport.packets = []
+        let bad = [boneGoal.replacingOccurrences(of:"放到第18帧",with:"放到第119帧"),
+                   boneGoal.replacingOccurrences(of:"第84帧",with:"第12帧"),
+                   boneGoal.replacingOccurrences(of:"横移",with:"旋转"),
+                   boneGoal.replacingOccurrences(of:"替换此轴",with:""),
+                   boneGoal.replacingOccurrences(of:"原骨《前臂》",with:"原骨《肌肉》")]
+        for phrase in bad {
+            await vm.sendChat(phrase)
+            check(vm.pendingStudioReview == nil && vm.project == base && LiveRigCreationTransport.packets.isEmpty,
+                  "unsafe span declined locally")
+        }
+        await vm.sendChat(boneGoal)
+        guard let local = vm.pendingStudioReview else { check(false,"literal span approval missing"); return }
+        check(local.proposed == nativeBone && vm.project == base,"literal prepared exact native draft")
+        vm.finishStudioReview(local,apply:false)
+        check(vm.project == base && !vm.history.canUndo,"literal decline untouched")
+        let exact = ("inspect_rig_take",["donor":"领舞","recipient":"替身"] as [String:Any])
+        let wrong = ("inspect_rig_take",["donor":"替身","recipient":"领舞"] as [String:Any])
+        let generic = ("inspect_project",["kind":"scene","page":1] as [String:Any])
+        let finish = ("finish_task",["outcome":"complete","note":"已验证移植的轴"] as [String:Any])
+        let stop = ("finish_task",["outcome":"blocked","note":"已拒绝错误的帧"] as [String:Any])
+        func smoother(_ u:Double) -> Double { u*u*u*(10-15*u+6*u*u) }
+        func boneValue(_ f:Double) -> Double {
+            if f < 48 { return 90*smoother(f/48) }
+            if f < 72 { return 90 }
+            return 65 - 20*(1-pow(1-(f-72)/24,3))
+        }
+        for i in 0..<3 {
+            let isBone = i != 1
+            configure(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            let goal = isBone ? boneGoal : layerGoal
+            let span = isBone ? boneSpan : layerSpan
+            let fields:[String:Any] = ["preset":"link_live_rig","shape":"copy_span","target":"领舞","switchTo":"替身",
+                                       "text":isBone ? "前臂" : "围巾","hint":isBone ? "bone.x" : "layer.opacity",
+                                       "from":span.first,"to":span.last,"value":span.destination]
+            let all = try LiveRigCreationTransport.agentScript("link_live_rig",fields)
+            let baseCalls = Array(all.dropLast(2))
+            if i == 0 {
+                // No source-range rewriting by a tool, even after correctly
+                // inspecting both existing instances.
+                var changed = fields; changed["value"] = span.destination+1
+                let altered = try LiveRigCreationTransport.agentScript("link_live_rig",changed)
+                LiveRigCreationTransport.agentSteps = [exact] + Array(altered.dropLast(2)) + [exact,finish,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == base,"Agent cannot shift another target frame")
+                LiveRigCreationTransport.agentSteps = baseCalls + [generic,finish,stop]
+                await vm.sendChat("Agent："+goal)
+                check(vm.pendingStudioReview == nil && vm.project == base,"Agent must first inspect exact pair")
+            }
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = [exact]+baseCalls+[generic,finish,wrong,finish,exact,finish]
+            await vm.sendChat("Agent："+goal)
+            let reports = try LiveRigCreationTransport.lastResults()
+            let reread = reports.filter { $0["verified"] != nil }
+            check(reread.count == 2 && reread.first?["verified"] as? Bool == false &&
+                  reread.last?["verified"] as? Bool == true &&
+                  reread.last?["destination_first"] as? Int == span.destination &&
+                  reread.last?["destination_last"] as? Int == span.placedLast &&
+                  reread.last?["destination_keys"] as? Int == (isBone ? 4:2) &&
+                  reports.filter({$0["ok"] as? Bool == false}).count == 3,
+                  "Agent exact authored span verification; generic and reversed witnesses rejected")
+            guard let proposal = vm.pendingStudioReview else {
+                check(false,"Agent span approval missing "+(vm.chatMessages.last?.text ?? "")); return
+            }
+            let native = isBone ? nativeBone : nativeLayer
+            check(proposal.proposed == native && vm.project == base && !vm.history.canUndo,"Agent staged exact one-axis repair")
+            vm.finishStudioReview(proposal,apply:true)
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("span-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:path) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:path)
+            let reopen = try ProjectPack.load(Data(contentsOf:path)).0
+            check(reopen == native && reopen.layer(aID) == base.layer(aID) && reopen.layer(bID) == base.layer(bID) &&
+                  reopen.bone(aArm) == base.bone(aArm) && reopen.bone(bone.id) == base.bone(bone.id) &&
+                  reopen.layer(aScarf) == base.layer(aScarf) && reopen.layer(scarf.id) == base.layer(scarf.id) &&
+                  reopen.bone(bArm)!.anim.y == base.bone(bArm)!.anim.y &&
+                  (isBone ? reopen.layer(bScarf)!.anim.opacity == base.layer(bScarf)!.anim.opacity :
+                            reopen.bone(bArm)!.anim.x == base.bone(bArm)!.anim.x),
+                  "exact reopened source, sibling and unrelated recipient axis")
+            var peak = 0.0
+            for sample in 0...456 {
+                let frame = Double(sample)/4
+                let original = min(Double(span.last),max(Double(span.first),frame-Double(span.destination-span.first)))
+                let t = sample%4 == 0 ? clock.seconds(sample/4) : frame/clock.rate
+                let pose = Pose(project:reopen,time:t)
+                if isBone {
+                    let loc = (pose.layerTransform[bScarf]! * pose.skinMatrix(forBone:bArm)).apply(.zero)
+                    let expected = Vec2(120+boneValue(original),3)
+                    peak = max(peak,loc.distance(to:expected))
+                    check(loc.distance(to:expected) < 1e-6,"skinned clip samples with held tails and exact step")
+                } else {
+                    let value = reopen.layer(bScarf)!.anim.opacity.value(at:t)
+                    let measured = pose.layerOpacity[bScarf] ?? -1
+                    let expected = 1-0.8*smoother((original-8)/80)
+                    peak = max(peak,abs(measured-expected))
+                    check(abs(measured-expected)<1e-8 && abs(value-expected)<1e-8,
+                          "applied opacity reproduces twice-cropped nonlinear phase")
+                }
+            }
+            print("Rig span "+(fields["hint"] as! String)+" peak analytic error "+String(peak))
+            vm.undo()
+            check(vm.project == base && !vm.history.canUndo,"one undo restores selected recipient axis")
+        }
+        if failures.count == failed { print("PASS scalar span: "+String(total-start)+" checks, 1371 native fractional-clock samples, 3 intercepted Agent wires, exact pack/review/undo") }
+    }
+
     @MainActor static func liveRigCreationChat() async throws {
+        try await liveRigScalarSpanChat()
         try await liveRigTakeChat()
         let start = total, beforeFailures = failures.count
         var scene = Project(name:"实时角色工作区")

@@ -123,7 +123,11 @@ extension ActionSpec: Codable {
         }
         if kind == "link_live_rig" {
             _ = try c.decode(String.self,forKey:.target)
-            if try c.decodeIfPresent(String.self,forKey:.shape) == "place" {
+            let shape = try c.decodeIfPresent(String.self,forKey:.shape)
+            if shape == "copy_span" {
+                for field in [CodingKeys.from,.to,.value] { _ = try c.decode(Double.self,forKey:field) }
+            }
+            if shape == "place" {
                 for field in StudioSuite.requiredNumbers(kind,mode:"place") {
                     _ = try c.decode(Double.self,forKey:field)
                 }

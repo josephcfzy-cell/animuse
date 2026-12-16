@@ -866,3 +866,75 @@ struct StudioMasterOverwrite: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// Transplant the exact source interval and its interior transitions;
+/// neither overwrite its destination nor change the length of the reel.
+struct StudioMasterRelocate: StudioOperation {
+    static let id = "master_relocate"
+    static let example = "母片移段 31–40帧 到第60帧前"
+    static let help = "请单独说「母片移段 31–40帧 到第60帧前」。起止帧含首尾，落点按原母片（从0计），可指定原片总帧数表示片尾。不要把选段移到自身或紧邻边界；有跨镜声或淡化挡住切点时拒绝。"
+    let rawValue = Self.id
+    let title = "母片移段"
+    let spec = "Exact standalone 母片移段 31–40帧 到第60帧前. target=master; from/to are inclusive original zero-based frames; x is ORIGINAL insertion boundary (may equal total length). Read inspect_master_relocate(first,last,landing) before and after. Move exact content and internal transitions; no source, timing-length or outside-envelope damage. Review only."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.to,.x]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ text:String) -> Bool {
+        text.filter { !$0.isWhitespace }.hasPrefix("母片移段")
+    }
+    static func command(_ prompt:String,prefix:String = "母片移段") -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(prefix + #"\s+(0|[1-9][0-9]{0,5})\s*(?:–|-|到|至)\s*(0|[1-9][0-9]{0,5})\s*帧\s+到\s*第?\s*(0|[1-9][0-9]{0,5})\s*帧前"#,t),
+              let first = Double(m[1]), let last = Double(m[2]), let landing = Double(m[3]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"
+        a.from = first; a.to = last; a.x = landing
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        let f = 0...(FrameClock.maxProductionFrames-1)
+        guard StudioSuite.integer(a.from,f), StudioSuite.integer(a.to,f), a.from <= a.to,
+              StudioSuite.integer(a.x,0...FrameClock.maxProductionFrames),
+              a.x < a.from || a.x > a.to+1 else { return false }
+        var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
+        expected.from = a.from; expected.to = a.to; expected.x = a.x
+        return a == expected
+    }
+    func prerequisite(in p:Project) -> String? { (p.filmMaster?.frames ?? 0) > 1 ? nil : "needs_master_cut" }
+    static func target(_ first:Int,_ last:Int,_ landing:Int) -> Int {
+        landing > last ? landing-(last-first+1) : landing
+    }
+    /// Nominal primary audio address for a frame, independent of picture
+    /// overrides. It is not a report of neighboring overlapping J/L stems.
+    static func soundWitness(_ master:FilmMaster,at frame:Int) -> [Int] {
+        guard let loc = master.index(at:frame) else { return [] }
+        let first = master.cuts.prefix(loc.cut).reduce(0) { $0+$1.count }
+        let cut = master.cuts[loc.cut]
+        return [cut.soundSource,cut.soundStart+frame-first]
+    }
+    static func read(_ a:ActionSpec,in p:Project) -> String {
+        var edit = a; edit.preset = id; edit.shape = ""
+        guard Self().valid(edit) else { return help }
+        var copy = p
+        let first = Int(a.from), last = Int(a.to), landing = Int(a.x)
+        do {
+            try copy.masterRelocate(first..<(last+1),before:landing)
+            let moved = target(first,last,landing)
+            return "原第\(first)–\(last)帧将移到原第\(landing)帧前，移后是第\(moved)–\(moved+last-first)帧。片长维持\(copy.filmMaster?.frames ?? 0)帧。尚未写入。"
+        } catch { return "无法安全移段：" + error.localizedDescription + " 没有改动母片。" }
+    }
+    func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a) else { return (time,"bad "+rawValue) }
+        let first = Int(a.from), last = Int(a.to), landing = Int(a.x)
+        var draft = p
+        do {
+            try draft.masterRelocate(first..<(last+1),before:landing)
+            let at = Self.target(first,last,landing)
+            for edge in [at,at+last-first] { _ = try FilmMaster.picture(project:draft,frame:edge) }
+            try ProjectFile.validate(draft)
+            p = draft
+            return (time,"移走原第\(first)–\(last)帧，移后为第\(at)–\(at+last-first)帧。保留全部素材和内部转接，总片长不变。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

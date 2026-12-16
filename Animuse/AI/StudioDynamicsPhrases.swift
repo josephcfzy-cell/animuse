@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
-        ["布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
+        ["布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
          "洋葱皮","曲线组","检查取色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
@@ -17,6 +17,8 @@ extension StudioDynamics {
     蒙版堆栈 日光 格一,格二 添加:正常:0.5:排除描边 添加:正常:1
     蒙版堆栈 日光 格一 添加:正常:1:排除描边:外扩一像素
     蒙版堆栈 画面 叶组 添加:反相:0.8:组合成
+    蒙版权重 远处红幕 折痕 0.24
+    蒙版顺序 远处红幕 亮斑 移到 窗框 之前
     清除蒙版堆栈 夜景
     变形网格键 飘带 1秒 2x2 点4 偏移2,1 缓入 绑定 手
     变形网格键 飘带 2秒 2x2 点4 偏移0,2 保持 解绑
@@ -139,6 +141,16 @@ extension StudioPhrases {
         }
         if let m = match("沿径进度键" + target + at + #"\s+"# + n + ease,t) {
             a.preset = "follow_key"; a.target = m[1]; a.from = number(m[2]); a.value = number(m[3]); a.ease = easing(m[4]); return a
+        }
+        if let m = match("蒙版权重" + target + target + #"\s+"# + n,t) {
+            a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
+            a.shape = "strength"; a.opacity = number(m[3])
+            return StudioDynamics.mask.valid(a) ? a : nil
+        }
+        if let m = match("蒙版顺序" + target + target + #"\s+移到"# + target + #"\s+(之前|之后)"#,t) {
+            a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
+            a.shape = m[4] == "之前" ? "before" : "after"; a.text = m[3]
+            return StudioDynamics.mask.valid(a) ? a : nil
         }
         if let m = match("蒙版堆栈" + target + list + #"\s+([\p{Han}A-Za-z0-9.:： ]{5,512})"#,t) {
             a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]

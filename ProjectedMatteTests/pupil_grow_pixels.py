@@ -115,7 +115,7 @@ def archive(name,count,source=None):
                 for i in range(count) for eye,n in [(-1,"left"),(1,"right")]}
 
 
-def compound(name,frame,eye):
+def compound(name,frame,eye,revision=None):
     """Six separate projected bands, not samples of the application's graph."""
     sums=np.zeros((5,h,w))
     for t,weight in temporal(name,frame):
@@ -137,8 +137,19 @@ def compound(name,frame,eye):
             no_grow=add(base*(1-.9*c),leaf)*(1-d)
             swapped=add(base,leaf)*paper*(1-d)
             before_fold=second(first)
-            for i,m in enumerate([before_fold*fold,second(no_grow)*fold,before_fold*(1-.8*j),
-                                   first,second(swapped)*fold]):
+            reference=before_fold*fold
+            if revision=="strength":
+                revised=before_fold*(1-.24*grow(j))
+            elif revision=="order":
+                # Independently write the changed stack expression with F
+                # before the additive nested source, not after the E union.
+                after_window=base*paper*(1-f)
+                first=add(after_window,leaf)*(1-d)
+                revised=add(add(first,.7*e),.5*g)*fold
+            else:
+                revised=reference
+            for i,m in enumerate([revised,reference if revision else second(no_grow)*fold,
+                                   before_fold*(1-.8*j),first,second(swapped)*fold]):
                 sums[i]+=(r*m)[sy,sx]*weight[:,None]*(.85/len(taps))
     return sums*255
 
@@ -283,6 +294,35 @@ def check_plates(chat=None,verify_decode=False):
           (" Agent reopen matches." if chat else "")+(" Corrupt PNG fails closed." if verify_decode else ""))
 
 
+def check_revisions(chat=None):
+    base=archive("mask-original",4)
+    latest={kind:archive("mask-"+kind,4) for kind in ("strength","order")}
+    original_reference={key:compound("pinhole",*key)[0] for key in base}
+    for key,rgba in base.items():
+        assert np.max(abs(rgba[:,:,3]-original_reference[key]))<4
+    peak=0; samples=0
+    for kind,frames in latest.items():
+        if chat:
+            author=archive("mask-"+kind,4,source=chat)
+            assert all(np.array_equal(author[k],frames[k]) for k in frames),"Agent project changed regenerated pixels"
+        change=0; shifted=0; intact=0; wrong=0
+        for key,rgba in frames.items():
+            truth=compound("pinhole",*key,revision=kind)[0]
+            err=np.max(abs(rgba[:,:,3]-truth))
+            assert err<4, (kind,key,err)
+            peak=max(peak,err)
+            a,b=base[key][:,:,3],rgba[:,:,3]
+            change=max(change,np.max(abs(b-a)))
+            wrong=max(wrong,np.max(abs(b-original_reference[key])))
+            shifted+=np.count_nonzero(abs(b-a)>10)
+            intact+=np.count_nonzero(a==b)
+            samples+=a.size
+        assert change>20 and wrong>19 and shifted>=32 and intact>samples/4,(kind,change,shifted,intact)
+        print(f"PASS {kind}: {shifted} changed alpha samples >10/255; largest change {change}/255; {intact} original positions unchanged.")
+    print(f"PASS {samples} edited optical alpha samples, max {peak:.3f}/255; original readback also matches." +
+          (" Both reopened Agent projects yield byte-identical RGBA." if chat else ""))
+
+
 def verify_movie(compound_stack=False):
     manifest=models/("stack-movie.json" if compound_stack else "grow-movie.json")
     source="stack-pinhole.animuse" if compound_stack else "pinhole.animuse"
@@ -307,6 +347,11 @@ def verify_movie(compound_stack=False):
 if len(sys.argv)==6 and sys.argv[4]=="--compound-movie":
     mono=Path(sys.argv[5]).resolve()
     verify_movie(compound_stack=True)
+    sys.exit(0)
+
+
+if len(sys.argv)>4 and sys.argv[4]=="--revisions":
+    check_revisions(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None)
     sys.exit(0)
 
 

@@ -903,7 +903,7 @@ enum FilmAgentStory {
 
     /// Only explicit coordinated subjects are plural. A named object of
     /// “看向/抛给” must not be treated as a second performer.
-    private static func coordinatedSubjects(_ phrase:String) -> [String] {
+    static func coordinatedSubjects(_ phrase:String) -> [String] {
         let parts = phrase.components(separatedBy:CharacterSet(charactersIn:"和与及"))
         guard parts.count >= 2 else { return [] }
         let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","开口","说","看"]
@@ -1336,10 +1336,12 @@ enum FilmAgentStory {
         for (i,beat) in beats.enumerated() {
             var moves = Array(repeating:"静候",count:n)
             var carry:(actor:Int,prop:String)?
-            for phrase in beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
-                // The control label itself contains “走”. It must not add
-                // another walk or move the subject from the preceding shot.
-                if FilmWalkMatch.flagged(phrase) { continue }
+            // The operator label contains “走” and can contain “双人”.
+            // Neither token is itself an actor action or a lens choice.
+            let clauses = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+                .filter { !FilmWalkMatch.flagged($0) }
+            let lensText = clauses.joined(separator:"，")
+            for phrase in clauses {
                 let actors = cast(phrase).compactMap { names.firstIndex(of:$0) }
                 if let actor = actors.first { subject = actor }
                 else if phrase.contains("主角") { subject = 0 }
@@ -1411,16 +1413,16 @@ enum FilmAgentStory {
             }
             let action = moves[subject]
             let lens:String
-            if moves.contains("抛出") || beat.contains("全景") || i == 0 { lens = "全景" }
-            else if beat.contains("推近") || beat.contains("推进") { lens = "推进" }
-            else if beat.contains("双人") { lens = "双人" }
-            else if beat.contains("拉远") || (i == beats.count-1 && !beat.contains("特写")) { lens = "拉远" }
-            else if !beat.contains("特写") && moves.filter({ $0 != "静候" }).count > 1 {
+            if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
+            else if lensText.contains("推近") || lensText.contains("推进") { lens = "推进" }
+            else if lensText.contains("双人") { lens = "双人" }
+            else if lensText.contains("拉远") || (i == beats.count-1 && !lensText.contains("特写")) { lens = "拉远" }
+            else if !lensText.contains("特写") && moves.filter({ $0 != "静候" }).count > 1 {
                 // A shared performance should not cut to just the first
                 // speaker by default. With three actors keep a wide stage.
                 lens = n == 2 ? "双人" : "全景"
             }
-            else if beat.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
+            else if lensText.contains("特写") || ["挥手","点头","摇头","回望","鞠躬","表情"].contains(action) {
                 lens = subject == 0 ? "主角" : subject == n-1 ? "对手" : "中间角色"
             } else { lens = n == 2 ? "双人" : "推进" }
             let weight = beat.contains("开口") ? 6 : action == "扑跃" ? 2 : DirectorBoard.isWalk(action) ? 5 : 3

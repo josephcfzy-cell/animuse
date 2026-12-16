@@ -993,3 +993,35 @@ for (name,swapped) in [("plate",false),("plate-rgb-swapped",true)] {
     }
 }
 print("PASS \(checks-pngStart) bounded embedded pupil PNG admission and refusals.")
+
+let revisionStart = checks
+for pinhole in [false,true] {
+    let input = try MatteRevisionFixture.base(pinhole:pinhole)
+    let target = input.layers.first { $0.name == MatteRevisionFixture.target }!
+    let fold = input.layers.first { $0.name == "折痕" }!
+    let frame = input.layers.first { $0.name == "窗框" }!
+    let leaf = input.layers.first { $0.name == "隐藏叶组" }!
+    var weighted = input, ordered = input
+    try MaskStackEdit.revise(target:target.id,source:fold.id,.strength(0.24),in:&weighted)
+    try MaskStackEdit.revise(target:target.id,source:frame.id,.before(leaf.id),in:&ordered)
+    prove(weighted == MatteRevisionFixture.expected(input,sequence:false),"edit one strength scalar only")
+    prove(ordered == MatteRevisionFixture.expected(input,sequence:true),"move one existing row across a page; keep flags")
+    try StandaloneSVG.checkRaster(weighted)
+    try StandaloneSVG.checkRaster(ordered)
+    for (name,p) in [("mask-original",input),("mask-strength",weighted),("mask-order",ordered)] {
+        let saved = try ProjectFile.decode(JSONEncoder().encode(p))
+        prove(saved == p,"authored stack changes stay editable after reopen")
+        if pinhole, let directory = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+            let root = URL(fileURLWithPath:directory,isDirectory:true)
+            try JSONEncoder().encode(saved).write(to:root.appendingPathComponent(name+".animuse"))
+        }
+    }
+    var bad = input
+    for op in [MaskStackEdit.Revision.strength(.nan),.after(frame.id),.before(UUID())] {
+        do {
+            try MaskStackEdit.revise(target:target.id,source:frame.id,op,in:&bad)
+            fatalError("invalid named matte patch accepted")
+        } catch MaskStackEdit.Problem.settings { prove(bad == input,"invalid range, ambiguous anchor and missing source are atomic") }
+    }
+}
+print("PASS \(checks-revisionStart) exact single-row mask strength/order, reload and atomic refusal.")

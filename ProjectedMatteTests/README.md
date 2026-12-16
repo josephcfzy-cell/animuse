@@ -131,3 +131,12 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
 ```
 
 实际嵌入两张 RGB 相反、Alpha 相同的 PNG。参考 CLI 从真实文件输出两眼 TIFF，逐像素对照两种颜色和 Agent 保存的草案。独立模型按真实左右眼及入瞳偏移做双线性 Alpha 采样，再做九邻域最大值；错误的亮度采样、漏掉外扩、挪去别的深度都会改变结果。伪造正确 CRC 但压缩内容无效的 PNG，在准备阶段失败，不会产出归档。Apple Metal 验收单独执行。
+
+### 八项既有蒙版的局部修订
+
+```sh
+ANIMUSE_MATTE_PATCH_AGENT="$root/chat" bash StudioChatTests/run.sh
+python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/matte-edits" --revisions "$root/chat"
+```
+
+逐眼读回完整原栈、只改权重、只改顺序三个工程及两份可选的 Agent 工程。独立公式单独计算加减的先后及 0.24 权重；每个新项目必须保留未受影响的真实像素并在相应区域产生变化。Agent 必须检查前后两页，错误来源、错时间、整栈重写和漏掉权重均不可提交。

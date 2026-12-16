@@ -15,6 +15,7 @@ struct FilmMasterSheet: View {
     @State private var extractFirst = 0
     @State private var extractLast = 0
     @State private var overwriteIn = 0
+    @State private var moveBefore = 0
     @State private var cursor = 0
     @State private var edit: FilmCutDraft?
     @State private var replacing: Int?
@@ -266,7 +267,7 @@ struct FilmMasterSheet: View {
                 change { p in try p.editFilmMaster { $0.cuts.move(fromOffsets:indices,toOffset:destination) } }
             }
             if master.frames > 0 {
-                DisclosureGroup("编辑帧段 · 删除或覆盖声画") {
+                DisclosureGroup("编辑帧段 · 删除、覆盖和移段") {
                     HStack {
                         TextField("起始帧",value:$extractFirst,format:.number.grouping(.never))
                             .keyboardType(.numberPad)
@@ -315,6 +316,27 @@ struct FilmMasterSheet: View {
                     .disabled(!valid || overwriteIn < 0 || overwriteIn >= frames(source))
                     .accessibilityIdentifier("master.overwrite")
                     Text("沿用上方已选的镜头源。需有已发布声音及足够帧数；覆盖区外不变。")
+                        .font(.caption)
+                    Divider()
+                    HStack {
+                        TextField("移动到原第几帧前",value:$moveBefore,format:.number.grouping(.never))
+                            .keyboardType(.numberPad)
+                            .accessibilityIdentifier("master.relocate.before")
+                        Button("用播放头") { moveBefore = cursor }.buttonStyle(.borderless)
+                    }
+                    Button("在草稿移段 · 不改片长") {
+                        guard valid else { return }
+                        var next = draft
+                        do {
+                            try next.masterRelocate(extractFirst..<(extractLast+1),before:moveBefore)
+                            let placed = StudioMasterRelocate.target(extractFirst,extractLast,moveBefore)
+                            update(next); jump(placed)
+                        } catch { problem = error.localizedDescription }
+                    }
+                    .disabled(!valid || !(0...master.frames).contains(moveBefore) ||
+                              (moveBefore >= extractFirst && moveBefore <= extractLast+1))
+                    .accessibilityIdentifier("master.relocate")
+                    Text("落点使用修改前的母片帧号。输入总帧数可移动到片尾。只在安全切点移动，片长不变。")
                         .font(.caption)
                     Text("保留原素材。影响保留段的跨镜声音或淡化时会拒绝。正式应用前可在母片草稿内撤销。")
                         .font(.caption)

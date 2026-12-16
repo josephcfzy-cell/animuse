@@ -62,6 +62,7 @@ extension StudioChatTests {
         try await pupilGrowthComposer()
         try await pupilRoutedInkComposer()
         try await pupilPNGComposer()
+        try await matteRevisionComposer()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1840,5 +1841,97 @@ extension StudioChatTests {
             try JSONEncoder().encode(edited).write(to:url.appendingPathComponent("plate.animuse"))
         }
         if fail == failures.count { print("PASS \(total-begin) embedded PNG composer, exact Agent alpha witness and undo.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func matteRevisionComposer() async throws {
+        let start = total, fail = failures.count
+        let original = try MatteRevisionFixture.base()
+        for sequence in [false,true] {
+            let goal = sequence ? MatteRevisionFixture.order : MatteRevisionFixture.strength
+            let expected = MatteRevisionFixture.expected(original,sequence:sequence)
+            let vm = AppModel(); vm.project = original
+            await vm.sendChat("预演："+goal)
+            guard let preview = vm.pendingStudioReview else {
+                check(false,"named matte edit did not reach preview \(vm.chatMessages.map(\.text))"); return
+            }
+            check(preview.proposed == expected && vm.project == original &&
+                  !vm.history.canUndo && vm.exportRequests.isEmpty,
+                  "local preview contains only one authored change, no export")
+            vm.finishStudioReview(preview,apply:true)
+            let saved = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(saved == expected,"named edit not baked or normalized on reopening")
+            vm.undo()
+            check(vm.project == original,"undo restores exactly the untouched document")
+            typealias Obj = [String:Any]
+            var stage = AnimationAgent.Stage(project:original,goal:goal,at:0)
+            func inspect(_ tool:String,_ args:Obj) throws -> Obj {
+                let call = try StudioToolCall(id:"matte-revise-read",name:tool,arguments:args)
+                let result = stage.read(call)
+                _ = try StudioToolSession.Exchange(call:call,output:result)
+                return result
+            }
+            func write(_ raw:String) throws -> StudioToolCall {
+                try StudioToolCall(id:"matte-revise-write",name:"apply_edit",arguments:["action_json":raw])
+            }
+            let scene:Obj = ["kind":"scene","page":1]
+            let p1:Obj = ["target":MatteRevisionFixture.target,"page":1,"time":0]
+            let p2:Obj = ["target":MatteRevisionFixture.target,"page":2,"time":0]
+            var wire:[(String,Obj)] = [("inspect_project",scene)]
+            _ = try inspect("inspect_project",scene)
+            var page = 1,pages = 1, spec = ""
+            while page <= pages {
+                let args:Obj = ["id":"mask_stack","page":page]
+                let got = try inspect("describe_tool",args)
+                spec += got["contract"] as? String ?? ""
+                pages = min(6,got["pages"] as? Int ?? 1)
+                page += 1
+                wire.append(("describe_tool",args))
+            }
+            check(spec.contains("shape strength") && spec.contains("Keep all other rows"),"discover native one-field/position contract")
+            _ = try inspect("inspect_mask_stack",p1)
+            let raw = sequence ? MatteRevisionFixture.wireOrder : MatteRevisionFixture.wireStrength
+            let call = try write(raw)
+            check(stage.prepare(call) == nil,"must inspect old second page before patching")
+            _ = try inspect("inspect_mask_stack",["target":MatteRevisionFixture.target,"page":2,"time":1.0/24])
+            check(stage.prepare(call) == nil,"wrong-time old second page does not authorize write")
+            _ = try inspect("inspect_mask_stack",p2)
+            wire += [("inspect_mask_stack",p1),("inspect_mask_stack",p2)]
+            let malformed = sequence ? raw.replacingOccurrences(of:"隐藏叶组",with:"两级窗蒙版") :
+                raw.replacingOccurrences(of:#","opacity":0.24"#,with:"")
+            let wrong = try write(malformed)
+            let full = try write(#"{"preset":"mask_stack","target":"远处红幕","switchTo":"窗框","text":"add:normal:0.24"}"#)
+            check(stage.prepare(wrong) == nil && stage.prepare(full) == nil && stage.draft == original,
+                  "changing anchor, omitting scalar or replacing stack is not authorized")
+            guard let action = stage.prepare(call) else { check(false,"Agent refused exact named mask operation"); return }
+            let out = stage.receive(await PreparedPlan.prepareForEditor(action,project:original,at:0),requested:action)
+            guard let a = out["verify_with_inspect_mask_stack"] as? Obj,
+                  let b = out["verify_with_inspect_mask_stack_page_2"] as? Obj else {
+                check(false,"missing two post-edit receipts: \(out)"); return
+            }
+            let finish:Obj = ["outcome":"complete","note":"已检查整个有序蒙版"]
+            let last = try inspect("inspect_mask_stack",b)
+            let tooEarly = try inspect("finish_task",finish)
+            check(tooEarly["ok"] as? Bool == false && stage.sealed() == nil,
+                  "a before-edit read cannot stand in for first page of the new stack")
+            let first = try inspect("inspect_mask_stack",a)
+            let items = (first["items"] as? [Obj] ?? []) + (last["items"] as? [Obj] ?? [])
+            let target = saved.layers.first { $0.name == MatteRevisionFixture.target }!
+            check(items.compactMap { $0["source_id"] as? String } == target.maskStencils.map { $0.source.uuidString } &&
+                  items.compactMap { $0["opacity"] as? Double } == target.maskStencils.map { $0.opacity },
+                  "verified every source position and alpha strength across both pages")
+            let complete = try inspect("finish_task",finish)
+            check(complete["completed"] as? Bool == true && stage.sealed()?.editedProject == saved,
+                  "published only the equivalent private physical mask edit")
+            wire += [("apply_edit",call.arguments),("inspect_mask_stack",a),("inspect_mask_stack",b),("finish_task",finish)]
+            await pupilGrowthWire(source:original,expected:expected,goal:goal,script:wire)
+            if let folder = ProcessInfo.processInfo.environment["ANIMUSE_MATTE_PATCH_AGENT"],let edited = stage.sealed()?.editedProject {
+                let url = URL(fileURLWithPath:folder,isDirectory:true)
+                try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+                try JSONEncoder().encode(edited).write(to:url.appendingPathComponent(sequence ? "mask-order.animuse" : "mask-strength.animuse"))
+            }
+        }
+        if fail == failures.count { print("PASS \(total-start) named mask revision composer, exact two-page Agent before/after, reopen and undo.") }
     }
 }
