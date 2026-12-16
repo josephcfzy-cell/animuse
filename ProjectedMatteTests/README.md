@@ -147,3 +147,11 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
     python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plate-registration" --registration "$root/chat"
 
 独立像素参考在每只眼和快门子帧，反解固定旋转、源 X/Y 镜像、原枢轴和单独透明度，再取九点最大值。比较四个直角和无镜像、仅 X、仅 Y、双轴的十六种设置生成的真实 TIFF。八种实际变换必须彼此可区分；等价的设置必须产生同样的完整光学 Alpha 片段。检测镜像顺序颠倒、漏单轴、枢轴误用和忽略平移关键帧的反例。可选的十五个 Agent 草案必须逐像素匹配原生 TIFF。CRC 正确但不能解码的 90°、180° 胶片仍不得发布。
+
+
+### 静态四分之一像素定位
+
+    ANIMUSE_PLATE_REGISTER_AGENT="$root/chat" bash StudioChatTests/run.sh
+    python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plate-offset" --offset "$root/chat"
+
+同源使用三个刻意非整数的正负位移，逐眼比较原画及移动后 TIFF。独立 Alpha 参考以画布轴的位移反解带局部镜像、直角旋转和已知 XY 行进的 PNG；直接检测漏走、像素取整和错误的局部方向。Agent 归档必须逐像素匹配原生 TIFF，无法解码的 PNG 在导出前拒绝。

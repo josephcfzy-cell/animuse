@@ -68,7 +68,7 @@ for t,source in zip(held,[surf,rain]):
     bad = float(np.corrcoef(source[:3200].ravel(),raw_match)[0,1])
     assert good>.999 and abs(bad)<.5, (t,good,bad)
     same_loss.append(bad)
-mixer_error, minimum_power = [], []
+mixer_error, minimum_power, false_gain_error = [], [], []
 for i,t in enumerate(turns):
     start = t*2000-8000
     span = slice(start,start+16000)
@@ -78,9 +78,20 @@ for i,t in enumerate(turns):
     b = np.interp(t0,k,np.sin(np.arange(5)*np.pi/8))
     old,new = (surf,rain) if i == 0 else (rain,surf)
     expected = (old[span]*a[:,None]+new[span]*b[:,None])*.22
-    err = float(np.max(np.abs(room_raw[span]-expected)))
-    assert err <= 1, (t,err)
+    delta = np.abs(room_raw[span]-expected)
+    err = float(np.max(delta))
+    # Source and output WAVs truncate toward zero. Each source loses
+    # <1 PCM code independently, then both are weighted and re-quantized.
+    bound = 1.0 + 0.22*(a+b) + 0.0001
+    assert np.all(delta <= bound[:,None]), (t,err,float(bound.max()))
     mixer_error.append(err)
+    # A plain linear gain handoff would dip at center. It cannot hide
+    # inside the exact two-source truncation bound either.
+    linear = np.arange(16000)/16000
+    bad = 0.22*(old[span]*(1-linear[:,None])+new[span]*linear[:,None])
+    bad_error = float(np.max(np.abs(room_raw[span]-bad)))
+    assert bad_error > 5*bound.max(), (t,bad_error)
+    false_gain_error.append(bad_error)
     minimum_power.append(float(np.min(a*a+b*b)))
 
 aac = np.frombuffer(subprocess.check_output(decode+["-vn","-c:a","pcm_s16le","-f","s16le","-"]),"<i2").astype(np.float64).reshape(-1,2)[:n]
@@ -109,7 +120,7 @@ assert min(holes)>=.42 and max(zero_negative)==0, (holes,zero_negative)
 
 result = dict(frames=len(clock), exactCuts=boundary, sameBedCuts=held, crossfadeCuts=turns,
               crossfadeWidthFrames=8, minimumCrossfadePower=min(minimum_power),
-              maximumPCMQuantizationError=max(mixer_error), minimumPictureRGBChange=min(picture_changes),
+              maximumPCMQuantizationError=max(mixer_error), minimumPictureRGBChange=min(picture_changes), falseGainPCMError=false_gain_error,
               minimumAACRoomCorrelation=min(correlations), weakest5msRoomRMS=min(short_rms),
               lowest5msToMedianRMS=min(holes), zeroGapNegative=max(zero_negative),
               falseResetCorrelation=same_loss, fullAAC=full, preservedVoiceScoreSamples=n)

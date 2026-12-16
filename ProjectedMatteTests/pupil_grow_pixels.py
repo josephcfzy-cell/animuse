@@ -433,6 +433,86 @@ def check_registration(chat=None):
           (" All fifteen reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
 
 
+
+def check_plate_offsets(chat=None):
+    cases=[("offset-flat",0,False,False,(.5,-.75)),
+           ("offset-mirror",90,True,False,(-1.25,.75)),
+           ("offset-both",270,True,True,(.75,1.25))]
+    png=base64.b64decode(json.loads((models/"register-offset-flat-base.animuse").read_text())["assets"][0]["pngBase64"])
+    plate=Image.open(io.BytesIO(png))
+    assert plate.mode=="RGBA" and plate.size==(48,40)
+    ink=np.asarray(plate,dtype=float)[:,:,3]/255
+    x,y=np.meshgrid(np.arange(-gutter,w+gutter)+.5,np.arange(-gutter,h+gutter)+.5)
+    def sample(t,k,eye,m,delta):
+        z=6.7
+        radius=w*200**2/(2*(1.3+6.7*min(1,t/2))*16*(5000-200))*(1-5/z)
+        ox,oy=np.array(k)*radius+np.array([w*math.sqrt(3)/2*eye*.19*(1/7-1/z),0])
+        # Independent stage-axis registration, applied before the inverse
+        # authored cardinal basis; original keyframes continue moving the plate.
+        u=x-ox-2*t-delta[0]-43
+        v=y-oy+t-delta[1]-48
+        a,b,c,d=m
+        u,v=a*u+b*v+43-19.5,c*u+d*v+48-28.5
+        ix,iy=np.floor(u).astype(int),np.floor(v).astype(int)
+        fx,fy=u-ix,v-iy
+        def texel(dx,dy):
+            px,py=ix+dx,iy+dy
+            return np.where((0<=px)&(px<48)&(0<=py)&(py<40),ink[np.clip(py,0,39),np.clip(px,0,47)],0)
+        return (1-fx)*((1-fy)*texel(0,0)+fy*texel(0,1))+fx*((1-fy)*texel(1,0)+fy*texel(1,1))
+
+    count=0; peak=0; negative=np.zeros(3); changes=[]
+    for key,degrees,mirror,mirrorY,delta in cases:
+        a,b={0:(1,0),90:(0,1),270:(0,-1)}[degrees]
+        sign_x,sign_y=(-1 if mirror else 1),(-1 if mirrorY else 1)
+        matrix=(sign_x*a,sign_x*b,-sign_y*b,sign_y*a)
+        stages=[delta,(0,0),tuple(round(c) for c in delta),
+                (matrix[0]*delta[0]+matrix[2]*delta[1],matrix[1]*delta[0]+matrix[3]*delta[1])]
+        name="register-"+key
+        original=archive(name+"-base",4)
+        moved=archive(name,4)
+        if chat:
+            agent=archive(name,4,source=chat)
+            assert all(np.array_equal(moved[k],agent[k]) for k in moved),key
+        changed=0
+        for (frame,eye),rgba in moved.items():
+            ref=np.zeros((4,h,w))
+            for t,weight in temporal("parallel",frame):
+                for k in taps:
+                    a=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,"parallel")
+                    a+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,"parallel")
+                    b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*t,"parallel")
+                    r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,"parallel")
+                    receiver=r*.9*grow(.7*.8*b*grow(a))
+                    for j,shift in enumerate(stages):
+                        alpha=sample(t,k,eye,matrix,shift)
+                        ref[j]+=(receiver*(1-.75*.83*grow(alpha)))[sy,sx]*weight[:,None]*(.85/len(taps))
+            after,before=rgba[:,:,3],original[frame,eye][:,:,3]
+            error=np.max(abs(after-ref*255),axis=(1,2))
+            original_error=np.max(abs(before-ref[1]*255))
+            assert error[0]<5 and original_error<5,(key,frame,eye,error,original_error)
+            changed+=np.count_nonzero(abs(after-before)>=3)
+            peak=max(peak,error[0],original_error); count+=after.size+before.size
+            negative=np.maximum(negative,error[1:])
+        assert changed>24,(key,changed)
+        changes.append(changed)
+    assert np.all(negative>4),negative
+
+    where=png.index(b"IDAT"); size=int.from_bytes(png[where-4:where],"big")
+    altered=b"IDAT"+bytes(size)
+    bad=png[:where]+altered+zlib.crc32(altered).to_bytes(4,"big")+png[where+size+8:]
+    corrupt=json.loads((models/"register-offset-mirror.animuse").read_text())
+    corrupt["assets"][0]["pngBase64"]=base64.b64encode(bad).decode()
+    source=output/"offset-invalid.animuse"
+    source.write_text(json.dumps(corrupt))
+    dest=output/"offset-forbidden.zip"
+    denied=subprocess.run([str(stereo),str(source),str(dest),"--transparent"],capture_output=True,text=True)
+    assert denied.returncode!=0 and "蒙版源的 PNG 素材缺失或无效" in denied.stderr and not dest.exists()
+    print(f"PASS {count} original and offset optical alpha samples, max {peak:.3f}/255; "
+          f"ignored shift {negative[0]:.1f}/255, whole-pixel rounding {negative[1]:.1f}/255, "
+          f"rotating shift with source axes {negative[2]:.1f}/255; changed >=3: {changes}; damaged plate refused."
+          +(" All three reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
+
+
 def verify_movie(compound_stack=False):
     manifest=models/("stack-movie.json" if compound_stack else "grow-movie.json")
     source="stack-pinhole.animuse" if compound_stack else "pinhole.animuse"
@@ -457,6 +537,11 @@ def verify_movie(compound_stack=False):
 if len(sys.argv)==6 and sys.argv[4]=="--compound-movie":
     mono=Path(sys.argv[5]).resolve()
     verify_movie(compound_stack=True)
+    sys.exit(0)
+
+
+if len(sys.argv)>4 and sys.argv[4]=="--offset":
+    check_plate_offsets(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None)
     sys.exit(0)
 
 

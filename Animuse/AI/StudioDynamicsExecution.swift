@@ -75,6 +75,8 @@ extension StudioDynamics {
                     guard let reflection = MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:a.hint)
                     else { return (t,bad) }
                     status = "「\(a.switchTo)」固定旋转 \(Int(a.rotate))° · \(reflection.label)；不修改蒙版栈及原始图像"
+                } else if a.shape == "plate_offset" {
+                    status = "「\(a.switchTo)」沿画布 X \(a.moveX)、Y \(a.moveY) 像素偏移；保留旋转、镜像、关键帧及图像"
                 } else if a.shape == "strength" {
                     status = "「\(a.switchTo)」强度 \(a.opacity)；其余 \(row.maskStencils.count-1) 项、顺序和来源不变"
                 } else {

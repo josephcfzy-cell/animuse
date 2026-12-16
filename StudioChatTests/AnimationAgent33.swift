@@ -905,6 +905,7 @@ extension StudioChatTests {
     @MainActor static func animationAgent33() async throws {
         try await lateSource439()
         try await latePlacement440()
+        try await updateLayerComp441()
         let totalBefore = total, failedBefore = failures.count
         var baseline = Project(name:"Agent 原生控制")
         baseline.canvasWidth = 160; baseline.canvasHeight = 120
@@ -4203,11 +4204,15 @@ extension StudioChatTests {
     @MainActor static func masterRecoveryReadProof() async throws {
         let start = total, before = failures.count
         var p = try editorialFixture()
+        try p.setFrameRate(numerator:30_000,denominator:1001)
         p.duration = p.frameClock.seconds(144)
+        p.audio = AudioTrack(fileName:"NeverSendRecovery.wav",displayName:"PRIVATE_RECOVERY_VOICE",duration:p.duration)
         let values = [9,8,10,12,7,11]
         for (i,count) in values.enumerated() {
             try p.masterInsert(source:0,start:3+i*14,count:count,at:i,scene:"PRIVATE_RECOVERY_SCENE")
         }
+        try p.masterSound(at:0,gain:0.7,lead:3,tail:4,fadeIn:2,fadeOut:2)
+        try p.masterSound(at:5,gain:0.4,lead:2,tail:2,fadeIn:2,fadeOut:2)
         let ranges = try MasterCutRecovery.ranges(values,through:57)
         check(ranges == [0..<9,9..<17,17..<27,27..<39,39..<46,46..<57],"explicit irregular cut ranges")
         for pair in [([9,0],9),([9,-1],8),([9,11],19),([9,11],21),([],1)] {
@@ -4215,7 +4220,7 @@ extension StudioChatTests {
         }
         let local = AppModel(); local.project = p; local.plannerKind = .cloud
         await local.sendChat("检查母片恢复")
-        check(local.chatMessages.last?.text.contains("6镜检查恢复 · 57帧") == true &&
+        check(local.chatMessages.last?.text.contains("6镜检查恢复 · 57帧 · 30000/1001 fps · 48 kHz 对应91291样本/声道") == true &&
               local.chatMessages.last?.text.contains("尚未检查本机缓存，也没有开始渲染") == true &&
               local.project == p && local.lookupCount == 0 && local.exportRequests.isEmpty,"local recovery plan does not launch output")
         var direct = AnimationAgent.Stage(project:p,goal:"核对母片恢复计划",at:0)
@@ -4236,7 +4241,7 @@ extension StudioChatTests {
             vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
             vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
             vm.animationAgentTestTransport = Agent33Transport.self
-            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_RECOVERY_SCENE"],reviewScript:steps)
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_RECOVERY_SCENE","PRIVATE_RECOVERY_VOICE","NeverSendRecovery.wav"],reviewScript:steps)
             await vm.sendChat("Agent："+goal)
             let trace = Agent33Transport.state?.results ?? []
             guard trace.count == 4, Agent33Transport.state?.errors.isEmpty == true else {
@@ -4246,6 +4251,14 @@ extension StudioChatTests {
             check(trace[1]["cuts"] as? Int == 6 && trace[1]["total_frames"] as? Int == 57 &&
                   trace[1]["cache_checked"] as? Bool == false && trace[1]["render_started"] as? Bool == false &&
                   rows?.first == ["cut":6,"first":46,"until":57,"span":11],"Agent reports staged ranges without promising recovered output")
+            let samples = trace[2]["sample_ranges"] as? [[String:Int]]
+            let cues = trace[2]["declared_audio_cues"] as? [[String:Int]]
+            check(trace[2]["fps_numerator"] as? Int == 30000 && trace[2]["fps_denominator"] as? Int == 1001 &&
+                  trace[2]["sample_rate"] as? Int == 48000 && trace[2]["total_samples"] as? Int == 91291 &&
+                  samples?.first == ["cut":6,"first_sample":73674,"until_sample":91291] &&
+                  cues?.first == ["cut":6,"source":0,"first_sample":70470,"until_sample":91291,"source_first_sample":113713] &&
+                  trace[2]["audio_checked"] as? Bool == false,
+                  "rational clock, clipped cross-cut sample extent and precise signed source translation")
             let panelSelected:Bool
             if case .tool(.master)? = vm.pendingStudioHandoff?.kind { panelSelected = true }
             else { panelSelected = false }
@@ -4586,6 +4599,182 @@ extension StudioChatTests {
             print("PASS action-placement late playhead: \(total-begin) native, Chat, three Agent wires, scoped clock, pose, approval and reopen checks")
         }
     }
+
+    @MainActor static func updateLayerComp441() async throws {
+        let beforeCount = total, previous = failures.count
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        var p = Project(name:"组合预设编辑")
+        p.duration = 720; p.fps = 24; p.canvasWidth = 320; p.canvasHeight = 180
+        // A hidden ancestor, a real selected drawing, and a hidden matte
+        // distinguish authored "eyes" from evaluated per-frame visibility.
+        var group = Layer(name:"Local-Only-Hidden-Parent",kind:.group,visible:false)
+        var sw = Layer(name:"Local-Only-Switch",kind:.switchLayer,parentID:group.id)
+        var side = Layer(name:"Local-Only-Side",kind:.vector,parentID:sw.id,visible:false)
+        let front = Layer(name:"Local-Only-Front",kind:.vector,parentID:sw.id)
+        let env = Layer(name:"Local-Only-Environment",kind:.vector)
+        let mask = Layer(name:"Local-Only-Matte",kind:.vector,visible:false)
+        let replaced = Layer(name:"Local-Only-Name-Reused",kind:.vector,visible:false)
+        let fresh = Layer(name:replaced.name,kind:.vector,visible:false)
+        var bone = Bone(name:"Local-Only-Bone",head:Vec2(30,70),length:44)
+        bone.anim.rotation.setKey(time:0,value:5)
+        bone.anim.rotation.setKey(time:1,value:25)
+        group.childIDs = [sw.id]; sw.childIDs = [side.id,front.id]
+        sw.anim.switchIndex.setKey(time:0,value:0); sw.anim.switchIndex.setKey(time:1,value:1)
+        side.anim.opacity.setKey(time:0,value:0.75); side.anim.x.setKey(time:1,value:120)
+        side.maskLayerID = mask.id
+        p.layers = [group,sw,side,front,env,mask,replaced]; p.bones = [bone]
+        p.camera.zoom.setKey(time:0.5,value:1.3)
+        p.markers = [Marker(time:2,name:"Local-Only-Edit-Marker")]
+        let name = "夜景 导出渲染", other = "白天"
+        let wantedID = try p.addLayerComp(name:name), otherID = try p.addLayerComp(name:other)
+        try p.applyLayerComp(id:otherID)
+        p.layers[2].visible = true; p.layers[3].visible = false
+        p.layers[6] = fresh
+        try ProjectFile.validate(p)
+        let literal = "更新图层组合 《"+name+"》 用当前显隐"
+        let id = StudioLayerCompUpdate.id
+        guard let a = StudioLayerCompUpdate.command(literal),
+              let row = StudioLayerCompUpdate.Row(a,in:p) else { check(false,"comp update fixture"); return }
+        check(row.changed == 2 && row.added == 1 && row.missing == 1 &&
+              row.comp.visibility.values.filter{$0}.count == row.live.values.filter{$0}.count &&
+              !row.matches && !Pose(project:p,time:0).isVisible(p.layers[2]),
+              "fixture requires exact UUID flags, not equal counts, names or sampled visibility")
+
+        let vm = AppModel(); vm.project = p; vm.scrub(to:2.25)
+        try vm.editLayerComp(.update(wantedID))
+        let expected = vm.project
+        check(expected != p && expected.layerCompRestore == p.layerCompRestore &&
+              expected.layerCompList[0].visibility == row.live &&
+              expected.layerCompList[0].id == wantedID && expected.layerCompList[1] == p.layerCompList[1] &&
+              expected.layerCompList[0].visibility[replaced.id] == nil &&
+              expected.layerCompList[0].visibility[fresh.id] == false, "ordinary AppModel updates one preset and keeps original restore")
+        check(vm.history.undoStack.count == 1 && vm.currentTime == 2.25,"native update has a single undo and stable playhead")
+        try vm.editLayerComp(.update(wantedID))
+        check(vm.history.undoStack.count == 1,"native repeated update preserves undo")
+        vm.undo(); check(vm.project == p,"native undo restores original preset and stale membership")
+        check(StudioLayerCompUpdate.verifies(a,before:p,after:expected),"native full data witness")
+        var dirty = expected
+        try dirty.updateLayerComp(id:otherID)
+        check(!StudioLayerCompUpdate.verifies(a,before:p,after:dirty),"extra preset overwrite is not verified")
+        dirty = expected
+        dirty.layerComps?[0].visibility[side.id] = false
+        dirty.layerComps?[0].visibility[front.id] = true
+        check(!StudioLayerCompUpdate.verifies(a,before:p,after:dirty),"wrong UUID values with same counts are not verified")
+        dirty = expected
+        try dirty.commitLayerComp()
+        check(!StudioLayerCompUpdate.verifies(a,before:p,after:dirty),"cannot drop independent eye restore state")
+
+        let directory = StudioDirectory.items.filter { $0.id == id }
+        check(directory.count == 1 && directory.first?.group == .edit &&
+              directory.first.flatMap({ StudioPhrases.plan($0.prompt) })?.actions.first?.preset == id &&
+              StudioToolFinder.id("更新图层组合") == id && StudioToolScope.contracts[id] != nil,
+              "advertised directory example roundtrips through registered executable id and contract")
+        for old in [("保存图层组合 备查","comp_save"),("应用图层组合 白天","comp_apply"),("还原图层组合","comp_restore")] {
+            check(StudioPhrases.plan(old.0)?.actions.first?.preset == old.1,"prior Layer Comp entry retained: "+old.1)
+        }
+        guard let plan = StudioPhrases.plan(literal) else { check(false,"literal plan missing"); return }
+        for clock in [0.0,2.25,600.001,720] {
+            let ready = await PreparedPlan.prepareForEditor(plan,project:p,at:clock)
+            check(ready.editedProject == expected && ready.effects.isEmpty,
+                  "a saved visibility dictionary edit is independent of the playhead \(clock)")
+        }
+        var mixed = plan
+        mixed.actions += StudioPhrases.plan("应用图层组合 白天")?.actions ?? []
+        check(PreparedPlan(mixed,project:p,at:0).editedProject == nil &&
+              StudioActions.checkedModelPlan(plan,prompt:"分析已有图层组合").actions.isEmpty,
+              "preset update is standalone and a model cannot infer overwrite from analysis")
+
+        func read(_ target:String,_ uuid:String = "") -> Step {
+            ("inspect_layer_comp_update",["target":target,"comp_id":uuid])
+        }
+        func edit(_ preset:String,_ target:String) -> Step {
+            ("apply_edit",["action_json":"{\"preset\":\"\(preset)\",\"target\":\"\(target)\"}"])
+        }
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对同一组合记录，未切换预览"])
+        let write = edit(id,name)
+        let script:[Step] = [scene,("describe_tool",["id":id,"page":1]),("describe_tool",["id":"comp_apply","page":1]),
+            read(other),write,read(name),edit("comp_apply",name),edit(id,other),write,scene,
+            finish,read(name,UUID().uuidString),read(name),read(name,wantedID.uuidString),finish]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder); Agent33Transport.state = nil }
+        let excluded = [bone.name, p.markersList[0].name, replaced.id.uuidString, fresh.id.uuidString,
+                        otherID.uuidString, env.id.uuidString] + p.layers.map(\.name)
+        for mode in ["Chat","completions","messages","responses"] {
+            let model = AppModel(); model.project = p; model.scrub(to:601); model.plannerKind = .cloud
+            model.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            model.cloudAPIKey = Agent33Transport.key; model.cloudModel = "fixture-agent-33"
+            model.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            if mode == "Chat" {
+                await model.sendChat(literal)
+                check(model.lookupCount == 0 && model.conversationFilmRequests.isEmpty,
+                      "bare preset update never forwards labels or starts film/cloud selection")
+            } else {
+                model.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(model.project == p && !model.history.canUndo && model.pendingStudioReview == nil &&
+                          model.exportRequests.isEmpty,mode+" intermediate comp drafts remain private and unchanged")
+                },expectedGoal:literal,excluded:excluded,reviewScript:script)
+                // Checkpoint must still require human approval without "预演".
+                await model.sendChat("Agent："+literal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == script.count-1 && Agent33Transport.state?.errors.isEmpty == true else {
+                    check(false,mode+" comp receipts \(trace.count): \(Agent33Transport.state?.errors ?? []) \(model.chatMessages.map(\.text))"); continue
+                }
+                let wrong = trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset)
+                check(wrong == [3,4,6,7,10,11,12],mode+" rejects missing witness, comp_apply, other target, vague or wrong readback \(wrong)")
+                let receipt = trace[8]["verify_with_inspect_layer_comp_update"] as? Object
+                check(trace[5]["comp_id"] as? String == wantedID.uuidString &&
+                      receipt?["comp_id"] as? String == wantedID.uuidString && receipt?["target"] as? String == name &&
+                      trace[13]["comp_id"] as? String == wantedID.uuidString && trace[5]["matches_current"] as? Bool == false &&
+                      trace[13]["after_edit"] as? Bool == true && trace[13]["matches_current"] as? Bool == true &&
+                      trace[5]["changed"] as? Int == 2 && trace[5]["added"] as? Int == 1 && trace[5]["missing"] as? Int == 1 &&
+                      trace[13]["changed"] as? Int == 0 && trace[13]["added"] as? Int == 0 && trace[13]["missing"] as? Int == 0,
+                      mode+" exact same UUID and current raw eyes verified, not PDF/rendered state")
+            }
+            guard let review = model.pendingStudioReview, review.proposed == expected,
+                  model.project == p, !model.history.canUndo else {
+                check(false,mode+" expected isolated comp update remained uncommitted: \(model.chatMessages.map(\.text))"); continue
+            }
+            model.finishStudioReview(review,apply:true)
+            check(model.project == expected && model.history.undoStack.count == 1 && !model.isPlaying &&
+                  model.currentTime == 601 && model.exportRequests.isEmpty,mode+" one quiet approved undoable update")
+            let pack = folder.appendingPathComponent(mode+".animuse-pack")
+            try ProjectPack.save(model.project,audioURL:nil,to:pack)
+            let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(reopened == expected && reopened.layerCompRestore == p.layerCompRestore,
+                  mode+" complete project, eye restore and updated preset reopen")
+            var readOnly = try reopened.layerCompSnapshot(id:wantedID)
+            check(readOnly.layers == p.layers && readOnly.camera == p.camera && readOnly.bones == p.bones &&
+                  readOnly.markers == p.markers,mode+" actual independent snapshot can be selected after reopening, leaving canvas alone")
+            try readOnly.restoreLayerComp()
+            var expectedRestore = expected
+            try expectedRestore.restoreLayerComp()
+            check(readOnly == expectedRestore,mode+" ordinary restore survives comp replacement")
+            model.undo(); check(model.project == p && model.currentTime == 601,mode+" one undo restores exact original")
+        }
+
+        let stale = AppModel(); stale.project = p; stale.scrub(to:601)
+        await stale.sendChat(literal)
+        if let review = stale.pendingStudioReview {
+            stale.mutate(label:"原画师修改眼睛") { $0.layers[2].visible = false }
+            let edited = stale.project
+            stale.finishStudioReview(review,apply:true)
+            check(stale.project == edited && stale.history.undoStack.count == 1,
+                  "cannot apply stale eye snapshot after a live eye change")
+        } else { check(false,"expected stale proposal test") }
+        let local = AppModel(); local.project = expected; local.scrub(to:601)
+        local.plannerKind = .cloud; local.cloudAPIKey = Agent33Transport.key
+        await local.sendChat(literal)
+        await local.sendChat(literal+"；应用图层组合 白天")
+        check(local.project == expected && !local.history.canUndo && local.pendingStudioReview == nil && local.lookupCount == 0,
+              "identical or mixed literal leaves project alone without cloud")
+        if failures.count == previous {
+            print("PASS layer comp update: \(total-beforeCount) AppModel, exact stage witnesses, three provider wires, privacy, undo and reopen")
+        }
+    }
 }
 #endif
 
@@ -4771,6 +4960,78 @@ extension StudioChatTests {
             vm.undo(); check(vm.project == p,mode+" one undo restores all original source values")
         }
         if failures.count == before { print("PASS official Kusi ordinary action endpoint: \(total-start) exact Chat and three provider Agent checks") }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoCyclicRotationInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let start = total, failed = failures.count
+        let p = try MohoExchange.load(source).project
+        let driver = p.bones.first(where:{ $0.name == "Rotation" })!
+        let t = 0.625, value = -15.416346210, id = "smart_driver"
+        let goal = "智能骨转盘 Rotation 0.625秒 角度-15.416346210 线性"
+        let old = driver.anim.rotation.keys.first(where:{ $0.time == t })!
+        var exact = p
+        try exact.keySmartDriver(driver:driver.id,angle:value,time:t)
+        check(StudioPhrases.plan(goal)?.actions.first?.rotate == value,"canonical exact displayed dial invokes the native editor")
+        func read(_ name:String="Rotation",_ channel:String="rotation",_ time:Double=t) -> Step {
+            ("inspect_track",["kind":"bone","target":name,"channel":channel,"time":time,"page":1])
+        }
+        let edit:Step = ("apply_edit",["action_json":#"{"preset":"smart_driver","target":"Rotation","from":0.625,"rotate":-15.416346210,"ease":"linear"}"#])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对原骨旋转轨第15帧存储角度"])
+        let calls:[Step] = [("inspect_project",["kind":"scene","page":1]),("find_capabilities",["query":id,"page":1]),
+            ("describe_tool",["id":id,"page":1]),read("B2"),edit,read("Rotation","x"),edit,read(),edit,
+            read("Rotation","rotation",0),finish,read(),finish]
+        func near(_ raw:Any?,_ y:Double) -> Bool { (raw as? Double).map { abs($0-y) < 1e-11 } ?? false }
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let cancel = vm.pendingStudioReview else { check(false,"local rotation draft missing: \(vm.chatMessages.map(\.text))");continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"canceling source rotation review is inert")
+                await vm.sendChat(goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == p && !vm.history.canUndo,mode+" no change before native approval")
+                },expectedGoal:goal,excluded:[".moho",p.mohoOrigin!.sha256],reviewScript:calls)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == calls.count-1 else {
+                    check(false,mode+" original rotation trace \(trace.count)/\(calls.count-1): \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))"); continue
+                }
+                check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [4,6,10],
+                      mode+" wrong bone and axis cannot authorize a change; wrong time cannot seal it: \(trace.compactMap{ $0["error"] as? String })")
+                let receipt = trace[8]["verify_with_inspect_track"] as? Object
+                check(receipt?["target"] as? String == "Rotation" && receipt?["kind"] as? String == "bone" &&
+                      receipt?["channel"] as? String == "rotation" && near(receipt?["time"],t),mode+" exact verify receipt")
+                check(trace[7]["bone_id"] as? String == driver.id.uuidString && trace[11]["bone_id"] as? String == driver.id.uuidString &&
+                      near(trace[7]["sample"],old.value) && near(trace[11]["sample"],value),mode+" exact authored key before/after")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" exact rotation proposal absent");continue }
+            check(review.proposed == exact && vm.project == p && vm.lookupCount == 0,mode+" exact staged result only")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == exact && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,
+                  mode+" one native undo unit, no model file export")
+            let pack = scratch.appendingPathComponent("Private-Moho-CyclicRotation-"+mode+".animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let result = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(result == exact,mode+" stored editable Animuse key survives reopening")
+            let proof = try MohoOverlay.preview(result,original:source)
+            try proof.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-CyclicRotation-"+mode+".moho"))
+            check(proof.receipt.changedValues == 1 && proof.receipt.preservedJSONBytes == 840141,mode+" one exact native angle token")
+            vm.undo(); check(vm.project == p,mode+" exact whole-project undo")
+        }
+        if failures.count == failed { print("PASS combi original bone rotation: \(total-start) Chat and three mocked provider checks") }
     }
 }
 #endif

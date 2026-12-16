@@ -402,3 +402,88 @@ extension StudioWork {
         return true
     }
 }
+
+
+/// Capture one existing preset from the current document's raw eye flags,
+/// exactly like LayerCompsSheet. It never applies the preset or changes a
+/// layer's visible state, opacity, animation, or pending restore snapshot.
+struct StudioLayerCompUpdate: StudioOperation {
+    static let id = "comp_update"
+    static let example = "更新图层组合 《夜景》 用当前显隐"
+    static let help = "请单独指定已有组合，例如「" + example + "」。只更新记录，不切换画面。"
+    let rawValue = Self.id
+    let title = "更新图层组合"
+    let spec = "Only on the exact standalone 更新图层组合 《NAME》 用当前显隐. target exact existing preset name; no other fields. Snapshot current authored eyes into this one preset, including new layers, dropping missing ones. Never apply it or alter the scene. Use inspect_layer_comp_update before and after; local approval required."
+    let requiredNumbers: [ActionSpec.CodingKeys] = []
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    func prerequisite(in p:Project) -> String? {
+        p.layerCompList.isEmpty || p.layers.isEmpty ? "needs_layer_comp_and_layers" : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard a.preset == rawValue, StudioSuite.validName(a.target),
+              LayerComp.cleanName(a.target) == a.target else { return false }
+        var canonical = ActionSpec()
+        canonical.preset = rawValue; canonical.target = a.target
+        return canonical == a
+    }
+
+    static func claims(_ text:String) -> Bool { text.hasPrefix("更新图层组合") }
+    static func command(_ text:String) -> ActionSpec? {
+        let s = text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。.!！")))
+        guard let m = StudioPhrases.match(#"更新图层组合\s*《([^《》;；\n]{1,80})》\s*用当前显隐"#,s) else { return nil }
+        var result = ActionSpec()
+        result.preset = id; result.target = m[1]
+        return Self().valid(result) ? result : nil
+    }
+
+    struct Row {
+        let comp:LayerComp
+        let live:[UUID:Bool]
+        var added:Int { live.keys.filter { comp.visibility[$0] == nil }.count }
+        var missing:Int { comp.visibility.keys.filter { live[$0] == nil }.count }
+        var changed:Int {
+            live.filter { entry in
+                comp.visibility[entry.key].map { $0 != entry.value } == true
+            }.count
+        }
+        var matches:Bool { comp.visibility == live }
+        init?(_ a:ActionSpec,in p:Project) {
+            guard StudioLayerCompUpdate().valid(a), !p.layers.isEmpty, p.layers.count <= LayerComp.maxLayers else { return nil }
+            let found = p.layerCompList.filter { $0.name == a.target }
+            guard found.count == 1, let comp = found.first,
+                  p.layerCompList.filter({ $0.id == comp.id }).count == 1 else { return nil }
+            var live = [UUID:Bool](minimumCapacity:p.layers.count)
+            for layer in p.layers {
+                guard live.updateValue(layer.visible,forKey:layer.id) == nil else { return nil }
+            }
+            self.comp = comp; self.live = live
+        }
+    }
+
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+    func apply(_ a:ActionSpec,at t:Double,in p:inout Project) -> (end:Double,status:String) {
+        let refusal = "bad comp_update"
+        guard t.isFinite, (0...min(3600,p.duration)).contains(t), let row = Row(a,in:p) else {
+            return (t,refusal)
+        }
+        guard !row.matches else { return (t,"bad unchanged edit") }
+        var draft = p
+        do {
+            try draft.updateLayerComp(id:row.comp.id)
+            try ProjectFile.validate(draft)
+        } catch { return (t,refusal + ": " + error.localizedDescription) }
+        p = draft
+        return (t,"只更新图层组合记录 · 显隐变化 \(row.changed) · 新增 \(row.added) 层 · 移除 \(row.missing) 条失效记录 · 不切换画面")
+    }
+
+    static func verifies(_ a:ActionSpec,before:Project,after:Project) -> Bool {
+        guard let row = Row(a,in:before), !row.matches,
+              let result = Row(a,in:after), result.comp.id == row.comp.id, result.live == row.live, result.matches else { return false }
+        // Verify the whole project rather than trusting a matching count or
+        // opening the new preset. Applying it would change live scene state.
+        var expected = before
+        guard (try? expected.updateLayerComp(id:row.comp.id)) != nil else { return false }
+        return expected == after
+    }
+}

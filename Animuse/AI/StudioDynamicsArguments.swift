@@ -153,6 +153,9 @@ extension StudioDynamics {
                               MaskStackEdit.PupilPlateRegistration.rotations.contains(angle),
                               MaskStackEdit.PupilPlateRegistration.Reflection(rawValue:a.hint) != nil else { return nil }
                         c.rotate = a.rotate; c.hint = a.hint
+                    } else if a.shape == "plate_offset" {
+                        guard MaskStackEdit.validPupilPlateOffset(Vec2(a.moveX,a.moveY)) else { return nil }
+                        c.moveX = a.moveX; c.moveY = a.moveY
                     } else if a.shape == "strength" {
                         guard (0...1).contains(a.opacity) else { return nil }
                         c.opacity = a.opacity

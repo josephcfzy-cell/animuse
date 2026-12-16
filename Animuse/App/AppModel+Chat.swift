@@ -406,8 +406,37 @@ extension AppModel {
             return
         }
 
+        if StudioLayerCompUpdate.claims(stepInspection) {
+            func reply(_ message:String) {
+                if inChat { assistantNote(message) } else { showToast(message,error:true) }
+            }
+            guard let a = StudioLayerCompUpdate.command(stepInspection) else {
+                answered = true; reply(StudioLayerCompUpdate.help); return
+            }
+            if StudioLayerCompUpdate.claims(text) {
+                // Bare literal is fully local even with a configured cloud.
+                // A preset name containing other routing keywords is data.
+                answered = true
+                let source = project
+                guard let row = StudioLayerCompUpdate.Row(a,in:source) else {
+                    reply("没有找到该名称的唯一图层组合，或没有可记录的图层。"); return
+                }
+                guard !row.matches else {
+                    reply("图层组合已与当前显隐一致，未改动。"); return
+                }
+                var plan = PlanSpec(); plan.title = StudioLayerCompUpdate().title; plan.actions = [a]
+                let edit = await PreparedPlan.prepareForEditor(plan,project:source,at:playhead)
+                guard !Task.isCancelled, documentEpoch == epoch, activeChatSessionID == taskID else { return }
+                guard revision == version, project == source,
+                      let review = StudioReview(edit,original:source,epoch:epoch,revision:version,request:text,
+                                                at:playhead,inChat:inChat,wasPlaying:isPlaying)
+                else { reply(edit.failure ?? "工程已变动或无法更新该组合，未改动。"); return }
+                pause(); pendingStudioReview = review
+                return
+            }
+        }
         let agentGoal = AnimationAgent.goal(text)
-        let agentFilm = agentGoal.map { StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) } == true
+        let agentFilm = agentGoal.map { StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) || StudioLayerCompUpdate.claims($0) } == true
             ? nil : DirectorRequest.agentFilmBrief(text)
         if let goal = agentGoal, agentFilm == nil {
             answered = true
@@ -416,7 +445,7 @@ extension AppModel {
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
                 return
             }
-            if !StudioStereoRecipe.claims(goal),
+            if !StudioStereoRecipe.claims(goal), !StudioLayerCompUpdate.claims(goal),
                let request = StudioDirectory.localRequest(goal) ?? StudioDirectory.handoff(goal)?.plan {
                 let message = input.preview ? (request.actions.isEmpty ? request.reply : "已识别本机操作，预演不会打开面板或执行。") :
                     (request.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? request.reply)
@@ -1035,7 +1064,7 @@ extension AppModel {
         let quietEdit = review.plan.actions.contains {
             StudioPointRig(rawValue:$0.preset) != nil || StudioTimeline(rawValue:$0.preset) != nil || StudioSound(rawValue:$0.preset) != nil ||
                 $0.preset == StudioDynamics.holdFrames.rawValue || $0.preset == StudioVisemeTake.id ||
-                (review.at > 600 && StudioActionEdit.isPlacementState($0))
+                $0.preset == StudioLayerCompUpdate.id || (review.at > 600 && StudioActionEdit.isPlacementState($0))
         }
         scrub(to: quietEdit ? review.initialTime : min(review.at,result.duration))
         if review.wasPlaying || (review.inChat && !quietEdit) { play() }

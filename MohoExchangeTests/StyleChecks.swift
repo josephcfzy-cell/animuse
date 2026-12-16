@@ -54,6 +54,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try mohoInkEdgeChecks(root)
     try mohoSmartPositionChecks(root)
     try mohoSparseEndpointChecks(root)
+    try mohoCyclicRotationChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -1440,4 +1441,59 @@ func mohoSparseEndpointChecks(_ root:URL) throws {
         check((try? MohoOverlay.preview(draft,original:mutant)) == nil,"refuse source mutation \(mode)")
     }
     print("PASS actual Kusi sparse ordinary action: 96 source-frame comparisons, four refusals, exact inverse")
+}
+
+
+func mohoCyclicRotationChecks(_ root:URL) throws {
+    let source = root.appendingPathComponent("combi.moho")
+    let original = try MohoExchange.load(source).project
+    let d = original.bones.firstIndex(where:{ $0.name == "Rotation" })!
+    let b = original.bones.firstIndex(where:{ $0.name == "B2" })!
+    let driver = original.bones[d], t = original.frameClock.seconds(15), value = -15.416346210
+    let key = driver.anim.rotation.keys.first(where:{ $0.time == t })!
+    let sourceJSON = try MohoExchange.prepared(Data(contentsOf:source)).0
+    var draft = original
+    try draft.keySmartDriver(driver:driver.id,angle:value,time:t)
+    let edited = try MohoOverlay.preview(draft,original:source)
+    check(edited.receipt.changedValues == 1 && edited.receipt.preservedJSONBytes == 840141)
+    let path = work.appendingPathComponent("Private-Moho-CyclicRotation-combi.moho")
+    try edited.output.bytes.write(to:path)
+    var copy = try MohoExchange.load(path).project
+    var changed = 0
+    for f in 0..<240 {
+        let time = original.frameClock.seconds(f)
+        let weight = f < 15 ? Double(f)/15 : max(0,Double(34-f)/19)
+        let unbounded = driver.anim.rotation.value(at:time)+(value-key.value)*weight
+        let limit = driver.constraints!
+        let a = Pose(project:original,time:time), q = Pose(project:draft,time:time), r = Pose(project:copy,time:time)
+        let target = q.boneHead(draft.bones[b]), prior = a.boneHead(original.bones[b])
+        check(abs(q.dialRotations[driver.id]!-max(limit.minDeg,min(limit.maxDeg,unbounded))) <= 1e-8)
+        check(r.boneHead(copy.bones[b]).distance(to:target) <= 1e-7)
+        if target.distance(to:prior) > 1e-5 { changed += 1 }
+    }
+    check(changed == 33 && copy.bones[d].anim.rotation.keys.map(\.time) == driver.anim.rotation.keys.map(\.time))
+    try copy.keySmartDriver(driver:copy.bones[d].id,angle:key.value,time:t)
+    let reverted = try MohoOverlay.preview(copy,original:path)
+    let restoredJSON = try MohoExchange.prepared(reverted.output.bytes).0
+    check(restoredJSON == sourceJSON)
+    try reverted.output.bytes.write(to:work.appendingPathComponent("Private-Moho-CyclicRotation-Inverse.moho"))
+    for (time,ease) in [(1.0,Easing.linear),(t,.easeOut),(original.frameClock.seconds(34),.linear)] {
+        var blocked = original
+        try blocked.keySmartDriver(driver:driver.id,angle:-10,time:time,easing:ease)
+        check((try? MohoOverlay.preview(blocked,original:source)) == nil,"no dense rebake of a cyclic original")
+    }
+    typealias Row = [String:Any]
+    var mutant = try MohoExchange.prepared(Data(contentsOf:source)).1
+    var roots = mutant["layers"] as! [Row], rig = roots[0]["skeleton"] as! Row
+    var bones = rig["bones"] as! [Row], angle = bones[d]["anim_angle"] as! Row
+    var interps = angle["interp"] as! [Row]
+    interps[2]["future_easing"] = true; angle["interp"] = interps; bones[d]["anim_angle"] = angle
+    rig["bones"] = bones; roots[0]["skeleton"] = rig; mutant["layers"] = roots
+    let unknown = work.appendingPathComponent(UUID().uuidString+".mohoproj")
+    defer { try? FileManager.default.removeItem(at:unknown) }
+    try JSONSerialization.data(withJSONObject:mutant).write(to:unknown)
+    var rejected = try MohoExchange.load(unknown).project
+    try rejected.keySmartDriver(driver:rejected.bones[d].id,angle:value,time:t)
+    check((try? MohoOverlay.preview(rejected,original:unknown)) == nil,"unknown interpolation cannot be flattened or rewritten")
+    print("PASS official combi sparse mainline rotation: 240 motion/readback samples, 33 moving frames, full native inverse and four refusals")
 }

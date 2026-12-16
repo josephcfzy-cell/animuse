@@ -328,6 +328,23 @@ def visibility_payload(original, label):
     return out,key
 
 
+def verify_sparse_bone_rotation(work, root):
+    source = root / "combi.moho"
+    assert sha256(source.read_bytes()).hexdigest() == DOCUMENTS[source.name][1]
+    original = raw(source)
+    address = ("layers",0,"skeleton","bones",5,"anim_angle","val",2)
+    lo,hi = scalar_span(original,address)
+    assert original[lo:hi] == "1.919862"
+    expected = original[:lo]+"1.839862"+original[hi:]
+    assert raw(work/"Private-Moho-CyclicRotation-combi.moho",True) == expected
+    assert raw(work/"Private-Moho-CyclicRotation-Inverse.moho",True) == original
+    for transport in ("Chat","completions","messages","responses"):
+        path = work/f"Private-Moho-CyclicRotation-{transport}.moho"
+        if path.is_file():
+            assert raw(path,True) == expected
+    print("PASS official combi sparse rotation: one scalar, original setup/signed action poses/cycle bytes retained, inverse exact")
+
+
 def verify_action_endpoint(work, root):
     source = root / "Kusi.moho"
     assert sha256(source.read_bytes()).hexdigest() == DOCUMENTS[source.name][1]
@@ -494,6 +511,7 @@ def verify(work):
     verify_ink_edges(work,Path(root))
     verify_smart_position(work,Path(root))
     verify_action_endpoint(work,Path(root))
+    verify_sparse_bone_rotation(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]

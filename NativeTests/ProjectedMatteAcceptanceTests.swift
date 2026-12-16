@@ -1040,3 +1040,26 @@ enum PupilPlateRegistrationFixture {
         return next
     }
 }
+
+enum PupilPlateOffsetFixture {
+    static let variants:[(String,Int,Bool,Bool,Vec2)] = [
+        ("offset-flat",0,false,false,Vec2(0.5,-0.75)),
+        ("offset-mirror",90,true,false,Vec2(-1.25,0.75)),
+        ("offset-both",270,true,true,Vec2(0.75,1.25))
+    ]
+    static func command(_ delta:Vec2) -> String {
+        "蒙版胶片偏移 \(PupilPlateRegistrationFixture.target) \(PupilPlateRegistrationFixture.source) X \(delta.x) Y \(delta.y)"
+    }
+    static func wire(_ delta:Vec2) -> String {
+        #"{"preset":"mask_stack","target":"\#(PupilPlateRegistrationFixture.target)","switchTo":"\#(PupilPlateRegistrationFixture.source)","shape":"plate_offset","moveX":\#(delta.x),"moveY":\#(delta.y)}"#
+    }
+    static func expected(_ original:Project,_ delta:Vec2) -> Project {
+        var next = original
+        let i = next.layers.firstIndex { $0.name == PupilPlateRegistrationFixture.source }!
+        let bounds = next.layers[i].bounds, pivot = next.layers[i].pivot
+        next.layers[i].bounds = Rect(minX:bounds.minX+delta.x,minY:bounds.minY+delta.y,
+                                    maxX:bounds.maxX+delta.x,maxY:bounds.maxY+delta.y)
+        next.layers[i].pivot = Vec2(pivot.x+delta.x,pivot.y+delta.y)
+        return next
+    }
+}

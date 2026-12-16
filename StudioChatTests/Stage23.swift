@@ -64,6 +64,7 @@ extension StudioChatTests {
         try await pupilPNGComposer()
         try await matteRevisionComposer()
         try await plateRegistrationComposer()
+        try await plateOffsetComposer()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -2051,5 +2052,104 @@ extension StudioChatTests {
             try JSONEncoder().encode(p).write(to:url.appendingPathComponent("register-"+suffix+".animuse"))
         }
         if failedBefore == failures.count { print("PASS \(total-totalBefore) PNG registration \(suffix) composer, Agent receipt, undo and re-opening.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func plateOffsetComposer() async throws {
+        let start = total, failed = failures.count
+        for (suffix,angle,mirror,mirrorY,delta) in PupilPlateOffsetFixture.variants {
+            let original = PupilPlateRegistrationFixture.expected(try PupilPlateRegistrationFixture.base(),
+                angle:angle,mirror:mirror,mirrorY:mirrorY)
+            let expected = PupilPlateOffsetFixture.expected(original,delta)
+            let phrase = PupilPlateOffsetFixture.command(delta)
+            let local = AppModel()
+            local.project = original
+            await local.sendChat("预演："+phrase)
+            guard let review = local.pendingStudioReview else {
+                check(false,"offset did not preview: \(local.chatMessages.map(\.text))"); continue
+            }
+            check(review.proposed == expected && local.project == original && local.exportRequests.isEmpty,
+                  "composer changes only bounds/pivot inside review")
+            local.finishStudioReview(review,apply:true)
+            check(try ProjectFile.decode(JSONEncoder().encode(local.project)) == expected,
+                  "save/reopen retains position without rewriting source pixels or animation")
+            local.undo()
+            check(local.project == original,"offset undo restores native frame exactly")
+
+            typealias Obj = [String:Any]
+            var stage = AnimationAgent.Stage(project:original,goal:phrase,at:0)
+            func read(_ name:String,_ fields:Obj) throws -> Obj {
+                let call = try StudioToolCall(id:"plate-offset-read",name:name,arguments:fields)
+                let report = stage.read(call)
+                _ = try StudioToolSession.Exchange(call:call,output:report)
+                return report
+            }
+            func write(_ json:String) throws -> StudioToolCall {
+                try StudioToolCall(id:"plate-offset-write",name:"apply_edit",arguments:["action_json":json])
+            }
+            func point(_ page:Obj) -> Vec2? {
+                guard let rows = page["items"] as? [Obj],
+                      let arr = rows.last?["plate_anchor"] as? [Double], arr.count == 2 else { return nil }
+                return Vec2(arr[0],arr[1])
+            }
+            let scene:Obj = ["kind":"scene","page":1]
+            let receiver = PupilPlateRegistrationFixture.target
+            let stack:Obj = ["target":receiver,"time":0,"page":1]
+            _ = try read("inspect_project",scene)
+            var script:[(String,Obj)] = [("inspect_project",scene)]
+            var page = 1,pages = 1,spec = ""
+            while page <= pages {
+                let fields:Obj = ["id":"mask_stack","page":page]
+                let report = try read("describe_tool",fields)
+                script.append(("describe_tool",fields))
+                spec += report["contract"] as? String ?? ""
+                pages = min(6,report["pages"] as? Int ?? 1); page += 1
+            }
+            check(spec.contains("shape plate_offset") && spec.contains("plate_anchor") &&
+                  spec.contains("hint normal (required)") && spec.contains("Keep all other rows/options."),
+                  "new bounded offset remains discoverable alongside old registration and stack edits")
+            let wire = PupilPlateOffsetFixture.wire(delta)
+            let intended = try write(wire)
+            check(stage.prepare(intended) == nil,"exact holder must inspect the addressed authored row first")
+            let before = try read("inspect_mask_stack",stack)
+            script.append(("inspect_mask_stack",stack))
+            let bad = [
+                wire.replacingOccurrences(of:#","moveX":\#(delta.x)"#,with:""),
+                wire.replacingOccurrences(of:#""moveX":\#(delta.x)"#,with:#""moveX":0.1"#),
+                wire.replacingOccurrences(of:#""moveY":\#(delta.y)"#,with:#""moveY":64.25"#),
+                wire.replacingOccurrences(of:#""moveY":\#(delta.y)"#,with:#""moveY":0.25"#),
+                wire.replacingOccurrences(of:PupilPlateRegistrationFixture.source,with:"两级窗蒙版")
+            ]
+            check(try bad.allSatisfy{ stage.prepare(try write($0)) == nil } && stage.draft == original,
+                  "wrong or absent axis, off-grid shift, overflow and wrong source never stage")
+            guard let ready = stage.prepare(intended) else { check(false,"approved offset did not prepare"); continue }
+            let receipt = stage.receive(await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)
+            guard let witness = receipt["verify_with_inspect_mask_stack"] as? Obj else {
+                check(false,"offset did not return exact receiver witness: \(receipt)"); continue
+            }
+            let wrongTime = try read("inspect_mask_stack",["target":receiver,"time":1.0/24,"page":1])
+            let wrongTarget = try read("inspect_mask_stack",["target":PupilPlateRegistrationFixture.source,"time":0,"page":1])
+            let finish:Obj = ["outcome":"complete","note":"核验胶片亚像素位移"]
+            let premature = try read("finish_task",finish)
+            check(point(wrongTime) == nil && point(wrongTarget) == nil && premature["ok"] as? Bool == false,
+                  "different receiver/time never exposes the position or seals the change")
+            let after = try read("inspect_mask_stack",witness)
+            if let p = point(before), let q = point(after) {
+                check((q-p-delta).length < 1e-8,"read back the actual projected native plate corner and exact delta")
+            } else { check(false,"missing scoped projected anchor") }
+            let done = try read("finish_task",finish)
+            check(done["completed"] as? Bool == true && stage.sealed()?.editedProject == expected,
+                  "seal only the same editable positioned plate after sampled readback")
+            script += [("apply_edit",intended.arguments),("inspect_mask_stack",witness),("finish_task",finish)]
+            await pupilGrowthWire(source:original,expected:expected,goal:phrase,script:script)
+            if let path = ProcessInfo.processInfo.environment["ANIMUSE_PLATE_REGISTER_AGENT"],
+               let p = stage.sealed()?.editedProject {
+                let url = URL(fileURLWithPath:path,isDirectory:true)
+                try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+                try JSONEncoder().encode(p).write(to:url.appendingPathComponent("register-"+suffix+".animuse"))
+            }
+        }
+        if failed == failures.count { print("PASS \(total-start) native and Agent subpixel offset checks, old states preserved.") }
     }
 }

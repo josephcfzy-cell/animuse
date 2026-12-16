@@ -178,6 +178,8 @@ struct PreparedPlan {
             guidance = "请在所有选定轨道的入点、出点先打键。步长为正整数，相位小于步长，最多 20000 个键。请避开同轨动作覆盖和实时约束。"
         case "bad curve_group","bad curve_remove","bad curve_transform","bad curve_handles","bad curve_ease","bad curve_value","bad curve_view":
             guidance = "输入「检查曲线组」。请使用已打键的唯一通道和片内时段；不能覆盖或越过其它关键帧。换画轨与外部引用仅供对照。"
+        case "bad comp_update":
+            return "图层组合不存在、重名或没有可记录的图层；未改动。"
         case "bad action_cycle","bad action_cycle_clear":
             guidance = "输入「检查动作循环」。请用动作实例名而不是动作源名，速度 0.125–8，相位 0–1。"
         case "bad pose_reflect":

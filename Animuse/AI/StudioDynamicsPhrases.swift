@@ -22,6 +22,7 @@ extension StudioDynamics {
     蒙版胶片 远处红幕 磨砂胶片 旋转270度 镜像
     蒙版胶片 远处红幕 磨砂胶片 旋转90度 镜像
     蒙版胶片 远处红幕 磨砂胶片 旋转180度 正常
+    蒙版胶片偏移 远处红幕 磨砂胶片 X 0.5 Y -0.75
     清除蒙版堆栈 夜景
     变形网格键 飘带 1秒 2x2 点4 偏移2,1 缓入 绑定 手
     变形网格键 飘带 2秒 2x2 点4 偏移0,2 保持 解绑
@@ -149,6 +150,11 @@ extension StudioPhrases {
             a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
             a.shape = "plate"; a.rotate = number(m[3])
             a.hint = ["镜像":"mirror","水平镜像":"mirror","垂直镜像":"vertical","双轴镜像":"both"][m[4]] ?? "normal"
+            return StudioDynamics.mask.valid(a) ? a : nil
+        }
+        if let m = match("蒙版胶片偏移" + target + target + #"\s+X\s*"# + n + #"\s+Y\s*"# + n,t) {
+            a.preset = "mask_stack"; a.target = m[1]; a.switchTo = m[2]
+            a.shape = "plate_offset"; a.moveX = number(m[3]); a.moveY = number(m[4])
             return StudioDynamics.mask.valid(a) ? a : nil
         }
         if let m = match("蒙版权重" + target + target + #"\s+"# + n,t) {

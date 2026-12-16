@@ -42,6 +42,7 @@ private struct MaskStackEditor: View {
     @State private var entries: [MaskStencil] = []
     @State private var baseRevision: Int?
     @State private var registrations = [UUID:MaskStackEdit.PupilPlateRegistration]()
+    @State private var offsets = [UUID:Vec2]()
     @State private var original: [MaskStencil] = []
     @State private var hide = false
     @State private var error = ""
@@ -188,6 +189,13 @@ private struct MaskStackEditor: View {
                     requestRegistration(row.source,degrees:setting.degrees,mirrored:setting.mirrored,
                         mirroredY:mirror,initial:initial)
                 })).accessibilityIdentifier("mask.stack.plateMirrorY." + row.source.uuidString)
+                let delta = offsets[row.source] ?? .zero
+                Stepper("向右偏移：\(delta.x.formatted()) px",value:offsetBinding(row.source,xAxis:true),
+                        in:MaskStackEdit.pupilPlateOffsetRange,step:MaskStackEdit.pupilPlateOffsetStep)
+                    .accessibilityIdentifier("mask.stack.plateOffsetX." + row.source.uuidString)
+                Stepper("向下偏移：\(delta.y.formatted()) px",value:offsetBinding(row.source,xAxis:false),
+                        in:MaskStackEdit.pupilPlateOffsetRange,step:MaskStackEdit.pupilPlateOffsetStep)
+                    .accessibilityIdentifier("mask.stack.plateOffsetY." + row.source.uuidString)
             }
             HStack {
                 Text("强度")
@@ -201,6 +209,7 @@ private struct MaskStackEditor: View {
                 Button("移除",role:.destructive) {
                     entries.removeAll { $0.source == row.source }
                     registrations[row.source] = nil
+                    offsets[row.source] = nil
                 }
             }.buttonStyle(.borderless)
         } header: {
@@ -216,6 +225,18 @@ private struct MaskStackEditor: View {
         error = ""
     }
 
+    private func offsetBinding(_ id:UUID,xAxis:Bool) -> Binding<Double> {
+        Binding(get:{
+            let delta = offsets[id] ?? .zero
+            return xAxis ? delta.x : delta.y
+        },set:{ value in
+            let before = offsets[id] ?? .zero
+            let after = xAxis ? Vec2(value,before.y) : Vec2(before.x,value)
+            offsets[id] = after == .zero ? nil : after
+            error = ""
+        })
+    }
+
     private func binding<T>(_ row: MaskStencil, _ key: WritableKeyPath<MaskStencil,T>) -> Binding<T> {
         Binding(get: { (entries.first { $0.source == row.source } ?? row)[keyPath:key] }, set: { value in
             if let i = entries.firstIndex(where: { $0.source == row.source }) { entries[i][keyPath:key] = value }
@@ -226,7 +247,7 @@ private struct MaskStackEditor: View {
     }
     private func save() {
         guard vm.documentEpoch == epoch, vm.project.layer(layer.id)?.maskStencils == original,
-              registrations.isEmpty || vm.revision == baseRevision else {
+              (registrations.isEmpty && offsets.isEmpty) || vm.revision == baseRevision else {
             error = "图层已经更改，请取消后重新打开。"; return
         }
         var next = vm.project
@@ -239,6 +260,9 @@ private struct MaskStackEditor: View {
             }
             for (source,setting) in registrations {
                 try MaskStackEdit.registerPupilPlate(target:layer.id,source:source,setting,in:&next)
+            }
+            for (source,delta) in offsets {
+                try MaskStackEdit.offsetPupilPlate(target:layer.id,source:source,delta,in:&next)
             }
             vm.mutate(label:"组合蒙版",coalesce:0) { $0 = next }
             dismiss()

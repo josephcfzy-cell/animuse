@@ -5184,6 +5184,39 @@ enum MaskStackEdit {
         return target
     }
 
+    static let pupilPlateOffsetRange = -64.0...64.0
+    static let pupilPlateOffsetStep = 0.25
+
+    static func validPupilPlateOffset(_ delta:Vec2) -> Bool {
+        [delta.x,delta.y].allSatisfy {
+            pupilPlateOffsetRange.contains($0) && Int(exactly:$0/pupilPlateOffsetStep) != nil
+        } && delta != .zero
+    }
+
+    /// Translate the texel bounds and their pivot together in stage axes.
+    /// This is a fixed registration even under existing XY keys, rotations
+    /// and reflections. It neither resamples the pixels nor changes tracks.
+    @discardableResult static func offsetPupilPlate(target:UUID,source:UUID,_ delta:Vec2,
+                                                    in p:inout Project) throws -> UUID {
+        guard validPupilPlateOffset(delta),
+              pupilPlateRegistration(target:target,source:source,in:p) != nil,
+              let i = p.layerIndex(source) else { throw Problem.plateOffset }
+        let before = p.layers[i]
+        let rect = before.bounds.offsetBy(delta), pivot = before.pivot + delta
+        let limit = -1_000_000.0...1_000_000.0
+        guard rect.size == before.bounds.size,
+              [rect.minX,rect.minY,rect.maxX,rect.maxY,pivot.x,pivot.y].allSatisfy(limit.contains),
+              rect.minX-before.bounds.minX == delta.x, rect.minY-before.bounds.minY == delta.y,
+              pivot.x-before.pivot.x == delta.x, pivot.y-before.pivot.y == delta.y
+        else { throw Problem.plateOffset }
+        var draft = p
+        draft.layers[i].bounds = rect
+        draft.layers[i].pivot = pivot
+        try ProjectFile.validate(draft)
+        p = draft
+        return target
+    }
+
     enum Revision {
         case strength(Double)
         case before(UUID)
@@ -5212,7 +5245,7 @@ enum MaskStackEdit {
     }
 
     enum Problem: LocalizedError {
-        case target, owner, settings, source, nested, png, fillOnly, unchanged, plateRegistration
+        case target, owner, settings, source, nested, png, fillOnly, unchanged, plateRegistration, plateOffset
         var errorDescription: String? {
             switch self {
             case .target: return "选择图像、矢量、文字、隔离合成组或支持组合成的粒子作为受蒙版影响的内容。缝补层不支持。"
@@ -5222,6 +5255,7 @@ enum MaskStackEdit {
             case .nested: return "普通蒙版不能以自身或另一层的蒙版结果为来源。请用无循环的组合成蒙版。"
             case .png: return "蒙版源的 PNG 素材缺失或无效。"
             case .plateRegistration: return "请选择本层独用、隐藏、未绑定的平行有限光圈 RGBA 蒙版。支持固定 0°、90°、180°、270°，可独立选原图水平、垂直镜像。"
+            case .plateOffset: return "请选择独用的隐藏 RGBA 蒙版，用 0.25 像素步长在各轴 ±64 像素内偏移，至少一个轴非零。"
             case .unchanged: return "指定蒙版的位置或强度没有变化。"
             case .fillOnly: return "排除描边只适用于无特效的矢量蒙版来源，不适用于豁免层、位图或其他非矢量层。"
             }

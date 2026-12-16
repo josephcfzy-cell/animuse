@@ -66,6 +66,8 @@ extension StudioActions {
             return StudioTool.resolve(one) != nil || StudioDiscovery.valid(one) || StudioSequence.valid(one) ||
                 StudioSequence.validEXRImport(one) || StudioWeb.soundChoice(one) != nil || StudioProRes.soundChoice(one) != nil ? nil : one
         }
+        if let update = plan.actions.first(where:{ $0.preset == StudioLayerCompUpdate.id }),
+           plan.actions.count != 1 || plan.clearFirst { return update }
         if let dedicated = plan.actions.first(where: { [StudioShotFraming.id,StudioMasterPicture.id,StudioMasterSoundTake.id,StudioMasterRoll.id,StudioMasterLift.id,StudioMasterInsertSpan.id,StudioMasterRelocate.id,StudioMasterOverwrite.id,StudioMasterExtract.id,StudioMasterSlip.id,StudioMasterSlide.id].contains($0.preset) || $0.preset == "cycle" || $0.preset == "frame_rate" || $0.preset == "timeline_ripple" || $0.preset == "media_detach" || $0.preset == "track_motion" || ($0.preset == "ik_chain" && $0.shape == "bake") }),
            plan.actions.count != 1 || plan.clearFirst { return dedicated }
         let editing = plan.actions.contains { setupPresets.contains($0.preset) }
@@ -85,6 +87,11 @@ extension StudioActions {
     /// Protect even app effects consumed by the chat controller before PreparedPlan
     /// (e.g. "new project"). Do not retry with an unrelated command on a boundary failure.
     static func checkedModelPlan(_ plan: PlanSpec, prompt: String) -> PlanSpec {
+        if StudioLayerCompUpdate.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioLayerCompUpdate.id }) {
+            guard let a = StudioLayerCompUpdate.command(prompt), !plan.clearFirst, plan.actions == [a]
+            else { return StudioToolScope.reply(StudioLayerCompUpdate.help) }
+            return plan
+        }
         if StudioMasterLift.claims(prompt) || plan.actions.contains(where:{ $0.preset == StudioMasterLift.id }) {
             guard let exact = StudioMasterLift.command(prompt), !plan.clearFirst, plan.actions == [exact]
             else { return StudioToolScope.reply(StudioMasterLift.help) }

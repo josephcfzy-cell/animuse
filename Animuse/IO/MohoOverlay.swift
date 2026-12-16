@@ -1994,11 +1994,13 @@ final class MohoOverlay {
             return false
         }
         var writes = [(Int,Double)]()
-        for (j,original,revised) in zip(visible,zip(before.keys,next.keys)).map({ ($0.0,$0.1.0,$0.1.1) })
-            where original.value != revised.value {
+        for (j,pair) in zip(visible,zip(before.keys,next.keys)) where pair.0.value != pair.1.value {
+            let revised = pair.1
             // Never edit a cycle sentinel or the hidden native setup frame.
             guard j > 0, linear(curves[j]) else { throw Failure.unsupported }
-            let value = ((-(old.restAngle+revised.value)*Angle.deg2rad)*1e12).rounded()/1e12
+            // Canonicalize below the authored angle/readback tolerance; the
+            // displayed 9-decimal degree address must not add token noise.
+            let value = ((-(old.restAngle+revised.value)*Angle.deg2rad)*1e10).rounded()/1e10
             guard value.isFinite, abs(value) <= 10_000,
                   abs(value*Angle.rad2deg + old.restAngle + revised.value) <= 1e-8 else { throw Failure.invalidTrack }
             writes.append((j,value))

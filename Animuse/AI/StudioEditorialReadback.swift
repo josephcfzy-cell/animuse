@@ -80,6 +80,22 @@ extension StudioEditorial {
         return (master,ranges)
     }
 
+    static func masterRecoverySample(_ frame:Int,in master:FilmMaster) -> Int {
+        FilmMasterMedia.samples(frame,fps:master.frameClock.numerator,denominator:master.frameClock.denominator)
+    }
+
+    /// Only a declared, audible edit. We do not resolve, decode or certify
+    /// the dry file. The clock and signed translation equal the real mixer.
+    static func masterRecoveryCue(_ p:Project,master:FilmMaster,cutIndex i:Int,start:Int) -> [String:Int]? {
+        let cut = master.cuts[i], id = cut.soundSource
+        guard cut.gain > 0, id == 0 ? p.audio != nil : master.sources[id-1].hasAudio else { return nil }
+        let cue = FilmMasterMedia.Cue(cut,at:start,clock:master.frameClock)
+        let first = max(0,cue.begin), until = min(masterRecoverySample(master.frames,in:master),cue.end)
+        guard first < until else { return nil }
+        return ["cut":i+1,"source":id,"first_sample":first,"until_sample":until,
+                "source_first_sample":first+cue.offset]
+    }
+
     static func inspect(_ a:ActionSpec,in p:Project,at time:Double) -> String? {
         switch a.shape {
         case "canvas": return CanvasFormat.summary(p) + "。画布尺寸并非渲染能力或输出认证。"
@@ -97,7 +113,8 @@ extension StudioEditorial {
         case "master_recovery":
             guard let (master,ranges) = masterRecovery(p) else { return "当前没有有效母片，无法制定恢复计划。没有开始渲染。" }
             let first = ranges.prefix(6).enumerated().map { i,r in "镜\(i+1) 第\(r.lowerBound)–\(r.upperBound-1)帧" }
-            return "母片可按\(ranges.count)镜检查恢复 · \(master.frames)帧 · " + first.joined(separator:"；") +
+            let clock = "\(master.frameClock.label) fps · 48 kHz 对应\(masterRecoverySample(master.frames,in:master))样本/声道"
+            return "母片可按\(ranges.count)镜检查恢复 · \(master.frames)帧 · " + clock + " · " + first.joined(separator:"；") +
                 "。尚未检查本机缓存，也没有开始渲染。打开母时间轴，可启用「保留已验镜头，可恢复导出」。声音在输出前重混。"
         case "master_lift","master_lift_two": return StudioMasterLift.read(a,in:p)
         case "master_insert_span": return StudioMasterInsertSpan.read(a,in:p)

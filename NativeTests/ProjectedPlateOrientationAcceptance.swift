@@ -40,5 +40,12 @@ extension ProjectedMatteAcceptanceTests {
         XCTAssertNotEqual(quarterLeft,try render(quarter,.right))
         XCTAssertNotEqual(halfLeft,try render(half,.right))
         XCTAssertEqual(halfLeft,try render(half,.left),"preserve half turn after changing eye")
+        let (name,angle,mirror,mirrorY,delta) = PupilPlateOffsetFixture.variants[1]
+        let authored = PupilPlateRegistrationFixture.expected(original,angle:angle,mirror:mirror,mirrorY:mirrorY)
+        let moved = PupilPlateOffsetFixture.expected(authored,delta)
+        let movedLeft = try render(moved,.left)
+        XCTAssertNotEqual(movedLeft,try render(authored,.left),name)
+        XCTAssertNotEqual(movedLeft,try render(moved,.right))
+        XCTAssertEqual(movedLeft,try render(moved,.left),"fixed fractional placement survives a seek")
     }
 }

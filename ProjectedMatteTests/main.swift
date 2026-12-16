@@ -1122,3 +1122,54 @@ for (angle,sx,sy,keyRotation,keyY) in [
     catch CompositeMaskGraph.Problem.expandedPupil { prove(true,"reject non-isometric or animated bitmap without fallback") }
 }
 print("PASS \(checks-registrationStart) PNG quarter-turn registration, exact source preservation and atomic refusal.")
+
+let offsetStart = checks
+let shift = Vec2(0.5,-0.75)
+for (_,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants {
+    let original = PupilPlateRegistrationFixture.expected(plateOriginal,angle:angle,mirror:mirror,mirrorY:mirrorY)
+    var edited = original
+    try MaskStackEdit.offsetPupilPlate(target:plateReceiver.id,source:plateSource.id,shift,in:&edited)
+    prove(edited == PupilPlateOffsetFixture.expected(original,shift),"only native image bounds and local pivot translate")
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(edited))
+    let corner = Vec2(plateSource.bounds.minX,plateSource.bounds.minY)
+    for t in [0.0,1.5/24,3.0/24] {
+        for eye in [StereoEye.left,.right] {
+            for tap in [Vec2(-0.24,0.17),Vec2(0.32,-0.20)] {
+                let a = try Pose.projectedPupil(project:original.stereoView(eye),time:t,tap:tap)
+                let b = try Pose.projectedPupil(project:reopened.stereoView(eye),time:t,tap:tap)
+                let x = a.layerTransform[plateSource.id]!.apply(corner)
+                let y = b.layerTransform[plateSource.id]!.apply(corner+shift)
+                prove((y-x-shift).length < 1e-9,"offset is stage-aligned at every eye/tap, not rotated with source axes")
+            }
+        }
+    }
+    try MaskStackEdit.offsetPupilPlate(target:plateReceiver.id,source:plateSource.id,-shift,in:&edited)
+    prove(edited == original,"subpixel move and exact reverse restore every field")
+}
+for (_,delta) in [("no-op",Vec2.zero),("stretch",Vec2(0.1,0.5)),("unbounded",Vec2(64.25,0)),("nonfinite",Vec2(.infinity,0))] {
+    var attempt = plateOriginal
+    do {
+        try MaskStackEdit.offsetPupilPlate(target:plateReceiver.id,source:plateSource.id,delta,in:&attempt)
+        fatalError("unsafe plate offset admitted")
+    } catch MaskStackEdit.Problem.plateOffset { prove(attempt == plateOriginal,"offset validation atomic") }
+}
+do {
+    try MaskStackEdit.offsetPupilPlate(target:plateReceiver.id,source:plateSource.id,shift,in:&sharedPlate)
+    fatalError("shared plate offset moved another receiver")
+} catch MaskStackEdit.Problem.plateOffset { prove(sharedPlate == unchangedPlate,"shared plate offset is atomic") }
+
+for (suffix,angle,mirror,mirrorY,delta) in PupilPlateOffsetFixture.variants {
+    let original = PupilPlateRegistrationFixture.expected(plateOriginal,angle:angle,mirror:mirror,mirrorY:mirrorY)
+    var moved = original
+    try MaskStackEdit.offsetPupilPlate(target:plateReceiver.id,source:plateSource.id,delta,in:&moved)
+    try StandaloneSVG.checkRaster(moved)
+    do { try StandaloneSVG.check(moved); fatalError("portable SVG cannot integrate the repositioned optical plate") }
+    catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"offset does not enable unsafe portable mode") }
+    if let directory = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+        let root = URL(fileURLWithPath:directory,isDirectory:true)
+        for (tag,project) in [(suffix,moved),(suffix+"-base",original)] {
+            try JSONEncoder().encode(project).write(to:root.appendingPathComponent("register-"+tag+".animuse"))
+        }
+    }
+}
+print("PASS \(checks-offsetStart) static fractional offset checks, preserved keyed motion and independent signed rays.")

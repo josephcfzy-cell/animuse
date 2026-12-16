@@ -462,6 +462,12 @@ struct FilmMasterSheet: View {
                     .accessibilityIdentifier("master.recoveredCuts")
             }
             if recover {
+                if master.frames > 0 {
+                    let label = "\(master.frameClock.label) fps · \(master.frames) 帧"
+                    let samples = StudioEditorial.masterRecoverySample(master.frames,in:master)
+                    Text(sound ? label+" · 48 kHz 对应 \(samples) 个样本/声道" : label+" · 无声输出")
+                        .font(.caption.monospacedDigit()).accessibilityIdentifier("master.recoveryClock")
+                }
                 Text("中断后使用相同草稿、声音与尺寸重新导出。重新打开时，须先恢复相同的已保存草稿；未保存的编辑可能无法续导。")
                     .font(.caption)
             }
