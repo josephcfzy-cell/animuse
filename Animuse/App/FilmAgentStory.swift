@@ -755,6 +755,45 @@ enum FilmAgentStory {
         var active: Range<Int>? = nil
     }
 
+    // Eliminate the constant centre offset d from lower(r) <= d <= upper(r).
+    // Each bound is affine in reciprocal zoom r. Every lower/upper pair
+    // imposes one linear inequality on r, so the projection is an interval,
+    // including potentially narrow solutions missed by a discrete zoom grid.
+    struct AffineLensBound {
+        let intercept:Double
+        let slope:Double
+    }
+    static func lensExpansionRange(lower:[AffineLensBound],upper:[AffineLensBound],
+                                   maximum:Double) throws -> ClosedRange<Double>? {
+        guard maximum.isFinite,maximum >= 1,!lower.isEmpty,!upper.isEmpty,
+              lower.allSatisfy({ $0.intercept.isFinite && $0.slope.isFinite }),
+              upper.allSatisfy({ $0.intercept.isFinite && $0.slope.isFinite }) else { return nil }
+        // Parallel inequalities can be consolidated without changing the
+        // feasible set; repeated mouths at the same frame share slopes.
+        var lows = [Double:Double](), highs = [Double:Double]()
+        for b in lower { lows[b.slope] = max(lows[b.slope] ?? -.infinity,b.intercept) }
+        for b in upper { highs[b.slope] = min(highs[b.slope] ?? .infinity,b.intercept) }
+        // At most two signed slopes per native frame, plus a fixed axis.
+        guard lows.count <= 2881,highs.count <= 2881 else { return nil }
+        var lo = 1.0,hi = maximum
+        for (a,b) in lows {
+            try Task.checkCancellation()
+            for (c,d) in highs {
+                let slope = a-c,limit = d-b
+                guard slope.isFinite,limit.isFinite else { return nil }
+                if slope == 0 {
+                    if limit < 0 { return nil }
+                } else {
+                    let edge = limit/slope
+                    if slope > 0 { hi = min(hi,edge) }
+                    else { lo = max(lo,edge) }
+                    if lo > hi { return nil }
+                }
+            }
+        }
+        return lo...hi
+    }
+
     /// Ensure every speaking frame really selects the intended mouth cel in
     /// that actor's branch. A tight lens may intentionally exclude the other
     /// actor; retain cuts and staging but widen only those shots for dialogue.
@@ -789,6 +828,7 @@ enum FilmAgentStory {
                       minX <= maxX,minY <= maxY else { return nil }
                 // Small interior slack avoids roundoff at the frame edge.
                 func axis(_ lo:Double,_ hi:Double) -> Double {
+                    if lo <= 0,hi >= 0 { return 0 }
                     let e = min(1e-6,(hi-lo)/2)
                     return min(hi-e,max(lo+e,0))
                 }
@@ -967,54 +1007,76 @@ enum FilmAgentStory {
             }
             return result
         }
-        // Third tier: expand the original view and translate it together.
-        // Search a bounded descending scale grid (not a global optimum).
-        // Each candidate intersects mouth, stage and cast-witness constraints
-        // before touching the authored keys. This keeps the original relative
-        // pan/zoom trajectory rather than replacing it with a static wide shot.
+        // Third tier: solve the continuous feasible range of reciprocal
+        // zoom, jointly with a constant centre shift. The minimum r retains
+        // the largest original magnification within this restricted family.
         func combinedLens(_ camera:CameraAnimation,shot:Range<Int>,mouths:[FrameBounds],
                           evidence:[FrameBounds]) throws -> CameraAnimation? {
             guard !mouths.isEmpty,let zoomKeys = independentKeys(camera.zoom,shot:shot) else { return nil }
             var lowest = Double.infinity
+            var xl = [AffineLensBound](),xu = [AffineLensBound]()
+            var yl = [AffineLensBound](),yu = [AffineLensBound]()
+            func add(_ x0:Double,_ x1:Double,_ y0:Double,_ y1:Double,
+                     hx:Double,hy:Double,stage:Bool) {
+                let sign = stage ? 1.0 : -1.0
+                xl.append(.init(intercept:x0,slope:sign*hx))
+                xu.append(.init(intercept:x1,slope:-sign*hx))
+                yl.append(.init(intercept:y0,slope:sign*hy))
+                yu.append(.init(intercept:y1,slope:-sign*hy))
+            }
             for frame in shot {
                 try Task.checkCancellation()
-                let z = camera.zoom.value(at:clock.seconds(frame))
-                guard z.isFinite,z >= 1 else { return nil }
+                let t = clock.seconds(frame),z = camera.zoom.value(at:t)
+                let x = camera.x.value(at:t),y = camera.y.value(at:t)
+                guard z.isFinite,z >= 1,x.isFinite,y.isFinite else { return nil }
                 lowest = min(lowest,z)
+                add(-x,2*w-x,-y,2*h-y,hx:w/z,hy:h/z,stage:true)
             }
-            // The largest per-frame lower bound is 1/min(original zoom).
-            let minimum = 1/lowest
-            guard minimum.isFinite,minimum < 1 else { return nil }
-            for step in 1...24 {
-                try Task.checkCancellation()
-                let scale = 1-(1-minimum)*Double(step)/24
-                var lens = camera
-                for key in zoomKeys { lens.zoom.keys[key].value *= scale }
-                var limits = OffsetLimits()
-                func add(_ item:FrameBounds,margin:Double) {
-                    let t = clock.seconds(item.frame),z = lens.zoom.value(at:t)
-                    let x = camera.x.value(at:t),y = camera.y.value(at:t)
-                    let b = item.box
-                    if margin == 0 {
-                        // Full speaking mouth must be inside the viewport.
-                        limits.intersect(b.maxX-x-w/z,b.minX-x+w/z,
-                                         b.maxY-y-h/z,b.minY-y+h/z)
-                    } else {
-                        // Preserve strictly more than eight world units of
-                        // overlap on both axes for the original cast witness.
-                        limits.intersect(b.minX+margin-x-w/z,b.maxX-margin-x+w/z,
-                                         b.minY+margin-y-h/z,b.maxY-margin-y+h/z)
-                    }
+            guard lowest.isFinite,lowest > 1 else { return nil }
+            func addSubject(_ item:FrameBounds,margin:Double) {
+                let t = clock.seconds(item.frame),z = camera.zoom.value(at:t)
+                let x = camera.x.value(at:t),y = camera.y.value(at:t),b = item.box
+                if margin == 0 {
+                    add(b.maxX-x,b.minX-x,b.maxY-y,b.minY-y,hx:w/z,hy:h/z,stage:false)
+                } else {
+                    add(b.minX+margin-x,b.maxX-margin-x,b.minY+margin-y,b.maxY-margin-y,
+                        hx:w/z,hy:h/z,stage:false)
                 }
-                for item in mouths { add(item,margin:0) }
-                for item in evidence { add(item,margin:8.000001) }
+            }
+            for item in mouths { addSubject(item,margin:0) }
+            for item in evidence { addSubject(item,margin:8.000001) }
+            // A non-editable centre axis must remain exactly where it was.
+            if independentKeys(camera.x,shot:shot) == nil {
+                xl.append(.init(intercept:0,slope:0)); xu.append(.init(intercept:0,slope:0))
+            }
+            if independentKeys(camera.y,shot:shot) == nil {
+                yl.append(.init(intercept:0,slope:0)); yu.append(.init(intercept:0,slope:0))
+            }
+            guard let xr = try lensExpansionRange(lower:xl,upper:xu,maximum:lowest),
+                  let yr = try lensExpansionRange(lower:yl,upper:yu,maximum:lowest) else { return nil }
+            let lo = max(xr.lowerBound,yr.lowerBound),hi = min(xr.upperBound,yr.upperBound)
+            guard lo <= hi else { return nil }
+            // Try the least expansion, nudged into the feasible interval for
+            // roundoff, then its interior and endpoint. Native checks remain
+            // authoritative; do not commit a merely algebraic solution.
+            let candidates = [lo+min(1e-8,(hi-lo)/2),lo+(hi-lo)/2,hi]
+            for r in candidates {
+                try Task.checkCancellation()
+                var lens = camera
+                for key in zoomKeys { lens.zoom.keys[key].value /= r }
+                func bound(_ lower:[AffineLensBound],_ upper:[AffineLensBound]) -> (Double,Double) {
+                    (lower.map { $0.intercept+$0.slope*r }.max() ?? .infinity,
+                     upper.map { $0.intercept+$0.slope*r }.min() ?? -.infinity)
+                }
+                let x = bound(xl,xu),y = bound(yl,yu)
+                var limits = OffsetLimits()
+                limits.intersect(x.0,x.1,y.0,y.1)
                 guard let shifted = try shiftedCentre(lens,shot:shot,limits:limits),
                       try preservesCast(shifted,evidence:evidence) else { continue }
                 var safe = true
                 for item in mouths {
                     let t = clock.seconds(item.frame),z = shifted.zoom.value(at:t)
-                    let x = shifted.x.value(at:t),y = shifted.y.value(at:t)
-                    let b = item.box
+                    let x = shifted.x.value(at:t),y = shifted.y.value(at:t),b = item.box
                     if b.minX < x-w/z || b.maxX > x+w/z || b.minY < y-h/z || b.maxY > y+h/z {
                         safe = false; break
                     }

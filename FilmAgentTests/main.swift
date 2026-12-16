@@ -414,6 +414,22 @@ enum FilmAgentTests {
         check(competingShots == [0] && competing.camera.x == competingLens.x &&
               competing.camera.zoom.value(at:0) > 1 && competing.camera.zoom.value(at:0) < 2,
               "opposed speaking frames reject pan and fall back to pullback")
+        // A narrow continuous expansion interval lies between former grid
+        // candidates. Check lower and upper bounds and incompatible axes.
+        typealias B = FilmAgentStory.AffineLensBound
+        let narrow = try FilmAgentStory.lensExpansionRange(
+            lower:[B(intercept:1.411,slope:-1),B(intercept:-1.412,slope:1)],
+            upper:[B(intercept:0,slope:0)],maximum:2)
+        check(narrow != nil && abs((narrow?.lowerBound ?? 0)-1.411)<1e-10 &&
+              abs((narrow?.upperBound ?? 0)-1.412)<1e-10,
+              "continuous framing finds narrow reciprocal zoom interval")
+        let impossible = try FilmAgentStory.lensExpansionRange(
+            lower:[B(intercept:2,slope:-1),B(intercept:-1.5,slope:1)],
+            upper:[B(intercept:0,slope:0)],maximum:3)
+        check(impossible == nil,"continuous framing rejects incompatible constraints")
+        let parallel = try FilmAgentStory.lensExpansionRange(
+            lower:[B(intercept:1,slope:2)],upper:[B(intercept:0,slope:2)],maximum:2)
+        check(parallel == nil,"continuous framing rejects parallel infeasible constraints")
         // A right-biased original camera cannot pull back in place without
         // exposing the stage edge, and opposite mouths cannot fit by pan
         // alone. Joint translation and scaling should avoid a wide reset.
