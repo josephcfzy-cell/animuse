@@ -357,7 +357,7 @@ extension CompositeMaskGraph.Plan {
         var temporal = false
         var errorDescription:String? {
             if temporal {
-                return "快门与合成蒙版表面超过预算：含扩边的边长上限 16,384，蒙版表面 192 MiB，合计 384 MiB。请降低导出尺寸或减少来源。"
+                return "快门与合成蒙版表面超过预算：含扩边的边长上限 16,384，蒙版表面 192 MiB，合计单眼 384 MiB、立体 416 MiB。请降低导出尺寸或减少来源。"
             }
             return "合成蒙版表面超过 16,384 像素或 192 MiB。请降低导出分辨率或减少来源。"
         }
@@ -366,16 +366,16 @@ extension CompositeMaskGraph.Plan {
     /// Stereo delivery is serial: budget one eye's atlas set and the
     /// scratch pair reused by its receiving sheets, not the packed image.
     func checkSurface(width:Int,height:Int,margin:Int) throws {
-        try checkSurface(width:width,height:height,margin:margin,exposureBytes:0)
+        try checkSurface(width:width,height:height,margin:margin,exposureBytes:0,stereo:false)
     }
 
-    fileprivate func checkSurface(width:Int,height:Int,margin:Int,exposureBytes:Int) throws {
+    fileprivate func checkSurface(width:Int,height:Int,margin:Int,exposureBytes:Int,stereo:Bool) throws {
         guard (1...16_384).contains(width), (1...16_384).contains(height),
               (0...256).contains(margin), !order.isEmpty else { throw SurfaceLimit(temporal:exposureBytes > 0) }
         let w = width + 2*margin, h = height + 2*margin
         let surfaces = order.count + (particleLayers.isEmpty ? 0 : 1) + (margin > 0 ? 2 : 0)
         let atlasLimit = 192 * 1024 * 1024
-        let combinedLimit = 384 * 1024 * 1024
+        let combinedLimit = (stereo ? 416 : 384) * 1024 * 1024
         guard exposureBytes >= 0, exposureBytes < combinedLimit,
               w <= 16_384, h <= 16_384,
               w <= min(atlasLimit,combinedLimit - exposureBytes) / 4 / h / surfaces
@@ -390,6 +390,10 @@ extension FilmExposure {
     /// never retained per ray. The bounded worst-case Gaussian extent avoids
     /// relying on a center-frame focus value at an animated cut.
     static func checkRenderSurface(in p:Project,width:Int,height:Int) throws {
+        try checkRenderSurface(in:p,width:width,height:height,retainedEyeBytes:0)
+    }
+
+    static func checkRenderSurface(in p:Project,width:Int,height:Int,retainedEyeBytes:Int) throws {
         guard let recipe = p.camera.exposure, recipe.active else { return }
         try recipe.validate()
         guard (1...16_384).contains(width), (1...16_384).contains(height),
@@ -398,8 +402,11 @@ extension FilmExposure {
               !CompositeMaskGraph.sources(in:p.layers).isEmpty else { return }
         let graph = try CompositeMaskGraph.plan(p)
         let margin = graph.usesGaussianMatte ? DepthOverscan.maximumGaussianMargin : 0
+        let workingBytes = width * height * (recipe.angle > 0 ? 24 : 8)
+        guard (0...FilmExposure.pixelLimit * 8).contains(retainedEyeBytes)
+        else { throw CompositeMaskGraph.Plan.SurfaceLimit(temporal:true) }
         try graph.checkSurface(width:width,height:height,margin:margin,
-            exposureBytes:width * height * (recipe.angle > 0 ? 24 : 8))
+            exposureBytes:workingBytes + retainedEyeBytes,stereo:p.camera.multiplane?.stereo != nil)
     }
 }
 

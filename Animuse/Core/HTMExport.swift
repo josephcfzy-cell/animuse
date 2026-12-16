@@ -1883,12 +1883,15 @@ struct MaskSVG {
     private var products = [String]()
     private let expansionBounds: String
 
-    init(id: String, width: Double, height: Double, optical: Bool = false, margin: Int = 0) {
+    init(id:String,width:Double,height:Double,optical:Bool = false,margin:Int = 0) {
+        self.init(id:id,width:width,height:height,optical:optical,logicalMargin:Double(margin))
+    }
+
+    init(id:String,width:Double,height:Double,optical:Bool = false,logicalMargin pad:Double) {
         self.id = id
         // Keep original geometry coordinates. Only the mask's support
         // expands so an off-canvas source can contribute to a later blur.
-        let pad = Double(margin)
-        let origin = margin == 0 ? "0" : HTMExport.n(-pad)
+        let origin = pad == 0 ? "0" : HTMExport.n(-pad)
         let expanded = HTMExport.n(-pad-2)
         let size = "x=\"\(origin)\" y=\"\(origin)\" width=\"\(HTMExport.n(width+2*pad))\" height=\"\(HTMExport.n(height+2*pad))\""
         expansionBounds = optical ? "x=\"-100%\" y=\"-100%\" width=\"300%\" height=\"300%\""

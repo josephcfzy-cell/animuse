@@ -96,6 +96,7 @@ enum StudioDirectory {
             let s = delivery[key] ?? ""
             list.append(Item(.delivery,"output."+key,s,s))
         }
+        list.append(Item(.delivery,StudioStereoRecipe.id,"立体 TIFF 通道包",StudioStereoRecipe.example,StudioStereoRecipe.help))
         let toolDialogue = "工具对话：检查图层《主角》，然后把图层《主角》移动到画布中央，持续1秒"
         list.append(Item(.chat,"chat.toolDialogue","先检查再编辑",toolDialogue,
                          "所选云端模型接收匿名操作与获准的数值（如画布尺寸、当前帧、居中偏移）。名称、素材、路径和聊天历史留在本机。"))
@@ -218,6 +219,11 @@ enum StudioDirectory {
     }
 
     static func handoff(_ prompt:String) -> (id:String,plan:PlanSpec)? {
+        if let stereo = StudioStereoRecipe.literal(prompt) {
+            var plan = PlanSpec()
+            plan.actions = [stereo.action]
+            return (StudioStereoRecipe.id,plan)
+        }
         if ["导出 MP4","导出MP4","导出当前工程的视频"].contains(prompt) {
             var plan = PlanSpec()
             plan.actions = [reviewedMP4]
@@ -297,4 +303,73 @@ enum StudioDirectory {
         }
         return table
     }()
+}
+
+/// Path-free literal contract. Optical calibration and a concrete output
+/// path are deliberately not provider arguments. The native handoff maps
+/// these choices onto the exact saved camera and the existing TIFF writer.
+struct StudioStereoRecipe: Equatable {
+    static let id = "output.stereo_tiff"
+    static let shape = "stereo_tiff"
+    static let example = "导出立体 TIFF 双眼 工程 第0到23帧 透明 分通道"
+    static let help = "例如「" + example + "」。布局：双眼、并排、上下、红青、行交错、列交错、棋盘；制式：工程、PAL、NTSC、PAL隔行、NTSC隔行；选「透明」或「保留背景」，选「分通道」或「合成」。帧号从 0 开始，按所选制式、包含末帧。沿用已保存的眼距、会聚及左右眼顺序。"
+    private static let layouts: [String:StereoLayout] = [
+        "双眼":.pair,"并排":.sideBySide,"上下":.topBottom,"红青":.anaglyph,
+        "行交错":.rows,"列交错":.columns,"棋盘":.checker
+    ]
+    private static let standards = ["工程":"project","pal":"pal","ntsc":"ntsc","pal隔行":"palI","ntsc隔行":"ntscI"]
+
+    let layout: StereoLayout
+    let standard: String
+    let first, last: Int
+    let transparent, channels: Bool
+
+    static func claims(_ text:String) -> Bool {
+        text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("导出立体")
+    }
+
+    static func literal(_ text:String) -> Self? {
+        guard text.utf8.count <= 240,
+              let m = StudioPhrases.match(
+                #"导出立体\s+TIFF\s+(双眼|并排|上下|红青|行交错|列交错|棋盘)\s+(工程|PAL隔行|NTSC隔行|PAL|NTSC)\s+第([0-9]{1,7})到([0-9]{1,7})帧\s+(透明|保留背景)\s+(分通道|合成)"#,
+                text.trimmingCharacters(in:.whitespacesAndNewlines)),
+              let layout = layouts[m[1]], let standard = standards[m[2].lowercased()],
+              let first = Int(m[3]), let last = Int(m[4]), first <= last,
+              last <= FrameClock.maxProductionFrames
+        else { return nil }
+        return .init(layout:layout,standard:standard,first:first,last:last,transparent:m[5] == "透明",channels:m[6] == "分通道")
+    }
+
+    var action:ActionSpec {
+        var a = ActionSpec()
+        a.preset = "studio_tool"; a.shape = Self.shape; a.target = layout.rawValue; a.hint = standard
+        a.from = Double(first); a.to = Double(last); a.x = transparent ? 1 : 0; a.y = channels ? 1 : 0
+        return a
+    }
+
+    static func decode(_ a:ActionSpec) -> Self? {
+        guard a.preset == "studio_tool", a.shape == shape,
+              let layout = StereoLayout(rawValue:a.target), standards.values.contains(a.hint),
+              let first = Int(exactly:a.from), let last = Int(exactly:a.to), first >= 0, first <= last,
+              last <= FrameClock.maxProductionFrames else { return nil }
+        let recipe = Self(layout:layout,standard:a.hint,first:first,last:last,transparent:a.x == 1,channels:a.y == 1)
+        return recipe.action == a ? recipe : nil
+    }
+
+    /// Reuse the immutable frame-review payload without enlarging the
+    /// controller's handoff enum. The ordinary FrameDelivery decoder never
+    /// accepts this namespace; all stereo work uses the stereo writer.
+    var review: StudioFrames {
+        StudioFrames(format:"stereoTIFF:\(layout.rawValue):\(standard)",sequence:true,from:first,through:last,
+                     transparent:transparent,split:channels)
+    }
+
+    static func decode(_ request:StudioFrames) -> Self? {
+        let fields = request.format.split(separator:":")
+        guard fields.count == 3, fields[0] == "stereoTIFF", let layout = StereoLayout(rawValue:String(fields[1])),
+              let first = request.from, let last = request.through else { return nil }
+        let recipe = Self(layout:layout,standard:String(fields[2]),first:first,last:last,
+                          transparent:request.transparent,channels:request.split)
+        return decode(recipe.action) != nil && recipe.review == request ? recipe : nil
+    }
 }

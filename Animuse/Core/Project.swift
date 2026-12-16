@@ -4595,7 +4595,7 @@ enum CompositeMaskGraph {
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "多平面组合成蒙版支持单眼与双眼的清晰画稿或传统高斯景深；单眼可用离屏快门。双眼组合成蒙版请关闭快门和颗粒。请关闭摄影景深、智能骨骼驱动的虚化、粒子蒙版、像素外扩和真三维网格。"
+            case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭摄影景深、智能骨骼驱动的虚化、粒子蒙版、像素外扩和真三维网格。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4852,13 +4852,11 @@ enum CompositeMaskGraph {
     }
 
     /// Gaussian is applied only after clipping each receiving sheet.
-    /// Optical pupil gathers and simultaneous eye-and-time accumulation
-    /// remain outside this path; only mono is admitted to offline exposure.
+    /// Each eye serially clips in its own overscanned screen space, then
+    /// blurs the receiving sheet before offline temporal accumulation.
+    /// Do not substitute this path for a sampled photographic pupil.
     private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
-        if let stereo = lens.stereo {
-            try stereo.validate()
-            guard project.camera.exposure?.active != true else { throw Problem.depth }
-        }
+        if let stereo = lens.stereo { try stereo.validate() }
         if let recipe = project.camera.exposure { try recipe.validate() }
         guard MultiplaneCamera.apertureRange.contains(lens.aperture), lens.photoDefocus == nil,
               project.camera.smartChannels?.contains(where:{ $0.property == .cameraBlur }) != true,

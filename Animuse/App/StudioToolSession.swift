@@ -703,6 +703,7 @@ enum AnimationAgent {
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
+        schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
         schema("inspect_rig_channel","Read one live-rig replica's private scalar key and sampled source/instance channel at a zero-based project frame. Use the unique wrapper and original (not copied) bone or layer. opacity is layer only. Samples include action clips, not IK, Smart Bones or world transforms.",
@@ -728,7 +729,7 @@ enum AnimationAgent {
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
-    For shutter_set, apply only the next explicitly stated shutter edit. Before any later edit or finish, read the receipt's exact inspect_project scene (global shutter) or inspect_layer_pose target (local shutter). These are settings, never finished pixels.
+    For shutter_set and exact combined stereo/shutter/legacy-aperture requests, apply only the next explicitly stated optical edit. Before any later edit or finish, read the receipt's exact inspect_project scene (camera optics) or inspect_layer_pose target (local shutter hold). These are settings, never finished pixels.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
@@ -736,6 +737,7 @@ enum AnimationAgent {
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
+    For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
     For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
@@ -989,7 +991,24 @@ enum AnimationAgent {
         }
 
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
-            guard let last = plan.actions.last, last.preset == "shutter_set" else { return true }
+            guard let last = plan.actions.last else { return true }
+            if last.preset != "shutter_set" {
+                guard literalShutterRequest != nil else { return true }
+                guard call.name == "inspect_project", call.arguments["kind"] as? String == "scene" else { return false }
+                switch last.preset {
+                case "stereo_set":
+                    guard let stereo = output["stereo"] as? Object else { return false }
+                    return stereo["baseline_mm"] as? Double == last.from &&
+                           stereo["convergence_m"] as? Double == last.to &&
+                           stereo["layout"] as? String == last.shape &&
+                           stereo["swap_eyes"] as? Bool == (last.hint == "swap")
+                case "stereo_clear": return output["stereo"] == nil
+                case "multiplane":
+                    let lens = output["multiplane"] as? Object
+                    return lens?["legacy_blur"] as? Double == last.value
+                default: return false
+                }
+            }
             if last.shape == "layer" {
                 guard call.name == "inspect_layer_pose",
                       let target = StudioActions.exactLayer(last.target,in:draft),
@@ -1041,7 +1060,13 @@ enum AnimationAgent {
                                              "readout_frames":scan,"transmission":profile]
                         scene["shutter"] = values
                     } else { scene["shutter"] = ["active":false] }
-                    if let recipe = StudioInventory.projectedMatteExposure(draft) { scene["matte_exposure"] = recipe }
+                    if let recipe = StudioInventory.projectedMatteExposure(draft) {
+                        scene["matte_exposure"] = recipe
+                        if var stereo = scene["stereo"] as? Object {
+                            stereo["temporal_sampling"] = "independent_eyes_before_delivery_layout"
+                            scene["stereo"] = stereo
+                        }
+                    }
                     return scene
                 }
                 let objects:[(String,UUID)]
@@ -1147,6 +1172,7 @@ enum AnimationAgent {
                         "member_seed":layer.memberMask?.seed.rawValue ?? "",
                         "composite_sources":graph.order.count,"projected":graph.usesProjectedMattes,
                         "per_eye_projection":graph.usesProjectedMattes && draft.camera.multiplane?.stereo != nil,
+                        "per_sample_projection":graph.usesProjectedMattes && draft.camera.exposure?.active == true,
                         "gaussian_after_clip":graph.usesGaussianMatte,
                         "space":"matte_expression_not_pixel_coverage","items":rows]
             case "inspect_vector_pose":
@@ -1646,6 +1672,11 @@ enum AnimationAgent {
                         row["template_count"] = templates.count
                         if templates.count <= 3 { row["templates"] = templates }
                     }
+                    if item.id == StudioStereoRecipe.id {
+                        offered.insert(item.id)
+                        row["route"] = "stereo_review"
+                        row["example"] = StudioStereoRecipe.example
+                    }
                     entries.append(row)
                 }
                 return ["ok":true,"page":p,"total":items.count,"items":entries]
@@ -1658,9 +1689,20 @@ enum AnimationAgent {
                 guard !window.isEmpty else { return error("Template page out of range.") }
                 offered.insert(id)
                 return ["ok":true,"id":id,"page":p,"total":templates.count,"templates":window]
+            case "request_stereo_tiff_review":
+                guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
+                      offered.contains(StudioStereoRecipe.id), Set(a.keys) == ["request"],
+                      let literal = a["request"] as? String, let recipe = StudioStereoRecipe.literal(goal),
+                      StudioStereoRecipe.literal(literal) == recipe,
+                      let (job,plan) = try? recipe.production(in:draft)
+                else { return error("Use the exact current stereo TIFF request and a valid saved camera, after inspection and discovery.") }
+                nativeReview = recipe.action
+                ended = true
+                return ["ok":true,"state":"review_requested","layout":job.settings.layout.rawValue,"standard":job.standard.rawValue,
+                        "first":plan.range.lowerBound,"last":plan.range.upperBound-1,"images":plan.images]
             case "request_numeric_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix),
+                      !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id","request"], let id = a["id"] as? String, offered.contains(id),
                       let request = a["request"] as? String,
                       let action = StudioDirectory.numericReview(id,request:request) else {
@@ -1671,7 +1713,7 @@ enum AnimationAgent {
                 return ["ok":true,"state":"review_requested"]
             case "request_native_review":
                 guard !ended, observed, report.items.isEmpty, !unresolvedRejection, rejectedID == nil,
-                      !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix),
+                      !StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix), !StudioStereoRecipe.claims(goal),
                       Set(a.keys) == ["id"], let id = a["id"] as? String, offered.contains(id),
                       let action = StudioDirectory.reviewable[id] else { return error("Requires a discovered standalone review item and an unmodified session.") }
                 nativeReview = action
@@ -1738,12 +1780,16 @@ enum AnimationAgent {
             return StudioWorkspace.literalRigPlan(goal)?.actions == plan.actions
         }
 
-        // Scope this exception to an entirely literal ordered shutter-only
-        // request. A cloud proposal cannot reinterpret another command or
-        // substitute a different layer/settings while authorizing a prefix.
+        // Scope this exception to entirely literal optical steps. Callers
+        // can't add another operation or substitute a different target/setting.
         private var literalShutterRequest:PlanSpec? {
-            guard let plan = StudioPhrases.plan(goal), !plan.clearFirst, plan.actions.count > 1,
-                  plan.actions.allSatisfy({ $0.preset == "shutter_set" }) else { return nil }
+            guard goal.contains("摄影快门") || goal.contains("图层快门"),
+                  let plan = StudioPhrases.plan(goal), !plan.clearFirst, plan.actions.count > 1,
+                  plan.actions.contains(where:{ $0.preset == "shutter_set" }),
+                  plan.actions.allSatisfy({ action in
+                      ["shutter_set","stereo_set","stereo_clear"].contains(action.preset) ||
+                      (action.preset == "multiplane" && action.shape == "aperture")
+                  }) else { return nil }
             return plan
         }
         private var completeShutterRequest:Bool {
@@ -1755,8 +1801,9 @@ enum AnimationAgent {
         /// One edit per tool call, with no implicit clear or privileged effects.
         mutating func prepare(_ call:StudioToolCall) -> PlanSpec? {
             unresolvedRejection = true
-            guard !ended, observed, call.name == "apply_edit", report.items.count < AnimationAgent.maximumEdits,
-                  plan.actions.last?.preset != "shutter_set" || checkedAfterEdit,
+            guard !ended, observed, !StudioStereoRecipe.claims(goal), call.name == "apply_edit", report.items.count < AnimationAgent.maximumEdits,
+                  plan.actions.isEmpty || checkedAfterEdit ||
+                    (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
                   let object = try? StudioDispatch.object(Data(raw.utf8)),
@@ -1775,7 +1822,7 @@ enum AnimationAgent {
                 else { return nil }
                 checked = parsed
             } else if let literal = literalShutterRequest {
-                guard id == "shutter_set", StudioBridge.allowed(literal),
+                guard StudioBridge.allowed(literal),
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
@@ -1939,6 +1986,8 @@ enum AnimationAgent {
                 } else {
                     receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]
                 }
+            } else if literalShutterRequest != nil {
+                receipt["verify_with_inspect_project"] = ["kind":"scene","page":1]
             }
             return receipt
         }
@@ -2027,6 +2076,9 @@ extension AppModel {
         try current()
         if let action = stage.nativeReview {
             if preview {
+                if let recipe = StudioStereoRecipe.decode(action), let (_,plan) = try? recipe.production(in:source) {
+                    return "立体 TIFF 预检：第 \(plan.range.lowerBound) 到 \(plan.range.upperBound-1) 帧，\(plan.images) 张。没有写入文件。"
+                }
                 let id = StudioDirectory.reviewable.first { $0.value == action }?.key
                 let label = StudioDirectory.items.first { $0.id == id }?.title ?? "本机工具"
                 return "Agent 建议使用「" + label + "」，预演未执行。"

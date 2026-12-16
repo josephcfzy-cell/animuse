@@ -341,6 +341,84 @@ final class MohoOverlay {
         }
     }
 
+    /// Use the same editor operation for the expected local result, then
+    /// change one existing scalar in the original shared entry. Refuse if
+    /// a dependent source drawing was skipped, has ambiguous inheritance,
+    /// or a pressure stop can't be predicted by the imported scale.
+    private func inheritedLineWidths(_ before:inout Project, _ after:Project, _ doc:Obj) throws {
+        let prior = before.sharedStyles, target = after.sharedStyles
+        guard prior.map(\.id) == target.map(\.id),
+              let styleRows = doc["styles"] as? [Obj], let rows = doc["layers"] as? [Obj] else { throw Failure.unsupported }
+        var remaining = 40_000
+        for (old,new) in zip(prior,target) where old != new {
+            guard old.mohoLineWidth == true, new.mohoLineWidth == true, old.name == new.name,
+                  old.values.channels == [.width], new.values.channels == [.width],
+                  let width = new.values.width, let oldWidth = old.values.width else { throw Failure.unsupported }
+            let matches = styleRows.indices.filter { index in
+                (styleRows[index]["uuid"] as? String).flatMap(UUID.init(uuidString:)) == old.id
+            }
+            guard let slot = matches.first, matches.count == 1,
+                  abs(width/p.canvasHeight) <= 2,
+                  MohoReader.primaryWidthStyle(styleRows[slot],height:p.canvasHeight) == old
+            else { throw Failure.structure }
+            if width == oldWidth { continue }
+            var uses = [UUID:[Int]]()
+            func scan(_ rows:[Obj], depth:Int) throws {
+                guard depth <= 32 else { throw Failure.budget }
+                for row in rows {
+                    if let shapes = (row["mesh"] as? Obj)?["shapes"] as? [Obj] {
+                        remaining -= shapes.count
+                        guard remaining >= 0 else { throw Failure.budget }
+                        for (j,shape) in shapes.enumerated() {
+                            let referring = shape.contains { key,value in
+                                guard key.hasPrefix("inherited_style"), let token = value as? String else { return false }
+                                return token == old.name || UUID(uuidString:token) == old.id
+                            }
+                            guard referring else { continue }
+                            if MohoReader.styleFlag(shape["has_outline"],false) ||
+                                MohoReader.styleFlag((shape["style"] as? Obj)?["define_line_width"],true) { continue }
+                            guard row["type"] as? String == "MeshLayer",
+                                  MohoReader.primaryWidthOwner(shape) == old.id,
+                                  let id = (row["uuid"] as? String).flatMap(UUID.init(uuidString:)),
+                                  let (source,_,driven) = sourceLayers[id], !driven, Self.independent(source),
+                                  let art = before.layer(id)?.art, art.shapes.count == shapes.count,
+                                  art.shapes[j].styleLinks?.width == old.id else { throw Failure.dependency }
+                            uses[id,default:[]].append(j)
+                        }
+                    }
+                    if let children = row["layers"] as? [Obj] { try scan(children,depth:depth+1) }
+                }
+            }
+            try scan(rows,depth:0)
+            let count = uses.values.reduce(0) { $0 + $1.count }
+            guard count > 0, count == StyleBook.counts(in:before)[old.id] else { throw Failure.dependency }
+            let update = try StyleBook.apply(.update(old.id,StyleValues(width:width)),in:&before)
+            guard update.changed == count else { throw Failure.dependency }
+            try splice.replace(["styles",String(slot),"line_width"],width/p.canvasHeight)
+            changes.append("共享样式 · 静态线宽 · \(count) 个继承轮廓")
+            let expected = before
+            checks.append { read in
+                guard let ref = read.sharedStyles.first(where:{ $0.id == old.id }),
+                      ref.name == old.name, ref.mohoLineWidth == true,
+                      let actual = ref.values.width, abs(actual-width) <= 1e-7 else { throw Failure.verification }
+                for (layer,indices) in uses {
+                    guard let l = read.layer(layer), let a = l.art?.shapes,
+                          let b = expected.layer(layer)?.art?.shapes, a.count == b.count else { throw Failure.verification }
+                    for j in indices {
+                        guard a[j].styleLinks?.width == old.id, abs(a[j].strokeWidth-b[j].strokeWidth) <= 1e-7,
+                              a[j].strokeHex == b[j].strokeHex else { throw Failure.verification }
+                        let got = a[j].ink?.stops ?? [], want = b[j].ink?.stops ?? []
+                        guard got.count == want.count, zip(got,want).allSatisfy({
+                            abs($0.width-$1.width) <= 1e-7 && $0.command == $1.command &&
+                            $0.time == $1.time && $0.hex == $1.hex
+                        }) else { throw Failure.verification }
+                    }
+                }
+            }
+        }
+        before.styleLibrary = after.styleLibrary
+    }
+
     private func prepare(_ base: Project, _ doc: Obj) throws {
         guard base.canvasWidth == p.canvasWidth, base.canvasHeight == p.canvasHeight,
               base.frameClock == p.frameClock, base.layers.map(\.id) == p.layers.map(\.id),
@@ -352,6 +430,9 @@ final class MohoOverlay {
         if end != sourceEnd {
             try extend(doc)
             before.duration = after.duration
+        }
+        if before.sharedStyles != after.sharedStyles {
+            try inheritedLineWidths(&before,after,doc)
         }
         if before.layers.map(\.order) != after.layers.map(\.order) {
             try reorder(&before, after, doc, rows)

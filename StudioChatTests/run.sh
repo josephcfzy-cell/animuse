@@ -107,7 +107,7 @@ sources+=(Animuse/App/{ChatTaskStore,AppModel+ChatTasks}.swift StudioChatTests/T
 sources+=("$scratch/ChatMethods.swift" "$scratch/Recipe.swift"
   Animuse/App/AppModel+StudioHandoff.swift Animuse/Export/{LayerCompArchive,ProResSoundtrack}.swift
   Animuse/Export/{PSDSequence,PSDLayerVisibility}.swift StudioChatTests/PSDDelivery.swift
-  Animuse/Export/{FrameDelivery,FrameBitmap,FrameJPEG,StandaloneSVG}.swift
+  Animuse/Export/{FrameDelivery,FrameBitmap,FrameJPEG,StandaloneSVG,StereoDelivery,StereoMovie}.swift
   StudioChatTests/{Performance,AudioFixture,GaitFixture,InkScripts}.swift
   StudioChatTests/Editorial.swift StudioChatTests/Workspace.swift StudioChatTests/Dynamics.swift StudioChatTests/Bucket.swift StudioChatTests/Craft.swift StudioChatTests/ControllerHost.swift StudioChatTests/Suite.swift StudioChatTests/Director.swift StudioChatTests/Stage.swift)
 "${SWIFTC:-swiftc}" -DANIMUSE_CONTROLLER_HOST -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \

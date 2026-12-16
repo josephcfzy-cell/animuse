@@ -12,7 +12,7 @@ struct StandaloneSVG {
     private let mattePlan: CompositeMaskGraph.Plan
     private var sequence = 0
     private var stencilBytesRemaining = 64 * 1024 * 1024
-    private var matteMargin = 0
+    private var matteMargin = 0.0
 
     private var projectedCommandsRemaining = 240_000
     private var projectedFieldsRemaining = 8_192
@@ -70,11 +70,13 @@ struct StandaloneSVG {
     /// User-facing SVG stills and sequences retain their original canvas.
     static func documentData(_ p:Project, time:Double, projectedRasters:[UUID:ProjectedRaster],
                              rasterOverscan:Bool) throws -> (svg:Data,margin:Int,minimumSigma:Double?) {
-        try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:rasterOverscan,bitmapSize:nil)
+        let data = try documentData(p,time:time,projectedRasters:projectedRasters,rasterOverscan:rasterOverscan,bitmapSize:nil)
+        guard let margin = Int(exactly:data.margin) else { throw FrameDeliveryProblem.pixels }
+        return (data.svg,margin,data.minimumSigma)
     }
 
     static func documentData(_ p:Project,time:Double,projectedRasters:[UUID:ProjectedRaster],
-                             rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,margin:Int,minimumSigma:Double?) {
+                             rasterOverscan:Bool,bitmapSize:(Int,Int)?) throws -> (svg:Data,margin:Double,minimumSigma:Double?) {
         try Task.checkCancellation()
         guard time.isFinite, time >= 0, time < p.duration else { throw FrameDeliveryProblem.range }
         // Validate source/recipient scope before Pose can allocate instances.
@@ -138,22 +140,26 @@ struct StandaloneSVG {
             }
         }
         let layout = pose.depthPlanes.map { DepthPlanes.Stack(depth:$0,order:order,spans:spans) }
+        var matteScale = 1.0
         if mattePlan.usesGaussianMatte {
             guard let layout, let depth = pose.depthPlanes else { throw CompositeMaskGraph.Problem.depth }
-            matteMargin = try mattePlan.projectedMargin(depth:depth,layout:layout,
-                eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom))
-            if let (width,height) = bitmapSize, rasterOverscan {
-                let scale = min(Double(width)/p.canvasWidth,Double(height)/p.canvasHeight)
-                guard let margin = Int(exactly:ceil(Double(matteMargin)*scale))
-                else { throw FrameDeliveryProblem.pixels }
-                // SVG root size stays in scene coordinates; actual scratch
-                // textures belong to the smaller or larger output raster.
-                try mattePlan.checkSurface(width:width,height:height,margin:margin)
+            let width,height: Int
+            if let size = bitmapSize, rasterOverscan {
+                (width,height) = size
+                matteScale = min(Double(width)/p.canvasWidth,Double(height)/p.canvasHeight)
+                guard matteScale.isFinite, matteScale > 0 else { throw FrameDeliveryProblem.pixels }
             } else {
-                guard let width = Int(exactly:ceil(p.canvasWidth)), let height = Int(exactly:ceil(p.canvasHeight))
+                guard let w = Int(exactly:ceil(p.canvasWidth)), let h = Int(exactly:ceil(p.canvasHeight))
                 else { throw FrameDeliveryProblem.pixels }
-                try mattePlan.checkSurface(width:width,height:height,margin:matteMargin)
+                (width,height) = (w,h)
             }
+            // Clamp sigma and select allocation in actual raster pixels,
+            // especially when SD fit enlarges a small authored scene. The
+            // mask and filter attributes themselves still use scene units.
+            let physical = try mattePlan.projectedMargin(depth:depth,layout:layout,
+                eye:p.camera.multiplane?.stereo,pixelScale:max(0.01,pose.camera.zoom*matteScale))
+            matteMargin = Double(physical)/matteScale
+            try mattePlan.checkSurface(width:width,height:height,margin:physical)
         }
         for (i,id) in mattePlan.order.enumerated() { compositeIDs[id] = "matte" + String(i) }
         for id in mattePlan.order {
@@ -171,22 +177,23 @@ struct StandaloneSVG {
         var minimumSigma:Double?
         if let layout, let depth = pose.depthPlanes {
             for (index, part) in layout.sheets.enumerated() {
-                let band = depth.band(part,pixelScale:max(0.01,pose.camera.zoom))
+                let band = depth.band(part,pixelScale:max(0.01,pose.camera.zoom*matteScale))
                 guard band.sigma > 0, order[band.range].contains(where:pose.isVisible) else { continue }
+                let sigma = band.sigma/matteScale
                 if rasterOverscan && mattePlan.usesGaussianMatte {
-                    minimumSigma = min(minimumSigma ?? band.sigma,band.sigma)
+                    minimumSigma = min(minimumSigma ?? sigma,sigma)
                 }
                 let id = "plane\(index)"
-                let pad = band.padding
-                let bw = HTMExport.n(p.canvasWidth + Double(2*pad))
-                let bh = HTMExport.n(p.canvasHeight + Double(2*pad))
+                let pad = Double(band.padding)/matteScale
+                let bw = HTMExport.n(p.canvasWidth + 2*pad)
+                let bh = HTMExport.n(p.canvasHeight + 2*pad)
                 let effect: String
                 if let iris = band.iris {
-                    effect = HTMExport.irisPrimitives(id,iris.footprint(),sigma:band.sigma,sign:band.pupilSign)
+                    effect = HTMExport.irisPrimitives(id,iris.footprint(),sigma:sigma,sign:band.pupilSign)
                 } else {
-                    effect = "<feGaussianBlur stdDeviation=\"\(HTMExport.n(band.sigma))\"/>"
+                    effect = "<feGaussianBlur stdDeviation=\"\(HTMExport.n(sigma))\"/>"
                 }
-                definitions.append("<filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"-\(pad)\" y=\"-\(pad)\" width=\"\(bw)\" height=\"\(bh)\" color-interpolation-filters=\"sRGB\">\(effect)</filter>")
+                definitions.append("<filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(HTMExport.n(-pad))\" y=\"\(HTMExport.n(-pad))\" width=\"\(bw)\" height=\"\(bh)\" color-interpolation-filters=\"sRGB\">\(effect)</filter>")
                 open[band.range.lowerBound] = "<g filter=\"url(#\(id))\">"
                 close.insert(band.range.upperBound)
             }
@@ -209,10 +216,11 @@ struct StandaloneSVG {
         }
         let rootCanvas:String, viewBox:String
         if rasterOverscan && matteMargin > 0 {
-            let width = HTMExport.n(p.canvasWidth + Double(2 * matteMargin))
-            let height = HTMExport.n(p.canvasHeight + Double(2 * matteMargin))
+            let width = HTMExport.n(p.canvasWidth + 2 * matteMargin)
+            let height = HTMExport.n(p.canvasHeight + 2 * matteMargin)
             rootCanvas = "width=\"\(width)\" height=\"\(height)\""
-            viewBox = "-\(matteMargin) -\(matteMargin) \(width) \(height)"
+            let origin = HTMExport.n(-matteMargin)
+            viewBox = "\(origin) \(origin) \(width) \(height)"
         } else {
             rootCanvas = canvas
             viewBox = "0 0 \(viewport)"
@@ -320,7 +328,7 @@ struct StandaloneSVG {
         if !entries.isEmpty {
             guard entries.count <= MaskStencil.limit else { throw MaskStackEdit.Problem.settings }
             let project = pose.project
-            var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight, margin:matteMargin)
+            var writer = MaskSVG(id:id + "Mask", width:project.canvasWidth, height:project.canvasHeight, logicalMargin:matteMargin)
             for (j, entry) in entries.enumerated() {
                 let mid = entry.source
                 let name = id + "Stencil" + String(j)

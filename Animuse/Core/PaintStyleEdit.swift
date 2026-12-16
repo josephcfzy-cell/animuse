@@ -315,7 +315,19 @@ enum StyleBook {
             if !v.matches(shape,.fill) { shape.fillHex = color }
         }
         if channels.contains(.stroke), let color = v.stroke, !v.matches(shape,.stroke) { shape.strokeHex = color }
-        if channels.contains(.width), let width = v.width { shape.strokeWidth = width }
+        if channels.contains(.width), let width = v.width {
+            if style.mohoLineWidth == true, links.width == style.id, width != shape.strokeWidth,
+               var ink = shape.ink, !ink.stops.isEmpty {
+                let ratio = width / shape.strokeWidth
+                for j in ink.stops.indices {
+                    let next = ink.stops[j].width * ratio
+                    guard (0...512).contains(next) else { throw StyleProblem.fields }
+                    ink.stops[j].width = next
+                }
+                shape.ink = ink
+            }
+            shape.strokeWidth = width
+        }
         if channels.contains(.brush), let b = v.brush, b != StyleBrush(shape.ink) {
             shape.ink = b.applying(to:shape.ink)
         }

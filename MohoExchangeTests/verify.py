@@ -157,6 +157,8 @@ import action_proof
 action_proof.verify(work)
 import point_rig_proof
 point_rig_proof.verify(work)
+import style_proof
+style_proof.verify(work)
 
 with ZipFile(work / "PaperFlight.moho") as z:
     assert z.namelist() == [target] and z.testzip() is None
@@ -216,6 +218,7 @@ if os.getenv("MOHO_PIXELS") == "1":
     action_proof.pixels(work, render, Image)
     rail_proof.pixels(work,render,Image)
     point_rig_proof.pixels(work,render,Image)
+    style_proof.pixels(work,render)
     path = work / "PaperFlight.html"
     _, svg, data = render.extract(path)
     frames = dict(render.frames(path, svg, 960, 540, 1, [0, 48, 95]))

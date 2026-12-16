@@ -11,6 +11,7 @@ final class MohoReader {
     var unit: Double { project.canvasHeight / 2 }
     var first = 1, last = 1
     var styles = [String: Obj]()
+    var widthStyles = [UUID: SharedStyle]()
     var importedPaint = [String: PaintStyle]()
     var seen = Set<UUID>()
     var pathRequests = [UUID: Set<Int>]()
@@ -85,14 +86,28 @@ final class MohoReader {
             project.backgroundHex = try Self.color(color, divisor: 255)
             project.transparentBackground = HexColor.parse(project.backgroundHex).a == 0
         }
-        for style in doc["styles"] as? [Obj] ?? [] {
+        let styleRows = doc["styles"] as? [Obj] ?? []
+        let uuids = styleRows.compactMap { ($0["uuid"] as? String).flatMap(UUID.init(uuidString:)) }
+        let names = styleRows.compactMap { ($0["name"] as? String)?.lowercased() }
+        let idCounts = Dictionary(grouping:uuids,by:{ $0 }).mapValues(\.count)
+        let nameCounts = Dictionary(grouping:names,by:{ $0 }).mapValues(\.count)
+        for style in styleRows {
             if let key = style["name"] as? String, !key.isEmpty { styles[key] = style }
             if let id = style["uuid"] as? String { styles[id] = style }
+            if let width = Self.primaryWidthStyle(style,height:project.canvasHeight),
+               idCounts[width.id] == 1, nameCounts[width.name.lowercased()] == 1, widthStyles.count < 256 {
+                widthStyles[width.id] = width
+            }
         }
         if let channels = doc["animated_values"] as? Obj { try camera(channels) }
         try collectGuides(layers, depth: 0)
         for layer in layers { _ = try append(layer, parent: nil, rig: [], depth: 0) }
         try restorePathLinks()
+        let linkedWidths = Set(project.layers.flatMap { ($0.art?.shapes ?? []).compactMap { $0.styleLinks?.width } })
+        if !linkedWidths.isEmpty {
+            project.styleLibrary = widthStyles.values.filter { linkedWidths.contains($0.id) }.sorted { $0.name < $1.name }
+            notes.insert("UUID 继承的静态描边宽度保留为共享样式及本地压力。")
+        }
         guard !project.bones.isEmpty || project.layers.contains(where: { $0.art?.isEmpty == false }) else {
             throw Problem.empty
         }

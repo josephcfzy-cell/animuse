@@ -26,9 +26,9 @@ enum SVGHost {
         // scales. Rendering first into the final-size Cairo surface would
         // erase the contributions of off-canvas alpha to a blurred eye.
         let scale = min(Double(width)/project.canvasWidth,Double(height)/project.canvasHeight)
-        let gutter = Double(source.margin) * scale
+        let gutter = source.margin * scale
         guard (1...16_384).contains(width), (1...16_384).contains(height),
-              let margin = Int(exactly:ceil(gutter)), (0...8_192).contains(margin)
+              let margin = Int(exactly:ceil(gutter-1e-9)), (0...8_192).contains(margin)
         else { throw FrameDeliveryProblem.pixels }
         let paddedWidth = width + 2 * margin, paddedHeight = height + 2 * margin
         guard paddedWidth <= 16_384, paddedHeight <= 16_384, paddedWidth * paddedHeight <= 48 * 1024 * 1024

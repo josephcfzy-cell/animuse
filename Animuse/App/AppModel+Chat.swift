@@ -202,8 +202,35 @@ extension AppModel {
             return
         }
 
+        if StudioStereoRecipe.claims(stepInspection) {
+            // Refuse malformed, mixed or impossible requests before a model
+            // can substitute otherwise valid but unrequested export options.
+            guard let recipe = StudioStereoRecipe.literal(stepInspection) else {
+                answered = true
+                if inChat { assistantNote(StudioStereoRecipe.help) } else { showToast(StudioStereoRecipe.help,error:true) }
+                return
+            }
+            do {
+                let (_,plan) = try recipe.production(in:project)
+                if AnimationAgent.goal(text) == nil || localOnly {
+                    answered = true
+                    let reply: String
+                    if input.preview {
+                        reply = "立体 TIFF 预检：第 \(plan.range.lowerBound) 到 \(plan.range.upperBound-1) 帧，\(plan.images) 张。没有写入文件。"
+                    } else { reply = presentStudioHandoff(recipe.action,inChat:inChat) }
+                    if inChat { assistantNote(reply) } else { showToast(reply) }
+                    return
+                }
+            } catch {
+                answered = true
+                if inChat { assistantNote(error.localizedDescription) } else { showToast(error.localizedDescription,error:true) }
+                return
+            }
+        }
+
         let agentGoal = AnimationAgent.goal(text)
-        let agentFilm = agentGoal.map(StudioWorkspace.reservesRigRouter) == true ? nil : DirectorRequest.agentFilmBrief(text)
+        let agentFilm = agentGoal.map { StudioWorkspace.reservesRigRouter($0) || StudioStereoRecipe.claims($0) } == true
+            ? nil : DirectorRequest.agentFilmBrief(text)
         if let goal = agentGoal, agentFilm == nil {
             answered = true
             if FilmAgentStory.storyBody(goal) != nil {
@@ -211,7 +238,8 @@ extension AppModel {
                 if inChat { assistantNote(message) } else { showToast(message,error:true) }
                 return
             }
-            if let request = StudioDirectory.localRequest(goal) ?? StudioDirectory.handoff(goal)?.plan {
+            if !StudioStereoRecipe.claims(goal),
+               let request = StudioDirectory.localRequest(goal) ?? StudioDirectory.handoff(goal)?.plan {
                 let message = input.preview ? (request.actions.isEmpty ? request.reply : "已识别本机操作，预演不会打开面板或执行。") :
                     (request.actions.first.map { presentStudioHandoff($0,inChat:inChat) } ?? request.reply)
                 if inChat { assistantNote(message) } else { showToast(message) }

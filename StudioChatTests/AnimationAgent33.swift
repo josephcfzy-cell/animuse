@@ -22,7 +22,9 @@ private final class Agent33Transport: URLProtocol {
         var expectedGoal = Agent33Transport.goal
         var excluded = [String]()
         var face: FaceReadCase?
+        var reviewScript: [(String,Object)]?
         var steps: [String] {
+            if let reviewScript { return reviewScript.map { $0.0 } }
             switch face {
             case .correct: return ["inspect_project","describe_tool","apply_edit","inspect_track","finish_task"]
             case .unrelated: return ["inspect_project","describe_tool","apply_edit","inspect_master_timeline","finish_task","finish_task"]
@@ -118,6 +120,10 @@ private final class Agent33Transport: URLProtocol {
             }
             guard let output,let parsed = try JSONSerialization.jsonObject(with:Data(output.utf8)) as? Object
             else { throw Wrong.receipt }
+            if state.reviewScript != nil {
+                history.append(parsed)
+                continue
+            }
             if state.face == .unrelated && i == 4 {
                 guard parsed["ok"] as? Bool == false else { throw Wrong.receipt }
                 history.append(parsed)
@@ -142,7 +148,8 @@ private final class Agent33Transport: URLProtocol {
 
         let name = state.steps[step], id = "agent-fixture-\(step)"
         let args: Object
-        switch (state.face,step) {
+        if let script = state.reviewScript { args = script[step].1 }
+        else { switch (state.face,step) {
         case (.some,0): args = ["kind":"scene","page":1]
         case (.some,1): args = ["id":"face_key","page":1]
         case (.some,2):
@@ -159,7 +166,7 @@ private final class Agent33Transport: URLProtocol {
             args = ["action_json": ##"{"preset":"prop","shape":"star","text":"黄色星星","x":64,"y":48,"size":30,"color":"#FFDD11","hint":"static"}"##]
         case (nil,4): args = ["outcome":"complete","note":"已核实星星原生图层"]
         default: throw Wrong.history
-        }
+        } }
         let text = String(decoding:try JSONSerialization.data(withJSONObject:args),as:UTF8.self)
         let response: Object
         switch wire {
@@ -177,7 +184,168 @@ private final class Agent33Transport: URLProtocol {
     }
 }
 
+@MainActor private enum StereoDeliverySpy {
+    static var job:StereoDelivery?
+    static var requests = 0
+}
+
+extension AppModel {
+    /// Same native handoff as the app. Replace only the worker launch; the
+    /// test below writes the captured recipe with the actual archive writer.
+    func startStereoDelivery(_ job:StereoDelivery) throws -> UUID {
+        StereoDeliverySpy.job = job
+        StereoDeliverySpy.requests += 1
+        let token = UUID()
+        exportTask = token
+        return token
+    }
+}
+
 extension StudioChatTests {
+    @MainActor static func stereoDeliveryAgent() async throws {
+        typealias Object = Agent33Transport.Object
+        typealias Step = (String,Object)
+        let start = total, failed = failures.count
+        var scene = Project(name:"PrivateStereoSourceTitle")
+        scene.duration = 1
+        scene.canvasWidth = 64; scene.canvasHeight = 32
+        try scene.setFrameRate(numerator:60_000,denominator:1001)
+        try StereoEdit.set(baselineMM:83,convergenceM:9,layout:.topBottom,swapEyes:true).apply(to:&scene)
+        let literal = "导出立体 TIFF 双眼 工程 第2到4帧 透明 分通道"
+        guard let recipe = StudioStereoRecipe.literal(literal) else { check(false,"literal decode"); return }
+        check(StudioStereoRecipe.decode(recipe.review) == recipe && StudioStereoRecipe.decode(recipe.action) == recipe &&
+              !recipe.review.valid && recipe.review.recipe == nil,
+              "specialized immutable review cannot inadvertently use ordinary FrameDelivery")
+        let empty = AppModel()
+        await empty.sendChat("Agent："+literal)
+        check(empty.pendingStudioHandoff == nil && empty.lookupCount == 0 &&
+              empty.chatMessages.last?.text.contains("立体摄影机") == true,
+              "without saved camera, stop locally before Agent or export")
+        let local = AppModel(); local.project = scene
+        for bad in [literal+"/tmp/output",literal+"；打开文件",literal.replacingOccurrences(of:"2到4",with:"4到2"),
+                    literal.replacingOccurrences(of:"2到4",with:"2到999")] {
+            await local.sendChat("Agent："+bad)
+            check(local.pendingStudioHandoff == nil && local.lookupCount == 0,"malformed, qualified or out-of-range request is local refusal")
+        }
+        let offline = "导出立体 TIFF 棋盘 PAL隔行 第1到2帧 保留背景 合成"
+        await local.sendChat(offline)
+        if let panel = local.pendingStudioHandoff, case .frames(let request) = panel.kind,
+           let value = StudioStereoRecipe.decode(request), let (job,plan) = try? value.production(in:scene) {
+            check(job.settings.layout == .checker && job.standard == .palI && plan.range == 1..<3 &&
+                  plan.width == 720 && plan.height == 576 && !job.transparent && !job.channels && local.lookupCount == 0,
+                  "native local recipe uses independent PAL output frame clock and never contacts a model")
+            local.finishStudioHandoff(panel,confirm:false)
+        } else { check(false,"missing standalone PAL TIFF review") }
+
+        let sceneRead:Step = ("inspect_project",["kind":"scene","page":1])
+        let discovery:Step = ("find_capabilities",["query":StudioStereoRecipe.id,"page":1])
+        func propose(_ string:String) -> Step { ("request_stereo_tiff_review",["request":string]) }
+        let disallowed = [
+            literal.replacingOccurrences(of:"2到4",with:"2到5"),
+            literal.replacingOccurrences(of:"双眼",with:"并排"),
+            literal.replacingOccurrences(of:"工程",with:"NTSC"),
+            literal.replacingOccurrences(of:"透明",with:"保留背景"),
+            literal.replacingOccurrences(of:"分通道",with:"合成"),
+            literal+" 路径output.zip"
+        ]
+        var calls = [sceneRead,propose(literal),discovery]
+        calls += disallowed.map(propose)
+        calls += [("find_capabilities",["query":"output.mp4","page":1]),
+                  ("request_native_review",["id":"output.mp4"]),
+                  ("request_stereo_tiff_review",["request":literal,"confirm":true]),propose(literal)]
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = scene
+            vm.plannerKind = .cloud; vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+            vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:literal,excluded:["PrivateStereoSourceTitle"],reviewScript:calls)
+            StereoDeliverySpy.requests = 0; StereoDeliverySpy.job = nil
+            await vm.sendChat("Agent："+literal)
+            let trace = Agent33Transport.state?.results ?? []
+            check(Agent33Transport.state?.errors.isEmpty == true && Agent33Transport.state?.index == calls.count &&
+                  trace.filter { $0["ok"] as? Bool == false }.count == 9 &&
+                  (trace[2]["items"] as? [Object])?.first?["route"] as? String == "stereo_review",
+                  mode+" advertises dedicated review; denied undiscovered, changed recipe, redirect and self-confirm")
+            guard let handoff = vm.pendingStudioHandoff, case .frames(let approved) = handoff.kind else {
+                check(false,mode+" missing stereo confirmation"); continue
+            }
+            check(StudioStereoRecipe.decode(approved) == recipe && StereoDeliverySpy.requests == 0 &&
+                  vm.exportTask == nil && vm.project == scene && !vm.history.canUndo,
+                  mode+" actual typed Agent proposal is not a file write or project change")
+            if mode == "messages" { vm.revision += 1 }
+            vm.finishStudioHandoff(handoff,confirm:mode != "completions")
+            vm.finishStudioHandoff(handoff,confirm:true)
+            if mode != "responses" {
+                check(StereoDeliverySpy.requests == 0 && vm.exportTask == nil && vm.project == scene,
+                      mode+" cancelled or stale review and replay start no work")
+                continue
+            }
+            guard let job = StereoDeliverySpy.job else { check(false,"missing authorized production job"); continue }
+            check(StereoDeliverySpy.requests == 1 && vm.exportTask != nil && vm.project == scene &&
+                  !vm.history.canUndo && vm.exportRequests.isEmpty &&
+                  job.settings.baselineMM == 83 && job.settings.convergenceM == 9 && job.settings.swapEyes &&
+                  job.settings.layout == .pair && job.standard == .project && job.first == 2 && job.last == 4 &&
+                  job.transparent && job.channels && !job.includeAudio,
+                  "exact single approved export reuses saved calibration, never edits it or launches generic export")
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-stereo-"+UUID().uuidString,isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let aborted = folder.appendingPathComponent("cancelled.zip"), output = folder.appendingPathComponent("accepted.zip")
+            var readbacks = [(Double,Double)](), wholeFrames = 0
+            func render(_ eye:Project,_ time:Double,_ width:Int,_ height:Int) throws -> [UInt8] {
+                let sign = eye.camera.multiplane?.stereo?.offsetM ?? 0
+                readbacks.append((time,sign))
+                let pixel:[UInt8] = sign > 0 ? [0,0,90,128] : [100,0,0,128]
+                return (0..<width*height).flatMap { _ in pixel }
+            }
+            do {
+                _ = try job.write(scene,to:aborted,prepare:{ _ in },render:{ eye,time,w,h in
+                    if wholeFrames == 1 { throw CancellationError() }
+                    return try render(eye,time,w,h)
+                },progress:{ _ in wholeFrames += 1 })
+                check(false,"cancelled writer exposed a file")
+            } catch is CancellationError {
+                check(wholeFrames == 1 && (try? FileManager.default.contentsOfDirectory(atPath:folder.path)) == [],
+                      "cancelling native writer after one rendered frame removes all temporary and final files")
+            }
+            readbacks.removeAll()
+            let images = try job.write(scene,to:output,prepare:{ _ in },render:render,progress:{ _ in })
+            let leaves = try ZipReader.read(Data(contentsOf:output))
+            guard let info = leaves.first(where:{ $0.name == "stereo.json" }),
+                  let meta = try JSONSerialization.jsonObject(with:info.data) as? Object
+            else { check(false,"production manifest unreadable");continue }
+            check(images == 30 && leaves.count == 31 && meta["first"] as? Int == 2 && meta["last"] as? Int == 4 &&
+                  meta["fps"] as? [Int] == [60_000,1_001] && meta["swapEyes"] as? Bool == true &&
+                  meta["removeCanvas"] as? Bool == true && meta["channels"] as? Bool == true &&
+                  meta["baselineMM"] as? Double == 83 && meta["convergenceM"] as? Double == 9,
+                  "real native ZIP CRC and exact reviewed frames, optical metadata and fractional clock")
+            let expectedTimes = (2...4).flatMap { f in [scene.frameClock.seconds(f),scene.frameClock.seconds(f)] }
+            let expectedNames = (2...4).flatMap { frame in ["left","right"].flatMap { eye in
+                ["","R/","G/","B/","A/"].map { sub in String(format:"%@/%@frame_%08d.tiff",eye,sub,frame) }
+            }}
+            check(readbacks.map { $0.0 } == expectedTimes && readbacks.map { $0.1 > 0 } == [true,false,true,false,true,false] &&
+                  Set(leaves.filter { $0.name.hasSuffix(".tiff") }.map(\.name)) == Set(expectedNames),
+                  "writer samples exact two independent eye poses and delivers exactly the requested channels/frames")
+            let left = leaves.first { $0.name == "left/frame_00000002.tiff" }
+            let right = leaves.first { $0.name == "right/frame_00000002.tiff" }
+            let alpha = leaves.first { $0.name == "left/A/frame_00000002.tiff" }
+            check(left.map { Array($0.data.suffix(4)) } == [179,0,0,128] &&
+                  right.map { Array($0.data.suffix(4)) } == [0,0,199,128] &&
+                  alpha.map { Array($0.data.suffix(4)) } == [128,128,128,255],
+                  "distinct red/blue eye pixels and straight-alpha channel agree with arithmetic oracle")
+            if let path = ProcessInfo.processInfo.environment["ANIMUSE_WORKSPACE_EVIDENCE"] {
+                let destination = URL(fileURLWithPath:path,isDirectory:true)
+                try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
+                try Data(contentsOf:output).write(to:destination.appendingPathComponent("agent-stereo-review.zip"),options:.atomic)
+            }
+        }
+        Agent33Transport.state = nil; StereoDeliverySpy.job = nil
+        if failed == failures.count {
+            print("PASS reviewed stereo TIFF Agent: \(total-start) checks · three mock protocols · 30 real TIFFs/CRC · exact frames, two eyes and alpha · stale, cancel and replay.")
+        }
+    }
+
     @MainActor static func checkFaceKeys() throws {
         var p = Project()
         var eyes = DirectorStage.vector("小兔 · 眼神",[VectorShape(fillHex:"#102030",commands:Shapes.circle(center:Vec2(70,70),r:10))],1)

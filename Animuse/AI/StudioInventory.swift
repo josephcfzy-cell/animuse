@@ -47,16 +47,18 @@ enum StudioInventory {
 
     static func projectedMatteExposure(_ p:Project) -> [String:Any]? {
         guard let recipe = p.camera.exposure, recipe.active,
-              p.camera.multiplane?.enabled == true, p.camera.multiplane?.stereo == nil,
+              p.camera.multiplane?.enabled == true,
               let graph = try? CompositeMaskGraph.plan(p), graph.usesProjectedMattes else { return nil }
         let scan = recipe.readout ?? 0, profile = recipe.profile?.rawValue ?? "box"
         let mode = recipe.angle == 0 ? "grain_only" : scan == 0 ? "global_shutter" : "rolling_shutter"
+        let stereo = p.camera.multiplane?.stereo != nil
         return ["mode":mode, "recipe":graph.usesGaussianMatte
                     ? "sharp_projected_alpha_then_plane_gaussian_per_sample" : "sharp_projected_alpha_per_sample",
                 "sources":graph.order.count,"angle":recipe.angle,"samples":recipe.angle > 0 ? recipe.samples : 1,
                 "phase":recipe.phase,"readout_frames":scan,"transmission":profile,
                 "grain":recipe.grain,"seed":recipe.seed,"held_local_layers":FilmExposure.heldIDs(in:p).count,
-                "scope":"configured_mono_raster_not_rendered"]
+                "scope":stereo ? "configured_per_eye_raster_not_rendered" : "configured_mono_raster_not_rendered",
+                "eye_mode":stereo ? "independent_left_right" : "center"]
     }
 
     static func camera(_ p: Project) -> [String] {
@@ -68,7 +70,9 @@ enum StudioInventory {
             let optics = matte["recipe"] as? String == "sharp_projected_alpha_then_plane_gaussian_per_sample"
                 ? "，再对接收平面做高斯景深" : ""
             let sampling = matte["mode"] as? String == "grain_only" ? "单张画面重建" : "每个快门子帧重建"
-            result.append("单眼离屏输出：\(sampling)清晰组合成蒙版后裁切\(optics)；可在快门预览核对，不代表已渲染。")
+            let eyes = matte["eye_mode"] as? String == "independent_left_right"
+                ? "双眼分别计算曝光，之后才合并输出" : "单眼离屏输出"
+            result.append(eyes + "：\(sampling)清晰组合成蒙版后裁切\(optics)；可在快门或立体预览核对，不代表已渲染。")
         }
         let held = p.layers.filter { $0.holdLocalShutter == true }
         if !held.isEmpty {

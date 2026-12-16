@@ -24,3 +24,13 @@ python3 ProjectedMatteTests/stereo_gaussian_pixels.py "$out" "$out/animuse-stere
 - Python 依据每块图稿自己的深度与眼距推导视差，独立积分矩形和斜轴梯形的 Gaussian 面积；读回全部 13 帧的左右眼 TIFF、并排 MOV，并检查七种 TIFF 布局、独立 Alpha 通道、交换眼序、零眼距、半幅、四分之三画幅和删除画外来源的反例。双眼光栅化时为滤镜扩展最外层视口，最后裁切。小半径在参考光栅内存允许时最多用 4 倍线性采样，再平均预乘颜色，不影响用户 SVG 的原始画幅。
 - Apple 验收 `testPerEyeGaussianMatteRetainsExteriorAndFocusInMetal` 交替读取左右眼、改变焦点再回跳，独立检查画面外贡献与内侧蒙版视差。Linux 复验只覆盖原生 Swift 控制器、CPU 公式与 librsvg/Cairo 参考光栅，不能替代 iOS Metal/MPS 实机，也不说明所有 Moho 功能已对齐。
 - 摄影光圈、快门、智能骨骼驱动的虚化、文字/粒子组合来源、像素外扩、真网格、分层 PSD 等边界不变。网页拒绝 Gaussian 组合，不用清晰图冒充结果；可用受支持的纯矢量 SVG，或原生单眼或立体输出。
+
+## 双眼、高斯与快门的组合复测
+
+```bash
+ANIMUSE_STEREO_TEMPORAL_EVIDENCE="$PWD/temporal-eyes" bash ProjectedMatteTests/run.sh
+STEREO_OPTIMIZATION=-Onone bash Tools/StereoRender/build.sh "$PWD/animuse-stereo"
+python3 ProjectedMatteTests/stereo_temporal_pixels.py "$PWD/temporal-eyes" "$PWD/animuse-stereo" "$PWD/temporal-pixel-readback"
+```
+
+核心控制器用只接受单眼原始画面的假光栅回调记录**实际导出器**调用的时间和眼位。覆盖原工程帧率、PAL / NTSC 逐行及隔行，验证跨切镜限制、第一眼缓冲保留、失败清理、独立扩边和 UHD 单眼预检。Python 通过实际 CLI 解码 TIFF、MOV，用闭式高斯矩形积分（偏航使用梯形截面数值积分）及独立时间积分核对，不用 `Pose` 或 Metal 的像素当答案。可用 `ANIMUSE_STEREO_MATTE_AGENT` 运行 StudioChat 测试生成真实对话和 Agent 保存的封包目录，作为 Python 的可选第四个参数。注册的 `testStereoGaussianMatteShutterKeepsIndependentEyeAndTime` 仍须在 Apple Metal 上另行运行。

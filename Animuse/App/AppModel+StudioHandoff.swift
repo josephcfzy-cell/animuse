@@ -1,5 +1,16 @@
 import Foundation
 
+extension StudioStereoRecipe {
+    func production(in project:Project) throws -> (StereoDelivery,StereoDelivery.Plan) {
+        guard let lens = project.camera.multiplane, lens.enabled, var settings = lens.stereo,
+              let standard = StereoStandard(rawValue:standard) else { throw StereoSettings.Problem.unavailable }
+        settings.layout = layout
+        let job = StereoDelivery(settings:settings,standard:standard,first:first,last:last,
+                                 channels:channels,transparent:transparent)
+        return (job,try job.plan(project))
+    }
+}
+
 /// Separate from StudioReview: inspecting an inventory and planning an image
 /// sequence must never add an undo item or write a file on model response.
 struct StudioHandoff: Identifiable {
@@ -34,6 +45,10 @@ struct StudioHandoff: Identifiable {
     }
 
     static func resolve(_ action: ActionSpec, project: Project, playhead: Double = 0) throws -> Kind {
+        if let recipe = StudioStereoRecipe.decode(action) {
+            _ = try recipe.production(in:project)
+            return .frames(recipe.review)
+        }
         if action == StudioDirectory.reviewedMP4 {
             if let mix = project.audioArrangement, !mix.isPublished(in:project) {
                 throw ExportError.setupFailed("混音尚未发布或已过期，请先发布混音。")
@@ -215,7 +230,12 @@ extension AppModel {
             case .picture: return "请确认要检查的帧和切点。画面留在本机，尚未渲染。"
             case .pictureNotes(let draft): return "请核对 \(draft.additions.count) 个复核位置。确认前不修改时间轴。"
             case .inspection: return "已打开本机只读检查。"
-            case .frames(let request): return request.explanation
+            case .frames(let request):
+                if let recipe = StudioStereoRecipe.decode(request) {
+                    let (_,plan) = try recipe.production(in:project)
+                    return "请核对立体 TIFF：第 \(recipe.first) 到 \(recipe.last) 帧，共 \(plan.images) 张。确认后只写入本机。"
+                }
+                return request.explanation
             case .tool(let tool): return "请确认打开「" + tool.title + "」。" + tool.explanation
             case .web: return "请核对工程帧率、逐帧范围与声音，确认后才在本机写出网页。"
             case .proResMovie: return "请核对 ProRes 4444 的透明通道和音频设置，确认后只写入本机。"
@@ -301,7 +321,17 @@ extension AppModel {
         case .studioRun(let run):
             if run.didStartQueue && run.queue.isRunning { resume = false }
             if confirm { note("请在来源核对页执行；没有启动其他任务。",error:true) }
-        case .renderPlan, .picture, .inspection, .tool, .frames: break
+        case .renderPlan, .picture, .inspection, .tool: break
+        case .frames(let request):
+            guard let recipe = StudioStereoRecipe.decode(request) else { return }
+            guard confirm else { note("已取消，没有导出立体 TIFF。"); return }
+            guard selectedFile == nil, !renderQueue.isRunning, exportTask == nil, !isRecording, !filmInstallationInProgress
+            else { note("导出状态已变化，请重新发起。",error:true); return }
+            do {
+                let (job,plan) = try recipe.production(in:project)
+                _ = try startStereoDelivery(job)
+                note("正在导出 \(plan.images) 张立体 TIFF。完成后可在本机保存或分享。")
+            } catch { note(error.localizedDescription,error:true) }
         case .pictureNotes(let draft):
             guard confirm else { note("已取消，没有写入标记。"); return }
             guard selectedFile == nil else { note("复核标记不接受文件。",error:true); return }

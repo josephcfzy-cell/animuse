@@ -74,7 +74,12 @@ import Foundation
         var withShutter = project
         withShutter.camera.multiplane?.enabled = false
         try FilmExposure(angle:90,samples:4,grain:0,seed:0,phase:0).apply(to:&withShutter)
-        for original in [photographic,withShutter] {
+        let moving = try stereo.snapshot(withShutter)
+        let movingJob = try stereo.plan(moving)
+        precondition(moving.camera.exposure == withShutter.camera.exposure && movingJob.images == 4)
+        var withPhotoAndShutter = photographic
+        withPhotoAndShutter.camera.exposure = withShutter.camera.exposure
+        for original in [photographic,withPhotoAndShutter] {
             try ProjectFile.validate(original)
             var draft = original
             do {
@@ -95,6 +100,6 @@ import Foundation
             } catch CompositeMaskGraph.Problem.depth {}
             precondition(!FileManager.default.fileExists(atPath:output.path))
         }
-        print("PASS projected interchange: both eye graphs, center-only persistence, Gaussian preflight, atomic refusal for oversized atlases, photographic defocus and shutter; PSD and GLB/FBX art remain refused, guide rigs retained")
+        print("PASS projected interchange: both eye graphs, center-only persistence, Gaussian preflight, atomic refusal for oversized atlases, photographic defocus even with shutter; temporal stereo accepted; PSD and GLB/FBX art remain refused, guide rigs retained")
     }
 }

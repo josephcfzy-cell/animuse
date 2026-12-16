@@ -86,7 +86,7 @@ struct StereoDelivery {
         try settings.validate()
         // Stereo creates a depth lens for both eyes even in a flat source.
         // Run the same camera admission before reserving or opening a file.
-        if !CompositeMaskGraph.sources(in:project.layers).isEmpty { _ = try snapshot(project) }
+        let scoped = CompositeMaskGraph.sources(in:project.layers).isEmpty ? nil : try snapshot(project)
         if includeAudio {
             guard output == .mov, project.audio != nil else { throw Problem.soundtrack }
             if let mix = project.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:project) {
@@ -116,6 +116,13 @@ struct StereoDelivery {
         let width = settings.layout == .sideBySide ? 2*w : w
         let height = settings.layout == .topBottom ? 2*h : h
         guard width <= 16_384, height <= 16_384, width * height <= 9_437_184 else { throw Problem.pixels }
+        if let scoped, scoped.camera.exposure?.active == true {
+            // Retain the delivered first eye while integrating the second.
+            // With field weave, the current eye's first field also lives
+            // until its half-frame partner has been independently sampled.
+            try FilmExposure.checkRenderSurface(in:scoped,width:iw,height:ih,
+                retainedEyeBytes:4*w*h*(standard.interlaced ? 2 : 1))
+        }
         let images = count * (settings.layout == .pair ? 2 : 1) * (channels ? 5 : 1)
         if output == .mov {
             guard settings.layout != .pair, !transparent, !channels else { throw Problem.layout }
@@ -157,11 +164,19 @@ struct StereoDelivery {
         return result
     }
 
-    private func eye(_ p: Project, frame: Int, plan: Plan, render: Render) throws -> [UInt8] {
+    private func eye(_ p:Project,frame:Int,plan:Plan,temporalMatte:Bool,render:Render) throws -> [UInt8] {
         func sample(_ half: Bool) throws -> [UInt8] {
             try Task.checkCancellation()
             let t = min(p.duration.nextDown, plan.seconds(frame, half: half))
-            return try raster(render(p, t, plan.inputWidth, plan.inputHeight), plan)
+            let w = plan.inputWidth, h = plan.inputHeight
+            if temporalMatte {
+                // The delivery owns this integration: even a raw-only renderer
+                // must receive one correctly registered eye for every ray.
+                // Keep the clean snapshot's eye and held frame time. Native
+                // and reference callbacks do not integrate a second time.
+                return try raster(FilmExposureRenderer.render(project:p,time:t,width:w,height:h,sample:render),plan)
+            }
+            return try raster(render(p,t,w,h),plan)
         }
         var pixels = try sample(false)
         if standard.interlaced {
@@ -249,6 +264,8 @@ struct StereoDelivery {
         let p = try snapshot(project)
         try ProjectFile.validate(p)
         let l = try p.stereoView(.left), r = try p.stereoView(.right)
+        let temporalMatte = p.camera.exposure?.active == true &&
+            !CompositeMaskGraph.sources(in:p.layers).isEmpty
         // Before preparing Metal, opening the soundtrack or creating a
         // temporary output, validate the first actual eye pair. Later focus
         // and camera keys are checked again in the renderer before allocation.
@@ -281,7 +298,7 @@ struct StereoDelivery {
         calendar.timeZone = .current
         let fixed = calendar.date(from: DateComponents(year: 1980, month: 1, day: 1)) ?? Date()
         if let zip {
-            let manifest: [String: Any] = [
+            var manifest: [String: Any] = [
                 "version":1, "standard":standard.rawValue, "fieldOrder":standard.fieldOrder,
                 "layout":settings.layout.rawValue, "baselineMM":settings.baselineMM,
                 "convergenceM":settings.convergenceM, "swapEyes":settings.swapEyes,
@@ -289,6 +306,11 @@ struct StereoDelivery {
                 "fps":[plan.numerator,plan.denominator], "first":plan.range.lowerBound, "last":plan.range.upperBound-1,
                 "images":plan.images, "channels":channels, "alpha":"straight", "removeCanvas":transparent
             ]
+            if temporalMatte, let exposure = p.camera.exposure {
+                manifest["exposure"] = ["recipe":try JSONSerialization.jsonObject(with:JSONEncoder().encode(exposure)),
+                                        "space":"per_eye_before_standard_fit_and_layout",
+                                        "sourceFrameRate":[p.frameClock.numerator,p.frameClock.denominator]]
+            }
             try zip.add(name: "stereo.json", data: JSONSerialization.data(withJSONObject: manifest,
                           options: [.prettyPrinted, .sortedKeys]), date: fixed)
         }
@@ -319,8 +341,8 @@ struct StereoDelivery {
             }
         }
         for frame in plan.range {
-            let a = try eye(l, frame: frame, plan: plan, render: render)
-            let b = try eye(r, frame: frame, plan: plan, render: render)
+            let a = try eye(l,frame:frame,plan:plan,temporalMatte:temporalMatte,render:render)
+            let b = try eye(r,frame:frame,plan:plan,temporalMatte:temporalMatte,render:render)
             if settings.layout == .pair {
                 try publish(a, frame, "left"); try publish(b, frame, "right")
             } else {

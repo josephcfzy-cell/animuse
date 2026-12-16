@@ -352,9 +352,11 @@ try railChecks()
 try overlayChecks()
 try physicsExchangeChecks()
 try pointRigChecks()
+try sharedLineWidthLegacyChecks()
 if let path = ProcessInfo.processInfo.environment["MOHO_COURSE_FIXTURES"] {
     try officialCourseChecks(URL(fileURLWithPath:path))
     try pointRigCourseChecks(URL(fileURLWithPath:path))
+    try sharedCourseWidthChecks(URL(fileURLWithPath:path))
 }
 if let path = ProcessInfo.processInfo.environment["MOHO_FIXTURES"] {
     try overlayPublic(URL(fileURLWithPath:path),names:["ball.moho","rocket.moho","skeleton.moho","hand puppet.moho","virus.moho","Check-Line.mohoproj","SlickObjectTransition.mohoproj"])

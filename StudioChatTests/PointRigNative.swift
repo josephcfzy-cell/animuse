@@ -10,6 +10,7 @@ extension StudioChatTests {
         let course = URL(fileURLWithPath:env["MOHO_COURSE_FIXTURES"]!,isDirectory:true)
         let scratch = URL(fileURLWithPath:env["TMPDIR"]!,isDirectory:true)
         try await mohoOrderAndEnd(course:course,scratch:scratch)
+        try await inheritedWidthInChat(course:course,scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
@@ -84,6 +85,46 @@ extension StudioChatTests {
                 print("PASS W06 AI→native \(name): sendChat → review → commit → undo/redo → pack → original overlay → .moho reopen; 2 parents + Flexi, no model file access")
             }
         }
+    }
+
+    @MainActor private static func inheritedWidthInChat(course:URL,scratch:URL) async throws {
+        let count = failures.count
+        let source = course.appendingPathComponent("Kusi.moho")
+        let bytes = try MohoExchange.readSource(source)
+        let original = try MohoExchange.load(source).project
+        guard let style = original.sharedStyles.first, style.name == "Line1" else {
+            check(false,"W06 missing imported UUID style"); return
+        }
+        let vm = AppModel()
+        vm.project = original
+        vm.plannerKind = .cloud
+        let prompt = "更新共享样式 Line1 线宽:6.75"
+        await vm.sendChat(prompt)
+        guard let first = vm.pendingStudioReview else { check(false,"W06 style review missing"); return }
+        check(first.plan.actions.map(\.preset) == ["style_update"] && vm.project == original &&
+              !vm.history.canUndo && vm.lookupCount == 0,"W06 style request stages only")
+        vm.finishStudioReview(first,apply:false)
+        check(vm.project == original && !vm.history.canUndo && vm.exportRequests.isEmpty,"W06 style cancel is atomic")
+        await vm.sendChat(prompt)
+        guard let second = vm.pendingStudioReview else { check(false,"W06 style re-review missing"); return }
+        vm.finishStudioReview(second,apply:true)
+        let changed = vm.project
+        check(changed.sharedStyles.first?.values.width == 6.75 && StyleBook.counts(in:changed)[style.id] == 48 &&
+              vm.history.undoStack.count == 1 && vm.lastStudioReceipt?.tools == ["style_update"] &&
+              vm.lookupCount == 0 && vm.exportRequests.isEmpty && vm.imported.isEmpty,
+              "W06 one scoped shared width update, without file access")
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,"W06 shared width single-step undo")
+        let pack = scratch.appendingPathComponent("Private-Line1-Chat.animuse-pack")
+        try ProjectPack.save(changed,audioURL:nil,to:pack)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        check(reopened == changed,"W06 style pack roundtrip")
+        let output = try MohoOverlay.preview(reopened,original:source)
+        check(output.receipt.changedValues == 1 && output.output.preview.project.sharedStyles.first?.values.width == 6.75,
+              "W06 confirmed line width handoff changes only a native scalar")
+        let retained = try MohoExchange.readSource(source)
+        check(bytes == retained,"W06 original remains read-only")
+        if failures.count == count { print("PASS W06 style_update chat → review → cancel/commit → undo → native pack → original scalar overlay (48 linked outlines)") }
     }
 
     /// Keep the existing exact command grammars. The model stages project

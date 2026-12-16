@@ -56,6 +56,7 @@ extension StudioChatTests {
         try await sharpStereoMatte()
         try await monoGaussianMatte()
         try await monoTemporalMatte()
+        try await stereoTemporalMatte()
         try await textMatteAgent()
         try await particleMatte42()
         try await curveParticleMatte420()
@@ -1102,9 +1103,9 @@ extension StudioChatTests {
             check(detail.contains("各眼先用清晰蒙版裁切") && detail.contains("高斯模糊"),"human stereo readback explains the actual recipe")
             vm.finishStudioHandoff(handoff,confirm:false)
         } else { check(false,"no stereo readback") }
-        await vm.sendChat("摄影快门 90度 采样4 颗粒0")
+        await vm.sendChat("物理景深 焦距50 光圈4 感光面36")
         check(vm.pendingStudioReview == nil && vm.project == both && vm.history.undoStack.count == 2 &&
-              vm.chatMessages.last?.text.contains("请关闭快门") == true,"stereo blur refuses shutter without erasing settings")
+              vm.chatMessages.last?.text.contains("摄影景深") == true,"stereo blur still refuses physical optics atomically")
         vm.undo(); vm2.undo()
         check(vm.project == authored && vm2.project == stereo,"undo restores either original recipe exactly")
         var unsupported = authored

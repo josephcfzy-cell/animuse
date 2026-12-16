@@ -136,21 +136,25 @@ private struct StudioHandoffSheet: View {
                     sequence(o, passes: passes).navigationTitle(o.format == .mp4 ? "确认 MP4 导出" : o.format.isAnimated ? "确认动图导出" :
                         (o.format == .psd ? "确认分层 PSD" : (o.singlePNG ? "确认单帧 PNG" : "确认序列导出")))
                 case .frames(let request):
-                    VStack(alignment: .leading, spacing: 18) {
+                    if let recipe = StudioStereoRecipe.decode(request) {
+                        stereoReview(recipe)
+                    } else {
+                      VStack(alignment: .leading, spacing: 18) {
                         Text(request.explanation)
                         if !valid { Text("工程已更改，请取消后重新发送。").foregroundStyle(.red) }
                         Button("打开输出设置") { if valid { opened = true } }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("studioTool.open.frames")
                             .disabled(!valid || vm.renderQueue.isRunning || vm.exportTask != nil)
-                    }
-                    .padding()
-                    .navigationTitle("确认图像范围")
-                    .sheet(isPresented: $opened, onDismiss: {
-                        vm.finishStudioHandoff(handoff, confirm: false)
-                    }) {
-                        FrameDeliverySheet(request: request, source: handoff)
-                            .environmentObject(vm)
+                      }
+                      .padding()
+                      .navigationTitle("确认图像范围")
+                      .sheet(isPresented: $opened, onDismiss: {
+                          vm.finishStudioHandoff(handoff, confirm: false)
+                      }) {
+                          FrameDeliverySheet(request: request, source: handoff)
+                              .environmentObject(vm)
+                      }
                     }
                 case .tool(let tool):
                     VStack(alignment: .leading, spacing: 18) {
@@ -208,6 +212,28 @@ private struct StudioHandoffSheet: View {
                     vm.finishStudioHandoff(handoff, confirm: true, selectedFile: url)
                 }
             } else { readError = true }
+        }
+    }
+
+    @ViewBuilder private func stereoReview(_ recipe:StudioStereoRecipe) -> some View {
+        if valid, let (job,plan) = try? recipe.production(in:vm.project) {
+            VStack(alignment:.leading,spacing:16) {
+                Text("立体 TIFF · ZIP · \(job.settings.layout.title)").font(.title2)
+                Text("\(job.standard.title) · \(plan.numerator)/\(plan.denominator) fps · \(plan.width) × \(plan.height)")
+                Text("第 \(recipe.first) 到 \(recipe.last) 帧（含末帧） · \(plan.images) 张")
+                    .accessibilityIdentifier("studioStereo.range")
+                Text(job.transparent ? "透明底 · 直通 Alpha" : "保留工程背景 · 直通 Alpha")
+                Text(job.channels ? "合成图及 R/G/B/A 分通道" : "合成图，不另拆通道")
+                Text("眼距 \(job.settings.baselineMM) mm · 会聚 \(job.settings.convergenceM) m · " +
+                     (job.settings.swapEyes ? "左右眼已交换" : "左右眼顺序不变"))
+                Text("无声。确认后才在本机生成 ZIP；不修改工程或自动分享。").font(.caption)
+                Button("确认导出立体 TIFF") { vm.finishStudioHandoff(handoff,confirm:true) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("studioStereo.confirm")
+                    .disabled(vm.renderQueue.isRunning || vm.exportTask != nil || vm.isRecording || vm.filmInstallationInProgress)
+            }.padding().navigationTitle("确认立体通道包")
+        } else {
+            Text("工程或立体摄影机已变化，请取消后重新发送。").padding()
         }
     }
 

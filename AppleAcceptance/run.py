@@ -87,6 +87,7 @@ EXTRA = (
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testSharpMatteOverscanAffectsReceiverGaussianOnly",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testPerEyeGaussianMatteRetainsExteriorAndFocusInMetal",
     "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testMonoGaussianShutterRebuildsMatteAtEachRay",
+    "AnimuseNativeTests/ProjectedMatteAcceptanceTests/testStereoGaussianMatteShutterKeepsIndependentEyeAndTime",
     "AnimuseNativeTests/ParticleMatteAcceptanceTests/testParticleSourcesAndReceiversCompositeOnceInMetal",
     "AnimuseNativeTests/GroupCompositeAcceptanceTests/testCrossPlaneIsolationOcclusionAndRackInMetal",
     "AnimuseNativeTests/NestedReferencesAcceptanceTests/testNestedRefreshRoundTripAndPixels",

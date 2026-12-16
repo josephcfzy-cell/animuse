@@ -292,8 +292,15 @@ struct SharedStyle: Codable, Hashable, Identifiable {
     /// Bounded ancestry lets another project advance several edits at once,
     /// while refusing divergent histories. It is not a file location or ACL.
     var history: [UUID]
+    /// Source projects express their point pressure relative to this width.
+    /// An ordinary shared style still leaves locally authored pressures alone.
+    var mohoLineWidth: Bool?
     init(name: String, values: StyleValues) {
         id = UUID(); self.name = name; self.values = values; revision = UUID(); history = []
+    }
+    init(mohoWidth id:UUID, name:String, width:Double) {
+        self.id = id; self.name = name; values = StyleValues(width:width)
+        revision = id; history = []; mohoLineWidth = true
     }
     mutating func revise() {
         history = Array((history + [revision]).suffix(32))

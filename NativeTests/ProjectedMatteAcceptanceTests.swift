@@ -344,7 +344,7 @@ enum TemporalGaussianMatteFixture {
             var layer = plate
             if c > 0 { layer.id = UUID() }
             layer.order += c
-            layer.name = "曝光接收层 (c + 1)"
+            layer.name = "曝光接收层 " + String(c + 1)
             layer.art?.shapes[0].fillHex = colorHex[c]
             layer.anim.opacity = Track(defaultValue:c == 0 ? 0.8 : 0,isDiscrete:true)
             layer.anim.opacity.setKey(time:4.25/p.frameRate,value:c == 1 ? 0.8 : 0)
@@ -433,6 +433,63 @@ extension ProjectedMatteAcceptanceTests {
             XCTAssertNotEqual(crisp,exposed)
             let preview = await ReviewPainter().image(p,at:t)
             XCTAssertNotNil(preview,"the native review path can sample the authored recipe")
+        }
+    }
+}
+#endif
+
+enum StereoTemporalMatteFixture {
+    static let baseline = 380.0, convergence = 9.0
+    static let request = "立体相机 基线380 会聚9 独立 正常；" + TemporalGaussianMatteFixture.request
+    static let cameraJSON = #"{"preset":"stereo_set","target":"camera","from":380,"to":9,"shape":"pair","hint":"normal"}"#
+    static let shutterJSON = #"{"preset":"shutter_set","target":"camera","rotate":360,"from":12,"value":0,"to":23,"x":-0.375,"hint":"triangle"}"#
+    static let holdJSON = #"{"preset":"shutter_set","target":"画面外的深度蒙版","shape":"layer","value":0}"#
+
+    static func make(pinhole:Bool,oblique:Bool = false) throws -> (Project,UUID) {
+        let fixture = try TemporalGaussianMatteFixture.make(pinhole:pinhole || oblique)
+        var p = fixture.project
+        if oblique { p.camera.multiplane?.camera3D?.yaw.defaultValue = -6 }
+        return (p,fixture.hold)
+    }
+
+    static func author(pinhole:Bool,oblique:Bool = false) throws -> Project {
+        var (p,hold) = try make(pinhole:pinhole,oblique:oblique)
+        try StereoEdit.set(baselineMM:baseline,convergenceM:convergence,layout:.pair,swapEyes:false).apply(to:&p)
+        try TemporalGaussianMatteFixture.reference.apply(to:&p)
+        try FilmExposure.setHeld([hold],in:&p)
+        return p
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testStereoGaussianMatteShutterKeepsIndependentEyeAndTime() throws {
+        let w = GaussianMatteFixture.width,h = GaussianMatteFixture.height
+        for pinhole in [false,true] {
+            let p = try StereoTemporalMatteFixture.author(pinhole:pinhole,oblique:pinhole)
+            let renderer = try XCTUnwrap(Renderer.make())
+            renderer.prepare(project:p,streamingShotAssets:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+            let left = try reopened.stereoView(.left), right = try reopened.stereoView(.right)
+            for frame in [0,4,7,10,0] {
+                let time = p.frameClock.seconds(frame)
+                let a = try renderer.renderStereoBGRA(project:left,time:time,width:w,height:h)
+                let b = try renderer.renderStereoBGRA(project:right,time:time,width:w,height:h)
+                XCTAssertNotEqual(a,b,"an eye must not reuse the other eye's temporally accumulated atlas")
+                XCTAssertEqual(try renderer.renderStereoBGRA(project:left,time:time,width:w,height:h),a)
+                if frame == 0 {
+                    XCTAssertGreaterThan(a[4*(64*w+1)+3],8,"subframe Gaussian preserves near-crop contribution")
+                }
+                if frame == TemporalGaussianMatteFixture.cut {
+                    var instant = left; instant.camera.exposure = nil
+                    XCTAssertEqual(try renderer.renderStereoBGRA(project:instant,time:time,width:w,height:h),a,
+                                   "negative-phase shutter fully held at a hard cut cannot flash the previous eye/frame")
+                }
+                if frame == 4 {
+                    var instant = left; instant.camera.exposure = nil
+                    XCTAssertNotEqual(try renderer.renderStereoBGRA(project:instant,time:time,width:w,height:h),a)
+                }
+            }
         }
     }
 }

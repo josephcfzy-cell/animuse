@@ -29,11 +29,17 @@ extension MohoReader {
         }
         let fill = shape["has_fill"] as? Bool == true
         let line = shape["has_outline"] as? Bool == true
+        let inheritedWidth = Self.primaryWidthOwner(shape).flatMap { widthStyles[$0] }
         let width = resolved("define_line_width")["line_width"] as? Double ?? 0.002
         guard (0...2).contains(width) else { throw Problem.malformed }
         let f = fill ? try paint("define_fill_color", "fill_color", fallback: "#FFFFFF") : "#00000000"
         let stroke = line ? try paint("define_line_col", "line_color", fallback: "#000000") : nil
-        var result = VectorShape(fillHex: f, strokeHex: stroke, strokeWidth: line ? project.canvasHeight * width : 0, commands: [])
+        var result = VectorShape(fillHex: f, strokeHex: stroke,
+                                 strokeWidth: line ? inheritedWidth?.values.width ?? project.canvasHeight * width : 0,
+                                 commands: [])
+        if let inheritedWidth {
+            result.styleLinks = StyleLinks(width:inheritedWidth.id)
+        }
         if fill {
             let source = resolved("define_fill_color")
             let name = (source["name"] as? String).flatMap { try? PaintStyle.checkedName($0) }
@@ -336,6 +342,13 @@ extension MohoReader {
         }
         for i in paths.indices {
             paths[i].shape.ink = try stroke(paths[i],specs:specs,anchors:anchors)
+            if paths[i].shape.styleLinks?.width != nil,
+               paths[i].shape.ink?.stops.contains(where:{ $0.width == 512 }) == true {
+                // Cannot recover ratios once an imported pressure is clipped.
+                // Keep the sampled appearance but don't claim an editable link.
+                paths[i].shape.makeLocal(.width)
+                notes.insert("共享线宽含达到上限的局部压力，只保留导入外观。")
+            }
         }
         if paths.isEmpty {
             if !points.isEmpty { notes.insert("未上色且没有描边的辅助曲线不作为画面形状导入。") }

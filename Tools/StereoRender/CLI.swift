@@ -24,6 +24,8 @@ struct CLIProblem: LocalizedError {
         --transparent          remove canvas and gradient (TIFF)
     Uses saved stereo settings unless overridden. Closed local input, no scripts,
     network or overwrites. SVG/Cairo reference raster (not 3D Metal). Silent movies.
+    For supported deep mattes, saved shutter is integrated independently inside
+    each eye, before standard fit, field weaving, and layout.
     """
 
     static func run(_ args: [String]) throws {

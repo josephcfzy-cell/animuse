@@ -136,7 +136,9 @@ for pinhole in [false,true] {
     try reject(photographic,"photographic optics are not the legacy Gaussian")
     var shutter = stereoGaussian
     shutter.camera.exposure = FilmExposure(angle:90,samples:4,grain:0,seed:0,phase:0)
-    try reject(shutter,"shutter cannot strip temporal samples and masquerade as Gaussian")
+    let temporalGraph = try CompositeMaskGraph.plan(shutter)
+    prove(temporalGraph.usesGaussianMatte && temporalGraph.order == graph.order,
+          "supported stereo shutter preserves the optical graph")
     var withExpansion = freeze
     var entry = withExpansion.layer(s.cover)!.maskStencils[0]
     entry.expandPixel = true
@@ -367,17 +369,17 @@ for (label,pinhole) in [("parallel",false),("pinhole",true)] {
     var doubleEye = master
     try StereoEdit.set(baselineMM:0,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&doubleEye)
     let frozen = doubleEye
-    do {
-        try reference.apply(to:&doubleEye); fatalError("allowed stereo with shutter")
-    } catch CompositeMaskGraph.Problem.depth { prove(doubleEye == frozen,"stereo shutter edit rejects cleanly, even zero baseline") }
-    var invalid = authored
-    invalid.camera.multiplane?.stereo = frozen.camera.multiplane?.stereo // forged source, not UI
+    try reference.apply(to:&doubleEye)
+    prove(doubleEye.camera.multiplane == frozen.camera.multiplane && doubleEye.layers == frozen.layers,
+          "stereo shutter accepted without changing its zero-baseline registration")
+    var invalid = doubleEye
+    invalid.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:55,fNumber:4,sensorMM:35)
     do {
         _ = try FilmExposureRenderer.render(project:invalid,time:0.5,width:1,height:1) { _,_,_,_ in
             fatalError("invalid authored camera was hidden by the raw ray")
         }
-        fatalError("direct integrator admitted unsupported stereo")
-    } catch CompositeMaskGraph.Problem.depth { prove(true,"direct renderer also refuses stereo before ray 1") }
+        fatalError("direct integrator admitted photographic stereo")
+    } catch CompositeMaskGraph.Problem.depth { prove(true,"direct renderer still refuses photographic stereo before ray 1") }
     var photo = master
     photo.camera.multiplane?.photoDefocus = PhotographicDefocus(focalMM:50,fNumber:2.8,sensorMM:36)
     let unsupported = photo
@@ -414,3 +416,137 @@ for (label,pinhole) in [("parallel",false),("pinhole",true)] {
     }
 }
 print("PASS \(checks - beginTemporal) mono nested matte exposure checks: sample-clock, hard cuts, authored local holds, project preflight and bounded raster delivery.")
+
+// Actual delivery, with a backend that can only accept clean eye snapshots.
+// A test backend without its own exposure support must still receive all rays.
+let startStereoTemporal = checks
+let envStereoTemporal = ProcessInfo.processInfo.environment["ANIMUSE_STEREO_TEMPORAL_EVIDENCE"]
+let fm = FileManager.default
+let outStereoTemporal = envStereoTemporal.map { URL(fileURLWithPath:$0,isDirectory:true) } ??
+    fm.temporaryDirectory.appendingPathComponent("stereo-clock-" + UUID().uuidString,isDirectory:true)
+try fm.createDirectory(at:outStereoTemporal,withIntermediateDirectories:true)
+do {
+    defer { if envStereoTemporal == nil { try? fm.removeItem(at:outStereoTemporal) } }
+    enum RayStop:Error { case expected }
+    for (label,pin,oblique) in [("parallel",false,false),("pinhole",true,false),("oblique",true,true)] {
+        let authored = try StereoTemporalMatteFixture.author(pinhole:pin,oblique:oblique)
+        let p = try ProjectFile.decode(JSONEncoder().encode(authored))
+        let lens = p.camera.multiplane!
+        let graph = try CompositeMaskGraph.plan(p)
+        let w = GaussianMatteFixture.width,h = GaussianMatteFixture.height
+        let clip = p.frameClock.seconds(TemporalGaussianMatteFixture.cut)
+        let settings = lens.stereo!
+        prove(p == authored && settings.offsetM == 0 && graph.usesGaussianMatte && graph.order.count == 2,
+              "master persists two source DAG and no chosen eye")
+        for (standard,frame) in [(StereoStandard.project,4),(.pal,7),(.palI,7),(.ntsc,8),(.ntscI,8)] {
+            let job = StereoDelivery(settings:settings,standard:standard,first:frame,last:frame,transparent:true)
+            let plan = try job.plan(p)
+            let dst = outStereoTemporal.appendingPathComponent(label+"-"+standard.rawValue+"-stamps.zip")
+            var rays = [Double:[Double:[Double]]]()
+            var eyes = [Double](), callbacks = 0
+            let count = try job.write(p,to:dst,prepare:{ prepared in
+                prove(prepared.camera.exposure == p.camera.exposure && prepared.camera.multiplane?.stereo == settings,
+                      "GPU preparation gets the original center optics")
+            },render:{ sample,t,rw,rh in
+                let eye = sample.camera.multiplane!.stereo!.offsetM
+                guard let held = sample.camera.exposureFrameTime else { fatalError("no output frame in raw ray") }
+                prove(sample.camera.exposure == nil && (rw,rh) == (plan.inputWidth,plan.inputHeight) && abs(eye) == 0.19,
+                      "actual writer callback receives one eye, one requested ray and no duplicate shutter")
+                prove((held >= clip) == (t >= clip),"field ray cannot cross its hard cut")
+                let pose = Pose(project:sample,time:t)
+                let local = pose.depthPlanes!
+                let z = oblique ? -sin(-Double.pi/30)*eye : 0
+                let focus = sample.camera.multiplane!.focusDistance(at:t)
+                let receiver = sample.layers.first(where:{ $0.name == "曝光接收层 1" })!.id
+                let sigma = min(36,24*abs(10/(16-z)-10/(focus-z)))
+                prove(abs(local[receiver]!.sigma-sigma) < 1e-11,
+                      "each exposure ray uses that eye's optical distance, including oblique eye-Z separation")
+                let order = sample.renderOrder, spans = try GroupCompositeEdit.spans(sample,order:order)
+                let stack = DepthPlanes.Stack(depth:local,order:order,spans:spans)
+                let margin = try graph.projectedMargin(depth:local,layout:stack,eye:sample.camera.multiplane?.stereo,
+                        pixelScale:Double(rw)/p.canvasWidth*pose.camera.zoom)
+                prove(margin > 0,"all temporal rays preserve each eye's active Gaussian overscan")
+                rays[eye,default:[:]][held,default:[]].append(t)
+                if eyes.last != eye { eyes.append(eye) }
+                callbacks += 1
+                return [UInt8](repeating:0,count:rw*rh*4)
+            },progress:{ _ in })
+            prove(eyes == [-0.19,0.19] && count == 2,"eyes are serial and never share an atlas")
+            let time = plan.seconds(frame)
+            let half = plan.seconds(frame,half:true)
+            let shutter = p.camera.exposure!
+            let times = try FilmExposureRenderer.times(project:p,time:time,recipe:shutter)
+            for eye in eyes {
+                prove(rays[eye]?[time] == Array(Set(times)).sorted(),"actual writer's eye follows exact shutter clock")
+                if standard.interlaced {
+                    let times2 = try FilmExposureRenderer.times(project:p,time:half,recipe:shutter)
+                    prove(rays[eye]?.count == 2 && rays[eye]?[half] == Array(Set(times2)).sorted(),
+                          "field weave receives the second half-frame's own set of rays per eye")
+                } else {
+                    prove(rays[eye]?.count == 1,"progressive output performs only one temporal integration per eye")
+                }
+            }
+            prove(callbacks >= 2 && fm.fileExists(atPath:dst.path),"full synthesized probe archive was atomically delivered")
+            try fm.removeItem(at:dst)
+        }
+        var ray = try p.stereoView(.left)
+        ray.camera.exposure = nil
+        let enlarged = try StandaloneSVG.documentData(ray,time:0,projectedRasters:[:],rasterOverscan:true,
+                                                      bitmapSize:(768,512))
+        prove(abs(enlarged.margin*4-Double(DepthOverscan.maximumGaussianMargin)) < 1e-8 &&
+              (enlarged.minimumSigma ?? 0) <= 16,
+              "reference clamps the Gaussian and its support in physical output pixels before writing SVG units")
+        var big = p; big.canvasWidth = 3840; big.canvasHeight = 2160
+        let testJob = StereoDelivery(settings:settings,first:0,last:0)
+        let bigPlan = try testJob.plan(big)
+        prove(bigPlan.inputWidth == 3840 && bigPlan.images == 2,
+              "bounded UHD pair preflight can reserve the retained first eye and second accumulator")
+        big.canvasWidth = 16_384; big.canvasHeight = 96
+        let dst = outStereoTemporal.appendingPathComponent(label+"-should-not-exist.zip")
+        do {
+            _ = try testJob.write(big,to:dst,prepare:{ _ in fatalError("prepared oversized stereo") },
+                render:{ _,_,_,_ in fatalError("painted oversized stereo") },progress:{ _ in })
+            fatalError("oversized stereo chose a cropped matte")
+        } catch let limit as CompositeMaskGraph.Plan.SurfaceLimit {
+            prove(limit.temporal && !fm.fileExists(atPath:dst.path),"temporal peer reserve rejects before allocations or archive")
+        }
+        do {
+            _ = try testJob.write(p,to:dst,prepare:{ _ in },render:{ ray,_,_,_ in
+                if ray.camera.multiplane?.stereo?.offsetM == -0.19 {
+                    return [UInt8](repeating:0,count:w*h*4)
+                }
+                throw RayStop.expected
+            },progress:{ _ in })
+            fatalError("published after failure in the right eye")
+        } catch RayStop.expected {
+            let entries = try fm.contentsOfDirectory(atPath:outStereoTemporal.path)
+            prove(!fm.fileExists(atPath:dst.path) && entries.allSatisfy({ !$0.hasPrefix(".stereo-") }),
+                  "right-eye error leaves no final or staging archive")
+        }
+
+        if envStereoTemporal != nil {
+            func save(_ p:Project,_ name:String) throws {
+                try ProjectPack.save(p,audioURL:nil,to:outStereoTemporal.appendingPathComponent(label+"-"+name+".animuse-pack"))
+            }
+            try save(p,"agent-target")
+            var zero = p; zero.camera.multiplane?.stereo?.baselineMM = 0
+            try save(zero,"zero")
+            var instant = p; instant.camera.exposure = nil
+            try save(instant,"instant")
+            var noExterior = p
+            let outside = noExterior.layers.firstIndex(where:{ $0.name == TemporalGaussianMatteFixture.moving })!
+            noExterior.layers[outside].visible = false
+            try save(noExterior,"no-exterior")
+            var unclamped = p; unclamped.markers = nil
+            try save(unclamped,"no-cuts")
+            var variant = p
+            try FilmExposure(angle:360,samples:12,grain:0,phase:0.5,profile:.sine,readout:0.75).apply(to:&variant)
+            try save(variant,"scan")
+            try FilmExposure(angle:0,samples:8,grain:0.66,seed:23).apply(to:&variant)
+            try save(variant,"grain")
+            var sharp = p; sharp.camera.multiplane?.aperture = 0
+            try save(sharp,"sharp")
+        }
+    }
+}
+print("PASS \(checks-startStereoTemporal) stereo temporal native output checks: real writer drives independent raw rays, cut-safe field weave, bounded peer retention and no partial publication.")
