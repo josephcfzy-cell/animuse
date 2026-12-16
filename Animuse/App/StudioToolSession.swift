@@ -798,6 +798,7 @@ enum AnimationAgent {
         schema("inspect_motion_path","Read at most 12 samples of an actual pre-camera stage trajectory, including first and last zero-based project frame. kind layerPivot|boneHead|boneTail|vectorPoint; shape and point must be -1 except for vectorPoint (use inspect_vector_pose first for zero-based shape/point). step is positive integer frames. Returns missing frames, sampled travel, peak interval speed and finite-difference acceleration; not pixel coverage or continuous motion proof. Layer pivot is affine, not a skinned control point.",
                ["target":["type":"string"],"kind":["type":"string","enum":["layerPivot","boneHead","boneTail","vectorPoint"]],
                 "shape":["type":"integer"],"point":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"],"step":["type":"integer"]]),
+        schema("inspect_curve_smoothing","Verify the exact explicit curve value smoothing edit against the original project by native deterministic replay. Call after the edit, with its exact group name. Authored data verification, not visual or world motion approval.",["group":["type":"string"]]),
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
         schema("inspect_bone_motion_limits","Check one bone endpoint over 3–8 consecutive frames against explicit positive speed and acceleration limits in stage units per second and per second squared. Returns peak violations or insufficient evidence, not artistic approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"endpoint":["type":"string","enum":["head","tail"]],"speed_limit":["type":"number"],"acceleration_limit":["type":"number"]]),
@@ -1299,6 +1300,8 @@ enum AnimationAgent {
             return exact
         }
 
+        private var claimsCurveSmoothing:Bool { goal.hasPrefix("曲线组数值平滑") }
+
         private var literalVisibility:PlanSpec? {
             guard goal.hasPrefix("时间块 "), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
                   !exact.actions.isEmpty, exact.actions.allSatisfy(Self.visibilityEdit) else { return nil }
@@ -1636,6 +1639,9 @@ enum AnimationAgent {
                 // evidence that an animation write succeeded.
                 if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits"].contains(call.name) { return output }
                 observed = true
+                if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
+                    offered.insert("curve-smoothing-after")
+                }
                 if matchesTransition(call,output:output) {
                     if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
                         offered.insert("transition-before")
@@ -1784,7 +1790,8 @@ enum AnimationAgent {
                     let address = VisibilityKeyCheck(layer:id,time:time)
                     if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
                 }
-                checkedAfterEdit = (plan.actions.isEmpty || !claimsTransitionRepair || offered.contains("transition-after")) &&
+                checkedAfterEdit = (plan.actions.isEmpty || !claimsCurveSmoothing || offered.contains("curve-smoothing-after")) &&
+                    (plan.actions.isEmpty || !claimsTransitionRepair || offered.contains("transition-after")) &&
                     (plan.actions.isEmpty || !claimsSupportRepair || offered.contains("support-after")) &&
                     (plan.actions.isEmpty || !claimsPropHandoff || offered.contains("handoff-after")) &&
                     (plan.actions.isEmpty || !claimsPlantRepair || offered.contains("plant-after")) &&
@@ -3086,6 +3093,20 @@ enum AnimationAgent {
                 output["peak_acceleration_px_s2"] = report.peakAcceleration
                 output["peak_acceleration_end_frame"] = report.peakAccelerationFrame
                 return output
+            case "inspect_curve_smoothing":
+                guard Set(a.keys) == ["group"], let group = a["group"] as? String,
+                      AnimationAgent.safeLabel(group,keys:keys) != nil,
+                      claimsCurveSmoothing, let exact = literalCurveSnap, plan.actions == exact.actions,
+                      let action = exact.actions.first, action.shape == "smoothValues", action.target == group else {
+                    return error("Inspect the exact staged curve smoothing edit only.")
+                }
+                var replay = original
+                guard (try? CurveStudio.smoothGroup(group,from:action.from,to:action.to,strength:action.moveX,in:&replay)) != nil,
+                      replay != original, replay == draft else {
+                    return error("Native curve smoothing replay does not match the staged project.")
+                }
+                return ["ok":true,"verified":true,"from":action.from,"to":action.to,"strength":action.moveX,
+                        "scope":"authored_project_replay","pixel_verified":false]
             case "inspect_curve_value":
                 guard Set(a.keys) == ["channel","time"],
                       let channel = a["channel"] as? String,AnimationAgent.safeLabel(channel,keys:keys) != nil,
@@ -3865,7 +3886,10 @@ enum AnimationAgent {
                         return error("Complete and inspect the exact planted contact repair before finishing.")
                     }
                     guard !claimsCurveSnap || literalCurveSnap?.actions == plan.actions else {
-                        return error("Complete the exact requested frame quantization before finishing.")
+                        return error("Complete the exact requested curve edit before finishing.")
+                    }
+                    guard !claimsCurveSmoothing || offered.contains("curve-smoothing-after") else {
+                        return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
                     }
                     guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
                         return error("Complete the exact rigid bake with the requested canvas boundary.")
@@ -4458,6 +4482,9 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if id == StudioDynamics.transform.rawValue, action.shape == "smoothValues" {
+                receipt["verify_with_inspect_curve_smoothing"] = ["group":action.target]
+            }
             if id == StudioDynamics.transition.rawValue {
                 if action.shape == "rotationGroup" {
                     receipt["verify_with_inspect_rotation_transition"] = ["bones":action.target+","+action.switchTo,
@@ -4596,7 +4623,8 @@ enum AnimationAgent {
         }
 
         func sealed() -> PreparedPlan? {
-            guard ended, completed, completeRigRequest, completeShutterRequest, completeMatteDial, completePupilCapture, rejectedID == nil,
+            guard ended, completed, !claimsCurveSmoothing || offered.contains("curve-smoothing-after"),
+                  completeRigRequest, completeShutterRequest, completeMatteDial, completePupilCapture, rejectedID == nil,
                   !unresolvedRejection, checkedAfterEdit, draft != original,
                   unreadRigSteps.isEmpty, unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
                   !report.items.isEmpty, (try? ProjectFile.validate(draft)) != nil else { return nil }

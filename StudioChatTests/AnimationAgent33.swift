@@ -685,6 +685,11 @@ extension StudioChatTests {
         check(motionStage.read(try call("inspect_bone_motion",["target":"","first_frame":0,"count":9]))["ok"] as? Bool == false,
               "bone motion rejects invalid target and oversized sample window")
         check(AnimationAgent.inspectionNames.contains("inspect_bone_motion"),"bone motion available in read-only audit")
+        var smoothingStage = AnimationAgent.Stage(project:native.project,goal:"曲线组数值平滑 动作组 1到3秒 强度 0.5",at:0)
+        check(smoothingStage.read(try call("inspect_curve_smoothing",["group":"动作组"]))["ok"] as? Bool == false,
+              "smoothing proof requires an actual staged edit")
+        check(smoothingStage.read(try call("finish_task",["outcome":"complete","note":"done"]))["ok"] as? Bool == false,
+              "smoothing cannot finish without exact edit and proof")
         let auditGoal = "只读检查：检查工程与 Moho 交换风险"
         var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
         let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])
