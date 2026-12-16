@@ -2195,6 +2195,239 @@ extension StudioChatTests {
 }
 #endif
 
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func masterSlipProof() async throws -> Set<String> {
+        typealias Step = (String,Agent33Transport.Object)
+        let start = total, before = failures.count
+        let id = StudioMasterSlip.id, goal = StudioMasterSlip.example
+        let raw = #"{"preset":"master_slip","target":"master","from":2,"x":6}"#
+        let wire = try StudioBridge.scopedPlan("{\"actions\":["+raw+"]}")
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:home) }
+
+        func make(_ fps:Int,_ denominator:Int) throws -> Project {
+            var p = try editorialFixture()
+            try p.setFrameRate(numerator:fps,denominator:denominator)
+            p.duration = p.frameClock.seconds(144)
+            var q = p; q.name = "PRIVATE_SLIP_BANK"; q.backgroundHex = "#365692"
+            let pack = home.appendingPathComponent("bank-\(fps)-\(denominator).animuse-pack")
+            try ProjectPack.save(q,audioURL:nil,to:pack)
+            try FilmMasterMedia.add(Data(contentsOf:pack),to:&p)
+            try p.masterInsert(source:0,start:3,count:12,at:0,scene:"PRIVATE_SLIP_SCENE")
+            try p.masterInsert(source:0,start:20,count:22,at:1,scene:"PRIVATE_SLIP_SCENE")
+            try p.masterInsert(source:0,start:48,count:20,at:2,scene:"PRIVATE_SLIP_SCENE")
+            try p.masterInsert(source:1,start:80,count:14,at:3,scene:"PRIVATE_SLIP_SCENE")
+            try p.masterReplacePicture(at:1,source:1,start:31)
+            return p
+        }
+        let p = try make(24,1)
+        let exact = try await builtin(goal,p)
+        check(exact.actions == wire.actions && StudioActions.checkedModelPlan(wire,prompt:goal).actions == exact.actions,
+              "slip exact local and model plan")
+        check(StudioDirectory.items.contains { $0.id == id && $0.group == .edit && $0.prompt == goal },
+              "slip discoverable as distinct from slide, roll or list reorder")
+        for bad in ["母片滑动素材 镜1 后移6帧","母片滑动素材 镜2 后移0帧","母片滑动素材 镜2 后移6帧；清空画布",
+                    "母片滑动素材 镜2 前移6帧","母片滑动素材 镜2 后移9帧","母片滑移镜头 镜2 后移6帧"] {
+            check(StudioActions.checkedModelPlan(wire,prompt:bad).actions.isEmpty,"slip native command must have exact slot and direction")
+        }
+        for bad in [raw.replacingOccurrences(of:",\"x\":6",with:""),raw.replacingOccurrences(of:"\"from\":2",with:"\"from\":true"),
+                    raw.replacingOccurrences(of:"\"x\":6",with:"\"x\":6,\"text\":\"unexpected\"")] {
+            let decoded = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(decoded.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,"slip malformed wire refused")
+        }
+        for rate in [(24,1),(30_000,1001),(120,1)] {
+            let base = rate == (24,1) ? p : try make(rate.0,rate.1)
+            let backwards = try await builtin("母片滑动素材 镜2 前移6帧",base)
+            for delta in [-6,6] {
+                let candidate = PreparedPlan(delta > 0 ? exact : backwards,project:base,at:0)
+                guard let q = candidate.editedProject, let a = base.filmMaster, let b = q.filmMaster else {
+                    check(false,"slip \(rate) needs native review (\(candidate.failure ?? ""))");continue
+                }
+                var expected = base
+                expected.filmMaster?.cuts[1].start += delta
+                check(q == expected && b.frames == a.frames,"slip touches only the selected source address")
+                for frame in 0..<b.frames {
+                    let old = a.index(at:frame)!, new = b.index(at:frame)!
+                    check(old.source == new.source && new.cut == old.cut &&
+                          new.frame == old.frame+(old.cut == 1 ? delta : 0),"slip source at \(rate),\(frame)")
+                }
+            }
+        }
+        for bad in ["母片滑动素材 镜5 后移1帧","母片滑动素材 镜2 后移92帧","母片滑动素材 镜2 前移21帧"] {
+            let invalid = try await builtin(bad,p)
+            check(PreparedPlan(invalid,project:p,at:0).editedProject == nil,"slip needs available linked sources")
+        }
+        for good in ["母片滑动素材 镜1 后移1帧","母片滑动素材 镜4 前移1帧"] {
+            let firstOrLast = try await builtin(good,p)
+            check(PreparedPlan(firstOrLast,project:p,at:0).editedProject != nil,"slip allowed at first/last slot")
+        }
+        // A different picture may hide a missing original sound source.
+        // Do not approve a slip that the master exporter cannot resolve.
+        var missing = p
+        let dry = AudioTrack(fileName:"unpublished.wav",displayName:"Local",duration:1)
+        missing.audioArrangement = AudioArrangement(clips:[.init(source:dry)])
+        let vmMissing = AppModel(); vmMissing.project = missing
+        await vmMissing.sendChat(goal)
+        check(vmMissing.pendingStudioReview == nil && vmMissing.project == missing && !vmMissing.history.canUndo,
+              "slip must reject a missing printed timeline behind alternate picture")
+        var corrupt = p
+        try corrupt.masterReplacePicture(at:3,source:0,start:5)
+        corrupt.filmMaster?.sources[0] = FilmMaster.Source(name:"missing",frames:144,hasAudio:false,pack:Data([1]))
+        let invalidBin = corrupt
+        check((try? corrupt.masterSlip(at:3,by:1)) == nil && corrupt == invalidBin,
+              "slip validates even a nominally silent unrelated sound source pack")
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat("检查母片滑动 镜2")
+        check(local.chatMessages.last?.text.contains("可前移20帧、后移91帧") == true && local.lookupCount == 0,"slip local inspection")
+        await local.sendChat(goal+"；导出MP4")
+        check(local.pendingStudioReview == nil && local.project == p && local.lookupCount == 0,"slip unsupported mixed request no fallback")
+        await local.sendChat(goal)
+        guard let preview = local.pendingStudioReview, let row = preview.masterSlipRow else {
+            check(false,"slip missing local preview \(local.chatMessages.map(\.text))");return []
+        }
+        check(row.start == 12 && row.cut.count == 22 && row.cut.pictureStart == 37 && row.cut.soundStart == 26 &&
+              preview.initialTime == p.frameClock.seconds(23) && local.project == p,
+              "slip review starts at fixed slot midpoint")
+        local.finishStudioReview(preview,apply:false)
+        check(local.project == p && local.pendingStudioReview == nil && !local.history.canUndo,"slip cancel")
+        await local.sendChat(goal)
+        if let pending = local.pendingStudioReview {
+            local.mutate(label:"Date stamp") { $0.name = "Reviewed later" }
+            let changed = local.project
+            local.finishStudioReview(pending,apply:true)
+            check(local.project == changed && local.lastStudioReceipt == nil,"slip stale revision")
+        } else { check(false,"slip stale proposal absent") }
+
+        let scene:Step = ("inspect_project",["kind":"scene","page":1])
+        let find:Step = ("find_capabilities",["query":id,"page":1])
+        let describe:Step = ("describe_tool",["id":id,"page":1])
+        let read:Step = ("inspect_master_slip",["shot":2])
+        let nearby:Step = ("inspect_master_slip",["shot":3])
+        let slide:Step = ("inspect_master_slide",["shot":2])
+        let apply:Step = ("apply_edit",["action_json":raw])
+        let wrong:Step = ("apply_edit",["action_json":raw.replacingOccurrences(of:"\"x\":6",with:"\"x\":-6")])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"review linked source in-points"])
+        let steps = [scene,find,describe,apply,slide,apply,read,wrong,apply,slide,finish,nearby,finish,read,finish]
+        var proven = Set<String>()
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PRIVATE_SLIP_BANK","PRIVATE_SLIP_SCENE"],reviewScript:steps)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == steps.count-1 else {
+                check(false,"slip Agent \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [3,5,7,10,12],
+                  "slip distinct exact read path and direction")
+            let prior = trace[6], next = trace[13]
+            check(prior["first"] as? Int == 12 && next["first"] as? Int == 12 &&
+                  prior["count"] as? Int == 22 && next["count"] as? Int == 22 &&
+                  prior["picture_start"] as? Int == 31 && next["picture_start"] as? Int == 37 &&
+                  prior["sound_start"] as? Int == 20 && next["sound_start"] as? Int == 26,
+                  "slip transport checks both in-points and preserves master slot")
+            check(prior["min_shift"] as? Int == -20 && next["min_shift"] as? Int == -26 &&
+                  prior["max_shift"] as? Int == 91 && next["max_shift"] as? Int == 85 &&
+                  (trace[8]["verify_with_inspect_master_slip"] as? Agent33Transport.Object)?["shot"] as? Int == 2,
+                  "slip transport reads handles at exactly the edited slot")
+            check(vm.project == p && review.proposed == preview.proposed,"slip exact native proposal no implicit commit")
+            vm.finishStudioReview(review,apply:true)
+            let file = home.appendingPathComponent("slip-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            check(try ProjectPack.load(Data(contentsOf:file)).0 == vm.project && vm.lastStudioReceipt?.tools == [id] &&
+                  vm.history.undoStack.count == 1,"slip one reviewed commit and intact archive")
+            if vm.lastStudioReceipt?.tools == [id] { proven.insert(id) }
+            vm.undo(); check(vm.project == p,"slip one native undo")
+        }
+        if let film = ProcessInfo.processInfo.environment["ANIMUSE_SHOT_PACK"],
+           let alt = ProcessInfo.processInfo.environment["ANIMUSE_MASTER_ALT_PACK"] {
+            try await masterSlipFilm(URL(fileURLWithPath:film),candidate:URL(fileURLWithPath:alt),home:home)
+        }
+        if failures.count == before {
+            print("PASS master_slip: \(total-start) checks; 3 provider mocks, rational/120Hz, real approval/readback/reopen/undo, no runtime changes.")
+        }
+        return proven
+    }
+
+    @MainActor static func masterSlipFilm(_ film:URL,candidate two:URL,home:URL) async throws {
+        var p = try ProjectPack.stageAudio(Data(contentsOf:film),in:home).project
+        guard let audio = p.audio, let count = p.frameClock.count(seconds:p.duration) else { check(false,"missing real film audio"); return }
+        let starts = p.markersList.map { Int(($0.time*p.frameRate).rounded()) }
+        guard starts.count == 5, starts[1] == 23, starts[2] == 75 else { check(false,"slip proof fixture");return }
+        let cuts = starts + [count]
+        try FilmMasterMedia.add(Data(contentsOf:two),to:&p)
+        for i in starts.indices { try p.masterInsert(source:0,start:cuts[i],count:cuts[i+1]-cuts[i],at:i,scene:"Scene") }
+        try p.masterReplacePicture(at:1,source:1,start:35)
+        try p.masterReplaceSound(at:1,source:1,start:40,limit:try FilmMaster.soundCapacity(1,in:p))
+        try p.masterSound(at:0,gain:0.6,lead:0,tail:4,fadeIn:2,fadeOut:4)
+        try p.masterSound(at:1,gain:0.7,lead:4,tail:5,fadeIn:3,fadeOut:4)
+        try p.masterSound(at:2,gain:0.8,lead:5,tail:3,fadeIn:4,fadeOut:3)
+        let vm = AppModel(); vm.project = p
+        await vm.sendChat("母片滑动素材 镜2 后移6帧")
+        guard let review = vm.pendingStudioReview, let row = review.masterSlipRow else {
+            check(false,"slip film proposal \(vm.chatMessages.map(\.text))");return
+        }
+        check(row.cut.pictureStart == 41 && row.cut.soundStart == 46 && row.start == 23 &&
+              row.cut.count == 52 && review.initialTime == p.frameClock.seconds(49),"slip linked real take")
+        vm.finishStudioReview(review,apply:true)
+        let active = home.appendingPathComponent(audio.fileName)
+        let archive = home.appendingPathComponent("slipped-film.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:active,to:archive,sourceDirectory:home)
+        let reopened = try ProjectPack.loadSources(Data(contentsOf:archive))
+        check(reopened.project == vm.project && reopened.sources.count == 3,"slip exact reopened master and dry stems")
+        let old = try FilmMasterMedia.Plan(project:p,currentAudio:active,scratch:home,settings:.init())
+        let new = try FilmMasterMedia.Plan(project:reopened.project,currentAudio:active,scratch:home,settings:.init())
+        check(old.spec == new.spec && old.cues[1].offset != new.cues[1].offset &&
+              old.cues.prefix(1).map(\.offset) == new.cues.prefix(1).map(\.offset) &&
+              old.cues.dropFirst(2).map(\.offset) == new.cues.dropFirst(2).map(\.offset),"slip shifts only the selected absolute audio placement")
+        var changed = 0
+        for frame in 0..<count {
+            guard let a = old.master.index(at:frame), let b = new.master.index(at:frame),
+                  let srcA = old.shots[a.source]?.picture, let srcB = new.shots[b.source]?.picture else {
+                check(false,"slip real frame route");return
+            }
+            let previous = try StandaloneSVG.encode(srcA,time:srcA.frameClock.seconds(a.frame))
+            let revised = try StandaloneSVG.encode(srcB,time:srcB.frameClock.seconds(b.frame))
+            if previous != revised { changed += 1 }
+            if (23..<75).contains(frame) {
+                let source = old.shots[1]!.picture, index = 41+frame-23
+                let ref = try StandaloneSVG.encode(source,time:p.frameClock.seconds(index))
+                check(revised == ref && b.source == 1 && b.frame == index,"slip real source advance")
+            } else {
+                check(previous == revised && a.source == b.source && a.frame == b.frame,"slip real unchanged picture")
+            }
+        }
+        func pcm(_ plan:FilmMasterMedia.Plan,_ tag:String) throws -> [Int:URL] {
+            var files = [Int:URL]()
+            for id in plan.audioSources {
+                let bytes = try plan.shots[id]?.sound.map { try Data(contentsOf:$0) } ?? Data()
+                guard bytes.count > 44, String(decoding:bytes[36..<40],as:UTF8.self) == "data"
+                else { check(false,"slip real PCM fixture format");return [:] }
+                let path = home.appendingPathComponent("\(tag)-\(id).s16")
+                try bytes.dropFirst(44).write(to:path)
+                files[id] = path
+            }
+            return files
+        }
+        let a = home.appendingPathComponent("before-slip.wav"), b = home.appendingPathComponent("after-slip.wav")
+        try FilmMasterMedia.mix(old,pcm:pcm(old,"old"),to:a)
+        try FilmMasterMedia.mix(new,pcm:pcm(new,"new"),to:b)
+        let x = try Data(contentsOf:a), y = try Data(contentsOf:b)
+        let lo = 44+new.spec.samples(19)*4, hi = 44+new.spec.samples(80)*4
+        check(x.count == y.count && x.prefix(lo) == y.prefix(lo) && x.suffix(x.count-hi) == y.suffix(y.count-hi) &&
+              x[lo..<hi] != y[lo..<hi],"slip retains PCM beyond fixed J/L envelope")
+        vm.undo(); check(vm.project == p,"slip real movie undo")
+        print("ARCHIVE master_slip: \(changed)/\(count) SVG frames differ in editable cut; picture 35→41, sound 40→46, cut 23…74 fixed, PCM outside 19…79 unchanged.")
+    }
+}
+#endif
+
 #if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
 extension StudioChatTests {
     @MainActor static func unstyledPenInChat(source:URL,scratch:URL) async throws {

@@ -824,3 +824,74 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+/// Two detached groups and six independently projected ink stencils. The
+/// companion bands deliberately cover disjoint parts of the receiver so a
+/// lost second page, swapped rows or missing expansion has an observable cost.
+enum PupilStackFixture {
+    static let goal = "蒙版堆栈 远处红幕 两级窗蒙版,纸边,隐藏叶组,阴影,灯光,窗框,亮斑,折痕 添加:反相:0.8:组合成:外扩一像素 减去:正常:0.9:排除描边:外扩一像素 添加:正常:0.5:组合成 相交:反相:1 添加:正常:0.7 减去:正常:1 添加:正常:0.5 减去:正常:0.8:外扩一像素"
+    static func base(pinhole:Bool) throws -> Project {
+        var p = try PupilGrowFixture.make(pinhole ? "pinhole" : "parallel")
+        let center = Vec2(p.canvasWidth/2,p.canvasHeight/2)
+        let bands:[(String,Double,Double,Double)] = [
+            ("纸边",4,14.25,34.75),("阴影",6,93.25,98.75),("灯光",7,7.25,17.75),
+            ("窗框",9,73.25,79.75),("亮斑",11,48.25,56.75),("折痕",13,83.25,87.75)]
+        for (label,z,l,r) in bands {
+            let box = Rect(minX:l,minY:21.25,maxX:r,maxY:88.75)
+            let k = pinhole ? z/10 : 1
+            let path = Rect(center:center+(box.center-center)*k,size:box.size*k)
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(path))])
+            var stencil = Layer(name:label,kind:.vector,order:100+p.layers.count,art:art,bounds:art.bounds)
+            stencil.visible = false
+            stencil.planeDistance = z
+            p.layers.append(stencil)
+        }
+        return p
+    }
+
+    static func apply(to p:inout Project) throws {
+        func id(_ name:String) -> UUID { p.layers.first { $0.name == name }!.id }
+        let edges:[MaskStencil] = [
+            .init(source:id(PupilGrowFixture.growSource),inverted:true,opacity:0.8,expandPixel:true,composited:true),
+            .init(source:id("纸边"),operation:.subtract,opacity:0.9,excludeStrokes:true,expandPixel:true),
+            .init(source:id("隐藏叶组"),opacity:0.5,composited:true),
+            .init(source:id("阴影"),operation:.intersect,inverted:true),
+            .init(source:id("灯光"),opacity:0.7),
+            .init(source:id("窗框"),operation:.subtract),
+            .init(source:id("亮斑"),opacity:0.5),
+            .init(source:id("折痕"),operation:.subtract,opacity:0.8,expandPixel:true)]
+        let receiver = id(PupilGrowFixture.growTarget)
+        try MaskStackEdit.apply(.set(target:receiver,entries:edges),in:&p)
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testPupilMixedInkStackPreservesEyeAndBothPagesInMetal() throws {
+        let renderer = try XCTUnwrap(Renderer.make())
+        let w = ProjectedPupilFixture.width, h = ProjectedPupilFixture.height
+        var p = try PupilStackFixture.base(pinhole:true)
+        try PupilStackFixture.apply(to:&p)
+        let master = try ProjectFile.decode(JSONEncoder().encode(p))
+        let target = try XCTUnwrap(master.layers.first { $0.name == PupilGrowFixture.growTarget })
+        func pixels(_ project:Project,_ side:StereoEye) throws -> [UInt8] {
+            renderer.prepare(project:project,streamingShotAssets:true)
+            return try renderer.renderStereoBGRA(project:project.stereoView(side),
+                time:project.frameClock.seconds(2),width:w,height:h)
+        }
+        let left = try pixels(master,.left)
+        let right = try pixels(master,.right)
+        XCTAssertNotEqual(left,right)
+        for i in [1,7] {
+            var edited = master, rows = target.maskStencils
+            rows[i].expandPixel = nil
+            try MaskStackEdit.apply(.set(target:target.id,entries:rows),in:&edited)
+            let other = try pixels(edited,.left)
+            let error = stride(from:3,to:left.count,by:4).map { abs(Int(left[$0])-Int(other[$0])) }.max() ?? 0
+            XCTAssertGreaterThan(error,12,"both raw vector halos must affect the receiver")
+        }
+        let restored = try pixels(master,.left)
+        XCTAssertEqual(restored,left,"switching eyes or dropping a row's halo must not poison later frames")
+    }
+}
+#endif

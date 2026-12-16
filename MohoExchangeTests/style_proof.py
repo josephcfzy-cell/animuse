@@ -185,6 +185,25 @@ def verify_can_pen(work, source):
         assert not receipt["verifiedInDesktopMoho"]
     lo, hi = scalar_span(expected, key + ("line_color", "val", 0, "b"))
     assert raw(work / "Private-Moho-CanPen-Reedit.moho", True) == expected[:lo] + "0" + expected[hi:]
+    expected_batch = json.loads(raw(source))
+    count = 0
+    for layer in expected_batch["layers"][0]["layers"]:
+        for i, shape in enumerate(layer.get("mesh", {}).get("shapes", [])):
+            if not shape["has_outline"]:
+                continue
+            swatch = shape["style"]
+            swatch["define_line_width"] = swatch["define_line_col"] = True
+            swatch["line_width"] = 9 / 720
+            colour = swatch["line_color"]["val"][0]
+            for channel, byte in zip("rgb", (70, 50, 255)):
+                if round(colour[channel] * 255) != byte:
+                    colour[channel] = byte / 255
+            if layer["name"] == "can6" and i == 0:
+                swatch["define_fill_color"] = True
+                swatch["fill_color"]["val"][0]["r"] = 0
+            count += 1
+    assert count == 76 and json.loads(raw(work / "Private-Moho-CanPen-Batch.moho", True)) == expected_batch
+    print("PASS Cans complete illustration: all 76 pens and one local fill; complete remaining JSON tree preserved")
     print(f"PASS Cans pen: only two fields per requested attribute, {kept:,} other bytes retained together, re-edit only B")
 
 

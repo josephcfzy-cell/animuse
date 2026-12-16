@@ -435,3 +435,51 @@ do {
     check(try ProjectPack.load(data("Slide.animuse-pack")).0 == master)
     print("PASS three-cut slide: \(assertions-beforeChecks) checks; unchanged middle take, compensating neighbors, guarded A/V range, inverse, archive.")
 }
+
+do {
+    let beforeChecks = assertions
+    var master = again
+    try master.masterReplacePicture(at:2,source:0,start:38)
+    try master.masterReplaceSound(at:2,source:0,start:37,limit:try FilmMaster.soundCapacity(0,in:master))
+    try master.masterSound(at:2,gain:0.42,lead:2,tail:5,fadeIn:2,fadeOut:5)
+    let initial = master, old = master.filmMaster!
+    let valid = try master.masterSlipRange(at:2)
+    check(valid == -20...7,"base in-point and alternate L handle are limiting")
+    for invalid in [0,8,-21,Int.min,Int.max] { reject { try master.masterSlip(at:2,by:invalid) } }
+    reject { try master.masterSlip(at:-1,by:4) }; reject { try master.masterSlip(at:5,by:1) }
+    check(master == initial,"all refusals atomic")
+    for amount in valid where amount != 0 {
+        var copy = initial
+        try copy.masterSlip(at:2,by:amount)
+        var expected = initial; expected.filmMaster!.cuts[2].start += amount
+        check(copy == expected,"only source clock may change")
+        try copy.masterSlip(at:2,by:-amount)
+        check(copy == initial,"exact inverse")
+    }
+    var short = initial
+    try short.masterReplacePicture(at:2,source:0,start:53)
+    reject { try short.masterSlip(at:2,by:2) }
+    try short.masterReplaceSound(at:2,source:0,start:3,limit:64)
+    reject { try short.masterSlip(at:2,by:-2) }
+    try master.masterSlip(at:2,by:4)
+    let new = master.filmMaster!
+    check(new.cuts[2].pictureStart == 42 && new.cuts[2].soundStart == 41 && new.frames == old.frames)
+    for frame in 0..<new.frames {
+        let a = old.index(at:frame)!, b = new.index(at:frame)!
+        check(a.cut == b.cut && a.source == b.source && b.frame == a.frame+(a.cut == 2 ? 4 : 0))
+    }
+    let after = try plan(master), before = try plan(initial)
+    check(after.spec == before.spec && after.audioSources == before.audioSources)
+    check(after.cues.enumerated().allSatisfy { i,c in
+        i == 2 ? c.offset == after.spec.samples(10) : c.offset == before.cues[i].offset
+    },"selected sound advances exactly once")
+    try FilmMasterMedia.mix(after,pcm:pcm,to:url("Slip.wav"))
+    try FilmMasterMedia.mix(before,pcm:pcm,to:url("PreSlip.wav"))
+    let a = try data("PreSlip.wav"), b = try data("Slip.wav")
+    let lo = 44+after.spec.samples(29)*4, hi = 44+after.spec.samples(46)*4
+    check(a.prefix(lo) == b.prefix(lo) && a.suffix(a.count-hi) == b.suffix(b.count-hi) &&
+          a[lo..<hi] != b[lo..<hi],"PCM changed only within selected J/L span")
+    try ProjectPack.save(master,audioURL:url("cue.wav"),to:url("Slip.animuse-pack"))
+    check(try ProjectPack.load(data("Slip.animuse-pack")).0 == master)
+    print("PASS linked slip: \(assertions-beforeChecks) checks; common source limits, every inverse, alternate A/V, fixed J/L and archive.")
+}

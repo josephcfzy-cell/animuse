@@ -344,14 +344,17 @@ extension CompositeMaskGraph.Plan {
     /// expanded mask of an already expanded source adds another pixel.
     func pupilExpansion() -> (depth:Int,passes:Int) {
         guard usesProjectedMattes,
-              layers.values.contains(where:{ $0.maskStencils.contains { $0.composited == true && $0.expandPixel == true } })
+              layers.values.contains(where:{ $0.maskStencils.contains { $0.expandPixel == true } })
         else { return (0,0) }
         var needs = [UUID:Int](), passes = 0
         func halo(_ row:Layer) -> Int {
             var n = 0
-            for entry in row.maskStencils where entry.composited == true {
+            for entry in row.maskStencils {
                 let grow = entry.expandPixel == true ? 1 : 0
-                n = max(n,(needs[entry.source] ?? 0)+grow)
+                // A raw vector starts a new branch. It contributes work
+                // but cannot inherit a detached group's offscreen halo.
+                let prior = entry.composited == true ? (needs[entry.source] ?? 0) : 0
+                n = max(n,prior+grow)
                 passes += grow
             }
             return n

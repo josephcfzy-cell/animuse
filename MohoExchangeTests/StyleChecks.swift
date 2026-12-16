@@ -739,6 +739,25 @@ func unstyledMohoPenChecks(_ source:URL) throws {
     let again = try MohoOverlay.preview(q,original:joint!)
     check(again.receipt.changedValues == 1)
     try again.output.bytes.write(to:work.appendingPathComponent("Private-Moho-CanPen-Reedit.moho"))
+    // Exercise the entire course illustration, including layered shapes
+    // with differing source colours and a fill edit sharing the first pen.
+    var mixed = p, count = 0
+    for layer in p.layers {
+        guard let art = layer.art else { continue }
+        for (j,shape) in art.shapes.enumerated() where shape.strokeHex != nil && shape.strokeWidth > 0 {
+            try VectorOutlineEdit.apply(layer:layer.id,shape:j,colorHex:"#4632FF",strokeWidth:9,in:&mixed)
+            count += 1
+        }
+    }
+    try VectorSolidFillEdit.apply(layer:id,shape:0,colorHex:"#005656",in:&mixed)
+    let batch = try MohoOverlay.preview(mixed,original:source)
+    check(count == 76 && batch.receipt.changedValues == 340 && batch.receipt.preservedJSONBytes == 943359)
+    check(mixed.layers.allSatisfy { layer in
+        guard let got = batch.output.preview.project.layer(layer.id) else { return false }
+        return got.art == layer.art && got.bounds == layer.bounds
+    })
+    try batch.output.bytes.write(to:work.appendingPathComponent("Private-Moho-CanPen-Batch.moho"))
+
     let retained = try MohoExchange.readSource(source)
     check(retained == bytes)
     rejected { _ = try MohoOverlay.preview(q,original:source) }

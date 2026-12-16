@@ -72,7 +72,11 @@ private struct MaskStackEditor: View {
                     if layer.kind == .particle {
                         Text("粒子先合成所有实例，再对整体应用蒙版和透明度。先选一个隔离组作为组合成来源；组内粒子可以保留自身的普通蒙版。")
                     } else if vm.project.camera.multiplane?.enabled == true {
-                        Text("多平面可用清晰单眼镜头（光圈 0）合成隔离组的 Alpha；不支持景深、立体、像素外扩及粒子。")
+                        if vm.project.camera.multiplane?.photoDefocus?.iris != nil {
+                            Text("有限光圈下，隔离组与同栈的独立未绑定矢量可以外扩。先加组合成来源，再按顺序加减或相交。离屏输出按每眼与每条光线计算，画布是近似预览。")
+                        } else {
+                            Text("组合成蒙版可用清晰镜头或传统高斯景深，也可立体输出。组合成外扩需要有限光圈，不支持投影文字和粒子蒙版。")
+                        }
                     } else {
                         Text("按从上到下的顺序合成。首项「添加」从全透明开始，首项「减去」或「相交」从完全显示开始。关闭源图层的眼睛仍可保留蒙版。")
                     }
@@ -122,6 +126,22 @@ private struct MaskStackEditor: View {
         }
     }
 
+    // Consult the unsaved draft. Adding the first isolated source can
+    // enable ink expansion in the same edit. Never block switching OFF.
+    private func mayExpand(_ row:MaskStencil) -> Bool {
+        let project = vm.project
+        guard project.camera.multiplane?.enabled == true,
+              entries.contains(where:{ $0.composited == true }) ||
+                !CompositeMaskGraph.sources(in:project.layers).isEmpty else { return true }
+        guard project.camera.multiplane?.photoDefocus?.iris != nil else { return false }
+        if row.composited == true { return true }
+        guard entries.contains(where:{ $0.composited == true }),
+              let source = project.layer(row.source) else { return false }
+        return source.kind == .vector && source.parentID == nil && source.boundBoneIDs.isEmpty &&
+            !source.hasCurvers && !source.hasPointRig && source.warpCage == nil &&
+            !source.hasVisualEffects && source.stageLane == nil && source.jointPatch == nil
+    }
+
     private func section(_ row: MaskStencil, index i: Int) -> some View {
         Section {
             Picker("运算",selection:binding(row,\.operation)) {
@@ -131,8 +151,7 @@ private struct MaskStackEditor: View {
             let expand = binding(row,\.expandPixel)
             Toggle("向外扩一像素",isOn:Binding(get:{ expand.wrappedValue == true },
                                                  set:{ expand.wrappedValue = $0 ? true : nil }))
-                .disabled(expand.wrappedValue != true && vm.project.camera.multiplane?.enabled == true &&
-                          entries.contains(where:{ $0.composited == true }))
+                .disabled(expand.wrappedValue != true && !mayExpand(row))
                 .accessibilityIdentifier("mask.stack.expandPixel." + row.source.uuidString)
             if row.composited == true {
                 Text("取整组实际合成 Alpha，计入组透明度、子层眼睛、蒙版和子层效果；关闭源组眼睛仅隐藏原画。")

@@ -192,6 +192,7 @@ extension StudioChatTests {
         proven.formUnion(try await masterSoundTakeProof())
         proven.formUnion(try await masterRollProof())
         proven.formUnion(try await masterSlideProof())
+        proven.formUnion(try await masterSlipProof())
         try await editorialController(base)
         try await layerTransferController()
         try await memberMaskController()

@@ -154,6 +154,12 @@ struct FilmMasterSheet: View {
                     var updated = draft
                     try updated.masterSplit(at:request.index,offset:offset)
                     update(updated)
+                } slip: { amount in
+                    guard !busy, !stale, master.cuts.indices.contains(request.index),
+                          master.cuts[request.index] == request.cut else { throw FilmMaster.Problem.stale }
+                    var updated = draft
+                    try updated.masterSlip(at:request.index,by:amount)
+                    update(updated)
                 } picture: { source, start in
                     var updated = draft
                     try updated.masterReplacePicture(at:request.index,source:source,start:start)
@@ -322,7 +328,10 @@ private struct FilmCutInspector: View {
     let candidateFrames:[Int]
     let apply:(FilmMaster.Cut)throws->Void
     let split:(Int)throws->Void
+    let slip:(Int)throws->Void
     let picture:(Int,Int)throws->Void
+    @State private var slipFrames = 1
+    @State private var later = true
     @State private var cut:FilmMaster.Cut
     @State private var offset:Int
     @State private var pictureSource:Int
@@ -330,9 +339,9 @@ private struct FilmCutInspector: View {
     @State private var issue:String?
     init(request:FilmCutDraft,available:Int,candidateFrames:[Int],
          apply:@escaping(FilmMaster.Cut)throws->Void,split:@escaping(Int)throws->Void,
-         picture:@escaping(Int,Int)throws->Void) {
+         slip:@escaping(Int)throws->Void,picture:@escaping(Int,Int)throws->Void) {
         self.request = request; self.available = available; self.candidateFrames = candidateFrames
-        self.apply = apply; self.split = split; self.picture = picture
+        self.apply = apply; self.split = split; self.slip = slip; self.picture = picture
         _cut = State(initialValue:request.cut)
         _offset = State(initialValue:max(1,request.cut.count/2))
         _pictureSource = State(initialValue:request.cut.pictureSource)
@@ -383,6 +392,24 @@ private struct FilmCutInspector: View {
                     Text("先入和延出使用画面之外的源声音，在整片首尾裁断。重叠声道在 48 kHz 相加，过载会削波。")
                 }
                 if !request.adding {
+                    Section("滑动素材 · 固定剪辑点") {
+                        Picker("源入点",selection:$later) {
+                            Text("前移").tag(false)
+                            Text("后移").tag(true)
+                        }.pickerStyle(.segmented)
+                        field("滑动帧数",$slipFrames)
+                        if (1...1200).contains(slipFrames) {
+                            let delta = later ? slipFrames : -slipFrames
+                            Text("画面入点 \(request.cut.pictureStart) → \(request.cut.pictureStart+delta)，声音入点 \(request.cut.soundStart) → \(request.cut.soundStart+delta)")
+                                .font(.caption.monospacedDigit())
+                        }
+                        Button("在草稿中同步滑动声画") {
+                            submit { try slip(later ? slipFrames : -slipFrames) }
+                        }
+                        .disabled(cut != request.cut || !(1...1200).contains(slipFrames))
+                        .accessibilityIdentifier("master.cut.slip")
+                        Text("先存好其他修改。可滑动 1–1200 帧，保留镜长、先入/延出与相邻镜头。源余量不足时不修改。").font(.caption)
+                    }
                     Section("仅换画面 · 保留原声音") {
                         Picker("备选画面源",selection:$pictureSource) {
                             ForEach(candidateFrames.indices,id:\.self) { source in

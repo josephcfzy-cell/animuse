@@ -282,3 +282,55 @@ extension FilmMaster {
     }
 
 }
+
+extension Project {
+    /// Common source handles for a linked picture/sound slip. The cut's
+    /// base clock also has to fit, even when both tracks use alternates.
+    /// Validate the selected embedded sources, never filenames from the EDL.
+    func masterSlipRange(at index:Int) throws -> ClosedRange<Int> {
+        guard let m = filmMaster, m.cuts.indices.contains(index) else { throw FilmMaster.Problem.range }
+        try m.validate(in:self)
+        let c = m.cuts[index]
+        let local = try FilmMaster.sourceFrames(self)
+        func frames(_ id:Int) -> Int { id == 0 ? local : m.sources[id-1].frames }
+        var sound = min(frames(c.soundSource),c.soundTake?.limit ?? frames(c.soundSource))
+        let first = m.cuts.prefix(index).reduce(0) { $0+$1.count }
+        let picture = try FilmMaster.picture(project:self,frame:first).project
+        // Match export: an unprinted timeline is not an intentionally
+        // silent source. Reuse the verified pack if both takes are linked.
+        if c.gain > 0 || c.soundTake != nil {
+            let track:Project
+            if c.soundSource == c.pictureSource { track = picture }
+            else if c.soundSource == 0 { track = self }
+            else {
+                let bin = m.sources[c.soundSource-1]
+                let (clip, bytes) = try FilmMaster.unpack(bin.pack,in:self)
+                guard try FilmMaster.sourceFrames(clip) == bin.frames, (bytes != nil) == bin.hasAudio
+                else { throw FilmMaster.Problem.source }
+                track = clip
+            }
+            if let mix = track.audioArrangement, !mix.clips.isEmpty, !mix.isPublished(in:track) {
+                throw FilmMaster.Problem.mix
+            }
+            if c.soundTake != nil || track.audio != nil {
+                sound = min(sound,try FilmMaster.audibleFrames(track))
+            }
+        }
+        let earlier = min(1200,c.start,c.pictureStart,c.soundStart-c.lead)
+        let later = min(1200,frames(c.source)-c.start-c.count,
+                        frames(c.pictureSource)-c.pictureStart-c.count,
+                        sound-c.soundStart-c.count-c.tail)
+        // Never make a formerly padded legacy take appear to have handles.
+        guard earlier >= 0, later >= 0 else { throw FilmMaster.Problem.range }
+        return (-earlier)...later
+    }
+
+    /// Slip shifts the accessed source window, NOT either edit point. Both
+    /// alternate take offsets are relative to start; changing them as well
+    /// would silently advance an alternate a second time.
+    mutating func masterSlip(at index:Int, by frames:Int) throws {
+        guard frames != 0, (-1200...1200).contains(frames),
+              try masterSlipRange(at:index).contains(frames) else { throw FilmMaster.Problem.range }
+        try editFilmMaster { $0.cuts[index].start += frames }
+    }
+}

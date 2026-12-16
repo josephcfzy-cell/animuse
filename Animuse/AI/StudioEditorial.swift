@@ -691,3 +691,50 @@ struct StudioMasterSlide: StudioOperation {
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }
+
+/// A linked slip changes which portion of the same source is played in
+/// a fixed slot. It must not be implemented as a reorder, slide or two edits.
+struct StudioMasterSlip: StudioOperation {
+    static let id = "master_slip"
+    static let example = "母片滑动素材 镜2 后移6帧"
+    static let help = "请单独说「母片滑动素材 镜2 后移6帧」或「母片滑动素材 镜2 前移6帧」。每次1–1200帧。只改变镜内声画源入点，不移动剪辑点。用「检查母片滑动 镜2」确认前后余量。"
+    let rawValue = Self.id
+    let title = "母片滑动素材"
+    let spec = "Exact standalone 母片滑动素材 镜2 后移6帧. target=master; from=ONE-based cut; x=signed source delta ±1..1200 (later source positive). inspect_master_slip same shot before/after. Both picture and sound advance by x; fixed cut positions, durations, J/L lengths and fades. Review only; never slide the shot."
+    let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.x]
+    func timed(_ mode:String) -> Bool { false }
+    func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
+    static func claims(_ text:String) -> Bool {
+        text.filter { !$0.isWhitespace }.hasPrefix("母片滑动素材")
+    }
+    static func command(_ prompt:String) -> ActionSpec? {
+        guard prompt.utf8.count <= 512 else { return nil }
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
+        guard let m = StudioPhrases.match(#"母片滑动素材\s+镜\s*([1-9][0-9]{0,3})\s+(前移|后移)\s*([1-9][0-9]{0,3})\s*帧"#,text),
+              let cut = Double(m[1]), let offset = Double(m[3]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"; a.from = cut; a.x = m[2] == "后移" ? offset : -offset
+        return Self().valid(a) ? a : nil
+    }
+    func valid(_ a:ActionSpec) -> Bool {
+        guard StudioSuite.integer(a.from,1...FilmMaster.maxCuts),
+              StudioSuite.integer(a.x,-1200...1200), a.x != 0 else { return false }
+        var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
+        expected.from = a.from; expected.x = a.x
+        return expected == a
+    }
+    func prerequisite(in p:Project) -> String? {
+        p.filmMaster?.cuts.isEmpty == false ? nil : "needs_master_cut"
+    }
+    func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
+        guard valid(a), let old = StudioMasterPicture.Row(Int(a.from),in:p) else { return (time,"bad "+rawValue) }
+        var draft = p
+        do {
+            try draft.masterSlip(at:old.shot-1,by:Int(a.x))
+            try ProjectFile.validate(draft)
+            guard let next = StudioMasterPicture.Row(old.shot,in:draft) else { return (time,"bad "+rawValue) }
+            p = draft
+            return (time,"镜\(old.shot) 画面入点 \(old.cut.pictureStart) → \(next.cut.pictureStart)，声音入点 \(old.cut.soundStart) → \(next.cut.soundStart)。声画一起滑动；切点、镜长、先入/延出和其他镜头不动。")
+        } catch { return (time,"bad "+rawValue) }
+    }
+    func detail(_ a:ActionSpec,result:String) -> String { result }
+}

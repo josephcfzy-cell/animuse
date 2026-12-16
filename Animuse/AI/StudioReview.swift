@@ -84,6 +84,11 @@ struct StudioReview: Identifiable {
               let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
         return (before,after)
     }
+    var masterSlipRow: StudioMasterPicture.Row? {
+        guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterSlip.id,
+              let shot = Int(exactly:a.from) else { return nil }
+        return StudioMasterPicture.Row(shot,in:proposed)
+    }
     var masterSlideWindow: (before:StudioMasterSlide.Window, after:StudioMasterSlide.Window)? {
         guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterSlide.id,
               let shot = Int(exactly:a.from), let before = StudioMasterSlide.Window(shot,in:original),
@@ -97,7 +102,7 @@ struct StudioReview: Identifiable {
         if let pair = masterRollPair {
             return proposed.frameClock.seconds(min(pair.before.right.start,pair.after.right.start))
         }
-        if let row = masterPictureRow ?? masterSoundRow {
+        if let row = masterPictureRow ?? masterSoundRow ?? masterSlipRow {
             return proposed.frameClock.seconds(row.start+row.cut.count/2)
         }
         if let a = report.items.last?.action, a.preset == StudioShotFraming.id, let n = Int(exactly:a.from),

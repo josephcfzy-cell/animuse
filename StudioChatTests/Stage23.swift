@@ -1599,6 +1599,68 @@ extension StudioChatTests {
               "exact Stage yields same editable optical project")
         script += [("apply_edit",opt.arguments),("inspect_mask_stack",receipt),("finish_task",finish)]
         await pupilGrowthWire(source:original,expected:expected,goal:goal,script:script)
+
+        // An eight-entry compound stack must not be accepted on the
+        // strength of a single four-entry page, even if it is repeated or
+        // the receiver was inspected just before editing.
+        let mixedGoal = PupilStackFixture.goal
+        let source = try PupilStackFixture.base(pinhole:true)
+        var result = source
+        try PupilStackFixture.apply(to:&result)
+        let model = AppModel(); model.project = source
+        await model.sendChat("预演："+mixedGoal)
+        guard let preview = model.pendingStudioReview else {
+            check(false,"mixed pupil preview missing \(model.chatMessages.map(\.text))"); return
+        }
+        check(preview.proposed == result && model.project == source && !model.history.canUndo,
+              "exact eight sources with independently editable expansion, mode and polarity")
+        model.finishStudioReview(preview,apply:true)
+        let saved = try ProjectFile.decode(JSONEncoder().encode(model.project))
+        check(saved == result,"compound expression was not baked or reordered on reopen")
+        model.undo()
+        check(model.project == source,"one compound undo")
+        agent = AnimationAgent.Stage(project:source,goal:mixedGoal,at:0)
+        script.removeLast(3)
+        for (tool,fields) in script { _ = try inspect(tool,fields) }
+        _ = try inspect("inspect_mask_stack",receipt)
+        let raw = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"两级窗蒙版,纸边,隐藏叶组,阴影,灯光,窗框,亮斑,折痕","text":"add:invert:0.8:composite:expand subtract:normal:0.9:fill:expand add:normal:0.5:composite intersect:invert:1 add:normal:0.7 subtract:normal:1 add:normal:0.5 subtract:normal:0.8:expand"}"#
+        for bad in [raw.replacingOccurrences(of:"灯光,窗框",with:"窗框,灯光"),
+                    raw.replacingOccurrences(of:"0.8:expand",with:"0.8"),
+                    raw.replacingOccurrences(of:":fill:expand",with:":expand"),
+                    raw.replacingOccurrences(of:"0.7",with:"0.71")] {
+            check(agent.prepare(try editor(bad)) == nil && agent.draft == source,
+                  "no swapped sources, missing growth, lost fill-only flag or altered weight")
+        }
+        let call = try editor(raw)
+        guard let prepared = agent.prepare(call) else { check(false,"compound preparation refused"); return }
+        let got = agent.receive(await PreparedPlan.prepareForEditor(prepared,project:agent.draft,at:0),requested:prepared)
+        guard let one = got["verify_with_inspect_mask_stack"] as? Object,
+              let two = got["verify_with_inspect_mask_stack_page_2"] as? Object else {
+            check(false,"missing compound receipts \(got)"); return
+        }
+        let second = try inspect("inspect_mask_stack",two)
+        _ = try inspect("inspect_mask_stack",two)
+        _ = try inspect("inspect_mask_stack",["target":"远处红幕","time":1.0/24,"page":1])
+        let incomplete = try inspect("finish_task",finish)
+        check(incomplete["ok"] as? Bool == false && agent.sealed() == nil,
+              "pre-read, repeated or wrong-time page cannot complete a two-page witness")
+        let first = try inspect("inspect_mask_stack",one)
+        let items = (first["items"] as? [Object] ?? []) + (second["items"] as? [Object] ?? [])
+        check(items.compactMap { $0["index"] as? Int } == Array(0..<8) &&
+              items.compactMap { $0["expand_pixel"] as? Bool } == [true,true,false,false,false,false,false,true] &&
+              items[1]["exclude_strokes"] as? Bool == true && items[2]["composited"] as? Bool == true,
+              "all verified source flags and global indices on both pages")
+        let completed = try inspect("finish_task",finish)
+        check(completed["completed"] as? Bool == true && agent.sealed()?.editedProject == saved,
+              "real mixed project on the exact complete witness")
+        script += [("apply_edit",call.arguments),("inspect_mask_stack",one),("inspect_mask_stack",two),("finish_task",finish)]
+        await pupilGrowthWire(source:source,expected:result,goal:mixedGoal,script:script)
+        if let dir = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_STACK_AGENT"],
+           let edited = agent.sealed()?.editedProject {
+            let url = URL(fileURLWithPath:dir,isDirectory:true)
+            try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+            try JSONEncoder().encode(edited).write(to:url.appendingPathComponent("stack-pinhole.animuse"))
+        }
         if failures.count == failed { print("PASS \(total-begin) projected pupil growth composer, exact Agent witness and rollback.") }
     }
 }

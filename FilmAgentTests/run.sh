@@ -52,6 +52,12 @@ if [[ -n "${ANIMUSE_J_CUT_EXPORT:-}" ]]; then
     echo "Use a fresh, empty ANIMUSE_J_CUT_EXPORT directory." >&2; exit 1
   fi
 fi
+if [[ -n "${ANIMUSE_L_CUT_EXPORT:-}" ]]; then
+  mkdir -p -- "$ANIMUSE_L_CUT_EXPORT"
+  if [[ -n "$(ls -A -- "$ANIMUSE_L_CUT_EXPORT")" ]]; then
+    echo "Use a fresh, empty ANIMUSE_L_CUT_EXPORT directory." >&2; exit 1
+  fi
+fi
 sw="${SWIFTC:-swiftc}"
 sources=()
 if [[ $(uname -s) == Linux ]]; then sources+=(-I SequenceColorTests/zshim); fi
@@ -150,4 +156,8 @@ fi
 
 if [[ -n "${ANIMUSE_J_CUT_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-j-cut.py "$ANIMUSE_J_CUT_EXPORT"
+fi
+
+if [[ -n "${ANIMUSE_L_CUT_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-j-cut.py "$ANIMUSE_L_CUT_EXPORT" --trailing
 fi

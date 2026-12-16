@@ -102,15 +102,70 @@ def sample(name,f,eye,mode=None):
     return total*255
 
 
-def archive(name,count):
-    dest=output/(name+".zip")
-    result=subprocess.run([str(stereo),str(models/(name+".animuse")),str(dest),"--transparent"],
+def archive(name,count,source=None):
+    dest=output/(name+("-agent" if source else "")+".zip")
+    result=subprocess.run([str(stereo),str((source or models)/(name+".animuse")),str(dest),"--transparent"],
                           check=True,capture_output=True,text=True)
     assert json.loads(result.stdout)["images"]==count*2
     with zipfile.ZipFile(dest) as z:
         assert z.testzip() is None
         return {(i,eye):np.asarray(Image.open(io.BytesIO(z.read(f"{n}/frame_{i:08d}.tiff"))).convert("RGBA"),dtype=np.int16)
                 for i in range(count) for eye,n in [(-1,"left"),(1,"right")]}
+
+
+def compound(name,frame,eye):
+    """Six separate projected bands, not samples of the application's graph."""
+    sums=np.zeros((5,h,w))
+    for t,weight in temporal(name,frame):
+        for k in taps:
+            a=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,name)
+            a+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,name)
+            b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*(frame if name=="pinhole" else t),name)
+            r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,name)
+            c,d,e,f,g,j=[canvas_box((lo,21.25,hi,88.75),z,t,k,eye,0,name)
+                         for z,lo,hi in [(4,14.25,34.75),(6,93.25,98.75),(7,7.25,17.75),
+                                         (9,73.25,79.75),(11,48.25,56.75),(13,83.25,87.75)]]
+            def add(dst,src): return dst+(1-dst)*src
+            base=.8*(1-grow(.7*b*.8*grow(a)))
+            paper=1-.9*grow(c)
+            leaf=.5*.8*a
+            fold=1-.8*grow(j)
+            def second(page1): return add(add(page1,.7*e)*(1-f),.5*g)
+            first=add(base*paper,leaf)*(1-d)
+            no_grow=add(base*(1-.9*c),leaf)*(1-d)
+            swapped=add(base,leaf)*paper*(1-d)
+            before_fold=second(first)
+            for i,m in enumerate([before_fold*fold,second(no_grow)*fold,before_fold*(1-.8*j),
+                                   first,second(swapped)*fold]):
+                sums[i]+=(r*m)[sy,sx]*weight[:,None]*(.85/len(taps))
+    return sums*255
+
+
+def check_compound(chat=None):
+    worst=0
+    neg=np.zeros(4)
+    samples=0
+    for name in ["parallel","pinhole"]:
+        data=archive("stack-"+name,4)
+        if chat and name=="pinhole":
+            agent=archive("stack-"+name,4,source=chat)
+            assert all(np.array_equal(data[key],agent[key]) for key in data),"Agent's saved edit changed rendered artwork"
+        for (frame,eye),p in data.items():
+            ref=compound(name,frame,eye)
+            err=float(np.max(abs(p[:,:,3]-ref[0])))
+            assert err<4,(name,frame,eye,err)
+            worst=max(worst,err)
+            neg=np.maximum(neg,np.max(abs(p[:,:,3]-ref[1:]),axis=(1,2)))
+            samples+=p[:,:,3].size
+    assert np.all(neg>10),neg
+    print(f"PASS {samples} compound TIFF alpha samples, peak {worst:.3f}/255; " +
+          ", ".join(f"{k} {v:.1f}/255" for k,v in zip(["paper not grown","fold not grown","no page two","wrong order"],neg))+
+          ("; reopened Agent stack byte-identical RGBA." if chat else "."))
+
+
+if len(sys.argv)>4 and sys.argv[4]=="--compound":
+    check_compound(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None)
+    sys.exit(0)
 
 
 peak=samples=0

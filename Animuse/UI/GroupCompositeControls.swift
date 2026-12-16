@@ -172,7 +172,8 @@ private struct MemberMaskSheet: View {
                                     }
                                 ))
                                 .disabled(!expandedSources.contains(child.id) && vm.project.camera.multiplane?.enabled == true &&
-                                          roles.values.contains(where:{ $0.composited }))
+                                          roles.values.contains(where:{ $0.composited }) &&
+                                          (!role.composited || vm.project.camera.multiplane?.photoDefocus?.iris == nil))
                                 .accessibilityIdentifier("composite.expandPixel." + child.id.uuidString)
                             }
                             if child.kind == .vector, let role = roles[child.id], role != .skip {
@@ -185,7 +186,7 @@ private struct MemberMaskSheet: View {
                                 )).accessibilityIdentifier("composite.fillOnly." + child.id.uuidString)
                             }
                         }
-                        Text("组轮廓取直接子层的原始并集；组合成取实际 Alpha，包含组透明度、子层眼睛、内部蒙版和子层特效，不取组外背景。多平面请用清晰单眼镜头（光圈 0），不使用景深或像素外扩。").font(.footnote)
+                        Text("组轮廓取直接子层的原始并集；组合成取实际 Alpha，包含组透明度、子层眼睛、内部蒙版和子层特效，不取组外背景。多平面支持传统高斯或有限光圈景深；这里仅有限光圈下的组合成来源可外扩。").font(.footnote)
                         Text("添加会显示来源；隐加、隐减只取透明度。重置会先清空累计蒙版，再添加当前来源。排除描边只采样填充，保留原画笔触；纯线稿会得到空蒙版。支持矢量和未变形 PNG，每个接收层含本层蒙版最多累计 8 个来源。")
                             .font(.footnote)
                     }

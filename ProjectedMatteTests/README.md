@@ -97,3 +97,14 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
 ```
 
 样例包含带三角快门和滚动扫描的平行／针孔镜头、两级组合成外扩、内部反相试样，以及原本全在左边界之外的白色模版。独立 Python 按实际眼位和子帧推导矩形像素覆盖，逐层做九邻域最大值，然后才反相、乘透明度及积分。另测错误的提前裁边、遗漏其中一级以及先反相后外扩，真实地触发像素差异。桌面参考光栅必须原始画幅 1×；半幅请求在发布前失败。Apple 验收 `testPupilMaskExpansionSamplesOutsideCanvasInMetal` 要在支持的设备另行运行。
+
+### 八项混合栈与 Agent 工程
+
+沿用上面的 `$root` 与编译结果，执行：
+
+```sh
+ANIMUSE_PUPIL_STACK_AGENT="$root/chat" bash StudioChatTests/run.sh
+python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/stack" --compound "$root/chat"
+```
+
+最后一个目录可省略。八项栈含两个组合成来源和六个不同深度的独立原始矢量；两级蒙版外扩、原始填充与普通笔触模式、加减相交、反相、快门切点及滚动扫描同时启用。读取两眼 TIFF 后逐像素检查，并验证丢失第二页、换序、漏掉任一原始外扩均可被区分。传入 Agent 目录时，另将实际 Agent 草案重开后输出的针孔双眼画面与原生编辑结果逐像素比较。此处不运行 Apple Metal。

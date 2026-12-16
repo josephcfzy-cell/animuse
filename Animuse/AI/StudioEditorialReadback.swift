@@ -85,6 +85,11 @@ extension StudioEditorial {
             }
             let next = cuts.count > offset+24 ? ["继续查看：检查母时间轴 镜\(offset+25)"] : []
             return ([p.masterSummary(start:offset)] + lines + next).joined(separator:"\n")
+        case "master_slip":
+            guard let n = Int(a.target), (1...FilmMaster.maxCuts).contains(n),
+                  let limits = try? p.masterSlipRange(at:n-1), let row = StudioMasterPicture.Row(n,in:p)
+            else { return "该镜号不存在或声画源不完整。未修改。" }
+            return row.text + "。素材可前移\(-limits.lowerBound)帧、后移\(limits.upperBound)帧；剪辑点不变。"
         case "master_slide":
             return StudioMasterSlide.Window(Int(a.target) ?? 0,in:p)?.text ?? "需要一个前后均有镜头的中间镜号。"
         case "master_roll":

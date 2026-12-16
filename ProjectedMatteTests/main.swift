@@ -907,3 +907,29 @@ do {
     fatalError("growth must reserve extra filtering work")
 } catch ProjectedPupil.Problem.limit { prove(true,"bounded pupil x shutter x growth workload") }
 print("PASS \(checks-beginPupilGrow) projected hard halo admission, scratch budget, nesting and raw optical checks.")
+
+let compoundStart = checks
+for pinhole in [false,true] {
+    var p = try PupilStackFixture.base(pinhole:pinhole)
+    try PupilStackFixture.apply(to:&p)
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+    let graph = try CompositeMaskGraph.plan(reopened)
+    let receiver = reopened.layers.first { $0.name == PupilGrowFixture.growTarget }!
+    prove(p == reopened && receiver.maskStencils.count == 8,"full ordered mixed stack survives validation and reload")
+    prove(graph.pupilExpansion().depth == 2 && graph.pupilExpansion().passes == 5,
+          "raw siblings add work, never cumulative depth")
+    if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+        let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent(pinhole ? "stack-pinhole.animuse" : "stack-parallel.animuse")
+        try JSONEncoder().encode(reopened).write(to:url)
+    }
+    var rows = receiver.maskStencils
+    let near = p.layers.first { $0.name == "近处叶片" }!
+    rows[1].source = near.id
+    do {
+        try MaskStackEdit.apply(.set(target:receiver.id,entries:rows),in:&p)
+        fatalError("a child stencil must not inherit free-vector growth")
+    } catch CompositeMaskGraph.Problem.expandedPupil {
+        prove(p == reopened,"invalid raw expansion leaves all prior rows untouched")
+    }
+}
+print("PASS \(checks-compoundStart) projected mixed-stack validation, exact restoration and refusal.")

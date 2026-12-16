@@ -51,8 +51,8 @@ eq4 operator!=(float4 a,float4 b){return {a.x!=b.x,a.y!=b.y,a.z!=b.z,a.w!=b.w};}
 struct Matrix {
     // The screen matte supplies identity. Also probe a nonidentity local
     // translation in the ordinary per-sprite path.
-    float x=0,y=0;
-    float4 operator*(float4 v) const {return {v.x+x*v.w,v.y+y*v.w,v.z,v.w};}
+    float x=0,y=0,kx=0,ky=0;
+    float4 operator*(float4 v) const {return {v.x+x*v.w,v.y+y*v.w,v.z,v.w+kx*v.x+ky*v.y};}
 };
 struct StencilUniforms { Matrix matrix; float4 rect,settings,pixelAxes,screenSample; };
 struct sampler {};
@@ -155,8 +155,28 @@ int main() {
             peak=max(peak,double(error)); ++checked;
         }
     }
+    // Raw ink stencil mixed with a composited receiver. Inverse-project
+    // EACH rotated canvas offset before bilinear sampling. The texture is
+    // affine in UV so the independent oracle never needs a texture lookup.
+    raster(a,[](int x,int y){return (.5*(x+.5)/W + .5*(y+.5)/H);});
+    for(int sign:{-1,1}) for(int y=15;y<75;++y) for(int x=12;x<128;++x){
+        auto pos=float2(x+.5f,y+.5f);
+        StencilUniforms ink{{3,-2,sign*.0008f,.001f},{0,0,W,H},
+                            {1,1,.7f,.85f},{.8f,.6f,-.6f,.8f},{}};
+        float prev=1;
+        auto actual=applyStencil(.65f,prev,pos+float2(11,-15),pos,ink,{&a},{});
+        double high=0;
+        for(int dx=-1;dx<=1;++dx) for(int dy=-1;dy<=1;++dy){
+            double u=x+.5+.8*dx-.6*dy,v=y+.5+.6*dx+.8*dy;
+            double d=1+sign*.0008*u+.001*v;
+            high=max(high,.85*((u+3)/W+(v-2)/H)/2/d);
+        }
+        double error=std::abs(actual-.65*(1-.7*(1-high)));
+        if (error>.000002) return 5;
+        peak=max(peak,error); ++checked;
+    }
     std::cout << "PASS " << checked << " CPU shade-kernel alpha samples; peak " << peak
-              << "; two nested sources, orientation, padded viewport crop, inverted dilation, random seek. Metal runtime not exercised.\n";
+              << "; two nested sources, orientation, padded viewport crop, inverted dilation, raw oblique homography, random seek. Metal runtime not exercised.\n";
 }
 """
 

@@ -375,7 +375,7 @@ enum FilmAgentStory {
         }
 
         func scheduled(for board:DirectorBoard, seconds:Int) throws -> Self {
-            let leads = try FilmDialogueOverlap.leads(self,board:board,seconds:seconds)
+            let edits = try FilmDialogueOverlap.edits(self,board:board,seconds:seconds)
             guard !speakingBeats.isEmpty else { return self }
             let cuts = board.cuts(seconds)
             guard cuts.count == max(3,beatCount), cues.count == speakingBeats.count else {
@@ -390,14 +390,14 @@ enum FilmAgentStory {
                 guard cuts.indices.contains(shot) else { throw Self.cueExample }
                 let cue = cues[i]
                 let mark = try Self.delivery(cue,cast:board.cast)
-                if let lead = leads[i] {
-                    guard let actor = mark.actor, try Self.actorIndex(actor,in:board.cast) != lead.listener else {
-                        throw DirectionFailure("提前对白需要具名说话者，上一镜的听者不能是同一个角色。")
+                if let edit = edits[i] {
+                    guard let actor = mark.actor, try Self.actorIndex(actor,in:board.cast) != edit.listener else {
+                        throw DirectionFailure("跨镜对白需要具名说话者，相邻镜头的听者不能是同一个角色。")
                     }
                 }
-                result.cues[i] = Cue(startFrame:leads[i]?.audioStart ?? cuts[shot].lowerBound,actor:mark.actor,text:cue.text,
+                result.cues[i] = Cue(startFrame:edits[i]?.window.lowerBound ?? cuts[shot].lowerBound,actor:mark.actor,text:cue.text,
                                      subject:cue.subject,acting:mark.acting,
-                                     shotEnd:(leads[i] != nil || lockDialogue && mark.actor != nil) ? cuts[shot].upperBound : nil)
+                                     shotEnd:edits[i]?.window.upperBound ?? (lockDialogue && mark.actor != nil ? cuts[shot].upperBound : nil))
             }
             return result
         }
@@ -675,7 +675,7 @@ enum FilmAgentStory {
         let cropped = try scan(takes,project:p)
         guard !cropped.isEmpty else { return [] }
         guard cropped.isDisjoint(with:overlap.cameraLocks) else {
-            throw DirectionFailure("提前对白的镜头已保留，但说话口型超出画框。请调整机位或取消提前对白，不自动拉远。")
+            throw DirectionFailure("跨镜对白的镜头已保留，但说话口型超出画框。请调整机位或取消跨镜对白，不自动拉远。")
         }
         // Film Agent owns this simple 2D generated camera, not a user's 3D
         // camera, subject-follow rig or multi-plane lens. Never reset those.

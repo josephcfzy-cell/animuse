@@ -678,7 +678,7 @@ extension AppModel {
                     instruction += "\nOne shot per story sentence, exactly \(max(3,voicePlan.beatCount)) shots. For one sentence add establishing and closing shots. For two sentences add a closing shot. 开口 means a local speech cue. Frame the indicated speaker. Preserve each speaker's exact name without acting directions: 林舟担心地开口 means actor 林舟."
                 }
                 if FilmDialogueOverlap.hasRequest(brief) {
-                    instruction += "\n对白提前 is an audio lead, not a picture recut. Direct the preceding named listener reaction as that actor's close-up; keep the speaker in the next authored shot and off screen in the listener shot. The app moves the take. Do not invent timing fields or repeat dialogue."
+                    instruction += "\n对白提前 (J cut) places a listener's close-up BEFORE the speaking shot. 对白延续 (L cut) places it AFTER. Keep the named listener in close-up with the speaker off screen, and show the speaker in the speaking shot. The app moves the audio, never the picture cuts. No extra timing fields or dialogue."
                 }
                 let matchingAction = FilmActionMatch.hasRequest(brief)
                 if matchingAction {
@@ -837,8 +837,9 @@ extension AppModel {
                 guard !assets.hasBackdrop else { throw DirectionFailure("单张参考背景无法分场，请移除背景或只写一个场景。") }
                 filmAgent.steps.append("复用 \(Set(locations).count) 套布景，角色轨道贯穿全片")
             }
-            let leads = try FilmDialogueOverlap.leads(voicePlan,board:board,seconds:seconds)
+            let edits = try FilmDialogueOverlap.edits(voicePlan,board:board,seconds:seconds)
             slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
+            let pictureSlots = FilmDialogueOverlap.pictureSlots(slots,edits:edits)
             let roles = try timedRoles(board.cast)
             if !assets.previewOnly, voiceSetup == nil {
                 if !usesCloud { localVoices = try FilmVoiceCasting.assign(slots,roles:roles,voices:inventory) }
@@ -911,7 +912,7 @@ extension AppModel {
                         guard script.sources.indices.contains(index), case .drawing = script.sources[index],
                               let target = timedSpeakers[index] else { continue }
                         try FilmAgentStory.performDrawing(target,for:index,name:board.cast[index].name,
-                            guide:eyeGuides[index],cuts:cuts,slots:slots,roles:roles,in:&film)
+                            guide:eyeGuides[index],cuts:cuts,slots:pictureSlots,roles:roles,in:&film)
                     }
                     if !drawnMouths.isEmpty {
                         filmAgent.steps.append("原画口型 \(drawnMouths.count) 位 · 可编辑眼眉 \(eyeGuides.count) 位")
@@ -947,8 +948,8 @@ extension AppModel {
                 throw DirectionFailure("素材或镜头不完整，未替换原工程。")
             }
             let overlap: FilmDialogueOverlap.Coverage
-            if !assets.previewOnly, !leads.isEmpty {
-                overlap = try await worker.verifyDialogueOverlap(leads,board:board,roles:roles,mouths:timedSpeakers,film:film)
+            if !assets.previewOnly, !edits.isEmpty {
+                overlap = try await worker.verifyDialogueOverlap(edits,board:board,roles:roles,mouths:timedSpeakers,film:film)
                 try check()
             } else { overlap = .init() }
             try ProjectFile.validate(film)
@@ -1084,7 +1085,7 @@ extension AppModel {
                     for (i,slot) in slots.enumerated() {
                         try check()
                         let index = roles[i]
-                        let startFrame = slot.frames.lowerBound
+                        var startFrame = slot.frames.lowerBound
                         let role = index.map { board.cast[$0].name + "台词" } ?? "旁白"
                         let title = approved.isEmpty ? "本机" : "小米 MiMo"
                         update("\(title) 合成 \(i+1)/\(slots.count) · \(role)",0.59)
@@ -1134,14 +1135,27 @@ extension AppModel {
                         }
                         scratch.append(voice.url)
                         try check()
-                        if let lead = leads[i] {
-                            let heard = try await worker.checkDialogueLead(lead,dry:voice.url)
+                        var levels = voice.motion.levels
+                        if let edit = edits[i] {
+                            let placement = try await worker.placeDialogue(edit,dry:voice.url)
                             try check()
-                            filmAgent.steps.append("镜 \(lead.shot+1) · 对白提前 \(lead.offscreen.count) 帧 · F\(heard) 先听声，F\(lead.pictureStart) 对准说话人")
+                            guard slot.frames == edit.window, placement.frames <= levels.count,
+                                  (voice.motion.active?.upperBound ?? 0) <= placement.frames else {
+                                throw DirectionFailure("跨镜对白的时段、干声与口型不一致。")
+                            }
+                            startFrame = placement.start
+                            if edit.trailing {
+                                // Smoothing can open a cel in silent padding. Do not key
+                                // that padding after shifting the whole compact dry take.
+                                levels = Array(levels.prefix(placement.frames))
+                                filmAgent.steps.append("镜 \(edit.shot+1) · 对白延续 \(edit.offscreen.count) 帧 · F\(placement.heard) 开声，F\(edit.cut) 切到听者，F\(edit.offscreen.upperBound-1) 收声")
+                            } else {
+                                filmAgent.steps.append("镜 \(edit.shot+1) · 对白提前 \(edit.offscreen.count) 帧 · F\(placement.heard) 先听声，F\(edit.cut) 对准说话人")
+                            }
                         }
                         let pan = index.map { board.cast.count == 1 ? 0 : $0 == 0 ? -0.12 : $0 == board.cast.count-1 ? 0.12 : 0 } ?? 0
                         var track = voice.track
-                        if paragraph, let shot = leads[i]?.shot ?? starts.firstIndex(of:startFrame) {
+                        if paragraph, let shot = edits[i]?.shot ?? starts.firstIndex(of:startFrame) {
                             // Distinct labels keep retakes by the same actor
                             // addressable without storing the words in metadata.
                             track.displayName += " · 镜\(shot+1)"
@@ -1149,7 +1163,7 @@ extension AppModel {
                         mix.clips.append(.init(source:track,start:film.frameClock.seconds(startFrame),pan:pan))
                         if let index, let target = timedSpeakers[index] {
                             let generated = drawnMouths[index] != nil || (!usesCloud && !assets.actorIDs.indices.contains(index))
-                            let levels = try FilmAgentStory.exposures(voice.motion.levels,target:target,generated:generated,in:&film)
+                            levels = try FilmAgentStory.exposures(levels,target:target,generated:generated,in:&film)
                             try FilmAgentStory.applySpeech(levels,target:target,startFrame:startFrame,active:voice.motion.active,to:&film)
                             performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
                             filmAgent.steps.append(role + "口型 · " + voice.motion.source.rawValue)
@@ -1169,7 +1183,8 @@ extension AppModel {
                        let active = first.levels.firstIndex(where:{ $0 > 0 }) {
                         try await worker.prepare(film)
                         let frame = first.frame+active
-                        let onscreen = overlap.offscreen[first.target]?.first(where:{ $0.contains(frame) })?.upperBound ?? frame
+                        let hidden = overlap.offscreen[first.target]?.first(where:{ $0.contains(frame) })
+                        let onscreen = hidden.map { first.frame < $0.lowerBound ? $0.lowerBound-1 : $0.upperBound } ?? frame
                         let image = try await worker.sample(onscreen)
                         try check()
                         filmAgent.preview = image
@@ -1351,13 +1366,13 @@ private actor FilmAgentWorker {
         return (p,shots)
     }
 
-    func verifyDialogueOverlap(_ leads:[Int:FilmDialogueOverlap.Lead],board:DirectorBoard,
+    func verifyDialogueOverlap(_ edits:[Int:FilmDialogueOverlap.Edit],board:DirectorBoard,
                                roles:[Int:Int],mouths:[Int:UUID],film:Project) throws -> FilmDialogueOverlap.Coverage {
-        try FilmDialogueOverlap.verify(leads,board:board,roles:roles,mouths:mouths,project:film)
+        try FilmDialogueOverlap.verify(edits,board:board,roles:roles,mouths:mouths,project:film)
     }
 
-    func checkDialogueLead(_ lead:FilmDialogueOverlap.Lead,dry:URL) throws -> Int {
-        try FilmDialogueOverlap.audibleStart(lead,dry:dry)
+    func placeDialogue(_ edit:FilmDialogueOverlap.Edit,dry:URL) throws -> FilmDialogueOverlap.Placement {
+        try FilmDialogueOverlap.place(edit,dry:dry)
     }
 
     func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage,film: Project) throws

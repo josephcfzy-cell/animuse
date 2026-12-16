@@ -297,6 +297,11 @@ enum FilmAgentTests {
             print("PASS J cuts: \(checks) checks")
             return
         }
+        try await dialogueTailChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_L_CUT_ONLY"] == "1" {
+            print("PASS L cuts: \(checks) checks")
+            return
+        }
         try await dialogueOverlapChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_ACTION_MATCH_ONLY"] == "1" {
             try await actionMatchChecks()
