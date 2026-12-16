@@ -843,13 +843,16 @@ enum CurveStudio {
     }
 
     static func summarizeContact(_ samples:[MotionSample],tolerance:Double,referenceAnchor:Vec2? = nil) throws -> ContactReport {
+        // Two finite stage positions in ±1e8 may differ by up to 2e8.
+        // Treat that as measured separation, not a missing observation.
+        let limit = referenceAnchor == nil ? 1e8 : 2e8
         guard (2...121).contains(samples.count),tolerance.isFinite,(0.001...10000).contains(tolerance),
               let first = samples.first,let last = samples.last,let initial = first.position,
-              initial.x.isFinite,initial.y.isFinite,abs(initial.x) <= 1e8,abs(initial.y) <= 1e8,
-              let anchor = Optional(referenceAnchor ?? initial),
-              first.frame >= 0,last.frame <= Int(Int32.max),
-              last.frame-first.frame == samples.count-1,
-              anchor.x.isFinite,anchor.y.isFinite,abs(anchor.x) <= 1e8,abs(anchor.y) <= 1e8
+              initial.x.isFinite,initial.y.isFinite,abs(initial.x) <= limit,abs(initial.y) <= limit,
+              first.frame >= 0,last.frame >= first.frame,last.frame <= Int(Int32.max),
+              last.frame-first.frame == samples.count-1 else { throw Problem.range }
+        let anchor = referenceAnchor ?? initial
+        guard anchor.x.isFinite,anchor.y.isFinite,abs(anchor.x) <= limit,abs(anchor.y) <= limit
         else { throw Problem.range }
         var missing = 0,violations = 0
         var firstMissing:Int?,firstViolation:Int?
@@ -857,7 +860,7 @@ enum CurveStudio {
         for (i,sample) in samples.enumerated() {
             guard sample.frame == first.frame+i else { throw Problem.range }
             guard let point = sample.position,point.x.isFinite,point.y.isFinite,
-                  abs(point.x) <= 1e8,abs(point.y) <= 1e8 else {
+                  abs(point.x) <= limit,abs(point.y) <= limit else {
                 missing += 1
                 if firstMissing == nil { firstMissing = sample.frame }
                 continue

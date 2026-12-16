@@ -233,6 +233,18 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(displaced.firstSeparation,5,accuracy:1e-7)
         XCTAssertEqual(displaced.contact.firstViolation,0)
         XCTAssertEqual(displaced.contact.violationCount,25)
+        let distant = try CurveStudio.summarizeContact([.init(frame:0,position:Vec2(2e8,0)),
+            .init(frame:1,position:Vec2(2e8,0))],tolerance:2,referenceAnchor:.zero)
+        XCTAssertEqual(distant.violationCount,2)
+        XCTAssertEqual(distant.missingCount,0)
+        XCTAssertEqual(distant.maxDrift,2e8)
+        var drawing = p
+        drawing.layers[0].art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",
+            commands:[.move(Vec2(50,40)),.line(Vec2(60,40))])])
+        let grip = try CurveStudio.relativeContact(.boneTail(hand.id),reference:.vectorPoint(prop.id,shape:0,point:0),
+                                                    first:0,last:24,tolerance:0.01,in:drawing)
+        XCTAssertEqual(grip.contact.status,"within_tolerance")
+        XCTAssertEqual(grip.referenceScope,"stage_deformed_vector_control_point")
         var agent = AnimationAgent.Stage(project:offset,goal:"检查手与道具移动接触",at:0)
         let args:[String:Any] = ["target":"手","kind":"boneTail","reference":"道具","reference_kind":"layerPivot",
             "shape":-1,"point":-1,"first":0,"last":24,"tolerance_px":2]
