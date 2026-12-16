@@ -99,7 +99,7 @@ extension StudioEditorial {
             let first = ranges.prefix(6).enumerated().map { i,r in "镜\(i+1) 第\(r.lowerBound)–\(r.upperBound-1)帧" }
             return "母片可按\(ranges.count)镜检查恢复 · \(master.frames)帧 · " + first.joined(separator:"；") +
                 "。尚未检查本机缓存，也没有开始渲染。打开母时间轴，可启用「保留已验镜头，可恢复导出」。声音在输出前重混。"
-        case "master_lift": return StudioMasterLift.read(a,in:p)
+        case "master_lift","master_lift_two": return StudioMasterLift.read(a,in:p)
         case "master_insert_span": return StudioMasterInsertSpan.read(a,in:p)
         case "master_relocate": return StudioMasterRelocate.read(a,in:p)
         case "master_overwrite": return StudioMasterOverwrite.read(a,in:p)

@@ -3,7 +3,7 @@ import Foundation
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
         ["布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
-         "洋葱皮","曲线组","检查取色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
+         "洋葱皮","曲线组","检查取色","闭环原线填色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
     }

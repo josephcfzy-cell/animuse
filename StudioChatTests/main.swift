@@ -383,6 +383,9 @@ enum StudioChatTests {
         try await marquee17(session:session)
         try bucketStudioTests()
         #if ANIMUSE_CONTROLLER_HOST
+        try await bucketRing440()
+        #endif
+        #if ANIMUSE_CONTROLLER_HOST
         try await linkedBucket28()
         #endif
         try await director(session: session)

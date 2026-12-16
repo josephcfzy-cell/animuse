@@ -123,7 +123,7 @@ struct StudioDeviceBrief {
         ("刚体碰撞 刚体反弹 刚体物理 碰撞烘焙 rigidbody", "rigid_bake"),
         ("骨骼弹性 跨骨跟随 弹性跟随 错帧烘焙 springbake", "spring_bake"),
         ("裁尾 焊接 切段 trim", "vector_trim"),
-        ("联动填色 固定填色 原线填色 跨层描摹 可见层填色 画面描摹 形状换色 同色替换", "vector_bucket"),
+        ("闭环原线填色 联动填色 固定填色 原线填色 跨层描摹 可见层填色 画面描摹 形状换色 同色替换", "vector_bucket"),
         ("波纹 插入帧 删除帧 时间线整体 ripple", "timeline_ripple"),
         ("跟拍 自动构图 主体构图 subjectcamera", "subject_camera subject_remove"),
         ("有限光圈景深 物理景深 传统景深 光圈 成像面 镜头焦距 fnumber", "depth_lens depth_legacy plane_depth rack_focus"),

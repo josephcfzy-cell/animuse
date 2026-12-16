@@ -204,3 +204,109 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func bucketRing440() async throws {
+        let start = total, bad = failures.count
+        let a = Vec2(20,20),b = Vec2(120,20),c = Vec2(120,100),d = Vec2(20,100)
+        func ink(_ path:[PathCommand],_ from:Int,_ to:Int) -> VectorShape {
+            var s = VectorShape(fillHex:"#00000000",strokeHex:"#224456",strokeWidth:2,commands:path)
+            s.pointJunctions = [0:from,path.count-1:to]; return s
+        }
+        // Intentionally out of traversal order. The cubic has to reverse
+        // its handle ordering, but only in the display copy.
+        let art = VectorArt(shapes:[ink([.move(c),.line(b)],3,2),
+                                    ink([.move(a),.cubic(c1:Vec2(50,4),c2:Vec2(90,4),to:b)],1,2),
+                                    ink([.move(d),.line(a)],4,1),
+                                    ink([.move(c),.quad(control:Vec2(72,120),to:d)],3,4)])
+        var layer = Layer(name:"四笔线稿",kind:.vector,art:art,bounds:art.bounds)
+        try layer.keyVectorArt(art,at:0,easing:.easeInOut)
+        try layer.keyVectorArt(art.transformed(by:.translation(Vec2(8,0))),at:0.5,easing:.linear)
+        var folded = art.transformed(by:.translation(Vec2(8,0)))
+        folded.shapes[1].commands[1] = .cubic(c1:Vec2(58,38),c2:Vec2(98,38),to:b+Vec2(8,0))
+        try layer.keyVectorArt(folded,at:1,easing:.linear)
+        try layer.keyVectorArt(art,at:1.5,easing:.linear)
+        layer.pointAnimation!.keys[1].hold = true; layer.pointAnimation!.keys[2].hold = true
+        var p = Project(name:"显式四笔闭环"); p.canvasWidth = 160; p.canvasHeight = 132
+        p.transparentBackground = true; p.duration = 2; p.layers = [layer]
+        try ProjectFile.validate(p)
+        let goal = "闭环原线填色 四笔线稿 70,60 #D95224"
+        if let evidence = ProcessInfo.processInfo.environment["ANIMUSE_BUCKET_RING_EVIDENCE"] {
+            try FileManager.default.createDirectory(atPath:evidence,withIntermediateDirectories:true)
+        }
+        var native = p
+        try VectorBucket.apply(layerID:layer.id,seed:Vec2(70,60),gap:0,color:"#D95224",mode:.ring,in:&native)
+        let authored = native.layer(layer.id)!.art!
+        check(authored.hasBucketLoop && authored.shapes.first?.commands.isEmpty == true &&
+              PointEditing.points(in:authored).count == PointEditing.points(in:art).count &&
+              authored.shapes.dropFirst().map(\.commands) == art.shapes.map(\.commands) &&
+              authored.shapes.dropFirst().map(\.pointJunctions) == art.shapes.map(\.pointJunctions) &&
+              native.layer(layer.id)!.pointAnimation!.keys == layer.pointAnimation!.keys,
+              "native fill slot has zero authored commands/anchors; all source paths, junction IDs and key data unchanged")
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(native))
+        check(reopened == native,"round-trip ring metadata")
+        let app = AppModel(); app.project = p
+        await app.sendChat(goal)
+        guard let review = app.pendingStudioReview else { check(false,"ring Chat did not open native review");return }
+        check(review.proposed == native && app.project == p,"literal matches native preview")
+        app.finishStudioReview(review,apply:true)
+        check(app.project == native && app.history.canUndo,"reviewed closed loop")
+        app.undo()
+        check(app.project == p && !app.history.canUndo,"only fill undone")
+        for mode in 0..<4 {
+            var invalid = p
+            if mode == 0 { invalid.layers[0].art!.shapes[0].pointJunctions = nil }
+            if mode == 1 { invalid.layers[0].art!.shapes[0].pointJunctions![0] = 2 }
+            if mode == 2 { invalid.layers[0].art!.shapes[0].pointJunctions![0] = 4 }
+            let before = invalid
+            do {
+                try VectorBucket.apply(layerID:layer.id,seed:mode == 3 ? Vec2(147,115):Vec2(70,60),gap:0,
+                                       color:"#D95224",mode:.ring,in:&invalid)
+                check(false,"open/branched/retargeted/outside face accepted")
+            } catch { check(invalid == before,"invalid request refuses atomically") }
+        }
+        for f in 0..<48 {
+            let t = Double(f)/24
+            let sample = try reopened.layer(layer.id)!.vectorArt(at:t)!.resolvingBucketRegions()
+            let active = !(24..<36).contains(f)
+            check(sample.shapes[0].commands.isEmpty != active &&
+                  sample.shapes.dropFirst().map(\.commands) == layer.vectorArt(at:t)!.shapes.map(\.commands),
+                  "physical source motion, fail-closed nonconvex frame and resumption")
+            if active {
+                let p = try VectorBucket.sample(layerID:layer.id,seed:Vec2(70,60),time:t,in:reopened)
+                check(p.index == 0 && p.color == "#D95224","native solid hit follows moving loop")
+            }
+            if let out = ProcessInfo.processInfo.environment["ANIMUSE_BUCKET_RING_EVIDENCE"] {
+                let svg = try StandaloneSVG.encode(reopened,time:t,projectedRasters:[:])
+                try svg.write(to:URL(fileURLWithPath:out).appendingPathComponent("F"+String(f)+".svg"))
+            }
+        }
+        var stage = AnimationAgent.Stage(project:p,goal:goal,at:0)
+        let exact:[String:Any] = ["target":"四笔线稿","x":70,"y":60,"page":1,"time":0]
+        var wrong = exact; wrong["x"] = 71
+        func call(_ id:String,_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+            try StudioToolCall(id:id,name:name,arguments:args)
+        }
+        let raw = ##"{"preset":"vector_bucket","target":"四笔线稿","x":70,"y":60,"shape":"ring","value":0,"color":"#D95224"}"##
+        let apply = try call("apply","apply_edit",["action_json":raw])
+        let finish = try call("finish","finish_task",["outcome":"complete","note":"核对闭环"])
+        _ = stage.read(try call("wrong1","inspect_bucket",wrong))
+        for page in 1...8 where !stage.discovered.contains("vector_bucket") {
+            _ = stage.read(try call("contract"+String(page),"describe_tool",["id":"vector_bucket","page":page]))
+        }
+        check(stage.prepare(apply) == nil && stage.draft == p,"Agent wrong pre-seed cannot authorize ring")
+        _ = stage.read(try call("before","inspect_bucket",exact))
+        guard let action = stage.prepare(apply) else { check(false,"Agent ring draft rejected");return }
+        let tx = PreparedPlan(action,project:stage.draft,at:0)
+        check(stage.receive(tx,requested:action)["ok"] as? Bool == true && stage.draft == native,"native staged no-anchor ring")
+        _ = stage.read(try call("wrong2","inspect_bucket",wrong))
+        check(stage.read(finish)["ok"] as? Bool == false,"different post-seed cannot verify ring")
+        let observed = stage.read(try call("after","inspect_bucket",exact))
+        check(observed["ring_verified"] as? Bool == true &&
+              stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject == native,
+              "exact reviewed Agent verifies unchanged authored anchors and actual painted seed")
+        if failures.count == bad { print("PASS welded bucket "+String(total-start)+" checks; 48 native frames, authored cubic/quad, true pose visibility, review and undo") }
+    }
+}
+#endif

@@ -4,14 +4,15 @@ import Foundation
 /// color fields are written to the project, never the temporary raster.
 enum VectorBucket {
     enum Mode: String, CaseIterable, Identifiable {
-        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch
+        case vector, linked, bake, trace = "", visible, canvas, recolor, swatch, ring
         var id: String { rawValue }
         var isRecolor: Bool { self == .recolor || self == .swatch }
-        var takesGap: Bool { !isRecolor && self != .linked && self != .bake }
+        var takesGap: Bool { !isRecolor && self != .linked && self != .ring && self != .bake }
         var title: String {
             switch self {
             case .vector: return "原线填色"
             case .linked: return "联动填色"
+            case .ring: return "闭环原线填色"
             case .bake: return "固定填色"
             case .trace: return "本层描摹"
             case .visible: return "跨层描摹"
@@ -22,10 +23,11 @@ enum VectorBucket {
         }
     }
     enum Problem: LocalizedError {
-        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked
+        case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked, ring
         var errorDescription: String? {
             switch self {
             case .linked: return "联动填色需要同层两条普通无填充描边：用直线贯穿凸曲线或简单多边形，或用一段单调的二次、三次曲线贯穿凸多边形。分界线须有两个明确交点；有节点动画时不能固定。"
+            case .ring: return "闭环原线填色需要同层 2–32 笔已有联动端点的无填充线稿。只处理单个凸闭环，拒绝分叉、多环、内弯或交叉。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
             case .seed: return "请点选远离边线的区域内部。"
@@ -154,7 +156,8 @@ enum VectorBucket {
         guard VectorPointAnimation.valid(seed), (0...16).contains(gap),
               mode == .bake ? color.isEmpty : srgb(color),
               mode.takesGap || gap == 0 else { throw Problem.input }
-        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked)
+        let (i,art) = try destination(layerID,time:time,in:p,changeTopology:!mode.isRecolor && mode != .linked && mode != .ring)
+        if mode == .ring { return try linkLoop(index:i,seed:seed,color:color,time:time,in:&p) }
         if mode == .bake {
             guard !p.layers[i].hasPointKeys, p.layers[i].boundBoneIDs.isEmpty,
                   !p.layers[i].hasCurvers, art.hasBucketRegions else { throw Problem.linked }
@@ -222,6 +225,41 @@ enum VectorBucket {
         p.layers[i].art = filled
         p.layers[i].bounds = filled.bounds
         return count
+    }
+
+    /// Mark the author's explicit junction cycle. The fill slot itself
+    /// has *zero* authored commands; no vertex or handle is inserted/moved.
+    private static func linkLoop(index i:Int,seed:Vec2,color:String,time:Double,in p:inout Project) throws -> Int {
+        var layer = p.layers[i]
+        guard var art = layer.art, !art.hasBucketRegions, (2...32).contains(art.shapes.count),
+              !layer.hasCurvers, layer.boundBoneIDs.isEmpty, !layer.hasPointRig,
+              layer.weightOverrides?.isEmpty != false, layer.pointAnimation?.clothLayout == nil,
+              !art.hasArtTracks, !art.hasInk, !layer.hasSmartPaint, !layer.hasPoseOffsets,
+              art.shapes.allSatisfy({ hasStroke($0) && !hasFill($0) && $0.pointColors == nil })
+        else { throw Problem.ring }
+        for j in art.shapes.indices { art.shapes[j].bucketRole = .rim }
+        var paint = VectorShape(fillHex:color,commands:[]); paint.bucketRole = .positive
+        art.shapes.insert(paint,at:0)
+        do { try art.validatePointLabels() } catch { throw Problem.ring }
+        let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == layer.id }
+        let locked = p.paintReadOnlyLayers
+        guard followers.allSatisfy({ j in
+            !locked.contains(p.layers[j].id) && (0..<art.shapes.count-1).contains(p.layers[j].pathFollow?.shape ?? -1)
+        }) else { throw Problem.overlay }
+        if let track = layer.pointAnimation {
+            var aligned = VectorPointAnimation(art:art)
+            aligned.keys = track.keys
+            try aligned.validate(for:art)
+            layer.pointAnimation = aligned
+        }
+        try layer.remapPaintScopes { $0+1 }
+        layer.art = art
+        guard let shown = try layer.vectorArt(at:time)?.resolvingBucketRegions(),
+              !shown.shapes[0].commands.isEmpty else { throw Problem.ring }
+        guard try hit(shown,seed,rejectStroke:true) == 0 else { throw Problem.seed }
+        p.layers[i] = layer
+        for j in followers { p.layers[j].pathFollow?.shape += 1 }
+        return shown.shapes[0].commands.count
     }
 
     /// Create a source-bound paint slot without inserting a single point

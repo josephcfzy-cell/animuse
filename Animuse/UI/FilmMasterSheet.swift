@@ -14,6 +14,9 @@ struct FilmMasterSheet: View {
     @State private var source = 0
     @State private var extractFirst = 0
     @State private var extractLast = 0
+    @State private var pairedLift = false
+    @State private var liftSecondFirst = 0
+    @State private var liftSecondLast = 0
     @State private var overwriteIn = 0
     @State private var moveBefore = 0
     @State private var insertBefore = 0
@@ -346,15 +349,35 @@ struct FilmMasterSheet: View {
                     .accessibilityIdentifier("master.relocate")
                     Text("落点使用修改前的母片帧号。输入总帧数可移动到片尾。只在安全切点移动，片长不变。")
                         .font(.caption)
-                    Button("提取并留黑 · 不改片长") {
-                        guard valid else { return }
-                        var next = draft
+                    Divider()
+                    Toggle("一起留黑第二段",isOn:$pairedLift)
+                        .accessibilityIdentifier("master.lift.pair")
+                    if pairedLift {
+                        HStack {
+                            TextField("第二段起始帧",value:$liftSecondFirst,format:.number.grouping(.never))
+                                .keyboardType(.numberPad).accessibilityIdentifier("master.lift.secondFirst")
+                            Button("用播放头") { liftSecondFirst = cursor }.buttonStyle(.borderless)
+                        }
+                        HStack {
+                            TextField("第二段结束帧",value:$liftSecondLast,format:.number.grouping(.never))
+                                .keyboardType(.numberPad).accessibilityIdentifier("master.lift.secondLast")
+                            Button("用播放头") { liftSecondLast = cursor }.buttonStyle(.borderless)
+                        }
+                        Text("两个选段须按先后排列，中间至少保留一帧。作为一次修改，可一起撤销。")
+                            .font(.caption)
+                    }
+                    let secondOK = !pairedLift || (valid && extractLast+1 < liftSecondFirst &&
+                                                   liftSecondFirst <= liftSecondLast && liftSecondLast < master.frames)
+                    Button(pairedLift ? "同时提取两段并留黑" : "提取并留黑 · 不改片长") {
+                        guard valid, secondOK else { return }
+                        var next = draft, spans = [extractFirst..<(extractLast+1)]
+                        if pairedLift { spans.append(liftSecondFirst..<(liftSecondLast+1)) }
                         do {
-                            try next.masterLift(extractFirst..<(extractLast+1))
+                            try next.masterLift(spans)
                             update(next); jump(extractFirst)
                         } catch { problem = error.localizedDescription }
                     }
-                    .disabled(!valid).accessibilityIdentifier("master.lift")
+                    .disabled(!valid || !secondOK).accessibilityIdentifier("master.lift")
                     Text("选段变为纯黑和静音，其他画面、声音及片长保持。第一次会占用一个可复用的黑场源位。")
                         .font(.caption)
                     Text("保留原素材。影响保留段的跨镜声音或淡化时会拒绝。正式应用前可在母片草稿内撤销。")

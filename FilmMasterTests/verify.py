@@ -454,6 +454,49 @@ def prove(tool,root):
     base.check(min(lift_corr)>.995,'lift decoded AAC correctness')
     gap_silence=base.rms(lifted_aac[2*(lo+1024):2*(hi-1024)])
     base.check(gap_silence<2,('lift decoded audio interior not silent',gap_silence))
+    pair,pair_rows=invoke('lift_pair',source='LiftPair')
+    pair_ranges=(range(7,13),range(36,52))
+    pair_frames=set().union(*(set(r) for r in pair_ranges))
+    base.check(base.timing(pair,75,29)==(w,h),'paired lift preserves duration')
+    base.check([x['frame'] for x in pair_rows[:-1]] == [0,7,13,22,31,36,52,59] and
+               [x['source'] for x in pair_rows[:-1]] == [0,3,0,2,2,3,1,0] and
+               [x['sourceFrame'] for x in pair_rows[:-1]] == [4,0,17,11,20,0,19,34],'paired lift fixed EDL')
+    pair_pixels=base.decode(pair,'-map','0:v:0','-pix_fmt','rgb24','-fps_mode','passthrough','-f','rawvideo')
+    pair_errors=[]
+    pair_peak=0
+    initial=[(src,k) for src,start,n in [(0,4,22),(2,11,9),(2,20,10),(1,8,18),(0,34,16)]
+             for k in range(start,start+n)]
+    for j,(source,local) in enumerate(initial):
+        at=j*w*h*3
+        if j in pair_frames:
+            pair_peak=max(pair_peak,max(pair_pixels[at:at+w*h*3]))
+            continue
+        rgb=pair_pixels[at:at+3]
+        base.check(rgb[source]>max(rgb[(source+1)%3],rgb[(source+2)%3])+45,('pair preserved source',j))
+        row=pair_pixels[at+(h//2)*w*3:at+(h//2+1)*w*3]
+        stamp=[x for x in range(w) if min(row[x*3:x*3+3])>210]
+        base.check(len(stamp)>6,('pair preserved source position',j))
+        pair_errors.append(abs(sum(stamp)/len(stamp)+.5-(20+(w-40)*local/63)))
+    base.check(pair_peak<=2 and max(pair_errors)<2,('both gaps black; outside phases',pair_peak,max(pair_errors)))
+    pair_pcm=array.array('h')
+    with wave.open(str(root/'LiftPair.wav'),'rb') as snd:
+        pair_pcm.frombytes(snd.readframes(f(75)))
+    if sys.byteorder != 'little': pair_pcm.byteswap()
+    pair_audio=base.pcm(pair,f(75))
+    pair_corr=[base.correlation(pair_audio[i::2],pair_pcm[i::2]) for i in [0,1]]
+    pair_gap_samples=0
+    pair_gap_rms=[]
+    past=0
+    base.check(len(pair_pcm)==len(mix),'paired lift exact stereo extent')
+    for r in pair_ranges:
+        q,sample_end=f(r.start),f(r.stop)
+        base.check(pair_pcm[2*past:2*q]==mix[2*past:2*q],'preserved between disjoint gaps')
+        base.check(not any(pair_pcm[2*q:2*sample_end]),'exact silence in both PCM gaps')
+        pair_gap_samples+=sample_end-q
+        pair_gap_rms.append(base.rms(pair_audio[2*(q+1024):2*(sample_end-1024)]))
+        past=sample_end
+    base.check(pair_pcm[2*past:]==mix[2*past:] and min(pair_corr)>.995 and max(pair_gap_rms)<2,
+               ('paired lift actual AAC silence and protected tail',pair_corr,pair_gap_rms))
     mute,_=invoke('mute',options=['--mute','--half'])
     base.check(base.timing(mute,75,29)==(w//2,h//2) and len(base.stream(mute))==1,'mute/half')
     invoke('broken',source='BadMaster',ok=False)
@@ -486,7 +529,11 @@ def prove(tool,root):
                 insertSpanAACCorrelation=[round(x,6) for x in insert_span_corr],liftFrames=75,liftBlackFrames=16,
                 liftBlackPeak=black_peak,liftMarkerErrorPx=round(max(lift_errors),4),
                 liftSilentPCMFrames=hi-lo,liftAACGapRMS=round(gap_silence,4),
-                liftAACCorrelation=[round(x,6) for x in lift_corr],legacyZipExactBytes=legacy_zip_bytes,videoSHA256=base.sha(movie),
+                liftAACCorrelation=[round(x,6) for x in lift_corr],pairBlackFrames=len(pair_frames),pairBlackPeak=pair_peak,
+                pairUntouchedFrames=len(pair_errors),pairMarkerErrorPx=round(max(pair_errors),4),
+                pairSilentPCM=pair_gap_samples,pairUntouchedPCM=f(75)-pair_gap_samples,
+                pairAACCorrelation=[round(x,6) for x in pair_corr],pairAACSilenceRMS=[round(x,4) for x in pair_gap_rms],
+                legacyZipExactBytes=legacy_zip_bytes,videoSHA256=base.sha(movie),
                 sourceSHA256=before,engine="Swift editor commands + animuse-reel --master / Cairo / FFmpeg, not iOS")
     (root/'Master-proof.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
     print("PASS",json.dumps(result,sort_keys=True))

@@ -1005,36 +1005,62 @@ struct StudioMasterInsertSpan: StudioOperation {
 struct StudioMasterLift: StudioOperation {
     static let id = "master_lift"
     static let example = "母片提取留黑 31–40帧"
-    static let help = "请单独说「母片提取留黑 31–40帧」。从母片第0帧起算，含首尾。选段改为纯黑静音，片长及区外声画不动。可先「检查母片留黑 31–40帧」。"
+    static let two = "two"
+    static let help = "请单独说「母片提取留黑 31–40帧」或「母片提取留黑 5–8帧、31–40帧」。从第0帧起算，含首尾；两段须按顺序且中间至少保留一帧。可先说「检查母片留黑」加相同帧段。"
     let rawValue = Self.id
     let title = "母片提取留黑"
-    let spec = "Exact standalone 母片提取留黑 31–40帧. target=master; from/to inclusive zero-based master frames. Read inspect_master_lift(first,last) before/after. Preserve master duration, original source packs and all outside source phases; replace only selected frames with generated silent black. Refuse protected outside J/L or fades. Review only."
+    let spec = "Exact standalone 母片提取留黑 31–40帧 or 母片提取留黑 5–8帧、31–40帧. target=master; from/to first inclusive zero-based span. For two, require shape=two and x/y second inclusive span; ordered with one or more retained frames between. Identically inspect_master_lift or inspect_master_lift_pair(first,last,second_first,second_last) before/after. One review, no ripple; refuse protected J/L or fades."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.to]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
     static func claims(_ text:String) -> Bool {
         text.filter { !$0.isWhitespace }.hasPrefix("母片提取留黑")
     }
-    static func framePair(_ prompt:String,prefix:String) -> (first:Int,last:Int)? {
+    static func command(_ prompt:String) -> ActionSpec? { command(prompt,prefix:"母片提取留黑") }
+    static func command(_ prompt:String,prefix:String) -> ActionSpec? {
         guard prompt.utf8.count <= 512 else { return nil }
         let t = prompt.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
-        guard let m = StudioPhrases.match(prefix + #"\s+(0|[1-9][0-9]{0,5})\s*(?:–|-|到|至)\s*(0|[1-9][0-9]{0,5})\s*帧"#,t),
-              let first = Int(m[1]), let last = Int(m[2]), first <= last,
-              last < FrameClock.maxProductionFrames else { return nil }
-        return (first,last)
+        let span = #"(0|[1-9][0-9]{0,5})\s*(?:–|-|到|至)\s*(0|[1-9][0-9]{0,5})\s*帧"#
+        guard let m = StudioPhrases.match(prefix + #"\s+"# + span + #"(?:\s*[、，,]\s*"# + span + ")?",t),
+              let first = Double(m[1]), let last = Double(m[2]) else { return nil }
+        var a = ActionSpec(); a.preset = id; a.target = "master"; a.from = first; a.to = last
+        if let second = Double(m[3]), let tail = Double(m[4]) { a.shape = two; a.x = second; a.y = tail }
+        return Self().valid(a) ? a : nil
     }
-    static func command(_ text:String) -> ActionSpec? {
-        guard let (first,last) = framePair(text,prefix:"母片提取留黑") else { return nil }
-        var a = ActionSpec(); a.preset = id; a.target = "master"
-        a.from = Double(first); a.to = Double(last)
-        return a
+    static func ranges(_ a:ActionSpec) -> [Range<Int>]? {
+        let frames = 0...(FrameClock.maxProductionFrames-1)
+        guard StudioSuite.integer(a.from,frames), StudioSuite.integer(a.to,frames), a.from <= a.to else { return nil }
+        var ranges = [Int(a.from)..<(Int(a.to)+1)]
+        if a.shape == two {
+            guard StudioSuite.integer(a.x,frames), StudioSuite.integer(a.y,frames), a.x <= a.y, a.to+1 < a.x else { return nil }
+            ranges.append(Int(a.x)..<(Int(a.y)+1))
+        } else if !a.shape.isEmpty { return nil }
+        return ranges
     }
     func valid(_ a:ActionSpec) -> Bool {
-        let frames = 0...(FrameClock.maxProductionFrames-1)
-        guard StudioSuite.integer(a.from,frames), StudioSuite.integer(a.to,frames), a.from <= a.to else { return false }
+        guard Self.ranges(a) != nil else { return false }
         var expected = ActionSpec(); expected.preset = rawValue; expected.target = "master"
         expected.from = a.from; expected.to = a.to
+        if a.shape == Self.two { expected.shape = a.shape; expected.x = a.x; expected.y = a.y }
         return a == expected
+    }
+    static func inspection(_ ranges:[Range<Int>]) -> String {
+        ranges.count == 2 ? "inspect_master_lift_pair" : "inspect_master_lift"
+    }
+    static func inspectionParameters(_ ranges:[Range<Int>]) -> [String:Int] {
+        let first = ranges[0]
+        var values = ["first":first.lowerBound,"last":first.upperBound-1]
+        if ranges.count == 2 {
+            values["second_first"] = ranges[1].lowerBound
+            values["second_last"] = ranges[1].upperBound-1
+        }
+        return values
+    }
+    static func inspectionTag(_ ranges:[Range<Int>]) -> String {
+        inspection(ranges) + ":" + ranges.map { "\($0.lowerBound):\($0.upperBound-1)" }.joined(separator:":")
+    }
+    static func summary(_ ranges:[Range<Int>]) -> String {
+        ranges.map { "第\($0.lowerBound)–\($0.upperBound-1)帧" }.joined(separator:"、")
     }
     func prerequisite(in p:Project) -> String? {
         (p.filmMaster?.frames ?? 0) > 0 ? nil : "needs_master_cut"
@@ -1052,24 +1078,22 @@ struct StudioMasterLift: StudioOperation {
                FilmMaster.isLiftGap(master.sources[first.source-1],in:p)
     }
     static func read(_ a:ActionSpec,in p:Project) -> String {
-        var edit = a; edit.preset = id; edit.shape = ""; edit.target = "master"
-        guard Self().valid(edit) else { return help }
-        let range = Int(a.from)..<(Int(a.to)+1)
+        var edit = a; edit.preset = id; edit.shape = a.shape == "master_lift_two" ? two : ""; edit.target = "master"
+        guard Self().valid(edit), let ranges = ranges(edit) else { return help }
         var copy = p
         do {
-            try copy.masterLift(range)
-            return "原第\(range.lowerBound)–\(range.upperBound-1)帧将留黑静音，共\(range.count)帧；片长仍为\(copy.filmMaster?.frames ?? 0)帧。尚未修改。"
+            try copy.masterLift(ranges)
+            return "原\(summary(ranges))将留黑静音，共\(ranges.reduce(0){ $0+$1.count })帧；片长仍为\(copy.filmMaster?.frames ?? 0)帧。尚未修改。"
         } catch { return "无法安全留黑：" + error.localizedDescription + " 没有改动母片。" }
     }
     func apply(_ a:ActionSpec,at time:Double,in p:inout Project) -> (end:Double,status:String) {
-        guard valid(a) else { return (time,"bad "+rawValue) }
-        let range = Int(a.from)..<(Int(a.to)+1)
+        guard valid(a), let ranges = Self.ranges(a) else { return (time,"bad "+rawValue) }
         var draft = p
         do {
-            try draft.masterLift(range)
+            try draft.masterLift(ranges)
             try ProjectFile.validate(draft)
             p = draft
-            return (time,"第\(range.lowerBound)–\(range.upperBound-1)帧改为黑场静音；母片时长、前后声画和全部原素材不变。")
+            return (time,"\(Self.summary(ranges))改为黑场静音；母片时长、区外声画和全部原素材不变。")
         } catch { return (time,"bad "+rawValue) }
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }

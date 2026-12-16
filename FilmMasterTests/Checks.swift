@@ -643,6 +643,45 @@ do {
 }
 
 do {
+    let begin = assertions, ranges = [7..<13,36..<52]
+    var draft = again
+    try draft.masterLift(ranges)
+    let old = again.filmMaster!, new = draft.filmMaster!
+    check(new.frames == old.frames && new.sources.count == old.sources.count+1 &&
+          new.sources.dropLast().elementsEqual(old.sources))
+    for frame in 0..<75 {
+        let a = old.index(at:frame)!, b = new.index(at:frame)!
+        if let r = ranges.first(where:{ $0.contains(frame) }) {
+            check(b.source == 3 && b.frame == frame-r.lowerBound)
+        } else { check(a.source == b.source && a.frame == b.frame) }
+    }
+    let black = new.cuts.filter { $0.source == 3 }
+    check(black.count == 2 && black.allSatisfy { $0.gain == 0 && $0.lead == 0 && $0.tail == 0 })
+    for pair in [[7..<13,41..<52],[36..<52,7..<13],[7..<13,13..<18],[7..<13,10..<15],
+                 [7..<13,74..<76],[7..<13,16..<17,36..<52]] {
+        var unchanged = again
+        reject { try unchanged.masterLift(pair) }
+        check(unchanged == again,"failed second range cannot leave first staged")
+    }
+    let vm = AppModel()
+    vm.project = again
+    try vm.commitFilmMaster(draft.filmMaster,epoch:vm.documentEpoch,revision:0)
+    check(vm.project == draft && vm.history.undoStack.count == 1)
+    check(vm.history.undo(current:vm.project,time:0)!.0 == again,"one native undo restores both")
+    try ProjectPack.save(draft,audioURL:url("cue.wav"),to:url("LiftPair.animuse-pack"))
+    check(try ProjectPack.load(data("LiftPair.animuse-pack")).0 == draft)
+    let final = try plan(draft)
+    try FilmMasterMedia.mix(final,pcm:pcm,to:url("LiftPair.wav"))
+    let a = try data("Mixed.wav"), b = try data("LiftPair.wav"),
+        zones = ranges.map { (44+final.spec.samples($0.lowerBound)*4)..<(44+final.spec.samples($0.upperBound)*4) }
+    check(a.count == b.count && a[..<zones[0].lowerBound] == b[..<zones[0].lowerBound] &&
+          a[zones[0].upperBound..<zones[1].lowerBound] == b[zones[0].upperBound..<zones[1].lowerBound] &&
+          a[zones[1].upperBound...] == b[zones[1].upperBound...] &&
+          zones.allSatisfy { r in b[r].allSatisfy { $0 == 0 } })
+    print("PASS master lift pair: \(assertions-begin) checks; one native commit/undo, shared black source, both PCM gaps, immutable outside.")
+}
+
+do {
     // The legacy writer must emit the same local records, CRCs, directory
     // and footer after sharing those encoders with in-memory project leaves.
     let date = Calendar(identifier:.gregorian).date(from:DateComponents(year:2000,month:1,day:2,hour:3,minute:4,second:6))!

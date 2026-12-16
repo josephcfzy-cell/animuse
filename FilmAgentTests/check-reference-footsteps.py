@@ -8,6 +8,10 @@ import subprocess
 import sys
 import wave
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+from PIL import Image
 import numpy as np
 
 root = Path(sys.argv[1])
@@ -50,33 +54,68 @@ rule = "select="+"+".join(f"eq(n\\,{f})" for f in selected)+",scale=960:540:flag
 raw = subprocess.check_output(decode+["-an","-vf",rule,"-vsync","0","-threads","1","-f","rawvideo","-pix_fmt","rgb24","-"])
 pictures = dict(zip(selected,np.frombuffer(raw,np.uint8).reshape(len(selected),540,960,3)))
 
-def pixels(frame,x,y,foot):
-    x,y = round(x/2), round(y/2)
-    extent = 25
-    loX, hiX = max(0,x-extent), min(960,x+extent+1)
-    loY, hiY = max(0,y-extent), min(540,y+extent+1)
-    patch = pictures[frame][loY:hiY, loX:hiX].astype(np.int32)
-    r,g,b = patch.transpose(2,0,1)
+def color_mask(image,foot):
+    r,g,b = image[:,:,:3].astype(np.int32).transpose(2,0,1)
     if foot == 0:
         mask = (r>28)&(r<125)&(g>151)&(b>151)&(np.abs(g-b)<52)
     else:
         mask = (r>199)&(g>126)&(g<246)&(b<121)&((g-b)>43)
-    yy,xx = np.nonzero(mask)
-    assert len(xx) >= 42, (frame,foot,x,y,len(xx))
-    return len(xx), (float((xx.mean()+loX+0.5)*2),float((yy.mean()+loY+0.5)*2))
+    return mask if image.shape[2]==3 else mask & (image[:,:,3]>224)
 
-counts,drifts = [],[]
+def sample(image,x,y,foot,extents):
+    x,y = round(x/2), round(y/2)+extents[2]
+    loX, hiX = max(0,x-extents[0]), min(960,x+extents[0]+1)
+    loY, hiY = max(0,y-extents[1]), min(540,y+extents[1]+1)
+    mask = color_mask(image[loY:hiY,loX:hiX],foot)
+    yy,xx = np.nonzero(mask)
+    assert len(xx) >= 42, (foot,x,y,len(xx))
+    center = (float((xx.mean()+loX+0.5)*2),float((yy.mean()+loY+0.5)*2))
+    return len(xx),center,mask
+
+def svg_skin(frame):
+    doc = root / f"{frame:04d}.svg"
+    tree = ElementTree.parse(doc)
+    ns = "{http://www.w3.org/2000/svg}"
+    layer, = [g.get("id") for g in tree.getroot() if g.tag == ns+"g" and
+              any((child.text or "").endswith("本机试验素材") for child in g if child.tag == ns+"title")]
+    with TemporaryDirectory(prefix="sole-",dir=root) as scratch:
+        output = Path(scratch)/"layer.png"
+        subprocess.run(["inkscape",str(doc),"--export-id="+layer,"--export-id-only","--export-area-page",
+                        "--export-width=960","--export-filename="+str(output)],
+                       check=True, capture_output=True, timeout=25)
+        with Image.open(output) as raster:
+            return np.asarray(raster.convert("RGBA"))
+
+# Raster independently in Inkscape, isolating the deformed cutout from
+# stage scenery. Compare the actually decoded H.264 shoe pixels to this
+# changing reference, not to an assumption that the entire shoe is rigid.
+with ThreadPoolExecutor(max_workers=2) as workers:
+    expected_frames = dict(zip(selected,workers.map(svg_skin,selected)))
+
+def iou(a,b):
+    return float((a&b).sum()/(a|b).sum())
+
+counts,drifts,whole_drifts,agreements,rejected = [],[],[],[],[]
+band = (16,6,3)  # Lower strip around the calibrated support neighborhood.
 for cue in cues:
     frame,foot = cue["frame"],cue["foot"]
-    area,(x,y) = pixels(frame,cue["x"],cue["y"],foot)
-    area_next,(xx,yy) = pixels(frame+1,cue["padNextX"],cue["padNextY"],foot)
-    counts.extend([area,area_next])
-    actual = ((x-960)/cue["z"]+cue["camX"],(y-540)/cue["z"]+cue["camY"])
-    after = ((xx-960)/cue["nextZ"]+cue["nextCamX"],(yy-540)/cue["nextZ"]+cue["nextCamY"])
-    drifts.append(math.dist(actual,after))
-# Colored-texture centroid is independent of the exact calibrated point; a
-# support pose can roll the outline slightly while the inner patch stays put.
-assert max(drifts) <= 4.2, (drifts, [cue["frame"] for cue in cues])
+    def observe(f,x,y,cx,cy,z):
+        _,(fullX,fullY),_ = sample(pictures[f],x,y,foot,(25,25,0))
+        area,(px,py),actual = sample(pictures[f],x,y,foot,band)
+        _,_,ideal = sample(expected_frames[f],x,y,foot,band)
+        wrong = np.zeros_like(ideal)
+        wrong[6:,:] = ideal[:-6,:]
+        agreements.append(iou(actual,ideal))
+        rejected.append(iou(actual,wrong))
+        counts.append(area)
+        def stage(x,y): return ((x-960)/z+cx,(y-540)/z+cy)
+        return stage(px,py),stage(fullX,fullY)
+    a,wide = observe(frame,cue["x"],cue["y"],cue["camX"],cue["camY"],cue["z"])
+    b,wide_next = observe(frame+1,cue["padNextX"],cue["padNextY"],cue["nextCamX"],cue["nextCamY"],cue["nextZ"])
+    drifts.append(math.dist(a,b))
+    whole_drifts.append(math.dist(wide,wide_next))
+assert min(agreements) >= .78 and max(rejected) <= .48, (agreements,rejected)
+assert max(drifts) <= 2.5, (drifts, [cue["frame"] for cue in cues])
 
 hashes = subprocess.check_output(decode+["-an","-vf","scale=320:180:flags=area","-threads","1","-f","framemd5","-"]).decode().splitlines()
 unique = len({line.rsplit(",",1)[-1] for line in hashes if not line.startswith("#")})
@@ -114,7 +153,8 @@ for cue in cues:
     corrs.append(corr)
     lags.append(lag)
 result = dict(frames=len(time),unique=unique,steps=len(cues),cut=cut,minimumColorPixels=min(counts),
-              maxDecodedTextureDrift=max(drifts),minimumAACCorrelation=min(corrs),
+              maxDecodedLowerShoeDrift=max(drifts),maxWholeShoeCentroidDrift=max(whole_drifts),
+              minimumRasterOverlap=min(agreements),maximumShiftedRasterOverlap=max(rejected),minimumAACCorrelation=min(corrs),
               maximumAACStartLag=max(abs(lag) for lag in lags),preservedSamples=int((~mask).sum()),
               archivePNG=hashlib.sha256(fixture).hexdigest()[:16],fullAACCorrelation=whole)
 (root/"decoded-reference-footsteps.json").write_text(json.dumps(result,indent=2)+"\n")

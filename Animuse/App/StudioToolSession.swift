@@ -726,6 +726,8 @@ enum AnimationAgent {
                 "role":["type":"string","enum":["anchor","controlIn","controlOut"]],"frame":["type":"integer"]]),
         schema("inspect_shot_camera","Inspect a numbered protected flat director shot (one-based) before and after shot_reframe. Returns inclusive frames, [centre x, y, zoom] and key counts, never labels.",["shot":["type":"integer"]]),
         schema("inspect_master_lift","Check an inclusive master span for lift without ripple. Return whether the same span now resolves to a generated black silent slot and show both outside A/V addresses.",["first":["type":"integer"],"last":["type":"integer"]]),
+        schema("inspect_master_lift_pair","Check exactly two ordered disjoint inclusive master ranges. Read both ranges together before and after a master_lift with shape=two. Returns black/silent proof and the outside A/V addresses for each; no source names.",
+               ["first":["type":"integer"],"last":["type":"integer"],"second_first":["type":"integer"],"second_last":["type":"integer"]]),
         schema("inspect_master_insert_span","Check exact original master anchor plus linked staged sound/picture source range. first and last are inclusive SOURCE frames. Read with identical arguments before and after.",["before":["type":"integer"],"source":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"]]),
         schema("inspect_master_relocate","Test all three protected master boundaries and report numeric source ranges. Use FIRST/LAST inclusive and LANDING on the original clock both times.",["first":["type":"integer"],"last":["type":"integer"],"landing":["type":"integer"]]),
         schema("inspect_master_overwrite","Inspect exact original master range plus staged linked sound-and-picture source. Return only numeric source addresses and protected handle status.",["first":["type":"integer"],"last":["type":"integer"],"source":["type":"integer"],"start":["type":"integer"]]),
@@ -753,7 +755,7 @@ enum AnimationAgent {
     For ink_edge, inspect_ink at the current clip time on the exact layer, shape and command page before editing. Afterward, read the requested command's stored hidden_edge using the receipt. A different command, shape, layer or page does not verify the edit.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重, 蒙版顺序 or 蒙版胶片 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
-    For master_lift use matching inspect_master_lift(first,last) before and after. Verify a black/silent slot and both outside addresses at the same total master length.
+    For master_lift use inspect_master_lift(first,last), or inspect_master_lift_pair(first,last,second_first,second_last) with shape=two and x/y as second range. Call with the identical address before and after. Verify all black/silent slots and protected A/V boundaries at unchanged length.
     For master_insert_span preflight inspect_master_insert_span at the original anchor. Read it again with the same before/source/first/last. Verify linked source addresses, complete suffix advance and exact new reel length.
     For master_relocate read inspect_master_relocate with matching FIRST, LAST, and original LANDING before and after. Verify the moved window's exact phase and total length.
     For master_overwrite read inspect_master_overwrite with matching first/last and source/start before and after. Check both selected sound and picture, duration and unchanged outer addresses.
@@ -765,6 +767,7 @@ enum AnimationAgent {
     For master_picture, inspect_master_picture with the stated shot and candidate source before and after. Only the exact single picture take is allowed. Leave the existing original sound and all boundaries alone.
     For shot_reframe, use inspect_shot_camera with the exact (one-based) shot number before and after. Never substitute camera_move or change an adjacent shot.
     For shutter_set and exact combined stereo/shutter/legacy-aperture requests, apply only the next explicitly stated optical edit. Before any later edit or finish, read the receipt's exact inspect_project scene (camera optics) or inspect_layer_pose target (local shutter hold). These are settings, never finished pixels.
+    For 闭环原线填色 use inspect_bucket page 1 on the exact seed and clip time before and after vector_bucket shape=ring. Require ring_verified=true; never substitute a snapshot.
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
@@ -1037,6 +1040,10 @@ enum AnimationAgent {
                     output["drawing_id"] = layer.childIDs[slot].uuidString
                 }
             }
+            if a.shape == "mohoEndpoint", let first = row.track.keys.first {
+                output["moho_setup"] = row.track.defaultValue
+                output["moho_visible_first"] = first.value
+            }
             switch row.track.modifier {
             case .some(.smooth): output["modifier"] = "smooth"
             case .some(.oscillate): output["modifier"] = "oscillate"
@@ -1187,6 +1194,7 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if plan.actions.isEmpty, matchesRingInspection(call) { offered.insert("exact-welded-bucket") }
                 if call.name == "inspect_action_source", let step = output["step"] as? Int {
                     let tag = output["after_edit"] as? Bool == true ? "source-checked:" : "source-before:"
                     offered.insert(tag+String(step))
@@ -1206,10 +1214,9 @@ enum AnimationAgent {
                    let shot = output["shot"] as? Int, let candidate = output["candidate"] as? Int, plan.actions.isEmpty {
                     offered.insert("\(call.name):\(shot):\(candidate)")
                 }
-                if call.name == "inspect_master_lift", plan.actions.isEmpty,
-                   let first = output["first"] as? Int, let last = output["last"] as? Int,
-                   output["can_lift"] as? Bool == true {
-                    offered.insert("inspect_master_lift:\(first):\(last)")
+                if ["inspect_master_lift","inspect_master_lift_pair"].contains(call.name), plan.actions.isEmpty,
+                   let key = output["inspect_token"] as? String, output["can_lift"] as? Bool == true {
+                    offered.insert(key)
                 }
                 if call.name == "inspect_master_insert_span", plan.actions.isEmpty,
                    let anchor = output["anchor"] as? Int, let source = output["source"] as? Int,
@@ -1302,6 +1309,8 @@ enum AnimationAgent {
                         verifiesLatestPupilGrowth(call,output:output) &&
                         verifiesLatestPupilRoute(call,output:output) &&
                         verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
+                        (plan.actions.last?.shape != "ring" ||
+                         (matchesRingInspection(call) && output["ring_verified"] as? Bool == true)) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
                         (newCurverRig == nil || (call.name == "inspect_rig_curvers" && output["verified"] as? Bool == true)) &&
                         verifiesLatestMohoBoneStop(call,output:output) &&
@@ -1309,6 +1318,23 @@ enum AnimationAgent {
                          (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
             return output
+        }
+
+        private var exactRingAction:ActionSpec? {
+            guard goal.hasPrefix("闭环原线填色"), let parsed = StudioPhrases.plan(goal),
+                  parsed.actions.count == 1,let action = parsed.actions.first,
+                  action.preset == "vector_bucket", action.shape == "ring" else { return nil }
+            return action
+        }
+
+        private func matchesRingInspection(_ call:StudioToolCall) -> Bool {
+            guard call.name == "inspect_bucket", let action = exactRingAction,
+                  call.arguments["target"] as? String == action.target, page(call.arguments) == 1,
+                  let x = call.arguments["x"], let y = call.arguments["y"], let t = call.arguments["time"],
+                  let data = try? JSONSerialization.data(withJSONObject:[x,y,t]),
+                  let n = try? JSONDecoder().decode([Double].self,from:data), n.count == 3
+            else { return false }
+            return n[0] == action.x && n[1] == action.y && n[2] == at
         }
 
         private var newCurverRig:LinkedScene? {
@@ -1565,21 +1591,23 @@ enum AnimationAgent {
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
             guard let last = plan.actions.last else { return true }
             if last.preset == StudioMasterLift.id {
-                guard call.name == "inspect_master_lift", let first = Int(exactly:last.from),
-                      let tail = Int(exactly:last.to), output["first"] as? Int == first,
-                      output["last"] as? Int == tail, output["black_silent"] as? Bool == true,
+                guard let ranges = StudioMasterLift.ranges(last), call.name == StudioMasterLift.inspection(ranges),
+                      output["inspect_token"] as? String == StudioMasterLift.inspectionTag(ranges),
+                      output["black_silent"] as? Bool == true,
                       let old = original.filmMaster, let new = draft.filmMaster,
                       new.frames == old.frames, output["total_frames"] as? Int == old.frames,
-                      StudioMasterLift.isBlank(new,range:first..<(tail+1),in:draft)
+                      ranges.allSatisfy({ StudioMasterLift.isBlank(new,range:$0,in:draft) })
                 else { return false }
-                for f in [first-1,tail+1] {
-                    guard StudioMasterExtract.witness(old,at:f).dropFirst().elementsEqual(
-                        StudioMasterExtract.witness(new,at:f).dropFirst()),
-                        StudioMasterRelocate.soundWitness(old,at:f) == StudioMasterRelocate.soundWitness(new,at:f)
-                    else { return false }
+                for r in ranges {
+                    for f in [r.lowerBound-1,r.upperBound] {
+                        guard StudioMasterExtract.witness(old,at:f).dropFirst().elementsEqual(
+                            StudioMasterExtract.witness(new,at:f).dropFirst()),
+                            StudioMasterRelocate.soundWitness(old,at:f) == StudioMasterRelocate.soundWitness(new,at:f)
+                        else { return false }
+                    }
                 }
                 var expected = original
-                return (try? expected.masterLift(first..<(tail+1))) != nil && expected == draft
+                return (try? expected.masterLift(ranges)) != nil && expected == draft
             }
             if last.preset == StudioMasterInsertSpan.id {
                 guard call.name == "inspect_master_insert_span", let anchor = Int(exactly:last.from),
@@ -2103,8 +2131,21 @@ enum AnimationAgent {
                 } catch {
                     hit["reason"] = "sample_unavailable"
                 }
-                return ["ok":true,"layer":layer.id.uuidString,"time":numbers[0],"page":p,"page_size":6,
-                        "total":indices.count,"has_linked_fill":art.hasBucketRegions,"slots":rows,"seed":hit]
+                var reply:Object = ["ok":true,"layer":layer.id.uuidString,"time":numbers[0],"page":p,"page_size":6,
+                    "total":indices.count,"has_linked_fill":art.hasBucketRegions,"slots":rows,"seed":hit]
+                if let exact = exactRingAction, matchesRingInspection(call),
+                   let baseline = original.layer(layer.id), let old = baseline.art, let now = layer.art {
+                    let sources = now.shapes.dropFirst().map { s -> VectorShape in
+                        var copy = s; copy.bucketRole = nil; return copy
+                    }
+                    reply["authored_anchors"] = PointEditing.points(in:now).filter { $0.ref.role == .anchor }.count
+                    reply["ring_verified"] = plan.actions == [exact] && now.hasBucketLoop && now.shapes.first?.bucketRole == .positive &&
+                        now.shapes.first?.commands.isEmpty == true &&
+                        now.shapes.dropFirst().allSatisfy({ $0.bucketRole == .rim }) &&
+                        sources == old.shapes && layer.pointAnimation?.keys == baseline.pointAnimation?.keys &&
+                        hit["shape"] as? Int == 0 && (hit["color"] as? String)?.uppercased() == exact.color.uppercased()
+                }
+                return reply
             case "inspect_liquid":
                 guard Set(a.keys) == Set(["target","time","shape"]),
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
@@ -2547,18 +2588,37 @@ enum AnimationAgent {
                 return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
-            case "inspect_master_lift":
-                guard let m = draft.filmMaster, m.frames > 0, Set(a.keys) == ["first","last"],
+            case "inspect_master_lift","inspect_master_lift_pair":
+                let pair = call.name == "inspect_master_lift_pair"
+                let fields:Set<String> = pair ? ["first","last","second_first","second_last"] : ["first","last"]
+                guard let m = draft.filmMaster, m.frames > 0, Set(a.keys) == fields,
                       let first = number(a["first"],0...(m.frames-1)), let last = number(a["last"],0...(m.frames-1)),
-                      first <= last else { return error("Choose an inclusive range within the current master.") }
+                      first <= last else { return error("Choose inclusive zero-based ranges inside the current master.") }
+                var ranges = [first..<(last+1)]
+                if pair {
+                    guard let left = number(a["second_first"],0...(m.frames-1)),
+                          let right = number(a["second_last"],0...(m.frames-1)), last+1 < left, left <= right
+                    else { return error("Choose two ordered nonadjacent ranges with at least one retained frame between.") }
+                    ranges.append(left..<(right+1))
+                }
                 var copy = draft
-                let range = first..<(last+1)
-                let can = plan.actions.last?.preset != StudioMasterLift.id && (try? copy.masterLift(range)) != nil
-                return ["ok":true,"first":first,"last":last,"can_lift":can,"total_frames":m.frames,
-                        "black_silent":StudioMasterLift.isBlank(m,range:range,in:draft),
-                        "left":StudioMasterExtract.witness(m,at:first-1),"right":StudioMasterExtract.witness(m,at:last+1),
-                        "sound_left":StudioMasterRelocate.soundWitness(m,at:first-1),
-                        "sound_right":StudioMasterRelocate.soundWitness(m,at:last+1)]
+                let can = plan.actions.last?.preset != StudioMasterLift.id && (try? copy.masterLift(ranges)) != nil
+                let media = draft
+                let slot = { (r:Range<Int>) -> Object in
+                    ["black_silent":StudioMasterLift.isBlank(m,range:r,in:media),
+                     "left":StudioMasterExtract.witness(m,at:r.lowerBound-1),"right":StudioMasterExtract.witness(m,at:r.upperBound),
+                     "sound_left":StudioMasterRelocate.soundWitness(m,at:r.lowerBound-1),
+                     "sound_right":StudioMasterRelocate.soundWitness(m,at:r.upperBound)]
+                }
+                var result = slot(ranges[0])
+                for (k,v) in StudioMasterLift.inspectionParameters(ranges) { result[k] = v }
+                if pair {
+                    result["second"] = slot(ranges[1])
+                    result["black_silent"] = ranges.allSatisfy { StudioMasterLift.isBlank(m,range:$0,in:draft) }
+                }
+                result["ok"] = true; result["can_lift"] = can; result["total_frames"] = m.frames
+                result["inspect_token"] = StudioMasterLift.inspectionTag(ranges)
+                return result
             case "inspect_master_insert_span":
                 let bounds = 0...(FrameClock.maxProductionFrames-1)
                 guard let m = draft.filmMaster, Set(a.keys) == ["before","source","first","last"],
@@ -2891,9 +2951,8 @@ enum AnimationAgent {
                   let parsed = try? StudioBridge.scopedPlan(String(decoding:data,as:UTF8.self)),
                   parsed.actions.count == 1, StudioBridge.allowed(parsed) else { return nil }
             if id == StudioMasterLift.id {
-                let a = parsed.actions[0]
-                guard let first = Int(exactly:a.from), let last = Int(exactly:a.to),
-                      offered.contains("inspect_master_lift:\(first):\(last)") else { return nil }
+                guard let ranges = StudioMasterLift.ranges(parsed.actions[0]),
+                      offered.contains(StudioMasterLift.inspectionTag(ranges)) else { return nil }
             }
             if id == StudioMasterInsertSpan.id {
                 let a = parsed.actions[0]
@@ -2916,6 +2975,10 @@ enum AnimationAgent {
                 guard let first = Int(exactly:parsed.from), let last = Int(exactly:parsed.to),
                       let source = Int(exactly:parsed.x), let start = Int(exactly:parsed.y),
                       offered.contains("inspect_master_overwrite:\(first):\(last):\(source):\(start)") else { return nil }
+            }
+            if id == "vector_bucket" && parsed.actions[0].shape == "ring" {
+                guard let exact = exactRingAction, parsed.actions == [exact], plan.actions.isEmpty,
+                      offered.contains("exact-welded-bucket") else { return nil }
             }
             if id == StudioWorkspace.rig.rawValue && StudioWorkspace.rigCopyShapes.contains(parsed.actions[0].shape) {
                 guard offered.contains("inspect_rig_take") else { return nil }
@@ -3233,7 +3296,9 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
             }
-            if id == StudioMasterLift.id { receipt["verify_with_inspect_master_lift"] = ["first":Int(action.from),"last":Int(action.to)] }
+            if id == StudioMasterLift.id, let ranges = StudioMasterLift.ranges(action) {
+                receipt["verify_with_"+StudioMasterLift.inspection(ranges)] = StudioMasterLift.inspectionParameters(ranges)
+            }
             if id == StudioMasterInsertSpan.id {
                 receipt["verify_with_inspect_master_insert_span"] = [
                     "before":Int(action.from),"source":Int(action.x),"first":Int(action.y),"last":Int(action.to)]
@@ -3274,6 +3339,9 @@ enum AnimationAgent {
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
+            if id == "vector_bucket", action.shape == "ring" {
+                receipt["verify_with_inspect_bucket"] = ["target":action.target,"time":at,"page":1,"x":action.x,"y":action.y]
+            }
             if id == StudioWorkspace.rig.rawValue, newCurverRig != nil {
                 receipt["verify_with_inspect_rig_curvers"] = ["source":action.target]
             }

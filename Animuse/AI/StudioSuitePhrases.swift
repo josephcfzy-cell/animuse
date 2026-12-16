@@ -115,6 +115,10 @@ extension StudioPhrases {
             a.shape = ["原线填色":"vector","跨层描摹":"visible","可见层填色":"visible","画面描摹":"canvas"][m[1]] ?? ""
             a.value = Double(m[5]) ?? .nan; a.color = m[6]; return a
         }
+        if let m = match(#"闭环原线填色\s*"# + name + #"\s+"# + pair + #"\s+(#[A-Fa-f0-9]{6})"#,t) {
+            a.preset = "vector_bucket"; a.shape = "ring"; a.target = m[1]
+            a.x = Double(m[2]) ?? .nan; a.y = Double(m[3]) ?? .nan; a.color = m[4]; return a
+        }
         if let m = match(#"固定填色\s*"# + name + #"\s+"# + pair,t) {
             a.preset = "vector_bucket"; a.shape = "bake"; a.target = m[1]
             a.x = Double(m[2]) ?? .nan; a.y = Double(m[3]) ?? .nan; a.value = 0; return a
@@ -227,6 +231,11 @@ extension StudioSuite {
         let mode: String
         switch (a.preset,a.shape) {
         case ("vector_bucket",""): mode = #"(?:矢量填色|油漆桶|本层描摹|(?<!原线)(?<!可见层)(?<!联动)(?<!固定)填色|填充|bucket|flood\s*fill)"#
+        case ("vector_bucket","ring"):
+            let exact = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+            let pattern = #"闭环原线填色\s*"# + layer + #"\s+"# + n + #"\s*[,，]\s*"# + n + #"\s+(#[A-Fa-f0-9]{6})"#
+            guard valid(a),let parsed = StudioPhrases.match(pattern,exact) else { return false }
+            return Double(parsed[1]) == a.x && Double(parsed[2]) == a.y && parsed[3].uppercased() == a.color.uppercased()
         case ("vector_bucket","linked"): mode = "联动填色"
         case ("vector_bucket","bake"):
             // A freeze removes a live dependency. Require the complete local

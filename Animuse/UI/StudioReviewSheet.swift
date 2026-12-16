@@ -35,6 +35,7 @@ private struct StudioReviewSheet: View {
     @State private var frame: UIImage?
     @State private var failed = false
     @State private var sawNewTake = false
+    @State private var seenLiftStarts = Set<Int>()
     @State private var verifiedLinkedAudio = false
     @State private var audition: Task<Void,Never>?
     @State private var player: AVAudioPlayer?
@@ -118,13 +119,23 @@ private struct StudioReviewSheet: View {
                         Text("预演结果").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    if let lifted = review.masterLiftRange, let master = review.proposed.filmMaster {
-                        Text("第 \(lifted.lowerBound)–\(lifted.upperBound-1) 帧留黑并静音 · 片长仍为 \(master.frames) 帧")
+                    if isMasterLift, let master = review.proposed.filmMaster {
+                        let ranges = review.masterLiftRanges
+                        Text("\(StudioMasterLift.summary(ranges))留黑并静音 · 片长仍为 \(master.frames) 帧")
                             .font(.footnote).foregroundStyle(.secondary)
                             .accessibilityIdentifier("studioReview.masterLift")
-                        HStack {
-                            Button("到选段首帧") { time = master.frameClock.seconds(lifted.lowerBound) }
-                            Button("到选段尾帧") { time = master.frameClock.seconds(lifted.upperBound-1) }
+                        ForEach(Array(ranges.enumerated()),id:\.offset) { idx, slot in
+                            HStack {
+                                Button(ranges.count == 1 ? "到选段首帧" : "到第\(idx+1)段首帧") {
+                                    time = master.frameClock.seconds(slot.lowerBound)
+                                }
+                                Button(ranges.count == 1 ? "到选段尾帧" : "到第\(idx+1)段尾帧") {
+                                    time = master.frameClock.seconds(slot.upperBound-1)
+                                }
+                                if seenLiftStarts.contains(slot.lowerBound) {
+                                    Image(systemName:"checkmark.circle").accessibilityLabel("已预览这段")
+                                }
+                            }
                         }
                     } else if let inserted = review.masterInsertedSpan,
                        let old = review.original.filmMaster, let new = review.proposed.filmMaster {
@@ -251,8 +262,9 @@ private struct StudioReviewSheet: View {
                             let a = pair.before.right.start, b = pair.after.right.start
                             if (min(a,b)..<max(a,b)).contains(number) { sawNewTake = true }
                         }
-                        if !key.before, !failed, let lifted = review.masterLiftRange, lifted.contains(number) {
-                            sawNewTake = true
+                        if !key.before, !failed, let lifted = review.masterLiftRanges.first(where:{ $0.contains(number) }) {
+                            seenLiftStarts.insert(lifted.lowerBound)
+                            sawNewTake = seenLiftStarts.count == review.masterLiftRanges.count
                         }
                         if !key.before, !failed, let moved = review.masterRelocateRanges, moved.destination.contains(number) {
                             sawNewTake = true

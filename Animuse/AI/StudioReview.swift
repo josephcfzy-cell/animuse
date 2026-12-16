@@ -84,11 +84,12 @@ struct StudioReview: Identifiable {
               let after = StudioMasterRoll.Boundary(shot,in:proposed) else { return nil }
         return (before,after)
     }
-    var masterLiftRange: Range<Int>? {
+    var masterLiftRanges: [Range<Int>] {
         guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterLift.id,
-              StudioMasterLift().valid(a) else { return nil }
-        return Int(a.from)..<(Int(a.to)+1)
+              StudioMasterLift().valid(a) else { return [] }
+        return StudioMasterLift.ranges(a) ?? []
     }
+    var masterLiftRange: Range<Int>? { masterLiftRanges.first }
     var masterInsertedSpan: Range<Int>? {
         guard plan.actions.count == 1, let a = plan.actions.first, a.preset == StudioMasterInsertSpan.id,
               StudioMasterInsertSpan().valid(a) else { return nil }

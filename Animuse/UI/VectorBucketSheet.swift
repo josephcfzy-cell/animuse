@@ -37,6 +37,7 @@ struct VectorBucketSheet: View {
         }
         switch mode {
         case .vector: return "闭合路径直接着色；相交路径生成独立边界，不跟随源线。需要跟随分界线请选「联动填色」。"
+        case .ring: return "用已有联动端点闭合的多笔线稿。只写颜色，不增加或移动锚点。不补缝；凸闭环失效时色块暂隐。"
         case .linked: return "点选无填充线稿中的一侧。直线或共线线段可贯穿凸曲线或简单多边形；单段二次、三次贝塞尔可贯穿凸多边形。须有两个明确交点。色块跟随节点动画，歧义帧暂隐。"
         case .bake: return "点选一个联动色块，转成不再跟随源线的独立闭合路径。已有节点动画时不支持。"
         case .trace: return "点按本层的空白区域，沿可见描边和色块边界新增可编辑的闭合路径。"
@@ -206,7 +207,7 @@ struct VectorBucketSheet: View {
             } else {
                 let n = try VectorBucket.apply(layerID:layerID,seed:seed,gap:mode.takesGap ? gap : 0,
                                                color:mode == .bake ? "" : color,mode:mode,time:vm.currentTime,in:&copy)
-                message = mode == .linked ? "预演完成：色块跟随原线，不增加可编辑节点。" : mode.isRecolor ? "将替换 \(n) 个实色填充。" : "预演完成：\(n) 个矢量路径命令。"
+                message = [.linked,.ring].contains(mode) ? "预演完成：色块跟随原线，不增加可编辑节点。" : mode.isRecolor ? "将替换 \(n) 个实色填充。" : "预演完成：\(n) 个矢量路径命令。"
             }
             preview = try viewport(copy)
             proposed = copy; revision = vm.revision; epoch = vm.documentEpoch; time = vm.currentTime

@@ -16,7 +16,7 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
     var spec: String {
         switch self {
         case .key:
-            return "target source clip, side bone|layer, text exact object, switchTo rotation|x|y|scaleX|scaleY|opacity|switchIndex, from exact LOCAL seconds. shape set|insert + value; switchIndex only: shape setDrawing|insertDrawing + hint exact child name (no value); move + to local seconds; remove; label + hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear; ease + ease (bezier requires cp1x,cp1y,cp2x,cp2y). All uses change. Inspect actions first."
+            return "target source clip, side bone|layer, text exact object, switchTo rotation|x|y|scaleX|scaleY|opacity|switchIndex, from exact LOCAL seconds. shape set|insert + value; switchIndex only: shape setDrawing|insertDrawing + hint exact child name (no value); move + to local seconds; remove; label + hint red|orange|green|blue|violet|cadetBlue|coral|pink|tan|turquoise|yellow|clear; ease + ease (bezier requires cp1x,cp1y,cp2x,cp2y). All uses change. Inspect actions first. Exact 原生端点: shape=mohoEndpoint + value; imported sparse bone X/Y only, updates derived first sample without changing setup."
         case .track:
             return "target source clip, side bone|layer, text exact object, switchTo scalar track, or switchIndex for a drawing or cel (mute/unmute only, lower action or mainline becomes visible). shape mute|unmute|none|smooth|oscillate|bounce (value decay 0..1)|noise (value amplitude, from integer seed). All uses change."
         case .placement:
@@ -27,7 +27,7 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
     }
     var requiredNumbers: [ActionSpec.CodingKeys] { self == .key ? [.from] : [] }
     func timed(_ mode: String) -> Bool { false }
-    func requiresExactRequest(_ a: ActionSpec) -> Bool { a.shape == "remove" || a.shape == "none" }
+    func requiresExactRequest(_ a: ActionSpec) -> Bool { a.shape == "remove" || a.shape == "none" || a.shape == "mohoEndpoint" }
     func detail(_ a: ActionSpec, result: String) -> String { result }
     func prerequisite(in p: Project) -> String? {
         if self == .placement { return p.actionInstanceList.isEmpty ? "needs_action_placement" : nil }
@@ -48,6 +48,9 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
                 guard (0...3600).contains(a.from) else { return false }
                 c.from = a.from
                 switch a.shape {
+                case "mohoEndpoint":
+                    guard a.side == "bone", ["x","y"].contains(a.switchTo), abs(a.value) <= 10_000_000 else { return false }
+                    c.value = a.value
                 case "set", "insert":
                     guard abs(a.value) <= 10_000_000 else { return false }
                     c.value = a.value
@@ -153,6 +156,11 @@ enum StudioActionEdit: String, CaseIterable, StudioOperation {
     private func sourceEdit(_ a: ActionSpec, in p: inout Project) throws -> String {
         let (source,line) = try sourceRow(a,in:p)
         let row = line.channel
+        if self == .key, a.shape == "mohoEndpoint" {
+            try p.retouchSparseMohoAction(source.id,row:row,at:a.from,value:a.value)
+            let count = p.actionInstanceList.filter({ $0.clipID == source.id }).count
+            return line.title + " · 源内 \(a.from) 秒 · 原生端点 \(a.value)，重算派生首帧 · 同步 \(count) 处引用"
+        }
         let edit: SourceActionEdit, description: String
         if self == .key {
             let time = " · 源内 \(a.from) 秒"
@@ -331,7 +339,10 @@ extension StudioActionEdit {
                 guard let k = StudioPhrases.match(decimal + #"\s*秒\s*(.+)"#,m[6]), let seconds = Double(k[1]) else { return nil }
                 a.from = seconds
                 let tail = k[2]
-                if let x = StudioPhrases.match(#"(设为|插入)\s*画稿\s*"# + name,tail) {
+                if let x = StudioPhrases.match(#"原生端点\s*"# + decimal,tail), let v = Double(x[1]),
+                   a.side == "bone", ["x","y"].contains(a.switchTo) {
+                    a.shape = "mohoEndpoint"; a.value = v
+                } else if let x = StudioPhrases.match(#"(设为|插入)\s*画稿\s*"# + name,tail) {
                     guard a.side == "layer", a.switchTo == "switchIndex" else { return nil }
                     a.shape = x[1] == "设为" ? "setDrawing" : "insertDrawing"; a.hint = x[2]
                 } else if let x = StudioPhrases.match(#"(设为|插入|移至|移到)\s*"# + decimal + #"\s*(秒)?"#,tail), let v = Double(x[2]) {

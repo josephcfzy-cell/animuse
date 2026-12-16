@@ -3945,6 +3945,95 @@ extension StudioChatTests {
         return proven
     }
 
+    @MainActor static func masterPairedLiftProof() async throws {
+        typealias Step = (String,Agent33Transport.Object)
+        let checks = total, fails = failures.count
+        let goal = "母片提取留黑 5–8帧、31–40帧"
+        let command = #"{"preset":"master_lift","target":"master","shape":"two","from":5,"to":8,"x":31,"y":40}"#
+        let wrongJSON = command.replacingOccurrences(of:"\"x\":31",with:"\"x\":30")
+        let spans = [5..<9,31..<41]
+        var p = try editorialFixture()
+        try p.setFrameRate(numerator:24_000,denominator:1001)
+        p.duration = p.frameClock.seconds(100)
+        for (i,row) in [(3,14),(28,27),(62,27)].enumerated() {
+            try p.masterInsert(source:0,start:row.0,count:row.1,at:i,scene:"PAIR_PRIVATE_SCENE")
+        }
+        var expected = p; try expected.masterLift(spans)
+        let wire = try StudioBridge.scopedPlan("{\"actions\":["+command+"]}")
+        let builtin = try await builtin(goal,p)
+        check(wire.actions == builtin.actions && StudioMasterLift.ranges(wire.actions[0]) == spans &&
+              StudioActions.checkedModelPlan(wire,prompt:goal).actions == wire.actions,"pair exact wire contract")
+        for bad in [command.replacingOccurrences(of:",\"x\":31",with:""),
+                    command.replacingOccurrences(of:"\"y\":40",with:"\"y\":true"),
+                    command.replacingOccurrences(of:"\"x\":31",with:"\"x\":8") ] {
+            let decoded = try? StudioBridge.scopedPlan("{\"actions\":["+bad+"]}")
+            check(decoded.map { StudioActions.checkedModelPlan($0,prompt:goal).actions.isEmpty } ?? true,
+                  "pair does not silently default a bound")
+        }
+        for phrase in ["母片提取留黑 31–40帧、5–8帧","母片提取留黑 5–8帧、9–12帧",goal+"、62–64帧",goal+"；清空画布"] {
+            check(StudioMasterLift.command(phrase) == nil,"pair refuses reordered/adjacent/mixed goals")
+        }
+        let local = AppModel(); local.project = p; local.plannerKind = .cloud
+        await local.sendChat("检查母片留黑 5–8帧、31–40帧")
+        check(local.chatMessages.last?.text.contains("原第5–8帧、第31–40帧将留黑静音") == true &&
+              local.lookupCount == 0 && local.project == p,"pair native inspection without model or edits")
+        await local.sendChat(goal)
+        if let review = local.pendingStudioReview {
+            check(review.masterLiftRanges == spans && review.proposed == expected && local.project == p,"pair one native review")
+            local.finishStudioReview(review,apply:false)
+        } else { check(false,"pair local review absent: \(local.chatMessages.map(\.text))") }
+        check(!local.history.canUndo && local.project == p,"pair cancellation makes no edit")
+        let a:Step = ("inspect_master_lift_pair",["first":5,"last":8,"second_first":31,"second_last":40])
+        let b:Step = ("inspect_master_lift_pair",["first":5,"last":8,"second_first":30,"second_last":40])
+        let one:Step = ("inspect_master_lift",["first":5,"last":8])
+        let edit:Step = ("apply_edit",["action_json":command])
+        let wrong:Step = ("apply_edit",["action_json":wrongJSON])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"Both gaps checked."])
+        let id = StudioMasterLift.id
+        let steps:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                            ("find_capabilities",["query":id,"page":1]),("describe_tool",["id":id,"page":1]),
+                            one,b,edit,a,wrong,edit,one,finish,b,finish,a,finish]
+        defer { Agent33Transport.state = nil }
+        for mode in ["completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+            vm.cloudBaseURL = "https://example.invalid/v1"+(mode == "responses" ? "/responses" : "")
+            vm.cloudModel = "fixture-agent-33"; vm.cloudAPIKey = Agent33Transport.key
+            vm.animationAgentTestTransport = Agent33Transport.self
+            Agent33Transport.state = .init(expectedGoal:goal,excluded:["PAIR_PRIVATE_SCENE"],reviewScript:steps)
+            await vm.sendChat("Agent："+goal)
+            let trace = Agent33Transport.state?.results ?? []
+            guard let review = vm.pendingStudioReview, trace.count == steps.count-1 else {
+                check(false,"lift pair Agent \(mode) \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))");continue
+            }
+            check(trace.enumerated().filter{ $0.element["ok"] as? Bool == false }.map(\.offset) == [5,7,10,12],
+                  "wrong pair/missing second cannot authorize or seal")
+            let pre = trace[6], post = trace[13]
+            let firstAfter = post["black_silent"] as? Bool
+            let secondBefore = pre["second"] as? Agent33Transport.Object
+            let secondAfter = post["second"] as? Agent33Transport.Object
+            check(pre["total_frames"] as? Int == 68 && post["total_frames"] as? Int == 68 &&
+                  firstAfter == true && secondAfter?["black_silent"] as? Bool == true &&
+                  pre["black_silent"] as? Bool == false && secondBefore?["black_silent"] as? Bool == false,
+                  "pair confirms both genuine gaps and unchanged length")
+            for key in ["left","right","sound_left","sound_right"] {
+                let first = pre[key] as? [Int] ?? [], final = post[key] as? [Int] ?? []
+                let other = secondBefore?[key] as? [Int] ?? [], otherFinal = secondAfter?[key] as? [Int] ?? []
+                let offset = key.hasPrefix("sound") ? 0 : 1
+                check(first.dropFirst(offset).elementsEqual(final.dropFirst(offset)) &&
+                      other.dropFirst(offset).elementsEqual(otherFinal.dropFirst(offset)),"pair protected witness \(key)")
+            }
+            check(vm.project == p && review.proposed == expected && review.masterLiftRanges == spans &&
+                  vm.exportRequests.isEmpty,"pair single reviewed mutation, no export")
+            vm.finishStudioReview(review,apply:true)
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+            check(reopened == expected && vm.lastStudioReceipt?.tools == [id] && vm.history.undoStack.count == 1,
+                  "pair one durable commit")
+            vm.undo(); check(vm.project == p,"pair undo restored both")
+        }
+        if failures.count == fails { print("PASS master_lift_pair: \(total-checks) native and three intercepted Agent routes at 24000/1001.") }
+    }
+
     @MainActor static func masterLiftFilm(_ film:URL,candidate two:URL,home:URL) async throws {
         var p = try ProjectPack.stageAudio(Data(contentsOf:film),in:home).project
         guard let audio = p.audio, let count = p.frameClock.count(seconds:p.duration) else { check(false,"lift real audio");return }
@@ -4369,6 +4458,96 @@ extension StudioChatTests {
             vm.undo(); check(vm.project == p,mode+" exact whole-project undo")
         }
         if failures.count == previous { print("PASS combi signed bone stop: \(total-start) exact Chat and three provider Agent checks") }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoSparseActionInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let start = total, before = failures.count
+        let p = try MohoExchange.load(source).project
+        let bone = p.bones.first(where:{ $0.name == "B28" })!, clip = p.actionList.first(where:{ $0.name == "B28" })!
+        let original = clip.bones[bone.id]!.x
+        let time = 3.958333333333, value = 34.47414, id = "source_key"
+        let goal = "动作源键 B28 骨骼 B28 X 3.958333333333秒 原生端点 34.47414"
+        var exact = p
+        try exact.retouchSparseMohoAction(clip.id,row:.bone(bone.id,.x),at:time,value:value)
+        let adapted = exact.actionList.first(where:{ $0.id == clip.id })!.bones[bone.id]!.x
+        check(adapted.keys[1].value == value && adapted.defaultValue == original.defaultValue &&
+              abs(adapted.keys[0].value-original.keys[0].value-21.6/96) < 1e-8,
+              "true endpoint and derived visible first sample on original sparse Moho clip")
+        check(StudioSuite.requiredNumbersByShape(id)?["mohoEndpoint"] == ["from","value"],"source-key endpoint requires explicit value")
+        let contract = StudioToolScope.contracts[id]!
+        var pages = 1, bytes = 0
+        for scalar in contract.unicodeScalars {
+            let n = String(scalar).utf8.count
+            if bytes+n > 620 { pages += 1; bytes = 0 }
+            bytes += n
+        }
+        func read(_ channel:String="x",_ local:Double=time) -> Step {
+            ("inspect_action_source",["clip":"B28","kind":"bone","target":"B28","channel":channel,"time":local])
+        }
+        func near(_ x:Any?,_ y:Double) -> Bool { (x as? Double).map { abs($0-y)<1e-11 } ?? false }
+        let edit:Step = ("apply_edit",["action_json":#"{"preset":"source_key","target":"B28","side":"bone","text":"B28","switchTo":"x","from":3.958333333333,"shape":"mohoEndpoint","value":34.47414}"#])
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对动作源里的末键和派生首帧"])
+        var steps:[Step] = [("inspect_project",["kind":"scene","page":1]),("find_capabilities",["query":id,"page":1])]
+        steps += (1...pages).map { ("describe_tool",["id":id,"page":$0]) }
+        let k = steps.count
+        steps += [read("y"),edit,read(),edit,read("x",0),finish,read(),finish]
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let cancel = vm.pendingStudioReview else { check(false,"native source draft missing \(vm.chatMessages.map(\.text))");continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"cancel explicit source action rebuild")
+                await vm.sendChat(goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == p && !vm.history.canUndo,mode+" private preview before approval")
+                },expectedGoal:goal,excluded:[".moho",p.mohoOrigin!.sha256],reviewScript:steps)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == steps.count-1 else {
+                    check(false,mode+" source clip trace \(trace.count)/\(steps.count-1): \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))")
+                    continue
+                }
+                let rejected = trace.enumerated().filter{ $0.element["ok"] as? Bool == false }.map(\.offset)
+                check(rejected == [k,k+1,k+4,k+5],mode+" refuses wrong axis, mainline time and both unauthorized stages")
+                let before = trace[k+2], after = trace[k+6]
+                let witness = trace[k+3]["verify_with_inspect_action_source"] as? Object
+                check(witness?["clip"] as? String == "B28" && witness?["target"] as? String == "B28" &&
+                      witness?["channel"] as? String == "x" && near(witness?["time"],time),
+                      mode+" precise source clip, bone, axis and local seconds")
+                check(before["clip_id"] as? String == clip.id.uuidString && after["clip_id"] as? String == clip.id.uuidString &&
+                      near(before["moho_setup"],original.defaultValue) && near(after["moho_setup"],original.defaultValue) &&
+                      near(before["moho_visible_first"],original.keys[0].value) && near(after["moho_visible_first"],adapted.keys[0].value) &&
+                      near(before["key_value"],original.keys[1].value) && near(after["key_value"],value),
+                      mode+" re-read ordinary action's actual true endpoint, unchanged setup and recalculated first visible sample")
+            }
+            guard let proposal = vm.pendingStudioReview else { check(false,mode+" no explicit source preview");continue }
+            check(proposal.proposed == exact && vm.project == p && vm.lookupCount == 0,mode+" precise draft result and no pre-commit writes")
+            vm.finishStudioReview(proposal,apply:true)
+            check(vm.project == exact && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,
+                  mode+" source action edit commits once, not a mainline placement or file output")
+            let pack = scratch.appendingPathComponent("Private-Moho-ActionEndpoint-"+mode+".animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let opened = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(opened == exact,mode+" editable library source clip survived archive")
+            let archived = try MohoOverlay.preview(opened,original:source)
+            try archived.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-ActionEndpoint-"+mode+".moho"))
+            check(archived.receipt.changedValues == 1,mode+" one sparse native endpoint component")
+            vm.undo(); check(vm.project == p,mode+" one undo restores all original source values")
+        }
+        if failures.count == before { print("PASS official Kusi ordinary action endpoint: \(total-start) exact Chat and three provider Agent checks") }
     }
 }
 #endif

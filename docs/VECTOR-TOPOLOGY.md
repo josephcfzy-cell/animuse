@@ -63,3 +63,13 @@ ANIMUSE_PERFORMANCE_EVIDENCE="$PWD/proof-chat" bash StudioChatTests/run.sh
 ~~~
 
 前一组通过生产编辑提交入口，检查重开、重编辑、撤销、曲线与容差，并使用离线 Chromium 读取重开后由 Animuse 实际导出的 SVG 和 HTML。Junction 用例还提取 AppModel 的实际点工具命中与拖动函数：主笔隐藏后选取另一笔拖动，检查共点与各自手柄，在 24 fps 工程和默认 30 fps 网页播放器中按相同秒数对照。后一组 D03-D06 场景通过中文、本地控制器及两个模拟模型协议，记录审核、回执、重开工程。主机测试不是 Apple SDK、Metal、触摸手势、真实模型请求或桌面 Moho 实机验收。
+
+## 闭环原线填色（不加锚点）
+
+在矢量填色面板选「闭环原线填色」，点环的内侧并审阅，或发送「闭环原线填色 四笔线稿 70,60 #D95224」。同层 2–32 笔开放描边必须已有两两联动的端点，至少三段。不自动补缝、焊点或猜交叉点。凸锚点轮廓可含经半平面检查的向外二次、三次曲线；不接受凹环、多环、孔、分叉或交叉。
+
+只添加一个没有任何路径命令的颜色槽。原命令、联动编号、所有点键保持原样。渲染以原笔身份拼出精确曲线，不因当前位置换用其他端点。动画中环无效时色块暂隐，重新满足条件后恢复，不冻结上一帧。不破坏原线的路径引导。旧「原线填色」「联动填色」行为不变。工程仍用原有联动形状记录；不能识别多笔环的旧读器拒绝打开，而不会丢色后继续保存。
+
+Agent 使用 vector_bucket，shape=ring，target 为层名，x/y 为局部内点，color 为颜色，value=0。写入前后需要 inspect_bucket 第一页核对同一层、时间与内点，写后验证原线与点键均保持、色槽确实着色，等待用户确认。
+
+可独立复核：运行 StudioChatTests/run.sh 时将 ANIMUSE_BUCKET_RING_EVIDENCE 指向输出目录，再用 python3 StudioChatTests/verify_bucket_loop_pixels.py 读取其中的 48 张真实 SVG。需要本机 Inkscape 和 Pillow；像素复核不依赖生成闭环的图算法。

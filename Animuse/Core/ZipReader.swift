@@ -442,6 +442,18 @@ extension FilmMaster {
 }
 
 extension Project {
+    /// Two independently addressed ranges, committed together. A rejected
+    /// second range must never leave the first changed. Each uses the original
+    /// master clock because lift, unlike extract, never ripples time.
+    mutating func masterLift(_ ranges:[Range<Int>]) throws {
+        guard (1...2).contains(ranges.count), ranges.allSatisfy({ !$0.isEmpty }),
+              ranges.count == 1 || ranges[0].upperBound < ranges[1].lowerBound
+        else { throw FilmMaster.Problem.range }
+        var next = self
+        for range in ranges { try next.masterLift(range) }
+        self = next
+    }
+
     /// Lift removes content but never time. The visible/audible gap is
     /// represented as an ordinary frozen black shot, not source 0 or an
     /// out-of-bounds/sentinel range. Older project readers see valid EDLs.

@@ -320,3 +320,86 @@ struct BucketTopology {
         return (VectorArt(shapes:[fill]+original.shapes),stream.count)
     }
 }
+
+
+extension VectorArt {
+    /// One explicitly welded cycle, not a nearest-point search or a
+    /// temporary face assembled from split paths. Persist the participating
+    /// source roles and reuse their existing two-way junction identities.
+    func bucketLoopOrder() throws -> [(slot:Int,reversed:Bool)] {
+        let sources = shapes.indices.filter { shapes[$0].bucketRole == .rim }
+        guard (2...32).contains(sources.count), let first = sources.first else { throw VectorPointError.topology }
+        struct End {
+            let slot:Int
+            let tail:Bool
+        }
+        var ends = [Int:[End]](), pairs = [Int:(Int,Int)](), segments = 0
+        for i in sources {
+            let shape = shapes[i], commands = shape.commands
+            guard commands.count >= 2, case .move? = commands.first,
+                  commands.dropFirst().allSatisfy({
+                      switch $0 { case .line,.quad,.cubic: return true; default: return false }
+                  }), let junctions = shape.pointJunctions, junctions.count == 2,
+                  let a = junctions[0], let b = junctions[commands.count-1], a != b,
+                  shape.pointRig == nil, shape.ink == nil
+            else { throw VectorPointError.topology }
+            ends[a,default:[]].append(.init(slot:i,tail:false))
+            ends[b,default:[]].append(.init(slot:i,tail:true))
+            pairs[i] = (a,b); segments += commands.count-1
+        }
+        guard (3...128).contains(segments), ends.values.allSatisfy({ $0.count == 2 }) else { throw VectorPointError.topology }
+        // An unrelated branch sharing a boundary junction is unqualified.
+        let sourceSet = Set(sources)
+        guard shapes.indices.filter({ !sourceSet.contains($0) }).allSatisfy({ i in
+            (shapes[i].pointJunctions ?? [:]).values.allSatisfy { ends[$0] == nil }
+        }) else { throw VectorPointError.topology }
+        var order = [(slot:Int,reversed:Bool)](), seen = Set<Int>()
+        var i = first, reverse = false
+        while seen.insert(i).inserted {
+            guard let pair = pairs[i], let next = ends[reverse ? pair.0 : pair.1]?.first(where:{ $0.slot != i })
+            else { throw VectorPointError.topology }
+            order.append((i,reverse)); i = next.slot; reverse = next.tail
+        }
+        guard i == first, !reverse, order.count == sources.count else { throw VectorPointError.topology }
+        return order
+    }
+
+    /// For a convex anchor polygon, each curve occupies its own exterior
+    /// half-plane and stays strictly inside all other edge half-planes
+    /// except at shared corners. The Bézier convex-hull property plus
+    /// monotone chord controls certifies disjoint sections without chords.
+    func bucketLoopPath() throws -> [PathCommand]? {
+        var edges = [BucketCurve]()
+        for (i,reverse) in try bucketLoopOrder() {
+            let shape = shapes[i], span = try BucketCurve.read(shape,shape:i)
+            guard span.count == shape.commands.count-1 else { return nil }
+            edges += reverse ? span.reversed().map(\.reversed) : span
+        }
+        guard let first = edges.first, edges.count >= 3,
+              zip(edges,Array(edges.dropFirst())+[first]).allSatisfy({ $0.0.b == $0.1.a }) else { return nil }
+        func cross(_ a:Vec2,_ b:Vec2) -> Double { a.x*b.y-a.y*b.x }
+        let turn = cross(edges[0].b-edges[0].a,edges[1].b-edges[1].a)
+        guard abs(turn) > 1e-7 else { return nil }
+        let sign = turn > 0 ? 1.0 : -1.0
+        let vertices = edges.map(\.a)
+        let epsilon = 1e-7
+        for (i,edge) in edges.enumerated() {
+            let d = edge.b-edge.a, length = d.length
+            guard length > 1e-5 else { return nil }
+            let axis = d/length
+            func side(_ p:Vec2) -> Double { sign*cross(axis,p-edge.a) }
+            guard vertices.indices.allSatisfy({ $0 == i || $0 == (i+1)%edges.count || side(vertices[$0]) > epsilon })
+            else { return nil }
+            for j in edges.indices where j != i {
+                guard edges[j].handles.allSatisfy({ side($0) > epsilon }) else { return nil }
+            }
+            var previous = 0.0
+            for h in edge.handles {
+                let u = (h-edge.a).dot(axis)
+                guard u > previous+epsilon, u < length-epsilon, side(h) <= 0 else { return nil }
+                previous = u
+            }
+        }
+        return [.move(first.a)] + edges.map(\.output) + [.close]
+    }
+}

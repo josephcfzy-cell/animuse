@@ -661,11 +661,24 @@ enum BucketRole: String, Codable, Hashable {
 
 extension VectorArt {
     var hasBucketRegions: Bool { shapes.contains { $0.bucketRole != nil } }
+    var hasBucketLoop: Bool {
+        !shapes.contains(where:{ $0.bucketRole == .divider }) && shapes.filter { $0.bucketRole == .rim }.count >= 2
+    }
 
     /// Positions are deliberately not part of the graph invariant. A moving
     /// line can leave the contour and come back. Never retarget another line.
     func validateBucketRegions() throws {
         guard !hasLiquidShapes, shapes.count <= 2048 else { throw VectorPointError.topology }
+        if hasBucketLoop {
+            let paint = shapes.filter { $0.bucketRole == .positive }
+            guard paint.count == 1, let slot = paint.first, slot.commands.isEmpty,
+                  slot.pointRig == nil, slot.ink == nil, slot.pointJunctions == nil, slot.hiddenAnchors == nil,
+                  slot.strokeHex == nil, slot.strokeWidth == 0,
+                  shapes.allSatisfy({ $0.bucketRole == nil || $0.bucketRole == .positive || $0.bucketRole == .rim })
+            else { throw VectorPointError.topology }
+            _ = try bucketLoopOrder()
+            return
+        }
         var seen = Set<BucketRole>()
         for s in shapes {
             guard let role = s.bucketRole else { continue }
@@ -734,6 +747,12 @@ extension VectorArt {
     func resolvingBucketRegions() throws -> VectorArt {
         guard hasBucketRegions else { return self }
         try validateBucketRegions()
+        if hasBucketLoop, let slot = shapes.firstIndex(where:{ $0.bucketRole == .positive }) {
+            var result = self
+            result.shapes[slot].commands = try bucketLoopPath() ?? []
+            for i in result.shapes.indices { result.shapes[i].bucketRole = nil }
+            return result
+        }
         guard let rim = shapes.first(where: { $0.bucketRole == .rim }),
               let divider = shapes.first(where: { $0.bucketRole == .divider })
         else { throw VectorPointError.topology }
