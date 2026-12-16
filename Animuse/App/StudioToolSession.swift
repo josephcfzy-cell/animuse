@@ -2422,7 +2422,7 @@ enum AnimationAgent {
                       output["shot"] as? Int == number,
                       let previous = StudioShotFraming.Shot(number,in:original),
                       let camera = previous.replacement(last,in:original) else { return false }
-                return draft.camera == camera && (last.shape != "fit" || output["fit_verified"] as? Bool == true)
+                return draft.camera == camera && (!StudioShotFraming.isFitMode(last.shape) || output["fit_verified"] as? Bool == true)
             }
             if last.preset != "shutter_set" {
                 guard literalShutterRequest != nil else { return true }
@@ -3903,7 +3903,7 @@ enum AnimationAgent {
                 var result:Object = ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
-                if let action = StudioShotFraming.command(goal), action.shape == "fit", action.from == Double(number) {
+                if let action = StudioShotFraming.command(goal), StudioShotFraming.isFitMode(action.shape), action.from == Double(number) {
                     guard let names = StudioShotFraming.fitTargets(action.switchTo),
                           names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
                           let layers = StudioShotFraming.fitLayers(action.switchTo,in:draft),
@@ -3911,6 +3911,7 @@ enum AnimationAgent {
                           let members = StudioShotFraming.fitMembers(action.switchTo,in:draft)
                     else { return error("One to four distinct drawable layers or groups with nonoverlapping drawable descendants are required.") }
                     result["fit_scope"] = "evaluated_geometry_bounds_not_pixels"
+                    result["fit_mode"] = action.shape
                     result["fit_target_count"] = layers.count
                     result["fit_target_leaf_counts"] = members.map { $0.count }
                     result["fit_target_group_flags"] = layers.map { !$0.isRenderable }
@@ -3923,6 +3924,7 @@ enum AnimationAgent {
                         if let camera = shot.replacement(action,in:draft),camera != draft.camera {
                             result["fit_available"] = true
                             result["fit_xy_zoom"] = [camera.x.value(at:shot.begin),camera.y.value(at:shot.begin),camera.zoom.value(at:shot.begin)]
+                            result["fit_last_xy_zoom"] = [camera.x.value(at:shot.end),camera.y.value(at:shot.end),camera.zoom.value(at:shot.end)]
                         } else { result["fit_available"] = false }
                     } else {
                         result["fit_verified"] = coverage?.outsideFrames == 0
@@ -4454,7 +4456,7 @@ enum AnimationAgent {
             if id == StudioShotFraming.id {
                 guard let shot = Int(exactly:parsed.actions[0].from),
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
-                if parsed.actions[0].shape == "fit" {
+                if StudioShotFraming.isFitMode(parsed.actions[0].shape) {
                     guard offered.contains("fit-shot:\(shot)") else { return nil }
                 }
             }

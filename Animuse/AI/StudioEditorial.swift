@@ -272,10 +272,10 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
 struct StudioShotFraming: StudioOperation {
     static let id = "shot_reframe"
     static let example = "把第2镜改成缓慢推近12%"
-    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层、普通角色组或切换组名称或 ID，用逗号分隔，例如 Actor,Partner）。使用已有硬切保护的编号平面镜头。"
+    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层、普通角色组或切换组名称或 ID，用逗号分隔，例如 Actor,Partner）。动态跟拍请说「单镜构图 第2镜 自动跟拍 Actor 边距20」。使用已有硬切保护的编号平面镜头。"
     let rawValue = Self.id
     let title = "单镜构图"
-    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配 Actor 边距20: fit,switchTo=1..4 comma-separated layers/groups,value=margin px; 120 frames max. Absolute px, zoom 1..6. Inspect shot before/after; preserve other shots."
+    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配/自动跟拍 Actor 边距20: fit/follow,switchTo=1..4 comma-separated layers/groups,value=margin px; 120/240 frames. Absolute px, zoom 1..6. Inspect before/after."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
@@ -312,9 +312,10 @@ struct StudioShotFraming: StudioOperation {
                   let ex = Double(m[5]), let ey = Double(m[6]), let ez = Double(m[7]) {
             a.shape = "path"; a.from = index
             a.moveX = sx; a.moveY = sy; a.size = sz; a.x = ex; a.y = ey; a.value = ez
-        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+自动适配\s+([^\s；;:：]{1,400})\s+边距\s*([0-9]{1,4})"#,s),
-                  let index = Double(m[1]), let margin = Double(m[3]) {
-            a.shape = "fit"; a.from = index; a.switchTo = m[2].replacingOccurrences(of:"，",with:","); a.value = margin
+        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+(自动适配|自动跟拍)\s+([^\s；;:：]{1,400})\s+边距\s*([0-9]{1,4})"#,s),
+                  let index = Double(m[1]), let margin = Double(m[4]) {
+            a.shape = m[2] == "自动跟拍" ? "follow" : "fit"
+            a.from = index; a.switchTo = m[3].replacingOccurrences(of:"，",with:","); a.value = margin
         } else { return nil }
         return Self().valid(a) ? a : nil
     }
@@ -333,7 +334,7 @@ struct StudioShotFraming: StudioOperation {
                 guard (1...6).contains(a.size), (0...8192).contains(a.moveX), (0...8192).contains(a.moveY) else { return false }
                 c.moveX = a.moveX; c.moveY = a.moveY; c.size = a.size
             }
-        case "fit":
+        case "fit","follow":
             guard StudioSuite.integer(a.value,0...4096), Self.fitTargets(a.switchTo) != nil else { return false }
             c.switchTo = a.switchTo; c.value = a.value
         case "hold": break
@@ -341,6 +342,7 @@ struct StudioShotFraming: StudioOperation {
         }
         return c == a
     }
+    static func isFitMode(_ shape:String) -> Bool { shape == "fit" || shape == "follow" }
     static func fitTargets(_ literal:String) -> [String]? {
         guard literal.utf8.count <= 400 else { return nil }
         let names = literal.split(separator:",",omittingEmptySubsequences:false).map(String.init)
@@ -514,10 +516,11 @@ struct StudioShotFraming: StudioOperation {
             let zoom:Double
         }
         private func fitSamples(_ a:ActionSpec,in p:Project) -> [FitSample]? {
-            guard a.shape == "fit", StudioShotFraming().valid(a), a.from == Double(number),
-                  last-first < 120,width.isFinite,height.isFinite,width > 2*a.value,height > 2*a.value,
+            guard StudioShotFraming.isFitMode(a.shape), StudioShotFraming().valid(a), a.from == Double(number),
+                  last-first < (a.shape == "follow" ? 240 : 120),width.isFinite,height.isFinite,width > 2*a.value,height > 2*a.value,
                   let roots = StudioShotFraming.fitLayers(a.switchTo,in:p),
                   let members = StudioShotFraming.fitMembers(a.switchTo,in:p),
+                  members.reduce(0,{ $0+$1.count })*(last-first+1) <= 7680,
                   let resolved = try? MemberMask.resolve(p.sortedLayers) else { return nil }
             var byID:[UUID:Layer] = [:]
             for layer in resolved {
@@ -575,9 +578,92 @@ struct StudioShotFraming: StudioOperation {
         func fitOutsideCount(_ a:ActionSpec,in p:Project) -> Int? {
             fitCoverage(a,in:p)?.outsideFrames
         }
+        // Feasible centre intervals at a constant optical scale. Backward
+        // reachability prevents a greedy centre from missing a later target.
+        static func followAxis(_ intervals:[(lo:Double,hi:Double)],preferred:[Double],times:[Double],speed:Double) -> [Double]? {
+            guard !intervals.isEmpty,intervals.count == preferred.count,intervals.count == times.count,
+                  speed.isFinite,speed > 0,
+                  intervals.allSatisfy({ $0.lo.isFinite && $0.hi.isFinite && $0.lo <= $0.hi }),
+                  preferred.allSatisfy(\.isFinite),times.allSatisfy(\.isFinite),
+                  zip(times,times.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else { return nil }
+            var reachable = intervals
+            if intervals.count > 1 {
+                for i in stride(from:intervals.count-2,through:0,by:-1) {
+                    let step = speed*(times[i+1]-times[i])
+                    let lo = max(intervals[i].lo,reachable[i+1].lo-step)
+                    let hi = min(intervals[i].hi,reachable[i+1].hi+step)
+                    guard lo <= hi else { return nil }
+                    reachable[i] = (lo,hi)
+                }
+            }
+            var result:[Double] = []
+            for i in intervals.indices {
+                var (lo,hi) = reachable[i]
+                if let previous = result.last {
+                    let step = speed*(times[i]-times[i-1])
+                    lo = max(lo,previous-step); hi = min(hi,previous+step)
+                }
+                guard lo <= hi else { return nil }
+                result.append(min(hi,max(lo,preferred[i])))
+            }
+            return result
+        }
+        private func followCamera(_ samples:[FitSample],margin:Double,in p:Project) -> CameraAnimation? {
+            // Retain existing synchronized frame-aligned camera knots, IDs
+            // and labels. Do not invent new keys or erase authored subframes.
+            let times = camera.x.keys.filter { (begin...end).contains($0.time) }.map(\.time)
+            guard times.count >= 2,
+                  camera.y.keys.filter({ (begin...end).contains($0.time) }).map(\.time) == times,
+                  camera.zoom.keys.filter({ (begin...end).contains($0.time) }).map(\.time) == times else { return nil }
+            let clock = p.frameClock
+            let frames = times.compactMap { t -> Int? in
+                guard let f = Int(exactly:(t*p.frameRate).rounded()),(first...last).contains(f),clock.seconds(f) == t else { return nil }
+                return f-first
+            }
+            guard frames.count == times.count else { return nil }
+            var boxes:[Rect] = [], zoom = 6.0, minimumZoom = 1.0
+            for sample in samples {
+                guard let initial = sample.bounds.first else { return nil }
+                let b = sample.bounds.dropFirst().reduce(initial) { $0.union($1) }
+                guard let composition = Self.fitComposition(b,width:width,height:height,margin:margin) else { return nil }
+                zoom = min(zoom,composition[2])
+                let edge = min(min(b.minX,width-b.maxX),min(b.minY,height-b.maxY))
+                if margin > 0 {
+                    guard edge > 0 else { return nil }
+                    minimumZoom = max(minimumZoom,margin/edge)
+                }
+                boxes.append(b)
+            }
+            guard zoom >= minimumZoom,zoom >= 1,zoom.isFinite else { return nil }
+            let hx = width/(2*zoom),hy = height/(2*zoom)
+            let sx = (width/2-margin)/zoom,sy = (height/2-margin)/zoom
+            let xIntervals = boxes.map { b in (lo:max(hx,b.maxX-sx),hi:min(width-hx,b.minX+sx)) }
+            let yIntervals = boxes.map { b in (lo:max(hy,b.maxY-sy),hi:min(height-hy,b.minY+sy)) }
+            let frameTimes = (first...last).map { clock.seconds($0) }
+            guard let x = Self.followAxis(xIntervals,preferred:boxes.map { $0.center.x },times:frameTimes,speed:width*1.5),
+                  let y = Self.followAxis(yIntervals,preferred:boxes.map { $0.center.y },times:frameTimes,speed:height*1.5) else { return nil }
+            var result = camera
+            func write(_ track:inout Track,_ values:[Double]) {
+                var j = 0
+                for i in track.keys.indices where (begin...end).contains(track.keys[i].time) {
+                    track.keys[i].value = values[frames[j]]
+                    track.keys[i].easing = j == frames.count-1 ? .segmentStep : .linear
+                    track.keys[i].curveWindow = nil; track.keys[i].cp1 = nil; track.keys[i].cp2 = nil
+                    j += 1
+                }
+            }
+            write(&result.x,x); write(&result.y,y); write(&result.zoom,Array(repeating:zoom,count:samples.count))
+            return result
+        }
         func replacement(_ a:ActionSpec,in p:Project) -> CameraAnimation? {
-            guard a.shape == "fit" else { return replacement(a) }
+            guard StudioShotFraming.isFitMode(a.shape) else { return replacement(a) }
             guard let samples = fitSamples(a,in:p),let first = samples.first?.bounds.first else { return nil }
+            if a.shape == "follow" {
+                guard let camera = followCamera(samples,margin:a.value,in:p) else { return nil }
+                var candidate = p; candidate.camera = camera
+                guard fitOutsideCount(a,in:candidate) == 0 else { return nil }
+                return camera
+            }
             let bounds = samples.flatMap(\.bounds).reduce(first) { $0.union($1) }
             guard let composition = Self.fitComposition(bounds,width:width,height:height,margin:a.value) else { return nil }
             var compose = a; compose.shape = "compose"; compose.switchTo = ""
@@ -588,7 +674,7 @@ struct StudioShotFraming: StudioOperation {
             return camera
         }
         func replacement(_ a:ActionSpec) -> CameraAnimation? {
-            guard StudioShotFraming().valid(a), a.from == Double(number),a.shape != "fit" else { return nil }
+            guard StudioShotFraming().valid(a), a.from == Double(number),!StudioShotFraming.isFitMode(a.shape) else { return nil }
             var start = sample(begin), finish = sample(end)
             switch a.shape {
             case "push": finish = start; finish[2] *= 1+a.value/100
@@ -634,7 +720,7 @@ struct StudioShotFraming: StudioOperation {
         var draft = p; draft.camera = camera
         guard (try? ProjectFile.validate(draft)) != nil, let next = Shot(shot.number,in:draft) else { return (t,"bad " + rawValue) }
         p = draft
-        return (t,next.report + (a.shape == "fit" ? "。指定主体逐帧求值几何边界均在安全框内（非像素验证）。" : "。仅重写本镜的平面相机曲线。角色、台词和剪辑点不变，请检查主体是否出框。"))
+        return (t,next.report + (StudioShotFraming.isFitMode(a.shape) ? "。指定主体逐帧求值几何边界均在安全框内（非像素验证）。" : "。仅重写本镜的平面相机曲线。角色、台词和剪辑点不变，请检查主体是否出框。"))
     }
     func detail(_ a:ActionSpec,result:String) -> String { result }
 }

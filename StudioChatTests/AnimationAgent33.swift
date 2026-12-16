@@ -1593,6 +1593,54 @@ extension StudioChatTests {
                   receipt["status"] as? String == "outside_safe_frame" && receipt["pixel_verified"] as? Bool == false,
                   "framing: read-only audit uses evaluated geometry")
         } else { check(false,"framing: skinned shot setup") }
+        // Follow can solve a moving subject that cannot fit any fixed
+        // in-stage camera. Existing keys and cut boundaries remain intact.
+        var chase = p
+        let chaseBounds = Rect(minX:10,minY:150,maxX:50,maxY:190)
+        let chaseArt = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(chaseBounds))])
+        var runner = Layer(name:"FitRunner",kind:.vector,order:0,art:chaseArt,pivot:chaseBounds.center,bounds:chaseBounds)
+        runner.anim.x.setKey(time:p.frameClock.seconds(24),value:0,easing:.linear)
+        runner.anim.x.setKey(time:p.frameClock.seconds(47),value:580,easing:.linear)
+        chase.layers.append(runner)
+        let followGoal = "单镜构图 第2镜 自动跟拍 FitRunner 边距20"
+        if let follow = StudioShotFraming.command(followGoal),let shot = StudioShotFraming.Shot(2,in:chase) {
+            var fixed = follow; fixed.shape = "fit"
+            check(follow.shape == "follow" && shot.replacement(fixed,in:chase) == nil,
+                  "shot follow: fixed viewport infeasible")
+            if let camera = shot.replacement(follow,in:chase) {
+                var candidate = chase; candidate.camera = camera
+                check(shot.fitOutsideCount(follow,in:candidate) == 0 &&
+                      camera.x.value(at:shot.end) > camera.x.value(at:shot.begin)+400,
+                      "shot follow: native moving viewport covers all frames")
+                check(camera.x.keys.map(\.id) == chase.camera.x.keys.map(\.id) &&
+                      camera.y.keys.map(\.id) == chase.camera.y.keys.map(\.id) &&
+                      camera.zoom.keys.map(\.id) == chase.camera.zoom.keys.map(\.id),
+                      "shot follow: all authored identities retained")
+                for f in [0,23,48,71] {
+                    let time = chase.frameClock.seconds(f)
+                    check(camera.x.value(at:time) == chase.camera.x.value(at:time) &&
+                          camera.zoom.value(at:time) == chase.camera.zoom.value(at:time),"shot follow: adjacent shots unchanged")
+                }
+                var stage = AnimationAgent.Stage(project:chase,goal:followGoal,at:0)
+                let read = try StudioToolCall(id:"follow-read",name:"inspect_shot_camera",arguments:["shot":2])
+                let receipt = stage.read(read)
+                check(receipt["fit_mode"] as? String == "follow" && receipt["fit_available"] as? Bool == true,
+                      "shot follow: native candidate receipt")
+                _ = stage.read(try StudioToolCall(id:"follow-discover",name:"describe_tool",arguments:["id":id,"page":1]))
+                let json = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"follow","switchTo":"FitRunner","value":20}"#
+                let call = try StudioToolCall(id:"follow-write",name:"apply_edit",arguments:["action_json":json])
+                if let requested = stage.prepare(call) {
+                    let result = stage.receive(PreparedPlan(requested,project:stage.draft,at:0),requested:requested)
+                    let after = stage.read(read)
+                    check(result["ok"] as? Bool == true && after["fit_verified"] as? Bool == true,
+                          "shot follow: native edit and replay verification")
+                } else { check(false,"shot follow: Agent prepare") }
+            } else { check(false,"shot follow: feasible candidate") }
+        } else { check(false,"shot follow: parser or shot") }
+        check(StudioShotFraming.Shot.followAxis([(0,10),(90,100)],preferred:[0,100],times:[0,1],speed:50) == nil,
+              "shot follow: speed-infeasible path rejected")
+        check(StudioShotFraming.Shot.followAxis([(0,100),(90,100)],preferred:[0,100],times:[0,1],speed:50) == [40,90],
+              "shot follow: backward reachability chooses feasible initial centre")
         // Multi-subject union, ordered per-target coverage and atomic rejection.
         var pair = fitted
         let partnerBounds = Rect(minX:60,minY:150,maxX:120,maxY:210)
