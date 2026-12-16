@@ -42,6 +42,11 @@ do {
         s.bodies[1].mass = mass
         let report = try RigidStage.bake(s,in:&p)
         check(report.moving == 2 && report.frames == 25 && report.impacts == 1,"one pair, one impact")
+        // Momentum exchange averaged over one 24fps output interval.
+        let expectedLoad = 240*mass/(1+mass)*24
+        check(close(report.peakNormalLoad?.value ?? -1,expectedLoad,1e-6) &&
+              report.peakNormalLoad?.layerID == red.id && report.peakFrictionLoad == nil,
+              "normal load reports one body's impulse, not twice the pair impulse")
         let a = 120*(1-mass)/(1+mass), b = 240/(1+mass)
         for f in 0...24 {
             let t = Double(f)/24, after = max(0,t-0.5)
@@ -224,13 +229,39 @@ do {
     check(hit.impacts == 1 && close(center(pair,1,24).x,270),"open stage retains body collisions")
 }
 do {
+    // Sustained support produces a nonzero frame-average load even though
+    // gravity micro-contacts are intentionally not counted as hard impacts.
+    let body = art("支撑块",Vec2(120,260),Vec2(10,10),"#FFFFFF",circle:false)
+    let source = stage([body])
+    var p = source
+    let s = RigidStage.Settings(first:0,last:24,wind:0,gravity:120,restitution:0,friction:0,
+        bodies:[.init(id:body.id,proxy:.rotatingBox,mass:2,velocity:Vec2(40,0))],rolling:true)
+    let report = try RigidStage.bake(s,in:&p)
+    check(report.impacts == 0 && report.firstImpact == nil,"resting contact is not an impact")
+    check(close(report.peakNormalLoad?.value ?? -1,240,1e-6) &&
+          report.peakNormalLoad?.layerID == body.id && (1...24).contains(report.peakNormalLoad?.frame ?? 0),
+          "support load equals mass times gravity in stage units")
+    check(report.peakFrictionLoad == nil,"frictionless support has no tangential load")
+    check(report.summary.contains("帧均接触载荷峰值"),"shared UI and Agent summary exposes load")
+    for f in 0...24 {
+        check(close(center(p,0,f).y,260) && close(center(p,0,f).x,120+40*Double(f)/24),
+              "support diagnostics do not change the baked trajectory")
+    }
+    var free = source, open = s
+    open.boundary = .open
+    let noContact = try RigidStage.bake(open,in:&free)
+    check(noContact.peakNormalLoad == nil && noContact.peakFrictionLoad == nil,
+          "free flight has no contact load")
+}
+do {
     // With gravity the wall gives a tangential friction impulse as well.
     var a = base, b = base, s = headOn
     s.bodies = [.init(id:red.id,velocity:Vec2(100,280))]
     s.friction = 0; s.restitution = 0.5
     try RigidStage.bake(s,in:&a)
     s.friction = 0.5
-    try RigidStage.bake(s,in:&b)
+    let frictionReport = try RigidStage.bake(s,in:&b)
+    check((frictionReport.peakFrictionLoad?.value ?? 0) > 0,"sliding reports tangential load")
     check(close(center(a,0,24).x,190) && center(b,0,24).x < 142,"sliding friction")
     check(abs(center(b,0,24).y-170) < 1.2,"wall restitution")
 }

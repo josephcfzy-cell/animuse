@@ -117,6 +117,14 @@ enum RigidStage {
             }
         }
     }
+    /// Scalar sum of contact impulse magnitudes for one movable proxy
+    /// over one output-frame interval, divided by the interval duration.
+    /// This is not a net vector, a substep peak, or a calibrated force in N.
+    struct ContactLoad {
+        let layerID: UUID
+        let frame: Int
+        let value: Double
+    }
     struct Report {
         let moving: Int
         let frames: Int
@@ -124,10 +132,17 @@ enum RigidStage {
         let firstImpact: Int?
         let steps: Int
         let rotationKeys: Int
+        let peakNormalLoad: ContactLoad?
+        let peakFrictionLoad: ContactLoad?
         var summary: String {
-            "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键" +
+            func load(_ peak:ContactLoad?) -> String {
+                guard let peak else { return "0" }
+                return String(format:"%.2f",peak.value) + " @F\(peak.frame)"
+            }
+            return "\(moving) 层 × \(frames) 帧 · \(moving*frames*2) 个 XY 采样键" +
             (rotationKeys > 0 ? " · \(rotationKeys) 个旋转键" : "") +
-            " · \(impacts) 次碰撞冲量"
+            " · \(impacts) 次碰撞冲量" +
+            " · 帧均接触载荷峰值（质量单位·px/s²）：法向 \(load(peakNormalLoad)) / 摩擦 \(load(peakFrictionLoad))"
         }
     }
     private struct Item {
@@ -291,11 +306,18 @@ enum RigidStage {
         return nil
     }
 
+    private struct ContactImpulse {
+        let impact: Bool
+        let normal: Double
+        let friction: Double
+        static let zero = Self(impact:false,normal:0,friction:0)
+    }
+
     /// On a parallel face/face overlap solve both endpoints simultaneously.
     /// Corners, circles and nonparallel support faces retain one contact.
     /// This is a local two-point manifold, not a persistent polygon solver.
     private static func angularResolve(_ a:inout Item,_ b:inout Item,_ normal:Vec2,
-                                       _ overlap:Double,_ settings:Settings,wall:Bool) -> Bool {
+                                       _ overlap:Double,_ settings:Settings,wall:Bool) -> ContactImpulse {
         let inverse = a.invMass+b.invMass
         let tangent = normal.perpendicular
         let left = a.support(normal,tangent)
@@ -337,7 +359,7 @@ enum RigidStage {
                 // A single equivalent normal impulse at the centre of
                 // pressure preserves the sum of both endpoint torques.
                 let total = j0+j1
-                guard total > 0 else { return false }
+                guard total > 0 else { return .zero }
                 let pressure = low+(high-low)*(j1/total)
                 ra = arm(a,normal,pressure)
                 rb = wall ? .zero : arm(b,-normal,pressure)
@@ -348,7 +370,7 @@ enum RigidStage {
             impulse = j0+j1
         } else {
             let speed = closing(ra,rb)
-            guard speed > 0 else { return false }
+            guard speed > 0 else { return .zero }
             let an = cross(ra,normal), bn = cross(rb,normal)
             impulse = target(speed)/(inverse+ia*an*an+ib*bn*bn)
             impact = speed > 6
@@ -366,12 +388,12 @@ enum RigidStage {
         let friction = tangent*slide
         a.velocity -= friction*a.invMass; b.velocity += friction*b.invMass
         a.omega -= ia*cross(ra,friction); b.omega += ib*cross(rb,friction)
-        return impact
+        return ContactImpulse(impact:impact,normal:impulse,friction:abs(slide))
     }
 
     /// Sequential impulses and position projection. Static surfaces use zero
     /// inverse mass. Suppress micro-bounces under gravity at resting contacts.
-    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings, wall:Bool = false) -> Bool {
+    private static func resolve(_ a: inout Item, _ b: inout Item, _ normal: Vec2, _ overlap: Double, _ settings: Settings, wall:Bool = false) -> ContactImpulse {
         if (a.rotatingBox && a.angular) || (b.rotatingBox && b.angular) {
             return angularResolve(&a,&b,normal,overlap,settings,wall:wall)
         }
@@ -380,7 +402,7 @@ enum RigidStage {
         a.center -= shift*a.invMass
         b.center += shift*b.invMass
         let relative = b.velocity-a.velocity, speed = -relative.dot(normal)
-        guard speed > 0 else { return false }
+        guard speed > 0 else { return .zero }
         let impulse = (1 + (speed > 6 ? settings.restitution : 0))*speed/inverse
         let limit = impulse*settings.friction, tangent = normal.perpendicular
         // Both contact points have opposite lever arms, hence identical
@@ -394,7 +416,7 @@ enum RigidStage {
         let change = normal*impulse + tangent*slide
         a.velocity -= change*a.invMass
         b.velocity += change*b.invMass
-        return speed > 6
+        return ContactImpulse(impact:speed > 6,normal:impulse,friction:abs(slide))
     }
 
     @discardableResult
@@ -429,8 +451,12 @@ enum RigidStage {
         let maxTravel = 0.35 * (items.map { min($0.half.x,$0.half.y) }.min() ?? 2)
         let acceleration = Vec2(settings.wind,settings.gravity)
         var impacts = 0, firstImpact: Int?, steps = 0
+        var peakNormal: ContactLoad?, peakFriction: ContactLoad?
+        let frameInterval = clock.seconds(1)
         for f in frames {
-            var remaining = f == settings.first ? 0 : clock.seconds(1)
+            var normalTotals = Array(repeating:0.0,count:items.count)
+            var frictionTotals = Array(repeating:0.0,count:items.count)
+            var remaining = f == settings.first ? 0 : frameInterval
             while remaining > 1e-12 {
                 steps += 1
                 guard steps <= 30_000, steps*(pairs.count+moving.count) <= 350_000, !Task.isCancelled else {
@@ -460,9 +486,10 @@ enum RigidStage {
                         guard let (normal,depth) = contact(items[i],items[j]) else { continue }
                         penetration = max(penetration,depth)
                         var right = items[j]
-                        if resolve(&items[i],&right,normal,depth,settings) {
-                            impacts += 1; if firstImpact == nil { firstImpact = f }
-                        }
+                        let impulse = resolve(&items[i],&right,normal,depth,settings)
+                        if impulse.impact { impacts += 1; if firstImpact == nil { firstImpact = f } }
+                        normalTotals[i] += impulse.normal; normalTotals[j] += impulse.normal
+                        frictionTotals[i] += impulse.friction; frictionTotals[j] += impulse.friction
                         items[j] = right
                     }
                     for i in moving where settings.boundary.hasFloor {
@@ -478,9 +505,10 @@ enum RigidStage {
                         for (normal,depth) in faces where depth >= 0 {
                             penetration = max(penetration,depth)
                             var wall = items[i]; wall.invMass = 0; wall.velocity = .zero; wall.omega = 0; wall.angular = false
-                            if resolve(&items[i],&wall,normal,depth,settings,wall:true) {
-                                impacts += 1; if firstImpact == nil { firstImpact = f }
-                            }
+                            let impulse = resolve(&items[i],&wall,normal,depth,settings,wall:true)
+                            if impulse.impact { impacts += 1; if firstImpact == nil { firstImpact = f } }
+                            normalTotals[i] += impulse.normal
+                            frictionTotals[i] += impulse.friction
                         }
                     }
                     if penetration < 1e-6 { break }
@@ -488,6 +516,16 @@ enum RigidStage {
                 }
             }
             for i in moving {
+                let normalLoad = normalTotals[i]/frameInterval
+                let frictionLoad = frictionTotals[i]/frameInterval
+                guard normalLoad.isFinite, frictionLoad.isFinite else { throw PhysicsKeys.Problem.unstable }
+                let id = p.layers[items[i].index].id
+                if normalLoad > (peakNormal?.value ?? 0) {
+                    peakNormal = ContactLoad(layerID:id,frame:f,value:normalLoad)
+                }
+                if frictionLoad > (peakFriction?.value ?? 0) {
+                    peakFriction = ContactLoad(layerID:id,frame:f,value:frictionLoad)
+                }
                 let offset = items[i].center - items[i].origin
                 guard abs(offset.x) <= 1e6, abs(offset.y) <= 1e6 else { throw PhysicsKeys.Problem.unstable }
                 if items[i].angular {
@@ -516,6 +554,7 @@ enum RigidStage {
         guard changed else { throw PhysicsKeys.Problem.unchanged }
         try ProjectFile.validate(draft)
         p = draft
-        return Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps,rotationKeys:rotationKeys)
+        return Report(moving:moving.count,frames:frames.count,impacts:impacts,firstImpact:firstImpact,steps:steps,
+                      rotationKeys:rotationKeys,peakNormalLoad:peakNormal,peakFrictionLoad:peakFriction)
     }
 }
