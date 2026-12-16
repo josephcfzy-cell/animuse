@@ -143,6 +143,45 @@ do {
     check(try ProjectFile.decode(JSONEncoder().encode(impact)) == impact,"angular collision keys reopen")
 }
 do {
+    // A parallel but offset shelf has a contact interval containing the
+    // block's centre. The old midpoint-only impulse spun this block.
+    let block = art("宽块",Vec2(240,90),Vec2(30,12),"#FF8844",circle:false)
+    let shelf = art("偏置悬台",Vec2(210,150),Vec2(40,5),"#44BBCC",circle:false)
+    let source = stage([block,shelf])
+    let settings = RigidStage.Settings(first:0,last:24,wind:0,gravity:0,restitution:1,friction:0,
+        bodies:[.init(id:block.id,proxy:.rotatingBox,velocity:Vec2(0,100)),
+                .init(id:shelf.id,proxy:.orientedBox,mass:0)],rolling:true)
+    for reversed in [false,true] {
+        var p = source, s = settings
+        if reversed { p.layers.reverse(); s.bodies.reverse() }
+        let report = try RigidStage.bake(s,in:&p)
+        let i = p.layerIndex(block.id)!
+        check(report.impacts == 1,"parallel face manifold reports one impact")
+        for f in 0...24 {
+            let t = Double(f)/24
+            let expected = 90+100*min(t,0.43)-100*max(0,t-0.43)
+            check(abs(center(p,i,f).y-expected) < 1.0,"face impact follows elastic vertical trajectory")
+            check(close(center(p,i,f).x,240),"face impulse leaves horizontal motion unchanged")
+            check(abs(p.layers[i].anim.rotation.value(at:p.frameClock.seconds(f))) < 1e-6,
+                  "two support endpoints cancel torque even on an offset shelf")
+        }
+        check(p.layer(shelf.id) == source.layer(shelf.id),"fixed shelf unchanged")
+    }
+    // Analytic complementarity oracles: both active, one lifts, all lift,
+    // and a singular effective-mass matrix that requires fallback.
+    if let (a,b) = RigidStage.pairedNormalImpulses(k00:2,k01:0.5,k11:2,rhs0:5,rhs1:5) {
+        check(close(a,2) && close(b,2),"two active endpoint impulses")
+    } else { check(false,"valid pair rejected") }
+    if let (a,b) = RigidStage.pairedNormalImpulses(k00:2,k01:0.5,k11:2,rhs0:4,rhs1:-1) {
+        check(close(a,2) && b == 0,"separating endpoint receives no tensile impulse")
+    } else { check(false,"valid one-contact solution rejected") }
+    if let (a,b) = RigidStage.pairedNormalImpulses(k00:2,k01:0.5,k11:2,rhs0:-1,rhs1:-2) {
+        check(a == 0 && b == 0,"two separating contacts receive no impulse")
+    } else { check(false,"valid separating pair rejected") }
+    check(RigidStage.pairedNormalImpulses(k00:1,k01:1,k11:1,rhs0:2,rhs1:2) == nil,
+          "singular pair uses legacy single-contact fallback")
+}
+do {
     let tiny = art("快球",Vec2(40,120),Vec2(2,2),"#FFC752")
     let block = art("薄墙",Vec2(164,120),Vec2(2,40),"#45CACB",circle:false)
     var p = stage([tiny,block])

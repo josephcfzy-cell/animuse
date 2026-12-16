@@ -271,33 +271,94 @@ enum RigidStage {
         return (normal,best)
     }
 
-    /// Single contact approximation for rotating rectangles. Use the
-    /// overlap of opposing support faces along the tangent, not the box
-    /// centre. Disk normal lever arms remain radial. This is not a persistent
-    /// multi-point manifold or a general polygon solver.
+    /// Two-point normal impulse complementarity solve. The effective
+    /// mass matrix is symmetric; allow either endpoint to lift off rather
+    /// than pulling the bodies together with a negative normal impulse.
+    /// Returns nil for a degenerate matrix (use the single-contact path).
+    static func pairedNormalImpulses(k00:Double,k01:Double,k11:Double,
+                                     rhs0:Double,rhs1:Double) -> (Double,Double)? {
+        let determinant = k00*k11-k01*k01
+        guard k00 > 0, k11 > 0, determinant > 1e-10*k00*k11 else { return nil }
+        let a = (k11*rhs0-k01*rhs1)/determinant
+        let b = (k00*rhs1-k01*rhs0)/determinant
+        if a >= 0 && b >= 0 { return (a,b) }
+        let one = max(0,rhs0/k00), two = max(0,rhs1/k11)
+        // Check inactive contact residual: its post-impulse closing
+        // velocity must not exceed the requested restitution target.
+        if rhs1 <= k01*one && rhs0 >= 0 { return (one,0) }
+        if rhs0 <= k01*two && rhs1 >= 0 { return (0,two) }
+        if rhs0 <= 0 && rhs1 <= 0 { return (0,0) }
+        return nil
+    }
+
+    /// On a parallel face/face overlap solve both endpoints simultaneously.
+    /// Corners, circles and nonparallel support faces retain one contact.
+    /// This is a local two-point manifold, not a persistent polygon solver.
     private static func angularResolve(_ a:inout Item,_ b:inout Item,_ normal:Vec2,
                                        _ overlap:Double,_ settings:Settings,wall:Bool) -> Bool {
         let inverse = a.invMass+b.invMass
         let tangent = normal.perpendicular
         let left = a.support(normal,tangent)
         let right = wall ? left : b.support(-normal,tangent)
-        // For disjoint support intervals use the midpoint of closest ends.
-        let coordinate = (max(left.0,right.0)+min(left.1,right.1))/2
-        let ra = normal*a.radius(on:normal) + tangent*(a.circle ? 0 : coordinate-a.center.dot(tangent))
-        let rb = wall ? .zero : -normal*b.radius(on:normal) + tangent*(b.circle ? 0 : coordinate-b.center.dot(tangent))
+        let low = max(left.0,right.0), high = min(left.1,right.1)
+        let coordinate = (low+high)/2
         let ia = a.invInertia, ib = b.invInertia
         func cross(_ v:Vec2,_ w:Vec2) -> Double { v.x*w.y-v.y*w.x }
+        func arm(_ item:Item,_ n:Vec2,_ coordinate:Double) -> Vec2 {
+            n*item.radius(on:n) + tangent*(item.circle ? 0 : coordinate-item.center.dot(tangent))
+        }
         let shift = normal*(overlap/inverse)
         a.center -= shift*a.invMass
         b.center += shift*b.invMass
-        let relative = b.velocity+rb.perpendicular*b.omega-a.velocity-ra.perpendicular*a.omega
-        let speed = -relative.dot(normal)
-        guard speed > 0 else { return false }
-        let an = cross(ra,normal), bn = cross(rb,normal)
-        let impulse = (1+(speed > 6 ? settings.restitution : 0))*speed/(inverse+ia*an*an+ib*bn*bn)
+        // Position correction is normal only, so the tangent coordinates
+        // of the support endpoints are unchanged by projection.
+        func closing(_ ra:Vec2,_ rb:Vec2) -> Double {
+            -(b.velocity+rb.perpendicular*b.omega-a.velocity-ra.perpendicular*a.omega).dot(normal)
+        }
+        func target(_ speed:Double) -> Double {
+            (1+(speed > 6 ? settings.restitution : 0))*speed
+        }
+        var ra = arm(a,normal,coordinate)
+        var rb = wall ? .zero : arm(b,-normal,coordinate)
+        var impulse:Double
+        var impact = false
+        var pair:(Double,Double)?
+        if !a.circle && !b.circle && high-low > 1e-6 {
+            let a0 = arm(a,normal,low), a1 = arm(a,normal,high)
+            let b0 = wall ? Vec2.zero : arm(b,-normal,low)
+            let b1 = wall ? Vec2.zero : arm(b,-normal,high)
+            let an0 = cross(a0,normal), an1 = cross(a1,normal)
+            let bn0 = cross(b0,normal), bn1 = cross(b1,normal)
+            let s0 = closing(a0,b0), s1 = closing(a1,b1)
+            pair = pairedNormalImpulses(k00:inverse+ia*an0*an0+ib*bn0*bn0,
+                k01:inverse+ia*an0*an1+ib*bn0*bn1,
+                k11:inverse+ia*an1*an1+ib*bn1*bn1,rhs0:target(s0),rhs1:target(s1))
+            if let (j0,j1) = pair {
+                // A single equivalent normal impulse at the centre of
+                // pressure preserves the sum of both endpoint torques.
+                let total = j0+j1
+                guard total > 0 else { return false }
+                let pressure = low+(high-low)*(j1/total)
+                ra = arm(a,normal,pressure)
+                rb = wall ? .zero : arm(b,-normal,pressure)
+                impact = (j0 > 0 && s0 > 6) || (j1 > 0 && s1 > 6)
+            }
+        }
+        if let (j0,j1) = pair {
+            impulse = j0+j1
+        } else {
+            let speed = closing(ra,rb)
+            guard speed > 0 else { return false }
+            let an = cross(ra,normal), bn = cross(rb,normal)
+            impulse = target(speed)/(inverse+ia*an*an+ib*bn*bn)
+            impact = speed > 6
+        }
         let change = normal*impulse
         a.velocity -= change*a.invMass; b.velocity += change*b.invMass
         a.omega -= ia*cross(ra,change); b.omega += ib*cross(rb,change)
+        // For a shared flat face the normal lever arm determines
+        // tangential effective mass, so aggregate Coulomb friction at
+        // the same centre of pressure without duplicating friction.
         let slip = (b.velocity+rb.perpendicular*b.omega-a.velocity-ra.perpendicular*a.omega).dot(tangent)
         let at = cross(ra,tangent), bt = cross(rb,tangent)
         let limit = settings.friction*impulse
@@ -305,7 +366,7 @@ enum RigidStage {
         let friction = tangent*slide
         a.velocity -= friction*a.invMass; b.velocity += friction*b.invMass
         a.omega -= ia*cross(ra,friction); b.omega += ib*cross(rb,friction)
-        return speed > 6
+        return impact
     }
 
     /// Sequential impulses and position projection. Static surfaces use zero
