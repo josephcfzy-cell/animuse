@@ -29,7 +29,7 @@ private final class RecoveryFixture: URLProtocol {
               let input = messages.first?["content"], payload["model"] as? String == "glm-5.4" else {
             fatalError("Unexpected recovery request")
         }
-        for secret in ["secret-project","secret-actor","token-test-only",MiMoOfflineProtocol.testKey,MiMoOfflineProtocol.phrase] {
+        for secret in ["secret-project","secret-actor","token-test-only",MiMoOfflineProtocol.testKey,MiMoOfflineProtocol.phrase,"林间有一束光。"] {
             precondition(!String(decoding:data,as:UTF8.self).contains(secret), "recovery leaked a private field")
         }
         let phase = !system.contains("pieces") ? "board" : input.hasPrefix("小狐") ? "fox" : "otter"
@@ -176,6 +176,28 @@ extension FilmAgentTests {
         check(held.commits == 1 && HTTP.calls == ["board","fox","otter","otter"] &&
               takes.count == 2 && takes[0].hasSuffix(" · 甲") && takes[1].hasSuffix(" · 乙") &&
               MiMoOfflineProtocol.calls == 1, "restore takes in their original voices, no new Xiaomi request: \(held.notes)")
+        let dubbed = configured()
+        let words = "林间有一束光。"
+        let batch = brief + "，用小米 MiMo 配音，0秒 小狐台词：“"+words+"”；2秒 海獭台词：“"+words+"”；4秒 小狐台词：“"+words+"”"
+        HTTP.script([.ok,.ok,.timeout,.ok])
+        MiMoOfflineProtocol.script([.init(text:words,voice:"茉莉"),.init(text:words,voice:"冰糖")])
+        await run(dubbed,batch)
+        let dubbingHold = try expect(dubbed)
+        check(MiMoOfflineProtocol.calls == 0 && dubbed.filmAgent.voiceReview == nil,
+              "an interrupted visual job never leaks its unapproved paid dialogue")
+        let continuing = Task { await dubbed.continueConversationFilm(dubbingHold,protocolClass:HTTP.self) }
+        for _ in 0..<800 where dubbed.filmAgent.voiceReview == nil {
+            try await Task.sleep(nanoseconds:10_000_000)
+        }
+        guard let approval = dubbed.filmAgent.voiceReview else { throw DirectionFailure("No batch approval after recovery \(dubbed.notes)") }
+        check(approval.lines.map(\.text) == [words,words,words] && approval.lines.map(\.voice) == ["茉莉","冰糖","茉莉"] &&
+              approval.maximumRequests == 2 && MiMoOfflineProtocol.calls == 0 && dubbed.commits == 0,
+              "restored drawing keeps the exact jobs but binds fresh one-use batch approval")
+        dubbed.answerFilmVoice(approval.id,approved:true)
+        await continuing.value
+        check(HTTP.calls == ["board","fox","otter","otter"] && MiMoOfflineProtocol.calls == 2 &&
+              dubbed.project.audioArrangement?.fileClips.count == 3 && dubbed.commits == 1,
+              "only the missing drawing and approved unique speech reach the respective mocked providers")
         // Stale settings, a swapped document, revision, direct uncommitted
         // project edit and draft edit→revert must never reissue a request.
         for scenario in 0..<10 {

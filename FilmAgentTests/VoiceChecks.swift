@@ -10,14 +10,22 @@ import FoundationNetworking
 /// Real app request, response decoder and resampler; only HTTP is replaced.
 /// These three gated sine tones are not a sample of Xiaomi's voice.
 final class MiMoOfflineProtocol: URLProtocol {
-    enum Mode { case allow, deny, tooLong, pending }
+    enum Mode { case allow, deny, tooLong, pending, truncated, filtered }
+    struct Expected {
+        let text: String
+        let voice: String
+        var hz: Double = 440
+        var mode: Mode = .allow
+    }
     static let testKey = "sk-" + UUID().uuidString
     static let phrase = "小灯，跟我来！"
     private static let lock = NSLock()
     private static var mode = Mode.allow
     private static var count = 0
+    private static var sequence: [Expected]?
     static var calls: Int { lock.withLock { count } }
-    static func reset(_ next: Mode = .allow) { lock.withLock { count = 0; mode = next } }
+    static func reset(_ next: Mode = .allow) { lock.withLock { count = 0; mode = next; sequence = nil } }
+    static func script(_ rows:[Expected]) { lock.withLock { count = 0; sequence = rows } }
 
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
@@ -45,9 +53,19 @@ final class MiMoOfflineProtocol: URLProtocol {
         let payload = try! JSONSerialization.jsonObject(with:bytes) as! [String:Any]
         precondition(Set(payload.keys) == ["model","messages","audio","stream"])
         precondition(payload["model"] as? String == "mimo-v2.5-tts" && payload["stream"] as? Bool == false)
-        precondition(payload["audio"] as? [String:String] == ["voice":"茉莉","format":"wav"])
-        precondition(payload["messages"] as? [[String:String]] == [["role":"assistant","content":Self.phrase]])
-        let mode = Self.lock.withLock { Self.count += 1; return Self.mode }
+        let row = Self.lock.withLock {
+            defer { Self.count += 1 }
+            if let plan = Self.sequence {
+                precondition(plan.indices.contains(Self.count),"extra Xiaomi request")
+                return plan[Self.count]
+            }
+            return Expected(text:Self.phrase,voice:"茉莉",mode:Self.mode)
+        }
+        precondition(payload["audio"] as? [String:String] == ["voice":row.voice,"format":"wav"])
+        let messages = payload["messages"] as? [[String:String]]
+        precondition(messages?.count == 1 && Set(messages![0].keys) == ["role","content"] &&
+                     messages![0]["role"] == "assistant" && Data((messages![0]["content"] ?? "").utf8) == Data(row.text.utf8))
+        let mode = row.mode
         if mode == .pending { return }
         let data: Data
         if mode == .deny {
@@ -63,10 +81,11 @@ final class MiMoOfflineProtocol: URLProtocol {
                 case 16_000..<20_000: amp = 0.7
                 default: amp = 0
                 }
-                samples[i] = Float(amp * sin(2 * .pi * 440 * Double(i) / 24_000))
+                samples[i] = Float(amp * sin(2 * .pi * row.hz * Double(i) / 24_000))
             }
             let wav = try! VoiceSamples.encodeWAV(samples,sampleRate:24_000,channels:1)
-            let choice:[String:Any] = ["finish_reason":"stop","message":["audio":["data":wav.base64EncodedString()]]]
+            let finish = mode == .truncated ? "length" : mode == .filtered ? "content_filter" : "stop"
+            let choice:[String:Any] = ["finish_reason":finish,"message":["audio":["data":wav.base64EncodedString()]]]
             data = try! JSONSerialization.data(withJSONObject:["choices":[choice]])
         }
         let response = HTTPURLResponse(url:request.url!,statusCode:mode == .deny ? 401 : 200,
@@ -97,6 +116,7 @@ extension FilmAgentTests {
     }
 
     static func voiceChecks() async throws {
+        try await miMoDialogueChecks()
         typealias Plan = FilmAgentStory.VoicePlan
         typealias HTTP = MiMoOfflineProtocol
         let film = "做一段 6 秒动画，小狐狸在森林里散步"
@@ -377,7 +397,8 @@ extension FilmAgentTests {
         check(vm.commits == 1 && FilmFixture.calls.count == 3 && MiMoOfflineProtocol.calls == 0 &&
               vm.filmAgent.steps.filter { $0.contains(Timing.Source.phones.rawValue) }.count == 3 &&
               !FilmFixture.calls.contains(where:{ $0.contains("乌，马") || $0.contains("马，乌") }) &&
-              (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
+              (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil &&
+               vm.filmAgent.steps.contains("成片双声道已按原时间与工程混音对照。")),
               "marker-aware actual film runner and private dialogue \(vm.notes) \(vm.filmAgent.steps)")
         let folder = ProjectStore.audioDirectory
         let package = folder.appendingPathComponent("test-mandarin.animuse-pack")
@@ -438,5 +459,208 @@ extension FilmAgentTests {
 
     private static func analysedOffsets(_ take:FilmSpeechTiming.Take?) -> [Int]? {
         take?.phones.map { $0.0 }
+    }
+}
+
+extension FilmAgentTests {
+    static func miMoDialogueChecks() async throws {
+        typealias Plan = FilmAgentStory.VoicePlan
+        typealias HTTP = MiMoOfflineProtocol
+        let initial = checks
+        let marked = "用小米 MiMo 配音，"
+        let privateLine = "雾里有陌生灯塔。"
+        let privateReply = "听到水声了吗？"
+        let paragraph = "剧情成片：10秒，\(marked)对白不跨镜，【海边日落】小狐狸与小兔挥手。" +
+            "小兔低声说：“\(privateLine)”小狐狸担心地说：“\(privateLine)”小兔问：「\(privateLine)」两人转身。"
+        let base = "做一段 8 秒动画，小狐狸和小兔在月下相遇，不要配乐"
+        let timed = base + "，" + marked + "0.5秒 兔子台词：“\(privateLine)”；2.5秒 主角台词：“\(privateLine)”；4.5秒 小兔台词：“\(privateLine)”；6秒 旁白：“\(privateReply)”"
+        let plans = try [paragraph,timed].map(Plan.parse)
+        check(plans.allSatisfy { $0.miMo && !$0.story.contains("MiMo") && !$0.story.contains(privateLine) } &&
+            plans[0].beatCount == 5 && plans[0].cues.map(\.text) == Array(repeating:privateLine,count:3) &&
+            plans[1].cues.map(\.startFrame) == [12,60,108,144],"explicit beginning/terminal opt-in, exact quotes and timed frames")
+        let exact = "我听见了！\"他说’没有路。’"
+        let mixedQuotes = try Plan.parse("剧情成片：\(marked)小狐狸挥手。小兔说：『\(exact)』小狐狸说：\"Let's go\"小兔回头。")
+        check(mixedQuotes.cues.map(\.text) == [exact,"Let's go"] &&
+              !mixedQuotes.story.contains(exact),"quotes of different kinds preserve the exact unedited UTF-8 payload")
+        for malformed in [
+            "剧情成片：\(marked)小兔挥手。",
+            "剧情成片：不要\(marked)小兔说：“好。”",
+            "剧情成片：\(marked)本机配音，小兔说：“好。”",
+            "剧情成片：\(marked)静音，小兔说：“好。”",
+            "剧情成片：\(marked)\(marked)小兔说：“好。”",
+            "剧情成片：小兔说：“好。”\(marked)小兔挥手。",
+            base + "，\(marked)本机配音，0秒 旁白：“好。”",
+            base + "，\(marked)静音，0秒 旁白：“好。”",
+            base + "，\(marked)0秒 旁白：未加引号",
+        ] {
+            check((try? Plan.parse(malformed)) == nil,"never silently interpret conflicting or malformed provider control")
+        }
+        let quotedControl = try Plan.parse("剧情成片：小兔说：“用小米 MiMo 配音，别发给别人。”")
+        check(!quotedControl.miMo && !quotedControl.story.contains("配音"),"provider words spoken by a character stay literal")
+        let privateKey = paragraph.replacingOccurrences(of:privateLine,with:HTTP.testKey)
+        for invalid in [paragraph,timed,privateKey] {
+            let local = AppModel()
+            local.plannerKind = .cloud
+            FilmFixture.reset(); HTTP.script([])
+            await local.runConversationFilm(.init(brief:invalid,localOnly:invalid != privateKey),protocolClass:FilmFixture.self)
+            check(local.commits == 0 && local.filmAgent.failure != nil && local.filmAgent.voiceReview == nil &&
+                  HTTP.calls == 0 && FilmFixture.calls.isEmpty,"offline and sensitive keys stop before both providers")
+        }
+        for key in ["","tp-ignored","invalid\nheader"] {
+            let bad = AppModel()
+            bad.plannerKind = .cloud
+            bad.miMoAPIKey = key
+            FilmFixture.reset(); HTTP.script([])
+            await bad.runConversationFilm(.init(brief:paragraph),protocolClass:FilmFixture.self)
+            check(bad.commits == 0 && bad.filmAgent.failure?.contains("密钥") == true &&
+                  HTTP.calls == 0 && FilmFixture.calls.isEmpty,"an unusable shortcut or missing key cannot open cloud planning")
+        }
+        let preview = AppModel()
+        preview.miMoAPIKey = ""
+        await HostVoiceInventory.available.withValue([]) {
+            await preview.runConversationFilm(.init(brief:paragraph,localOnly:true),assets:.init(previewOnly:true))
+        }
+        check(preview.commits == 0 && preview.filmAgent.failure == nil && preview.filmAgent.voiceReview == nil && HTTP.calls == 0,
+              "preview exercises no speech endpoint or voice bank")
+
+        let folder = ProjectStore.audioDirectory
+        func files() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath:folder.path)) }
+        for option in ["reject","background","stale id","key changed","voice changed","project changed"] {
+            let before = try files(), vm = AppModel(), original = vm.project
+            let (job,review) = try await launch(vm,timed)
+            check(review.lines.count == 4 && review.maximumRequests == 3 &&
+                  review.lines.map(\.voice) == ["冰糖","茉莉","冰糖","苏打"] &&
+                  review.lines.map(\.role) == ["小兔台词","小狐狸台词","小兔台词","旁白"],
+                  "one inspectable consent covers each resolved role, distinct voice, and repeated line")
+            switch option {
+            case "reject": vm.answerFilmVoice(review.id,approved:false)
+            case "background": vm.cancelFilmAgent(.background)
+            case "stale id":
+                vm.answerFilmVoice(UUID(),approved:true)
+                check(vm.filmAgent.voiceReview?.id == review.id && HTTP.calls == 0,"invalid approval does not enter the transport")
+                vm.cancelFilmAgent()
+            case "key changed":
+                vm.miMoAPIKey = "new-key-nonempty"
+                vm.answerFilmVoice(review.id,approved:true)
+            case "voice changed":
+                vm.miMoVoice = "白桦"
+                vm.answerFilmVoice(review.id,approved:true)
+            default:
+                vm.revision += 1
+                vm.answerFilmVoice(review.id,approved:true)
+            }
+            await job.value
+            let after = try files()
+            check(HTTP.calls == 0 && before == after && vm.project == original && vm.commits == 0 &&
+                  vm.filmAgent.voiceReview == nil && vm.filmAgent.failure != nil,"no requests/files after \(option)")
+        }
+
+        let role0 = HTTP.Expected(text:privateLine,voice:"冰糖",hz:370)
+        let role1 = HTTP.Expected(text:privateLine,voice:"茉莉",hz:730)
+        let nar = HTTP.Expected(text:privateReply,voice:"苏打",hz:550)
+        for (mode,reason) in [(HTTP.Mode.truncated,"不完整"),(.filtered,"未能合成"),(.deny,"鉴权"),
+                              (.tooLong,"超过预留时段"),(.pending,"已停止"),(.allow,"保存失败")] {
+            var second = role1; second.mode = mode
+            HTTP.script([role0,second,nar])
+            let vm = AppModel(), before = try files(), original = vm.project
+            vm.failureAtSave = mode == .allow
+            let (job,review) = try await launch(vm,timed)
+            vm.answerFilmVoice(review.id,approved:true)
+            vm.answerFilmVoice(review.id,approved:true)
+            if mode == .pending {
+                for _ in 0..<1000 where HTTP.calls < 2 { try await Task.sleep(nanoseconds:5_000_000) }
+                vm.cancelFilmAgent(.background)
+            }
+            await job.value
+            let after = try files(), failure = vm.filmAgent.failure ?? ""
+            check(HTTP.calls == (mode == .allow ? 3 : 2) && vm.commits == 0 && vm.project == original &&
+                  before == after && failure.contains(reason) && failure.contains("可能计费") &&
+                  !failure.contains(HTTP.testKey) && !failure.contains(privateLine) &&
+                  vm.filmAgent.voiceReview == nil,"sequential fail-closed rollback with no retry; even valid truncated WAV: \(failure)")
+        }
+        // The third row is a duplicate, but has a shorter window than the
+        // first. Detect the conflict immediately: don't send the middle voice.
+        let shorter = timed.replacingOccurrences(of:"；6秒 旁白",with:"；5秒 旁白")
+        HTTP.script([role0])
+        let short = AppModel()
+        let (shortJob,shortReview) = try await launch(short,shorter)
+        short.answerFilmVoice(shortReview.id,approved:true)
+        await shortJob.value
+        check(HTTP.calls == 1 && short.commits == 0 && short.filmAgent.failure?.contains("第 3 句小米") == true,
+              "inspect every approved duplicate's window before further spend")
+
+        for (i,request) in [paragraph,timed].enumerated() {
+            HTTP.script(i == 0 ? [role0,role1] : [role0,role1,nar])
+            let vm = AppModel()
+            if let export = ProcessInfo.processInfo.environment["ANIMUSE_MIMO_DIALOGUE_EXPORT"], i == 0 {
+                vm.outputFolder = URL(fileURLWithPath:export,isDirectory:true)
+            }
+            let (job,review) = try await HostVoiceInventory.available.withValue([]) { try await launch(vm,request) }
+            check(review.maximumRequests == (i == 0 ? 2 : 3) &&
+                  Array(review.lines.prefix(3)).map(\.text) == Array(repeating:privateLine,count:3) &&
+                  Array(review.lines.prefix(3)).map(\.voice) == ["冰糖","茉莉","冰糖"],
+                  "same text in two voices is two charges, repeated same voice is one")
+            vm.answerFilmVoice(review.id,approved:true)
+            await job.value
+            let p = vm.project
+            let clips = p.audioArrangement?.fileClips ?? []
+            check(vm.commits == 1 && clips.count == review.lines.count && HTTP.calls == review.maximumRequests &&
+                  p.audioArrangement?.isPublished(in:p) == true && FilmFixture.calls.isEmpty &&
+                  vm.filmAgent.steps.contains { $0.contains("口型 · 干声音量估算") } &&
+                  (vm.outputFolder == nil || vm.filmAgent.outputURL != nil && vm.filmAgent.failure == nil),
+                  "actual Agent film compiles, writes native cues, and mixes cloud PCM: \(vm.notes)")
+            guard let master = p.audio, clips.count == review.lines.count else { throw DirectionFailure("missing mix") }
+            let masterURL = folder.appendingPathComponent(master.fileName)
+            let archive = folder.appendingPathComponent("mimo-cast-\(i).animuse-pack")
+            try ProjectPack.save(p,audioURL:masterURL,to:archive,sourceDirectory:folder)
+            let bytes = try Data(contentsOf:archive), reopened = try ProjectPack.loadSources(bytes)
+            check(reopened.project == p && bytes.range(of:Data(HTTP.testKey.utf8)) == nil &&
+                  !review.lines.contains { bytes.range(of:Data($0.text.utf8)) != nil } &&
+                  Set(reopened.sources.keys) == Set(clips.map(\.source.fileName)),
+                  "reopened native project includes exact stems, no credentials or scripts")
+            for (j,clip) in clips.enumerated() {
+                let take = review.lines[j]
+                check(clip.source.displayName.hasPrefix("小米 MiMo · "+take.voice+" · "+take.role) &&
+                      clip.start == Double(take.frames.lowerBound)/24 && clip.length <= Double(take.frames.count)/24,
+                      "correct reviewed voice and time slot after round-trip \(j)")
+                guard let pcm = VoiceSamples.readWAV(folder.appendingPathComponent(clip.source.fileName),sampleRate:48_000)
+                   else { throw DirectionFailure("missing PCM") }
+                let first = j == 0 || j == 2 ? 370.0 : j == 1 ? 730 : 550
+                let t = pcm.firstIndex { abs($0) > 0.01 }!
+                let window = pcm[t..<min(t+6000,pcm.count)]
+                let count = zip(window,window.dropFirst()).filter { $0 <= 0 && $1 > 0 }.count
+                check(abs(Double(count)*48_000/Double(window.count)-first) <= 8.01,
+                      "trace independent decoded tones to the correct role, not just its label")
+            }
+        }
+        // A different cloud only sees the visual board and art requests.
+        // Neither MiMo's key nor the approved spoken line is forwarded.
+        let a = "The key is in the rain."
+        let b = "Never show the transcript."
+        let visual = AppModel()
+        visual.plannerKind = .cloud
+        visual.cloudBaseURL = "https://example.invalid/reverse-shot"
+        FilmFixture.reset()
+        HTTP.script([.init(text:a,voice:"Mia",hz:390),.init(text:b,voice:"Milo",hz:690)])
+        let fixture = ReverseShotFixture.self
+        let prompt = fixture.prompt
+            .replacingOccurrences(of:"8秒，",with:"8秒，"+marked)
+            .replacingOccurrences(of:fixture.lines[0],with:a)
+            .replacingOccurrences(of:fixture.lines[1],with:b)
+            .replacingOccurrences(of:fixture.lines[2],with:a)
+        guard let routed = DirectorRequest.agentFilmBrief(prompt) else { throw DirectionFailure("no cloud dialogue route") }
+        let (cloudJob,consent) = try await launch(visual,routed)
+        check(consent.lines.map(\.voice) == ["Mia","Milo","Mia"] && consent.maximumRequests == 2 &&
+              FilmFixture.calls.count == 3 &&
+              FilmFixture.calls.allSatisfy { !$0.contains(a) && !$0.contains(b) && !$0.contains(HTTP.testKey) },
+              "visual cloud gets three requests, none containing paid provider key or exact voice text")
+        visual.answerFilmVoice(consent.id,approved:true)
+        await cloudJob.value
+        check(visual.commits == 1 && HTTP.calls == 2 && visual.project.audioArrangement?.fileClips.count == 3 &&
+              visual.filmAgent.steps.contains { $0.contains("正反打") },
+              "mixed providers remain isolated through real continuity and native dialogue assembly")
+        FilmFixture.reset()
+        HTTP.reset()
+        print("PASS MiMo batch \(checks-initial) · exact mocked requests, consent, cancellation, rollback, seven reopened stems, no live TTS")
     }
 }

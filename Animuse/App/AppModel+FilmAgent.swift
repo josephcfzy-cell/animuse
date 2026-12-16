@@ -8,14 +8,62 @@ import CoreImage
 import CoreVideo
 #endif
 
-/// A single, ephemeral question. The response channel cannot be decoded from a
-/// project, supplied by the planner or used to authorize the next request.
+/// A single, ephemeral permission slip owned by one window and one film job.
+/// The model may not supply it or reuse the answer to authorize another job.
 struct FilmVoiceReview: Identifiable {
+    struct RequestKey: Hashable {
+        let text: Data // Preserve UTF-8 identity, not Unicode canonical equivalence.
+        let voice: String
+    }
+
+    struct Line {
+        let text: String
+        let voice: String
+        let role: String
+        let frames: Range<Int>
+        var key: RequestKey { .init(text:Data(text.utf8),voice:voice) }
+    }
+
     let id = UUID()
-    let line: String
-    let voice: String
-    let lead: Bool
+    let lines: [Line]
+    var maximumRequests: Int { Set(lines.map(\.key)).count }
+    var line: String { lines[0].text }  // Single-cue compatibility.
+    var voice: String { lines[0].voice }
+    var lead: Bool { lines[0].role == "主角台词" }
     fileprivate let reply: AsyncStream<Bool>.Continuation
+}
+
+/// Keep the choice deterministic by resolved actor, not dialogue order.
+/// A named preset avoids the region-dependent mimo_default alias; it is
+/// possible to need different presets for the same role in different languages.
+private enum FilmMiMoCasting {
+    static func lines(_ slots:[FilmAgentStory.VoicePlan.Slot], roles:[Int:Int],
+                      cast:[DirectorBoard.Role], preference:String) throws -> [FilmVoiceReview.Line] {
+        let languages = slots.map { FilmVoiceCasting.Language.forLine($0.text) }
+        var selected = [FilmVoiceCasting.Language:[Int?:String]]()
+        for language in Set(languages) {
+            // Xiaomi's official list: four named presets for each language.
+            var pool = (language == .mandarin ? ["冰糖","苏打","茉莉","白桦"] : ["Mia","Milo","Chloe","Dean"])
+                .filter { MiMoTTS.voices.contains($0) }
+            if let preferred = pool.firstIndex(of:preference) {
+                pool.remove(at:preferred)
+                pool.insert(preference,at:0)
+            }
+            let actors = Set(slots.indices.filter { languages[$0] == language }.map { roles[$0] })
+                .sorted { ($0 ?? Int.max) < ($1 ?? Int.max) }
+            guard actors.count <= pool.count else { throw DirectionFailure("小米配音没有足够的对应语种预置音色。") }
+            for (index,actor) in actors.enumerated() {
+                selected[language,default:[:]][actor] = pool[index]
+            }
+        }
+        return try slots.indices.map { i in
+            let actor = roles[i]
+            guard let voice = selected[languages[i]]?[actor], (slots[i].actor != nil) == (actor != nil),
+                  actor.map(cast.indices.contains) ?? true else { throw DirectionFailure("小米配音角色与分镜不一致。") }
+            return .init(text:slots[i].text,voice:voice,role:actor.map { cast[$0].name + "台词" } ?? "旁白",
+                         frames:slots[i].frames)
+        }
+    }
 }
 
 /// One transient result per window. Never put reference bytes, model settings or
@@ -269,12 +317,13 @@ extension AppModel {
         review.reply.finish()
     }
 
-    private func confirmFilmVoice(_ line: String, voice: String, lead: Bool) async throws {
+    private func confirmFilmVoice(_ lines:[FilmVoiceReview.Line]) async throws -> [FilmVoiceReview.Line] {
         try Task.checkCancellation()
+        guard (1...12).contains(lines.count) else { throw DirectionFailure("本次只能确认 1–12 句小米配音。") }
         // AsyncStream terminates a pending next() when this film task is cancelled
         // (including app backgrounding or cancellation of the parent chat task).
         let pair = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let review = FilmVoiceReview(line:line, voice:voice, lead:lead, reply:pair.continuation)
+        let review = FilmVoiceReview(lines:lines,reply:pair.continuation)
         filmAgent.voiceReview = review
         defer {
             pair.continuation.finish()
@@ -283,6 +332,7 @@ extension AppModel {
         var answer = pair.stream.makeAsyncIterator()
         guard await answer.next() == true else { throw CancellationError() }
         try Task.checkCancellation()
+        return review.lines
     }
 
     func cancelFilmAgent(_ source: FilmInterruption = .stop) {
@@ -305,8 +355,8 @@ extension AppModel {
         var hold = resume
         var phase = "读取故事"
         var usesCloud = false
-        var voiceSetup: (version:UUID, voice:String)?
-        var requestedSpeech = false
+        var voiceSetup: (version:UUID, voice:String, key:String)?
+        var requestedSpeech = 0
         var committed: UUID?
         var paused = false
         var scratch: [URL] = []
@@ -329,13 +379,35 @@ extension AppModel {
                 throw DirectionFailure("请先结束其他编辑、录音或导出。")
             }
             if let setup = voiceSetup {
-                guard miMoConfigurationVersion == setup.version, miMoVoice == setup.voice else {
+                guard miMoConfigurationVersion == setup.version, miMoVoice == setup.voice, miMoAPIKey == setup.key else {
                     throw DirectionFailure("小米配音设置已变更，请重新确认。")
                 }
             }
             guard plannerKind == selection, !usesCloud || (cloudProvider == provider && cloudBaseURL == address &&
                   cloudAPIKey == key && cloudModel == configured && filmConfigurationID == configuration) else {
                 throw DirectionFailure("模型设置已更改，已停止后续请求。")
+            }
+        }
+
+        // Call only with the exact row returned by the one-time review.
+        // Recheck the window, project and live settings at *every* take,
+        // not just at the consent tap; the awaited network may outlive them.
+        func synthesizeApproved(_ take:FilmVoiceReview.Line) async throws -> FilmAgentAudio.Synthesis {
+            try check()
+            guard let setup = voiceSetup else { throw DirectionFailure("小米配音未确认，未发送。") }
+            do {
+                let pcm = try await Self.renderMiMoSpeech(text:take.text,apiKey:setup.key,voice:take.voice,
+                                                          sampleRate:ShortFilmAudio.sampleRate,authorize:{
+                    try check()
+                    requestedSpeech += 1
+                })
+                try check()
+                return .init(samples:pcm,voice:take.voice)
+            } catch {
+                try check()
+                if error is CancellationError { throw CancellationError() }
+                let detail = (error as? MiMoTTS.Failure)?.errorDescription ?? "小米配音失败"
+                throw DirectionFailure(detail + "。")
             }
         }
 
@@ -378,7 +450,8 @@ extension AppModel {
                 guard voicePlan.beatCount <= seconds*2 else {
                     throw DirectionFailure("每镜至少需要半秒，请延长片长或减少镜头。")
                 }
-                update("分解剧情与对白",0.03,"剧情共 \(voicePlan.beatCount) 句 · 本机对白 \(voicePlan.cues.count) 句")
+                let source = voicePlan.miMo ? "待确认小米对白" : "本机对白"
+                update("分解剧情与对白",0.03,"剧情共 \(voicePlan.beatCount) 句 · \(source) \(voicePlan.cues.count) 句")
             }
             func timedRoles(_ cast: [DirectorBoard.Role]) throws -> [Int:Int] {
                 var roles: [Int:Int] = [:]
@@ -391,11 +464,11 @@ extension AppModel {
                 guard !offline else {
                     throw DirectionFailure("离线模式不会请求小米。请改用「旁白：“…”」在本机朗读，或移除离线要求。")
                 }
-                let preset = miMoVoice
-                guard !miMoAPIKey.isEmpty, MiMoTTS.voices.contains(preset) else {
-                    throw DirectionFailure("请先在设置 → 小米 MiMo 配音中保存开放平台密钥和音色。")
+                let preset = miMoVoice, secret = miMoAPIKey
+                guard (try? MiMoTTS.checkedKey(secret)) != nil, MiMoTTS.voices.contains(preset) else {
+                    throw DirectionFailure("请先在设置 → 小米 MiMo 配音中保存有效的开放平台按量付费密钥和音色。")
                 }
-                voiceSetup = (miMoConfigurationVersion, preset)
+                voiceSetup = (miMoConfigurationVersion,preset,secret)
             }
             if let track = assets.source?.audio, FilmAgentStory.muted(brief), !track.fileName.isEmpty {
                 throw DirectionFailure("附件含音轨，请先移除音轨，或取消静音要求。")
@@ -403,7 +476,7 @@ extension AppModel {
             let worker = FilmAgentWorker()
             var localVoices = resume?.localVoices ?? []
             var inventory: [FilmVoiceCasting.Voice] = []
-            if !assets.previewOnly, !voicePlan.cues.isEmpty {
+            if !assets.previewOnly, voiceSetup == nil, !voicePlan.cues.isEmpty {
                 phase = "检查本机配音"
                 inventory = await worker.voiceInventory()
                 try check()
@@ -469,7 +542,7 @@ extension AppModel {
                 try check()
                 slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
                 let resolved = try timedRoles(board.cast)
-                if !assets.previewOnly, resume == nil {
+                if !assets.previewOnly, voiceSetup == nil, resume == nil {
                     localVoices = try FilmVoiceCasting.assign(slots,roles:resolved,voices:inventory)
                 }
                 let spokenRoles = Set(resolved.values)
@@ -589,13 +662,16 @@ extension AppModel {
             }
             slots = try voicePlan.scheduled(for:board,seconds:seconds).slots(seconds:seconds)
             let roles = try timedRoles(board.cast)
-            if !assets.previewOnly {
+            if !assets.previewOnly, voiceSetup == nil {
                 if !usesCloud { localVoices = try FilmVoiceCasting.assign(slots,roles:roles,voices:inventory) }
                 guard localVoices.count == slots.count, slots.indices.allSatisfy({ i in
                     localVoices[i].actor == roles[i] && localVoices[i].voice.language == .forLine(slots[i].text)
                 }) else { throw DirectionFailure("分镜与本机配音角色不一致，已停止。") }
             }
-            let castingNote = FilmVoiceCasting.note(localVoices)
+            let miMoLines = try voiceSetup.map { try FilmMiMoCasting.lines(slots,roles:roles,cast:board.cast,preference:$0.voice) } ?? []
+            let castingNote = miMoLines.isEmpty ? FilmVoiceCasting.note(localVoices) :
+                "小米 MiMo 配音：\(miMoLines.count) 句、\(Set(miMoLines.map(\.voice)).count) 种预置音色。口型为干声估算。"
+
             let count = board.shots.count
             update("编排动作与镜头",0.38)
             var film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,
@@ -705,6 +781,7 @@ extension AppModel {
 
             phase = "声音"
             let muted = FilmAgentStory.muted(brief)
+            var freshStereoMix: URL?
             if muted {
                 guard film.audio == nil, film.audioArrangement == nil else {
                     throw DirectionFailure("已附音轨与静音要求冲突，请移除音轨或取消静音。")
@@ -743,23 +820,9 @@ extension AppModel {
                     let remote: FilmAgentAudio.Synthesis?
                     if let setup = voiceSetup {
                         update("等待确认小米配音",0.58)
-                        try await confirmFilmVoice(spoken,voice:setup.voice,lead:voicePlan.lead)
-                        try check()
-                        let secret = miMoAPIKey
-                        guard !secret.isEmpty else { throw DirectionFailure("无法读取小米密钥，请在设置中重新检查。") }
+                        let reviewed = try await confirmFilmVoice([.init(text:spoken,voice:setup.voice,role:role,frames:0..<seconds*24)])
                         update("小米 MiMo 合成" + role,0.59)
-                        requestedSpeech = true
-                        do {
-                            let pcm = try await Self.renderMiMoSpeech(text:spoken,apiKey:secret,voice:setup.voice,
-                                                                     sampleRate:ShortFilmAudio.sampleRate)
-                            try check()
-                            remote = .init(samples:pcm,voice:setup.voice)
-                        } catch {
-                            try check()
-                            if error is CancellationError { throw CancellationError() }
-                            let detail = (error as? MiMoTTS.Failure)?.errorDescription ?? "小米配音失败"
-                            throw DirectionFailure(detail + "。")
-                        }
+                        remote = try await synthesizeApproved(reviewed[0])
                     } else {
                         update("本机合成" + role,0.59)
                         remote = nil
@@ -784,23 +847,57 @@ extension AppModel {
                     }
                 }
                 if !slots.isEmpty {
+                    let approved: [FilmVoiceReview.Line]
+                    if !miMoLines.isEmpty {
+                        let requests = Set(miMoLines.map(\.key)).count
+                        update("等待确认小米配音 · \(miMoLines.count) 句",0.58)
+                        approved = try await confirmFilmVoice(miMoLines)
+                        try check()
+                        filmAgent.steps.append("已确认小米 MiMo 配音 · 最多 \(requests) 次，不自动重试")
+                    } else { approved = [] }
                     filmAgent.steps.append(castingNote)
+                    // Cache only duplicate rows in this approved batch. A repeat
+                    // in a different actor's voice has a different request key.
+                    var uses = Dictionary(grouping:approved,by:\.key).mapValues(\.count)
+                    var rendered = [FilmVoiceReview.RequestKey: FilmAgentAudio.Synthesis]()
                     var performance: [FilmAgentStory.Phonation] = []
                     for (i,slot) in slots.enumerated() {
                         try check()
                         let index = roles[i]
                         let startFrame = slot.frames.lowerBound
                         let role = index.map { board.cast[$0].name + "台词" } ?? "旁白"
-                        update("本机合成 \(i+1)/\(slots.count) · \(role)",0.59)
+                        let title = approved.isEmpty ? "本机" : "小米 MiMo"
+                        update("\(title) 合成 \(i+1)/\(slots.count) · \(role)",0.59)
                         let voice: FilmAgentAudio.Stem
                         do {
-                            voice = try await FilmVoiceCasting.current.withValue(localVoices[i]) {
-                                try await FilmAgentAudio.speech(slot.text,seconds:Double(slot.frames.count)/24,
-                                                                role:role,remote:nil,compact:true)
+                            if !approved.isEmpty {
+                                let take = approved[i], key = take.key
+                                let remote: FilmAgentAudio.Synthesis
+                                if let cached = rendered[key] {
+                                    remote = cached
+                                } else {
+                                    remote = try await synthesizeApproved(take)
+                                    // If a duplicate later needs a shorter slot,
+                                    // stop before sending any unrelated takes.
+                                    if let bad = approved.firstIndex(where:{
+                                        $0.key == key && remote.samples.count > $0.frames.count * 2000
+                                    }) {
+                                        throw DirectionFailure("第 \(bad+1) 句小米配音超过预留时段，未截断。请缩短台词或延长镜头。")
+                                    }
+                                }
+                                uses[key,default:0] -= 1
+                                rendered[key] = uses[key,default:0] == 0 ? nil : remote
+                                voice = try await FilmAgentAudio.speech(take.text,seconds:Double(take.frames.count)/24,
+                                                                        role:take.role,remote:remote,compact:true)
+                            } else {
+                                voice = try await FilmVoiceCasting.current.withValue(localVoices[i]) {
+                                    try await FilmAgentAudio.speech(slot.text,seconds:Double(slot.frames.count)/24,
+                                                                    role:role,remote:nil,compact:true)
+                                }
                             }
                         } catch {
                             try check()
-                            throw DirectionFailure("第 \(i+1) 句（\(role)）："+((error as? DirectionFailure)?.message ?? "本机语音失败。"))
+                            throw DirectionFailure("第 \(i+1) 句（\(role)）："+((error as? DirectionFailure)?.message ?? "\(title)语音失败。"))
                         }
                         scratch.append(voice.url)
                         try check()
@@ -819,7 +916,8 @@ extension AppModel {
                             performance.append(.init(target:target,frame:startFrame,levels:levels,active:voice.motion.active))
                             filmAgent.steps.append(role + "口型 · " + voice.motion.source.rawValue)
                         }
-                        filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · 本机语音 · \(localVoices[i].label)")
+                        let choice = approved.isEmpty ? "本机语音 · \(localVoices[i].label)" : "小米 MiMo · \(approved[i].voice)"
+                        filmAgent.steps.append("第 \(i+1) 句 · \(role) · F\(startFrame) · \(choice)")
                     }
                     let revised = try await worker.frameSpeech(performance,cuts:starts,film:film)
                     try check()
@@ -844,6 +942,7 @@ extension AppModel {
                     try check()
                     film.audioArrangement = mix
                     try AudioMixEngine.publish(audio.track,mix:mix,to:&film)
+                    freshStereoMix = audio.url
                 }
             }
             try check()
@@ -883,6 +982,12 @@ extension AppModel {
                 throw DirectionFailure("未收到完整视频文件。")
             }
             update("正在逐帧复核视频和音轨",0.99)
+            let audioReceipt: FilmSoundDeliveryAudit.Receipt?
+            if options.includeAudio, let freshStereoMix {
+                phase = "复核成片声音"
+                audioReceipt = try await FilmAgentMedia.verifySound(url,reference:freshStereoMix,starts:starts)
+                phase = "复核成片画面"
+            } else { audioReceipt = nil }
             let pictureFindings = try await FilmAgentMedia.verify(url,duration:film.duration,audio:options.includeAudio,starts:starts)
             try Task.checkCancellation()
             guard committed == documentEpoch, revision == committedVersion, exportEpoch == ticket,
@@ -891,12 +996,15 @@ extension AppModel {
             let reviewShots = Set(pictureFindings.map(\.shot)).count
             let pictureNote = pictureFindings.isEmpty ? "未发现本次检查覆盖的镜内闪帧或异常停顿信号。" :
                 "成片检出 \(reviewShots) 镜、\(pictureFindings.count) 条待复核提示（可能是有意停格、淡入淡出等）。"
-            let shownFindings = pictureFindings.prefix(16).map(\.label)
-            let remainingFindings = pictureFindings.count - shownFindings.count
+            let labels = (audioReceipt?.findings.map(\.label) ?? []) + pictureFindings.map(\.label)
+            let shownFindings = Array(labels.prefix(16))
+            let remainingFindings = labels.count - shownFindings.count
             let findingLabels = shownFindings + (remainingFindings > 0 ? ["另有 \(remainingFindings) 条同类提示未展开。"] : [])
+            let soundNote = audioReceipt?.summary ?? (options.includeAudio ? "沿用原音轨，未与新混音作波形对照。" : "")
+            if !soundNote.isEmpty { filmAgent.steps.append(soundNote) }
             filmAgent.steps.append(contentsOf:findingLabels)
-            update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound) · \(pictureNote)")
-            assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(castingNote)\(pictureNote)" +
+            update("短片已导出",1,"MP4 · 1920 × 1080 · 24 fps · \(sound) · \(soundNote)\(pictureNote)")
+            assistantNote("\(origin) · 《\(film.name)》已完成，\(seconds) 秒、\(count) 镜、\(sound)。已另存可编辑工程和 MP4。\(castingNote)\(soundNote)\(pictureNote)" +
                 (findingLabels.isEmpty ? "" : "\n" + findingLabels.joined(separator:"\n")))
             trace.step("Agent 已验证 MP4 · \(seconds*24) 帧时间戳 · 逐帧闪帧与镜内停顿复核 · 音轨=\(options.includeAudio)")
         } catch {
@@ -910,7 +1018,8 @@ extension AppModel {
             }
             let cancelled = Task.isCancelled || error is CancellationError
             let stopped = filmAgent.interruption == .background ? "进入后台，已停止。" : "已停止。"
-            let reason = cancelled ? stopped : (error as? DirectionFailure)?.message ?? "生成中断，请检查模型、素材或设备空间。"
+            let reason = cancelled ? stopped : (error as? DirectionFailure)?.message ??
+                (error as? FilmSoundDeliveryAudit.Problem)?.errorDescription ?? "生成中断，请检查模型、素材或设备空间。"
             let recovery: String
             if committed == nil {
                 if chatDraft.isEmpty {
@@ -924,7 +1033,7 @@ extension AppModel {
                     saved.id = UUID()
                     filmAgent.drawingHold = saved
                 }
-                let billing = requestedSpeech ? "已尝试请求小米，可能计费，未自动重试。" : ""
+                let billing = requestedSpeech > 0 ? "已尝试 \(requestedSpeech) 次小米配音，可能计费，未自动重试。" : ""
                 recovery = billing + "原工程未被替换。"
             } else {
                 recovery = "可编辑工程已保存，视频未确认完成。可发送「导出 MP4」重试。"
@@ -1665,6 +1774,61 @@ private final class FilmAgentMedia {
             return true
         }
         return ok ? pixels : nil
+    }
+
+    /// Decode PCM from the final MP4 (not its metadata or source WAV).
+    static func verifySound(_ url:URL,reference:URL,starts:[Int]) async throws -> FilmSoundDeliveryAudit.Receipt {
+        typealias Audit = FilmSoundDeliveryAudit
+        guard let original = VoiceSamples.readWAV(reference,sampleRate:48_000,channels:2) else {
+            throw Audit.Problem.source
+        }
+        var check = try Audit.Check(reference:original,frames:starts.last ?? 0)
+        let asset = AVURLAsset(url:url)
+        let sounds = try await asset.loadTracks(withMediaType:.audio)
+        guard sounds.count == 1, let track = sounds.first else { throw Audit.Problem.decode }
+        let reader = try AVAssetReader(asset:asset)
+        let stream = AVAssetReaderTrackOutput(track:track,outputSettings:[
+            AVFormatIDKey:kAudioFormatLinearPCM, AVLinearPCMBitDepthKey:16,
+            AVLinearPCMIsFloatKey:false, AVLinearPCMIsBigEndianKey:false,
+            AVLinearPCMIsNonInterleaved:false
+        ])
+        stream.alwaysCopiesSampleData = false
+        guard reader.canAdd(stream) else { throw Audit.Problem.decode }
+        reader.add(stream)
+        guard reader.startReading() else { throw Audit.Problem.decode }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            try Task.checkCancellation()
+            guard let sample = stream.copyNextSampleBuffer() else { return false }
+            let size = CMSampleBufferGetNumSamples(sample)
+            guard (1...65_536).contains(size), let format = CMSampleBufferGetFormatDescription(sample),
+                  let spec = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                  spec.mFormatID == kAudioFormatLinearPCM, spec.mSampleRate == 48_000, spec.mChannelsPerFrame == 2,
+                  spec.mBitsPerChannel == 16, spec.mBytesPerFrame == 4,
+                  spec.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+                  let block = CMSampleBufferGetDataBuffer(sample), CMBlockBufferGetDataLength(block) == 4*size else {
+                throw Audit.Problem.decode
+            }
+            let start = try Audit.tick(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+            let output = try Audit.tick(CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds)
+            let count = try Audit.tick(CMSampleBufferGetOutputDuration(sample).seconds)
+            let trim = output-start
+            // The only expected time edit is codec priming/padding, not a
+            // tempo transform or another clock. Keep PCM offsets in sync.
+            guard trim >= 0, count >= 0, trim <= size, count <= size-trim,
+                  (trim == 0 && count == size) || output < Audit.edgePadding || output+count >= check.expected-Audit.edgePadding
+            else { throw Audit.Problem.clock }
+            var pcm = [Int16](repeating:0,count:2*size)
+            let copied = pcm.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:4*size,destination:$0.baseAddress!)
+            }
+            guard copied == kCMBlockBufferNoErr else { throw Audit.Problem.decode }
+            try pcm.withUnsafeBufferPointer { try check.append($0,at:output,visible:trim..<(trim+count)) }
+            return true
+        }) {}
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw Audit.Problem.decode }
+        return try check.finish(starts:starts)
     }
 
     static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws -> [FilmShotPictureAudit.Finding] {

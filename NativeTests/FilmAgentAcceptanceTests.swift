@@ -197,6 +197,16 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         XCTAssertFalse(vm.chatBusy)
         XCTAssertTrue(vm.filmAgent.failure?.contains("离线") == true)
         XCTAssertTrue(DirectorRequest.requestsLocalOnly(vm.chatDraft))
+
+        await vm.sendChat("仅本机，Agent：剧情成片：10秒，用小米 MiMo 配音，小狐狸挥手。小兔说：“先等一等。”小狐狸答：“我们再走。”")
+        XCTAssertEqual(reviews,0)
+        XCTAssertEqual(vm.project,prior)
+        XCTAssertEqual(vm.docID,priorID)
+        XCTAssertNil(vm.filmAgent.outputURL)
+        XCTAssertNil(vm.filmAgent.voiceReview)
+        XCTAssertFalse(vm.chatBusy)
+        XCTAssertTrue(vm.filmAgent.failure?.contains("离线") == true)
+        XCTAssertTrue(DirectorRequest.requestsLocalOnly(vm.chatDraft))
     }
 
     @MainActor
@@ -244,6 +254,7 @@ final class FilmAgentAcceptanceTests: XCTestCase {
         let clips = try XCTUnwrap(p.audioArrangement?.fileClips)
         XCTAssertEqual(shots.count,5)
         XCTAssertEqual(clips.map(\.source.displayName),["本机小狐狸台词 · 镜3","本机小兔台词 · 镜4"])
+        XCTAssertTrue(vm.filmAgent.steps.contains("成片双声道已按原时间与工程混音对照。"), vm.filmAgent.steps.joined(separator:"；"))
         try assertMandarinCasting(vm,speakers:2)
         guard shots.count == 5, clips.count == 2 else { return }
         let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))

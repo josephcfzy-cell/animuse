@@ -9,7 +9,7 @@ import FoundationNetworking
 enum MiMoTTS {
     static let voices = ["mimo_default", "冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean"]
     static let model = "mimo-v2.5-tts"
-    private static let endpoint = "https://api.xiaomimimo.com/v1/chat/completions"
+    static let endpoint = "https://api.xiaomimimo.com/v1/chat/completions"
     private static let maxEnvelope = 8 * 1024 * 1024
     private static let maxWAV = 6 * 1024 * 1024
 
@@ -40,11 +40,23 @@ enum MiMoTTS {
         }
     }
 
+    static func checkedKey(_ apiKey:String) throws -> String {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key.utf8.count <= 1024, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw Failure.key
+        }
+        let keyPrefixCheck = key.lowercased()
+        guard !keyPrefixCheck.hasPrefix("tp-"), !keyPrefixCheck.hasPrefix("ttp-") else { throw Failure.tokenPlan }
+        return key
+    }
+
+    typealias Authorization = @MainActor @Sendable () throws -> Void
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    static func synthesize(text: String, apiKey: String, voice: String, sampleRate: Double) async throws -> [Float] {
+    static func synthesize(text: String, apiKey: String, voice: String, sampleRate: Double,
+                           authorize:Authorization? = nil) async throws -> [Float] {
         try await synthesize(text: text, apiKey: apiKey, voice: voice, sampleRate: sampleRate) { request in
-            try await download(request)
+            try await download(request,authorize:authorize)
         }
     }
 
@@ -59,12 +71,7 @@ enum MiMoTTS {
         guard text.utf8.count <= 8192 else { throw Failure.invalidText }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, words.count <= 600 else { throw Failure.invalidText }
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, key.utf8.count <= 1024, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
-            throw Failure.key
-        }
-        let keyPrefixCheck = key.lowercased()
-        guard !keyPrefixCheck.hasPrefix("tp-"), !keyPrefixCheck.hasPrefix("ttp-") else { throw Failure.tokenPlan }
+        let key = try checkedKey(apiKey)
         guard let url = URL(string: endpoint) else { throw Failure.unavailable }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
         request.httpMethod = "POST"
@@ -87,6 +94,7 @@ enum MiMoTTS {
             try validate(response)
             guard data.count <= maxEnvelope else { throw Failure.tooLarge }
             guard let result = try? JSONDecoder().decode(Envelope.self, from: data),
+                  result.model == nil || result.model == model, result.choices.count == 1,
                   let choice = result.choices.first else { throw Failure.invalidResponse }
             switch choice.finish_reason {
             case "length": throw Failure.truncated
@@ -122,6 +130,7 @@ enum MiMoTTS {
             let message: Message?
         }
         let choices: [Choice]
+        let model: String?
     }
 
     private static func validate(_ response: URLResponse) throws {
@@ -143,7 +152,8 @@ enum MiMoTTS {
 
     // MARK: One ephemeral, bounded request. A redirect must never receive the api-key header.
 
-    private static func download(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    @MainActor
+    private static func download(_ request: URLRequest, authorize:Authorization?) async throws -> (Data, URLResponse) {
         let configuration = URLSessionConfiguration.ephemeral
         #if MIMO_WIRE_TESTS
         // The offline test executable substitutes an in-memory protocol for all URLs.
@@ -161,6 +171,10 @@ enum MiMoTTS {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
+                // No suspension between revalidating the window/settings
+                // and resuming the HTTP task. This MainActor hop only gates I/O.
+                do { try authorize?() }
+                catch { continuation.resume(throwing:error); return }
                 // The cancellation path never touches delegate-owned data or the continuation.
                 let started = slot.start {
                     receiver.continuation = continuation

@@ -793,19 +793,67 @@ private struct AgentFilmCard: View {
         .onChange(of: film.voiceReview?.id, initial:true) { _, _ in
             voicePrompt = vm.filmAgent.voiceReview
         }
-        .alert("向小米请求一次配音？", isPresented: Binding(
-            get: { voicePrompt != nil }, set: { if !$0 { voicePrompt = nil } }
-        ), presenting: voicePrompt) { review in
-            Button("确认发送") {
-                vm.answerFilmVoice(review.id, approved: phase == .active)
-            }.accessibilityIdentifier("chat.agent.voice.confirm")
-            Button("取消制作", role: .cancel) {
-                vm.answerFilmVoice(review.id, approved: false)
-            }.accessibilityIdentifier("chat.agent.voice.cancel")
-        } message: { review in
-            let role = review.lead ? "主角台词" : "旁白"
-            Text(verbatim: "小米 MiMo · \(MiMoTTS.model) · \(review.voice)\n\(role)：“\(review.line)”\n仅发送这句台词，不含工程和附件。可能消耗小米 API 额度，发送后取消也可能计费。")
+        .sheet(item:$voicePrompt) { review in
+            FilmVoiceReviewSheet(review:review) { approved in
+                vm.answerFilmVoice(review.id,approved:approved && phase == .active)
+            }
         }
+    }
+}
+
+/// Show the complete, exact outbound payload in a scrollable sheet. An
+/// iPhone alert can truncate long dialogue or hide later rows.
+private struct FilmVoiceReviewSheet: View {
+    let review: FilmVoiceReview
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Text(verbatim:"小米 MiMo · \(MiMoTTS.model)")
+                        .font(.headline)
+                    Text(verbatim:MiMoTTS.endpoint)
+                        .font(.caption.monospaced()).foregroundStyle(Theme.secondary)
+                    Text("只向小米配音接口发送所列台词和音色，不发送分镜、角色名、工程或附件。共 \(review.lines.count) 句，最多 \(review.maximumRequests) 次请求；发送后取消仍可能计费。")
+                        .font(.subheadline)
+                    ForEach(review.lines.indices,id:\.self) { i in
+                        let take = review.lines[i]
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(verbatim:"\(i+1). \(take.role) · \(take.voice)")
+                                .font(.subheadline.weight(.semibold))
+                            Text(verbatim:"F\(take.frames.lowerBound)–\(take.frames.upperBound-1)")
+                                .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
+                            Text(verbatim:take.text)
+                                .font(.body).textSelection(.enabled)
+                                .fixedSize(horizontal:false,vertical:true)
+                        }
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(12)
+                        .background(Theme.card,in:RoundedRectangle(cornerRadius:12))
+                        .accessibilityIdentifier("chat.agent.voice.line.\(i)")
+                    }
+                }.padding(16)
+            }
+            .navigationTitle("确认小米配音")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge:.bottom) {
+                VStack(spacing:8) {
+                    Button("确认发送 · 最多 \(review.maximumRequests) 次") { answer(true) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("chat.agent.voice.confirm")
+                    Button("取消制作",role:.cancel) { answer(false) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("chat.agent.voice.cancel")
+                }
+                .frame(maxWidth:.infinity)
+                .padding(12)
+                .background(.regularMaterial)
+            }
+        }
+        // Swipe dismissal or leaving this window denies the *same* review.
+        // The approval button already consumed its token if it was tapped.
+        .onDisappear { answer(false) }
     }
 }
 

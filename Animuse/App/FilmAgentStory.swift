@@ -123,13 +123,9 @@ enum FilmAgentStory {
         }
 
         private static func timed(_ text: String, first: Range<String.Index>) throws -> Self {
-            let story = String(text[..<first.lowerBound]).trimmingCharacters(in:separators)
-            let unsupported = #"(?:使用|启用|改用|采用|用|\bwith\s+|\buse\s+)"# + provider +
-                #"|"# + provider + #"\s*(?:的\s*)?(?:配音|旁白|TTS|语音合成|narration|voiceover)|云端配音|云端旁白"#
+            let prefix = String(text[..<first.lowerBound]).trimmingCharacters(in:separators)
+            let (story, cloud) = try multiProvider(prefix, paragraph:false)
             guard !story.isEmpty else { throw cueExample }
-            guard story.range(of:unsupported,options:[.regularExpression,.caseInsensitive]) == nil else {
-                throw DirectionFailure("分时多句台词只用本机语音。小米配音请另用一句带引号的台词，不会自动切换或请求。")
-            }
             guard !FilmAgentStory.muted(story) else {
                 throw DirectionFailure("静音和配音不能同时使用，请移除其中一个。")
             }
@@ -160,7 +156,7 @@ enum FilmAgentStory {
                    token != "\r\n" && !"，,。；;\r\n".contains(token) { throw cueExample }
                 remaining = rest.trimmingCharacters(in:separators)
             }
-            return .init(story:story,cues:cues)
+            return .init(story:story,miMo:cloud,cues:cues)
         }
 
         func slots(seconds: Int) throws -> [Slot] {
@@ -210,6 +206,41 @@ enum FilmAgentStory {
         }
 
         private static let provider = #"(?:小米\s*(?:mimo)?|(?<![a-z])(?:xiaomi\s+)?mimo(?![a-z]))"#
+        // A whole, unquoted clause is the only multi-line opt-in, never
+        // an actor name, a word inside a line, or a planner-provided field.
+        private static let multiSelector = #"(?:请\s*)?(?:(?:使用|采用|用)\s*)?小米(?:\s*MiMo)?\s*配音"#
+        private static let requestVocabulary = #"(?:使用|启用|改用|采用|用|\bwith\s+|\buse\s+)"# + provider +
+            #"|"# + provider + #"\s*(?:的\s*)?(?:配音|旁白|TTS|语音合成|narration|voiceover)|云端配音|云端旁白"#
+
+        private static func multiProvider(_ raw:String, paragraph:Bool) throws -> (String,Bool) {
+            let options: String.CompareOptions = [.regularExpression,.caseInsensitive]
+            let delimiter = #"[，,。；;\r\n]"#
+            let selector = paragraph
+                ? #"^\s*(?:[0-9零一二两三四五六七八九十]{1,3}\s*秒\s*"# + delimiter + #"\s*)?"# + multiSelector + #"\s*"# + delimiter
+                : delimiter + #"\s*"# + multiSelector + #"\s*$"#
+            var story = raw
+            var cloud = false
+            if let range = raw.range(of:selector,options:options),
+               let phrase = raw[range].range(of:multiSelector,options:options) {
+                // Keep duration and neighbouring shot separators intact.
+                var removal = phrase
+                if paragraph { removal = phrase.lowerBound..<range.upperBound }
+                else { removal = range }
+                story.removeSubrange(removal)
+                story = story.trimmingCharacters(in:separators)
+                cloud = true
+            }
+            let visible = story.replacingOccurrences(of:quoted,with:" ",options:.regularExpression)
+            guard visible.range(of:requestVocabulary,options:options) == nil else {
+                throw DirectionFailure("多人小米配音请单独写「用小米 MiMo 配音」：放在剧情开头，或紧接第一句定时台词前。未发送。")
+            }
+            if cloud, visible.range(of:#"(?:本机|本地|系统)\s*(?:配音|对白|旁白|朗读)|(?:不用|不要|不使用|禁止|别用|取消|禁用)\s*小米|不要配音|不加配音|关闭配音"#,
+                                    options:options) != nil {
+                throw DirectionFailure("小米与本机配音要求冲突，未发送。请只选一种。")
+            }
+            return (story,cloud)
+        }
+
         private static let cue = #"(主角台词|主角说|台词|旁白|配音|narration|voiceover|dialogue|tts)\s*[:：]\s*"#
         private static let speech = try? NSRegularExpression(pattern:quoted + "|" + cue,options:[.caseInsensitive])
         private static func fields(_ text: String) -> [NSTextCheckingResult] {
@@ -279,9 +310,22 @@ enum FilmAgentStory {
         }
 
         static func paragraph(_ rawBody:String) throws -> Self {
-            // A closing quotation mark can itself end a Chinese sentence.
-            let body = rawBody.replacingOccurrences(of:#"([”」』]|[。！？!?]")(?=\s*[^\s，,。；;！!？?])"#,
-                                                     with:"$1。",options:.regularExpression)
+            let (story, cloud) = try multiProvider(rawBody,paragraph:true)
+            // A closing quote can end a beat. Insert a separator *after*
+            // complete quoted tokens, never inside the precise spoken text.
+            let quotes = try NSRegularExpression(pattern:quoted)
+            let endings = quotes.matches(in:story,range:NSRange(story.startIndex...,in:story)).compactMap { match in
+                Range(match.range,in:story)?.upperBound
+            }
+            var body = "", previous = story.startIndex
+            for end in endings {
+                body += story[previous..<end]
+                if let next = story[end...].first(where:{ !$0.isWhitespace }), !"，,。；;！!？?".contains(next) {
+                    body.append("。")
+                }
+                previous = end
+            }
+            body += story[previous...]
             guard !body.isEmpty, body.utf8.count <= 4800 else { throw cueExample }
             let pattern = #"(^|[，,。；;！!？?\n])\s*(?:【[^】\n\r]{1,36}】\s*)?([\p{L}\p{N}_·]{1,22}?)(?:说道|回答|说|问|答|喊)\s*[:：]?\s*(“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*")"#
             let regex = try NSRegularExpression(pattern:pattern)
@@ -308,12 +352,13 @@ enum FilmAgentStory {
                   fields(visual).isEmpty, timedStart(visual) == nil,
                   visual.range(of:provider,options:[.regularExpression,.caseInsensitive]) == nil,
                   !visual.contains("云端配音") else {
-                throw DirectionFailure("剧情成片仅支持本机对白。请将每句对白写成「小兔说：“出发！”」并用句号分镜。")
+                throw DirectionFailure("请将每句对白写成「小兔说：“出发！”」并用句号分镜。小米配音请使用独立的开头选项。")
             }
+            guard !cloud || !lines.isEmpty else { throw DirectionFailure("小米配音需要至少一句带引号的台词，未发送。") }
             guard lines.isEmpty || !FilmAgentStory.muted(visual) else { throw DirectionFailure("静音和对白不能同时使用。") }
             let count = FilmAgentStory.storyBeats(visual).count
             guard count > 0, count <= 24 else { throw DirectionFailure("剧情成片支持 1–24 镜，请将长故事分场制作。") }
-            return .init(story:"剧情成片：" + visual,cues:lines,speakingBeats:indices,beatCount:count)
+            return .init(story:"剧情成片：" + visual,miMo:cloud,cues:lines,speakingBeats:indices,beatCount:count)
         }
 
         /// Keep dialogue timing on the device, including when a cloud

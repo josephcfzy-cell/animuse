@@ -13,6 +13,9 @@ fi
 if [[ -n "${ANIMUSE_FILM_VOICE_EXPORT:-}" && -d "$ANIMUSE_FILM_VOICE_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_VOICE_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_VOICE_EXPORT directory for the editable project and video." >&2; exit 1
 fi
+if [[ -n "${ANIMUSE_MIMO_DIALOGUE_EXPORT:-}" && -d "$ANIMUSE_MIMO_DIALOGUE_EXPORT" && -n "$(ls -A -- "$ANIMUSE_MIMO_DIALOGUE_EXPORT")" ]]; then
+  echo "Use a fresh, empty ANIMUSE_MIMO_DIALOGUE_EXPORT directory for the mocked Xiaomi film." >&2; exit 1
+fi
 if [[ -n "${ANIMUSE_FILM_RECOVERY_EXPORT:-}" && -d "$ANIMUSE_FILM_RECOVERY_EXPORT" && -n "$(ls -A -- "$ANIMUSE_FILM_RECOVERY_EXPORT")" ]]; then
   echo "Use a fresh, empty ANIMUSE_FILM_RECOVERY_EXPORT directory." >&2; exit 1
 fi
@@ -54,7 +57,7 @@ sources+=(Animuse/AI/{CloudWire,ShortFilmDirector,ShortFilmPrompt}.swift)
 "$sw" -whole-module-optimization -num-threads 1 -DANIMUSE_FILM_HOST -DMIMO_WIRE_TESTS -parse-as-library -swift-version 5 -module-cache-path "$scratch/modules" \
     "${sources[@]}" "$scratch/Errors.swift" Animuse/Render/RenderInputs.swift Animuse/Export/StandaloneSVG.swift \
     Animuse/App/{AppModel+FilmPlanner,ProductionAgent,DirectorStage,DirectorArt,FilmAgentStory,AppModel+FilmAgent,AppModel+MiMoNarration}.swift \
-    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,DrawnVoiceChecks,main}.swift -o "$scratch/tests"
+    Animuse/Audio/{ShortFilmAudio,AudioMixEngine,VoiceSamples,AudioEnvelope,MiMoTTS}.swift NativeTests/DrawnVoiceFixture.swift FilmAgentTests/{Host,VoiceChecks,TimedVoiceChecks,DirectorWireChecks,BoardChecks,FullPictureChecks,AudioDeliveryChecks,DrawnVoiceChecks,main}.swift -o "$scratch/tests"
 "$scratch/tests"
 
 # SVG container metadata includes a serial frame number. Verify actual decoded
@@ -105,4 +108,9 @@ fi
 
 if [[ -n "${ANIMUSE_MANDARIN_TIMING_EXPORT:-}" ]]; then
   python3 -B FilmAgentTests/check-reverse-shot.py "$ANIMUSE_MANDARIN_TIMING_EXPORT" --mandarin-timing
+fi
+
+
+if [[ -n "${ANIMUSE_MIMO_DIALOGUE_EXPORT:-}" ]]; then
+    python3 -B FilmAgentTests/check-mimo-dialogue.py "$ANIMUSE_MIMO_DIALOGUE_EXPORT"
 fi

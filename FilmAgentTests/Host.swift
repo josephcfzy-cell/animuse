@@ -72,6 +72,43 @@ final class FilmAgentMedia {
         return data
     }
 
+    static func verifySound(_ url:URL,reference:URL,starts:[Int]) async throws -> FilmSoundDeliveryAudit.Receipt {
+        typealias Audit = FilmSoundDeliveryAudit
+        guard let original = VoiceSamples.readWAV(reference,sampleRate:48_000,channels:2) else {
+            throw Audit.Problem.source
+        }
+        var check = try Audit.Check(reference:original,frames:starts.last ?? 0)
+        let info = try command(["ffprobe","-v","error","-select_streams","a:0","-show_frames",
+                                "-show_entries","frame=best_effort_timestamp_time,nb_samples,pkt_duration_time,duration_time",
+                                "-of","json",url.path])
+        let decoded = try command(["ffmpeg","-v","error","-xerror","-threads","1","-i",url.path,
+                                   "-map","0:a:0","-vn","-c:a","pcm_s16le","-f","s16le","-"])
+        let json = try JSONSerialization.jsonObject(with:info) as? [String:Any]
+        guard let packets = json?["frames"] as? [[String:Any]] else { throw Audit.Problem.decode }
+        try decoded.withUnsafeBytes { bytes in
+            let pcm = bytes.bindMemory(to:Int16.self)
+            guard bytes.count.isMultiple(of:4), pcm.count == bytes.count/2 else { throw Audit.Problem.decode }
+            var cursor = 0
+            for packet in packets {
+                try Task.checkCancellation()
+                guard let text = packet["best_effort_timestamp_time"] as? String, let time = Double(text),
+                      let size = packet["nb_samples"] as? Int, size > 0, size <= (pcm.count-cursor)/2
+                else { throw Audit.Problem.decode }
+                let start = try Audit.tick(time)
+                let visible: Int
+                if let span = (packet["duration_time"] ?? packet["pkt_duration_time"]) as? String, let duration = Double(span) {
+                    let count = try Audit.tick(duration)
+                    guard count >= 0 else { throw Audit.Problem.clock }
+                    visible = min(count,size)
+                } else { visible = size }
+                try check.append(UnsafeBufferPointer(rebasing:pcm[cursor..<(cursor+2*size)]),at:start,visible:0..<visible)
+                cursor += 2*size
+            }
+            guard cursor == pcm.count else { throw Audit.Problem.decode }
+        }
+        return try check.finish(starts:starts)
+    }
+
     static func verify(_ url:URL,duration:Double,audio:Bool,starts:[Int]) async throws -> [FilmShotPictureAudit.Finding] {
         let data = try command(["ffprobe","-v","error","-count_frames","-show_streams","-show_frames",
                                 "-show_entries","frame=media_type,best_effort_timestamp_time:stream","-of","json",url.path])

@@ -292,6 +292,11 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        if ProcessInfo.processInfo.environment["ANIMUSE_AUDIO_READBACK_ONLY"] == "1" {
+            try await audioDeliveryChecks()
+            print("PASS Audio readback: \(checks) assertions")
+            return
+        }
         try await mandarinTimingChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_MANDARIN_TIMING_ONLY"] == "1" {
             print("PASS Mandarin timing: \(checks) assertions")
@@ -317,6 +322,7 @@ enum FilmAgentTests {
         }
         await directorWireChecks()
         try await fullPictureChecks()
+        try await audioDeliveryChecks()
         do {
             var audit = try FilmDeliveryAudit(duration:1)
             // B-frame decode ordering is not presentation ordering.
