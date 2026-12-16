@@ -619,6 +619,22 @@ extension StudioChatTests {
         invalid["time"] = true
         let rejected = stage.read(try call("inspect_track",invalid))
         check(rejected["ok"] as? Bool == false,"boolean is not time")
+        let mohoCall = try call("inspect_moho_exchange",["page":1])
+        var exchangeStage = AnimationAgent.Stage(project:native.project,goal:"检查Moho兼容性",at:0)
+        let nativePreflight = MohoPreflight.inspect(native.project,includeProduction:true)
+        let moho = exchangeStage.read(mohoCall)
+        _ = try StudioToolSession.Exchange(call:mohoCall,output:moho)
+        check(moho["ok"] as? Bool == true && moho["total"] as? Int == nativePreflight.findings.count &&
+              moho["verified_in_desktop_moho"] as? Bool == false && !exchangeStage.observed &&
+              !exchangeStage.checkedAfterEdit,"Moho preflight matches native findings and cannot verify edits")
+        check((moho["findings"] as? [[String:Any]])?.count == min(8,nativePreflight.findings.count),
+              "Moho findings bounded by page")
+        check(exchangeStage.read(try call("inspect_moho_exchange",["page":true]))["ok"] as? Bool == false,
+              "Moho inspection rejects boolean page")
+        check(exchangeStage.read(try call("inspect_moho_exchange",["page":1,"path":"private.moho"]))["ok"] as? Bool == false,
+              "Moho inspection rejects file access")
+        check(exchangeStage.read(try call("inspect_moho_exchange",["page":4096]))["ok"] as? Bool == false,
+              "Moho inspection rejects out-of-range page")
         let panel = StudioDirectory.single.keys.sorted().first { $0.hasPrefix("panel.") } ?? ""
         let ask = try call("request_native_review",["id":panel])
         let before = stage.read(ask)

@@ -679,6 +679,8 @@ enum AnimationAgent {
     static let schemas: [Object] = [
         schema("inspect_project","Read the CURRENT staged canvas, time and paginated layer or bone names. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
+        schema("inspect_moho_exchange","Read the current staged document's native Moho exchange preflight by page (1-based): omitted, approximation and limit finding codes and counts. No files, names or source fingerprints. Does not prove compatibility with desktop Moho or verify an edit.",
+               ["page":["type":"integer"]]),
         schema("inspect_geometry","Read local authored geometry at an absolute clip time in seconds. shape=-2 lists shape keys with easing; -1 lists shapes; nonnegative lists anchors and Bezier handles of that shape. Page from 1. Inspect before and after indexed edits.",
                ["target":["type":"string"],"shape":["type":"integer"],"page":["type":"integer"],"time":["type":"number"]]),
         schema("inspect_layer_pose","Read an evaluated layer affine matrix, pivot, opacity gate, resolved camera center/zoom and transformed rest bounds at absolute clip time. Works for groups and ordinary layers. Rest bounds are a placement proxy, not skinned, masked or rendered bounds. A flat camera also reports canvas-space proxy bounds; not a 3D projection or pixel test.",
@@ -837,6 +839,7 @@ enum AnimationAgent {
     For exact 动作源键/动作源轨 use inspect_action_source before each source_key/source_track, then repeat it with verify_with_inspect_action_source. The clip clock starts at zero even past 600 seconds on the reel. Track noise seed is not a time. Do not substitute a placement or mainline edit.
     Past 600 seconds for exact 动作引用 NAME 暂停|恢复|移除, inspect_action_placement with an empty address before each instance_action, then repeat using verify_with_inspect_action_placement. Its address includes placement and source IDs and the fixed absolute interval. Removal keeps the source and other uses; never substitute a source edit, range, reordering or isolation.
     For exact 更新图层组合 《NAME》 用当前显隐, use inspect_layer_comp_update(target, comp_id="") before comp_update and the identical preset ID from verify_with_inspect_layer_comp_update after. Only matching all current stored eyes on the same preset verifies the write. Do not apply, rename or create a preset; human approval is required.
+    Use inspect_moho_exchange to check native exchange risks before proposing Moho output; page through the findings. Treat omitted, approximation and limit separately. Zero findings do not prove desktop Moho compatibility. This receipt does not verify any edit or authorize file access.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For exact 时间块 visibility keys, apply only the stated layer, operation and frame in order. Read the returned verify_with_inspect_track (layer visibility) before the next edit or finish; the saved eye, opacity and ancestor visibility are independent.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
@@ -1520,6 +1523,9 @@ enum AnimationAgent {
                 // or oversized reply is not proof and cannot seal a draft.
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
+                // Exchange diagnostics are useful evidence of export risk, not
+                // evidence that an animation write succeeded.
+                if call.name == "inspect_moho_exchange" { return output }
                 observed = true
                 if matchesTransition(call,output:output) {
                     if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
@@ -2162,6 +2168,20 @@ enum AnimationAgent {
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
+            case "inspect_moho_exchange":
+                guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid Moho exchange inspection.") }
+                let receipt = MohoPreflight.inspect(draft,includeProduction:true)
+                let findings = receipt.findings
+                let window = findings.dropFirst((p-1)*8).prefix(8)
+                guard p == 1 || !window.isEmpty else { return error("Finding page out of range.") }
+                // Static native finding codes and numeric counts only. Do not
+                // include source review metadata, project labels or file paths.
+                let rows: [Object] = window.map { ["code":$0.code,"level":$0.level.rawValue,"count":$0.count] }
+                return ["ok":true,"page":p,"total":findings.count,
+                        "omitted":findings.filter { $0.level == .omitted }.count,
+                        "approximation":findings.filter { $0.level == .approximation }.count,
+                        "limit":findings.filter { $0.level == .limit }.count,
+                        "findings":rows,"verified_in_desktop_moho":false,"scope":"current_project_preflight_only"]
             case "inspect_action_source": return inspectActionSource(a)
             case "inspect_action_placement": return inspectActionPlacement(a)
             case "inspect_layer_comp_update": return inspectLayerCompUpdate(a)
@@ -3502,6 +3522,7 @@ enum AnimationAgent {
                         row["template_count"] = templates.count
                         if templates.count <= 3 { row["templates"] = templates }
                     }
+                    if item.id == "inspect.moho" { row["read_tool"] = "inspect_moho_exchange" }
                     if item.id == StudioStereoRecipe.id {
                         offered.insert(item.id)
                         row["route"] = "stereo_review"
