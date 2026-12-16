@@ -128,6 +128,11 @@ extension StudioPhrases {
             a.from = number(m[5]); a.to = number(m[6]); a.value = number(m[7])
             return StudioDynamics.plant.valid(a) ? a : nil
         }
+        if let m = match("IK握持修正" + target + #"\s+跟随骨端\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
+            a.preset = "ik_plant_repair"; a.shape = "boneContact"; a.target = m[1]; a.switchTo = m[2]
+            a.from = number(m[3]); a.to = number(m[4]); a.value = number(m[5])
+            return StudioDynamics.plant.valid(a) ? a : nil
+        }
         if let m = match("IK握持修正" + target + #"\s+跟随\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
             a.preset = "ik_plant_repair"; a.target = m[1]; a.switchTo = m[2]
             a.from = number(m[3]); a.to = number(m[4]); a.value = number(m[5])

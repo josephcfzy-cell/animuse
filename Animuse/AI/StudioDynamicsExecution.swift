@@ -48,9 +48,13 @@ extension StudioDynamics {
                 status = try CurveStudio.handoff(prop:prop,giver:giver,receiver:receiver,frame:Int(a.from),tolerance:a.value,in:&draft)
             case .plant:
                 guard let id = bone(a.target) else { return (t,bad) }
-                let reference = a.switchTo.isEmpty ? nil : layer(a.switchTo)
-                guard a.switchTo.isEmpty || reference != nil else { return (t,bad) }
-                if a.shape == "gripGroup" {
+                let reference = a.switchTo.isEmpty || a.shape == "boneContact" ? nil : layer(a.switchTo)
+                guard a.switchTo.isEmpty || a.shape == "boneContact" || reference != nil else { return (t,bad) }
+                if a.shape == "boneContact" {
+                    guard let source = bone(a.switchTo) else { return (t,bad) }
+                    status = try CurveStudio.repairPlant(tipID:id,referenceBoneID:source,
+                        first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
+                } else if a.shape == "gripGroup" {
                     let names = a.text.components(separatedBy:",")
                     let others = names.compactMap { bone($0) }
                     guard let reference,others.count == names.count,

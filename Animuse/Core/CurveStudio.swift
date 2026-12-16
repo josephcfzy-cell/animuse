@@ -815,7 +815,22 @@ enum CurveStudio {
         }
     }
 
-    static func repairPlant(tipID:UUID,referenceID:UUID? = nil,referenceOffset:Vec2 = .zero,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
+    static func repairPlant(tipID:UUID,referenceID:UUID? = nil,referenceOffset:Vec2 = .zero,
+                            referenceBoneID:UUID? = nil,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
+        guard referenceID == nil || referenceBoneID == nil else { throw Problem.selection }
+        let moving:MotionTarget?
+        if let referenceBoneID {
+            guard referenceOffset == .zero,referenceBoneID != tipID,
+                  let target = p.bone(referenceBoneID),!target.isIKTarget,
+                  let tip = p.bone(tipID),let chain = tip.ikChain,
+                  let handle = tip.ikTargetID else { throw Problem.drivenHold }
+            let solved = Set(p.ikJoints(for:tip,length:chain.count).map(\.id)).union([handle])
+            var lineage:Set<UUID> = [target.id],cursor = target.parentID
+            while let id = cursor,lineage.insert(id).inserted { cursor = p.bone(id)?.parentID }
+            guard solved.isDisjoint(with:lineage) else { throw Problem.drivenHold }
+            moving = .boneTail(referenceBoneID)
+        } else if let referenceID { moving = .layerAnchor(referenceID,offset:referenceOffset) }
+        else { moving = nil }
         // A moving reference must be an independent root prop. Do not chase
         // a grip that is itself driven by the chain being edited.
         if let id = referenceID {
@@ -825,8 +840,8 @@ enum CurveStudio {
             else { throw Problem.drivenHold }
         }
         func measure(_ project:Project) throws -> ContactReport {
-            if let id = referenceID {
-                return try relativeContact(.boneTail(tipID),reference:.layerAnchor(id,offset:referenceOffset),first:first,last:last,
+            if let moving {
+                return try relativeContact(.boneTail(tipID),reference:moving,first:first,last:last,
                                            tolerance:tolerance,in:project).contact
             }
             return try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:project)
@@ -852,8 +867,8 @@ enum CurveStudio {
         let guards = (first > 0 ? [clock.seconds(first-1)] : []) + (b < p.duration ? [min(next,p.duration)] : [])
         let times = (first...last).map { clock.seconds($0) }
         let desired:[Vec2]
-        if let id = referenceID {
-            let read = try motionReader(.layerAnchor(id,offset:referenceOffset),in:p)
+        if let moving {
+            let read = try motionReader(moving,in:p)
             desired = try times.map { t in
                 guard let value = read(Pose.unprojected(project:p,time:t)),
                       value.x.isFinite,value.y.isFinite else { throw Problem.drivenHold }
@@ -870,7 +885,7 @@ enum CurveStudio {
             var track = original
             // Preserve all key identities, including subframe keys. Their
             // new values lie on the piecewise-linear sampled grip path.
-            let knots = referenceID == nil ? [a,b] : times
+            let knots = moving == nil ? [a,b] : times
             for stamp in guards+knots {
                 if track.keys.contains(where:{ $0.time != stamp && abs($0.time-stamp) <= 1e-8 }) { throw Problem.order }
                 IK.setChainKey(original.value(at:stamp),at:stamp,on:&track)
@@ -896,8 +911,8 @@ enum CurveStudio {
         try draft.validateIKChains()
         let after = try measure(draft)
         guard after.status == "within_tolerance" else { throw Problem.drivenHold }
-        if let id = referenceID {
-            let read = try motionReader(.layerAnchor(id,offset:referenceOffset),in:draft)
+        if let moving {
+            let read = try motionReader(moving,in:draft)
             for (t,expected) in zip(times,desired) {
                 guard let actual = read(Pose.unprojected(project:draft,time:t)),
                       actual.distance(to:expected) <= 1e-6 else { throw Problem.drivenHold }
@@ -913,6 +928,10 @@ enum CurveStudio {
             guard !old.inactiveBoneIDs.contains(tipID),!new.inactiveBoneIDs.contains(tipID),
                   old.boneWorld[tipID] != nil,new.boneWorld[tipID] != nil,
                   old.boneTail(tip).distance(to:new.boneTail(tip)) <= 1e-6 else { throw Problem.drivenHold }
+        }
+        if let referenceBoneID {
+            try verifyBoneContact(tipID:tipID,reference:referenceBoneID,first:first,last:last,
+                                  tolerance:tolerance,before:p,after:draft)
         }
         p = draft
         return PlantRepair(before:before,after:after,handle:handleID)
@@ -940,8 +959,7 @@ enum CurveStudio {
         // Require an explicitly selected drawing point or layer pivot.
         // Do not silently substitute the pivot for a deformed point.
         switch reference {
-        case .layerPivot,.layerAnchor,.vectorPoint: break
-        default: throw Problem.missing
+        case .layerPivot,.layerAnchor,.vectorPoint,.boneHead,.boneTail: break
         }
         let readEndpoint = try motionReader(endpoint,in:p),readReference = try motionReader(reference,in:p)
         let samples = (first...last).map { frame -> MotionSample in
@@ -955,6 +973,42 @@ enum CurveStudio {
         guard let initial = samples.first?.position else { throw Problem.missing }
         let report = try summarizeContact(samples,tolerance:tolerance,referenceAnchor:.zero)
         return RelativeContactReport(contact:report,referenceScope:reference.scope,firstSeparation:initial.length)
+    }
+
+    /// Directional contact: the reference bone's actual tail is the fixed
+    /// authority, not a midpoint or a retargeted IK goal.
+    static func boneContact(tipID:UUID,reference:UUID,first:Int,last:Int,tolerance:Double,in p:Project) throws -> ContactReport {
+        guard tipID != reference,p.bone(tipID)?.ikChain != nil,
+              let source = p.bone(reference),!source.isIKTarget else { throw Problem.selection }
+        return try relativeContact(.boneTail(tipID),reference:.boneTail(reference),first:first,last:last,
+                                   tolerance:tolerance,in:p).contact
+    }
+
+    static func verifyBoneContact(tipID:UUID,reference:UUID,first:Int,last:Int,tolerance:Double,
+                                  before p:Project,after draft:Project) throws {
+        let before = try boneContact(tipID:tipID,reference:reference,first:first,last:last,tolerance:tolerance,in:p)
+        let after = try boneContact(tipID:tipID,reference:reference,first:first,last:last,tolerance:tolerance,in:draft)
+        guard before.missingCount == 0,after.status == "within_tolerance",after.missingCount == 0,
+              let tip = p.bone(tipID),let source = p.bone(reference),
+              p.duration == draft.duration,p.frameClock.numerator == draft.frameClock.numerator,
+              p.frameClock.denominator == draft.frameClock.denominator else { throw Problem.drivenHold }
+        let clock = p.frameClock,end = clock.seconds(last)
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) +
+            (end < p.duration ? [min(clock.seconds(last+1),p.duration)] : [])
+        for time in (first...last).map({ clock.seconds($0) })+guards {
+            if Task.isCancelled { throw Problem.drivenHold }
+            let old = Pose.unprojected(project:p,time:time),new = Pose.unprojected(project:draft,time:time)
+            for bone in [tip,source] {
+                guard !old.inactiveBoneIDs.contains(bone.id),!new.inactiveBoneIDs.contains(bone.id),
+                      old.boneWorld[bone.id] != nil,new.boneWorld[bone.id] != nil else { throw Problem.drivenHold }
+            }
+            guard old.boneTail(source).distance(to:new.boneTail(source)) <= 1e-6 else { throw Problem.drivenHold }
+            if guards.contains(time) {
+                guard old.boneTail(tip).distance(to:new.boneTail(tip)) <= 1e-6 else { throw Problem.drivenHold }
+            } else {
+                guard new.boneTail(tip).distance(to:old.boneTail(source)) <= tolerance else { throw Problem.drivenHold }
+            }
+        }
     }
 
     /// A prop control bone's head is the declared grip point. Both hands

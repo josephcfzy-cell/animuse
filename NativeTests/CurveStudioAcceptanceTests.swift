@@ -392,6 +392,65 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertNotNil(stage.sealed())
     }
 
+    func testDirectionalBoneContactRepairPreservesReferenceAndRollsBack() throws {
+        var p = Project(name:"角色间骨端接触")
+        p.fps = 24; p.duration = 2
+        let root = Bone(name:"ActorA",head:Vec2(80,100),length:60)
+        let tip = Bone(name:"HandA",parentID:root.id,head:Vec2(60,0),length:60)
+        let handle = Bone(name:"HandleA",head:Vec2(135,145),isIKTarget:true)
+        var source = Bone(name:"HandB",head:Vec2(135,120),length:20)
+        source.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:10,easing:.linear)]
+        p.bones = [root,tip,handle,source]
+        try IK.configureChain(tipID:tip.id,count:2,targetID:handle.id,in:&p)
+        let original = p
+        let before = try CurveStudio.boneContact(tipID:tip.id,reference:source.id,first:12,last:24,tolerance:0.5,in:p)
+        XCTAssertEqual(before.status,"outside_tolerance")
+        _ = try CurveStudio.repairPlant(tipID:tip.id,referenceBoneID:source.id,first:12,last:24,tolerance:0.5,in:&p)
+        XCTAssertEqual(try CurveStudio.boneContact(tipID:tip.id,reference:source.id,first:12,last:24,tolerance:0.5,in:p).status,"within_tolerance")
+        XCTAssertEqual(p.bone(source.id),original.bone(source.id))
+        for f in 11...25 {
+            let time = p.frameClock.seconds(f)
+            let old = Pose.unprojected(project:original,time:time),new = Pose.unprojected(project:p,time:time)
+            XCTAssertLessThanOrEqual(old.boneTail(source).distance(to:new.boneTail(source)),1e-6)
+            if f == 11 || f == 25 {
+                XCTAssertLessThanOrEqual(old.boneTail(tip).distance(to:new.boneTail(tip)),1e-6)
+            } else { XCTAssertLessThanOrEqual(new.boneTail(tip).distance(to:old.boneTail(source)),0.5) }
+        }
+        var invalid = original
+        XCTAssertThrowsError(try CurveStudio.repairPlant(tipID:tip.id,referenceBoneID:root.id,first:12,last:24,tolerance:0.5,in:&invalid))
+        XCTAssertEqual(invalid,original)
+        invalid.bones[3].head.x += 900
+        let snapshot = invalid
+        XCTAssertThrowsError(try CurveStudio.repairPlant(tipID:tip.id,referenceBoneID:source.id,first:12,last:24,tolerance:0.5,in:&invalid))
+        XCTAssertEqual(invalid,snapshot)
+        let goal = "IK握持修正 HandA 跟随骨端 HandB 12到24帧 容差0.5"
+        let action = try XCTUnwrap(StudioPhrases.plan(goal)?.actions.first)
+        XCTAssertEqual(action.shape,"boneContact")
+        var agent = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        let args:[String:Any] = ["target":"HandA","reference":"HandB","first":12,"last":24,"tolerance_px":0.5]
+        let query = try StudioToolCall(id:"bone-contact",name:"inspect_bone_contact",arguments:args)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"outside_tolerance")
+        let contract = agent.read(try StudioToolCall(id:"bc-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try StudioToolCall(id:"bc-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":page]))
+            }
+        }
+        let raw = #"{"preset":"ik_plant_repair","shape":"boneContact","target":"HandA","switchTo":"HandB","from":12,"to":24,"value":0.5}"#
+        let request = try XCTUnwrap(agent.prepare(try StudioToolCall(id:"bc-write",name:"apply_edit",arguments:["action_json":raw])))
+        let receipt = agent.receive(PreparedPlan(request,project:agent.draft,at:0),requested:request)
+        XCTAssertEqual(receipt["ok"] as? Bool,true)
+        XCTAssertNotNil(receipt["verify_with_inspect_bone_contact"])
+        let finish = try StudioToolCall(id:"bc-finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        var wrong = args; wrong["reference"] = "ActorA"
+        _ = agent.read(try StudioToolCall(id:"bc-wrong",name:"inspect_bone_contact",arguments:wrong))
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["completed"] as? Bool,true)
+        XCTAssertNotNil(agent.sealed())
+    }
+
     func testMovingGripGroupThreeChainsAndExactReceipt() throws {
         var p = Project(name:"三手移动握持")
         p.fps = 24; p.duration = 2

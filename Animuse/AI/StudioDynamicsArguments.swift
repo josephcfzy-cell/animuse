@@ -128,7 +128,10 @@ extension StudioDynamics {
                       a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),
                       a.switchTo.isEmpty || StudioSuite.validName(a.switchTo) else { return nil }
                 c.from = a.from; c.to = a.to; c.value = a.value; c.switchTo = a.switchTo
-                if a.shape == "plantGroup" {
+                if a.shape == "boneContact" {
+                    guard Self.unique([a.target,a.switchTo]) else { return nil }
+                    c.shape = a.shape
+                } else if a.shape == "plantGroup" {
                     let names = [a.target]+a.text.components(separatedBy:",")
                     guard (2...4).contains(names.count),Self.unique(names),a.switchTo.isEmpty else { return nil }
                     c.shape = a.shape; c.text = a.text
