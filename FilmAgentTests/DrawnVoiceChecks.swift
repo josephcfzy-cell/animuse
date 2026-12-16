@@ -1,6 +1,105 @@
 import Foundation
 
 extension FilmAgentTests {
+    static func dialogueCoverageChecks() async throws {
+        typealias Fixture = ReverseShotFixture
+        typealias Story = FilmAgentStory
+        guard let brief = DirectorRequest.agentFilmBrief(Fixture.prompt) else { throw DirectionFailure("Agent route") }
+        check(Story.wantsShotReverseShot(brief) && !Story.wantsShotReverseShot("剧情成片：不用正反打，小兔挥手。") &&
+              !Story.wantsShotReverseShot("剧情成片：林舟说：“今天，对话正反打，不好吗？”"),
+              "only an unquoted by-clause camera control opts in")
+        func direct(_ brief:String,path:String = "",movie:String? = nil) async -> AppModel {
+            FilmFixture.reset(); MiMoOfflineProtocol.reset()
+            let vm = AppModel()
+            vm.plannerKind = .cloud
+            vm.cloudBaseURL = "https://example.invalid/reverse-shot"+path
+            if let movie { vm.outputFolder = URL(fileURLWithPath:movie,isDirectory:true) }
+            await vm.runConversationFilm(.init(brief:brief),protocolClass:FilmFixture.self)
+            return vm
+        }
+        let plain = brief.replacingOccurrences(of:Fixture.control,with:"")
+        let legacy = await direct(plain)
+        let export = ProcessInfo.processInfo.environment["ANIMUSE_REVERSE_SHOT_EXPORT"]
+        if let export, FileManager.default.fileExists(atPath:export),
+           !(try FileManager.default.contentsOfDirectory(atPath:export)).isEmpty {
+            throw DirectionFailure("正反打样片请选择一个空目录。")
+        }
+        let improved = await direct(brief,movie:export)
+        check(improved.commits == 1 && legacy.commits == 1 && FilmFixture.calls.count == 3 &&
+              (export == nil || improved.filmAgent.outputURL != nil && improved.filmAgent.failure == nil) &&
+              !FilmFixture.calls.contains(where:{ call in Fixture.lines.contains(where:call.contains) }) &&
+              !improved.filmAgent.steps.contains(where:{ $0.contains("调整为全景") }) &&
+              improved.filmAgent.steps.contains(where:{ $0.contains("镜 2、3、4") && $0.contains("正反打") }),
+              "actual film runner uses same three calls and the true speakers: \(improved.filmAgent.steps) \(improved.notes)")
+        let p = try ProjectFile.decode(JSONEncoder().encode(improved.project))
+        let clock = p.frameClock
+        let cuts = (try Story.VoicePlan.parse(brief)).paced(Fixture.board).cuts(8)
+        check(p == improved.project && p.markersList.map(\.name) == legacy.project.markersList.map(\.name) &&
+              p.markersList.map(\.time) == legacy.project.markersList.map(\.time) &&
+              p.markersList.map { Int($0.time*24 + 0.5) } == cuts.map(\.lowerBound),
+              "actual project reopening and frame spans are unchanged")
+        check(p.audioArrangement?.fileClips.count == 3 &&
+              legacy.filmAgent.steps.contains { $0.contains("镜 2、3、4 调整为全景") },
+              "legacy controls actually widen all three mistaken picks: \(legacy.filmAgent.steps)")
+        let eyes = try Fixture.board.cast.map { role in
+            guard let eye = p.layers.first(where:{ $0.name == role.name+" · 眼神" && $0.tags.contains("film-eyes") }) else {
+                throw DirectionFailure("missing exported eye ink")
+            }
+            return eye
+        }
+        func screen(_ pose:Pose,_ eye:Layer) throws -> Vec2 {
+            guard let m = pose.layerTransform[eye.id] else { throw DirectionFailure("missing eye matrix") }
+            return Vec2(960,540)+(m.apply(eye.bounds.center)-pose.camera.center)*pose.camera.zoom
+        }
+        let once = Pose(project:p,time:clock.seconds(cuts[1].lowerBound)).camera.zoom
+        check(once >= 1.8,"repeated wrong wides become matched lenses")
+        for (shot,range) in cuts.enumerated() {
+            for f in range {
+                let t = clock.seconds(f), pose = Pose(project:p,time:t)
+                let a = try screen(pose,eyes[0]), b = try screen(pose,eyes[1])
+                if [0,4].contains(shot) {
+                    check(a.x < 700 && b.x > 1240 && pose.camera.zoom == 1,"established left/right geography \(f)")
+                } else {
+                    let role = (shot-1)%2, own = role == 0 ? a : b
+                    check((role == 0 ? b.x >= 1920 : a.x <= 0) && abs(own.x-(role == 0 ? 646 : 1274)) <= 54 &&
+                          abs(own.y-398) <= 32 && pose.camera.zoom == once &&
+                          Pose(project:legacy.project,time:t).camera.zoom == 1,"native per-picture eyeline and audience orientation \(f)")
+                }
+                if f == range.upperBound-1 {
+                    let shutter = Pose(project:p,time:t+1/48)
+                    check(shutter.camera.center == pose.camera.center && shutter.camera.zoom == pose.camera.zoom,
+                          "lens does not blend into next cut during shutter sampling")
+                }
+            }
+        }
+        let interruption = brief.replacingOccurrences(of:"阿洛微笑着回答",with:"同框，阿洛微笑着回答")
+        let locked = await direct(interruption)
+        let misdrawn = await direct(brief,path:"-wrong-axis")
+        check([locked,misdrawn].allSatisfy { vm in vm.commits == 1 &&
+              vm.filmAgent.steps.contains { $0.contains("保留原分镜") } &&
+              vm.project.camera.zoom.value(at:clock.seconds(cuts[1].lowerBound)) == 1 },
+              "explicit common frame and incorrectly facing artwork are not re-staged or mirrored")
+        let mouths = try Dictionary(uniqueKeysWithValues:Fixture.board.cast.enumerated().map { i,role in
+            guard let layer = p.layers.first(where:{ $0.name == role.name+" · 口型" }) else {
+                throw DirectionFailure("missing saved mouth")
+            }
+            return (i,layer.id)
+        })
+        // The middle unclipped shot has no speech START but was already
+        // occupied by an earlier line. It cannot stand in for a silent wide.
+        let planned:[Story.VoicePlan.Slot] = [
+            .init(frames:0..<cuts[2].lowerBound,actor:nil,text:"overlap",acting:""),
+            .init(frames:cuts[2],actor:"阿洛",text:"reply",acting:""),
+            .init(frames:cuts[3],actor:"林舟",text:"follow-up",acting:"")
+        ]
+        var guarded = p
+        let covered = try Story.DialogueLens.apply(brief:brief,board:Fixture.board,cuts:cuts,
+            places:Array(repeating:Fixture.board.setting,count:cuts.count),actors:[1:1,2:0],
+            slots:planned,mouths:mouths,into:&guarded)
+        check(covered.isEmpty && guarded == p,"an earlier L-cut cannot be recast as a silent establishing shot")
+        print("PASS 5-shot rainy dialogue · 3 wrong speaker lenses turned into matching eyeline close-ups; opening geography and authored final wide preserved")
+    }
+
     static func drawnVoiceChecks() async throws {
         typealias Fixture = DrawnVoiceFixture
         typealias Plan = FilmAgentStory.VoicePlan

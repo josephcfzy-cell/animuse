@@ -507,6 +507,24 @@ extension AppModel {
                 if film.layers.contains(where:{ $0.tags.contains("film-mouth-expression") }) {
                     filmAgent.steps.append("表情已按镜头写入口型画稿 · 与对白开合分轨")
                 }
+                if !assets.previewOnly && FilmAgentStory.wantsShotReverseShot(brief) {
+                    var covered = [Int]()
+                    // An uploaded rig may be authored from a different side,
+                    // render mouth artwork with masks, or own a custom camera.
+                    // Do not infer its optical axis from layer names alone.
+                    if assets.actorIDs.isEmpty && !assets.hasBackdrop {
+                        let directed = try await worker.dialogueCoverage(film,brief:brief,board:board,cuts:board.cuts(seconds),
+                            places:locations,roles:roles,slots:slots,mouths:timedSpeakers)
+                        try check()
+                        film = directed.project
+                        covered = directed.shots
+                    }
+                    if covered.isEmpty {
+                        filmAgent.steps.append("保留原分镜 · 没有可安全套用正反打的双人对白段")
+                    } else {
+                        filmAgent.steps.append("双人正反打 · 镜 \(covered.map { String($0+1) }.joined(separator:"、")) · 对齐说话人和眼线")
+                    }
+                }
             }
             guard film.duration == Double(seconds), film.fps == 24, film.canvasWidth == 1920,
                   film.canvasHeight == 1080, film.layers.contains(where:\.isRenderable),
@@ -817,6 +835,15 @@ private actor FilmAgentWorker {
         }
         try media.prepare(p)
         return try media.sample(0)
+    }
+
+    func dialogueCoverage(_ project:Project, brief:String, board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                          roles:[Int:Int],slots:[FilmAgentStory.VoicePlan.Slot],mouths:[Int:UUID]) throws
+        -> (project:Project,shots:[Int]) {
+        var p = project
+        let shots = try FilmAgentStory.DialogueLens.apply(brief:brief,board:board,cuts:cuts,places:places,
+            actors:roles,slots:slots,mouths:mouths,into:&p)
+        return (p,shots)
     }
 
     func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], film: Project) throws

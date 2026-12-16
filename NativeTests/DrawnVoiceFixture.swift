@@ -113,3 +113,26 @@ enum DrawnVoiceFixture {
         return try! JSONSerialization.data(withJSONObject:json)
     }
 }
+
+enum ReverseShotFixture {
+    static let lines = ["Who left that key?","The gatekeeper.","Can we meet her?"]
+    static let control = "对话正反打，"
+    static let prompt = "Agent：剧情成片：8秒，\(control)对白不跨镜，【雨夜街道】林舟和阿洛站在路灯下。" +
+        "林舟担心地问：“\(lines[0])”阿洛微笑着回答：“\(lines[1])”林舟惊喜地问：“\(lines[2])”" +
+        "固定机位，两人一起挥手。"
+    static let board = DirectorBoard(title:"雨里的一把钥匙",setting:"雨夜街道",cast:DrawnVoiceFixture.board.cast,shots:[
+        .init(beat:"路灯下，两人见面",lens:"主角",moves:["静候","静候"],end:[19,84],weight:2),
+        // The draft points at the listener every time. An audio-only repair
+        // would have to widen three times and lose the exchange's geometry.
+        .init(beat:"担心地握紧钥匙",lens:"对手",moves:["表情","静候"],end:[19,84],weight:4),
+        .init(beat:"店主给出的答案",lens:"主角",moves:["静候","表情"],end:[19,84],weight:4),
+        .init(beat:"眼睛一亮",lens:"对手",moves:["表情","静候"],end:[19,84],weight:4),
+        .init(beat:"固定机位，两人挥手告别",lens:"全景",moves:["挥手","挥手"],end:[19,84],weight:2)
+    ])
+
+    static func reply(_ body:String,wrongAxis:Bool) -> String {
+        let data = body.contains("pieces") ? DrawnVoiceFixture.drawing(left:!wrongAxis && body.contains("facing left"))
+            : try! JSONEncoder().encode(board)
+        return String(decoding:data,as:UTF8.self)
+    }
+}

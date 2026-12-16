@@ -51,6 +51,14 @@ Agent 的 inspect_layer_pose 读回实际图层矩阵、轴心、父级变换及
 - 岬角与晚霞、灯塔光束、潮汐碎光、鸥群、归船、栈桥和近景海草是七个可编辑矢量图层，灯光、船、鸟和水面各有自己的时间轴。切近景不会重建布景，也不会令船突然回到出发位置。切去森林再回来仍按成片时间继续走。
 - 这是灯塔湾专用的二维布景，不会替任意场地换皮、自动跟随对白设计灯光，也不是三维视差或新角色生成模型。
 
+## 双人对白正反打
+
+> Agent：剧情成片：8秒，对话正反打，对白不跨镜，【雨夜街道】林舟和阿洛站在路灯下。林舟担心地问：“谁留下了钥匙？”阿洛微笑着回答：“看门的人。”林舟惊喜地问：“能见见她吗？”固定机位，两人一起挥手。
+
+「对话正反打」让已有的静默开场镜交代两人方位，再让同场连续交替的台词切到实际说话者。不依赖云端分镜写对了景别。两组相机用匹配焦距、眼睛高度和朝向留白，没有重新安排演员站位、增加镜头或跨越剪辑线；相机关键帧仍可编辑。
+
+原文要求固定机位、横移、共用画框等的镜头保留，运动戏、换场与不相向的角色不会强制套用。需要两份兼容的有明确眼神位置的侧面原画，不能从上传图片猜面部方向。对话仍本机合成。仅在完整制作时应用；不附加新的模型请求。
+
 ## 交付校验
 
 自动成片会解码最终 1080p MP4 的每一帧，确认 24 fps 的显示时间戳完整、唯一并在时间网格上；有声成片另检查唯一音轨、48 kHz 双声道及片长。每帧缩成 64×36 RGBA，仅保留近黑、近白、近透明和近单色分类，不积攒原尺寸帧。镜头内部被正常画面夹住的近单色段标出实际首尾帧，能发现落在抽样点之间的单帧闪黑。镜头首尾的淡入淡出不按内部闪帧处理。全镜近静止仍通过每镜最多五个抽样作提示。另把每帧压成 16×9 色块签名，在同一镜头里找被明显变化夹住、至少六帧的近静止段；以该段首帧和相邻帧同时比对，避免把缓慢平移误判成冻结。镜头首尾和跨切点停顿不按此项报警。报告供人工复核，不自动判失败或修改成片，也不等同于导演或美术验收。主机通过 FFmpeg 解码最终 MP4；原生解码路径需在 iPhone 上验收。
@@ -62,6 +70,7 @@ ANIMUSE_PERFORMANCE_EXPORT="$PWD/after-rain" bash FilmAgentTests/run.sh
 ANIMUSE_DIALOGUE_PERFORMANCE_EXPORT="$PWD/dialogue-acting" bash FilmAgentTests/run.sh
 ANIMUSE_DRAWN_DIALOGUE_EXPORT="$PWD/drawn-acting" bash FilmAgentTests/run.sh
 ANIMUSE_CINEMA_HARBOR=1 ANIMUSE_DRAWN_DIALOGUE_EXPORT="$PWD/cinema-harbor" bash FilmAgentTests/run.sh
+ANIMUSE_REVERSE_SHOT_EXPORT="$PWD/rainy-reverse-shot" bash FilmAgentTests/run.sh
 python3 FilmAgentTests/check-drawn-dialogue.py "$PWD/cinema-harbor" --harbor
 bash StudioChatTests/run.sh
 bash FilmMasterTests/run.sh
@@ -71,5 +80,7 @@ bash LocalRigTests/run.sh
 `check-drawn-dialogue.py` 用带 libflite 的 FFmpeg 验证《归航》的 12 秒英文对白版。分镜和两份原创角色图形来自拦截模型协议的固定输入，测试语音由两种本机 Flite 音色生成。校验从重开的工程包独立读取四条干声，逐帧核对口型选择和实际曲线，并解码 MP4 核对眼、眉、嘴、原始表情对照及混音。没有接通真实云端服务。Apple 端另有 `testDrawnDialogueRestoresInkAndExpressiveCels`，使用系统英文语音。
 
 `--harbor` 还会核对最终视频所用的逐帧矢量变换和光束明暗，消去相机缩放和平移，验证五处切镜不改变归船的运动时钟，并在实际解码画面检查船灯。Apple 端有 `testCinematicHarborReturnsToTheSameEditableSet`。
+
+`check-reverse-shot.py` 从重开的《雨里的一把钥匙》工程读取五镜与三条干声，对照解码视频中的眼睛位置、同焦距连贯性、口型和混音。测试故意把分镜的三次特写都设为听话者；未启用正反打时只会回退到全景，启用后可在原切点改为正确说话者。使用拦截原画和本机 Flite，Apple 验收见 `testShotReverseShotUsesNamedSpeakerAndEstablishesAxis`。
 
 请使用新目录。check-dialogue-performance.py 独立从工程包里读取四条测试干声，逐帧核对两个口型选择和 SVG 轮廓，并在解码后的特写画面检查嘴部。测试干声用不同频率和静音区间，不是人声、系统语音或小米 TTS。Apple 端需单独运行 testExpressiveParagraphThroughSendChat。check-performance.py 检查工程包、表情和相机轨、切点、视频解码和每镜音频。主机用 Swift、SVG 与 FFmpeg 验证。测试使用模拟服务，未验证真实模型、Apple 原生渲染或设备内存上限。画面质量仍需检查角色接触、口型、遮挡和连续性。完整对照进度见[核验记录](MOHO-GAP-TRACKER.md)。

@@ -616,10 +616,174 @@ enum FilmAgentStory {
 
     /// Opt in only on a separate, unquoted control phrase. This cannot
     /// replace user-supplied scenery or be enabled by a provider response.
-    static func cinematicSet(_ brief:String) -> Bool {
+    private static func storyControl(_ labels:Set<String>,in brief:String) -> Bool {
         guard let body = storyBody(routingBrief(brief)) else { return false }
         return body.components(separatedBy:CharacterSet(charactersIn:"，,。；;！？!?\n"))
-            .contains { ["电影布景","电影级布景","影视级布景"].contains($0.trimmingCharacters(in:.whitespacesAndNewlines)) }
+            .contains { labels.contains($0.trimmingCharacters(in:.whitespacesAndNewlines)) }
+    }
+
+    static func cinematicSet(_ brief:String) -> Bool {
+        storyControl(["电影布景","电影级布景","影视级布景"],in:brief)
+    }
+
+    static func wantsShotReverseShot(_ brief:String) -> Bool {
+        storyControl(["对话正反打","正反打"],in:brief)
+    }
+
+    struct DialogueLens {
+        private struct Profile {
+            let root:Layer, face:Layer, eye:Layer
+            let facing:Double
+
+            init?(mouth id:UUID,in p:Project) {
+                guard let mouth = p.layer(id), mouth.kind == .switchLayer, mouth.tags.contains("mouth"),
+                      let parent = mouth.parentID, let face = p.layer(parent), face.kind == .group,
+                      let ancestor = face.parentID, let root = p.layer(ancestor), root.parentID == nil else { return nil }
+                let eyes = face.childIDs.compactMap { p.layer($0) }.filter { $0.tags.contains("film-eyes") }
+                guard eyes.count == 1, let eye = eyes.first, eye.parentID == parent,
+                      !eye.bounds.isEmpty, !mouth.bounds.isEmpty, !face.bounds.isEmpty,
+                      eye.bounds.maxY < mouth.bounds.minY else { return nil }
+                let iris = eye.bounds.center.x-face.pivot.x
+                let lips = mouth.bounds.center.x-face.pivot.x
+                let margin = face.bounds.width*0.12
+                // The verified head group must have one visible eye and both
+                // landmarks on one side of its original rig pivot. No flip,
+                // generation or guess on a mouth-only, frontal or foreign rig.
+                guard abs(iris) >= margin, abs(lips) >= margin, iris*lips > 0 else { return nil }
+                self.root = root; self.face = face; self.eye = eye
+                self.facing = iris > 0 ? 1 : -1
+            }
+
+            func sample(_ pose:Pose) -> Sample? {
+                guard let m = pose.layerTransform[face.id], let e = pose.layerTransform[eye.id],
+                      pose.isVisible(eye), let rootMatrix = pose.layerTransform[root.id] else { return nil }
+                let b = face.bounds
+                let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                let position = rootMatrix.apply(root.pivot).x
+                return Sample(eye:e.apply(eye.bounds.center),head:Rect.bounding(points:corners.map { m.apply($0) }),
+                              rootX:position,facing:m.a*facing)
+            }
+        }
+        private struct Sample {
+            let eye:Vec2, head:Rect, rootX:Double, facing:Double
+        }
+        private struct Lens {
+            let x:Double, y:Double, z:Double
+            func xOf(_ x:Double)->Double { 960+(x-self.x)*z }
+            func yOf(_ y:Double)->Double { 540+(y-self.y)*z }
+            func holds(_ box:Rect,margin:Double)->Bool {
+                xOf(box.minX) >= margin && xOf(box.maxX) <= 1920-margin &&
+                yOf(box.minY) >= margin && yOf(box.maxY) <= 1080-margin
+            }
+        }
+
+        /// Work once on real generated flat-stage poses. Only a run of
+        /// alternating single speakers with an adjacent establishing beat
+        /// in the same set qualifies. No new beats, switches, poses or media.
+        static func apply(brief:String,board:DirectorBoard,cuts:[Range<Int>],places:[String],
+                          actors:[Int:Int],slots:[VoicePlan.Slot],mouths:[Int:UUID],into p:inout Project) throws -> [Int] {
+            guard wantsShotReverseShot(brief), let body = storyBody(brief), board.cast.count == 2,
+                  cuts.count == places.count, cuts.count == board.shots.count,
+                  p.canvasWidth == 1920, p.canvasHeight == 1080, p.frameRate == 24,
+                  p.camera.useTrackCenter, p.camera.multiplane == nil,
+                  p.camera.subjectCues == nil, p.camera.smartChannels == nil,
+                  let l = mouths[0].flatMap({ Profile(mouth:$0,in:p) }),
+                  let r = mouths[1].flatMap({ Profile(mouth:$0,in:p) }), l.root.id != r.root.id else { return [] }
+            let beats = storyBeats(body), profiles = [l,r]
+            guard beats.count == cuts.count, beats.count >= 3 else { return [] }
+            let protected = ["固定机位","锁定机位","定镜","横移","摇镜","推近","拉远","全景","同框","双人","越轴","俯视","仰视","大特写"]
+            let staticMoves:Set<String> = ["静候","表情","点头","摇头","回望","挥手"]
+            func locked(_ i:Int) -> Bool { protected.contains(where:beats[i].contains) }
+            var speakers = [Int:Int](), starts = Set<Int>(), occupied = Set<Int>()
+            for (i,slot) in slots.enumerated() {
+                // An earlier line can continue across an editorial cut.
+                // Its range still rules out a silent establishing shot.
+                occupied.formUnion(cuts.indices.filter { cuts[$0].overlaps(slot.frames) })
+                guard let k = cuts.firstIndex(where:{ $0.lowerBound == slot.frames.lowerBound }) else { continue }
+                if starts.insert(k).inserted, let role = actors[i] { speakers[k] = role }
+                else { speakers[k] = nil }
+            }
+            func eligible(_ i:Int) -> Bool {
+                guard let role = speakers[i], !locked(i), board.shots[i].prop == nil,
+                      board.shots[i].moves.count == 2, [0,1].contains(role) else { return false }
+                let moves = board.shots[i].moves
+                return moves.allSatisfy(staticMoves.contains) && ["静候","表情"].contains(moves[1-role])
+            }
+            var replacements = [Int:Lens](), coverage = [Int]()
+            var i = 1
+            while i+1 < cuts.count {
+                try Task.checkCancellation()
+                let first = i, open = i-1
+                guard !occupied.contains(open), places[open] == places[i],
+                      eligible(i), eligible(i+1), places[i] == places[i+1],
+                      speakers[i] != speakers[i+1] else { i += 1; continue }
+                i += 2
+                while i < cuts.count, places[i] == places[first], eligible(i), speakers[i] != speakers[i-1] { i += 1 }
+                let run = first..<i, wide = Lens(x:960,y:540,z:1)
+                var observations = [Int:[[Sample]]]()
+                var safe = true
+                for k in open..<i {
+                    var rows = [[Sample]]()
+                    for f in cuts[k] {
+                        try Task.checkCancellation()
+                        let pose = Pose(project:p,time:p.frameClock.seconds(f))
+                        guard let a = profiles[0].sample(pose), let b = profiles[1].sample(pose),
+                              a.facing > 0.30, b.facing < -0.30, a.rootX+120 < b.rootX else { safe = false; break }
+                        if k == open {
+                            let c = pose.camera
+                            let lens = locked(k) ? Lens(x:c.center.x,y:c.center.y,z:c.zoom) : wide
+                            guard lens.holds(a.head,margin:32),lens.holds(b.head,margin:32),
+                                  lens.xOf(a.eye.x) + 120 < lens.xOf(b.eye.x) else { safe = false; break }
+                        } else { rows.append([a,b]) }
+                    }
+                    if !safe { break }
+                    observations[k] = rows
+                }
+                guard safe else { continue }
+                // Both directions must fit the same focal length. Keep each
+                // camera locked within its beat so a nod does not drag it.
+                for zoomStep in stride(from:48,through:36,by:-1) {
+                    let z = Double(zoomStep)/20
+                    var lenses = [Int:Lens]()
+                    for k in run {
+                        guard let role = speakers[k], let rows = observations[k], let first = rows.first,
+                              let last = rows.last else { break }
+                        let aim = (first[role].eye+last[role].eye)*0.5
+                        let x = role == 0 ? 646.0 : 1274.0
+                        let y = 398.0
+                        let lens = Lens(x:aim.x+(960-x)/z,y:aim.y+(540-y)/z,z:z)
+                        guard lens.x >= 960/z, lens.x <= 1920-960/z, lens.y >= 540/z, lens.y <= 1080-540/z,
+                              rows.allSatisfy({ row in
+                                  let own = row[role], other = row[1-role].head
+                                  return abs(lens.xOf(own.eye.x)-x) <= 54 && abs(lens.yOf(own.eye.y)-y) <= 32 &&
+                                      lens.holds(own.head,margin:52) &&
+                                      (role == 0 ? lens.xOf(other.minX) >= 1920 : lens.xOf(other.maxX) <= 0)
+                              }) else { break }
+                        lenses[k] = lens
+                    }
+                    guard lenses.count == run.count else { continue }
+                    if !locked(open) { replacements[open] = wide }
+                    replacements.merge(lenses) { saved,_ in saved }
+                    coverage.append(contentsOf:run)
+                    break
+                }
+            }
+            guard !replacements.isEmpty else { return [] }
+            func replace(_ track:inout Track, value: (Lens)->Double) {
+                let ranges = replacements.keys.sorted()
+                for k in ranges {
+                    let cut = cuts[k], stamp = p.frameClock.seconds
+                    track.keys.removeAll { stamp(cut.lowerBound) <= $0.time && $0.time <= stamp(cut.upperBound-1) }
+                    let v = value(replacements[k]!)
+                    track.setKey(time:stamp(cut.lowerBound),value:v,easing:.segmentStep)
+                    track.setKey(time:stamp(cut.upperBound-1),value:v,easing:.segmentStep)
+                }
+            }
+            var camera = p.camera
+            replace(&camera.x,value:{ $0.x }); replace(&camera.y,value:{ $0.y }); replace(&camera.zoom,value:{ $0.z })
+            p.camera = camera
+            return coverage
+        }
     }
 
     /// A fallback director for local actors. Track actor positions across

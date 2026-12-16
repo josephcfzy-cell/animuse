@@ -98,3 +98,7 @@ if [[ -n "${ANIMUSE_DRAWN_DIALOGUE_EXPORT:-}" ]]; then
     python3 -B FilmAgentTests/check-drawn-dialogue.py "$ANIMUSE_DRAWN_DIALOGUE_EXPORT"
   fi
 fi
+
+if [[ -n "${ANIMUSE_REVERSE_SHOT_EXPORT:-}" ]]; then
+  python3 -B FilmAgentTests/check-reverse-shot.py "$ANIMUSE_REVERSE_SHOT_EXPORT"
+fi

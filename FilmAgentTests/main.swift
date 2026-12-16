@@ -59,6 +59,8 @@ final class FilmFixture: URLProtocol {
         let content: String
         if url.path.contains("drawn-acting") {
             content = DrawnVoiceFixture.reply(body)
+        } else if url.path.contains("reverse-shot") {
+            content = ReverseShotFixture.reply(body,wrongAxis:url.path.contains("wrong-axis"))
         } else {
             content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : (scripted ?? board))
         }
@@ -290,6 +292,11 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        try await dialogueCoverageChecks()
+        if ProcessInfo.processInfo.environment["ANIMUSE_DIALOGUE_COVERAGE_ONLY"] == "1" {
+            print("PASS Dialogue coverage: \(checks) assertions")
+            return
+        }
         try await drawnVoiceChecks()
         try await dialoguePerformanceChecks()
         try await propContinuityChecks()

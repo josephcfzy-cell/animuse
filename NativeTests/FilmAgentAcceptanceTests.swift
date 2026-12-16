@@ -325,7 +325,8 @@ private final class DrawnDialogueProtocol: URLProtocol, @unchecked Sendable {
             self.client?.urlProtocol(self,didFailWithError:URLError(.unsupportedURL))
             return
         }
-        let content = n == 1 ? try! JSONEncoder().encode(DrawnVoiceFixture.board) :
+        let board = url.path.contains("reverse-shot") ? ReverseShotFixture.board : DrawnVoiceFixture.board
+        let content = n == 1 ? try! JSONEncoder().encode(board) :
             DrawnVoiceFixture.drawing(left:n == 3)
         let bytes = try! JSONSerialization.data(withJSONObject:[
             "content":[["type":"text","text":String(decoding:content,as:UTF8.self)]]])
@@ -372,6 +373,59 @@ private final class InterruptedArtworkProtocol: URLProtocol, @unchecked Sendable
 }
 
 extension FilmAgentAcceptanceTests {
+    @MainActor
+    func testShotReverseShotUsesNamedSpeakerAndEstablishesAxis() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"en-US") == nil, "Install an offline English system voice")
+        let original = try XCTUnwrap(vm.docID)
+        defer {
+            vm.pause()
+            if let result = vm.docID, result != original {
+                vm.openDocument(id:original)
+                if vm.docID == original { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL = "https://example.invalid/reverse-shot"
+        vm.cloudAPIKey = "local-fixture"
+        vm.cloudModel = "glm-5.4"
+        DrawnDialogueProtocol.reset()
+        let brief = try XCTUnwrap(DirectorRequest.agentFilmBrief(ReverseShotFixture.prompt))
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:DrawnDialogueProtocol.self)
+        vm.pause()
+        XCTAssertEqual(DrawnDialogueProtocol.calls,3)
+        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
+        XCTAssertTrue(vm.filmAgent.steps.contains { $0.contains("镜 2、3、4") && $0.contains("正反打") })
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(id,original)
+        let p = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(p,vm.project)
+        let cuts = p.markersList.map(\.time)+[p.duration]
+        guard cuts.count == 6 else { return XCTFail("Expected five editable shots") }
+        XCTAssertEqual(p.camera.zoom.value(at:cuts[0]),1)
+        XCTAssertEqual(p.camera.zoom.value(at:cuts[4]),1)
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let video = AVAssetImageGenerator(asset:movie)
+        video.requestedTimeToleranceBefore = .zero
+        video.requestedTimeToleranceAfter = .zero
+        for k in 1...3 {
+            let t = cuts[k]+3/24
+            let pose = Pose(project:p,time:t)
+            let name = ReverseShotFixture.board.cast[(k-1)%2].name
+            let eye = try XCTUnwrap(p.layers.first { $0.name == name+" · 眼神" })
+            let point = try XCTUnwrap(pose.layerTransform[eye.id]).apply(eye.bounds.center)
+            let xy = Vec2(960,540)+(point-pose.camera.center)*pose.camera.zoom
+            XCTAssertGreaterThanOrEqual(pose.camera.zoom,1.8)
+            XCTAssertEqual(xy.x,k == 2 ? 1274 : 646,accuracy:54)
+            XCTAssertEqual(xy.y,398,accuracy:32)
+            let image = try await video.image(at:CMTime(seconds:t,preferredTimescale:24)).image
+            XCTAssertEqual(image.width,1920)
+            XCTAssertEqual(image.height,1080)
+        }
+    }
+
     @MainActor
     func testDrawnDialogueRestoresInkAndExpressiveCels() async throws {
         let vm = AppModel()

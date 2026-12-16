@@ -215,12 +215,15 @@ final class AppModel {
     }
     func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
     nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double) async throws -> [Float] {
-        if let role = DrawnVoiceFixture.lines.firstIndex(of:line) {
-            if let path = ProcessInfo.processInfo.environment["ANIMUSE_DRAWN_DIALOGUE_EXPORT"], !path.isEmpty {
+        let fixtures = [(DrawnVoiceFixture.lines,"ANIMUSE_DRAWN_DIALOGUE_EXPORT"),
+                        (ReverseShotFixture.lines,"ANIMUSE_REVERSE_SHOT_EXPORT")]
+        for (lines, option) in fixtures {
+            guard let role = lines.firstIndex(of:line) else { continue }
+            if let path = ProcessInfo.processInfo.environment[option], !path.isEmpty {
                 // Fixed, allowlisted test lines only, not user-controlled filter syntax.
                 let voice = role.isMultiple(of:2) ? "rms" : "slt"
                 let pcm = try FilmAgentMedia.command(["ffmpeg","-v","error","-threads","1","-f","lavfi","-i",
-                    "flite=text="+DrawnVoiceFixture.lines[role]+":voice="+voice,"-ac","1","-ar","48000","-f","s16le","-"])
+                    "flite=text="+lines[role]+":voice="+voice,"-ac","1","-ar","48000","-f","s16le","-"])
                 return pcm.withUnsafeBytes { $0.bindMemory(to:Int16.self).map { Float(Int16(littleEndian:$0))/32768 } }
             }
             // Core coverage must also work on hosts without libflite.
