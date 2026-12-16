@@ -700,7 +700,7 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
-        schema("inspect_gait_candidates","Read-only candidate gait phases from two named bone tails over 2..121 consecutive project frames. Explicit floor_y, floor_tolerance_px, max_speed_px_s, min_run_frames (2..30), drift_tolerance_px. Code strings per frame: foot P planted candidate, A above floor, M moving near floor, B below floor, U uncertain, ? missing; phase L/R/D/F left/right/double/flight candidate, U uncertain, ? missing. Never infer a physical contact, floor or approved edit.",
+        schema("inspect_gait_candidates","Read-only candidate gait phases from two named bone tails over 2..121 consecutive project frames. Explicit floor_y, floor_tolerance_px, max_speed_px_s, min_run_frames (2..30), drift_tolerance_px. Code strings per frame: foot P planted candidate, A above floor, M moving near floor, B below floor, U uncertain, ? missing; phase L/R/D/F left/right/double/flight candidate, U uncertain, ? missing. Start masks mark each candidate's first frame with 1 even across adjacent P runs; fast-edge end frames identify observed rapid near-floor movement. Never infer a physical contact, floor or approved edit.",
                ["left":["type":"string"],"right":["type":"string"],"first":["type":"integer"],"last":["type":"integer"],
                 "floor_y":["type":"number"],"floor_tolerance_px":["type":"number"],"max_speed_px_s":["type":"number"],
                 "min_run_frames":["type":"integer"],"drift_tolerance_px":["type":"number"]]),
@@ -2586,7 +2586,10 @@ enum AnimationAgent {
                 var output:Object = ["ok":true,"left_id":l.id.uuidString,"right_id":r.id.uuidString,"first":first,"last":last,
                     "floor_y":floor,"floor_tolerance_px":floorTol,"max_speed_px_s":speed,"min_run_frames":run,"drift_tolerance_px":drift,
                     "left_codes":report.left.states.map(\.rawValue).joined(),"right_codes":report.right.states.map(\.rawValue).joined(),
-                    "phase_codes":report.phases.joined(),"left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
+                    "phase_codes":report.phases.joined(),
+                    "left_start_mask":report.left.startMask(first:first),"right_start_mask":report.right.startMask(first:first),
+                    "left_fast_edge_count":report.left.fastEdges,"right_fast_edge_count":report.right.fastEdges,
+                    "left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
                     "double_support_count":report.doubleSupport,"flight_count":report.flight,"uncertain_count":report.uncertain,
                     "missing_count":report.missing,"left_candidate_count":report.left.candidates.count,
                     "right_candidate_count":report.right.candidates.count,"left_drift_count":report.left.driftFrames,
@@ -2595,6 +2598,8 @@ enum AnimationAgent {
                     "pixel_verified":false,"physical_contact_verified":false]
                 output["left_first_drift_frame"] = report.left.firstDrift
                 output["right_first_drift_frame"] = report.right.firstDrift
+                output["left_first_fast_edge_end"] = report.left.firstFastEdgeEnd
+                output["right_first_fast_edge_end"] = report.right.firstFastEdgeEnd
                 return output
             case "inspect_support_balance":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {

@@ -979,6 +979,14 @@ enum CurveStudio {
         let driftFrames:Int
         let firstDrift:Int?
         let maxDrift:Double
+        let fastEdges:Int
+        let firstFastEdgeEnd:Int?
+        /// Preserve distinct adjacent candidates: P alone cannot encode a
+        /// fast jump between two otherwise stationary runs.
+        func startMask(first:Int) -> String {
+            let starts = Set(candidates.map(\.lowerBound))
+            return states.indices.map { starts.contains(first+$0) ? "1" : "0" }.joined()
+        }
     }
 
     struct GaitReport {
@@ -1020,6 +1028,7 @@ enum CurveStudio {
         // Stable edges join two valid near-floor points with bounded speed.
         // Split at every missing sample, fast edge or off-floor observation.
         var edges = Array(repeating:false,count:samples.count-1)
+        var fastEdges = 0,firstFastEdgeEnd:Int?
         for i in edges.indices {
             guard states[i] == .uncertain,states[i+1] == .uncertain,
                   let a = positions[i],let b = positions[i+1] else { continue }
@@ -1028,6 +1037,10 @@ enum CurveStudio {
             let speed = a.distance(to:b)/dt
             guard speed.isFinite else { throw Problem.range }
             edges[i] = speed <= maxSpeed
+            if !edges[i] {
+                fastEdges += 1
+                if firstFastEdgeEnd == nil { firstFastEdgeEnd = first+i+1 }
+            }
         }
         var candidates = [ClosedRange<Int>](),driftFrames = 0
         var firstDrift:Int?,maxDrift = 0.0
@@ -1060,7 +1073,8 @@ enum CurveStudio {
             }
             i = end+1
         }
-        return FootGait(states:states,candidates:candidates,driftFrames:driftFrames,firstDrift:firstDrift,maxDrift:maxDrift)
+        return FootGait(states:states,candidates:candidates,driftFrames:driftFrames,firstDrift:firstDrift,maxDrift:maxDrift,
+                        fastEdges:fastEdges,firstFastEdgeEnd:firstFastEdgeEnd)
     }
 
     static func gaitAnalysis(left:UUID,right:UUID,first:Int,last:Int,floorY:Double,floorTolerance:Double,

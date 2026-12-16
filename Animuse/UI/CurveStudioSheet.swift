@@ -523,6 +523,7 @@ struct CurveStudioSheet: View {
                             +"\n左/右/双支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧"
                             +"\n腾空候选 \(report.flight) · 不确定 \(report.uncertain) · 缺失 \(report.missing) 帧"
                             +"\n累计漂移超差 左 \(report.left.driftFrames) / 右 \(report.right.driftFrames) 帧"
+                            +"\n近地快速位移 左 \(report.left.fastEdges) / 右 \(report.right.fastEdges) 个帧间隔"
                             +"\n仅为几何候选；修正需另行确认。"
                     }
                 }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)

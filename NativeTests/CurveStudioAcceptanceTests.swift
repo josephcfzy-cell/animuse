@@ -499,7 +499,7 @@ final class CurveStudioAcceptanceTests: XCTestCase {
     }
 
     func testGaitCandidatesSplitAtMotionAndMissing() throws {
-        let clock = FrameClock(numerator:24,denominator:1)
+        let clock = try FrameClock(numerator:24,denominator:1)
         let positions:[Vec2?] = [Vec2(0,100),Vec2(0,100),Vec2(0,100),Vec2(6,100),Vec2(12,100),
             nil,Vec2(20,100),Vec2(20,100),Vec2(20,100),Vec2(20,94),Vec2(20,106)]
         let samples = positions.enumerated().map { CurveStudio.MotionSample(frame:10+$0.offset,position:$0.element) }
@@ -507,6 +507,18 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(r.candidates,[10...12,16...18])
         XCTAssertEqual(r.states.map(\.rawValue).joined(),"PPPMM?PPPAB")
         XCTAssertEqual(r.driftFrames,0)
+        XCTAssertEqual(r.fastEdges,2)
+        XCTAssertEqual(r.firstFastEdgeEnd,13)
+        XCTAssertEqual(r.startMask(first:10),"10000010000")
+        let jump = [0.0,0,0,50,50,50].enumerated().map {
+            CurveStudio.MotionSample(frame:$0.offset,position:Vec2($0.element,100))
+        }
+        let split = try CurveStudio.gaitFoot(jump,clock:clock,floorY:100,floorTolerance:1,maxSpeed:12,minRun:3,driftTolerance:2)
+        XCTAssertEqual(split.states.map(\.rawValue).joined(),"PPPPPP")
+        XCTAssertEqual(split.candidates,[0...2,3...5])
+        XCTAssertEqual(split.startMask(first:0),"100100")
+        XCTAssertEqual(split.fastEdges,1)
+        XCTAssertEqual(split.firstFastEdgeEnd,3)
         let creeping = (0...8).map { CurveStudio.MotionSample(frame:$0,position:Vec2(Double($0)*0.4,100)) }
         let d = try CurveStudio.gaitFoot(creeping,clock:clock,floorY:100,floorTolerance:1,maxSpeed:12,minRun:3,driftTolerance:2)
         XCTAssertEqual(d.candidates,[0...8])
@@ -535,6 +547,8 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         let receipt = stage.read(try StudioToolCall(id:"gait",name:"inspect_gait_candidates",arguments:query))
         XCTAssertEqual(receipt["ok"] as? Bool,true)
         XCTAssertEqual(receipt["phase_codes"] as? String,String(repeating:"L",count:25))
+        XCTAssertEqual(receipt["left_start_mask"] as? String,"1"+String(repeating:"0",count:24))
+        XCTAssertEqual(receipt["right_start_mask"] as? String,String(repeating:"0",count:25))
         XCTAssertEqual(receipt["physical_contact_verified"] as? Bool,false)
         XCTAssertEqual(stage.draft,p)
         XCTAssertTrue(stage.plan.actions.isEmpty)
