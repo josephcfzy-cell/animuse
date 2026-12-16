@@ -787,6 +787,7 @@ enum AnimationAgent {
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
+    For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
     Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
     Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
@@ -1021,6 +1022,24 @@ enum AnimationAgent {
                   exact.actions.count == 1, exact.actions.first?.preset == StudioDynamics.rigid.rawValue
             else { return nil }
             return exact
+        }
+
+        private var claimsPlantRepair:Bool { goal.hasPrefix("IK锁地修正") }
+        private var literalPlantRepair:PlanSpec? {
+            guard claimsPlantRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+                  exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.plant.rawValue else { return nil }
+            return exact
+        }
+
+        private func matchesPlantInspection(_ call:StudioToolCall,output:Object) -> Bool {
+            guard call.name == "inspect_planted_contact",let action = literalPlantRepair?.actions.first,
+                  let bone = StudioActions.exactBone(action.target,in:draft),
+                  output["bone_id"] as? String == bone.id.uuidString,
+                  output["kind"] as? String == "boneTail",
+                  output["first"] as? Int == Int(action.from),output["last"] as? Int == Int(action.to),
+                  output["tolerance_px"] as? Double == action.value,
+                  output["missing_count"] as? Int == 0 else { return false }
+            return true
         }
 
         private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") }
@@ -1346,6 +1365,13 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if matchesPlantInspection(call,output:output) {
+                    if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
+                        offered.insert("plant-before")
+                    } else if plan.actions == literalPlantRepair?.actions,output["status"] as? String == "within_tolerance" {
+                        offered.insert("plant-after")
+                    }
+                }
                 if plan.actions.isEmpty, matchesRingInspection(call) { offered.insert("exact-welded-bucket") }
                 if call.name == "inspect_action_source", let step = output["step"] as? Int {
                     let tag = output["after_edit"] as? Bool == true ? "source-checked:" : "source-before:"
@@ -1465,7 +1491,8 @@ enum AnimationAgent {
                     let address = VisibilityKeyCheck(layer:id,time:time)
                     if visibilityKeys[address]?.matches(row,time) == true { unreadVisibility.remove(address) }
                 }
-                checkedAfterEdit = (plan.actions.isEmpty || literalSources == nil ||
+                checkedAfterEdit = (plan.actions.isEmpty || !claimsPlantRepair || offered.contains("plant-after")) &&
+                    (plan.actions.isEmpty || literalSources == nil ||
                     offered.contains("source-checked:\(plan.actions.count)")) &&
                     (plan.actions.isEmpty || literalLatePlacements == nil || offered.contains("placement-checked:\(plan.actions.count)")) &&
                     unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty && unreadVisibility.isEmpty &&
@@ -3194,6 +3221,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsPlantRepair || (literalPlantRepair?.actions == plan.actions && offered.contains("plant-after")) else {
+                        return error("Complete and inspect the exact planted contact repair before finishing.")
+                    }
                     guard !claimsCurveSnap || literalCurveSnap?.actions == plan.actions else {
                         return error("Complete the exact requested frame quantization before finishing.")
                     }
@@ -3355,7 +3385,12 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if claimsCurveSnap || parsed.actions[0].shape == "snapFrames" {
+            if claimsPlantRepair || id == StudioDynamics.plant.rawValue {
+                guard plan.actions.isEmpty,let exact = literalPlantRepair,exact.actions == parsed.actions,
+                      offered.contains("plant-before"),
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
+                checked = parsed
+            } else if claimsCurveSnap || parsed.actions[0].shape == "snapFrames" {
                 guard plan.actions.isEmpty,let exact = literalCurveSnap,exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
                 else { return nil }
@@ -3701,6 +3736,10 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if id == StudioDynamics.plant.rawValue {
+                receipt["verify_with_inspect_planted_contact"] = ["target":action.target,"kind":"boneTail",
+                    "first":Int(action.from),"last":Int(action.to),"tolerance_px":action.value] as Object
+            }
             if let literal = literalMatteDial, let first = literal.actions.first {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
                     "time":id == "smart_driver" ? action.from : at] as Object
