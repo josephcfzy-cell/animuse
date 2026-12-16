@@ -170,3 +170,5 @@ Read-only Agent reports retain successful native JSON receipts in call order, se
 Scene inspection exposes the exact frame-rate numerator and denominator, frame count, zero-based last frame and native SMPTE last-frame timecode. The legacy fps field remains nominal for compatibility; Agent frame calculations must use the rational clock. This does not change the story generator's fixed 24 fps production clock.
 
 `inspect_frame_address(frame)` resolves a zero-based existing picture to native start and exclusive end seconds, SMPTE timecode and rational rate. It is available in read-only audits, never moves the playhead and cannot satisfy edit verification. Out-of-range frames are rejected rather than clamped.
+
+`inspect_bone_motion` samples up to eight consecutive existing frames using the native rational clock and evaluated Pose, reporting active state and world head/tail coordinates. It is a diagnostic only, not a substitute for specialized contact/transition verification or rendered review.

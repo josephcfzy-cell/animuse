@@ -745,6 +745,7 @@ enum AnimationAgent {
                 "shape":["type":"integer"],"point":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"],"step":["type":"integer"]]),
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
+        schema("inspect_bone_motion","Sample up to eight consecutive project frames of an evaluated bone head and tail after constraints and IK. Reports inactive frames explicitly. Geometry only, not visual approval.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_bone_pose","Inspect one actual evaluated bone at absolute clip time: active state, world head/tail, local rotation after FK, constraints and IK, and active parent. This is geometry, not rendered pixels.",["target":["type":"string"],"time":["type":"number"]]),
         schema("inspect_cage","Inspect actual evaluated cage points or face indices at absolute clip time. kind vertices|faces, page from 1. Reports local deformation before layer transforms.",
                ["target":["type":"string"],"time":["type":"number"],"kind":["type":"string","enum":["vertices","faces"]],"page":["type":"integer"]]),
@@ -1577,7 +1578,7 @@ enum AnimationAgent {
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 // Exchange diagnostics are useful evidence of export risk, not
                 // evidence that an animation write succeeded.
-                if ["inspect_moho_exchange","inspect_frame_address"].contains(call.name) { return output }
+                if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion"].contains(call.name) { return output }
                 observed = true
                 if matchesTransition(call,output:output) {
                     if plan.actions.isEmpty,output["status"] as? String == "outside_tolerance" {
@@ -3041,6 +3042,34 @@ enum AnimationAgent {
                 guard let sample = evaluation.sample(row) else { return error("Evaluated channel unavailable.") }
                 return ["ok":true,"time":time,"authored":sample.authored,"evaluated":sample.evaluated,
                         "scope":sample.scope,"read_only":true,"pixel_verified":false]
+            case "inspect_bone_motion":
+                let clock = draft.frameClock
+                guard Set(a.keys) == ["target","first_frame","count"],
+                      let target = a["target"] as? String, AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(target,in:draft),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let total = clock.count(seconds:draft.duration), total > 0,
+                      let first = number(a["first_frame"],0...(total-1)),
+                      let count = number(a["count"],1...8), count <= total-first else {
+                    return error("Specify a unique bone and 1–8 existing consecutive frames.")
+                }
+                var rows = [Object]()
+                for frame in first..<(first+count) {
+                    let time = clock.seconds(frame), pose = Pose(project:draft,time:time)
+                    let evaluated = draft.evaluatingActions(at:time).bone(bone.id) ?? bone
+                    var row:Object = ["frame":frame,"active":false]
+                    if !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil {
+                        let head = pose.boneHead(evaluated), tail = pose.boneTail(evaluated)
+                        guard [head.x,head.y,tail.x,tail.y].allSatisfy(\.isFinite) else {
+                            return error("Evaluated bone motion is not finite.")
+                        }
+                        row["active"] = true
+                        row["head"] = [head.x,head.y]; row["tail"] = [tail.x,tail.y]
+                    }
+                    rows.append(row)
+                }
+                return ["ok":true,"id":bone.id.uuidString,"fps_numerator":clock.numerator,
+                        "fps_denominator":clock.denominator,"samples":rows,"pixel_verified":false]
             case "inspect_bone_pose":
                 guard Set(a.keys) == ["target","time"],
                       let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,

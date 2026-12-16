@@ -659,6 +659,10 @@ extension StudioChatTests {
                   clockReceipt["last_timecode"] as? String == clockProject.frameClock.timecode(119),
                   "Agent scene inspection preserves exact rational clock")
         }
+        var motionStage = AnimationAgent.Stage(project:native.project,goal:"检查骨骼运动",at:0)
+        check(motionStage.read(try call("inspect_bone_motion",["target":"","first_frame":0,"count":9]))["ok"] as? Bool == false,
+              "bone motion rejects invalid target and oversized sample window")
+        check(AnimationAgent.inspectionNames.contains("inspect_bone_motion"),"bone motion available in read-only audit")
         let auditGoal = "只读检查：检查工程与 Moho 交换风险"
         var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
         let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])
