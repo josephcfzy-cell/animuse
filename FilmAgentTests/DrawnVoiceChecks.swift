@@ -333,6 +333,62 @@ extension FilmAgentTests {
             try ProjectFile.validate(performance)
             let reopenedPerformance = try ProjectFile.decode(JSONEncoder().encode(performance))
             check(reopenedPerformance == performance,"generated native action keys survive reopen")
+            // Both arms and two distinct torso targets are mandatory.
+            var hugPieces = articulated
+            let farArmIndex = hugPieces.firstIndex { $0["part"] as? String == "远臂" }!
+            let torsoIndex = hugPieces.firstIndex { $0["part"] as? String == "躯干" }!
+            hugPieces[farArmIndex]["limb"] = [62*sign,-234,80*sign,-178,86*sign,-153]
+            hugPieces[torsoIndex]["embrace"] = [45*sign,-268,45*sign,-218]
+            json["pieces"] = hugPieces
+            let hugData = try JSONSerialization.data(withJSONObject:json)
+            let hugArt = try JSONDecoder().decode(DirectorDrawing.self,from:hugData).parts()
+            let hugVoice = try JSONDecoder().decode(Drawing.self,from:hugData).checked()
+            let torsoPart = hugArt.first { $0.joint=="躯干" }!
+            check(torsoPart.embrace?.count==2 && hugVoice.parts.first(where:{ $0.joint=="躯干" })?.embrace==torsoPart.embrace &&
+                  torsoPart.lookingLeft().embrace==torsoPart.embrace?.map { Vec2(-$0.x,$0.y) },
+                  "both drawing routes and mirror preserve torso anchors")
+            var invalidMarks = hugPieces
+            invalidMarks[torsoIndex]["embrace"] = [45*sign,-268,45*sign,-267]
+            json["pieces"] = invalidMarks
+            let badMarks = try JSONSerialization.data(withJSONObject:json)
+            let badHug = try JSONDecoder().decode(DirectorDrawing.self,from:badMarks)
+            check((try? badHug.parts())==nil,"collapsed torso contact marks rejected")
+            // Orient the left actor toward the right and the right actor
+            // toward the left, independently of the fixture's outer loop.
+            let facingRight = left ? hugArt.map { $0.lookingLeft() } : hugArt
+            var hug = Project(name:"Four-arm contact")
+            hug.duration = 3;hug.fps = 24;hug.canvasWidth = 1920;hug.canvasHeight = 1080
+            let h0 = try DirectorStage.install(.drawing(facingRight),name:"拥抱甲",index:0,original:Project(),into:&hug)
+            let h1 = try DirectorStage.install(.drawing(facingRight.map { $0.lookingLeft() }),name:"拥抱乙",index:1,original:Project(),into:&hug)
+            for f in 0...48 {
+                let t = Double(f)/24,u = Double(f)/48
+                DirectorStage.act(h0,"拥抱",0,46,u,t,&hug)
+                DirectorStage.act(h1,"拥抱",1,54,u,t,&hug)
+            }
+            let hugBefore = hug
+            let hugged = try DirectorStage.lockDrawnEmbrace([h0,h1],cut:0..<49,in:&hug)
+            check(hugged,"four native palm chains meet four authored torso targets")
+            let hugTimes = try DirectorStage.drawnWalkSampleTimes(0..<49,in:hug,shutter:true)
+            for t in hugTimes where t>=0.7 && t<=1.3 {
+                let pose = Pose(project:hug,time:t),rigs = [h0,h1]
+                for (i,rig) in rigs.enumerated() {
+                    let target = rigs[1-i]
+                    let body = hug.layers[target.joints["躯干"]!]
+                    let m = pose.layerTransform[body.id]!
+                    for (slot,label) in ["近臂","远臂"].enumerated() {
+                        let arm = hug.layers[rig.joints[label]!],palm = hug.bone(arm.boundBoneIDs.last!)!
+                        let hand = pose.layerTransform[arm.id]!.apply(pose.boneTail(palm))
+                        check(hand.distance(to:m.apply(target.embraceMarks[slot]))<1e-5,"actual four separate torso contacts")
+                    }
+                }
+            }
+            check(hug.layers==hugBefore.layers && hug.camera==hugBefore.camera,"embrace preserves actor placement and camera")
+            let hugRead = try ProjectFile.decode(JSONEncoder().encode(hug))
+            check(hugRead==hug,"four-arm tracks reopen")
+            var failedHug = hugBefore,missing = h1
+            missing.drawnLimbs["远臂"] = nil
+            let failedHugOK = try DirectorStage.lockDrawnEmbrace([h0,missing],cut:0..<49,in:&failedHug)
+            check(!failedHugOK && failedHug==hugBefore,"missing fourth arm leaves the whole candidate unchanged")
             // Two independent actors reaching one authored contact. The
             // test uses closer stage placement than the public storyboard
             // minimum to exercise both successful and impossible geometry.

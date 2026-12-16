@@ -930,6 +930,13 @@ extension AppModel {
                 for (i,role) in board.cast.enumerated() {
                     guard script.sources.indices.contains(i),case .drawing = script.sources[i],
                           let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }
+                    let embrace = "director:drawn-embrace:"
+                    for tag in root.tags where tag.hasPrefix(embrace) {
+                        let fields = tag.dropFirst(embrace.count).split(separator:":")
+                        if fields.count==2,let shot = Int(fields[0]),fields[1]=="shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 双人拥抱 · 四臂与对方躯干标记复检通过（默认快门采样，运动学）")
+                        }
+                    }
                     let handshake = "director:drawn-handshake:"
                     for tag in root.tags where tag.hasPrefix(handshake) {
                         let fields = tag.dropFirst(handshake.count).split(separator:":")

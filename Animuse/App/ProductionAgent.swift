@@ -213,7 +213,7 @@ struct DirectorBoard: Codable, Equatable {
         default: return nil
         }
     }
-    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉"]
+    static let moves = ["静候","前行","前行挥手","蓄力","扑跃","闪避","反击","回望","退场","挥手","点头","摇头","鞠躬","抛出","接住","表情","握手","共同抬举","共同搬运","共同推拉","拥抱"]
     static func isWalk(_ action:String) -> Bool { ["前行","前行挥手","退场","共同搬运"].contains(action) }
     static let settings = ["暮色竹林","月夜山谷","晨雾松岭"] + SceneComposer.themes.map(\.name)
     static let legend = DirectorBoard(title:"景阳冈 · 松风",setting:settings[0],cast:[
@@ -241,22 +241,34 @@ struct DirectorBoard: Codable, Equatable {
     /// Place only crowded, left-to-right cloud proposals. A crossing, missing
     /// actor or out-of-range value is ambiguous; leave it to strict validation.
     /// Manual edits, imported boards, and stage compilation always stay strict.
+    /// Only an explicit paired embrace and its approach/release hold may
+    /// use the narrow staging gap. All other scenes keep the old minimum.
+    func minimumGap(at i:Int) -> Int {
+        guard cast.count==2,shots.indices.contains(i) else { return Self.gap }
+        if shots[i].moves==["拥抱","拥抱"] ||
+            (shots.indices.contains(i+1) && shots[i+1].moves==["拥抱","拥抱"]) ||
+            (i>0 && shots[i-1].moves==["拥抱","拥抱"] && shots[i].end==shots[i-1].end &&
+             shots[i].moves.allSatisfy({ $0=="静候" || $0=="表情" })) { return 8 }
+        return Self.gap
+    }
+
     func spacingForGeneration() -> (board:Self, corrected:[Int]) {
         guard (2...3).contains(cast.count), (3...24).contains(shots.count) else { return (self,[]) }
         var board = self
         var corrected: [Int] = []
         for (i,shot) in shots.enumerated() {
+            let gap = minimumGap(at:i)
             let x = shot.end
             guard x.count == cast.count, x.allSatisfy(Self.stage.contains),
                   zip(x,x.dropFirst()).allSatisfy({ $0 <= $1 }),
-                  zip(x,x.dropFirst()).contains(where:{ $1 - $0 < Self.gap }) else { continue }
+                  zip(x,x.dropFirst()).contains(where:{ $1 - $0 < gap }) else { continue }
 
             // Subtract the minimum gap per actor, then project onto nondecreasing
             // coordinates (pool adjacent violators). Clipping the rounded block
             // means to the common stage bounds minimizes total squared movement.
             var pools: [(sum:Int, size:Int)] = []
             for (j,value) in x.enumerated() {
-                var sum = value - j * Self.gap, size = 1
+                var sum = value - j * gap, size = 1
                 while let left = pools.last, left.sum * size > sum * left.size {
                     pools.removeLast()
                     sum += left.sum
@@ -264,12 +276,12 @@ struct DirectorBoard: Codable, Equatable {
                 }
                 pools.append((sum,size))
             }
-            let upper = Self.stage.upperBound - (x.count - 1) * Self.gap
+            let upper = Self.stage.upperBound - (x.count - 1) * gap
             var end: [Int] = []
             for pool in pools {
                 let mean = (pool.sum + pool.size / 2) / pool.size
                 let origin = min(upper,max(Self.stage.lowerBound,mean))
-                for _ in 0..<pool.size { end.append(origin + end.count * Self.gap) }
+                for _ in 0..<pool.size { end.append(origin + end.count * gap) }
             }
             board.shots[i].end = end
             corrected.append(i+1)
@@ -380,6 +392,13 @@ struct DirectorBoard: Codable, Equatable {
                     throw DirectionFailure("\(shot) 的共同抬举需要原文明确要求、两位演员、唯一一镜箱子道具、无单人持有且使用全景或双人镜头。")
                 }
             }
+            if s.moves.contains("拥抱") {
+                guard cast.count==2,s.moves==["拥抱","拥抱"],s.prop==nil,s.carry==nil,
+                      ["全景","双人"].contains(s.lens),FilmAgentStory.requestsEmbrace(brief),
+                      i>0,s.end==shots[i-1].end else {
+                    throw DirectionFailure("\(shot) 的拥抱需原文明确要求、双方前镜走近就位、原地双人动作、无道具及全景或双人机位。")
+                }
+            }
             if s.moves.contains("握手") {
                 guard cast.count == 2,s.moves == ["握手","握手"],s.prop == nil,s.carry == nil,
                       ["全景","双人"].contains(s.lens),
@@ -399,8 +418,10 @@ struct DirectorBoard: Codable, Equatable {
             guard s.end.allSatisfy(Self.stage.contains) else {
                 throw DirectionFailure("\(shot) 的站位超出范围。只修正该镜头的 end，使用 12–88 的整数百分比，如 \(sample)。")
             }
-            guard zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= Self.gap }) else {
-                throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 18%，如 \(sample)。")
+            let gap = minimumGap(at:i)
+            guard (gap==Self.gap || FilmAgentStory.requestsEmbrace(brief)),
+                  zip(s.end,s.end.dropFirst()).allSatisfy({ $1 - $0 >= gap }) else {
+                throw DirectionFailure("\(shot) 的站位顺序或间隔不合规。只修正该镜头的 end，按角色顺序从左到右至少间隔 \(gap)%，如 \(sample)。")
             }
         }
         guard shots.contains(where:{ $0.carry != nil || $0.moves.contains(where:{ $0 != "静候" }) }) else {
@@ -421,6 +442,7 @@ struct DirectorBoard: Codable, Equatable {
     For an explicitly requested shared crate carry (共同搬运箱子/一起搬运箱子), use ["共同搬运","共同搬运"], prop:"crate", no carry, 全景 or 双人. First establish both actors within reach in the preceding shot. In the carry shot move both end coordinates by the SAME signed 1–5 percentage points, in the requested direction. Allow at least two seconds. Requires original actors with explicit three-bone arms and both three-bone legs. It is a single-shot pick up, short walk and put down, not continuing ownership across shots.
     Only if the user explicitly requests 搬运接切 or 跨镜连续搬运, use two consecutive shared-carry shots after a staging shot. Use prop:"crate" in BOTH (one shared physical object), one 全景 and one 双人, move both actors in each shot by equal signed 1–4 percentage points, same direction in both shots, total <=5. Allow >=2 seconds per shot, same setting, no other crate or carried prop. No release between these two shots.
     Only for an explicit request 共同推拉箱子 / 一起推拉箱子, use ["共同推拉","共同推拉"], prop:"crate", no carry, one stationary 全景 or 双人 shot after staging. Keep both end coordinates equal to the previous shot. Both actors need authored three-bone near arms; the crate moves horizontally back and forth then returns, not a walk or lift. Allow at least two seconds. No other shot uses that crate.
+    For explicit mutual embrace (拥抱), stage two original actors in the preceding approach shot, 8–12 percentage points apart, then ["拥抱","拥抱"] with identical end, no prop/carry, 全景 or 双人, >=2 seconds. Both need two three-bone arms and two authored torso embrace landmarks. A following stationary reaction may preserve the close spacing; ordinary shots retain 18% minimum. Do not use embrace for unilateral action or walking.
     Use 抛出 and 接住 only together in one 全景 shot with a prop and stationary actors. If the story explicitly has an actor carrying a named prop before or between throws, provide that prop and optional carry (zero-based actor index). Once held or caught, it stays with that actor across cuts and sets until thrown by that actor. Do not reassign a held prop or use carry on the same shot as a throw.
     Every shot, including close-ups, keeps the entire cast in the same order. Valid two-actor example: "moves":["前行","静候"],"end":[30,70]. Three actors: "moves":["前行","静候","回望"],"end":[20,50,80]. Use action and framing to show contact; never swap positions, cross, or collapse the gap.
     Each shot contains one move AND one integer end x percentage per actor, in cast order, strictly increasing 12...88, gaps >=18. Each shot may have one optional "prop" floating in the frame from this list: \(PropFactory.names). Omit prop if not needed. First actor starts left, faces right. weight 1...8 = relative duration. Title <=48, name <=22, design <=180, beat <=90 characters.

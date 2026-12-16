@@ -62,18 +62,29 @@ struct DirectorPart {
         }
     }
     let limb:Limb?
-    private init(joint:String, pivot:Vec2, art:VectorArt,limb:Limb? = nil) {
-        self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb
+    // Two authored torso contact landmarks, upper then lower.
+    let embrace:[Vec2]?
+    private init(joint:String, pivot:Vec2, art:VectorArt,limb:Limb? = nil,embrace:[Vec2]? = nil) {
+        self.joint = joint; self.pivot = pivot; self.art = art; self.limb = limb; self.embrace = embrace
     }
     func withLimb(_ limb:Limb) -> Self {
-        Self(joint:joint,pivot:pivot,art:art,limb:limb)
+        Self(joint:joint,pivot:pivot,art:art,limb:limb,embrace:embrace)
+    }
+    func withEmbrace(_ points:[Vec2]) -> Self {
+        Self(joint:joint,pivot:pivot,art:art,limb:limb,embrace:points)
+    }
+    static func validEmbrace(_ points:[Vec2],in bounds:Rect) -> Bool {
+        points.count == 2 && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && bounds.contains($0) } &&
+            points[1].y-points[0].y>=12
     }
     func lookingLeft() -> Self {
-        Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:art.transformed(by:.scale(-1,1)),limb:limb?.mirrored)
+        Self(joint:joint, pivot:Vec2(-pivot.x,pivot.y), art:art.transformed(by:.scale(-1,1)),
+             limb:limb?.mirrored,embrace:embrace?.map { Vec2(-$0.x,$0.y) })
     }
     init(_ joint:String,_ x:Double,_ y:Double,_ paths:String) {
         self.joint = joint
         limb = nil
+        embrace = nil
         pivot = Vec2(x,y)
         var svg = "<svg>"
         for row in paths.split(separator:"\n") {
@@ -92,13 +103,14 @@ struct DirectorDrawing:Decodable {
         let paths:[String]
         // Optional elbow/knee, wrist/ankle, and palm/toe endpoint in absolute art coordinates.
         let limb:[Int]?
+        var embrace:[Int]? = nil
     }
     var pieces:[Piece]
 
     static let instructions = """
     Draw ONE original detailed full-body layered vector character, 3/4 profile facing the requested direction. JSON only.
     {"pieces":[{"part":"躯干","x":0,"y":-210,"paths":["223344 M -80 -340 L 70 -340 L 50 -160 L -45 -160 Z"]}]}
-    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
+    Use 4-9 articulated pieces in painter order. Unique part names from 远腿,远臂,尾,躯干,头,近腿,近臂,衣带,饰物. Include at least 躯干 and 头. Use x,y as the rotation pivot at the attachment joint, inside the bounds of that piece's own contours. Do not put the pivot on a different piece or outside the artwork. ALL path coordinates absolute world units: horizontal -240..240 centered at 0, top -520, feet y=0, y grows down. Overlap joints. For each arm or leg you can accurately articulate, include a piece-level "limb":[hingeX,hingeY,tipX,tipY] (elbow/wrist or knee/ankle), integers inside that part's own bounds. Draw a nearly extended bind pose with both segments at least 8 units long and no backward fold. For an independently articulated hand or foot, optionally append two integers endX,endY to limb (six integers total), the palm or toe endpoint inside the same piece. Its segment must be at least 8 units long, not fold backwards, and the two hinge transitions must be distinct. A right-angle ankle is allowed. Use four integers if unsure; never invent a hand or foot. Omit the field when the anatomy is uncertain or the piece is not an arm/leg. Do not invent joints. For an embrace-ready character, include six limb integers on BOTH arms and optionally a torso-only "embrace":[upperX,upperY,lowerX,lowerY] with two actual contact landmarks on the facing-side upper and lower torso inside its contours, separated vertically by at least 12 units. Omit if uncertain. Draw 14-48 layered solid contours, rich rim lights, eyes, silhouette, joints and shadows. Each path string: 6 hex digits, space, then M x y followed by L x y, Q cx cy x y or C cx cy cx cy x y, finish Z. Integers only separated by spaces. No other markup.
     """
     /// Only requested for a speaking lead, in the very same drawing request.
     /// A planner may supply vector artwork, never the line/voice or permission.
@@ -206,6 +218,18 @@ struct DirectorDrawing:Decodable {
             // guessing a pivot from the centre would invent anatomy.
             guard bounds.contains(part.pivot) else {
                 throw DirectionFailure("角色部件「\(p.part)」的旋转轴不在该部件原画范围内。请将轴点放在部件与相邻关节的连接位置后重绘。")
+            }
+            if let points = p.embrace {
+                guard p.part == "躯干",points.count == 4,p.limb == nil,
+                      points.enumerated().allSatisfy({ i,v in (i%2 == 0 ? -240...240 : -520...0).contains(v) }) else {
+                    throw DirectionFailure("拥抱接触标记必须是躯干的四个整数坐标。")
+                }
+                let marks = [Vec2(Double(points[0]),Double(points[1])),Vec2(Double(points[2]),Double(points[3]))]
+                guard DirectorPart.validEmbrace(marks,in:bounds) else {
+                    throw DirectionFailure("拥抱标记必须位于躯干范围内且上下分开至少 12 像素。")
+                }
+                result.append(part.withEmbrace(marks))
+                continue
             }
             if let coordinates = p.limb {
                 guard ["近臂","远臂","近腿","远腿"].contains(p.part),

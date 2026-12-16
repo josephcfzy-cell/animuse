@@ -156,6 +156,21 @@ extension FilmAgentTests {
         pushBoard = legalPush; pushBoard.shots[1].prop = "ring"
         check((try? pushBoard.checked(brief:pushBrief)) == nil,"reject unsupported prop")
 
+        let embraceBrief = "剧情成片：林舟与阿洛走近。两人互相拥抱。"
+        var embraceBoard = legalLift
+        embraceBoard.shots[0].moves = ["前行","前行"]
+        embraceBoard.shots[0].end = [46,54]
+        embraceBoard.shots[1] = .init(beat:"互相拥抱",lens:"双人",moves:["拥抱","拥抱"],end:[46,54],weight:2)
+        embraceBoard.shots[2].end = [46,54]
+        check((try? embraceBoard.checked(brief:embraceBrief)) != nil &&
+              embraceBoard.spacingForGeneration().corrected.isEmpty,"explicit close embrace staging survives normalization")
+        check((try? embraceBoard.checked(brief:"林舟与阿洛不要拥抱。")) == nil,"negated embrace rejected")
+        var wrongEmbrace = embraceBoard
+        wrongEmbrace.shots[1].end = [45,55]
+        check((try? wrongEmbrace.checked(brief:embraceBrief)) == nil,"moving embrace rejected")
+        wrongEmbrace = embraceBoard;wrongEmbrace.shots[1].moves[1] = "静候"
+        check((try? wrongEmbrace.checked(brief:embraceBrief)) == nil,"unpaired embrace rejected")
+
         let endpoint = "https://example.invalid/board-fixture/v1"
         var reports: [Int] = []
         let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",

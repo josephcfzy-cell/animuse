@@ -16,6 +16,7 @@ enum DirectorStage {
         // Only the newly constructed explicit limb chains. Do not adopt
         // imported bones or alter legacy single-bone head/face tracks.
         var drawnLimbs:[String:[Int]] = [:]
+        var embraceMarks:[Vec2] = []
         var authoredFacing:Double? { reference?.facing ?? profileFacing }
     }
     static func vector(_ name:String,_ shapes:[VectorShape],_ order:Int) -> Layer {
@@ -362,7 +363,8 @@ enum DirectorStage {
             let facing:Double?
             if case .profile(_,let authored) = source { facing = authored }
             else { facing = nil }
-            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing,drawnLimbs:drawnLimbs)
+            let marks = bind == nil ? [] : (parts.first(where:{ $0.joint=="躯干" })?.embrace ?? [])
+            return Rig(base:root,joints:joints,scale:1,shadow:shadow,profileFacing:facing,drawnLimbs:drawnLimbs,embraceMarks:marks)
         case .branch(let id):
             let count = p.layers.count
             let transfer = try LayerTransfer(id,from:original)
@@ -965,6 +967,168 @@ enum DirectorStage {
         return true
     }
 
+    /// A single arm's exact wrist target for a specified palm direction.
+    /// Return nil rather than accepting the analytic solver's clamp.
+    static func embraceWrist(shoulder:Vec2,contact:Vec2,palm:Double,yaw:Double,
+                             upper:Double,lower:Double) -> Vec2? {
+        guard [shoulder.x,shoulder.y,contact.x,contact.y,palm,yaw,upper,lower].allSatisfy(\.isFinite),
+              palm>0,upper>0,lower>0 else { return nil }
+        let wrist = contact-Vec2(cos(yaw),sin(yaw))*palm
+        let d = wrist.distance(to:shoulder)
+        guard d>abs(upper-lower)+1e-5,d<upper+lower-1e-5 else { return nil }
+        return wrist
+    }
+
+    /// Four independent authored arms, two torso anchors per actor. A
+    /// single transaction preserves both neutral endpoints and all
+    /// unrelated channels. No automatic anatomical or collision inference.
+    static func lockDrawnEmbrace(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws -> Bool {
+        guard rigs.count==2,cut.count>=48 else { return false }
+        let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
+        guard let first = times.first,let last = times.last,last>first,times.count<=8640,
+              p.bones.count+p.layers.count<=1_500_000/times.count else { return false }
+        let rest = Pose(project:p,time:first)
+        struct Torso {
+            let layer:Layer
+            let bone:UUID
+            let marks:[Vec2]
+            let placement:AffineTransform
+            let world:[Vec2]
+            let bounds:Rect
+        }
+        struct Arm {
+            let indices:[Int]
+            let layer:Layer
+            let placement:AffineTransform
+            let upper:Bone
+            let lower:Bone
+            let palm:Bone
+            let shoulder:Vec2
+            let wrist:Vec2
+            let target:Vec2
+            let restYaw:Double
+            let goalYaw:Double
+            let bend:Double
+        }
+        func unit(_ m:AffineTransform) -> Bool {
+            abs(m.a-1)<1e-7 && abs(m.d-1)<1e-7 && abs(m.b)<1e-7 && abs(m.c)<1e-7
+        }
+        func same(_ a:AffineTransform,_ b:AffineTransform) -> Bool {
+            zip(a.array,b.array).allSatisfy { abs($0-$1)<1e-6 }
+        }
+        var torsos:[Torso] = []
+        for rig in rigs {
+            guard let i = rig.joints["躯干"],p.layers.indices.contains(i) else { return false }
+            let layer = p.layers[i]
+            guard DirectorPart.validEmbrace(rig.embraceMarks,in:layer.bounds),
+                  layer.bindingMode == .rigid,layer.boundBoneIDs.count==1,
+                  let id = layer.boundBoneIDs.first,let bone = p.bone(id),
+                  bone.tags.contains("director:drawn-root"),
+                  let placement = rest.layerTransform[layer.id],unit(placement),
+                  rest.boneWorld[id] != nil,rest.boneRest[id] != nil,
+                  same(rest.skinMatrix(forBone:id),.identity) else { return false }
+            let corners = [Vec2(layer.bounds.minX,layer.bounds.minY),Vec2(layer.bounds.maxX,layer.bounds.maxY)]
+            torsos.append(.init(layer:layer,bone:id,marks:rig.embraceMarks,placement:placement,
+                                world:rig.embraceMarks.map { placement.apply($0) },
+                                bounds:Rect.bounding(points:corners.map { placement.apply($0) })))
+        }
+        // Avoid forcing the rigid torso envelopes into each other.
+        guard torsos[0].bounds.maxX<=torsos[1].bounds.minX+1e-6 else { return false }
+        var arms:[Arm] = []
+        for (actor,rig) in rigs.enumerated() {
+            for (slot,label) in ["近臂","远臂"].enumerated() {
+                guard let chain = rig.drawnLimbs[label],chain.count==3,Set(chain).count==3,
+                      chain.allSatisfy({ p.bones.indices.contains($0) }),
+                      let i = rig.joints[label],p.layers.indices.contains(i) else { return false }
+                let a = p.bones[chain[0]],b = p.bones[chain[1]],d = p.bones[chain[2]],layer = p.layers[i]
+                guard a.parentID==torsos[actor].bone,b.parentID==a.id,d.parentID==b.id,
+                      layer.boundBoneIDs==[a.id,b.id,d.id],d.tags.contains("director:hand"),
+                      let m = rest.layerTransform[layer.id],unit(m),
+                      [a,b,d].allSatisfy({ rest.boneWorld[$0.id] != nil && rest.boneRest[$0.id] != nil &&
+                          !$0.isIKTarget && $0.ikTargetID == nil &&
+                          abs($0.anim.rotation.value(at:first))<1e-6 &&
+                          abs($0.anim.rotation.value(at:last))<1e-6 }),
+                      let yaw = rest.boneRest[d.id]?.rotation else { return false }
+                let shoulder = rest.restHead(a),wrist = rest.restHead(d)
+                guard rest.restTail(a).distance(to:rest.restHead(b))<1e-7,
+                      rest.restTail(b).distance(to:wrist)<1e-7 else { return false }
+                let goalYaw = actor==0 ? 0.0 : Double.pi
+                guard let target = embraceWrist(shoulder:shoulder,
+                    contact:m.inverted.apply(torsos[1-actor].world[slot]),palm:d.length,yaw:goalYaw,
+                    upper:a.length,lower:b.length) else { return false }
+                let bend = abs(b.restAngle)>1e-6 ? (b.restAngle>0 ? -1.0 : 1.0) : (actor==0 ? 1.0 : -1.0)
+                arms.append(.init(indices:chain,layer:layer,placement:m,upper:a,lower:b,palm:d,
+                                  shoulder:shoulder,wrist:wrist,target:target,restYaw:yaw,goalYaw:goalYaw,bend:bend))
+            }
+        }
+        guard arms.count==4,Set(arms.flatMap(\.indices)).count==12 else { return false }
+        var candidate = p
+        var prior = Array(repeating:[0.0,0,0],count:4)
+        var expected:[[Vec2]] = [],yaws:[[Double]] = []
+        var held = 0
+        for time in times {
+            try Task.checkCancellation()
+            let phase = (time-first)/(last-first)
+            let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
+            let amount = t*t*(3-2*t)
+            if amount==1 { held += 1 }
+            var points:[Vec2] = [],angles:[Double] = []
+            for (i,arm) in arms.enumerated() {
+                let wrist = arm.wrist.lerp(arm.target,amount)
+                let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*amount
+                let values:[Double]
+                if time==first || time==last { values = [0,0,0] }
+                else {
+                    let d = wrist.distance(to:arm.shoulder)
+                    guard d>abs(arm.upper.length-arm.lower.length)+1e-6,
+                          d<=arm.upper.length+arm.lower.length+1e-9 else { return false }
+                    let sol = IK.solve(root:arm.shoulder,l1:arm.upper.length,l2:arm.lower.length,target:wrist,bend:arm.bend)
+                    values = [sol.a*Angle.rad2deg-arm.upper.restAngle,
+                              (sol.b-sol.a)*Angle.rad2deg-arm.lower.restAngle,
+                              (yaw-sol.b)*Angle.rad2deg-arm.palm.restAngle]
+                }
+                for (j,index) in arm.indices.enumerated() {
+                    let prev = prior[i][j]
+                    let v = prev+Angle.difference(values[j]*Angle.deg2rad,prev*Angle.deg2rad)*Angle.rad2deg
+                    guard v.isFinite,abs(v-prev)<180,
+                          abs((candidate.bones[index].constraints?.clamp(v) ?? v)-v)<1e-6 else { return false }
+                    prior[i][j] = v
+                    candidate.bones[index].anim.rotation.setKey(time:time,value:v,easing:.linear)
+                }
+                points.append(arm.placement.apply(wrist+Vec2(cos(yaw),sin(yaw))*arm.palm.length))
+                angles.append(yaw)
+            }
+            expected.append(points);yaws.append(angles)
+        }
+        guard held>=2 else { return false }
+        for (i,time) in times.enumerated() {
+            try Task.checkCancellation()
+            let pose = Pose(project:candidate,time:time)
+            for torso in torsos {
+                guard pose.isVisible(torso.layer),let m = pose.layerTransform[torso.layer.id],
+                      same(m,torso.placement),pose.boneWorld[torso.bone] != nil,
+                      same(pose.skinMatrix(forBone:torso.bone),.identity) else { return false }
+            }
+            let phase = (time-first)/(last-first)
+            for (j,arm) in arms.enumerated() {
+                guard pose.isVisible(arm.layer),let m = pose.layerTransform[arm.layer.id],
+                      same(m,arm.placement),let palm = pose.boneWorld[arm.palm.id],
+                      !pose.inactiveBoneIDs.contains(arm.palm.id),
+                      abs(Angle.difference(palm.rotation,yaws[i][j]))<1e-6 else { return false }
+                let hand = m.apply(pose.boneTail(arm.palm))
+                guard hand.distance(to:expected[i][j])<1e-5 else { return false }
+                if phase>=0.35 && phase<=0.65 {
+                    let target = torsos[1-j/2].world[j%2],camera = pose.camera
+                    guard hand.distance(to:target)<1e-5,camera.zoom.isFinite,camera.zoom>0,
+                          abs(hand.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth,
+                          abs(hand.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight else { return false }
+                }
+            }
+        }
+        p = candidate
+        return true
+    }
+
     private static func profileLeg(_ layer:Layer, step:ProfileStep, near:Bool, authoredFacing:Double,
                                    scale:Double, restFloor:Double) -> (angle:Double,y:Double) {
         let marker = Vec2(layer.bounds.center.x,layer.bounds.maxY)
@@ -1473,6 +1637,15 @@ enum DirectorStage {
                 else if try lockDrawnWalk(rigs[i],cut:cut,in:&p) { status = "ok" }
                 else { status = "fallback" }
                 p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
+            }
+            if shot.moves.contains("拥抱") {
+                guard from==end,possessions.isEmpty,move.recalled==nil,matched[k]==nil,passage.isEmpty,
+                      rigs.count==2,sources.allSatisfy({ source in
+                          if case .drawing = source { return true }; return false
+                      }),try lockDrawnEmbrace(rigs,cut:cut,in:&p) else {
+                    throw DirectionFailure("镜 \(k+1) 拥抱未通过四臂及躯干标记复检；请使用双方完整三骨手臂、两个有效躯干标记及可达的近距离站位。")
+                }
+                p.layers[rigs[0].base].tags.append("director:drawn-embrace:\(k+1):shutter")
             }
             if shot.moves.contains("握手") {
                 guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in

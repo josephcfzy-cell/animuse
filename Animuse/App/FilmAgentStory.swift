@@ -1438,7 +1438,7 @@ enum FilmAgentStory {
     static func coordinatedSubjects(_ phrase:String) -> [String] {
         let parts = phrase.components(separatedBy:CharacterSet(charactersIn:"和与及"))
         guard parts.count >= 2 else { return [] }
-        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","握手","共同抬举","共同搬运","搬运","共同推拉","推拉","抬起","开口","说","看"]
+        let actionWords = expressionWords + ["走","跑","奔","跳","跃","挥手","招手","点头","摇头","鞠躬","弯腰","蹲","躲","闪避","回望","回头","离开","退场","靠近","追","前行","散步","迈步","蓄力","抛","扔","接住","握手","拥抱","共同抬举","共同搬运","搬运","共同推拉","推拉","抬起","开口","说","看"]
         var actors = [String]()
         for part in parts.dropLast() {
             guard !actionWords.contains(where:part.contains), let actor = cast(part).first,
@@ -1863,6 +1863,12 @@ enum FilmAgentStory {
             !["不要搬","不搬","没有搬","并未搬","不用搬","不要共同搬","不要一起搬","不再搬","不要一起抬"].contains(where:text.contains)
     }
 
+    static func requestsEmbrace(_ brief:String) -> Bool {
+        let text = routingBrief(brief)
+        return text.contains("拥抱") &&
+            !["不要拥抱","不拥抱","没有拥抱","并未拥抱","不用拥抱","不再拥抱","拒绝拥抱"].contains(where:text.contains)
+    }
+
     static func requestsSharedPushPull(_ brief:String) -> Bool {
         let text = routingBrief(brief)
         return text.contains("箱子") &&
@@ -1913,6 +1919,24 @@ enum FilmAgentStory {
                 let targets = !namedGroup.isEmpty ? namedGroup : group ? Array(names.indices) : [subject]
                 let verb: String
                 if ["没有","不再","不要","并未"].contains(where:phrase.contains) { continue }
+                if n==2,beats.indices.contains(i+1),requestsEmbrace(beats[i+1]),
+                   ["走近","靠近","相向而行"].contains(where:phrase.contains),
+                   Set(actors+namedGroup).count==2 || group || phrase.contains("互相"),
+                   moves.allSatisfy({ $0=="静候" || $0=="表情" }) {
+                    let centre = (positions[0]+positions[1])/2
+                    positions = [max(16,min(84,centre))-4,max(16,min(84,centre))+4]
+                    moves = ["前行","前行"]
+                    continue
+                }
+                if requestsEmbrace(phrase) {
+                    guard i>0,n==2,Set(actors+namedGroup).count==2 || group || phrase.contains("互相") || phrase.contains("相互"),
+                          moves.allSatisfy({ $0=="静候" || $0=="表情" }),
+                          !["行走","前行","走近","跑"].contains(where:phrase.contains) else {
+                        throw DirectionFailure("拥抱需要明确两位演员、前镜走近就位，拥抱与行走分镜。")
+                    }
+                    moves = ["拥抱","拥抱"]
+                    continue
+                }
                 if requestsSharedPushPull(phrase) {
                     guard i>0,n==2,Set(actors+namedGroup).count==2 || group || phrase.contains("共同") || phrase.contains("合力") || phrase.contains("双人"),
                           moves.allSatisfy({ $0=="静候" || $0=="表情" }),
@@ -2020,7 +2044,7 @@ enum FilmAgentStory {
             if moves.contains("共同搬运") && requestsSharedCarryCut(brief) {
                 lens = shots.last?.moves == ["共同搬运","共同搬运"] ? "双人" : "全景"
             }
-            else if moves.contains("握手") || moves.contains("共同抬举") || moves.contains("共同搬运") || moves.contains("共同推拉") { lens = "全景" }
+            else if moves.contains("握手") || moves.contains("共同抬举") || moves.contains("共同搬运") || moves.contains("共同推拉") || moves.contains("拥抱") { lens = "全景" }
             else if moves.contains("抛出") || lensText.contains("全景") || i == 0 { lens = "全景" }
             else if lensText.contains("推近") || lensText.contains("推进") { lens = "推进" }
             else if lensText.contains("双人") { lens = "双人" }
