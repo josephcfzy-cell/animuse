@@ -12,6 +12,7 @@ extension StudioChatTests {
         try await mohoOrderAndEnd(course:course,scratch:scratch)
         try await inheritedWidthInChat(course:course,scratch:scratch)
         try await selectedOutlineInChat(course:course,scratch:scratch)
+        try await repeatedOutlineInChat(source:scratch.appendingPathComponent("Private-Moho-SelectedWidth-Chat.moho"),scratch:scratch)
         try await deformInChat(scratch:scratch)
         for (name, target, pin, flex, index, palette) in [
             ("Kusi", "hand 1", "B25", "B26,B27", 24, [25,26]),
@@ -253,6 +254,58 @@ extension StudioChatTests {
         check(vm.project == original && !vm.history.canUndo && retained == fileBytes,"Kusi outline: original safe and single undo")
         try await selectedOutlineAgent(original:original,expected:expected,source:source,scratch:scratch)
         if failures.count == first { print("PASS Kusi selected outline 13.5 px: native inspector + local chat + three Agent protocols → source proof, undo, private pack") }
+    }
+
+
+    @MainActor static func repeatedOutlineInChat(source:URL,scratch:URL) async throws {
+        let first = failures.count
+        let original = try MohoExchange.load(source).project
+        guard let nose = StudioActions.exactLayer("nose",in:original), let drawing = nose.art?.shapes.first,
+              drawing.strokeWidth == 13.5, drawing.styleLinks == nil, drawing.ink?.stops.count == 3 else {
+            check(false,"Kusi repeated width: local override fixture missing"); return
+        }
+        let native = AppModel(); native.project = original
+        try native.editVectorOutline(layer:nose.id,shape:0,colorHex:drawing.strokeHex,strokeWidth:3.375,
+                                     preservingPressureRatio:true,epoch:native.documentEpoch,revision:native.revision)
+        let expected = native.project
+        let scaled = expected.layer(nose.id)!.art!.shapes[0]
+        check(scaled.strokeWidth == 3.375 && scaled.styleLinks == nil
+              && zip(scaled.ink!.stops,drawing.ink!.stops).allSatisfy { $0.width == $1.width/4 },
+              "Kusi repeated width: explicit inspector ratio keeps every node and changes only base")
+        native.undo()
+        check(native.project == original && !native.history.canUndo,"Kusi repeated width: manual undo")
+        let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+        let exact = "调整轮廓 nose 形状0 描边保留 宽3.375 保持压力比例"
+        check(StudioPhrases.plan(exact)?.actions.first?.hint == "relative","Kusi repeated width: literal contract")
+        for bad in ["调整轮廓 nose 形状0 描边#AABBCC 宽3.375 保持压力比例",
+                    "调整轮廓 nose 形状0 描边保留 宽0 保持压力比例"] {
+            check(StudioPhrases.plan(bad)?.actions.isEmpty != false,"Kusi repeated width: invalid literal gets empty review")
+            await vm.sendChat(bad)
+            check(vm.project == original && !vm.history.canUndo && vm.pendingStudioReview == nil && vm.lookupCount == 0,
+                  "Kusi repeated width: ratio action cannot replace color or disable stroke")
+        }
+        for apply in [false,true] {
+            await vm.sendChat(exact)
+            guard let review = vm.pendingStudioReview else { check(false,"Kusi repeated width missing review: \(vm.chatMessages.map(\.text))"); return }
+            check(vm.project == original && vm.lookupCount == 0 && !vm.history.canUndo &&
+                  review.proposed == expected && review.plan.actions.first?.hint == "relative" &&
+                  review.summary.first?.contains("压力节点按比例") == true,"Kusi repeated width: staging only")
+            vm.finishStudioReview(review,apply:apply)
+            check(vm.project == (apply ? expected : original) && vm.history.undoStack.count == (apply ? 1 : 0) &&
+                  vm.imported.isEmpty && vm.exportRequests.isEmpty,"Kusi repeated width: one cancel/accept")
+        }
+        let pack = scratch.appendingPathComponent("Private-Moho-RepeatedWidth-Chat.animuse-pack")
+        try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        check(reopened == expected,"Kusi repeated width: native pack reopens exactly")
+        let output = try MohoOverlay.preview(reopened,original:source)
+        check(output.receipt.changedValues == 1 && output.output.preview.project.sharedStyles == original.sharedStyles,
+              "Kusi repeated width: exactly one existing source scalar")
+        try output.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-RepeatedWidth-Chat.moho"))
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,"Kusi repeated width: exact chat undo")
+        try await selectedOutlineAgent(original:original,expected:expected,source:source,scratch:scratch,repeated:true)
+        if failures.count == first { print("PASS local width re-edit: inspector opt-in + local chat + three Agent protocols, 13.5→3.375 proportional, save/reopen and undo") }
     }
 
     /// Keep the existing exact command grammars. The model stages project

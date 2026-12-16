@@ -81,6 +81,18 @@ def selected_width_payload(original):
     return expected, preserved
 
 
+def repeated_width_payload(prior):
+    nose = json.loads(prior)["layers"][0]["layers"][6]["layers"][2]
+    assert nose["name"] == "nose"
+    shape = nose["mesh"]["shapes"][0]
+    assert shape["inherited_style_uuid"].lower() == UUID
+    assert shape["style"]["define_line_width"] is True
+    key = ("layers", 0, "layers", 6, "layers", 2, "mesh", "shapes", 0, "style", "line_width")
+    lo, hi = scalar_span(prior, key)
+    assert prior[lo:hi] == "0.0125"
+    return prior[:lo] + "0.003125" + prior[hi:], len(prior.encode()) - (hi - lo)
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
@@ -172,6 +184,17 @@ def verify(work):
     assert receipt["changedValues"] == 2 and receipt["preservedJSONBytes"] == preserved
     assert not receipt["verifiedInDesktopMoho"]
     print(f"PASS selected width 13.5 px: exactly two original JSON fields, {preserved:,} other bytes unchanged")
+    repeated = raw(work / "Private-Moho-RepeatedWidth.moho", True)
+    want, preserved = repeated_width_payload(numeric)
+    assert repeated == want
+    receipt = json.loads((work / "Private-Moho-RepeatedWidth.json").read_text())
+    assert receipt["changedValues"] == 1 and receipt["preservedJSONBytes"] == preserved
+    assert not receipt["verifiedInDesktopMoho"]
+    lo, hi = scalar_span(repeated, local + ("define_line_width",))
+    restored = raw(work / "Private-Moho-RepeatedWidth-Restored.moho", True)
+    assert restored == repeated[:lo] + "false" + repeated[hi:]
+    print(f"PASS re-edit 13.5→3.375 px: exactly one existing source scalar, {preserved:,} other bytes retained; restore only clears flag")
+
 
 
 def pixels(work, render):
@@ -210,3 +233,8 @@ def pixels(work, render):
     assert len(numeric) == 6 and numeric == picture(work / "Private-Moho-SelectedWidthReadback.html")
     assert all(a != b for a, b in zip(numeric, picture(work / "Private-Line1-Source.html")))
     print("PASS selected width 13.5 px: six 960×540 frames match exact reread, all differ from source")
+
+    repeated = picture(work / "Private-Moho-RepeatedWidthTarget.html")
+    assert len(repeated) == 6 and repeated == picture(work / "Private-Moho-RepeatedWidthReadback.html")
+    assert all(a != b for a, b in zip(repeated, numeric))
+    print("PASS repeated width 3.375 px: six 960×540 frames match exact reread; all differ from prior override")

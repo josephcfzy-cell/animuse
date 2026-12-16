@@ -8,7 +8,7 @@ enum VectorOutlineEdit {
             switch self {
             case .target: return "请选择本机可编辑的矢量形状。"
             case .settings: return "使用 #RRGGBB 或 #RRGGBBAA；宽度须为 0–512 像素。打开描边时须有颜色。"
-            case .relativeWidth: return "Moho 共享描边的本地线宽须为 0.01–512 像素，且缩放后的压力不能超过 512 像素。未更改工程。"
+            case .relativeWidth: return "保持压力比例要求原线宽大于 0，新线宽为 0.01–512 像素，且缩放后的压力不超出 512 像素。未更改工程。"
             case .noChange: return "描边没有变化。"
             case .stale: return "工程已改动，请重新打开描边面板。"
             }
@@ -29,6 +29,11 @@ enum VectorOutlineEdit {
     }
 
     static func apply(layer: UUID, shape: Int, colorHex: String?, strokeWidth: Double?, in project: inout Project) throws {
+        try apply(layer:layer,shape:shape,colorHex:colorHex,strokeWidth:strokeWidth,preservingPressureRatio:false,in:&project)
+    }
+
+    static func apply(layer: UUID, shape: Int, colorHex: String?, strokeWidth: Double?,
+                      preservingPressureRatio: Bool, in project: inout Project) throws {
         guard let i = project.layerIndex(layer), project.layers[i].kind == .vector,
               !project.linkedSceneList.contains(where: { $0.layers.values.contains(layer) || $0.groupID == layer }),
               var art = project.layers[i].art, art.shapes.indices.contains(shape) else { throw Failure.target }
@@ -40,9 +45,9 @@ enum VectorOutlineEdit {
         if let strokeWidth, strokeWidth != old.strokeWidth {
             // Imported Moho knots are percentages of the base pen. Apply
             // the new base to every saved knot before the width observer
-            // creates the selected shape's override. Ordinary Animuse ink
-            // has absolute widths and must not get rescaled here.
-            if inheritsMohoWidth(old,in:project) {
+            // creates the selected shape's override. An already-local shape
+            // needs explicit opt-in; ordinary ink otherwise keeps absolute widths.
+            if preservingPressureRatio || inheritsMohoWidth(old,in:project) {
                 guard old.strokeWidth > 0, (0.01...512).contains(strokeWidth) else { throw Failure.relativeWidth }
                 if var ink = old.ink, !ink.stops.isEmpty {
                     let scale = strokeWidth / old.strokeWidth

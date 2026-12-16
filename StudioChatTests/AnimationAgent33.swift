@@ -1164,15 +1164,18 @@ extension StudioChatTests {
 extension StudioChatTests {
     /// Pinned real artwork: the intercepted provider must read the authored
     /// pen before and after, rather than claim a visible match from a receipt.
-    @MainActor static func selectedOutlineAgent(original:Project,expected:Project,source:URL,scratch:URL) async throws {
+    @MainActor static func selectedOutlineAgent(original:Project,expected:Project,source:URL,scratch:URL,repeated:Bool = false) async throws {
         typealias Object = [String:Any]
         typealias Step = (String,Object)
         guard let nose = StudioActions.exactLayer("nose",in:original), let old = nose.art?.shapes.first,
               let new = expected.layer(nose.id)?.art?.shapes.first else { check(false,"Kusi Agent outline missing"); return }
-        let goal = "只把 nose 图层的第一个形状线宽改为 13.5 像素，保留描边色和压力比例。"
+        let goal = "只把 nose 图层的第一个形状线宽改为 \(repeated ? "3.375" : "13.5") 像素，保留描边色和压力比例。"
+        let stage = repeated ? "RepeatedWidth" : "SelectedWidth"
         let id = StudioPerformance.outline.rawValue
         let read:Step = ("inspect_ink",["target":"nose","shape":0,"time":0,"page":1])
-        let action = #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":13.5}"#
+        let action = repeated
+            ? #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":3.375,"hint":"relative"}"#
+            : #"{"preset":"shape_outline","target":"nose","from":0,"shape":"width","size":13.5}"#
         let script:[Step] = [("inspect_project",["kind":"scene","page":1]),
                              ("find_capabilities",["query":id,"page":1]),
                              ("describe_tool",["id":id,"page":1]), read,
@@ -1215,7 +1218,8 @@ extension StudioChatTests {
             check(vm.project == expected && vm.history.undoStack.count == 1 && vm.lastStudioReceipt?.tools == [id] &&
                   vm.lookupCount == 0 && vm.exportRequests.isEmpty,mode+" Kusi Agent single accepted native edit")
             let result = try MohoOverlay.preview(vm.project,original:source)
-            try result.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-SelectedWidth-\(mode).moho"))
+            check(result.receipt.changedValues == (repeated ? 1 : 2),mode+" selected target: exact source scalar count")
+            try result.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-\(stage)-\(mode).moho"))
             vm.undo()
             check(vm.project == original && !vm.history.canUndo,mode+" Kusi Agent exact undo")
         }

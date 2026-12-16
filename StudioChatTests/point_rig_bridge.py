@@ -52,12 +52,18 @@ def main(stage):
         assert receipt["changedValues"] == 7 and receipt["sampledFrames"] == 156
         assert receipt["verifiedInDesktopMoho"] is False
         print("PASS W06 Chinese/JSON reviewed geometry: right incoming tangent and frame 7...84 only; source decimal retained")
-        from style_proof import raw as style_raw, selected_width_payload
+        from style_proof import raw as style_raw, selected_width_payload, repeated_width_payload
         selected, preserve = selected_width_payload(style_raw(root / "Kusi.moho"))
         for mode in ("Chat", "completions", "messages", "responses"):
             actual = style_raw(staging / f"Private-Moho-SelectedWidth-{mode}.moho", True)
             assert actual == selected, mode
         print(f"PASS local chat and three intercepted Agent protocols produced identical two-field Moho patches ({preserve:,} other JSON bytes)")
+        repeated, preserve = repeated_width_payload(selected)
+        for mode in ("Chat", "completions", "messages", "responses"):
+            actual = style_raw(staging / f"Private-Moho-RepeatedWidth-{mode}.moho", True)
+            assert actual == repeated, mode
+        print(f"PASS local chat and three intercepted Agent protocols re-edited a local width with one native scalar ({preserve:,} other JSON bytes)")
+
         if "ANIMUSE_PERFORMANCE_EVIDENCE" in os.environ:
             path = Path(os.environ["ANIMUSE_PERFORMANCE_EVIDENCE"]) / "PointRig-native.json"
             path.write_text(json.dumps(receipts, indent=2) + "\n")

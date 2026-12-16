@@ -18,7 +18,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..120 (e.g. 120/1). Change sampling only, preserve seconds. No master edit list."
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
         case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
-        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width requires a positive override and preserves pressure ratios. No topology or fill edits."
+        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios automatically. For a local width, set hint=relative only when asked to preserve pressure ratios (width mode, 0.01..512 px). No topology or fill edits."
         }
     }
     var requiredNumbers:[ActionSpec.CodingKeys] {
@@ -97,7 +97,8 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             guard StudioSuite.integer(a.from,0...65535), ["both","color","width"].contains(a.shape),
                   (0...512).contains(a.size), a.shape != "color" || a.size == 0,
                   a.shape == "width" ? a.color.isEmpty : StudioSuite.color(a.color,alpha:true) else { return false }
-            c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color
+            guard a.hint.isEmpty || (a.hint == "relative" && a.shape == "width" && a.size >= 0.01) else { return false }
+            c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color; c.hint = a.hint
         }
         return c == a
     }
@@ -141,10 +142,11 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                     width != nil && width != source.strokeWidth && VectorOutlineEdit.inheritsMohoWidth(source,in:p)
                 } ?? false
                 try VectorOutlineEdit.apply(layer:layer.id,shape:index,colorHex:a.shape == "width" ? nil : a.color,
-                                            strokeWidth:width,in:&draft)
+                                            strokeWidth:width,preservingPressureRatio:a.hint == "relative",in:&draft)
                 description = "形状 \(Int(a.from)) · 描边 \(a.color.isEmpty ? "保留" : a.color) · 宽 " +
                     (width.map { "\($0) px" } ?? "保留") + " · 不改填色或控制点"
-                    + (localMohoWidth ? " · 只覆盖此形状的共享线宽，保留压力比例" : "")
+                    + (localMohoWidth ? " · 只覆盖此形状的共享线宽，保留压力比例"
+                       : a.hint == "relative" ? " · 原有压力节点按比例缩放" : "")
             }
             guard draft != p else { return (t,bad) }
             try ProjectFile.validate(draft)
@@ -170,6 +172,7 @@ extension StudioPerformance {
     落地步态 Walker 小腿 NearShin,FarShin 脚 NearFoot,FarFoot 臂 NearArm,FarArm 0到48帧 4步 距离160 踝高169 抬脚12 起伏2 重叠0.1 摆臂20
     没有脚或手臂时分别写「脚 -,-」「臂 -,-」，无臂时摆臂0。侧视原画需自行准备。
     调整轮廓 墨迹 形状0 描边#2271AC 宽2；调整轮廓 墨迹 形状1 描边保留 宽3
+    调整轮廓 nose 形状0 描边保留 宽3.375 保持压力比例
     """
     static func matchesVocabulary(_ s:String) -> Bool {
         s.contains("图层效果键") || s.contains("layer_fx") || allCases.contains { s.contains($0.title) || s.contains($0.rawValue) }
@@ -201,11 +204,12 @@ extension StudioPerformance {
             a.x = Double(m[11]) ?? .nan; a.y = Double(m[12]) ?? .nan; a.size = Double(m[13]) ?? .nan
             a.moveY = Double(m[14]) ?? .nan; a.moveX = Double(m[15]) ?? .nan; a.rotate = Double(m[16]) ?? .nan
         } else if let m = StudioPhrases.match(#"调整轮廓\s+"# + name + #"\s+形状\s*"# + f +
-                  #"\s+描边\s*(保留|#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)\s+宽\s*(保留|[0-9]{1,3}(?:\.[0-9]{1,5})?)"#,s) {
+                  #"\s+描边\s*(保留|#[A-Fa-f0-9]{6}(?:[A-Fa-f0-9]{2})?)\s+宽\s*(保留|[0-9]{1,3}(?:\.[0-9]{1,5})?)(?:\s+(保持压力比例))?"#,s) {
             guard m[3] != "保留" || m[4] != "保留" else { return nil }
             a.preset = outline.rawValue; a.target = m[1]; a.from = Double(m[2]) ?? -1
             a.shape = m[3] == "保留" ? "width" : m[4] == "保留" ? "color" : "both"
             a.color = m[3] == "保留" ? "" : m[3]; a.size = Double(m[4]) ?? 0
+            if !m[5].isEmpty { a.hint = "relative" }
         } else { return nil }
         return Self(rawValue:a.preset)?.valid(a) == true ? a : nil
     }

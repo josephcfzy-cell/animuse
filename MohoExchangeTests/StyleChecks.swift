@@ -342,4 +342,105 @@ private func selectedMohoWidthChecks(source:URL,project p:Project,styleID:UUID) 
         check(a.time == b.time && a.command == b.command && a.hex == b.hex)
     }
     print("PASS Kusi native selected width 4.50036→13.5, 3 pressure ratios, 47 shared users; zero/overflow atomically refused")
+    try repeatedMohoWidthChecks(source:derivative,original:source,project:reopened,styleID:styleID)
+}
+
+
+// Exact derivative proof: keep its existing explicit override flag and
+// original owner, and change only the pre-existing local width scalar.
+func repeatedMohoWidthChecks(source:URL,original:URL,project p:Project,styleID:UUID) throws {
+    let originalBytes = try MohoExchange.readSource(source)
+    let n = p.layers.firstIndex(where:{ $0.name == "nose" })!
+    let id = p.layers[n].id
+    let old = p.layers[n].art!.shapes[0], width = 3.375
+    guard old.strokeWidth == 13.5, old.styleLinks?.width == nil, let pressure = old.ink?.stops, pressure.count == 3,
+          StyleBook.counts(in:p)[styleID] == 47 else { fatalError("Kusi override derivative drifted") }
+    var q = p
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,preservingPressureRatio:true,in:&q)
+    var expected = old
+    expected.strokeWidth = width
+    for j in pressure.indices { expected.ink!.stops[j].width *= width/old.strokeWidth }
+    check(q.layers[n].art?.shapes[0] == expected && q.sharedStyles == p.sharedStyles &&
+          StyleBook.counts(in:q)[styleID] == 47)
+    var unchanged = q
+    unchanged.layers[n] = p.layers[n]
+    check(unchanged == p)
+    let written = try MohoOverlay.preview(q,original:source)
+    check(written.receipt.changedValues == 1 && written.receipt.changes.count == 1
+          && written.receipt.changes[0].contains("更新本地线宽"))
+    let output = work.appendingPathComponent("Private-Moho-RepeatedWidth.moho")
+    try written.output.bytes.write(to:output)
+    try JSONEncoder().encode(written.receipt).write(to:work.appendingPathComponent("Private-Moho-RepeatedWidth.json"))
+    let read = try MohoExchange.load(output).project
+    let shape = read.layers[n].art!.shapes[0]
+    check(shape.strokeHex == old.strokeHex && shape.styleLinks == nil && shape.commands == old.commands &&
+          shape.ink?.stops.count == pressure.count && read.sharedStyles == p.sharedStyles)
+    near(shape.strokeWidth,width)
+    for (a,b) in zip(pressure,shape.ink!.stops) {
+        near(a.width/old.strokeWidth,b.width/width)
+        check(a.command == b.command && a.hex == b.hex && a.time == b.time)
+    }
+    let stable = try MohoExchange.readSource(source)
+    check(stable == originalBytes)
+    if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+        try saveHTML(q,"Private-Moho-RepeatedWidthTarget")
+        try saveHTML(read,"Private-Moho-RepeatedWidthReadback")
+    }
+    // A guessed ratio (the default absolute mode), another file, or a
+    // changed pressure key must not be presented as a faithful handoff.
+    var absolute = p
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,in:&absolute)
+    check(absolute.layers[n].art!.shapes[0].ink == old.ink)
+    rejected { _ = try MohoOverlay.preview(absolute,original:source) }
+    rejected { _ = try MohoOverlay.preview(q,original:original) }
+    var mismatch = q
+    mismatch.layers[n].art!.shapes[0].ink!.stops[0].width += 0.5
+    rejected { _ = try MohoOverlay.preview(mismatch,original:source) }
+    var differentlyColored = q
+    differentlyColored.layers[n].art!.shapes[0].strokeHex = "#AABBCC"
+    rejected { _ = try MohoOverlay.preview(differentlyColored,original:source) }
+    // Keep the real contour and rest of the course file. These two exact
+    // source-side mutations exercise independent reasons to fail closed.
+    typealias Raw = MohoExchange.Object
+    func replaceSelectedMesh(_ rows:[Raw], modify:(inout Raw)->Void) -> [Raw] {
+        rows.map { source in
+            var row = source
+            if (row["uuid"] as? String).flatMap(UUID.init(uuidString:)) == id, var mesh = row["mesh"] as? Raw {
+                modify(&mesh); row["mesh"] = mesh
+            } else if let children = row["layers"] as? [Raw] {
+                row["layers"] = replaceSelectedMesh(children,modify:modify)
+            }
+            return row
+        }
+    }
+    for clipped in [false,true] {
+        var document = try MohoExchange.prepared(originalBytes).1
+        document["layers"] = replaceSelectedMesh(document["layers"] as! [Raw]) { mesh in
+            if clipped {
+                var points = mesh["points"] as! [Raw]
+                var width = points[0]["width"] as! Raw
+                width["val"] = [64.0]
+                points[0]["width"] = width; mesh["points"] = points
+            } else {
+                var shapes = mesh["shapes"] as! [Raw]
+                shapes[0]["inherited_style2_name"] = "Unverified second selector"
+                mesh["shapes"] = shapes
+            }
+        }
+        let unsafe = work.appendingPathComponent("Private-Moho-RepeatedWidth-Refused-\(clipped).moho")
+        try MohoExchange.archive(JSONSerialization.data(withJSONObject:document)).write(to:unsafe)
+        var forged = try MohoExchange.load(unsafe).project
+        if clipped {
+            check(forged.layer(id)?.art?.shapes[0].ink?.stops.contains(where:{ $0.width == 512 }) == true)
+        }
+        try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,preservingPressureRatio:true,in:&forged)
+        rejected { _ = try MohoOverlay.preview(forged,original:unsafe) }
+    }
+    var restore = read
+    try StyleBook.apply(.link(id,0,styleID,[.width]),in:&restore)
+    let back = try MohoOverlay.preview(restore,original:output)
+    check(back.receipt.changedValues == 1 && StyleBook.counts(in:back.output.preview.project)[styleID] == 48)
+    near(back.output.preview.project.layers[n].art!.shapes[0].strokeWidth,p.sharedStyles.first!.values.width!)
+    try back.output.bytes.write(to:work.appendingPathComponent("Private-Moho-RepeatedWidth-Restored.moho"))
+    print("PASS Kusi repeats 13.5→3.375 px on a reopened local override; 3 ratios and 47 linked users retained; mismatched pressure, color, original, clipping, or second slot refused")
 }

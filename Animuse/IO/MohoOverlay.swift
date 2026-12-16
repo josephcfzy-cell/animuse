@@ -462,34 +462,63 @@ final class MohoOverlay {
     }
 
     /// A per-shape override is NOT a rebind: leave inherited_style_uuid
-    /// intact. For detach, replace only the local flag and the width when
-    /// necessary. For restore just clear the flag, retaining the now dormant
-    /// local value. This is done after shared changes so the final state
-    /// describes either order of an approved detach + update transaction.
+    /// intact. A first override sets the local flag; restoration clears it
+    /// without deleting the dormant width. A second numeric edit of a local
+    /// pressure curve replaces only its existing width. This follows shared
+    /// updates so independent edit order doesn't change the proof.
     private func localLineWidths(_ before:inout Project, _ after:Project) throws {
         let owners = Set(before.sharedStyles.filter { $0.mohoLineWidth == true }.map(\.id))
         guard !owners.isEmpty else { return }
         for i in before.layers.indices {
             guard var art = before.layers[i].art, let target = after.layers[i].art,
                   art.shapes.count == target.shapes.count else { continue }
-            let slots = art.shapes.indices.filter { art.shapes[$0].styleLinks?.width != target.shapes[$0].styleLinks?.width }
+            let linkChanges = art.shapes.indices.filter { art.shapes[$0].styleLinks?.width != target.shapes[$0].styleLinks?.width }
+            let possibleLocal = art.shapes.indices.filter {
+                let current = art.shapes[$0], next = target.shapes[$0]
+                return current.styleLinks?.width == nil && next.styleLinks?.width == nil &&
+                       current.strokeWidth != next.strokeWidth && current.ink?.stops.isEmpty == false
+            }
+            guard !linkChanges.isEmpty || !possibleLocal.isEmpty else { continue }
+            guard let (row,path,driven) = sourceLayers[before.layers[i].id], row["type"] as? String == "MeshLayer",
+                  let mesh = row["mesh"] as? Obj, let shapes = mesh["shapes"] as? [Obj],
+                  shapes.count == art.shapes.count else {
+                if !linkChanges.isEmpty { throw Failure.dependency }
+                continue
+            }
+            // Native projects do not guess an owner for an absolute/local
+            // pen. Only the corresponding original source record can grant
+            // a local-to-local rewrite, and only for the witnessed UUID slot.
+            var localOwners = [Int:UUID]()
+            for j in possibleLocal {
+                if let owner = MohoReader.primaryWidthOwner(shapes[j],localOverride:true), owners.contains(owner) {
+                    localOwners[j] = owner
+                }
+            }
+            let slots = (linkChanges + localOwners.keys).sorted()
             guard !slots.isEmpty else { continue }
-            guard let (row,path,driven) = sourceLayers[before.layers[i].id], !driven, Self.independent(row),
-                  row["type"] as? String == "MeshLayer", let mesh = row["mesh"] as? Obj,
-                  let shapes = mesh["shapes"] as? [Obj], shapes.count == art.shapes.count else { throw Failure.dependency }
+            guard !driven, Self.independent(row) else { throw Failure.dependency }
             var resized = false
             for j in slots {
                 var prior = art.shapes[j]
                 let next = target.shapes[j], from = prior.styleLinks?.width, to = next.styleLinks?.width
-                let restoring = from == nil
-                guard let owner = from ?? to, owners.contains(owner), from == nil || to == nil,
-                      MohoReader.primaryWidthOwner(shapes[j],localOverride:restoring) == owner,
+                let ownerOfRepeat = localOwners[j]
+                let repeated = ownerOfRepeat != nil
+                let restoring = from == nil && to != nil
+                guard let owner = from ?? to ?? ownerOfRepeat, owners.contains(owner), from == nil || to == nil,
+                      MohoReader.primaryWidthOwner(shapes[j],localOverride:restoring || repeated) == owner,
                       let style = shapes[j]["style"] as? Obj, let raw = style["line_width"] as? NSNumber,
                       CFGetTypeID(raw) != CFBooleanGetTypeID(), (0...2).contains(raw.doubleValue),
                       prior.strokeWidth > 0, (0.01...512).contains(next.strokeWidth),
                       (0...2).contains(next.strokeWidth / p.canvasHeight) else { throw Failure.dependency }
+                if repeated {
+                    guard abs(raw.doubleValue * p.canvasHeight - prior.strokeWidth) <= 1e-7,
+                          prior.strokeHex == next.strokeHex,
+                          prior.ink?.stops.contains(where:{ $0.width >= 512 }) == false else { throw Failure.dependency }
+                }
                 let key = path + ["mesh","shapes",String(j),"style"]
-                try splice.replace(key+["define_line_width"],!restoring)
+                if !repeated {
+                    try splice.replace(key+["define_line_width"],!restoring)
+                }
                 if !restoring && raw.doubleValue * p.canvasHeight != next.strokeWidth {
                     try splice.replace(key+["line_width"],next.strokeWidth/p.canvasHeight)
                 }
@@ -510,7 +539,7 @@ final class MohoOverlay {
                 links.width = to
                 prior.styleLinks = links.empty ? nil : links
                 art.shapes[j] = prior
-                let label = restoring ? "恢复继承线宽" : "单独覆写线宽"
+                let label = repeated ? "更新本地线宽并保留压力比例" : restoring ? "恢复继承线宽" : "单独覆写线宽"
                 changes.append("图层 \(i+1) · 形状 \(j+1) · \(label)")
                 checks.append { read in
                     guard let shapes = read.layers[i].art?.shapes, shapes.indices.contains(j),

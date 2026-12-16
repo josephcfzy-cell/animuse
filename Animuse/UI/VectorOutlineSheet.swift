@@ -13,20 +13,25 @@ struct VectorOutlineSheet: View {
     @State private var selection = 0
     @State private var hex = ""
     @State private var width: Double = 0
+    @State private var preservePressureRatio = false
     @State private var message: String?
 
     private var shapes: [VectorShape] { source.layer.art?.shapes ?? [] }
+    private var hasRelativeWidth: Bool {
+        shapes.indices.contains(selection) && VectorOutlineEdit.inheritsMohoWidth(shapes[selection],in:vm.project)
+    }
     private func restore(_ index: Int) {
         guard shapes.indices.contains(index) else { return }
         hex = shapes[index].strokeHex ?? "#202030"
         width = shapes[index].strokeWidth
+        preservePressureRatio = false
         message = nil
     }
     private func apply() {
         guard shapes.indices.contains(selection) else { return }
         do {
             try vm.editVectorOutline(layer: source.layer.id, shape: selection, colorHex: hex,
-                                     strokeWidth: width, epoch: source.epoch, revision: source.revision)
+                                     strokeWidth: width, preservingPressureRatio:preservePressureRatio, epoch: source.epoch, revision: source.revision)
             dismiss()
         } catch { message = error.localizedDescription }
     }
@@ -53,8 +58,13 @@ struct VectorOutlineSheet: View {
                             .opacity(width > 0 ? 1 : 0.15)
                             .accessibilityLabel("描边色样")
                     }
-                    Text(shapes.indices.contains(selection) && VectorOutlineEdit.inheritsMohoWidth(shapes[selection],in:vm.project)
-                         ? "更改线宽只覆写此形状，并保留压力比例。此处不支持设为 0。"
+                    if !hasRelativeWidth, shapes.indices.contains(selection),
+                       shapes[selection].strokeWidth > 0, shapes[selection].ink?.stops.isEmpty == false {
+                        Toggle("保持压力比例",isOn:$preservePressureRatio)
+                            .accessibilityIdentifier("outline.keepPressureRatio")
+                    }
+                    Text(hasRelativeWidth || preservePressureRatio
+                         ? "更改此形状的线宽时，所有压力节点按比例缩放。线宽不能设为 0。"
                          : "宽度为 0 时隐藏这条描边，原有锚点与颜色仍保留。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let message { Text(message).foregroundStyle(.red) }
