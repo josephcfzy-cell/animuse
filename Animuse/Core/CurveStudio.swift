@@ -745,12 +745,27 @@ enum CurveStudio {
         let after:ContactReport
         let handle:UUID
         var summary:String {
-            String(format:"骨尾锁地最大漂移 %.3f → %.3f px，已逐帧复检",before.maxDrift,after.maxDrift)
+            String(format:"骨端接触最大误差 %.3f → %.3f px，已逐帧复检",before.maxDrift,after.maxDrift)
         }
     }
 
-    static func repairPlant(tipID:UUID,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
-        let before = try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:p)
+    static func repairPlant(tipID:UUID,referenceID:UUID? = nil,first:Int,last:Int,tolerance:Double,in p:inout Project) throws -> PlantRepair {
+        // A moving reference must be an independent root prop. Do not chase
+        // a grip that is itself driven by the chain being edited.
+        if let id = referenceID {
+            guard let ref = p.layer(id),[.vector,.image].contains(ref.kind),ref.parentID == nil,
+                  ref.boundBoneIDs.isEmpty,ref.pathFollow == nil,ref.warpCage == nil,ref.jointPatch == nil,
+                  ref.smartChannels?.isEmpty != false,ref.mediaSamples == nil,ref.meshStage == nil
+            else { throw Problem.drivenHold }
+        }
+        func measure(_ project:Project) throws -> ContactReport {
+            if let id = referenceID {
+                return try relativeContact(.boneTail(tipID),reference:.layerPivot(id),first:first,last:last,
+                                           tolerance:tolerance,in:project).contact
+            }
+            return try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:project)
+        }
+        let before = try measure(p)
         guard before.missingCount == 0 else { throw Problem.drivenHold }
         guard before.violationCount > 0 else { throw Problem.unchanged }
         guard let tip = p.bone(tipID),let chain = tip.ikChain,chain.cuts.isEmpty,
@@ -768,29 +783,63 @@ enum CurveStudio {
         guard (first...last).allSatisfy({ abs(chain.influence.value(at:clock.seconds($0))-1) <= 1e-10 })
         else { throw Problem.drivenHold }
         let next = clock.seconds(last+1)
-        let guards = (first > 0 ? [clock.seconds(first-1)] : []) + (next <= p.duration ? [next] : [])
-        func locked(_ original:Track,_ value:Double) throws -> Track {
+        let guards = (first > 0 ? [clock.seconds(first-1)] : []) + (b < p.duration ? [min(next,p.duration)] : [])
+        let times = (first...last).map { clock.seconds($0) }
+        let desired:[Vec2]
+        if let id = referenceID {
+            let read = try motionReader(.layerPivot(id),in:p)
+            desired = try times.map { t in
+                guard let value = read(Pose.unprojected(project:p,time:t)),
+                      value.x.isFinite,value.y.isFinite else { throw Problem.drivenHold }
+                return value
+            }
+        } else {
+            desired = Array(repeating:before.anchor,count:times.count)
+        }
+        func locked(_ original:Track,_ values:[Double]) throws -> Track {
             guard !original.isMuted,!original.isDiscrete,original.modifier == nil,
                   original.keys.allSatisfy({ $0.easing == .linear && $0.motion == nil && $0.curveWindow == nil }),
-                  abs(value) <= 1e6 else { throw Problem.drivenHold }
+                  values.count == times.count,values.allSatisfy({ $0.isFinite && abs($0) <= 1e6 })
+            else { throw Problem.drivenHold }
             var track = original
-            // Keep exact existing IDs; reject near-but-not-identical knots.
-            for stamp in guards+[a,b] {
+            // Preserve all key identities, including subframe keys. Their
+            // new values lie on the piecewise-linear sampled grip path.
+            let knots = referenceID == nil ? [a,b] : times
+            for stamp in guards+knots {
                 if track.keys.contains(where:{ $0.time != stamp && abs($0.time-stamp) <= 1e-8 }) { throw Problem.order }
                 IK.setChainKey(original.value(at:stamp),at:stamp,on:&track)
             }
-            for j in track.keys.indices where (a...b).contains(track.keys[j].time) { track.keys[j].value = value }
+            for j in track.keys.indices where (a...b).contains(track.keys[j].time) {
+                let t = track.keys[j].time
+                let right = times.firstIndex(where:{ $0 >= t }) ?? times.count-1
+                if right == 0 || times[right] == t {
+                    track.keys[j].value = values[right]
+                } else {
+                    let left = right-1
+                    let u = (t-times[left])/(times[right]-times[left])
+                    track.keys[j].value = values[left]+(values[right]-values[left])*u
+                }
+            }
             guard track.keys.count <= 65_536 else { throw Problem.selection }
             return track
         }
         var draft = p
-        draft.bones[i].anim.x = try locked(handle.anim.x,before.anchor.x-handle.head.x)
-        draft.bones[i].anim.y = try locked(handle.anim.y,before.anchor.y-handle.head.y)
+        draft.bones[i].anim.x = try locked(handle.anim.x,desired.map { $0.x-handle.head.x })
+        draft.bones[i].anim.y = try locked(handle.anim.y,desired.map { $0.y-handle.head.y })
         try ProjectFile.validate(draft)
         try draft.validateIKChains()
-        let after = try contact(.boneTail(tipID),first:first,last:last,tolerance:tolerance,in:draft)
-        guard after.status == "within_tolerance",after.anchor.distance(to:before.anchor) <= tolerance,
-              after.maxDrift+after.anchor.distance(to:before.anchor) <= tolerance else { throw Problem.drivenHold }
+        let after = try measure(draft)
+        guard after.status == "within_tolerance" else { throw Problem.drivenHold }
+        if let id = referenceID {
+            let read = try motionReader(.layerPivot(id),in:draft)
+            for (t,expected) in zip(times,desired) {
+                guard let actual = read(Pose.unprojected(project:draft,time:t)),
+                      actual.distance(to:expected) <= 1e-6 else { throw Problem.drivenHold }
+            }
+        } else {
+            guard after.anchor.distance(to:before.anchor) <= tolerance,
+                  after.maxDrift+after.anchor.distance(to:before.anchor) <= tolerance else { throw Problem.drivenHold }
+        }
         // The edited handle must produce the same endpoint at adjacent
         // original frames; no repair is published if the solver disagrees.
         for time in guards {

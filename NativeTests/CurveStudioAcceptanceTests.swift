@@ -258,6 +258,42 @@ final class CurveStudioAcceptanceTests: XCTestCase {
                                                               first:0,last:121,tolerance:2,in:p))
     }
 
+    func testMovingGripRepairPreservesPropAndGuards() throws {
+        var p = Project(name:"握持修正")
+        p.fps = 24; p.duration = 2
+        let root = Bone(name:"臂",head:Vec2(100,100),length:60)
+        let tip = Bone(name:"手",parentID:root.id,head:Vec2(60,0),length:60)
+        let handle = Bone(name:"手柄",head:Vec2(180,120),isIKTarget:true)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(180,120),r:7))])
+        var prop = Layer(name:"道具",kind:.vector,art:art,pivot:Vec2(180,120),bounds:art.bounds)
+        prop.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:-24,easing:.linear)]
+        p.bones = [root,tip,handle]; p.layers = [prop]
+        try IK.configureChain(tipID:tip.id,count:2,targetID:handle.id,in:&p)
+        let original = p
+        let report = try CurveStudio.repairPlant(tipID:tip.id,referenceID:prop.id,first:12,last:24,tolerance:0.5,in:&p)
+        XCTAssertEqual(report.before.status,"outside_tolerance")
+        XCTAssertEqual(report.after.status,"within_tolerance")
+        XCTAssertEqual(p.layers,original.layers)
+        XCTAssertEqual(p.bone(tip.id),original.bone(tip.id))
+        for f in [0,11,25,48] {
+            let t = p.frameClock.seconds(f)
+            XCTAssertLessThan(Pose.unprojected(project:p,time:t).boneTail(tip).distance(to:Pose.unprojected(project:original,time:t).boneTail(tip)),1e-6)
+        }
+        let prompt = "IK握持修正 手 跟随 道具 12到24帧 容差0.5"
+        let action = try XCTUnwrap(StudioPhrases.plan(prompt)?.actions.first)
+        XCTAssertEqual(action.preset,"ik_plant_repair")
+        XCTAssertEqual(action.switchTo,"道具")
+        var replay = original
+        _ = StudioDynamics.plant.apply(action,at:0,in:&replay)
+        XCTAssertEqual(try CurveStudio.relativeContact(.boneTail(tip.id),reference:.layerPivot(prop.id),
+            first:12,last:24,tolerance:0.5,in:replay).contact.status,"within_tolerance")
+        var dependent = original
+        dependent.layers[0].boundBoneIDs = [tip.id]
+        let snapshot = dependent
+        XCTAssertThrowsError(try CurveStudio.repairPlant(tipID:tip.id,referenceID:prop.id,first:12,last:24,tolerance:0.5,in:&dependent))
+        XCTAssertEqual(dependent,snapshot)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

@@ -97,7 +97,9 @@ extension StudioDynamics {
             default: detail = a.shape
             }
             return "\(window) · 出发键 \(detail)\n\(result)"
-        case .plant: return "\(a.target) · 第 \(Int(a.from))–\(Int(a.to)) 帧 · 容差 \(a.value) px · 仅改独占 IK 手柄，逐帧复检\n"+result
+        case .plant:
+            let mode = a.switchTo.isEmpty ? "锁地" : "跟随 "+a.switchTo+" 的轴心"
+            return "\(a.target) · \(mode) · 第 \(Int(a.from))–\(Int(a.to)) 帧 · 容差 \(a.value) px · 仅改独占 IK 手柄，逐帧复检\n"+result
         case .holdFrames: return "从第 \(Int(a.from)) 帧到第 \(Int(a.to)) 帧 · 每 \(Int(a.value)) 帧 · 相位 \(Int(a.x))\n"+result
         case .values: return "\(window) · 所选键均改为 \(a.value)\n\(result)"
         case .view:

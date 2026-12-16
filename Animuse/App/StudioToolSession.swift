@@ -793,6 +793,7 @@ enum AnimationAgent {
     To retouch an existing imported Smart Bone position stop, first inspect_moho_bone_stop on the exact bone, driver, signed angle and position axis. Use an exact 智能骨通道 user command and smart_channel with that address. Read back the authored stop from the returned witness; another branch or evaluated pose does not verify it.
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
+    For exact IK握持修正, use inspect_moving_contact before and after with the literal tip boneTail, exact independent layer reference, reference_kind layerPivot, shape=-1, point=-1, same first/last/tolerance. Require outside_tolerance before and within_tolerance after, no missing samples. Apply only ik_plant_repair with switchTo set to the exact reference. Never substitute stationary contact.
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
     Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
@@ -1030,7 +1031,7 @@ enum AnimationAgent {
             return exact
         }
 
-        private var claimsPlantRepair:Bool { goal.hasPrefix("IK锁地修正") }
+        private var claimsPlantRepair:Bool { goal.hasPrefix("IK锁地修正") || goal.hasPrefix("IK握持修正") }
         private var literalPlantRepair:PlanSpec? {
             guard claimsPlantRepair,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.plant.rawValue else { return nil }
@@ -1038,13 +1039,19 @@ enum AnimationAgent {
         }
 
         private func matchesPlantInspection(_ call:StudioToolCall,output:Object) -> Bool {
-            guard call.name == "inspect_planted_contact",let action = literalPlantRepair?.actions.first,
+            guard let action = literalPlantRepair?.actions.first,
                   let bone = StudioActions.exactBone(action.target,in:draft),
                   output["bone_id"] as? String == bone.id.uuidString,
                   output["kind"] as? String == "boneTail",
                   output["first"] as? Int == Int(action.from),output["last"] as? Int == Int(action.to),
                   output["tolerance_px"] as? Double == action.value,
                   output["missing_count"] as? Int == 0 else { return false }
+            if action.switchTo.isEmpty { return call.name == "inspect_planted_contact" }
+            guard call.name == "inspect_moving_contact",
+                  let layer = StudioActions.exactLayer(action.switchTo,in:draft),
+                  output["layer_id"] as? String == layer.id.uuidString,
+                  output["reference_kind"] as? String == "layerPivot",
+                  output["shape"] as? Int == -1,output["point"] as? Int == -1 else { return false }
             return true
         }
 
@@ -3777,8 +3784,15 @@ enum AnimationAgent {
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
             if id == StudioDynamics.plant.rawValue {
-                receipt["verify_with_inspect_planted_contact"] = ["target":action.target,"kind":"boneTail",
-                    "first":Int(action.from),"last":Int(action.to),"tolerance_px":action.value] as Object
+                var contact:Object = ["target":action.target,"kind":"boneTail","first":Int(action.from),
+                    "last":Int(action.to),"tolerance_px":action.value]
+                if action.switchTo.isEmpty {
+                    receipt["verify_with_inspect_planted_contact"] = contact
+                } else {
+                    contact["reference"] = action.switchTo; contact["reference_kind"] = "layerPivot"
+                    contact["shape"] = -1; contact["point"] = -1
+                    receipt["verify_with_inspect_moving_contact"] = contact
+                }
             }
             if let literal = literalMatteDial, let first = literal.actions.first {
                 receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,

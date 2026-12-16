@@ -80,8 +80,9 @@ extension StudioDynamics {
             switch kind {
             case .plant:
                 guard StudioSuite.integer(a.from,0...Int(Int32.max)),StudioSuite.integer(a.to,0...Int(Int32.max)),
-                      a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value) else { return nil }
-                c.from = a.from; c.to = a.to; c.value = a.value
+                      a.to > a.from,a.to-a.from <= 120,(0.001...10000).contains(a.value),
+                      a.switchTo.isEmpty || StudioSuite.validName(a.switchTo) else { return nil }
+                c.from = a.from; c.to = a.to; c.value = a.value; c.switchTo = a.switchTo
             case .cloth:
                 guard let first = Int(exactly:a.from), let last = Int(exactly:a.to),
                       let columns = Int(exactly:a.x), let rows = Int(exactly:a.y), let seam = Int(exactly:a.size),

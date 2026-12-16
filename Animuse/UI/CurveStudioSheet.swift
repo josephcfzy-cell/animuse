@@ -392,6 +392,19 @@ struct CurveStudioSheet: View {
                             +"\n超差 \(r.violationCount) 帧 · 缺失 \(r.missingCount) 帧\n仿射轴心仅为几何参照，不代表实际握持像素。"
                     }
                 }.buttonStyle(.bordered).disabled(contactReference == nil).accessibilityIdentifier("curves.movingContact")
+                Button("预演 IK 跟随道具修正") {
+                    attempt {
+                        let range = try readRange()
+                        guard let reference = contactReference,
+                              let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                              let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9))
+                        else { throw CurveStudio.Problem.range }
+                        try draft.repairPlant(tip:id,reference:reference,first:first,last:last,tolerance:try number(contactTolerance))
+                    }
+                }.buttonStyle(.bordered).disabled(contactReference == nil || p.bone(id)?.ikChain == nil)
+                    .accessibilityIdentifier("curves.movingContactRepair")
+                Text("移动修正仅支持独立根图层轴心，原道具不改动。骨骼绑定、沿径、网格等参照拒绝修正。")
+                    .font(.caption2).foregroundStyle(.secondary)
                 Text("先选择已知脚掌应静止的区间，逐帧检查（最多121帧）。容差由你指定。")
                     .font(.caption2).foregroundStyle(.secondary)
             }

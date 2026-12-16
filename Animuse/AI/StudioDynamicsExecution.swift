@@ -24,7 +24,9 @@ extension StudioDynamics {
             switch self {
             case .plant:
                 guard let id = bone(a.target) else { return (t,bad) }
-                status = try CurveStudio.repairPlant(tipID:id,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
+                let reference = a.switchTo.isEmpty ? nil : layer(a.switchTo)
+                guard a.switchTo.isEmpty || reference != nil else { return (t,bad) }
+                status = try CurveStudio.repairPlant(tipID:id,referenceID:reference,first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft).summary
             case .cloth:
                 guard let settings = args.clothSettings, let id = layer(a.target) else { return (t,bad) }
                 let circle = a.switchTo.isEmpty ? nil : layer(a.switchTo)

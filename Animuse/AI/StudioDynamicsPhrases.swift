@@ -2,7 +2,7 @@ import Foundation
 
 extension StudioDynamics {
     static func matchesVocabulary(_ s: String) -> Bool {
-        ["ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
+        ["ik握持修正","ik锁地修正","布面烘焙","检查布面","骨骼弹性","刚体碰撞","沿径","蒙版堆栈","蒙版权重","蒙版顺序","蒙版胶片","变形网格","网格面","网格边","网格钉","动作循环","姿态镜像",
          "洋葱皮","曲线组","检查取色","闭环原线填色","画面描摹","跨层描摹","可见层填色","原线填色","联动填色","固定填色",
          "形状换色","同色替换","裁尾","焊接","切段","vector_trim","vector_bucket"].contains(where:s.contains)
             || allCases.contains { s.contains($0.rawValue) }
@@ -34,6 +34,7 @@ extension StudioDynamics {
     曲线组手柄 轻摇 0到1秒 0.2,0.1 0.8,0.9
     曲线组留格 纸船组 6到30帧 每3帧 相位1
     IK锁地修正 左脚 24到72帧 容差2
+    IK握持修正 右手 跟随 道具 24到72帧 容差2
     曲线组缓动 轻摇 1到1秒 邻键平滑
     曲线组缓动 轻摇 2到2秒 回指循环 0.25到1.25秒
     曲线组缓动 轻摇 1到1秒 自定义噪声 幅度8 频率4 种子73
@@ -74,6 +75,11 @@ extension StudioPhrases {
         func number(_ s: String) -> Double { Double(s) ?? .nan }
         func easing(_ s: String) -> String { ["线性":"linear","缓入":"easeIn","缓出":"easeOut"][s] ?? "easeInOut" }
         var a = ActionSpec()
+        if let m = match("IK握持修正" + target + #"\s+跟随\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
+            a.preset = "ik_plant_repair"; a.target = m[1]; a.switchTo = m[2]
+            a.from = number(m[3]); a.to = number(m[4]); a.value = number(m[5])
+            return StudioDynamics.plant.valid(a) ? a : nil
+        }
         if let m = match("IK锁地修正" + target + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
             a.preset = "ik_plant_repair"; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3]); a.value = number(m[4])
             return StudioDynamics.plant.valid(a) ? a : nil

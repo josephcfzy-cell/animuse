@@ -115,9 +115,9 @@ struct CurveSession: Identifiable {
         }
     }
 
-    mutating func repairPlant(tip:UUID,first:Int,last:Int,tolerance:Double) throws {
+    mutating func repairPlant(tip:UUID,reference:UUID? = nil,first:Int,last:Int,tolerance:Double) throws {
         try change { state in
-            try CurveStudio.repairPlant(tipID:tip,first:first,last:last,tolerance:tolerance,in:&state.project).summary
+            try CurveStudio.repairPlant(tipID:tip,referenceID:reference,first:first,last:last,tolerance:tolerance,in:&state.project).summary
         }
     }
 
