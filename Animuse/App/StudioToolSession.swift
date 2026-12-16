@@ -1870,6 +1870,7 @@ enum AnimationAgent {
                 if call.name == "inspect_shot_camera", let n = output["shot"] as? Int, plan.actions.isEmpty {
                     // This capability is scoped to the actual protected source shot.
                     offered.insert("inspect_shot_camera:\(n)")
+                    if output["fit_available"] as? Bool == true { offered.insert("fit-shot:\(n)") }
                 }
                 if ["inspect_master_picture","inspect_master_sound_take"].contains(call.name),
                    (call.name != "inspect_master_sound_take" || output["candidate_has_audio"] as? Bool == true),
@@ -2420,8 +2421,8 @@ enum AnimationAgent {
                 guard call.name == "inspect_shot_camera", let number = Int(exactly:last.from),
                       output["shot"] as? Int == number,
                       let previous = StudioShotFraming.Shot(number,in:original),
-                      let camera = previous.replacement(last) else { return false }
-                return draft.camera == camera
+                      let camera = previous.replacement(last,in:original) else { return false }
+                return draft.camera == camera && (last.shape != "fit" || output["fit_verified"] as? Bool == true)
             }
             if last.preset != "shutter_set" {
                 guard literalShutterRequest != nil else { return true }
@@ -3899,9 +3900,25 @@ enum AnimationAgent {
                 let counts = [shot.camera.x,shot.camera.y,shot.camera.zoom].map { axis in
                     axis.keys.filter { (shot.begin...shot.end).contains($0.time) }.count
                 }
-                return ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
+                var result:Object = ["ok":true,"shot":number,"first":shot.first,"last":shot.last,"fps":draft.frameRate,
                         "first_xy_zoom":shot.sample(shot.begin),"last_xy_zoom":shot.sample(shot.end),
                         "mid_xy_zoom":shot.sample((shot.begin+shot.end)/2),"keys_xyz":counts]
+                if let action = StudioShotFraming.command(goal), action.shape == "fit", action.from == Double(number) {
+                    guard AnimationAgent.safeLabel(action.switchTo,keys:keys) != nil,
+                          let layer = StudioActions.exactLayer(action.switchTo,in:draft),
+                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil else { return error("A unique drawable layer is required.") }
+                    result["fit_scope"] = "transformed_rest_box_not_pixels"
+                    if let outside = shot.fitOutsideCount(action,in:draft) { result["fit_outside_frames"] = outside }
+                    if plan.actions.isEmpty {
+                        if let camera = shot.replacement(action,in:draft),camera != draft.camera {
+                            result["fit_available"] = true
+                            result["fit_xy_zoom"] = [camera.x.value(at:shot.begin),camera.y.value(at:shot.begin),camera.zoom.value(at:shot.begin)]
+                        } else { result["fit_available"] = false }
+                    } else {
+                        result["fit_verified"] = shot.fitOutsideCount(action,in:draft) == 0
+                    }
+                }
+                return result
             case "inspect_master_lift","inspect_master_lift_pair":
                 let pair = call.name == "inspect_master_lift_pair"
                 let fields:Set<String> = pair ? ["first","last","second_first","second_last"] : ["first","last"]
@@ -4427,6 +4444,9 @@ enum AnimationAgent {
             if id == StudioShotFraming.id {
                 guard let shot = Int(exactly:parsed.actions[0].from),
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
+                if parsed.actions[0].shape == "fit" {
+                    guard offered.contains("fit-shot:\(shot)") else { return nil }
+                }
             }
             let checked:PlanSpec
             if claimsStyledGait || (id == StudioPerformance.gait.rawValue && !parsed.actions[0].hint.isEmpty) {

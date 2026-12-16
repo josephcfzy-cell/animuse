@@ -1517,6 +1517,51 @@ extension StudioChatTests {
               "numbered shot: missing initial zoom cannot default")
         let invalidPath = try await builtin("单镜构图 第2镜 起点中心1,1 倍率2 终点中心400,205 倍率1.5",p)
         check(PreparedPlan(invalidPath,project:p,at:0).editedProject == nil,"numbered shot: invalid opening composition rejected")
+        // Native auto-fit: moving subject, fixed safe viewport, exact request.
+        var fitted = p
+        let bounds = Rect(minX:480,minY:130,maxX:540,maxY:190)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FFFFFF",commands:Shapes.rect(bounds))])
+        var actor = Layer(name:"FitActor",kind:.vector,order:0,art:art,pivot:bounds.center,bounds:bounds)
+        actor.anim.x.setKey(time:p.frameClock.seconds(24),value:0)
+        actor.anim.x.setKey(time:p.frameClock.seconds(47),value:40)
+        fitted.layers.append(actor)
+        let fitGoal = "单镜构图 第2镜 自动适配 FitActor 边距20"
+        let fitPlan = try await builtin(fitGoal,fitted)
+        if let action = fitPlan.actions.first,let shot = StudioShotFraming.Shot(2,in:fitted) {
+            check(action.shape == "fit" && action.switchTo == "FitActor" && action.value == 20,
+                  "shot fit: exact local action")
+            check((shot.fitOutsideCount(action,in:fitted) ?? 0) > 0,"shot fit: original clipping")
+            if let fixed = PreparedPlan(fitPlan,project:fitted,at:0).editedProject,
+               let next = StudioShotFraming.Shot(2,in:fixed) {
+                var only = fitted; only.camera = fixed.camera
+                check(fixed == only && next.fitOutsideCount(action,in:fixed) == 0,"shot fit: all frames safe, camera only")
+                for f in [0,23,48,71] {
+                    let t = fitted.frameClock.seconds(f)
+                    check(fitted.camera.x.value(at:t) == fixed.camera.x.value(at:t) &&
+                          fitted.camera.y.value(at:t) == fixed.camera.y.value(at:t) &&
+                          fitted.camera.zoom.value(at:t) == fixed.camera.zoom.value(at:t),"shot fit: adjacent frame unchanged")
+                }
+            } else { check(false,"shot fit: native replacement") }
+            var impossible = action; impossible.value = 200
+            check(shot.replacement(impossible,in:fitted) == nil,"shot fit: impossible margin")
+            var missing = action; missing.switchTo = "MissingFitActor"
+            check(shot.replacement(missing,in:fitted) == nil,"shot fit: missing target")
+            var stage = AnimationAgent.Stage(project:fitted,goal:fitGoal,at:0)
+            let read = try StudioToolCall(id:"fit-read",name:"inspect_shot_camera",arguments:["shot":2])
+            let beforeFit = stage.read(read)
+            check(beforeFit["fit_available"] as? Bool == true && (beforeFit["fit_outside_frames"] as? Int ?? 0) > 0,
+                  "shot fit: native candidate receipt")
+            _ = stage.read(try StudioToolCall(id:"fit-discover",name:"describe_tool",arguments:["id":id,"page":1]))
+            let fitJSON = #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"fit","switchTo":"FitActor","value":20}"#
+            let write = try StudioToolCall(id:"fit-write",name:"apply_edit",arguments:["action_json":fitJSON])
+            if let requested = stage.prepare(write) {
+                let prepared = PreparedPlan(requested,project:stage.draft,at:0)
+                _ = stage.receive(prepared,requested:requested)
+                let afterFit = stage.read(read)
+                check(afterFit["fit_verified"] as? Bool == true && afterFit["fit_outside_frames"] as? Int == 0,
+                      "shot fit: native post-edit receipt")
+            } else { check(false,"shot fit: Agent prepare") }
+        } else { check(false,"shot fit: parser and protected shot") }
         let crop = try await builtin("单镜构图 第2镜 移到中心1,1 倍率2",p)
         check(PreparedPlan(crop,project:p,at:0).editedProject == nil,"numbered shot: no out-of-canvas move")
         let corrupt:[(inout Project)->Void] = [
