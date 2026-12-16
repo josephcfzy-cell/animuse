@@ -1608,6 +1608,50 @@ extension StudioChatTests {
                       "shot fit pair: ordered post-edit evidence")
             } else { check(false,"shot fit pair: Agent prepare") }
         } else { check(false,"shot fit pair: exact action") }
+        // A character group is one requested subject, even when it contains
+        // nested switches and hidden alternate drawings outside the stage.
+        var grouped = pair
+        var body = actor, face = partner
+        let root = Layer(name:"FitCharacter",kind:.group,order:10)
+        var switcher = Layer(name:"FitExpression",kind:.switchLayer,parentID:root.id,order:11)
+        body.parentID = root.id
+        face.parentID = switcher.id
+        var alternative = face
+        alternative.id = UUID(); alternative.name = "FitInactive"
+        alternative.anim.x.setKey(time:0,value:5000)
+        switcher.childIDs = [face.id,alternative.id]
+        grouped.layers.removeAll { $0.id == body.id || $0.id == face.id }
+        grouped.layers.append(contentsOf:[root,switcher,body,face,alternative])
+        let groupGoal = "单镜构图 第2镜 自动适配 FitCharacter 边距20"
+        if let action = StudioShotFraming.command(groupGoal),let shot = StudioShotFraming.Shot(2,in:grouped) {
+            check(StudioShotFraming.fitMembers(action.switchTo,in:grouped)?.first?.count == 3,
+                  "shot fit group: expands nested drawable descendants")
+            if let camera = shot.replacement(action,in:grouped) {
+                var fixed = grouped; fixed.camera = camera
+                check(shot.fitCoverage(action,in:fixed)?.targetOutsideFrames == [0],
+                      "shot fit group: active drawing and body inside, inactive alternative excluded")
+            } else { check(false,"shot fit group: candidate with inactive offstage drawing") }
+            var overlap = action; overlap.switchTo = "FitCharacter,FitActor"
+            check(shot.replacement(overlap,in:grouped) == nil,"shot fit group: rejects child selected twice")
+            var hidden = grouped
+            if let i = hidden.layerIndex(root.id) {
+                hidden.layers[i].visible = false
+                check(shot.replacement(action,in:hidden) == nil,"shot fit group: entirely hidden root rejected")
+            }
+            var switched = grouped
+            if let i = switched.layerIndex(switcher.id) {
+                switched.layers[i].anim.switchIndex.setKey(time:p.frameClock.seconds(35),value:1)
+                check(shot.replacement(action,in:switched) == nil,
+                      "shot fit group: newly active offstage drawing makes whole shot infeasible")
+            }
+            var stage = AnimationAgent.Stage(project:grouped,goal:groupGoal,at:0)
+            let read = try StudioToolCall(id:"group-read",name:"inspect_shot_camera",arguments:["shot":2])
+            let receipt = stage.read(read)
+            check(receipt["fit_target_count"] as? Int == 1 &&
+                  receipt["fit_target_leaf_counts"] as? [Int] == [3] &&
+                  receipt["fit_target_group_flags"] as? [Bool] == [true] &&
+                  receipt["fit_available"] as? Bool == true,"shot fit group: native Agent preflight receipt")
+        } else { check(false,"shot fit group: exact action") }
         for invalid in ["A,A","A,,B",",A","A,","A,B,C,D,E","A/B"] {
             check(StudioShotFraming.command("单镜构图 第2镜 自动适配 "+invalid+" 边距20") == nil,
                   "shot fit pair: invalid list "+invalid)

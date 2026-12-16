@@ -3907,10 +3907,13 @@ enum AnimationAgent {
                     guard let names = StudioShotFraming.fitTargets(action.switchTo),
                           names.allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
                           let layers = StudioShotFraming.fitLayers(action.switchTo,in:draft),
-                          layers.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil })
-                    else { return error("One to four distinct drawable layers are required.") }
+                          layers.allSatisfy({ AnimationAgent.safeLabel($0.name,keys:keys) != nil }),
+                          let members = StudioShotFraming.fitMembers(action.switchTo,in:draft)
+                    else { return error("One to four distinct drawable layers or groups with nonoverlapping drawable descendants are required.") }
                     result["fit_scope"] = "transformed_rest_box_not_pixels"
                     result["fit_target_count"] = layers.count
+                    result["fit_target_leaf_counts"] = members.map { $0.count }
+                    result["fit_target_group_flags"] = layers.map { !$0.isRenderable }
                     let coverage = shot.fitCoverage(action,in:draft)
                     if let coverage {
                         result["fit_outside_frames"] = coverage.outsideFrames

@@ -272,10 +272,10 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
 struct StudioShotFraming: StudioOperation {
     static let id = "shot_reframe"
     static let example = "把第2镜改成缓慢推近12%"
-    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层名称或 ID，用逗号分隔，例如 Actor,Partner）。使用已有硬切保护的编号平面镜头。"
+    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。也可说「单镜构图 第2镜 自动适配 Actor 边距20」（1–4 个唯一可绘制图层、普通角色组或切换组名称或 ID，用逗号分隔，例如 Actor,Partner）。使用已有硬切保护的编号平面镜头。"
     let rawValue = Self.id
     let title = "单镜构图"
-    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配 Actor 边距20: fit,switchTo=1..4 comma-separated layers,value=margin px; 120 frames max. Absolute px, zoom 1..6. Inspect shot before/after; preserve other shots."
+    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. 自动适配 Actor 边距20: fit,switchTo=1..4 comma-separated layers/groups,value=margin px; 120 frames max. Absolute px, zoom 1..6. Inspect shot before/after; preserve other shots."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
@@ -355,11 +355,34 @@ struct StudioShotFraming: StudioOperation {
         guard let names = fitTargets(literal) else { return nil }
         var layers:[Layer] = [], seen = Set<UUID>()
         for name in names {
-            guard let layer = StudioActions.exactLayer(name,in:p),layer.isRenderable,!layer.bounds.isEmpty,
+            guard let layer = StudioActions.exactLayer(name,in:p),
+                  layer.isRenderable || layer.isContainer,
                   seen.insert(layer.id).inserted else { return nil }
             layers.append(layer)
         }
         return layers
+    }
+
+    // Each requested root has its own set of drawable descendants. Reject
+    // overlapping selections, including a group plus one of its children.
+    // Explicit drawable targets remain required on every frame.
+    static func fitMembers(_ literal:String,in p:Project) -> [[Layer]]? {
+        guard let roots = fitLayers(literal,in:p) else { return nil }
+        var result:[[Layer]] = [], seen = Set<UUID>()
+        for root in roots {
+            let members:[Layer]
+            if root.isRenderable {
+                members = [root]
+            } else {
+                let descendants = Set(p.descendants(ofLayer:root.id))
+                guard descendants.count <= 256 else { return nil }
+                members = p.layers.filter { descendants.contains($0.id) && $0.isRenderable }
+            }
+            guard !members.isEmpty,members.count <= 64,
+                  members.allSatisfy({ seen.insert($0.id).inserted }),seen.count <= 64 else { return nil }
+            result.append(members)
+        }
+        return result
     }
     struct Shot {
         let number:Int, first:Int, last:Int
@@ -458,26 +481,45 @@ struct StudioShotFraming: StudioOperation {
         private func fitSamples(_ a:ActionSpec,in p:Project) -> [FitSample]? {
             guard a.shape == "fit", StudioShotFraming().valid(a), a.from == Double(number),
                   last-first < 120,width.isFinite,height.isFinite,width > 2*a.value,height > 2*a.value,
-                  let layers = StudioShotFraming.fitLayers(a.switchTo,in:p),
+                  let roots = StudioShotFraming.fitLayers(a.switchTo,in:p),
+                  let members = StudioShotFraming.fitMembers(a.switchTo,in:p),
                   let resolved = try? MemberMask.resolve(p.sortedLayers) else { return nil }
-            let receivers = layers.compactMap { layer in resolved.first(where:{ $0.id == layer.id }) }
-            guard receivers.count == layers.count else { return nil }
+            var byID:[UUID:Layer] = [:]
+            for layer in resolved {
+                guard byID.updateValue(layer,forKey:layer.id) == nil else { return nil }
+            }
+            let receivers = members.map { group in group.compactMap { byID[$0.id] } }
+            guard zip(members,receivers).allSatisfy({ $0.0.count == $0.1.count }) else { return nil }
             var samples:[FitSample] = []
             for frame in first...last {
+                if Task.isCancelled { return nil }
                 let pose = Pose(project:p,time:p.frameClock.seconds(frame)), camera = pose.camera
                 guard pose.depthPlanes == nil,[camera.center.x,camera.center.y,camera.zoom].allSatisfy(\.isFinite),
                       camera.zoom > 0 else { return nil }
                 var boxes:[Rect] = []
-                for (layer,receiver) in zip(layers,receivers) {
-                    let opacity = pose.effectiveOpacity(receiver), b = layer.bounds
-                    guard opacity.isFinite,opacity > 0.001,let matrix = pose.layerTransform[layer.id],
-                          matrix.array.allSatisfy(\.isFinite) else { return nil }
-                    let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
-                    let points = corners.map { matrix.apply($0) }
-                    guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
-                    let box = Rect.bounding(points:points)
-                    guard !box.isEmpty else { return nil }
-                    boxes.append(box)
+                for i in roots.indices {
+                    var combined:Rect? = nil
+                    for (layer,receiver) in zip(members[i],receivers[i]) {
+                        let opacity = pose.effectiveOpacity(receiver)
+                        guard opacity.isFinite else { return nil }
+                        if opacity <= 0.001 {
+                            if roots[i].isRenderable { return nil }
+                            // Hidden leaves and inactive switch alternatives do
+                            // not contribute; an entirely absent root fails.
+                            continue
+                        }
+                        let b = layer.bounds
+                        guard !b.isEmpty,let matrix = pose.layerTransform[layer.id],
+                              matrix.array.allSatisfy(\.isFinite) else { return nil }
+                        let corners = [Vec2(b.minX,b.minY),Vec2(b.maxX,b.minY),Vec2(b.maxX,b.maxY),Vec2(b.minX,b.maxY)]
+                        let points = corners.map { matrix.apply($0) }
+                        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+                        let box = Rect.bounding(points:points)
+                        guard !box.isEmpty else { return nil }
+                        combined = combined.map { $0.union(box) } ?? box
+                    }
+                    guard let combined else { return nil }
+                    boxes.append(combined)
                 }
                 samples.append(FitSample(bounds:boxes,center:camera.center,zoom:max(0.01,camera.zoom)))
             }
