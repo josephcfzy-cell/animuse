@@ -1102,11 +1102,17 @@ final class MohoOverlay {
         // Check the actual source, not just the absence of a sampled ink
         // profile (which may also mean that the importer hit a limit).
         lazy var plainPens = Self.hasPlainPenPoints(mesh)
+        var edgeOwners:[SourceInkEdge:Int]?
         for j in shapes.indices where art.shapes[j] != target.shapes[j] {
             var before = art.shapes[j]
             let after = target.shapes[j]
             guard let style = shapes[j]["style"] as? Obj else { throw Failure.unsupported }
             let changedFill = before.fillHex != after.fillHex || before.gradient != after.gradient || before.paintStyle != after.paintStyle
+            if (before.ink?.hiddenEdges ?? []) != (after.ink?.hiddenEdges ?? []) {
+                if edgeOwners == nil { edgeOwners = try Self.sourceInkEdgeOwners(shapes) }
+                try strokeEdgeVisibility(i,j,layer:old.id,sourceLayer:raw,prior:&before,next:after,
+                                         mesh:mesh,shape:shapes[j],style:style,path:path,owners:edgeOwners!)
+            }
             if (before.ink?.keys ?? []) != (after.ink?.keys ?? []) {
                 try strokeExposure(i,j,layer:old.id,sourceLayer:raw,prior:&before,next:after,
                                    mesh:mesh,shapes:shapes,path:path)
@@ -1227,6 +1233,106 @@ final class MohoOverlay {
             guard art.bounds == target.bounds else { throw Failure.unsupported }
         }
         old.art = art
+    }
+
+    private struct SourceInkEdge:Hashable {
+        let curve:Int
+        let node:Int
+    }
+
+    private struct SourceInkPair:Hashable {
+        let lo:Int
+        let hi:Int
+        init(_ a:Int,_ b:Int) { lo = min(a,b); hi = max(a,b) }
+    }
+
+    private static func sourceInkEdges(_ shape:Obj) throws -> [SourceInkEdge] {
+        guard let edge = shape["edges"] as? Obj, Set(edge.keys) == ["curve","segment","flag"],
+              let curves = edge["curve"] as? [Any], let segments = edge["segment"] as? [Any],
+              let flags = edge["flag"] as? [Any], curves.count <= 65_536,
+              curves.count == segments.count, flags.count == curves.count,
+              flags.allSatisfy({ Self.integer($0).map { (0...1).contains($0) } == true })
+        else { throw Failure.dependency }
+        return try zip(curves,segments).map { c,n in
+            guard let curve = Self.integer(c), let node = Self.integer(n), curve >= 0, node >= 0 else { throw Failure.dependency }
+            return SourceInkEdge(curve:curve,node:node)
+        }
+    }
+
+    private static func sourceInkEdgeOwners(_ shapes:[Obj]) throws -> [SourceInkEdge:Int] {
+        var result = [SourceInkEdge:Int](), slots = 0
+        for shape in shapes {
+            let edges = try sourceInkEdges(shape)
+            slots += edges.count
+            guard slots <= 65_536 else { throw Failure.budget }
+            for key in edges { result[key,default:0] += 1 }
+        }
+        return result
+    }
+
+    /// Imported path commands use the incoming/destination convention.
+    /// Match its two raw anchor indices even if the path traverses an edge
+    /// backward. A cubic that returns home already covers its closing edge;
+    /// its zero-length .close marker must never alias another Moho slot.
+    private func strokeEdgeVisibility(_ i:Int,_ j:Int,layer:UUID,sourceLayer:Obj,prior:inout VectorShape,
+                                      next:VectorShape,mesh:Obj,shape:Obj,style:Obj,path:Path,
+                                      owners:[SourceInkEdge:Int]) throws {
+        let existing = prior.ink ?? InkProfile(), desired = next.ink ?? InkProfile()
+        let old = Set(existing.hiddenEdges), new = Set(desired.hiddenEdges), changed = old.symmetricDifference(new)
+        let selectors = shape.filter { $0.key.hasPrefix("inherited_style") && ($0.value as? String) != "" }
+        if !selectors.isEmpty {
+            guard let owner = MohoReader.primaryWidthOwner(shape) ?? MohoReader.primaryWidthOwner(shape,localOverride:true),
+                  sourceWidthOnlyStyles.contains(owner) else { throw Failure.dependency }
+        }
+        guard Self.independent(sourceLayer), prior.strokeWidth > 0, prior.strokeHex != nil,
+              prior.liquidMode == .normal, next.liquidMode == .normal,
+              prior.commands == next.commands, (1...128).contains(changed.count),
+              shape["type"] as? String == "Shape", Set(shape.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(shape["combo_mode"]) == 0, MohoReader.styleFlag(shape["has_outline"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              style["brush_name"] as? String == "",
+              let refs = pointSources[layer].flatMap({ $0.indices.contains(j) ? $0[j] : nil }),
+              refs.count == prior.commands.count, refs.count <= 2048,
+              let curves = mesh["curves"] as? [Obj] else { throw Failure.dependency }
+        var map = [SourceInkPair:[SourceInkEdge]](), sourceBits = [SourceInkEdge:Bool]()
+        // Only attributable ordinary curve nodes. A reference to another
+        // curve's profile changes the meaning of the local stroke.
+        for edge in try Self.sourceInkEdges(shape) {
+            guard curves.indices.contains(edge.curve) else { throw Failure.dependency }
+            let curve = curves[edge.curve]
+            guard curve["type"] as? String == "Curve", curve["profile_layer_uuid"] as? String == "",
+                  Self.integer(curve["profile_curve_id"]) == -1,
+                  let nodes = curve["points"] as? [Obj], (2...2048).contains(nodes.count),
+                  Self.integer(curve["num_points"]) == nodes.count, nodes.indices.contains(edge.node),
+                  MohoReader.styleFlag(curve["closed"],false) || MohoReader.styleFlag(curve["closed"],true)
+            else { throw Failure.dependency }
+            let successor = edge.node+1
+            guard nodes.indices.contains(successor) || MohoReader.styleFlag(curve["closed"],true),
+                  let from = Self.integer(nodes[edge.node]["point"]),
+                  let to = Self.integer(nodes[successor % nodes.count]["point"]),
+                  let on = nodes[edge.node]["segments_on"] as? Bool,
+                  MohoReader.styleFlag(nodes[edge.node]["segments_on"],on)
+            else { throw Failure.dependency }
+            map[SourceInkPair(from,to),default:[]].append(edge)
+            sourceBits[edge] = on
+        }
+        var written = Set<SourceInkEdge>()
+        for command in changed.sorted() {
+            guard command > 0, refs.indices.contains(command), refs[command-1] != refs[command],
+                  let list = map[SourceInkPair(refs[command-1],refs[command])], list.count == 1,
+                  let edge = list.first, owners[edge] == 1, written.insert(edge).inserted,
+                  sourceBits[edge] == !old.contains(command) else { throw Failure.sharedPoint }
+            if case .move = prior.commands[command] { throw Failure.dependency }
+            try splice.replace(path+["mesh","curves",String(edge.curve),"points",String(edge.node),"segments_on"],!new.contains(command))
+        }
+        var rest = existing
+        rest.hiddenEdges = desired.hiddenEdges
+        prior.ink = rest == InkProfile() ? nil : rest
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 描边显隐 \(changed.count) 段，保留填色")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  shapes[j].ink?.hiddenEdges ?? [] == desired.hiddenEdges else { throw Failure.verification }
+        }
     }
 
     /// Moho stores the endpoints per *curve*, not per painted shape.
