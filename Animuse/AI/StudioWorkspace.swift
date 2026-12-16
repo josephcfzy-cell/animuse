@@ -125,7 +125,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return "Explicit 清除制作标注 only. target comma-separated 1..64 local layer names. Remove artist tags, note and label; never touch bindings."
         case .place: return "target existing linked wrapper by exact group name. from absolute seconds, x/y local pixel offsets ±16384, scaleX uniform scale 0.01..10, rotate ±3600 degrees, opacity 0..1. Host transform only. No source access."
         case .local: return "Explicit 引用组转本地 only. target exact existing linked wrapper name. Keep visible local snapshot, remove live association. No source access."
-        case .rig: return "Explicit 新建实时角色引用 only. target is the exact unique top-level source name or UUID. Create one independently placed rig from a local group or a loaded single-rig reference wrapper. Follow its cached root only, never fetch a file. Optional text is the exact requested new wrapper name. Leave shape empty if no position is requested. shape=place requires from (absolute seconds), x and y (local offsets), scaleX (uniform scale), rotate (degrees), opacity. Exact request only, no invented settings, no file access or export."
+        case .rig: return "Exact literal only. 新建实时角色引用: target unique local rig source or loaded group, optional text exact new name. shape=place only with from seconds, x/y, scaleX, rotate degrees, opacity. 复制角色实例表演: shape=copy_take, target donor instance, switchTo same-source recipient; explicit 替换私有轨. Agent inspect_rig_take with donor/recipient before and after. Transfer all private tracks, never placement. No files; always review."
         case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review." + Self.rigCurveContract
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
         case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review." + Self.rigCurveContract
@@ -212,8 +212,11 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             nil : "needs_existing_live_rig_layer_channel_override"
         case .rigBoneFollow: return p.liveRigReferences.contains { !$0.rigBoneChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_channel_override"
-        case .rig: return p.liveRigReferences.count < LinkedScene.liveRigLimit &&
-            p.layers.contains(where:{ p.mayReferenceRig($0) }) ? nil : "needs_local_rig_source_or_capacity"
+        case .rig:
+            let links = p.liveRigReferences
+            return (links.count < LinkedScene.liveRigLimit && p.layers.contains(where:{ p.mayReferenceRig($0) })) ||
+                links.contains(where:{ from in links.contains { LinkedScenes.mayTransferRigTake(from,to:$0) } }) ?
+                nil : "needs_rig_source_capacity_or_same_source_instances"
         case .segment: return FrameClock.editingRates.contains(p.fps) && p.duration > 0 && p.duration <= 3600 ? nil : "needs_delivery_frame_rate_and_duration"
         case .whole: return p.renderCheckpointSeconds == nil ? "needs_checkpoint_recipe" : nil
         }
@@ -303,6 +306,12 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
             }
         case .pass,.local: break
         case .rig:
+            if a.shape == "copy_take" {
+                guard StudioSuite.validName(a.switchTo),
+                      TargetResolver.normalize(a.target) != TargetResolver.normalize(a.switchTo) else { return false }
+                c.shape = a.shape; c.switchTo = a.switchTo
+                return c == a
+            }
             guard a.target.count <= 160, a.text.isEmpty ||
                     (a.text.count <= 64 && StudioSuite.validName(a.text) && UUID(uuidString:a.text) == nil)
             else { return false }
@@ -528,6 +537,14 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                 default: return (t,bad)
                 }
             case .rig:
+                if a.shape == "copy_take" {
+                    guard let from = StudioActions.exactLiveRig(a.target,in:p),
+                          let to = StudioActions.exactLiveRig(a.switchTo,in:p),
+                          let donor = p.layer(from.groupID), let target = p.layer(to.groupID) else { return (t,bad) }
+                    try LinkedScenes.transferRigTake(from:from.groupID,to:to.groupID,in:&draft)
+                    result = "「\(donor.name)」→「\(target.name)」 · 替换 \(LinkedScenes.privateTakeCount(to)) 条私有轨为 \(LinkedScenes.privateTakeCount(from)) 条；保留摆放、原稿与供体，未复制的轴恢复跟随"
+                    break
+                }
                 guard let source = StudioActions.exactRigSource(a.target,in:p),
                       a.shape != "place" || a.from <= p.duration,
                       a.text.isEmpty || !p.layers.contains(where: {

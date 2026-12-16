@@ -122,7 +122,179 @@ private final class LiveRigCreationTransport: URLProtocol {
 }
 
 extension StudioChatTests {
+    /// The donor and destination have separate world placements. Read back the
+    /// actual sampled pose, drawing selection and vector coordinates after reopen.
+    @MainActor static func liveRigTakeChat() async throws {
+        let start = total, failed = failures.count
+        var p = Project(name:"同一角色的两次表演"); p.duration = 2
+        try p.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = p.frameClock
+        var root = Layer(name:"舞者",kind:.group)
+        var arm = Bone(name:"前臂",head:Vec2(0,0),length:22)
+        arm.anim.rotation.setKey(time:0,value:3,easing:.linear)
+        arm.anim.rotation.setKey(time:clock.seconds(80),value:23,easing:.linear)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#DF9C33",commands:[
+            .move(Vec2(0,0)),.quad(control:Vec2(12,-3),to:Vec2(24,0)),.line(Vec2(24,12)),.line(Vec2(0,12)),.close])])
+        let scarf = Layer(name:"围巾",kind:.vector,parentID:root.id,order:1,art:art,
+                          bounds:art.bounds,boundBoneIDs:[arm.id],bindingMode:.rigid)
+        var mouth = Layer(name:"嘴形",kind:.switchLayer,parentID:root.id,order:2)
+        let shut = Layer(name:"闭嘴",kind:.vector,parentID:mouth.id,order:3,art:art)
+        let open = Layer(name:"张嘴",kind:.vector,parentID:mouth.id,order:4,art:art)
+        mouth.childIDs = [shut.id,open.id]; root.childIDs = [scarf.id,mouth.id]
+        p.layers = [root,scarf,mouth,shut,open]; p.bones = [arm]
+        let donor = try p.makeRigReference(to:root.id), target = try p.makeRigReference(to:root.id)
+        let a = p.liveRigReferences[0], b = p.liveRigReferences[1]
+        let aScarf = a.layers[scarf.id]!, bScarf = b.layers[scarf.id]!
+        let aMouth = a.layers[mouth.id]!, bMouth = b.layers[mouth.id]!
+        let aArm = a.bones[arm.id]!, bArm = b.bones[arm.id]!
+        let node = PointRef(shape:0,command:1,role:.controlIn)
+        try p.editRigReferenceChannel(donor,sourceBone:arm.id,channel:.x,edit:.key(frame:0,value:0,outgoing:.segmentSmooth))
+        try p.editRigReferenceChannel(donor,sourceBone:arm.id,channel:.x,edit:.key(frame:80,value:42))
+        try p.editRigReferenceLayerChannel(donor,sourceLayer:scarf.id,channel:.opacity,edit:.key(frame:0,value:1,outgoing:.easeOut))
+        try p.editRigReferenceLayerChannel(donor,sourceLayer:scarf.id,channel:.opacity,edit:.key(frame:80,value:0.48))
+        try p.editRigReferenceVisibility(donor,sourceLayer:scarf.id,edit:.key(frame:48,visible:false))
+        try p.editRigReferenceDrawing(donor,sourceLayer:mouth.id,edit:.key(frame:40,sourceChild:open.id))
+        try p.editRigReferencePoint(donor,sourceLayer:scarf.id,edit:.key(point:node,frame:0,delta:Vec2(2,-3)))
+        try p.editRigReferencePoint(donor,sourceLayer:scarf.id,edit:.key(point:node,frame:80,delta:Vec2(9,-7)))
+        try p.editRigReferenceChannel(target,sourceBone:arm.id,channel:.rotation,edit:.key(frame:0,value:-29))
+        try p.editRigReferenceVisibility(target,sourceLayer:shut.id,edit:.key(frame:12,visible:false))
+        try LinkedScenes.place(a.id,at:0,x:14,y:6,scale:1,rotation:0,opacity:1,in:&p)
+        try LinkedScenes.place(b.id,at:0,x:120,y:-8,scale:1,rotation:0,opacity:1,in:&p)
+        p.layers[p.layerIndex(donor)!].name = "领舞"
+        p.layers[p.layerIndex(target)!].name = "替身"
+        let vm = AppModel()
+        vm.project = p
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:settings)
+        defer { session.invalidateAndCancel() }
+        func configure(_ provider:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:provider,session:session)
+        }
+        configure(.openAI)
+        var native = p
+        try LinkedScenes.transferRigTake(from:donor,to:target,in:&native)
+        do {
+            _ = try vm.transferRigTake(from:donor,to:target,epoch:UUID(),revision:vm.revision)
+            check(false,"stale native take accepted")
+        } catch { check(vm.project == p && !vm.history.canUndo,"stale native confirm leaves all tracks") }
+        _ = try vm.transferRigTake(from:donor,to:target,epoch:vm.documentEpoch,revision:vm.revision)
+        check(vm.project == native && vm.history.canUndo,"native confirmed operation matches evaluated project")
+        vm.undo()
+        check(vm.project == p && !vm.history.canUndo,"native transfer undo")
+        let cmd = "复制角色实例表演 《领舞》 到《替身》 替换私有轨"
+        let bad = ["复制角色实例表演 《领舞》 到《替身》","复制角色实例表演 《领舞》 到《舞者》 替换私有轨",
+                   "复制角色实例表演 《领舞》 到《领舞》 替换私有轨",
+                   cmd.replacingOccurrences(of:"《领舞》",with:"《../角色》")]
+        LiveRigCreationTransport.packets = []
+        for text in bad {
+            await vm.sendChat(text)
+            check(vm.pendingStudioReview == nil && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+                  "offline failure, no literal is uploaded: "+text)
+        }
+        await vm.sendChat(cmd)
+        guard let local = vm.pendingStudioReview else { check(false,"local take review missing");return }
+        check(local.proposed == native && vm.project == p && !vm.history.canUndo && LiveRigCreationTransport.packets.isEmpty,
+              "literal staged exact native project before consent")
+        vm.finishStudioReview(local,apply:false)
+        check(vm.project == p && !vm.history.canUndo,"cancel replacement")
+        let take = ("inspect_rig_take",["donor":"领舞","recipient":"替身"] as [String:Any])
+        let swapped = ("inspect_rig_take",["donor":"替身","recipient":"领舞"] as [String:Any])
+        let generic = ("inspect_project",["kind":"scene","page":1] as [String:Any])
+        let finish = ("finish_task",["outcome":"complete","note":"已检查实例"] as [String:Any])
+        let end = ("finish_task",["outcome":"blocked","note":"拒绝未验证的实例"] as [String:Any])
+        let fields:[String:Any] = ["preset":"link_live_rig","target":"领舞","switchTo":"替身","shape":"copy_take"]
+        let steps = try LiveRigCreationTransport.agentScript("link_live_rig",fields)
+        let base = Array(steps.dropLast(2))
+        LiveRigCreationTransport.agentSteps = base + [generic,finish,end]
+        await vm.sendChat("Agent："+cmd)
+        check(vm.pendingStudioReview == nil && vm.project == p,"Agent must inspect exact pair before edit")
+        for i in 0..<3 {
+            configure(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = [take] + base + [generic,finish,swapped,finish,take,finish]
+            await vm.sendChat("Agent："+cmd)
+            let results = try LiveRigCreationTransport.lastResults()
+            let readbacks = results.filter { $0["verified"] != nil }
+            check(readbacks.count == 2 && readbacks.first?["verified"] as? Bool == false &&
+                  readbacks.last?["verified"] as? Bool == true &&
+                  readbacks.last?["donor_tracks"] as? Int == 5 &&
+                  readbacks.last?["recipient_tracks_before"] as? Int == 2 &&
+                  results.filter({$0["ok"] as? Bool == false}).count == 3,
+                  "Agent needs matching pre/post evidence, not scene counts or reversed pair")
+            guard let proposal = vm.pendingStudioReview else {
+                check(false,"Agent take missing "+(vm.chatMessages.last?.text ?? "")); return
+            }
+            check(proposal.proposed == native && vm.project == p && !vm.history.canUndo,"Agent staged native replacement")
+            vm.finishStudioReview(proposal,apply:true)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("take-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:file) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            let reopened = try ProjectPack.load(Data(contentsOf:file)).0
+            let first = reopened.liveRigReferences[0], second = reopened.liveRigReferences[1]
+            check(reopened == native && first == p.liveRigReferences[0] && reopened.layer(root.id) == p.layer(root.id) &&
+                  reopened.bone(arm.id) == p.bone(arm.id) && reopened.layer(target) == p.layer(target) &&
+                  reopened.layer(donor) == p.layer(donor) && first.layers == a.layers && second.layers == b.layers &&
+                  first.rigBoneChannelList.first!.track.keys[0].id != second.rigBoneChannelList.first!.track.keys[0].id &&
+                  first.rigPointOverrideList.first!.id != second.rigPointOverrideList.first!.id &&
+                  second.rigBoneChannelList.filter({$0.channel == .rotation}).isEmpty &&
+                  second.rigVisibilityChannelList.map(\.source) == [scarf.id],
+                  "reopened pack keeps wrapper, source/copy IDs and only copies donor private controls")
+            for frame in 0...80 {
+                let t = clock.seconds(frame), phase = Double(frame)/80
+                let pose = Pose(project:reopened,time:t), before = Pose(project:p,time:t)
+                let shift = 42*phase*phase*phase*(10-15*phase+6*phase*phase)
+                // Bone pose is solved before placement. Artwork combines the
+                // rigid skin and final parent matrices in the renderer.
+                func stage(_ p:Project, _ pose:Pose, _ layer:UUID, _ bone:UUID) -> Vec2 {
+                    let offset = p.layer(layer)!.rigidBindOffset ?? .identity
+                    return (pose.layerTransform[layer]! * pose.skinMatrix(forBone:bone) * offset).apply(.zero)
+                }
+                let head = stage(reopened,pose,bScarf,bArm), donorHead = stage(reopened,pose,aScarf,aArm)
+                check(head.distance(to:donorHead+Vec2(106,-14)) < 1e-6 && abs(head.x-120-shift) < 1e-6 &&
+                      donorHead.distance(to:stage(p,before,aScarf,aArm)) < 1e-7,"independent placement and matching skinned artwork")
+                let visible = pose.isVisible(reopened.layer(bScarf)!), donorVisible = pose.isVisible(reopened.layer(aScarf)!)
+                check(visible == donorVisible && visible == (frame<48) && pose.isVisible(reopened.layer(scarf.id)!),
+                      "donor stepped visibility, original remains visible")
+                check(pose.activeSwitchChild(reopened.layer(aMouth)!)?.id == a.layers[frame<40 ? shut.id : open.id] &&
+                      pose.activeSwitchChild(reopened.layer(bMouth)!)?.id == b.layers[frame<40 ? shut.id : open.id] &&
+                      pose.activeSwitchChild(reopened.layer(mouth.id)!)?.id == shut.id,
+                      "transfer exact cel, not ordinal identity")
+                let offset = LinkedScenes.liveRigPointOffset(target,sourceLayer:scarf.id,point:node,at:t,in:reopened)
+                let position = Vec2(2+7*phase,-3-4*phase)
+                check((offset?.distance(to:position) ?? .infinity) < 1e-6 &&
+                      LinkedScenes.liveRigPointOffset(donor,sourceLayer:scarf.id,point:node,at:t,in:reopened) == offset,
+                      "private handle position follows donor's relative channel")
+                let alpha = 1-0.52*(1-pow(1-phase,3))
+                check(abs(reopened.layer(bScarf)!.anim.opacity.value(at:t)-alpha) < 1e-8 &&
+                      reopened.layer(aScarf)!.anim.opacity.value(at:t) == reopened.layer(bScarf)!.anim.opacity.value(at:t) &&
+                      abs(reopened.bone(bArm)!.anim.rotation.value(at:t) - (3+20*phase)) < 1e-8,
+                      "transferred easing and restored inheritance on cleared rotation")
+            }
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,"one undo restores both original recipient tracks")
+        }
+        var isolated = native
+        try isolated.editRigReferenceChannel(target,sourceBone:arm.id,channel:.x,edit:.key(frame:80,value:11))
+        check(isolated.bone(bArm)!.anim.x.value(at:clock.seconds(80)) == 11 &&
+              isolated.bone(aArm) == native.bone(aArm) && isolated.bone(arm.id) == native.bone(arm.id),
+              "editing a transferred key does not mutate its donor or source")
+        var refreshed = native
+        refreshed.layers[refreshed.layerIndex(mouth.id)!].childIDs = [open.id,shut.id]
+        try refreshed.refreshRigReferences(previous:native)
+        let late = Pose(project:refreshed,time:clock.seconds(70))
+        check(late.activeSwitchChild(refreshed.layer(aMouth)!)?.id == a.layers[open.id] &&
+              late.activeSwitchChild(refreshed.layer(bMouth)!)?.id == b.layers[open.id],"source reorder keeps transferred cel ID")
+        if failures.count == failed { print("PASS rig take \(total-start) checks; 243 fractional-clock poses with distinct placement, all five track families, source reorder, review, pack, undo, 3 intercepted wires") }
+    }
+
     @MainActor static func liveRigCreationChat() async throws {
+        try await liveRigTakeChat()
         let start = total, beforeFailures = failures.count
         var scene = Project(name:"实时角色工作区")
         let bone = Bone(name:"前腿",head:Vec2(0,0),length:26)

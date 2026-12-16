@@ -310,7 +310,7 @@ final class FilmMasterAcceptanceTests: XCTestCase {
     }
 
     @MainActor
-    func testMasterOverwriteKeepsCutBoundariesAndUnselectedPCM() async throws {
+    func testMasterOverwriteKeepsDurationAndUnselectedPCM() async throws {
         let voice = ProjectStore.audioDirectory.appendingPathComponent(UUID().uuidString+".wav")
         try Fixture.writeCues(voice)
         defer { try? FileManager.default.removeItem(at:voice) }

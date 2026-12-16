@@ -100,3 +100,107 @@ enum FilmActionMatch {
         return pairs
     }
 }
+
+/// A stock actor crosses actual picture edits without restarting a walk.
+/// Use one monotone path through the staged positions and one footfall clock.
+enum FilmWalkMatch {
+    struct Run {
+        let actor:Int
+        let shots:ClosedRange<Int>
+        let times:[Int]
+        let travel:[Double]
+        let tangents:[Double]
+        let firstX:Double
+        let direction:Double
+
+        var distance:Double { travel[travel.count-1] }
+
+        func pose(_ frame:Int) -> (x:Double, leg:Double, acting:Double) {
+            let first = times[0], last = times[times.count-1]
+            let i = times.indices.dropLast().last(where:{ times[$0] <= frame }) ?? 0
+            let span = Double(times[i+1]-times[i])
+            let t = min(1,max(0,Double(frame-times[i])/span))
+            let u = t*t*(3-2*t)
+            let a = travel[i], b = travel[i+1]
+            let position = a+(b-a)*u+span*t*(1-t)*((1-t)*tangents[i]-t*tangents[i+1])
+            return (firstX+direction*position,min(1,max(0,position/distance)),
+                    min(1,max(0,Double(frame-first)/Double(last-first))))
+        }
+    }
+
+    static func flagged(_ beat:String) -> Bool {
+        var text = beat.trimmingCharacters(in:.whitespacesAndNewlines)
+            .replacingOccurrences(of:#"^\d{1,2}\s*秒\s*[，,]\s*"#,with:"",options:.regularExpression)
+        if text.hasPrefix("【"), let end = text.firstIndex(of:"】") {
+            text = text[text.index(after:end)...].trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        return text == "行走接切" || text.hasPrefix("行走接切，") || text.hasPrefix("行走接切,")
+    }
+
+    static func hasRequest(_ visual:String) -> Bool {
+        FilmAgentStory.storyBody(visual).map { FilmAgentStory.storyBeats($0).contains(where:flagged) } ?? false
+    }
+
+    private static func heading(_ beat:String,actor:String) -> Int? {
+        let phrases = beat.components(separatedBy:CharacterSet(charactersIn:"，,、"))
+        let qualified = phrases.compactMap { phrase -> Int? in
+            guard let name = phrase.range(of:actor), let walk = phrase.range(of:#"走|迈步|前行"#,options:.regularExpression),
+                  name.upperBound <= walk.lowerBound,
+                  !["停","不要","不再","并未","转身","回头","跑","奔","跳","挥手","鞠躬","演示"].contains(where:phrase.contains),
+                  FilmAgentStory.cast(phrase) == [actor] else { return nil }
+            return FilmAgentStory.walkingDirection(phrase)
+        }
+        return qualified.count == 1 ? qualified[0] : nil
+    }
+
+    static func runs(_ board:DirectorBoard,brief:String,seconds:Int,staging:[FilmSceneContinuity.Staging],
+                     places:[String]) throws -> [Run] {
+        guard hasRequest(brief), let body = FilmAgentStory.storyBody(brief) else { return [] }
+        let cuts = board.cuts(seconds), beats = FilmAgentStory.storyBeats(body)
+        guard beats.count <= cuts.count, staging.count == cuts.count, places.count == cuts.count else {
+            throw DirectionFailure("行走接切需要原文和分镜逐镜对应。")
+        }
+        var groups = [(range:ClosedRange<Int>,actor:Int,heading:Int)]()
+        for (i,beat) in beats.enumerated() where flagged(beat) {
+            try Task.checkCancellation()
+            let example = DirectionFailure("镜 \(i+1) 的行走接切需要同一场地、同一位侧身演员和同方向的步行。请在两镜写明角色和方向，不混入跑跳、转身或挥手。")
+            guard i > 0, places[i-1] == places[i], staging[i].recalled == nil else { throw example }
+            let choices = board.cast.indices.filter { actor in
+                let name = board.cast[actor].name
+                guard board.shots[i-1].moves[actor] == "前行", board.shots[i].moves[actor] == "前行",
+                      let a = heading(beats[i-1],actor:name), let b = heading(beat,actor:name), a == b else { return false }
+                let from = staging[i-1], to = staging[i]
+                return (from.end[actor]-from.start[actor])*a >= 4 && (to.end[actor]-to.start[actor])*a >= 4 &&
+                    from.end[actor] == to.start[actor]
+            }
+            guard let actor = choices.first, choices.count == 1,
+                  let d = heading(beat,actor:board.cast[actor].name) else { throw example }
+            if let previous = groups.last, previous.range.upperBound == i-1 {
+                guard previous.actor == actor, previous.heading == d, i-previous.range.lowerBound < 4 else {
+                    throw DirectionFailure("一次行走接切最多串联 4 个镜头，不能中途换人或改方向。")
+                }
+                groups[groups.count-1].range = previous.range.lowerBound...i
+            } else {
+                groups.append((i-1...i,actor,d))
+            }
+        }
+        return groups.map { group in
+            let r = group.range, actor = group.actor
+            let first = staging[r.lowerBound].start[actor]
+            let frames = r.map { cuts[$0].lowerBound } + [cuts[r.upperBound].upperBound-1]
+            let distance = [0.0] + r.map { Double(abs(staging[$0].end[actor]-first))*19.2 }
+            let width = zip(frames,frames.dropFirst()).map { Double($1-$0) }
+            let secants = distance.indices.dropLast().map { (distance[$0+1]-distance[$0])/width[$0] }
+            var derivative = [0.0]
+            for j in 1..<(frames.count-1) {
+                // PCHIP weighted harmonic mean. Monotone on every interval
+                // without silently moving an authored position at a cut.
+                let w0 = 2*width[j]+width[j-1], w1 = width[j]+2*width[j-1]
+                derivative.append((w0+w1)/(w0/secants[j-1]+w1/secants[j]))
+            }
+            derivative.append(0)
+            return Run(actor:actor,shots:r,times:frames,travel:distance,tangents:derivative,firstX:Double(first)*19.2,
+                       direction:Double(group.heading))
+        }
+    }
+}

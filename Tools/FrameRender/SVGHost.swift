@@ -13,6 +13,49 @@ enum SVGHost {
         #endif
     }
 
+    #if canImport(AnimuseSVGHost) && _endian(little)
+    private final class PlateBytes {
+        let bytes:Data
+        var position = 0
+        init(_ bytes:Data) { self.bytes = bytes }
+    }
+    #endif
+
+    /// librsvg may replace an undecodable embedded image with transparent
+    /// paint. Assert the complete small PNG decode before starting an output
+    /// transaction, so malformed IDAT cannot silently change the matte.
+    static func checkRaster(_ p:Project) throws {
+        try StandaloneSVG.checkRaster(p)
+        let ids = CompositeMaskGraph.pupilAlphaPlateIDs(in:p)
+        guard !ids.isEmpty else { return }
+        #if canImport(AnimuseSVGHost) && _endian(little)
+        for id in ids {
+            guard let row = p.layer(id),
+                  let asset = p.assets.first(where:{ $0.id == row.assetID }),
+                  let data = Data(base64Encoded:asset.pngBase64) else { throw MaskStackEdit.Problem.png }
+            let state = PlateBytes(data)
+            guard let decoded = cairo_image_surface_create_from_png_stream({ ctx,buf,count in
+                // Cairo status 10 = CAIRO_STATUS_READ_ERROR.
+                guard let ctx, let buf else { return 10 }
+                let stream = Unmanaged<PlateBytes>.fromOpaque(ctx).takeUnretainedValue()
+                let n = Int(count)
+                guard n <= stream.bytes.count-stream.position else { return 10 }
+                stream.bytes.copyBytes(to:UnsafeMutableBufferPointer(start:buf,count:n),
+                                           from:stream.position..<stream.position+n)
+                stream.position += n
+                return 0
+            },Unmanaged.passUnretained(state).toOpaque()) else { throw MaskStackEdit.Problem.png }
+            defer { cairo_surface_destroy(decoded) }
+            guard cairo_surface_status(decoded) == 0,
+                  Double(cairo_image_surface_get_width(decoded)) == row.bounds.width,
+                  Double(cairo_image_surface_get_height(decoded)) == row.bounds.height
+            else { throw MaskStackEdit.Problem.png }
+        }
+        #else
+        throw MaskStackEdit.Problem.png
+        #endif
+    }
+
     static func pixels(_ project: Project, _ t: Double, _ width: Int, _ height: Int) throws -> [UInt8] {
         try pixels(project,t,width,height,projectedRasters:[:])
     }

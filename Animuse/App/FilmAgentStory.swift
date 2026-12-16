@@ -475,7 +475,8 @@ enum FilmAgentStory {
     }
 
     static func requiresOffline(_ brief:String) -> Bool {
-        DirectorRequest.requestsLocalOnly(brief) ||
+        (brief.contains("行走接切") && FilmWalkMatch.hasRequest(routingBrief(brief))) ||
+            DirectorRequest.requestsLocalOnly(brief) ||
             brief.range(of:#"离线|只用本地|仅本地|本地生成|本地完成|只在本机|仅本机|不上传|别上传|不上云|不走云端|不开网络|不用网络|不发云端|不要云端|\boffline\b|\bwithout (?:cloud|internet|network)\b"#,
                         options:[.regularExpression,.caseInsensitive]) != nil
     }
@@ -1336,6 +1337,9 @@ enum FilmAgentStory {
             var moves = Array(repeating:"静候",count:n)
             var carry:(actor:Int,prop:String)?
             for phrase in beat.components(separatedBy:CharacterSet(charactersIn:"，,、")) {
+                // The control label itself contains “走”. It must not add
+                // another walk or move the subject from the preceding shot.
+                if FilmWalkMatch.flagged(phrase) { continue }
                 let actors = cast(phrase).compactMap { names.firstIndex(of:$0) }
                 if let actor = actors.first { subject = actor }
                 else if phrase.contains("主角") { subject = 0 }
@@ -1521,6 +1525,9 @@ enum FilmAgentStory {
     static func local(_ brief:String, actorIDs:[UUID], hasBackdrop:Bool) throws -> Script {
         let s = brief.lowercased()
         let legend = DirectorRequest.legend(s)
+        if FilmWalkMatch.hasRequest(brief), legend || requestsEmptyStage(brief) {
+            throw DirectionFailure("行走接切只用于有可验证侧身走姿的内置角色，不能用于空镜或武松打虎的内置表演。")
+        }
         if legend {
             guard actorIDs.count <= 2 else { throw DirectionFailure("武松与猛虎需要两位演员，请至多放入两份角色素材。") }
             let sources = (0..<2).map { i -> DirectorStage.Source in

@@ -77,7 +77,7 @@ struct CLIProblem: LocalizedError {
         }
         let plan = try job.plan(project)
         try StandaloneSVG.checkRasterSize(project,width:plan.inputWidth,height:plan.inputHeight)
-        let count = try job.write(project, to: out, prepare: StandaloneSVG.checkRaster, render: { p, t, w, h in
+        let count = try job.write(project, to: out, prepare: SVGHost.checkRaster, render: { p, t, w, h in
             try StereoHost.pixels(p,t,w,h)
         }, pupil:SVGHost.pupilRay, progress: { _ in })
         let result: [String: Any] = [

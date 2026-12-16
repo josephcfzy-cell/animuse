@@ -4620,7 +4620,7 @@ enum CompositeMaskGraph {
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
             case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭不带有限光圈的摄影景深（摄影高斯模式）、粒子蒙版、像素外扩和真三维网格。"
-            case .expandedPupil: return "投影外扩需有限光圈和组合成来源；可外扩同栈的独立原始矢量，或联动组内直接同级的原始矢量。位图、绑定图稿和跨组采样不支持。"
+            case .expandedPupil: return "投影外扩需有限光圈和组合成来源；可外扩同栈的独立原始矢量，或联动组内直接同级的原始矢量。平行镜头下也可同栈外扩隐藏、未绑定的小型 RGBA PNG；不支持投影位图跨组或变形。"
             case .pupil: return "多平面组合蒙版的摄影景深需要有限光圈，最多 4 个来源及 96 个图层。传统智能骨虚化仍不能与摄影有限光圈叠加。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
@@ -4900,6 +4900,71 @@ enum CompositeMaskGraph {
             art.boundBoneIDs.isEmpty && art.warpCage == nil && art.stageLane == nil && art.jointPatch == nil
     }
 
+    /// The only bitmap surface admitted to private finite-pupil raster.
+    /// Use this after preflight to decode actual image bytes, never to
+    /// imply acceptance of all hidden bitmap layers.
+    static func pupilAlphaPlateIDs(in p:Project) -> Set<UUID> {
+        guard usesSampledPupil(p), !p.isPerspectiveCamera, p.layers.count <= 96,
+              p.layers.contains(where:{ $0.kind == .image }) else { return [] }
+        let images = Set(p.layers.lazy.filter { $0.kind == .image }.map(\.id))
+        return Set(p.layers.flatMap { row in
+            row.maskStencils.compactMap { edge in
+                edge.composited != true && edge.expandPixel == true && images.contains(edge.source) ? edge.source : nil
+            }
+        })
+    }
+
+    // Restrict the private raster path to a static embedded alpha plate.
+    // No arbitrary visible bitmaps, APNG, remote lookup, mesh, rotation
+    // or stretching. Both light transports then sample an affine plane.
+    static func isPupilAlphaPNG(_ row:Layer,in p:Project) -> Bool {
+        guard let lens = p.camera.multiplane, lens.enabled, lens.photoDefocus?.iris != nil,
+              lens.camera3D?.enabled != true, lens.perspective == 0,
+              row.kind == .image, row.parentID == nil, !row.visible,
+              row.sourceSample == nil, row.stageLane == nil, row.jointPatch == nil, row.maskStencils.isEmpty,
+              !row.hasVisualEffects, !row.hasPointRig, !row.hasCurvers, row.warpCage == nil, row.boundBoneIDs.isEmpty,
+              row.anim.scaleX == Track(defaultValue:1), row.anim.scaleY == Track(defaultValue:1),
+              row.anim.rotation == Track(), row.smartChannels?.isEmpty != false, row.pathFollow == nil,
+              p.camera.zoom == Track(defaultValue:1), p.camera.subjectCues?.isEmpty != false,
+              p.camera.smartChannels?.contains(where:{ $0.property == .cameraZoom }) != true,
+              !p.smartBoneList.contains(where:{ $0.enabled && $0.targets.contains {
+                  $0.targetID == row.id && $0.kind == .layerScale
+              }}),
+              !p.actionList.contains(where:{ clip in
+                  guard let track = clip.layers[row.id] else { return false }
+                  return !track.rotation.isEmpty || !track.scaleX.isEmpty || !track.scaleY.isEmpty
+              }),
+              let asset = p.assets.first(where:{ $0.id == row.assetID }), asset.pngBase64.utf8.count <= 131_072,
+              let png = Data(base64Encoded:asset.pngBase64), png.count >= 57,
+              png.starts(with:[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]),
+              png[24..<29].elementsEqual([8,6,0,0,0]) else { return false }
+        func be(_ i:Int) -> Int { png[i..<i+4].reduce(0) { $0*256+Int($1) } }
+        let w = be(16), h = be(20)
+        guard (1...128).contains(w), (1...128).contains(h),
+              Double(w) == row.bounds.width, Double(h) == row.bounds.height,
+              [row.bounds.minX,row.bounds.minY].allSatisfy(\.isFinite) else { return false }
+        var at = 8, chunks = 0, containsPixels = false
+        while at <= png.count-12 && chunks < 128 {
+            let length = be(at), payload = at+8
+            guard length <= png.count-payload-4 else { return false }
+            let type = Array(png[at+4..<payload])
+            let end = payload+length
+            // The raster backends separately validate the compressed pixels.
+            guard ZipCRC32.checksum(png.subdata(in:at+4..<end)) == UInt32(be(end)) else { return false }
+            // Static alpha. Unknown critical chunks or animation chunks
+            // must never be silently interpreted as a first-frame image.
+            switch type {
+            case [73,72,68,82]: guard at == 8 else { return false } // IHDR
+            case [73,68,65,84]: containsPixels = containsPixels || length > 0 // IDAT
+            case [73,69,78,68]: return length == 0 && containsPixels && end+4 == png.count // IEND
+            case [97,99,84,76],[102,99,84,76],[102,100,65,84]: return false // APNG
+            default: guard (97...122).contains(type[0]) else { return false }
+            }
+            at = end+4; chunks += 1
+        }
+        return false
+    }
+
     static func isRawProjectedRole(_ role:MemberMask.Role) -> Bool {
         role != .skip && !role.composited && !role.silhouettes
     }
@@ -4921,12 +4986,19 @@ enum CompositeMaskGraph {
             // source is allowed only when authored as an ordered rule of
             // the same isolated folder, never an arbitrary nested image.
             let byID = Dictionary(resolved.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
+            var plates = [UUID:Bool]()
             for receiver in resolved {
                 let rows = receiver.maskStencils
                 for edge in rows where edge.expandPixel == true && edge.composited != true {
-                    guard rows.contains(where:{ $0.composited == true }),
-                          let art = byID[edge.source], isFreeProjectedVector(art)
+                    guard rows.contains(where:{ $0.composited == true }), let art = byID[edge.source]
                     else { throw Problem.expandedPupil }
+                    if art.kind == .image {
+                        let valid = plates[art.id] ?? isPupilAlphaPNG(art,in:project)
+                        plates[art.id] = valid
+                        guard valid, edge.excludeStrokes != true, plates.count <= 4 else { throw Problem.expandedPupil }
+                        continue
+                    }
+                    guard isFreeProjectedVector(art) else { throw Problem.expandedPupil }
                     if let parent = art.parentID {
                         guard receiver.parentID == parent, let folder = byID[parent],
                               eligibleGroup(folder), let policy = folder.memberMask,

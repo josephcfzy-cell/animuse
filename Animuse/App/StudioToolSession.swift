@@ -706,6 +706,8 @@ enum AnimationAgent {
         schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
+        schema("inspect_rig_take","Inspect an exact donor and same-source recipient of this literal private performance copy. Report counts and whether the staged copy exactly matches. Call before and after apply_edit; counts alone do not verify.",
+               ["donor":["type":"string"],"recipient":["type":"string"]]),
         schema("inspect_rig_channel","Read one live-rig replica's private scalar key and sampled source/instance channel at a zero-based project frame. Use the unique wrapper and original (not copied) bone or layer. opacity is layer only. Samples include action clips, not IK, Smart Bones or world transforms.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["bone","layer"]],
                 "channel":["type":"string","enum":["x","y","rotation","scaleX","scaleY","opacity"]],"frame":["type":"integer"]]),
@@ -754,6 +756,7 @@ enum AnimationAgent {
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
     For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
+    For 复制角色实例表演 call inspect_rig_take with the literal donor and recipient, then propose link_live_rig shape=copy_take, and call inspect_rig_take with the same pair after the edit. Require verified=true before finish.
     For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
@@ -982,6 +985,7 @@ enum AnimationAgent {
                 guard let data = try? JSONSerialization.data(withJSONObject:output,options:.sortedKeys),
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 observed = true
+                if call.name == "inspect_rig_take", plan.actions.isEmpty { offered.insert(call.name) }
                 if call.name == "inspect_shot_camera", let n = output["shot"] as? Int, plan.actions.isEmpty {
                     // This capability is scoped to the actual protected source shot.
                     offered.insert("inspect_shot_camera:\(n)")
@@ -1044,7 +1048,9 @@ enum AnimationAgent {
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
                         verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
                         verifiesLatestPupilGrowth(call,output:output) &&
-                        verifiesLatestPupilRoute(call,output:output) && verifiesLatestShutter(call,output:output)))
+                        verifiesLatestPupilRoute(call,output:output) && verifiesLatestShutter(call,output:output) &&
+                        (plan.actions.last?.shape != "copy_take" ||
+                         (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
             return output
         }
@@ -1127,6 +1133,7 @@ enum AnimationAgent {
                 guard let source = StudioActions.exactLayer(matte.name,in:draft),
                       row["index"] as? Int == i,
                       row["source_id"] as? String == source.id.uuidString,
+                      row["kind"] as? String == source.kind.rawValue,
                       row["operation"] as? String == matte.operation.rawValue,
                       row["opacity"] as? Double == matte.opacity,
                       row["inverted"] as? Bool == matte.inverted,
@@ -1947,6 +1954,25 @@ enum AnimationAgent {
                 receipt["offset_x"] = hit.offset?.x
                 receipt["offset_y"] = hit.offset?.y
                 return receipt
+            case "inspect_rig_take":
+                guard let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first, exact.shape == "copy_take",
+                      Set(a.keys) == ["donor","recipient"],
+                      a["donor"] as? String == exact.target, a["recipient"] as? String == exact.switchTo,
+                      AnimationAgent.safeLabel(exact.target,keys:keys) != nil,
+                      AnimationAgent.safeLabel(exact.switchTo,keys:keys) != nil,
+                      let donor = StudioActions.exactLiveRig(exact.target,in:original),
+                      let recipient = StudioActions.exactLiveRig(exact.switchTo,in:original),
+                      let expected = LinkedScenes.rigTakeTransferred(donor,to:recipient), expected != recipient,
+                      let current = StudioActions.exactLiveRig(exact.switchTo,in:draft)
+                else { return error("Choose the exact donor and recipient in the current same-source copy command.") }
+                let verified = plan.actions == [exact] && current == expected &&
+                    StudioActions.exactLiveRig(exact.target,in:draft) == donor &&
+                    original.layer(recipient.groupID) == draft.layer(recipient.groupID) &&
+                    original.layer(donor.groupID) == draft.layer(donor.groupID)
+                return ["ok":true,"donor_tracks":LinkedScenes.privateTakeCount(donor),
+                        "recipient_tracks_before":LinkedScenes.privateTakeCount(recipient),
+                        "recipient_tracks_now":LinkedScenes.privateTakeCount(current),
+                        "verified":verified]
             case "inspect_rig_channel":
                 guard Set(a.keys) == ["instance","source","kind","channel","frame"],
                       let wrapper = a["instance"] as? String, let source = a["source"] as? String,
@@ -2296,6 +2322,9 @@ enum AnimationAgent {
                       let source = Int(exactly:parsed.x), let start = Int(exactly:parsed.y),
                       offered.contains("inspect_master_overwrite:\(first):\(last):\(source):\(start)") else { return nil }
             }
+            if id == StudioWorkspace.rig.rawValue && parsed.actions[0].shape == "copy_take" {
+                guard offered.contains("inspect_rig_take") else { return nil }
+            }
             if id == StudioMasterExtract.id {
                 guard let first = Int(exactly:parsed.actions[0].from),
                       let last = Int(exactly:parsed.actions[0].to),
@@ -2549,6 +2578,9 @@ enum AnimationAgent {
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
+            if id == StudioWorkspace.rig.rawValue && action.shape == "copy_take" {
+                receipt["verify_with_inspect_rig_take"] = ["donor":action.target,"recipient":action.switchTo]
+            }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
             if let routeVerification { receipt["verify_with_inspect_mask_stack"] = routeVerification }
             if latestPupilGrowth != nil {

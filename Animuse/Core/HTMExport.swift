@@ -30,9 +30,17 @@ enum ProjectedMatteOutput {
         // explicit paths. Do not expose these as a standalone pupil SVG
         // or silently relax the old portable sharp/Gaussian output scope.
         let sortedRay = format == .pupilRaster && CompositeMaskGraph.usesSampledPupil(project)
+        let alphaPlates = sortedRay && !project.isPerspectiveCamera
+            ? Set(plan.layers.values.flatMap { row in
+                row.maskStencils.compactMap { edge -> UUID? in
+                    guard edge.expandPixel == true, edge.composited != true,
+                          plan.layers[edge.source]?.kind == .image else { return nil }
+                    return edge.source // the projected plan already validated this raw operand
+                }
+            }) : []
         guard sortedRay || project.camera.multiplane?.trueDistanceSort != true,
               project.layers.allSatisfy({ row in
-                  (!row.isRenderable || row.kind == .vector) && row.jointPatch == nil &&
+                  (!row.isRenderable || row.kind == .vector || alphaPlates.contains(row.id)) && row.jointPatch == nil &&
                   !row.hasVisualEffects && (sortedRay || row.childPlaneOrder == nil) &&
                   (row.blendMode == nil || row.blendMode == .normal)
               }) else { throw Problem.vectorScope }

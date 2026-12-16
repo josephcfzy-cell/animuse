@@ -451,3 +451,17 @@ struct LiveRigPointPreview {
         return VectorPointAnimation.valid(origin+value) ? value : delta
     }
 }
+
+extension AppModel {
+    /// The sheet supplies the exact reviewed project epoch/revision. Do not
+    /// apply a transfer to a newly selected project or a changed recipient.
+    @discardableResult func transferRigTake(from:UUID, to:UUID, epoch:UUID, revision expected:Int) throws -> UUID {
+        guard documentEpoch == epoch, revision == expected else { throw LocalLayerReference.Problem.changed }
+        var draft = project
+        try LinkedScenes.transferRigTake(from:from,to:to,in:&draft)
+        pause()
+        mutate(label:"复制角色实例表演",coalesce:0) { $0 = draft }
+        selection = .layer(to)
+        return to
+    }
+}

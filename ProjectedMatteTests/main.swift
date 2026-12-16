@@ -962,3 +962,34 @@ for pinhole in [false,true] {
     } catch CompositeMaskGraph.Problem.expandedPupil { prove(bad == reopened,"cross-folder sampling refuses without partial mutation") }
 }
 print("PASS \(checks-routedStart) routed ink growth, original unmodified, and cross-folder refusal.")
+
+let pngStart = checks
+for (name,swapped) in [("plate",false),("plate-rgb-swapped",true)] {
+    var p = try PupilPNGFixture.base(swapped:swapped)
+    try PupilPNGFixture.apply(to:&p)
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(p))
+    let raw = reopened.layers.first { $0.name == PupilPNGFixture.name }!
+    try StandaloneSVG.checkRaster(reopened)
+    prove(reopened == p && CompositeMaskGraph.isPupilAlphaPNG(raw,in:reopened),
+          "only embedded unbound 48x40 RGBA plate is admitted to native and reference optical output")
+    do { try StandaloneSVG.check(reopened); fatalError("private ray escaped into user SVG") }
+    catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"publish only native optical raster") }
+    if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+        let root = URL(fileURLWithPath:path,isDirectory:true)
+        try JSONEncoder().encode(reopened).write(to:root.appendingPathComponent(name+".animuse"))
+    }
+    for bad in 0..<5 {
+        var edit = reopened
+        let slot = edit.layerIndex(raw.id)!
+        switch bad {
+        case 0: edit.layers[slot].visible = true
+        case 1: edit.layers[slot].anim.scaleX.keys = [Keyframe(time:0,value:1.1,easing:.linear)]
+        case 2: edit.camera.multiplane?.camera3D = Camera3D()
+        case 3: edit.assets[0].pngBase64 = "data:external"
+        default: edit.camera.zoom.keys = [Keyframe(time:0,value:1.5,easing:.linear)]
+        }
+        do { _ = try CompositeMaskGraph.plan(edit); fatalError("unsupported raw PNG source accepted") }
+        catch CompositeMaskGraph.Problem.expandedPupil { prove(true,"scope rejected without rendering a fallback") }
+    }
+}
+print("PASS \(checks-pngStart) bounded embedded pupil PNG admission and refusals.")

@@ -933,3 +933,32 @@ enum PupilRoutedInkFixture {
         try GroupCompositeEdit.routeMask(target:row.id,policy:policy,in:&p)
     }
 }
+
+
+enum PupilPNGFixture {
+    static let name = "磨砂胶片"
+    static let goal = "蒙版堆栈 远处红幕 两级窗蒙版,磨砂胶片 添加:正常:0.9:组合成:外扩一像素 减去:正常:0.75:外扩一像素"
+    static let pigment = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAoCAYAAAC4h3lxAAAAsklEQVR4nO2YsQ7CIBRFwXTEb2CQvaubP2Sc7Rdod3/Iras7Q/kHd1ybNBDIq7mhuWcjLzfhhMdydYxGtcwBfQEpzQt0knBw14skb/3rLckrtYMXaF5gtUJafz/l8Wd2Op/ut+obVSL6AyVY/zinp7lZiuO4PDW/QhRAQwE0FEBDATQUQEMBNBRAQwE0FEBDATQUQEMBNKtmLkbTl4al7fQW/L1aDG6YUjPW64oCeCiA5ge5aBYq/H3JIgAAAABJRU5ErkJggg=="
+    static let swapped = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAoCAYAAAC4h3lxAAAAsklEQVR4nO2YMQ6DMBAEz1FK/uAU9Gnp+FBEnbwA6POhdLT0UPgNpjdtJGRkdEErRzuddVrJI5+bNSJecuaCvoCW7AWumrCd3rUm78rHR5MX+YMXyF5gs0IhFGN6/Lk7vc1dc/hGB1H9gRRc+ari071ZDN9/n7JfIQqgoQAaCqChABoKoKEAGgqgoQAaCqChABoKoKEAmk0zZ8xyTw1r2+lfcHq1aKd2iM1YrwsF8FAAzQpsjRXl56KbxQAAAABJRU5ErkJggg=="
+
+    static func base(swapped:Bool = false,pinhole:Bool = false) throws -> Project {
+        var p = try PupilGrowFixture.make(pinhole ? "pinhole" : "parallel")
+        let asset = Asset(name:name,pngBase64:swapped ? Self.swapped : pigment)
+        p.assets.append(asset)
+        var plate = Layer(name:name,kind:.image,order:p.maxOrder+1,assetID:asset.id,
+                          bounds:Rect(minX:19,minY:28,maxX:67,maxY:68))
+        plate.visible = false; plate.planeDistance = 6.7
+        plate.anim.opacity.setKey(time:0,value:0.83,easing:.linear)
+        p.layers.append(plate)
+        return p
+    }
+
+    static func apply(to p:inout Project) throws {
+        let receiver = p.layers.first { $0.name == PupilGrowFixture.growTarget }!
+        let plate = p.layers.first { $0.name == name }!
+        let group = receiver.maskStencils[0].source
+        try MaskStackEdit.apply(.set(target:receiver.id,entries:[
+            .init(source:group,opacity:0.9,expandPixel:true,composited:true),
+            .init(source:plate.id,operation:.subtract,opacity:0.75,expandPixel:true)]),in:&p)
+    }
+}

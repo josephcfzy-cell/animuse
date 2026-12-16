@@ -21,6 +21,19 @@ struct SceneReferencesView: View {
     @State private var editingLight = false
     @State private var pendingLocal: LocalChange?
 
+    @State private var pendingRigTake: RigTakeChange?
+
+    private struct RigTakeChange {
+        let from:UUID
+        let to:UUID
+        let donor:String
+        let recipient:String
+        let before:Int
+        let after:Int
+        let epoch:UUID
+        let revision:Int
+    }
+
     private var candidates: [DocumentLibrary.DocSummary] { docs.filter { $0.id != vm.docID } }
 
     @ViewBuilder private var referenceList: some View {
@@ -82,7 +95,7 @@ struct SceneReferencesView: View {
         .sheet(isPresented:$editingLight) { PlateEditingSheet(link:nil).environmentObject(vm) }
         .onDisappear { stop() }
         .refreshable { await MainActor.run { reload() } }
-        .onChange(of: vm.docID) { _, _ in stop(); preview = nil; request = nil; pendingAuto = nil; pendingLocal = nil; reload() }
+        .onChange(of: vm.docID) { _, _ in stop(); preview = nil; request = nil; pendingAuto = nil; pendingLocal = nil; pendingRigTake = nil; reload() }
     }
 
     var body: some View {
@@ -143,6 +156,23 @@ struct SceneReferencesView: View {
                         .accessibilityIdentifier("references.liveRig.stepTracks")
                     Button("编辑实例锚点与控制柄") { rigPointEditor = link }
                         .accessibilityIdentifier("references.liveRig.pointOffsets")
+                    let recipients = links.filter { LinkedScenes.mayTransferRigTake(link,to:$0) }
+                    if !recipients.isEmpty {
+                        Menu("复制私有表演到另一实例") {
+                            ForEach(recipients) { target in
+                                let name = vm.project.layer(target.groupID)?.name ?? "同源实例"
+                                let index = links.firstIndex(where:{ $0.id == target.id }) ?? 0
+                                let label = name + " · 实例 \(index+1)"
+                                Button(label) {
+                                    pendingRigTake = .init(from:link.groupID,to:target.groupID,donor:groupName,recipient:label,
+                                                           before:LinkedScenes.privateTakeCount(target),
+                                                           after:LinkedScenes.privateTakeCount(link),
+                                                           epoch:vm.documentEpoch,revision:vm.revision)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("references.liveRig.copyTake")
+                    }
                     Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
                 }
                 .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
@@ -151,6 +181,19 @@ struct SceneReferencesView: View {
             Text("本工程骨架组或已载入的单角色工程引用均可单独表演。未覆盖的轨道跟随来源；跨工程以已载入的保存版本为准，不会自动授权读取文件。")
         }
         .disabled(worker != nil)
+        .confirmationDialog("替换接收实例的私有表演？",
+                            isPresented:Binding(get:{ pendingRigTake != nil },set:{ if !$0 { pendingRigTake = nil } }),
+                            titleVisibility:.visible,presenting:pendingRigTake) { change in
+            Button("复制并替换私有轨",role:.destructive) {
+                do {
+                    try vm.transferRigTake(from:change.from,to:change.to,epoch:change.epoch,revision:change.revision)
+                    vm.showToast("已复制实例表演")
+                } catch { problem = error.localizedDescription }
+            }
+            Button("取消",role:.cancel) {}
+        } message: { change in
+            Text("「\(change.recipient)」的 \(change.before) 条私有轨将替换为「\(change.donor)」的 \(change.after) 条。摆放、原稿和供体不变；未复制的轴恢复跟随。可撤销。")
+        }
     }
 
     /// Current-project instances are distinct from file-backed snapshots.

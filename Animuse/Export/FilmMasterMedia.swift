@@ -176,6 +176,22 @@ enum FilmMasterMedia {
             guard size > 0, size % 4 == 0, size <= UInt64(3600 * 48_000 * 4 + 4) else { throw Problem.mix }
             spans[id] = source.start..<(source.start+Int(size/4))
         }
+        // A linked, explicit base take records an exact audio span
+        // (e.g. a reviewed three-point overwrite). Unlike legacy cuts it
+        // must never silently mix a short decode in place of that take.
+        var position = 0
+        for cut in plan.master.cuts {
+            let at = position
+            position += cut.count
+            guard plan.spec.hasAudio, cut.gain > 0, cut.pictureTake == nil, let take = cut.soundTake,
+                  take.source == cut.source, take.offset == 0 else { continue }
+            let cue = Cue(cut,at:at,clock:plan.master.frameClock)
+            let first = max(cue.begin,samples.lowerBound), end = min(cue.end,samples.upperBound)
+            if first < end {
+                guard let span = spans[cue.source], span.lowerBound <= first+cue.offset,
+                      span.upperBound >= end+cue.offset else { throw Problem.mix }
+            }
+        }
         var header = Data()
         func tag(_ s: String) { header.append(contentsOf:s.utf8) }
         func put16(_ n: Int) { var x = UInt16(n).littleEndian; withUnsafeBytes(of:&x) { header.append(contentsOf:$0) } }

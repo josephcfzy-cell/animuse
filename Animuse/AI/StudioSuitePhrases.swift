@@ -54,7 +54,10 @@ extension StudioPhrases {
             a.preset = "ink_stop"; a.start = Double(m[1]) ?? 0; a.shape = m[2] == "基准笔触" ? "base" : "key"
             target(m,at:3); a.to = Double(m[5]) ?? .nan; a.value = Double(m[6]) ?? .nan; a.color = m[7]; return a
         }
-        let progress = time + #"(?:动态描边|描边进度)\s*"# + shape + #"\s+"# + n + #"\s*(?:到|至|,|，)\s*"# + n
+        // Native Moho drawing names often contain spaces. Keep the
+        // trailing shape number and two endpoints mandatory and anchored.
+        let exposureShape = #"([^,，、;/\\；\n]{1,80}?)\s+([0-9]{1,5})"#
+        let progress = time + #"(?:动态描边|描边进度)\s*"# + exposureShape + #"\s+"# + n + #"\s*(?:到|至|,|，)\s*"# + n
         let route = #"(?:\s+线宽\s*"# + n + #")?(?:\s+(连续正写|连续反写|分笔正写|分笔反写|分笔交替)(?:\s+错峰\s*"# + n + #")?)?"#
         if let m = match(progress + route, t) {
             a.preset = "ink_key"; a.start = Double(m[1]) ?? 0; target(m,at:2)

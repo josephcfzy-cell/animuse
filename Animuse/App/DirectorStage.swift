@@ -327,6 +327,11 @@ enum DirectorStage {
     }
 
     static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project, travel:Double = 0, screenFacing:Double? = nil) {
+        act(rig,action,actor,x,u,t,&p,travel:travel,screenFacing:screenFacing,profileProgress:nil)
+    }
+
+    private static func act(_ rig:Rig,_ action:String,_ actor:Int,_ x:Double,_ u:Double,_ t:Double,_ p:inout Project,
+                            travel:Double,screenFacing:Double?,profileProgress:Double?) {
         let side = actor == 0 ? 1.0 : -1.0
         let facing = screenFacing ?? rig.authoredFacing ?? side
         let reflection = facing*(rig.authoredFacing ?? facing)
@@ -387,7 +392,7 @@ enum DirectorStage {
         let profileStep:ProfileStep?
         let restFloor:Double
         if run, rig.profileFacing != nil, let near = rig.joints["近腿"], let far = rig.joints["远腿"] {
-            profileStep = ProfileStep(distance:abs(travel),progress:u*u*(3-2*u))
+            profileStep = ProfileStep(distance:abs(travel),progress:profileProgress ?? u*u*(3-2*u))
             restFloor = max(p.layers[near].bounds.maxY,p.layers[far].bounds.maxY)
         } else {
             profileStep = nil
@@ -460,6 +465,14 @@ enum DirectorStage {
             ? FilmAgentStory.locations(brief,board:board) : Array(repeating:board.setting,count:board.shots.count)
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
         let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
+        let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
+        var walked = [Int:FilmWalkMatch.Run]()
+        for walk in walks {
+            guard case .profile = sources[walk.actor] else {
+                throw DirectionFailure("行走接切需要已验证的内置侧身角色，不改造上传素材或云端原画。")
+            }
+            for shot in walk.shots { walked[shot] = walk }
+        }
         for pair in matches {
             if case .branch = sources[pair.actor] {
                 throw DirectionFailure("动作接切仅用于本机原画或分层原画角色；不会改造已导入的绑定。")
@@ -483,6 +496,12 @@ enum DirectorStage {
             }
             matched[pair.incoming-1] = pair
             matched[pair.incoming] = pair
+        }
+        for walk in walks {
+            let rig = rigs[walk.actor]
+            guard rig.joints["近腿"] != nil, rig.joints["远腿"] != nil else {
+                throw DirectionFailure("行走接切需要可编辑的近腿和远腿。")
+            }
         }
         for i in rigs.indices where board.shots.contains(where:{ $0.moves[i] == "前行挥手" }) {
             let rig = rigs[i]
@@ -590,8 +609,22 @@ enum DirectorStage {
                     let x = Double(from[i])+Double(end[i]-from[i])*eased
                     positions.append(x)
                     if matched[k]?.actor == i { continue }
-                    act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(end[i]-from[i])*19.2,
-                        screenFacing:directions[i])
+                    if let walk = walked[k], walk.actor == i {
+                        let sample = walk.pose(frame)
+                        func otherX(_ j:Int) -> Double {
+                            (Double(from[j])+Double(end[j]-from[j])*eased)*19.2
+                        }
+                        let separation = 18*19.2-1e-8
+                        guard (i == 0 || sample.x-otherX(i-1) >= separation),
+                              (i == rigs.count-1 || otherX(i+1)-sample.x >= separation) else {
+                            throw DirectionFailure("行走接切会让两位演员在帧 \(frame) 过于接近。请缩短步行或分开站位。")
+                        }
+                        act(rigs[i],shot.moves[i],i,sample.x/19.2,sample.acting,t,&p,travel:walk.direction*walk.distance,
+                            screenFacing:walk.direction,profileProgress:sample.leg)
+                    } else {
+                        act(rigs[i],shot.moves[i],i,x,u,t,&p,travel:Double(end[i]-from[i])*19.2,
+                            screenFacing:directions[i])
+                    }
                 }
                 let middle = (positions[0]+positions[positions.count-1])*9.6
                 var z = 1.0, cx = 960.0, cy = 540.0
@@ -684,7 +717,8 @@ enum DirectorStage {
                     track.keys[i].easing = .segmentStep
                 }
                 hold(&p.camera.x); hold(&p.camera.y); hold(&p.camera.zoom)
-                for rig in rigs {
+                for (actor,rig) in rigs.enumerated() {
+                    if let walk = walked[k], walk.actor == actor, walk.shots.upperBound > k { continue }
                     for index in [rig.base, rig.shadow] + Array(rig.joints.values) {
                         var a = p.layers[index].anim
                         hold(&a.x); hold(&a.y); hold(&a.rotation)
@@ -700,10 +734,42 @@ enum DirectorStage {
             exitDirections.append(directions)
             exitCamera.append((p.camera.x.value(at:stop),p.camera.y.value(at:stop),p.camera.zoom.value(at:stop)))
         }
-        try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,into:&p)
+        let handSeams = Dictionary(uniqueKeysWithValues:walks.flatMap { walk in
+            walk.shots.dropLast().map { shot in (cuts[shot].upperBound-1,walk.actor) }
+        })
+        try bakeProps(possessions.values.sorted(by:{ $0.layer < $1.layer }),cuts:cuts,rigs:rigs,handSeams:handSeams,into:&p)
         try ProjectFile.validate(p)
         try checkFraming(board,cuts:cuts,rigs:rigs,project:p)
+        try checkWalkFraming(walks,rigs:rigs,project:p)
         return p
+    }
+
+    // This operator guarantees a readable profile and contacts through the
+    // cut. A tight authored lens stays unchanged or stops the installation.
+    private static func checkWalkFraming(_ walks:[FilmWalkMatch.Run],rigs:[Rig],project p:Project) throws {
+        for walk in walks {
+            let rig = rigs[walk.actor]
+            guard let h = rig.joints["头"], let l = rig.joints["近腿"], let r = rig.joints["远腿"] else {
+                throw DirectionFailure("行走接切需要独立的侧脸和双腿。")
+            }
+            let head = p.layers[h], left = p.layers[l], right = p.layers[r]
+            for frame in walk.times[0]...walk.times[walk.times.count-1] {
+                try Task.checkCancellation()
+                let pose = Pose(project:p,time:p.frameClock.seconds(frame))
+                let c = pose.camera.center, z = pose.camera.zoom
+                let visible = Rect(minX:c.x-952/z,minY:c.y-532/z,maxX:c.x+952/z,maxY:c.y+532/z)
+                guard let a = pose.layerTransform[head.id], let b = pose.layerTransform[left.id], let d = pose.layerTransform[right.id] else {
+                    throw DirectionFailure("行走接切缺少可以检查的肢体变换。")
+                }
+                let box = head.bounds
+                let landmarks = [a.apply(Vec2(box.minX,box.minY)),a.apply(Vec2(box.minX,box.maxY)),
+                    a.apply(Vec2(box.maxX,box.minY)),a.apply(Vec2(box.maxX,box.maxY)),
+                    b.apply(Vec2(left.bounds.center.x,left.bounds.maxY)),d.apply(Vec2(right.bounds.center.x,right.bounds.maxY))]
+                guard landmarks.allSatisfy(visible.contains) else {
+                    throw DirectionFailure("第 \(frame) 帧的机位裁掉行走接切的脸或双脚。请改用较宽景别；未自动重构镜头。")
+                }
+            }
+        }
     }
 
     private struct PropContinuity {
@@ -720,7 +786,7 @@ enum DirectorStage {
     /// One layer and one angular phase for a physical prop, from its first
     /// ownership cue to the closing frame. Each cut reuses the actual hand
     /// transform, including articulated poses and the actor's current facing.
-    private static func bakeProps(_ props:[PropContinuity],cuts:[Range<Int>],rigs:[Rig],into p:inout Project) throws {
+    private static func bakeProps(_ props:[PropContinuity],cuts:[Range<Int>],rigs:[Rig],handSeams:[Int:Int],into p:inout Project) throws {
         guard let first = props.compactMap({ $0.moments.first?.shot }).min(),
               let end = cuts.last?.upperBound else { return }
         let start = cuts[first].lowerBound
@@ -785,7 +851,8 @@ enum DirectorStage {
                     } else {
                         point = hand(cue.holder,frame)
                     }
-                    let ease:Easing = cutEnds.contains(frame) ? .segmentStep : .linear
+                    let carryMotion = handSeams[frame] == cue.holder && flight == nil
+                    let ease:Easing = cutEnds.contains(frame) && !carryMotion ? .segmentStep : .linear
                     let t = Double(frame)/24
                     layer.anim.x.setKey(time:t,value:point.x,easing:ease)
                     layer.anim.y.setKey(time:t,value:point.y,easing:ease)

@@ -1193,6 +1193,79 @@ extension LinkedScenes {
         try installRigOverride(link,at:index,in:&p)
     }
 
+    /// Copy only instance-owned performance data. Addresses remain the original
+    /// bone/layer/point/cel identities. Each new key has a destination-scoped ID.
+    /// Ask no filesystem questions and leave both placement wrappers untouched.
+    static func privateTakeCount(_ link:LinkedScene) -> Int {
+        link.rigBoneChannelList.count + link.rigLayerChannelList.count +
+            link.rigVisibilityChannelList.count + link.rigDrawingChannelList.count +
+            link.rigPointOverrideList.count
+    }
+
+    static func mayTransferRigTake(_ from:LinkedScene, to:LinkedScene) -> Bool {
+        from.isLiveRig && to.isLiveRig && from.groupID != to.groupID &&
+            from.sourceLayerID != nil && from.sourceLayerID == to.sourceLayerID &&
+            from.sourceID == to.sourceID && Set(from.layers.keys) == Set(to.layers.keys) &&
+            Set(from.bones.keys) == Set(to.bones.keys) && privateTakeCount(from) > 0
+    }
+
+    static func rigTakeTransferred(_ source:LinkedScene, to target:LinkedScene) -> LinkedScene? {
+        guard mayTransferRigTake(source,to:target) else { return nil }
+        var result = target
+        func rekey(_ track:Track, domain:String) -> Track {
+            var copy = track
+            for ix in copy.keys.indices {
+                copy.keys[ix].id = scoped(track.keys[ix].id,in:target.id,domain:domain)
+            }
+            return copy
+        }
+        func rekeySteps<T>(_ keys:[LinkedScene.RigStepKey<T>], domain:String) -> [LinkedScene.RigStepKey<T>] {
+            keys.map { key in
+                .init(id:scoped(key.id,in:target.id,domain:domain),time:key.time,value:key.value)
+            }
+        }
+        result.rigBoneChannels = source.rigBoneChannels.map { rows in
+            rows.map { row in
+                var copy = row
+                copy.track = rekey(row.track,domain:"take-bone-\(row.source)-\(row.channel.rawValue)")
+                return copy
+            }
+        }
+        result.rigLayerChannels = source.rigLayerChannels.map { rows in
+            rows.map { row in
+                var copy = row
+                copy.track = rekey(row.track,domain:"take-layer-\(row.source)-\(row.channel.rawValue)")
+                return copy
+            }
+        }
+        result.rigVisibilityChannels = source.rigVisibilityChannels.map { rows in
+            rows.map { .init(source:$0.source,keys:rekeySteps($0.keys,domain:"take-eye-\($0.source)")) }
+        }
+        result.rigDrawingChannels = source.rigDrawingChannels.map { rows in
+            rows.map { .init(source:$0.source,keys:rekeySteps($0.keys,domain:"take-drawing-\($0.source)")) }
+        }
+        result.rigPointOverrides = source.rigPointOverrides.map { rows in
+            rows.map { row in
+                var copy = row
+                copy.id = scoped(row.id,in:target.id,domain:"take-point")
+                copy.keys = row.keys.map { rekeySteps($0,domain:"take-point-keys-\(row.id)") }
+                return copy
+            }
+        }
+        return result
+    }
+
+    static func transferRigTake(from:UUID, to:UUID, in p:inout Project) throws {
+        guard p.layerCompRestore == nil,
+              let donor = p.liveRigReferences.first(where:{ $0.groupID == from }),
+              let index = p.linkedSceneList.firstIndex(where:{ $0.isLiveRig && $0.groupID == to }),
+              let replacement = rigTakeTransferred(donor,to:p.linkedSceneList[index]),
+              replacement != p.linkedSceneList[index] else { throw RigFailure.changed }
+        try validateOwnership(donor,in:p)
+        try validateOwnership(p.linkedSceneList[index],in:p)
+        try installRigOverride(replacement,at:index,in:&p)
+    }
+
     private static func installRigOverride(_ link:LinkedScene, at index:Int, in p:inout Project) throws {
         var draft = p
         draft.linkedScenes?[index] = link

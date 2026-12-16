@@ -61,6 +61,7 @@ extension StudioChatTests {
         try await pupilPainterOrder()
         try await pupilGrowthComposer()
         try await pupilRoutedInkComposer()
+        try await pupilPNGComposer()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1761,5 +1762,83 @@ extension StudioChatTests {
             try JSONEncoder().encode(reopened).write(to:out.appendingPathComponent("routed-pinhole.animuse"))
         }
         if fail == failures.count { print("PASS \(total-begin) projected group ink composer/Agent receipts, undo, reopening and scoped refusal.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func pupilPNGComposer() async throws {
+        let begin = total, fail = failures.count
+        let source = try PupilPNGFixture.base()
+        let goal = PupilPNGFixture.goal
+        var expected = source
+        try PupilPNGFixture.apply(to:&expected)
+        let vm = AppModel()
+        vm.project = source
+        await vm.sendChat("预演："+goal)
+        guard let r = vm.pendingStudioReview else {
+            check(false,"missing bitmap mask review (vm.chatMessages.map(.text))"); return
+        }
+        check(r.proposed == expected && vm.project == source && !vm.history.canUndo &&
+              r.proposed.assets == source.assets,"masked raster is local and original PNG unchanged; no saved state before review")
+        vm.finishStudioReview(r,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        check(reopened == expected,"round trip retains real PNG bytes and its stack flags")
+        vm.undo()
+        check(vm.project == source,"bitmap placement and eyes unchanged after undo")
+
+        typealias Dict = [String:Any]
+        var runner = AnimationAgent.Stage(project:source,goal:goal,at:0)
+        func read(_ tool:String,_ args:Dict) throws -> Dict {
+            let call = try StudioToolCall(id:"bitmap-matte",name:tool,arguments:args)
+            let result = runner.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:result)
+            return result
+        }
+        let scene:Dict = ["kind":"scene","page":1]
+        var script:[(String,Dict)] = [("inspect_project",scene)]
+        _ = try read("inspect_project",scene)
+        var page = 1, pages = 1, contract = ""
+        while page <= pages {
+            let args:Dict = ["id":"mask_stack","page":page]
+            script.append(("describe_tool",args))
+            let next = try read("describe_tool",args)
+            contract += next["contract"] as? String ?? ""
+            pages = min(6,next["pages"] as? Int ?? 1); page += 1
+        }
+        check(contract.contains("RGBA8 PNG") && contract.contains("never pinhole"),"Agent discovers exact alpha source scope")
+        let raw = #"{"preset":"mask_stack","target":"远处红幕","switchTo":"两级窗蒙版,磨砂胶片","text":"add:normal:0.9:composite:expand subtract:normal:0.75:expand"}"#
+        func edit(_ body:String) throws -> StudioToolCall {
+            try StudioToolCall(id:"bitmap-edit",name:"apply_edit",arguments:["action_json":body])
+        }
+        let bad = try edit(raw.replacingOccurrences(of:"0.75:expand",with:"0.75:fill:expand"))
+        check(runner.prepare(bad) == nil && runner.draft == source,"cannot silently apply fill-only stroke controls to a bitmap")
+        let action = try edit(raw)
+        guard let plan = runner.prepare(action) else { check(false,"valid raw PNG in a composed stack was refused"); return }
+        let receipt = runner.receive(await PreparedPlan.prepareForEditor(plan,project:source,at:0),requested:plan)
+        guard let witness = receipt["verify_with_inspect_mask_stack"] as? Dict else {
+            check(false,"bitmap mask tool skipped its native witness (receipt)"); return
+        }
+        let finish:Dict = ["outcome":"complete","note":"确认已读回透明度设置"]
+        _ = try read("inspect_project",scene)
+        let early = try read("finish_task",finish)
+        check(early["ok"] as? Bool == false && runner.sealed() == nil,"generic inspection cannot claim verified bitmap")
+        let actual = try read("inspect_mask_stack",witness)
+        let row = (actual["items"] as? [Dict])?.last
+        check(row?["kind"] as? String == "image" && row?["expand_pixel"] as? Bool == true &&
+              row?["composited"] as? Bool == false && row?["exclude_strokes"] as? Bool == false &&
+              row?["source_display_gate"] as? Bool == false && row?["source_opacity"] as? Double == 0.83,
+              "native receipt distinguishes hidden image alpha from isolated colour vector")
+        let complete = try read("finish_task",finish)
+        check(complete["completed"] as? Bool == true && runner.sealed()?.editedProject == reopened,
+              "completed exactly the same local PNG-based project")
+        script += [("apply_edit",action.arguments),("inspect_mask_stack",witness),("finish_task",finish)]
+        await pupilGrowthWire(source:source,expected:expected,goal:goal,script:script)
+        if let dir = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_PNG_AGENT"],
+           let edited = runner.sealed()?.editedProject {
+            let url = URL(fileURLWithPath:dir,isDirectory:true)
+            try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+            try JSONEncoder().encode(edited).write(to:url.appendingPathComponent("plate.animuse"))
+        }
+        if fail == failures.count { print("PASS \(total-begin) embedded PNG composer, exact Agent alpha witness and undo.") }
     }
 }

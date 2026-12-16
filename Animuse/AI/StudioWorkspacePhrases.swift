@@ -5,7 +5,7 @@ extension StudioWorkspace {
         StudioContinuity.matchesVocabulary(text) || StudioTimeline.matchesVocabulary(text) || StudioSound.matchesVocabulary(text) ||
         StudioPerformance.matchesVocabulary(text) || StudioInk.matchesVocabulary(text) ||
         StudioEditorial.matchesVocabulary(text) || allCases.contains { text.contains($0.title) || text.contains($0.rawValue) } ||
-        ["散景叶片","制作标签","检查组隔离","检查引用组","检查光阑","检查分段渲染","筛选制作层"].contains(where:text.contains)
+        [rigTakeCommand,"散景叶片","制作标签","检查组隔离","检查引用组","检查光阑","检查分段渲染","筛选制作层"].contains(where:text.contains)
     }
 
     static let examples = """
@@ -23,6 +23,7 @@ extension StudioWorkspace {
     定位引用组 引用 · 主角 1秒 位移24,0 缩放0.8 旋转5 不透明度1
     引用组转本地 引用 · 主角
     新建实时角色引用 小狐狸骨架
+    复制角色实例表演 《领舞》 到《替身》 替换私有轨
     新建实时角色引用 《小狐狸骨架》 命名《小狐狸分身》 1秒 位移90,0 缩放1 旋转0 不透明度1
     角色引用骨骼键 《小狐狸分身》 原骨《前腿》 第24帧 旋转 30
     角色引用骨骼恢复跟随 《小狐狸分身》 原骨《前腿》 旋转
@@ -48,12 +49,14 @@ extension StudioWorkspace {
     """
 
     static let rigCommand = "新建实时角色引用"
+    static let rigTakeCommand = "复制角色实例表演"
+    static let rigTakeHelp = "例如「复制角色实例表演 《领舞》 到《替身》 替换私有轨」。两个现有实例必须跟随同一原稿，领舞须有私有轨。替换只在确认后发生，不复制摆放。"
     static let rigBoneKeyCommand = "角色引用骨骼键"
     static let rigBoneFollowCommand = "角色引用骨骼恢复跟随"
     static let rigLayerKeyCommand = "角色引用图层键"
     static let rigLayerFollowCommand = "角色引用图层恢复跟随"
     static let rigSteppedTools = allCases.filter { $0.rigStepKind != nil }
-    static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
+    static let rigEditCommands = [rigCommand,rigTakeCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
         rigSteppedTools.map(\.title) + rigPointTools.map(\.title)
     static let rigPointTools = allCases.filter(\.isRigPointEdit)
     static let rigPointHelp = "例如「角色引用节点键 《分身》 原层《围巾》 形状0 锚点1 第12帧 偏移10,-4；第24帧 偏移0,0」。每次可为同一点按时间顺序写 1–8 键。形状、路径命令、帧从 0 起；可把锚点换成入柄（二次控制点或三次 C2）、出柄（三次 C1）。「角色引用节点删键」加地址和帧号，只删该帧；「角色引用节点恢复跟随」只加地址，清除该点的全部本地偏移。无键时用「角色引用节点偏移」加地址和偏移设置常量。重名请填 UUID。"
@@ -73,6 +76,7 @@ extension StudioWorkspace {
 
     static func rigEditHelp(_ prompt:String, attempted:PlanSpec? = nil) -> String {
         let operations = attempted?.actions.compactMap { StudioWorkspace(rawValue:$0.preset) } ?? []
+        if prompt.hasPrefix(rigTakeCommand) || attempted?.actions.first?.shape == "copy_take" { return rigTakeHelp }
         if prompt.hasPrefix(rigCommand) || operations.contains(.rig) { return rigCommandHelp }
         if rigPointTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigPointHelp }
         if rigSteppedTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigStepHelp }
@@ -248,6 +252,15 @@ extension StudioPhrases {
                 a.target = m[1]; a.switchTo = m[2]; a.shape = code(m[3]); return a
             }
             return nil
+        }
+        if source.hasPrefix(StudioWorkspace.rigTakeCommand) {
+            let name = #"《([^《》/\\;；\n\r]{1,160})》"#
+            guard let m = match(StudioWorkspace.rigTakeCommand + #"\s+"# + name + #"\s+到\s*"# + name + #"\s+替换私有轨"#,source)
+            else { return nil }
+            a.preset = StudioWorkspace.rig.rawValue
+            a.shape = "copy_take"; a.target = m[1].trimmingCharacters(in:.whitespaces)
+            a.switchTo = m[2].trimmingCharacters(in:.whitespaces)
+            return a
         }
         if source.hasPrefix(StudioWorkspace.rigCommand) {
             let address = #"\s+《([^《》/\\;；\n\r]{1,160})》"#

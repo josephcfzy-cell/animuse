@@ -302,6 +302,11 @@ enum FilmAgentTests {
             print("PASS Dialogue first: \(checks) checks")
             return
         }
+        if ProcessInfo.processInfo.environment["ANIMUSE_WALK_MATCH_ONLY"] == "1" {
+            try await walkMatchChecks()
+            print("PASS Walk match: \(checks) checks")
+            return
+        }
         try await dialogueTailChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_L_CUT_ONLY"] == "1" {
             print("PASS L cuts: \(checks) checks")
@@ -315,6 +320,7 @@ enum FilmAgentTests {
             return
         }
         try await actionMatchChecks()
+        try await walkMatchChecks()
         try await sceneContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_SCENE_RECALL_ONLY"] == "1" {
             print("PASS Scene recall: \(checks) checks")

@@ -120,3 +120,14 @@ python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "
 ```
 
 并行与针孔镜头各有左右眼、快门采样与双级隔离组。校验普通矢量在内部减去透明度，不把其原图、独立深度或描边偷换成组的外层效果。独立像素反例包括错误平面、描边算入、忽略扩边和顺序错置。Agent 工程可选，与独立本地编辑保存的项目逐像素交叉验证。
+
+### 平行入瞳下的 PNG Alpha
+
+用上面的同一套模型目录与参考 CLI：
+
+```sh
+ANIMUSE_PUPIL_PNG_AGENT="$root/chat" bash StudioChatTests/run.sh
+python3 ProjectedMatteTests/pupil_grow_pixels.py "$root/models" "$root/stereo" "$root/plates" --plates-verify "$root/chat"
+```
+
+实际嵌入两张 RGB 相反、Alpha 相同的 PNG。参考 CLI 从真实文件输出两眼 TIFF，逐像素对照两种颜色和 Agent 保存的草案。独立模型按真实左右眼及入瞳偏移做双线性 Alpha 采样，再做九邻域最大值；错误的亮度采样、漏掉外扩、挪去别的深度都会改变结果。伪造正确 CRC 但压缩内容无效的 PNG，在准备阶段失败，不会产出归档。Apple Metal 验收单独执行。

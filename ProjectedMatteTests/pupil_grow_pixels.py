@@ -1,6 +1,8 @@
 """Independent 3×3 canvas-axis hard dilation after eye/pupil projection."""
 from pathlib import Path
 import io
+import base64
+import zlib
 import json
 import math
 import subprocess
@@ -210,6 +212,77 @@ def check_routed(chat=None):
           ("; saved Agent/direct native RGBA exact." if chat else "."))
 
 
+def check_plates(chat=None,verify_decode=False):
+    plate=Image.open(io.BytesIO(base64.b64decode(json.loads((models/"plate.animuse").read_text())["assets"][0]["pngBase64"])))
+    opposite=Image.open(io.BytesIO(base64.b64decode(json.loads((models/"plate-rgb-swapped.animuse").read_text())["assets"][0]["pngBase64"])))
+    assert plate.mode==opposite.mode=="RGBA" and plate.size==(48,40)
+    rgba=np.array(plate,dtype=float)/255
+    other=np.array(opposite,dtype=float)/255
+    assert np.array_equal(rgba[:,:,3],other[:,:,3]) and np.any(rgba[:,:,:3]!=other[:,:,:3])
+    dark=rgba[:,:,3]*(.2126*rgba[:,:,0]+.7152*rgba[:,:,1]+.0722*rgba[:,:,2])
+    def pixels(tex,z,t,tap,eye):
+        # Texel-center interpolation; zero outside the actual source,
+        # never an SVG or the renderer's own coverage as the oracle.
+        radius=w*200**2/(2*(1.3+6.7*min(1,t/2))*16*(5000-200))*(1-5/z)
+        tx,ty=np.array(tap)*radius+np.array([w*math.sqrt(3)/2*eye*.19*(1/7-1/z),0])
+        x=np.arange(-gutter,w+gutter)-19-tx
+        y=np.arange(-gutter,h+gutter)-28-ty
+        ix=np.floor(x).astype(int); iy=np.floor(y).astype(int)
+        fx=x-ix; fy=y-iy
+        def sample(ox,oy):
+            vx,vy=ix+ox,iy+oy
+            clip=(0<=vy[:,None])&(vy[:,None]<40)&(0<=vx)&(vx<48)
+            return tex[np.ix_(np.clip(vy,0,39),np.clip(vx,0,47))]*clip
+        return ((1-fy[:,None])*(sample(0,0)*(1-fx)+sample(1,0)*fx)
+                +fy[:,None]*(sample(0,1)*(1-fx)+sample(1,1)*fx))
+    a=archive("plate",4)
+    b=archive("plate-rgb-swapped",4)
+    assert all(np.array_equal(a[k],b[k]) for k in a), "opposite colour changed an alpha-only matte"
+    if chat:
+        c=archive("plate",4,source=chat)
+        assert all(np.array_equal(a[k],c[k]) for k in a),"reopened Agent project decoded differently"
+    peak=0
+    neg=np.zeros(3)
+    count=0
+    for (frame,eye),img in a.items():
+        ideal=np.zeros((4,h,w))
+        for t,weight in temporal("parallel",frame):
+            for k in taps:
+                l=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,"parallel")
+                l+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,"parallel")
+                m=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*t,"parallel")
+                r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,"parallel")
+                base=r*.9*grow(.7*.8*m*grow(l))
+                raw=pixels(rgba[:,:,3],6.7,t,k,eye)
+                for i,mask in enumerate([grow(raw),raw,grow(pixels(dark,6.7,t,k,eye)),grow(pixels(rgba[:,:,3],8,t,k,eye))]):
+                    ideal[i]+=(base*(1-.75*.83*mask))[sy,sx]*weight[:,None]*(.85/len(taps))
+        errors=np.max(abs(img[:,:,3]-ideal*255),axis=(1,2))
+        assert errors[0]<5,(frame,eye,errors)
+        peak=max(peak,errors[0]); neg=np.maximum(neg,errors[1:])
+        visible=img[:,:,3]>5
+        assert np.all(img[visible,0]>=252) and np.max(img[:,:,1:3])==0
+        count+=img[:,:,3].size
+    assert np.all(neg>6),neg
+    if verify_decode:
+        corrupt=json.loads((models/"plate.animuse").read_text())
+        payload=base64.b64decode(corrupt["assets"][0]["pngBase64"])
+        offset=payload.index(b"IDAT")
+        size=int.from_bytes(payload[offset-4:offset],"big")
+        forged=b"\0"*size
+        wrong=b"IDAT"+forged
+        corrupt["assets"][0]["pngBase64"]=base64.b64encode(
+            payload[:offset]+wrong+zlib.crc32(wrong).to_bytes(4,"big")+payload[offset+size+8:]).decode()
+        bad=output/"corrupt-valid-crc.animuse"
+        bad.write_text(json.dumps(corrupt))
+        dest=output/"forbidden.zip"
+        result=subprocess.run([str(stereo),str(bad),str(dest),"--transparent"],capture_output=True,text=True)
+        assert result.returncode!=0 and "蒙版源的 PNG 素材缺失或无效" in result.stderr and not dest.exists(),result.stderr
+    print(f"PASS {count} independent PNG-alpha samples, max {peak:.3f}/255; " +
+          ", ".join(f"{k} {v:.1f}/255" for k,v in zip(["sharp","luminance","wrong source depth"],neg)) +
+          "; inverted RGB encodes byte-identical RGBA."+
+          (" Agent reopen matches." if chat else "")+(" Corrupt PNG fails closed." if verify_decode else ""))
+
+
 def verify_movie(compound_stack=False):
     manifest=models/("stack-movie.json" if compound_stack else "grow-movie.json")
     source="stack-pinhole.animuse" if compound_stack else "pinhole.animuse"
@@ -234,6 +307,11 @@ def verify_movie(compound_stack=False):
 if len(sys.argv)==6 and sys.argv[4]=="--compound-movie":
     mono=Path(sys.argv[5]).resolve()
     verify_movie(compound_stack=True)
+    sys.exit(0)
+
+
+if len(sys.argv)>4 and sys.argv[4] in ("--plates","--plates-verify"):
+    check_plates(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None, sys.argv[4]=="--plates-verify")
     sys.exit(0)
 
 

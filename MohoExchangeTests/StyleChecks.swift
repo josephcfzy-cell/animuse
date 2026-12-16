@@ -48,6 +48,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try localSolidMohoFillChecks(source:src,cans:root.appendingPathComponent("Cans.moho"))
     try unstyledMohoPenChecks(root.appendingPathComponent("Cans.moho"))
     try combinedMohoPenChecks(src)
+    try mohoStrokeExposureChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -923,4 +924,99 @@ func combinedMohoPenChecks(_ source:URL) throws {
         rejected({ _ = try MohoOverlay.preview(bad,original:unsafe) })
     }
     print("PASS Kusi raw pressure pens: exact width + RGBA, order invariance, local re-edit, independent hand + fill and refusal tests")
+}
+
+func mohoStrokeExposureChecks(_ course:URL) throws {
+    for (label,name,index) in [("Kusi","hand 2",5),("Cans","can6",10)] {
+        let source = course.appendingPathComponent(label+".moho")
+        let sourceBytes = try MohoExchange.readSource(source)
+        let p = try MohoExchange.load(source).project
+        let i = p.layers.firstIndex(where:{ $0.name == name })!
+        let id = p.layers[i].id, clock = p.frameClock
+        let old = p.layers[i].art!.shapes[index], oldProfile = old.ink ?? InkProfile()
+        check(oldProfile.keys.isEmpty && old.strokeWidth > 0)
+        var q = p
+        let movingHead = label == "Kusi"
+        try q.layers[i].setInkKey(shape:index,time:0,end:0)
+        try q.layers[i].setInkKey(shape:index,time:1,start:movingHead ? 0.15 : 0,end:0.6)
+        try q.layers[i].setInkKey(shape:index,time:2,start:movingHead ? 0.35 : 0,end:1)
+        let expected = q.layers[i].art!.shapes[index].ink!
+        let patch = try MohoOverlay.preview(q,original:source)
+        let output = work.appendingPathComponent("Private-Moho-Exposure-"+label+".moho")
+        check(patch.receipt.changedValues == (movingHead ? 6 : 3) && patch.receipt.sampledFrames == 240)
+        check(patch.receipt.originalJSONBytes == patch.receipt.preservedJSONBytes)
+        try patch.output.bytes.write(to:output)
+        try JSONEncoder().encode(patch.receipt).write(to:output.deletingPathExtension().appendingPathExtension("json"))
+        let reread = try MohoExchange.load(output).project
+        let recovered = reread.layers[i].art!.shapes[index].ink!
+        check(recovered == expected && oldProfile.stops == recovered.stops)
+        check(p.layers.allSatisfy { layer in
+            guard var new = reread.layer(layer.id)?.art else { return layer.art == nil }
+            if layer.id == id { new.shapes[index] = old }
+            return new == layer.art
+        },"All other art unchanged on reread")
+        for n in 0..<240 {
+            let t = clock.seconds(n), state = recovered.sample(at:t)
+            let t0 = min(1,t), t1 = min(1,max(0,t-1))
+            near(state.start,movingHead ? 0.15*t0 + 0.2*t1 : 0)
+            near(state.end,0.6*t0 + 0.4*t1)
+            near(state.widthScale,1)
+        }
+        let retained = try MohoExchange.readSource(source)
+        check(retained == sourceBytes)
+
+        if movingHead {
+            if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+                try saveHTML(p,"Private-Moho-ExposureSource")
+                try saveHTML(q,"Private-Moho-ExposureTarget")
+                try saveHTML(reread,"Private-Moho-ExposureReadback")
+            }
+            var reEdit = reread
+            try reEdit.layers[i].setInkKey(shape:index,time:1,start:0.15,end:0.75)
+            let edited = try MohoOverlay.preview(reEdit,original:output)
+            check(edited.receipt.changedValues == 1)
+            near(edited.output.preview.project.layers[i].art!.shapes[index].ink!.sample(at:1).end,0.75)
+            try edited.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Exposure-Reedit.moho"))
+
+            for variant in 0...3 {
+                var fail = q
+                switch variant {
+                case 0: try fail.layers[i].setInkKey(shape:index,time:1,start:0.15,end:0.6,flow:.reverse)
+                case 1: try fail.layers[i].setInkKey(shape:index,time:1,start:0.15,end:0.6,widthScale:2)
+                case 2: try fail.layers[i].setInkKey(shape:index,time:0.015,start:0,end:0.1)
+                default: try fail.layers[i].removeInkKey(shape:index,time:0)
+                }
+                rejected { _ = try MohoOverlay.preview(fail,original:source) }
+            }
+
+            typealias Row = MohoExchange.Object
+            for variant in 0...4 {
+                var raw = try MohoExchange.prepared(sourceBytes).1
+                var top = raw["layers"] as! [Row], rig = top[0]["layers"] as! [Row], mesh = rig[2]["mesh"] as! Row
+                var curves = mesh["curves"] as! [Row], shapes = mesh["shapes"] as! [Row]
+                var end = curves[2]["end_percent"] as! Row
+                switch variant {
+                case 0: shapes[6]["edges"] = shapes[5]["edges"]
+                case 1: end["mute"] = true
+                case 2: end["unsupported_interpolation"] = 1
+                case 3: curves[2]["profile_curve_id"] = 5
+                default:
+                    end["when"] = [0,1,25]; end["val"] = [1.1,0.4,1]
+                    var bad = (end["interp"] as! [Row])[0]; bad["im"] = 2
+                    end["interp"] = [bad,bad,bad]
+                }
+                curves[2]["end_percent"] = end; mesh["curves"] = curves; mesh["shapes"] = shapes
+                rig[2]["mesh"] = mesh; top[0]["layers"] = rig; raw["layers"] = top
+                let wrong = work.appendingPathComponent("Private-Moho-Exposure-Refused-\(variant).moho")
+                try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw)).write(to:wrong)
+                var invalid = try MohoExchange.load(wrong).project
+                let slot = invalid.layerIndex(id)!
+                try invalid.layers[slot].setInkKey(shape:index,time:0,end:0)
+                try invalid.layers[slot].setInkKey(shape:index,time:1,end:0.6)
+                try invalid.layers[slot].setInkKey(shape:index,time:2,end:1)
+                rejected { _ = try MohoOverlay.preview(invalid,original:wrong) }
+            }
+        }
+    }
+    print("PASS native stroke exposure: 480 original course frames, both or one endpoint, preserve raw setup and pressure, sparse re-edit, 9 refusals")
 }

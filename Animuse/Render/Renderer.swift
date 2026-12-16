@@ -1,5 +1,6 @@
 import Foundation
 import MetalKit
+import ImageIO
 import QuartzCore
 import simd
 
@@ -22,6 +23,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depthCompositor: MultiplaneCompositor?
     private var failedPointFrame = false
     private var failedComposite = false
+    private var checkedPupilPlates:[UUID:(bytes:String,valid:Bool)] = [:]
 
     private func frameAsset(_ layer: Layer, pose: Pose) -> RenderAsset? {
         if layer.hasDynamicEffects {
@@ -970,10 +972,35 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
+    private func verifyPupilPlates(_ p:Project) throws {
+        for id in CompositeMaskGraph.pupilAlphaPlateIDs(in:p) {
+            guard let row = p.layer(id), let asset = p.assets.first(where:{ $0.id == row.assetID })
+            else { throw MaskStackEdit.Problem.png }
+            if let check = checkedPupilPlates[id], check.bytes == asset.pngBase64 {
+                guard check.valid else { throw MaskStackEdit.Problem.png }
+                continue
+            }
+            let settings:[CFString:Any] = [kCGImageSourceShouldCacheImmediately:true]
+            let valid = Data(base64Encoded:asset.pngBase64).flatMap { CGImageSourceCreateWithData($0 as CFData,nil) }
+                .map { source -> Bool in
+                    guard CGImageSourceGetCount(source) == 1,
+                          let image = CGImageSourceCreateImageAtIndex(source,0,settings as CFDictionary),
+                          CGImageSourceGetStatus(source) == .statusComplete,
+                          CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
+                          Double(image.width) == row.bounds.width, Double(image.height) == row.bounds.height
+                    else { return false }
+                    return true
+                } ?? false
+            checkedPupilPlates[id] = (asset.pngBase64,valid)
+            guard valid else { throw MaskStackEdit.Problem.png }
+        }
+    }
+
     /// Raw eye and pupil only. The calling integrator owns shutter, pupil
     /// quadrature, grading grain and the surrounding delivery transaction.
     func renderPupilRay(_ project:Project,_ time:Double,_ width:Int,_ height:Int,_ tap:Vec2) throws -> [UInt8] {
         try autoreleasepool {
+            try verifyPupilPlates(project)
             guard project.camera.exposure?.active != true,
                   let pixels = self.sampleBGRA(project:project,time:time,width:width,height:height,pupil:tap)
             else { throw ExportError.renderFailed }
@@ -1053,6 +1080,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Builds resident GPU assets. Cinema exports can prepare the set for each
     /// shot at the cut, rather than keeping every scene's large plates resident.
     func prepare(project: Project, streamingShotAssets: Bool = false) {
+        checkedPupilPlates.removeAll()
         cache.invalidate()
         stereoMeshTextures.removeAll()
         drawOrder = project.renderOrder

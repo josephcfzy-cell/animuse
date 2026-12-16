@@ -196,6 +196,58 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testContinuousSideWalkThroughSendChat() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
+        defer {
+            vm.pause()
+            vm.plannerKind = planner
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .builtin
+        await vm.sendChat("仅本机，Agent：剧情成片：8秒，【暮色竹林】固定机位小狐狸拿着星星向右侧身走，小兔点头。行走接切，小狐狸拿着星星继续向右侧身走，镜头横移。行走接切，固定机位小狐狸拿着星星继续向右侧身走。固定机位小兔挥手。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure, vm.filmAgent.failure ?? "")
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(prior,id)
+        let p = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(p,vm.project)
+        XCTAssertEqual(p.markersList.map { Int(($0.time*24).rounded()) },[0,39,96,153])
+        let walker = try XCTUnwrap(p.layers.first { $0.name == "小狐狸" })
+        let head = try XCTUnwrap(p.layers.first { $0.name == "小狐狸 · 头" })
+        let feet = try ["近腿","远腿"].map { part in try XCTUnwrap(p.layers.first { $0.name == "小狐狸 · "+part }) }
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let grab = AVAssetImageGenerator(asset:movie)
+        grab.requestedTimeToleranceBefore = .zero
+        grab.requestedTimeToleranceAfter = .zero
+        for cut in [39,96] {
+            let a = p.frameClock.seconds(cut-1), b = p.frameClock.seconds(cut)
+            let before = Pose(project:p,time:a), after = Pose(project:p,time:b)
+            XCTAssertGreaterThan(walker.anim.x.value(at:b)-walker.anim.x.value(at:a),3.8)
+            let face = try XCTUnwrap(after.layerTransform[head.id])
+            XCTAssertGreaterThan(face.apply(Vec2(142,-359)).x-face.apply(Vec2(57,-389)).x,65)
+            var contacts = 0
+            for foot in feet {
+                let mark = Vec2(foot.bounds.center.x,foot.bounds.maxY)
+                let old = try XCTUnwrap(before.layerTransform[foot.id]).apply(mark)
+                let new = try XCTUnwrap(after.layerTransform[foot.id]).apply(mark)
+                if abs(old.y-869) < 1e-6 && abs(new.y-869) < 1e-6 {
+                    XCTAssertLessThan(old.distance(to:new),1e-6)
+                    contacts += 1
+                }
+            }
+            XCTAssertGreaterThanOrEqual(contacts,1)
+            let outgoing = try await grab.image(at:CMTime(value:Int64(cut-1),timescale:24)).image
+            let incoming = try await grab.image(at:CMTime(value:Int64(cut),timescale:24)).image
+            XCTAssertNotEqual(UIImage(cgImage:outgoing).pngData(),UIImage(cgImage:incoming).pngData())
+        }
+    }
+
+    @MainActor
     func testActionMatchKeepsOneGestureAcrossACutThroughSendChat() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

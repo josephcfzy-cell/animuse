@@ -261,11 +261,57 @@ def verify_combined_pen(work, source):
     print(f"PASS Kusi combined pen: 5 source values, {retained:,} untouched bytes, 2-field re-edit, another pressure outline and an independent fill")
 
 
+def exposure_payload(original, label):
+    doc = json.loads(original)
+    if label == "Kusi":
+        key = ("layers",0,"layers",2,"mesh","curves",2)
+        layer = doc["layers"][0]["layers"][2]
+        assert layer["name"] == "hand 2" and layer["mesh"]["shapes"][5]["edges"]["curve"] == [2,2]
+        ranges = {"start_percent":[0,0.15,0.35],"end_percent":[0,0.6,1]}
+    else:
+        assert label == "Cans"
+        key = ("layers",0,"layers",0,"mesh","curves",10)
+        layer = doc["layers"][0]["layers"][0]
+        assert layer["name"] == "can6" and layer["mesh"]["shapes"][10]["edges"]["curve"] == [10]*4
+        ranges = {"end_percent":[0,0.6,1]}
+    curve = layer["mesh"]["curves"][key[-1]]
+    mode = {"im":1,"v1":0.1,"v2":0.5,"in":1,"h":0,"s":False,"t":0}
+    edits = {}
+    for name, values in ranges.items():
+        assert curve[name]["when"] == [0] and curve[name]["interp"] == [mode]
+        assert curve[name]["val"] == ([1.1] if name == "end_percent" else [-0.1])
+        for field, values in {"when":[1,25,49],"val":values,"interp":[mode]*3}.items():
+            _, at = scalar_span(original,key+(name,field,0))
+            edits[at] = "," + json.dumps(values,sort_keys=True,separators=(",",":"))[1:-1]
+    candidate = original
+    for at, text in sorted(edits.items(),reverse=True):
+        candidate = candidate[:at] + text + candidate[at:]
+    return candidate, len(edits), key
+
+
+def verify_exposure(work, root):
+    for label in ("Kusi","Cans"):
+        source = root / (label + ".moho")
+        assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
+        original = raw(source)
+        expected, count, key = exposure_payload(original,label)
+        output = work / ("Private-Moho-Exposure-" + label + ".moho")
+        assert raw(output, True) == expected
+        receipt = json.loads(output.with_suffix(".json").read_text())
+        assert receipt["preservedJSONBytes"] == len(original.encode()) and count == receipt["changedValues"]
+        assert receipt["sampledFrames"] == 240 and not receipt["verifiedInDesktopMoho"]
+        if label == "Kusi":
+            lo, hi = scalar_span(expected, key + ("end_percent", "val", 2))
+            assert raw(work / "Private-Moho-Exposure-Reedit.moho",True) == expected[:lo] + "0.75" + expected[hi:]
+        print(f"PASS {label} native stroke exposure: {len(original.encode()):,} original JSON bytes untouched, {count} precise tail insertions")
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
         return
     verify_can_pen(work, Path(root) / "Cans.moho")
+    verify_exposure(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
@@ -450,3 +496,8 @@ def pixels(work, render):
     assert len(pen) == 6 and pen == picture(work / "Private-Moho-CombinedPenReadback.html")
     assert all(a != b for a, b in zip(pen, picture(work / "Private-Moho-CombinedPenSource.html")))
     print("PASS Kusi combined pen: exact reread of all six RGBA + pressure width frames")
+
+    exposure = picture(work / "Private-Moho-ExposureTarget.html")
+    assert len(exposure) == 6 and exposure == picture(work / "Private-Moho-ExposureReadback.html")
+    assert all(a != b for a, b in zip(exposure, picture(work / "Private-Moho-ExposureSource.html")))
+    print("PASS Kusi stroke exposure: six full-frame reads match; partial line differs from source")

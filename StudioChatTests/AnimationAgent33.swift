@@ -2991,7 +2991,7 @@ extension StudioChatTests {
         }
         vm.finishStudioReview(review,apply:true)
         let active = home.appendingPathComponent(audio.fileName)
-        let archive = home.appendingPathComponent("overwriteed-film.animuse-pack")
+        let archive = home.appendingPathComponent("overwritten-film.animuse-pack")
         try ProjectPack.save(vm.project,audioURL:active,to:archive,sourceDirectory:home)
         let open = try ProjectPack.loadSources(Data(contentsOf:archive))
         check(open.project == vm.project && open.sources.count == 3,"overwrite real archive and original dry stems")
@@ -3028,15 +3028,118 @@ extension StudioChatTests {
             try FilmMasterMedia.mix(s,pcm:pcm,to:url)
             return try Data(contentsOf:url)
         }
-        let a = try mix(old,"pre"), b = try mix(new,"overwriteed")
+        let a = try mix(old,"pre"), b = try mix(new,"overwritten")
         let lo = 44+old.spec.samples(56)*4, hi = 44+old.spec.samples(99)*4
         check(a.count == b.count && a.prefix(lo) == b.prefix(lo) && a.suffix(a.count-hi) == b.suffix(b.count-hi) &&
               a[lo..<hi] != b[lo..<hi],"overwrite retains byte-exact PCM outside selected region")
         let voice = new.cues.first { $0.begin == new.spec.samples(56) }
         check(voice?.source == 1 && voice?.offset == new.spec.samples(56) &&
               voice?.end == new.spec.samples(99),"overwrite sound phase independently matches source In")
+        // A packet can advertise enough duration yet decode short. At
+        // render/audition refuse the selected take, not silence-pad it.
+        let sourceBegin = new.spec.samples(112), sourceStop = sourceBegin + new.spec.samples(99)-new.spec.samples(56)
+        let target = home.appendingPathComponent("truncated-selected.s16")
+        try Data(repeating:0,count:(sourceStop-sourceBegin-1)*4).write(to:target)
+        let incomplete = FilmMasterMedia.PCMSpan(file:target,start:sourceBegin)
+        let refused = home.appendingPathComponent("must-not-write.wav")
+        let span = new.spec.samples(56)..<new.spec.samples(99)
+        check((try? FilmMasterMedia.mixWindow(new,pcm:[1:incomplete],samples:span,to:refused)) == nil &&
+              !FileManager.default.fileExists(atPath:refused.path),
+              "real decoded span one sample short fails atomically rather than padding")
         vm.undo(); check(vm.project == p,"overwrite real undo")
         print("ARCHIVE master_overwrite: \(changed)/192 SVG frames changed, 149 unchanged, PCM outside same 43-frame span byte-exact.")
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoExposureInChat(source:URL,scratch:URL) async throws {
+        typealias Step = (String,[String:Any])
+        let first = failures.count, initial = total
+        let original = try MohoExchange.load(source).project
+        guard let layer = StudioActions.exactLayer("hand 2",in:original), let i = original.layerIndex(layer.id),
+              let sourceInk = layer.art?.shapes[5].ink, !sourceInk.stops.isEmpty else {
+            check(false,"Kusi open pressure line is missing"); return
+        }
+        // Same exact Layer mutations behind the native InkStrokeControls.
+        var manual = original
+        try manual.layers[i].setInkKey(shape:5,time:0,end:0)
+        try manual.layers[i].setInkKey(shape:5,time:1,start:0.15,end:0.6)
+        try manual.layers[i].setInkKey(shape:5,time:2,start:0.35,end:1)
+        check(manual.layers[i].art?.shapes[5].ink?.stops == sourceInk.stops,"Pressure unchanged")
+        check(manual.layers[i].art?.shapes[6] == original.layers[i].art?.shapes[6],"Adjacent hand outline untouched")
+        let command = "描边进度 hand 2 5 0到0；第1秒描边进度 hand 2 5 0.15到0.6；第2秒描边进度 hand 2 5 0.35到1"
+        let goal = "用原有线条的显露功能给 hand 2 的形状5做两秒描边动画，不改宽度和压力。"
+        let id = "ink_key"
+        func read(_ t:Double) -> Step { ("inspect_ink",["target":"hand 2","shape":5,"time":t,"page":1]) }
+        let actions = [
+            #"{"preset":"ink_key","target":"hand 2","from":5,"start":0,"x":0,"y":0,"scaleX":1}"#,
+            #"{"preset":"ink_key","target":"hand 2","from":5,"start":1,"x":0.15,"y":0.6,"scaleX":1}"#,
+            #"{"preset":"ink_key","target":"hand 2","from":5,"start":2,"x":0.35,"y":1,"scaleX":1}"#
+        ]
+        let calls:[Step] = [("inspect_project",["kind":"scene","page":1]),
+                            ("find_capabilities",["query":id,"page":1]),("describe_tool",["id":id,"page":1]),read(0)]
+            + actions.map { ("apply_edit",["action_json":$0]) }
+            + [read(0.5),read(1.5),("finish_task",["outcome":"complete","note":"已核对两处显露范围和压力"])]
+        func window(_ reply:[String:Any],_ a:Double,_ b:Double) -> Bool {
+            let start = reply["reveal_start"] as? Double ?? -1, end = reply["reveal_end"] as? Double ?? -1
+            return reply["layer"] as? String == layer.id.uuidString && reply["shape"] as? Int == 5 &&
+                   abs(start-a) < 1e-8 && abs(end-b) < 1e-8 && reply["width_scale"] as? Double == 1
+        }
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(command)
+                guard let cancelled = vm.pendingStudioReview else { check(false,"Kusi exposure command not staged"); continue }
+                vm.finishStudioReview(cancelled,apply:false)
+                check(vm.project == original && !vm.history.canUndo,"Exact chat cancellation")
+                await vm.sendChat(command)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == original && !vm.history.canUndo,mode+" draft changes never commit early")
+                },expectedGoal:goal,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:calls)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == 9 else {
+                    check(false,mode+" missing exposure trace \(Agent33Transport.state?.errors ?? [])"); continue
+                }
+                let errors = trace.enumerated().compactMap { step,result in
+                    (result["error"] as? String).map { "\(step): \($0)" }
+                }
+                check(trace.allSatisfy({ $0["ok"] as? Bool == true }),mode+" scoped tools: " + errors.joined(separator:"; "))
+                check(trace[2]["pages"] as? Int == 1,mode+" one bounded standalone exposure contract")
+                check(trace[4...6].allSatisfy({ $0["tool"] as? String == id }),mode+" exactly three native key edits")
+                check(window(trace[3],0,1) && window(trace[7],0.075,0.3) && window(trace[8],0.25,0.8),
+                      mode+" exact opening and two intermediate sampled windows")
+                let rows = trace[3]["stops"] as? [[String:Any]] ?? []
+                let expected = try JSONSerialization.data(withJSONObject:rows,options:.sortedKeys)
+                let after = try JSONSerialization.data(withJSONObject:trace[8]["stops"] ?? [],options:.sortedKeys)
+                check(!rows.isEmpty && expected == after,mode+" original pressure and pen preserved")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" no exposure review"); continue }
+            check(review.proposed == manual && vm.project == original &&
+                  review.plan.actions.map(\.preset) == [id,id,id],mode+" one atomic receipt, exactly the native candidate")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == manual && vm.history.undoStack.count == 1 &&
+                  vm.imported.isEmpty && vm.exportRequests.isEmpty && vm.lookupCount == 0,mode+" one approval, no model write")
+            let pack = scratch.appendingPathComponent("Private-Moho-Exposure-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let reread = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(reread == manual,mode+" pack preserved original authored keys")
+            let output = try MohoOverlay.preview(reread,original:source)
+            check(output.receipt.changedValues == 6 &&
+                  output.receipt.originalJSONBytes == output.receipt.preservedJSONBytes,mode+" original JSON bytes retained")
+            try output.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-Exposure-\(mode).moho"))
+            await vm.sendChat("撤销")
+            check(vm.project == original && !vm.history.canUndo,mode+" one exact undo")
+        }
+        if failures.count == first { print("PASS Kusi exposure controller: \(total-initial) checks, native keys, local chat and three model wires") }
     }
 }
 #endif

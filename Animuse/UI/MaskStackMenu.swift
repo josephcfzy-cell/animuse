@@ -73,7 +73,7 @@ private struct MaskStackEditor: View {
                         Text("粒子先合成所有实例，再对整体应用蒙版和透明度。先选一个隔离组作为组合成来源；组内粒子可以保留自身的普通蒙版。")
                     } else if vm.project.camera.multiplane?.enabled == true {
                         if vm.project.camera.multiplane?.photoDefocus?.iris != nil {
-                            Text("有限光圈下，隔离组与同栈的独立未绑定矢量可以外扩。先加组合成来源，再按顺序加减或相交。离屏输出按每眼与每条光线计算，画布是近似预览。")
+                            Text("有限光圈下，隔离组与同栈的独立未绑定矢量可以外扩。平行镜头也可外扩符合尺寸的隐藏 RGBA PNG。先加组合成来源，再按顺序加减或相交。离屏输出按每眼与每条光线计算，画布是近似预览。")
                         } else {
                             Text("组合成蒙版可用清晰镜头或传统高斯景深，也可立体输出。组合成外扩需要有限光圈，不支持投影文字和粒子蒙版。")
                         }
@@ -137,7 +137,8 @@ private struct MaskStackEditor: View {
         if row.composited == true { return true }
         guard entries.contains(where:{ $0.composited == true }),
               let source = project.layer(row.source) else { return false }
-        return source.parentID == nil && CompositeMaskGraph.isFreeProjectedVector(source)
+        return source.parentID == nil && (CompositeMaskGraph.isFreeProjectedVector(source) ||
+            CompositeMaskGraph.isPupilAlphaPNG(source,in:project))
     }
 
     private func section(_ row: MaskStencil, index i: Int) -> some View {

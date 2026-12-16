@@ -35,6 +35,7 @@ private struct StudioReviewSheet: View {
     @State private var frame: UIImage?
     @State private var failed = false
     @State private var sawNewTake = false
+    @State private var verifiedOverwriteAudio = false
     @State private var audition: Task<Void,Never>?
     @State private var player: AVAudioPlayer?
     @State private var soundIssue: String?
@@ -91,6 +92,9 @@ private struct StudioReviewSheet: View {
                 let next = try AVAudioPlayer(data:data)
                 guard next.play() else { throw FilmMaster.Problem.mix }
                 player = next; renderingSound = false
+                if !key.before, review.masterOverwriteRange?.contains(frame) == true {
+                    verifiedOverwriteAudio = true
+                }
             } catch {
                 guard !Task.isCancelled, sample == key else { return }
                 renderingSound = false
@@ -212,6 +216,16 @@ private struct StudioReviewSheet: View {
                         }
                         if !key.before, !failed, let range = review.masterOverwriteRange, range.contains(number) {
                             sawNewTake = true
+                            if !verifiedOverwriteAudio {
+                                do {
+                                    _ = try await NativeFilmMaster.audition(project:doc,near:number)
+                                    guard !Task.isCancelled, sample == key, valid else { return }
+                                    verifiedOverwriteAudio = true
+                                } catch {
+                                    guard !Task.isCancelled, sample == key, valid else { return }
+                                    soundIssue = "覆盖区音样不完整，无法应用。请检查已发布的音源。"
+                                }
+                            }
                         }
                         if !key.before, !failed, let range = review.masterExtractRange,
                            (range.lowerBound-1...range.lowerBound).contains(number) {
@@ -277,7 +291,8 @@ private struct StudioReviewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") { vm.finishStudioReview(review, apply: true) }
-                        .disabled(!valid || ((isMasterPicture || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
+                        .disabled(!valid || (isMasterOverwrite && !verifiedOverwriteAudio) ||
+                                  ((isMasterPicture || isMasterRoll || isMasterSlide || isMasterSlip || isMasterExtract || isMasterOverwrite) && !sawNewTake)).accessibilityIdentifier("studioReview.apply")
                 }
             }
         }
