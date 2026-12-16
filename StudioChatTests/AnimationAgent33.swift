@@ -701,6 +701,15 @@ extension StudioChatTests {
         } else { preconditionFailure("motion comparison fixture failed") }
         check(smoothingStage.read(try call("inspect_bone_motion_comparison",["target":"missing","first_frame":0,"count":3,"endpoint":"head"]))["ok"] as? Bool == false,
               "motion comparison rejects pre-edit inspection")
+        let gatedGoal = "曲线组数值平滑 动作组 1到3秒 强度 0.5；运动验收 前腿 tail 24 8"
+        let acceptance = AnimationAgent.MotionAcceptance.parse(gatedGoal)
+        check(acceptance?.target == "前腿" && acceptance?.endpoint == "tail" &&
+              acceptance?.first == 24 && acceptance?.count == 8,"explicit motion acceptance address")
+        check(AnimationAgent.MotionAcceptance.parse(gatedGoal.replacingOccurrences(of:"24 8",with:"24 9")) == nil,
+              "motion acceptance rejects oversized window")
+        var gatedStage = AnimationAgent.Stage(project:native.project,goal:gatedGoal,at:0)
+        check(gatedStage.read(try call("finish_task",["outcome":"complete","note":"done"]))["ok"] as? Bool == false &&
+              gatedStage.sealed() == nil,"motion acceptance cannot commit without evidence")
         let auditGoal = "只读检查：检查工程与 Moho 交换风险"
         var audit = AnimationAgent.Stage(project:native.project,goal:auditGoal,at:0)
         let finishAudit = try call("finish_inspection",["outcome":"complete","note":"仅结构检查"])

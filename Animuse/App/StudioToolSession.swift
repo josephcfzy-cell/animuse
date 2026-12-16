@@ -734,6 +734,24 @@ enum AnimationAgent {
         return ["status":worse ? (better ? "mixed" : "regressed") : (better ? "improved" : "unchanged"),
                 "speed_delta":ds,"acceleration_delta":da]
     }
+    struct MotionAcceptance {
+        let edit:String
+        let target:String
+        let endpoint:String
+        let first:Int
+        let count:Int
+        static func parse(_ goal:String) -> MotionAcceptance? {
+            let pieces = goal.components(separatedBy:"；运动验收")
+            guard pieces.count == 2, pieces[0].hasPrefix("曲线组数值平滑"),
+                  pieces[1].hasPrefix(" ") else { return nil }
+            let fields = pieces[1].split(separator:" ")
+            guard fields.count == 4, ["head","tail"].contains(String(fields[1])),
+                  let first = Int(fields[2]), first >= 0, first <= Int.max-8,
+                  let count = Int(fields[3]), (3...8).contains(count) else { return nil }
+            return MotionAcceptance(edit:pieces[0],target:String(fields[0]),endpoint:String(fields[1]),first:first,count:count)
+        }
+        var arguments:Object { ["target":target,"endpoint":endpoint,"first_frame":first,"count":count] }
+    }
     static let maximumCalls = 24
     static let maximumEdits = 8
     static let maximumSeconds: Double = 240
@@ -1312,13 +1330,16 @@ enum AnimationAgent {
 
         private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") || goal.hasPrefix("曲线组数值平滑") }
         private var literalCurveSnap:PlanSpec? {
-            guard claimsCurveSnap,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+            guard claimsCurveSnap, (!claimsMotionAcceptance || motionAcceptance != nil),
+                  let exact = StudioPhrases.plan(motionAcceptance?.edit ?? goal),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.transform.rawValue,
                   let shape = exact.actions.first?.shape, ["snapFrames","smoothValues"].contains(shape) else { return nil }
             return exact
         }
 
         private var claimsCurveSmoothing:Bool { goal.hasPrefix("曲线组数值平滑") }
+        private var claimsMotionAcceptance:Bool { claimsCurveSmoothing && goal.contains("；运动验收") }
+        private var motionAcceptance:AnimationAgent.MotionAcceptance? { AnimationAgent.MotionAcceptance.parse(goal) }
 
         private var literalVisibility:PlanSpec? {
             guard goal.hasPrefix("时间块 "), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
@@ -1655,6 +1676,15 @@ enum AnimationAgent {
                       data.count <= 2048 else { return error("Inspection result exceeds the safe receipt budget.") }
                 // Exchange diagnostics are useful evidence of export risk, not
                 // evidence that an animation write succeeded.
+                if call.name == "inspect_bone_motion_comparison", let request = motionAcceptance {
+                    if call.arguments["target"] as? String == request.target,
+                       output["endpoint"] as? String == request.endpoint,
+                       output["first_frame"] as? Int == request.first, output["count"] as? Int == request.count,
+                       (output["comparison"] as? Object)?["status"] as? String == "improved",
+                       plan.actions == literalCurveSnap?.actions {
+                        offered.insert("motion-acceptance-passed")
+                    }
+                }
                 if ["inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
@@ -3937,6 +3967,9 @@ enum AnimationAgent {
                     guard !claimsCurveSnap || literalCurveSnap?.actions == plan.actions else {
                         return error("Complete the exact requested curve edit before finishing.")
                     }
+                    guard !claimsMotionAcceptance || offered.contains("motion-acceptance-passed") else {
+                        return error("The explicitly requested bone endpoint and frame window must show improved motion peaks before completion. Otherwise finish blocked; do not commit.")
+                    }
                     guard !claimsCurveSmoothing || offered.contains("curve-smoothing-after") else {
                         return error("Inspect the exact staged curve smoothing with inspect_curve_smoothing before finishing.")
                     }
@@ -4125,7 +4158,8 @@ enum AnimationAgent {
                 checked = parsed
             } else if claimsCurveSnap || ["snapFrames","smoothValues"].contains(parsed.actions[0].shape) {
                 guard plan.actions.isEmpty,let exact = literalCurveSnap,exact.actions == parsed.actions,
-                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
+                      !["不要","禁止","无需","do not","don't"].contains(where:goal.lowercased().contains),
+                      StudioToolScope(ids:[id],body:motionAcceptance?.edit ?? goal).checked(exact).actions == exact.actions
                 else { return nil }
                 checked = parsed
             } else if claimsRigidBoundary {
@@ -4533,6 +4567,9 @@ enum AnimationAgent {
                                   "edits":report.items.count]
             if id == StudioDynamics.transform.rawValue, action.shape == "smoothValues" {
                 receipt["verify_with_inspect_curve_smoothing"] = ["group":action.target]
+                if let request = motionAcceptance {
+                    receipt["require_improved_inspect_bone_motion_comparison"] = request.arguments
+                }
             }
             if id == StudioDynamics.transition.rawValue {
                 if action.shape == "rotationGroup" {
@@ -4673,6 +4710,7 @@ enum AnimationAgent {
 
         func sealed() -> PreparedPlan? {
             guard ended, completed, !claimsCurveSmoothing || offered.contains("curve-smoothing-after"),
+                  !claimsMotionAcceptance || offered.contains("motion-acceptance-passed"),
                   completeRigRequest, completeShutterRequest, completeMatteDial, completePupilCapture, rejectedID == nil,
                   !unresolvedRejection, checkedAfterEdit, draft != original,
                   unreadRigSteps.isEmpty, unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
