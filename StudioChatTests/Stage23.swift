@@ -1939,6 +1939,10 @@ extension StudioChatTests {
 
 extension StudioChatTests {
     @MainActor static func plateRegistrationComposer() async throws {
+        for (angle,mirror) in [(270,true),(90,true),(180,false)] {
+            let phrase = PupilPlateRegistrationFixture.command(angle:angle,mirror:mirror)
+            check(StudioDynamics.examples.contains(phrase),"keep tested native prompt registration example \(angle)")
+        }
         for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants where suffix != "base" {
             try await checkPlateRegistration(suffix:suffix,angle:angle,mirror:mirror,mirrorY:mirrorY)
         }
@@ -1995,7 +1999,8 @@ extension StudioChatTests {
             pages = min(6,r["pages"] as? Int ?? 1); page += 1
         }
         check(spec.contains("hint normal (required)") && spec.contains("mirror for source-local X before rotation") &&
-              spec.contains("vertical for Y, both for X and Y") && spec.contains("embedded bytes unchanged"),
+              spec.contains("vertical for Y, both for X and Y") && spec.contains("rotate required 0|90|180|270") &&
+              spec.contains("embedded bytes unchanged"),
               "discover exact registration parameters and no destructive conversion")
         let wire = PupilPlateRegistrationFixture.wire(angle:angle,mirror:mirror,mirrorY:mirrorY)
         let intended = try write(wire)
@@ -2007,13 +2012,14 @@ extension StudioChatTests {
               "observe registered degrees and reflection separately from matte amount")
         script.append(("inspect_mask_stack",stack))
         let hint = PupilPlateRegistrationFixture.hint(mirror:mirror,mirrorY:mirrorY)
-        let unsupported = try write(wire.replacingOccurrences(of:#""rotate":\#(angle)"#,with:#""rotate":90"#))
+        let unsupported = try write(wire.replacingOccurrences(of:#""rotate":\#(angle)"#,with:#""rotate":45"#))
+        let fractional = try write(wire.replacingOccurrences(of:#""rotate":\#(angle)"#,with:#""rotate":89.5"#))
         let missing = try write(wire.replacingOccurrences(of:#","rotate":\#(angle)"#,with:""))
         let noDirection = try write(wire.replacingOccurrences(of:#","hint":"\#(hint)""#,with:""))
         let wrongAxis = try write(wire.replacingOccurrences(of:hint,with:"diagonal"))
         let flipped = try write(wire.replacingOccurrences(of:hint,with:hint == "normal" ? "mirror" : "normal"))
         let wrong = try write(wire.replacingOccurrences(of:"磨砂胶片",with:"两级窗蒙版"))
-        check([unsupported,missing,noDirection,wrongAxis,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
+        check([unsupported,fractional,missing,noDirection,wrongAxis,flipped,wrong].allSatisfy { stage.prepare($0) == nil } &&
               stage.draft == original,"reject unsupported angles/axis, missing required fields, or disagreeing intent/source")
         guard let ready = stage.prepare(intended) else { check(false,"Agent rejected exact reviewed register edit"); return }
         let receipt = stage.receive(await PreparedPlan.prepareForEditor(ready,project:original,at:0),requested:ready)

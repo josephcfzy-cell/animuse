@@ -179,7 +179,7 @@ private struct MaskStackEditor: View {
                 let setting = registrations[row.source] ?? initial
                 Picker("胶片旋转",selection:Binding(get:{ setting.degrees },
                     set:{ angle in requestRegistration(row.source,degrees:angle,mirrored:setting.mirrored,mirroredY:setting.mirroredY,initial:initial) })) {
-                    ForEach([0,270],id:\.self) { Text("\($0)°").tag($0) }
+                    ForEach(MaskStackEdit.PupilPlateRegistration.rotations,id:\.self) { Text("\($0)°").tag($0) }
                 }.accessibilityIdentifier("mask.stack.plateRotation." + row.source.uuidString)
                 Toggle("胶片水平镜像",isOn:Binding(get:{ setting.mirrored },set:{ mirror in
                     requestRegistration(row.source,degrees:setting.degrees,mirrored:mirror,mirroredY:setting.mirroredY,initial:initial)

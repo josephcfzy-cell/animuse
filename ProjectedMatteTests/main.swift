@@ -1030,6 +1030,20 @@ let registrationStart = checks
 let plateOriginal = try PupilPlateRegistrationFixture.base()
 let plateSource = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.source }!
 let plateReceiver = plateOriginal.layers.first { $0.name == PupilPlateRegistrationFixture.target }!
+func plateBasis(_ degrees:Int,x:Double,y:Double) -> (Vec2,Vec2) {
+    switch degrees {
+    case 0: return (Vec2(x,0),Vec2(0,y))
+    case 90: return (Vec2(0,x),Vec2(-y,0))
+    case 180: return (Vec2(-x,0),Vec2(0,-y))
+    case 270: return (Vec2(0,-x),Vec2(y,0))
+    default: fatalError("the fixture declares cardinal orientations only")
+    }
+}
+func assertPlateBasis(_ matrix:AffineTransform,angle:Int,x:Double,y:Double,_ evidence:String) {
+    let (u,v) = plateBasis(angle,x:x,y:y)
+    prove((matrix.applyVector(Vec2(1,0))-u).length < 1e-10 &&
+          (matrix.applyVector(Vec2(0,1))-v).length < 1e-10,evidence)
+}
 for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants {
     var p = plateOriginal
     if angle != 0 || mirror || mirrorY {
@@ -1047,11 +1061,14 @@ for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants {
         let matrix = Pose(project:saved,time:t).layerTransform[plateSource.id]!
         let x = mirror ? -1.0 : 1.0
         let y = mirrorY ? -1.0 : 1.0
-        let u = angle == 0 ? Vec2(x,0) : Vec2(0,-x)
-        let v = angle == 0 ? Vec2(0,y) : Vec2(y,0)
-        prove((matrix.applyVector(Vec2(1,0))-u).length < 1e-10 &&
-              (matrix.applyVector(Vec2(0,1))-v).length < 1e-10,
-              "actual optical basis applies both signed axes before orientation, including at subframes")
+        assertPlateBasis(matrix,angle:angle,x:x,y:y,"sampled center basis preserves both signed axes")
+        for eye in [StereoEye.left,.right] {
+            for tap in [Vec2(-0.24,0.17),Vec2(0.32,-0.20)] {
+                let ray = try Pose.projectedPupil(project:saved.stereoView(eye),time:t,tap:tap)
+                let signed = ray.layerTransform[plateSource.id]!
+                assertPlateBasis(signed,angle:angle,x:x,y:y,"each eye's sampled optical ray retains the source-local basis")
+            }
+        }
     }
     do { try StandaloneSVG.check(saved); fatalError("portable SVG claimed to reproduce optical PNG mirror") }
     catch ProjectedMatteOutput.Problem.pupilRaster { prove(true,"standalone file refuses unsupported pupil optics") }
@@ -1063,11 +1080,8 @@ for (suffix,angle,mirror,mirrorY) in PupilPlateRegistrationFixture.variants {
         var disabled = saved
         disabled.camera.multiplane?.enabled = false
         let disabledBasis = Pose(project:disabled,time:0).layerTransform[plateSource.id]!
-        let disabledX = angle == 0 ? Vec2(1,0) : Vec2(0,-1)
-        let disabledY = angle == 0 ? Vec2(0,1) : Vec2(1,0)
-        prove((disabledBasis.applyVector(Vec2(1,0))-disabledX).length < 1e-10 &&
-              (disabledBasis.applyVector(Vec2(0,1))-disabledY).length < 1e-10,
-              "disabled optics keep original empty-scale priority for both axes")
+        assertPlateBasis(disabledBasis,angle:angle,x:1,y:1,
+                         "disabled optics keep original empty-scale priority for both axes")
     }
     if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
         let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent("register-"+suffix+".animuse")
@@ -1093,8 +1107,9 @@ prove(oldOrdinary.applyVector(Vec2(1,0)) == Vec2(1,0) &&
       oldOrdinary.applyVector(Vec2(0,1)) == Vec2(0,1),
       "unrelated visible images do not inherit a different empty-scale convention")
 for (angle,sx,sy,keyRotation,keyY) in [
-    (90.0,1.0,1.0,false,false),(270.0,-1.2,1.0,false,false),(90.0,-1.0,1.0,false,false),
-    (270.0,-1.0,1.0,true,false),(270.0,1.0,-1.2,false,false),(270.0,-1.0,-1.0,false,true)
+    (45.0,1.0,1.0,false,false),(270.0,-1.2,1.0,false,false),(89.5,-1.0,1.0,false,false),
+    (360.0,1.0,1.0,false,false),(-90.0,1.0,-1.0,false,false),
+    (90.0,-1.0,1.0,true,false),(180.0,1.0,-1.2,false,false),(180.0,-1.0,-1.0,false,true)
 ] {
     var bad = plateOriginal
     let i = bad.layerIndex(plateSource.id)!

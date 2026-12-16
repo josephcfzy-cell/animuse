@@ -32,5 +32,13 @@ extension ProjectedMatteAcceptanceTests {
         XCTAssertNotEqual(dualLeft,verticalLeft)
         XCTAssertNotEqual(dualLeft,try render(dual,.right))
         XCTAssertEqual(dualLeft,try render(dual,.left),"preserve independently toggled Y after seek")
+        let quarter = PupilPlateRegistrationFixture.expected(original,angle:90,mirror:false)
+        let half = PupilPlateRegistrationFixture.expected(original,angle:180,mirror:false)
+        let quarterLeft = try render(quarter,.left), halfLeft = try render(half,.left)
+        XCTAssertNotEqual(quarterLeft,actual)
+        XCTAssertNotEqual(halfLeft,try render(original,.left))
+        XCTAssertNotEqual(quarterLeft,try render(quarter,.right))
+        XCTAssertNotEqual(halfLeft,try render(half,.right))
+        XCTAssertEqual(halfLeft,try render(half,.left),"preserve half turn after changing eye")
     }
 }

@@ -331,20 +331,21 @@ def check_registration(chat=None):
     ink=np.asarray(plate,dtype=float)[:,:,3]/255
     x,y=np.meshgrid(np.arange(-gutter,w+gutter)+.5,np.arange(-gutter,h+gutter)+.5)
 
-    def sample(t,tap,eye,angle,mirror,mirrorY,pivot=(43,48),motion=True,mirror_last=False):
+    def inverse_basis(angle,mirror,mirrorY,mirror_last=False):
+        # Compute the independent inverse signed permutation, with neither
+        # Swift's affine code nor its floating-point trig in the reference.
+        c,s={0:(1,0),90:(0,1),180:(-1,0),270:(0,-1)}[angle]
+        sx,sy=(-1 if mirror else 1),(-1 if mirrorY else 1)
+        return (sx*c,sy*s,-sx*s,sy*c) if mirror_last else (sx*c,sx*s,-sy*s,sy*c)
+
+    def sample(t,tap,eye,basis,pivot,motion):
         z=6.7
         radius=w*200**2/(2*(1.3+6.7*min(1,t/2))*16*(5000-200))*(1-5/z)
         ox,oy=np.array(tap)*radius+np.array([w*math.sqrt(3)/2*eye*.19*(1/7-1/z),0])
         if motion: ox,oy=ox+2*t,oy-t
+        a,b,c,d=basis
         u,v=x-ox-pivot[0],y-oy-pivot[1]
-        if mirror_last:
-            if mirror: u=-u
-            if mirrorY: v=-v
-        c,s=round(math.cos(math.radians(angle))),round(math.sin(math.radians(angle)))
-        u,v=c*u+s*v,-s*u+c*v
-        if not mirror_last:
-            if mirror: u=-u
-            if mirrorY: v=-v
+        u,v=a*u+b*v,c*u+d*v
         u+=pivot[0]-19.5
         v+=pivot[1]-28.5
         ix,iy=np.floor(u).astype(int),np.floor(v).astype(int)
@@ -356,55 +357,80 @@ def check_registration(chat=None):
         return ((1-fx)*((1-fy)*texel(0,0)+fy*texel(0,1))+
                 fx*((1-fy)*texel(1,0)+fy*texel(1,1)))
 
-    n=0; peak=0; counter=np.zeros(6); source_shapes=[]
-    for key,angle,mirror,mirrorY in [("base",0,False,False),("three-quarter",270,False,False),
-          ("mirror",0,True,False),("mirror-three-quarter",270,True,False),
-          ("vertical",0,False,True),("vertical-three-quarter",270,False,True),
-          ("both",0,True,True),("both-three-quarter",270,True,True)]:
+    variants=[("base",0,False,False),("three-quarter",270,False,False),
+              ("mirror",0,True,False),("mirror-three-quarter",270,True,False),
+              ("vertical",0,False,True),("vertical-three-quarter",270,False,True),
+              ("both",0,True,True),("both-three-quarter",270,True,True),
+              ("quarter",90,False,False),("half",180,False,False),
+              ("mirror-quarter",90,True,False),("mirror-half",180,True,False),
+              ("vertical-quarter",90,False,True),("vertical-half",180,False,True),
+              ("both-quarter",90,True,True),("both-half",180,True,True)]
+    states,clips,signatures={},{},{}
+    for key,angle,mirror,mirrorY in variants:
         name="register-"+key
         data=archive(name,4)
         if chat and key!="base":
             result=archive(name,4,source=chat)
-            assert all(np.array_equal(data[k],result[k]) for k in data),"Agent archive re-render does not match native registration"
-        # A particular eye/frame may be fully occluded even if the mirror
-        # is visible elsewhere. Distinguish all complete optical clips.
-        source_shapes.append(tuple(rgba[:,:,3].tobytes() for rgba in data.values()))
-        for (frame,eye),rgba in data.items():
-            ref=np.zeros((7,h,w))
-            for t,weight in temporal("parallel",frame):
-                for k in taps:
-                    a=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,"parallel")
-                    a+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,"parallel")
-                    b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*t,"parallel")
-                    r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,"parallel")
-                    receiver=r*.9*grow(.7*.8*b*grow(a))
-                    opts=[{},{"mirror_last":True},{"pivot":(0,0)},{"motion":False}]
-                    valid=tuple(sample(t,k,eye,angle,mirror,mirrorY,**o) for o in opts)
-                    alternatives=(sample(t,k,eye,0,False,False),
-                                  sample(t,k,eye,angle,False,mirrorY),
-                                  sample(t,k,eye,angle,mirror,False))
-                    for j,alpha in enumerate(valid+alternatives):
-                        ref[j]+=(receiver*(1-.75*.83*grow(alpha)))[sy,sx]*weight[:,None]*(.85/len(taps))
-            d=np.max(abs(rgba[:,:,3]-ref*255),axis=(1,2))
+            assert all(np.array_equal(data[k],result[k]) for k in data),(key,"separate Agent render differs")
+        clips[key]=data
+        pivot=(43,48)
+        normal=inverse_basis(angle,mirror,mirrorY)
+        states[key]=((normal,pivot,True),
+            (inverse_basis(angle,mirror,mirrorY,mirror_last=True),pivot,True),
+            (normal,(0,0),True),(normal,pivot,False),
+            (inverse_basis(0,False,False),pivot,True),
+            (inverse_basis(angle,False,mirrorY),pivot,True),
+            (inverse_basis(angle,mirror,False),pivot,True))
+        # Four angles × four authored reflection settings produce eight
+        # physical bases, each occurring twice. Pixel-equivalent authored
+        # forms must render the same entire clip, not merely a chosen patch.
+        shape=tuple(rgba[:,:,3].tobytes() for rgba in data.values())
+        if normal in signatures:
+            assert shape==signatures[normal],(key,"physically equivalent source basis changed alpha")
+        else:
+            signatures[normal]=shape
+    assert len(signatures)==8 and len(set(signatures.values()))==8
+
+    # Cache reference fields by exact mathematical basis rather than by the
+    # authored command. All sixteen physical TIFF reads are still compared.
+    references={state for alternatives in states.values() for state in alternatives}
+    n=0; peak=0; counter=np.zeros(6)
+    for frame,eye in clips["base"]:
+        ref={state:np.zeros((h,w)) for state in references}
+        for t,weight in temporal("parallel",frame):
+            for k in taps:
+                a=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,"parallel")
+                a+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,"parallel")
+                b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*t,"parallel")
+                r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,"parallel")
+                receiver=r*.9*grow(.7*.8*b*grow(a))
+                for (basis,pivot,motion),expected in ref.items():
+                    alpha=sample(t,k,eye,basis,pivot,motion)
+                    expected+=(receiver*(1-.75*.83*grow(alpha)))[sy,sx]*weight[:,None]*(.85/len(taps))
+        for key,alternatives in states.items():
+            actual=clips[key][frame,eye][:,:,3]
+            d=np.asarray([np.max(abs(actual-ref[state]*255)) for state in alternatives])
             assert d[0]<5,(key,frame,eye,d)
             counter=np.maximum(counter,d[1:])
-            peak=max(peak,d[0]); n+=rgba[:,:,3].size
-    assert np.all(counter>8) and len(set(source_shapes))==8,counter
-    corrupt=json.loads((models/"register-both-three-quarter.animuse").read_text())
+            peak=max(peak,d[0]); n+=actual.size
+    assert np.all(counter>8),counter
+
     where=png.index(b"IDAT"); size=int.from_bytes(png[where-4:where],"big")
     altered=b"IDAT"+bytes(size)
     bad=png[:where]+altered+zlib.crc32(altered).to_bytes(4,"big")+png[where+size+8:]
-    corrupt["assets"][0]["pngBase64"]=base64.b64encode(bad).decode()
-    source=output/"register-invalid.animuse"
-    source.write_text(json.dumps(corrupt))
-    dest=output/"forbidden.zip"
-    denied=subprocess.run([str(stereo),str(source),str(dest),"--transparent"],capture_output=True,text=True)
-    assert denied.returncode!=0 and "蒙版源的 PNG 素材缺失或无效" in denied.stderr and not dest.exists()
+    for name in ("register-mirror-quarter","register-both-half"):
+        corrupt=json.loads((models/(name+".animuse")).read_text())
+        corrupt["assets"][0]["pngBase64"]=base64.b64encode(bad).decode()
+        source=output/(name+"-invalid.animuse")
+        source.write_text(json.dumps(corrupt))
+        dest=output/(name+"-forbidden.zip")
+        denied=subprocess.run([str(stereo),str(source),str(dest),"--transparent"],capture_output=True,text=True)
+        assert denied.returncode!=0 and "蒙版源的 PNG 素材缺失或无效" in denied.stderr and not dest.exists()
     print(f"PASS {n} fixed registration/mirror PNG alpha samples, max {peak:.3f}/255; "+
           ", ".join(f"{kind} {err:.1f}/255" for kind,err in zip(
               ["mirror after rotation","wrong pivot","frozen XY","no orientation","missing local X","missing local Y"],counter))+
-          "; malformed mirrored PNG refused." +
-          (" All seven reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
+          "; malformed 90°/180° PNGs refused." +
+          (" All fifteen reopened Agent projects match native TIFF RGBA exactly." if chat else ""))
 
 
 def verify_movie(compound_stack=False):

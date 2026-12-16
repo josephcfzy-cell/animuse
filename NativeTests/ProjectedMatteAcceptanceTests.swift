@@ -998,7 +998,11 @@ enum PupilPlateRegistrationFixture {
         ("base",0,false,false),("three-quarter",270,false,false),
         ("mirror",0,true,false),("mirror-three-quarter",270,true,false),
         ("vertical",0,false,true),("vertical-three-quarter",270,false,true),
-        ("both",0,true,true),("both-three-quarter",270,true,true)
+        ("both",0,true,true),("both-three-quarter",270,true,true),
+        ("quarter",90,false,false),("half",180,false,false),
+        ("mirror-quarter",90,true,false),("mirror-half",180,true,false),
+        ("vertical-quarter",90,false,true),("vertical-half",180,false,true),
+        ("both-quarter",90,true,true),("both-half",180,true,true)
     ]
     static func hint(mirror:Bool,mirrorY:Bool) -> String {
         mirrorY ? (mirror ? "both" : "vertical") : (mirror ? "mirror" : "normal")
