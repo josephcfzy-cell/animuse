@@ -328,6 +328,31 @@ def visibility_payload(original, label):
     return out,key
 
 
+def verify_ink_edges(work, root):
+    source_track = {
+        "Kusi":("Kusi.moho", ("layers",0,"layers",6,"layers",2,"mesh","curves",0,"points",2,"segments_on"),"false","true"),
+        "Cans":("Cans.moho", ("layers",0,"layers",0,"mesh","curves",0,"points",0,"segments_on"),"true","false"),
+        "Closing":("Kusi.moho", ("layers",0,"layers",4,"mesh","curves",5,"points",6,"segments_on"),"true","false"),
+    }
+    kusi_target = None
+    for tag,(source,address,prior,next_) in source_track.items():
+        original = root / source
+        assert sha256(original.read_bytes()).hexdigest() == DOCUMENTS[source][1]
+        base = raw(original)
+        lo,hi = scalar_span(base,address)
+        assert base[lo:hi] == prior
+        expected = base[:lo] + next_ + base[hi:]
+        assert raw(work / f"Private-Moho-Edge-{tag}.moho",True) == expected
+        assert raw(work / f"Private-Moho-Edge-{tag}-Restored.moho",True) == base
+        if tag == "Kusi":
+            kusi_target = expected
+    for mode in ("Chat","completions","messages","responses"):
+        file = work / f"Private-Moho-Edge-{mode}.moho"
+        if file.is_file():
+            assert raw(file,True) == kusi_target
+    print("PASS Kusi/Cans edge visibility: independent original byte walk establishes one native Boolean, exact inverse")
+
+
 def verify_fill_animation(work, root):
     """Prove the exact bytes outside documented RGBA leaves and insertions."""
     def rgba(hexcode):
@@ -425,6 +450,7 @@ def verify(work):
     verify_exposure(work,Path(root))
     verify_visibility(work,Path(root))
     verify_fill_animation(work,Path(root))
+    verify_ink_edges(work,Path(root))
     source = Path(root) / "Kusi.moho"
     verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
@@ -623,3 +649,13 @@ def pixels(work, render):
     assert len(gates) == 6 and gates == reopened
     assert [a != b for a,b in zip(prior,gates)] == [False,False,True,True,False,False]
     print("PASS Kusi visibility at 960×540: exact off/on boundary pixels and exact reread")
+
+
+    edge_frames = [0,17,48,96,144,239]
+    def read_edges(tag):
+        path = work / f"Private-Moho-Edge-{tag}.html"
+        return [raw for _,raw in render.frames(path,render.extract(path)[1],960,540,1,edge_frames)]
+    before, predicted, actual = (read_edges(tag) for tag in ("Source","Target","Readback"))
+    assert len(predicted) == 6 and predicted == actual and all(a != b for a,b in zip(before,predicted))
+    assert read_edges("FillSource") == read_edges("FillTarget")
+    print("PASS Kusi selected hide/show edge: six full pixel readbacks; independent dry fill comparisons exact")

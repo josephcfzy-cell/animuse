@@ -743,6 +743,7 @@ enum AnimationAgent {
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     For exact 调整填色键 requests, inspect_solid_fill at the named layer, shape and frame before proposing shape_fill mode key. After writing, use its exact verification receipt to compare the authored key, not merely the sampled color or a project summary.
+    For ink_edge, inspect_ink at the current clip time on the exact layer, shape and command page before editing. Afterward, read the requested command's stored hidden_edge using the receipt. A different command, shape, layer or page does not verify the edit.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
     Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group. For exact 蒙版权重, 蒙版顺序 or 蒙版胶片 read all authored mask pages at the current time before applying one edit; then follow all returned verify_with_inspect_mask_stack receipts before finishing.
     For master_lift use matching inspect_master_lift(first,last) before and after. Verify a black/silent slot and both outside addresses at the same total master length.
@@ -1009,6 +1010,36 @@ enum AnimationAgent {
             return VectorOutlineEdit.rgba(found) == VectorOutlineEdit.rgba(latestSolidFill.color)
         }
 
+        private var latestInkEdge:ActionSpec? { plan.actions.last.flatMap { $0.preset == "ink_edge" ? $0 : nil } }
+        private var literalInkEdges:PlanSpec? {
+            guard goal.hasPrefix("隐藏线段") || goal.hasPrefix("显示线段"),
+                  let exact = StudioPhrases.plan(goal), !exact.clearFirst, !exact.actions.isEmpty,
+                  exact.actions.allSatisfy({ $0.preset == "ink_edge" }) else { return nil }
+            return exact
+        }
+        private func inkEdgeAddress(_ action:ActionSpec,in project:Project) -> (Layer,Int,Int)? {
+            guard let layer = StudioActions.exactLayer(action.target,in:project), layer.kind == .vector,
+                  AnimationAgent.safeLabel(action.target,keys:keys) != nil,
+                  let shape = Int(exactly:action.from), let command = Int(exactly:action.to),
+                  let art = layer.art, art.shapes.indices.contains(shape),
+                  art.shapes[shape].commands.indices.contains(command), command > 0,
+                  let shown = layer.vectorArt(at:at,samplingPaint:false), shown.shapes.indices.contains(shape),
+                  shown.shapes[shape].commands == art.shapes[shape].commands,
+                  shown.shapes[shape].ink == art.shapes[shape].ink else { return nil }
+            if case .move = art.shapes[shape].commands[command] { return nil }
+            return (layer,shape,command)
+        }
+        private func verifiesLatestInkEdge(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let latestInkEdge else { return true }
+            guard let (layer,shape,command) = inkEdgeAddress(latestInkEdge,in:draft),
+                  call.name == "inspect_ink", output["layer"] as? String == layer.id.uuidString,
+                  output["shape"] as? Int == shape, output["time"] as? Double == at,
+                  output["page"] as? Int == command/6+1, let rows = output["stops"] as? [Object],
+                  let row = rows.first(where:{ $0["command"] as? Int == command }),
+                  let hidden = row["hidden_edge"] as? Bool else { return false }
+            return hidden == (latestInkEdge.hint == "hide")
+        }
+
         init(project:Project,goal:String,at:Double,keys:[String] = []) {
             original = project; draft = project; self.goal = goal; self.at = at; self.keys = keys
             plan.title = "动画 Agent"
@@ -1097,6 +1128,15 @@ enum AnimationAgent {
                    let index = output["shape"] as? Int, let frame = output["frame"] as? Int {
                     offered.insert("solid-fill:\(layer):\(index):\(frame)")
                 }
+                if call.name == "inspect_ink", output["time"] as? Double == at,
+                   let layer = output["layer"] as? String, let shape = output["shape"] as? Int,
+                   let rows = output["stops"] as? [Object] {
+                    for row in rows {
+                        if let command = row["command"] as? Int {
+                            offered.insert("ink-edge:\(layer):\(shape):\(command)")
+                        }
+                    }
+                }
                 // For face_key a generic project inspection or unrelated
                 // track cannot prove the authored value. Absolute time and
                 // stable layer identity come from the native write receipt.
@@ -1143,7 +1183,7 @@ enum AnimationAgent {
                         verifiesLatestPupilGrowth(call,output:output) &&
                         verifiesLatestPupilRoute(call,output:output) &&
                         verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
-                        verifiesLatestSolidFill(call,output:output) &&
+                        verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
                         (!StudioWorkspace.rigCopyShapes.contains(plan.actions.last?.shape ?? "") ||
                          (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
@@ -2605,6 +2645,9 @@ enum AnimationAgent {
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
                     guard unreadRigSteps.isEmpty
                     else { return error("No verified completed edit. Use every exact verify_with inspection in the live-rig write receipts before finishing.") }
+                    guard literalInkEdges.map({ $0.actions == plan.actions }) ?? true else {
+                        return error("Finish and read back each requested stroke segment in exact order.")
+                    }
                     guard literalSolidFill.map({ $0.actions == plan.actions }) ?? true else {
                         return error("Finish and read back every requested literal solid-fill key.")
                     }
@@ -2659,7 +2702,7 @@ enum AnimationAgent {
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
-                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil &&
+                     latestPupilGrowth == nil && latestPupilRoute == nil && latestMatteRevision == nil && latestSolidFill == nil && latestInkEdge == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -2681,6 +2724,10 @@ enum AnimationAgent {
                 guard let anchor = Int(exactly:a.from), let source = Int(exactly:a.x),
                       let first = Int(exactly:a.y), let last = Int(exactly:a.to),
                       offered.contains("inspect_master_insert_span:\(anchor):\(source):\(first):\(last)") else { return nil }
+            }
+            if id == "ink_edge" {
+                guard let (layer,shape,command) = inkEdgeAddress(parsed.actions[0],in:draft),
+                      offered.contains("ink-edge:\(layer.id.uuidString):\(shape):\(command)") else { return nil }
             }
             if id == StudioMasterRelocate.id {
                 let parsed = parsed.actions[0]
@@ -2734,6 +2781,11 @@ enum AnimationAgent {
                       let owner = StudioActions.exactLayer(a.target,in:original), let entries = owner.maskStack,
                       offered.contains("authored-mask:\(owner.id.uuidString):1"),
                       entries.count <= 4 || offered.contains("authored-mask:\(owner.id.uuidString):2")
+                else { return nil }
+                checked = parsed
+            } else if let literal = literalInkEdges {
+                guard literal.actions.starts(with:plan.actions+parsed.actions),
+                      StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
                 checked = parsed
             } else if Self.solidFillKey(parsed.actions[0]) || literalSolidFill != nil {
@@ -3007,6 +3059,9 @@ enum AnimationAgent {
                 receipt["verify_with_inspect_master_picture"] = ["shot":Int(action.from),"candidate":Int(action.to)]
             }
             if id == StudioShotFraming.id { receipt["verify_with_inspect_shot_camera"] = ["shot":Int(action.from)] }
+            if action.preset == "ink_edge", let (_,shape,command) = inkEdgeAddress(action,in:draft) {
+                receipt["verify_with_inspect_ink"] = ["target":action.target,"shape":shape,"page":command/6+1,"time":at] as Object
+            }
             if Self.solidFillKey(action), let (_,index,frame) = solidFillAddress(action,in:draft) {
                 receipt["verify_with_inspect_solid_fill"] = ["target":action.target,"shape":index,"frame":frame] as Object
             }

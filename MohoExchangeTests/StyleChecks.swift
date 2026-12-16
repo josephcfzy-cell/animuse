@@ -51,6 +51,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try mohoStrokeExposureChecks(root)
     try mohoVisibilityChecks(root)
     try mohoFillAnimationChecks(root)
+    try mohoInkEdgeChecks(root)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -1241,4 +1242,63 @@ func mohoFillAnimationChecks(_ root:URL) throws {
         }
     }
     print("PASS official Kusi/Cans animated local RGBA: setup/color keys/ranges preserve source; 480 timeline probes and seven malformed or linked channels refused")
+}
+
+func mohoInkEdgeChecks(_ root:URL) throws {
+    for (mode,name,shape,command,hidden) in [("Kusi","nose",0,3,false),("Cans","can6",0,1,true),
+                                            ("Closing","body legs",5,7,true)] {
+        let original = root.appendingPathComponent(mode == "Cans" ? "Cans.moho" : "Kusi.moho")
+        let source = try MohoExchange.readSource(original)
+        let base = try MohoExchange.load(original).project
+        let i = base.layers.firstIndex(where:{ $0.name == name })!
+        let ink = base.layers[i].art!.shapes[shape]
+        if mode == "Closing" { check(ink.commands[command] == .close) }
+        check((ink.ink?.hiddenEdges.contains(command) ?? false) != hidden)
+        let neutral = try MohoOverlay.preview(base,original:original)
+        let neutralJSON = try MohoExchange.prepared(neutral.output.bytes).0
+        let sourceJSON = try MohoExchange.prepared(source).0
+        check(neutralJSON == sourceJSON)
+        var draft = base
+        try draft.layers[i].setInkEdge(shape:shape,command:command,hidden:hidden)
+        let proof = try MohoOverlay.preview(draft,original:original)
+        check(proof.receipt.changedValues == 1)
+        check(proof.receipt.preservedJSONBytes == proof.receipt.originalJSONBytes - (hidden ? 4 : 5))
+        let read = proof.output.preview.project
+        check(read.layers[i].art == draft.layers[i].art)
+        var unaffected = read.layers[i].art!.shapes[shape]
+        unaffected.ink = ink.ink
+        check(unaffected == ink,"hidden edge edit must leave pressure, base fill and original commands")
+        let saved = work.appendingPathComponent("Private-Moho-Edge-"+mode+".moho")
+        try proof.output.bytes.write(to:saved)
+        var repair = try MohoExchange.load(saved).project
+        try repair.layers[i].setInkEdge(shape:shape,command:command,hidden:!hidden)
+        let restored = try MohoOverlay.preview(repair,original:saved)
+        let restoredJSON = try MohoExchange.prepared(restored.output.bytes).0
+        check(restoredJSON == sourceJSON && restored.receipt.changedValues == 1)
+        try restored.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Edge-"+mode+"-Restored.moho"))
+        let untouched = try MohoExchange.readSource(original)
+        check(untouched == source,"original never modified")
+        if mode == "Kusi" {
+            // Another official contour borrows the hidden source segment
+            // in shape zero of hand 2. Do not unhide both by accident.
+            let h = base.layers.firstIndex(where:{ $0.name == "hand 2" })!
+            let ref = base.layers[h].art!.shapes[0].ink!.hiddenEdges[0]
+            var shared = base
+            try shared.layers[h].setInkEdge(shape:0,command:ref,hidden:false)
+            check((try? MohoOverlay.preview(shared,original:original)) == nil,"same native edge painted twice")
+            let last = ink.commands.count-1
+            check(ink.commands[last] == .close && ink.commands[last-1].endPoint == ink.commands[0].endPoint)
+            var seam = base; try seam.layers[i].setInkEdge(shape:shape,command:last,hidden:true)
+            check((try? MohoOverlay.preview(seam,original:original)) == nil,"closing cubic marker has no second painted segment")
+            if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+                var dry = base; dry.layers[i].art!.shapes[shape].strokeHex = nil; dry.layers[i].art!.shapes[shape].ink = nil
+                var wet = draft; wet.layers[i].art!.shapes[shape].strokeHex = nil; wet.layers[i].art!.shapes[shape].ink = nil
+                for (tag,p) in [("Source",base),("Target",draft),("Readback",read),("FillSource",dry),("FillTarget",wet)] {
+                    let html = HTMExport.encode(project:p,audio:nil,options:.init(fps:p.fps))
+                    try Data(html.utf8).write(to:work.appendingPathComponent("Private-Moho-Edge-"+tag+".html"))
+                }
+            }
+        }
+    }
+    print("PASS Moho hidden edge scope: actual ordinary line, cubic and straight close, their inverse patches, shared/empty edge refusals")
 }

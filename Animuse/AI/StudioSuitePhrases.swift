@@ -89,7 +89,8 @@ extension StudioPhrases {
             a.size = Double(m[3]) ?? .nan; a.x = Double(m[4]) ?? .nan; a.y = Double(m[5]) ?? .nan
             a.to = Double(m[6]) ?? .nan; a.value = Double(m[7]) ?? .nan; return a
         }
-        if let m = match(#"(隐藏|显示)线段\s*"# + anchor,t) {
+        let inkEdge = exposureShape + #"\s*[:：]\s*([0-9]{1,5})"#
+        if let m = match(#"(隐藏|显示)线段\s*"# + inkEdge,t) {
             a.preset = "ink_edge"; a.hint = m[1] == "隐藏" ? "hide" : "show"
             target(m,at:2); a.to = Double(m[4]) ?? .nan; return a
         }

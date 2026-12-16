@@ -4010,3 +4010,82 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func mohoInkEdgeInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let start = total, before = failures.count
+        let p = try MohoExchange.load(source).project
+        guard let i = p.layers.firstIndex(where:{ $0.name == "nose" }),
+              p.layers[i].art?.shapes[0].ink?.hiddenEdges == [3,4] else {
+            check(false,"the real Moho nose has two hidden cubic edges"); return
+        }
+        let nose = p.layers[i]
+        var expected = p; try expected.layers[i].setInkEdge(shape:0,command:3,hidden:false)
+        let goal = "显示线段 nose 0:3", id = "ink_edge"
+        let literal = StudioPhrases.plan(goal)
+        check(literal?.actions.first?.target == "nose" && literal?.actions.first?.to == 3,"exact shape and segment")
+        check(StudioPhrases.plan("显示线段 arm 2 0:3")?.actions.first?.target == "arm 2","original layer names may have spaces")
+        check(StudioToolScope.contracts[id]?.utf8.count ?? 999 <= 620,"dedicated Agent scope stays in one contract page")
+        let edit:Step = ("apply_edit",["action_json":#"{"preset":"ink_edge","target":"nose","from":0,"to":3,"hint":"show"}"#])
+        func read(_ time:Double) -> Step { ("inspect_ink",["target":"nose","shape":0,"page":1,"time":time]) }
+        let finish:Step = ("finish_task",["outcome":"complete","note":"核对所选描边，其余线段和填色不变"])
+        let script:[Step] = [("inspect_project",["kind":"scene","page":1]),("find_capabilities",["query":id,"page":1]),
+                             ("describe_tool",["id":id,"page":1]),read(0.5),edit,read(0),edit,read(0.5),finish,read(0),finish]
+        func hidden(_ receipt:Object,_ command:Int) -> Bool? {
+            (receipt["stops"] as? [Object])?.first(where:{ $0["command"] as? Int == command })?["hidden_edge"] as? Bool
+        }
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = p; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(goal)
+                guard let cancel = vm.pendingStudioReview else { check(false,"Kusi local ink edge review");continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == p && !vm.history.canUndo,"cancelled review remains untouched")
+                await vm.sendChat(goal)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == p && !vm.history.canUndo,mode+" no changes during private staged editing")
+                },expectedGoal:goal,excluded:[".moho",p.mohoOrigin!.sha256],reviewScript:script)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == script.count-1 else {
+                    check(false,mode+" ink-edge trace \(trace.count)/\(script.count-1): \(Agent33Transport.state?.errors ?? []) \(vm.chatMessages.map(\.text))")
+                    continue
+                }
+                let errors = trace.enumerated().compactMap { n,row in (row["error"] as? String).map { "\(n):\($0)" } }
+                check(trace.enumerated().filter { $0.element["ok"] as? Bool == false }.map(\.offset) == [4,8],
+                      mode+" requires scoped before/after, "+errors.joined(separator:"; "))
+                let witness = trace[6]["verify_with_inspect_ink"] as? Object
+                check(witness?["target"] as? String == "nose" && witness?["shape"] as? Int == 0 &&
+                      witness?["page"] as? Int == 1 && witness?["time"] as? Double == 0,mode+" precise verification inputs")
+                check(trace[5]["layer"] as? String == nose.id.uuidString && trace[9]["layer"] as? String == nose.id.uuidString &&
+                      hidden(trace[5],3) == true && hidden(trace[9],3) == false && hidden(trace[5],4) == true &&
+                      hidden(trace[9],4) == true,mode+" actual authored source segments show only command 3")
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" no ink edge review");continue }
+            check(review.proposed == expected && vm.project == p && vm.lookupCount == 0,mode+" exact native proposal only")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.exportRequests.isEmpty,
+                  mode+" one approval and single undo, no implicit disk writes")
+            let pack = scratch.appendingPathComponent("Private-Moho-Edge-"+mode+".animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let saved = try ProjectPack.load(Data(contentsOf:pack)).0
+            check(saved == expected,mode+" exact Animuse archive reopening")
+            let native = try MohoOverlay.preview(saved,original:source)
+            try native.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-Edge-"+mode+".moho"))
+            check(native.receipt.changedValues == 1 && native.output.preview.project.layers[i].art == expected.layers[i].art,
+                  mode+" only one Moho source Boolean")
+            vm.undo(); check(vm.project == p,mode+" exact editor undo")
+        }
+        if failures.count == before { print("PASS official Kusi stroke edge selected control: \(total-start) exact Chat and three provider Agent checks") }
+    }
+}
+#endif

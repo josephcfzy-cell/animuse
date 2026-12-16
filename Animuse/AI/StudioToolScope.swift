@@ -40,6 +40,9 @@ struct StudioToolScope: Equatable {
         if let cage = lines.first(where:{ $0.hasPrefix("- cage_topology:") || $0.hasPrefix("    - cage_topology:") }) {
             table["cage_topology"] = cage
         }
+        // Leave the legacy broad ink prompt intact. The private Agent
+        // needs a standalone bounded contract for this exact segment.
+        table["ink_edge"] = "- ink_edge: from=shape, to=segment command, hint hide|show. Target one exact vector layer; zero-based source shape/command (not a move). Keep fill, pressure and all other segments. Example: 显示线段 nose 0:3. Before and after, inspect_ink at current clip time, page=floor(command/6)+1, and compare the chosen hidden_edge. Writing a Moho file still requires explicit original-file selection and review."
         return table
     }()
 
