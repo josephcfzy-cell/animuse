@@ -892,6 +892,10 @@ enum AnimationAgent {
                ["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_ik","Inspect an actual evaluated IK tip at absolute clip time, including world-space endpoint, weighted target, endpoint error, active handles, and FK/IK influence. Page from 1; does not prove visual success.",
                ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_shapes","List modern Smart Bone corrective shape tracks on one exact vector layer at absolute clip time. Four tracks per page; includes zero-based track index, driver ID and native angle when available, positive/negative stop counts and topology compatibility. Global point indices use PointEditing order, not per-shape point numbers. Diagnostic only.",
+               ["target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
+        schema("inspect_smart_shape_point","Inspect one global zero-based vector control point and one corrective track from inspect_smart_shapes. Four signed stops per page; returns shape/command/role address, authored local coordinate, stored sparse delta, strength, easing and sampled weight, selected track contribution and native combined corrective offset before skinning and camera. Not pixels or edit verification.",
+               ["target":["type":"string"],"track":["type":"integer"],"point":["type":"integer"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_channels","List stored modern Smart Bone scalar tracks of one exact layer, bone or camera (empty target for camera), three per page. Each row includes the zero-based track index, property, paint scope, stop count, safe driver ID, actual evaluated driver angle and interpolated additive contribution at absolute time. This is not the final property value, legacy Smart Bone actions, shape offsets or rendered pixels. Diagnostic only.",
                ["kind":["type":"string","enum":["layer","bone","camera"]],"target":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
         schema("inspect_smart_channel","Inspect one modern Smart Bone scalar track on an exact layer, bone or camera (empty target for camera). Use the zero-based track index from inspect_smart_channels, and a 1-based page of four signed stops. Returns angles, deltas, easing, imported hold/Bezier/window metadata and current interpolation weights; does not edit or prove pixels.",
@@ -1838,7 +1842,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -3166,6 +3170,106 @@ enum AnimationAgent {
                             }
                         }
                     }
+                }
+                return result
+            case "inspect_smart_shapes","inspect_smart_shape_point":
+                let detail = call.name == "inspect_smart_shape_point"
+                let fields:Set<String> = detail ? ["target","track","point","time","page"] : ["target","time","page"]
+                guard Set(a.keys) == fields,let p = page(a),
+                      let target = a["target"] as? String,AnimationAgent.safeLabel(target,keys:keys) != nil,
+                      let layer = StudioActions.exactLayer(target,in:draft),
+                      AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                      layer.kind == .vector,layer.jointPatch == nil,let base = layer.art,
+                      base.shapes.count <= 4096,base.shapes.reduce(0,{ $0+$1.commands.count }) <= 8192,
+                      let raw = a["time"],let data = try? JSONSerialization.data(withJSONObject:[raw]),
+                      let time = (try? JSONDecoder().decode([Double].self,from:data))?.first,
+                      time.isFinite,(0...draft.duration).contains(time) else {
+                    return error("Specify one exact vector layer, absolute clip time and valid page.")
+                }
+                let rest = PointEditing.points(in:base)
+                guard (1...4096).contains(rest.count) else { return error("Control point budget exceeded or empty artwork.") }
+                let tracks = layer.smartShapes ?? []
+                let pose = Pose.unprojected(project:draft,time:time)
+                let source = pose.layerAt(layer.id) ?? layer
+                guard let authored = pose.switchDrawings[layer.id] ?? source.vectorArt(at:time),
+                      authored.pointTopology == base.pointTopology else {
+                    return error("Evaluated control topology differs from the source artwork.")
+                }
+                let points = PointEditing.points(in:authored)
+                guard points.count == rest.count else { return error("Point correspondence differs.") }
+                func angle(_ track:SmartShapeTrack) -> Double? {
+                    guard let driver = draft.bone(track.driver),
+                          AnimationAgent.safeLabel(driver.name,keys:keys) != nil,
+                          !pose.inactiveBoneIDs.contains(driver.id),pose.boneWorld[driver.id] != nil,
+                          let value = pose.dialRotations[driver.id],value.isFinite else { return nil }
+                    return value
+                }
+                func summary(_ track:SmartShapeTrack) -> Object {
+                    var row:Object = ["stop_count":track.stops.count,
+                                      "topology_matches":track.topology == authored.pointTopology,
+                                      "driver_available":false]
+                    if let driver = draft.bone(track.driver),AnimationAgent.safeLabel(driver.name,keys:keys) != nil {
+                        row["driver_id"] = driver.id.uuidString
+                    }
+                    if let value = angle(track) { row["driver_angle"] = value; row["driver_available"] = true }
+                    return row
+                }
+                var result:Object = ["ok":true,"layer":layer.id.uuidString,"time":time,"page":p,
+                                     "track_count":tracks.count,"point_count":points.count,
+                                     "visible_gate":pose.isVisible(layer),"pixel_verified":false,
+                                     "space":"animated_local_before_skinning_and_camera"]
+                if !detail {
+                    // Signed stop angles are paged in the point inspector; keep
+                    // each discovery receipt below the 2 KiB transport budget.
+                    let start = (p-1)*4
+                    guard start < tracks.count || (p == 1 && tracks.isEmpty) else { return error("Corrective track page out of range.") }
+                    result["page_size"] = 4
+                    result["tracks"] = tracks.indices.dropFirst(start).prefix(4).map { index -> Object in
+                        let track = tracks[index]
+                        var row = summary(track); row["track"] = index
+                        row["negative_stops"] = track.stops.filter { $0.angle < 0 }.count
+                        row["positive_stops"] = track.stops.filter { $0.angle > 0 }.count
+                        return row
+                    }
+                    return result
+                }
+                guard !tracks.isEmpty,let index = number(a["track"],0...(tracks.count-1)),
+                      let i = number(a["point"],0...(points.count-1)) else { return error("Track or global point index out of range.") }
+                let track = tracks[index],point = points[i],start = (p-1)*4
+                guard start < track.stops.count,point.ref == rest[i].ref else { return error("Stop page or control address differs.") }
+                var weights:[Double]? = nil, contribution:Vec2? = nil
+                if track.topology == authored.pointTopology,let value = angle(track) {
+                    var w = Array(repeating:0.0,count:track.stops.count),delta = Vec2.zero
+                    track.stops.sampleDial(at:value) { stop,weight in
+                        if let j = track.stops.firstIndex(where:{ $0.angle == stop.angle }) { w[j] += weight }
+                        if let k = stop.indices.firstIndex(of:i),stop.deltas.indices.contains(k) {
+                            delta += stop.deltas[k] * (weight*stop.strength)
+                        }
+                    }
+                    guard w.allSatisfy(\.isFinite),delta.x.isFinite,delta.y.isFinite else {
+                        return error("Nonfinite corrective interpolation.")
+                    }
+                    weights = w; contribution = delta
+                }
+                let total = source.smartOffsets(in:authored,rotations:pose.dialRotations)[point.ref] ?? .zero
+                let corrected = point.position + total
+                guard [point.position,total,corrected].allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+                    return error("Nonfinite local corrective geometry.")
+                }
+                result["track"] = index; result["channel"] = summary(track); result["page_size"] = 4
+                result["point"] = i; result["shape"] = point.ref.shape; result["command"] = point.ref.command
+                result["role"] = String(describing:point.ref.role)
+                result["authored"] = [point.position.x,point.position.y]
+                result["combined_offset"] = [total.x,total.y]; result["corrected"] = [corrected.x,corrected.y]
+                if let contribution { result["track_offset"] = [contribution.x,contribution.y] }
+                result["stops"] = track.stops.indices.dropFirst(start).prefix(4).map { j -> Object in
+                    let stop = track.stops[j]
+                    let k = stop.indices.firstIndex(of:i)
+                    let delta = k.flatMap { stop.deltas.indices.contains($0) ? stop.deltas[$0] : nil } ?? .zero
+                    var row:Object = ["index":j,"angle":stop.angle,"strength":stop.strength,
+                                      "easing":stop.easing.rawValue,"has_delta":k != nil,"delta":[delta.x,delta.y]]
+                    if let weights { row["weight"] = weights[j] }
+                    return row
                 }
                 return result
             case "inspect_smart_channels","inspect_smart_channel":

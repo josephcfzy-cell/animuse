@@ -1207,6 +1207,43 @@ extension StudioChatTests {
                   controls?.last?["authored"] as? [Double] == [120,20] &&
                   controls?.last?["stage"] as? [Double] == [end.x,end.y] &&
                   end.y == 60,"actual smart-shape and layer transform readback")
+            do {
+                var multi = rig
+                let second = Bone(name:"SecondDial",head:Vec2(40,40))
+                multi.bones.append(second)
+                multi.bones[multi.bones.count-1].anim.rotation.setKey(time:0,value:-30)
+                try multi.setSmartShape(layerID:layer.id,driver:second.id,angle:-60,indices:[1],
+                                        deltas:[Vec2(20,-20)],strength:0.5)
+                try multi.setSmartShape(layerID:layer.id,driver:second.id,angle:60,indices:[0],deltas:[Vec2(100,0)])
+                var audit = AnimationAgent.Stage(project:multi,goal:"只读检查：智能骨节点",at:0)
+                let list = try call("inspect_smart_shapes",["target":"Controlled line","time":0,"page":1])
+                let info = audit.read(list)
+                let tracks = info["tracks"] as? [[String:Any]]
+                check(info["track_count"] as? Int == 2 && tracks?.last?["driver_angle"] as? Double == -30 &&
+                      tracks?.last?["negative_stops"] as? Int == 1 && tracks?.last?["positive_stops"] as? Int == 1,
+                      "Smart shape discovery reports both signed branches")
+                let args:Object = ["target":"Controlled line","track":1,"point":1,"time":0,"page":1]
+                let query = try call("inspect_smart_shape_point",args)
+                let read = audit.read(query)
+                _ = try StudioToolSession.Exchange(call:query,output:read)
+                let stops = read["stops"] as? [[String:Any]]
+                check(read["track_offset"] as? [Double] == [5,-5] &&
+                      read["combined_offset"] as? [Double] == [5,35] &&
+                      read["corrected"] as? [Double] == [125,55] &&
+                      stops?.first?["weight"] as? Double == 0.5 && stops?.last?["weight"] as? Double == 0 &&
+                      stops?.last?["has_delta"] as? Bool == false,
+                      "Smart shape sparse weights, strength and combined native local offsets")
+                var stage = AnimationAgent.Stage(project:multi,goal:"检查智能骨节点",at:0)
+                check(AnimationAgent.inspectionNames.contains("inspect_smart_shape_point") &&
+                      stage.read(query)["ok"] as? Bool == true && !stage.observed && !stage.checkedAfterEdit &&
+                      stage.draft == multi && audit.draft == multi,
+                      "Smart shape diagnostic does not authorize or verify edits")
+                for (key,value) in [("point",true as Any),("point",999 as Any),("track",2 as Any),("page",2 as Any),("time",true as Any)] {
+                    var invalid = args; invalid[key] = value
+                    check(audit.read(try call("inspect_smart_shape_point",invalid))["ok"] as? Bool == false,
+                          "Smart shape rejects invalid address or boolean time")
+                }
+            }
             var editedRig = rig
             _ = try VectorAuthoring.apply(layerID:layer.id,shape:0,operation:.split(command:1,t:0.5),time:0,keyed:false,in:&editedRig)
             var afterSplit = AnimationAgent.Stage(project:editedRig,goal:"检查细分后图形",at:0)
