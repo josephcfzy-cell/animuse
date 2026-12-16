@@ -305,3 +305,46 @@ if (root / "pointOverrideBase").exists():
             assert np.array_equal(point_pictures[cases[2],mode,frame][:,205:405],ref), ("detach moves private anchor",mode,frame)
             assert np.array_equal(point_pictures[cases[3],mode,frame][:,205:405],ref), ("detached anchor follows new source key",mode,frame)
     print("Instance anchor controls: 864 analytic HTML/SVG color samples; detached A region exact after a new source key.")
+
+if (root / "pointAnimated").exists():
+    # A single moving corner makes a trapezoid. Derive the original motion
+    # and local ease analytically, then sample both sides of the moving edge
+    # well outside the rasterizer AA band. No Swift projection data is read.
+    point_cases = ["pointAnimated","pointAnimatedDetached","pointAnimatedLater"]
+    target = np.array([86,85,255],dtype=np.uint8)
+    order = [60,35,75,0,91,120,36,30,45]
+    locked, tested, inside, outside = {}, 0, 0, 0
+    for name in point_cases:
+        folder = root / name
+        path = folder / "puppet.html"
+        _, svg, _ = render.extract(path)
+        for frame, raw in render.frames(path,svg,620,224,1,order):
+            u = frame/120.
+            phase = 4*u**3 if u < .5 else 1-4*(1-u)**3
+            for mode, picture in [("HTML",rgb(raw)),("SVG",standalone(folder / f"{frame}.svg"))]:
+                for slot,(ox,oy) in enumerate(placements):
+                    upper = 134.+6.*phase
+                    y0 = 20.
+                    if slot == 1:
+                        upper += 48*min(phase,1-phase)
+                    elif name == point_cases[2]:
+                        upper += 5*phase
+                        y0 += phase
+                    for y in [23,25,28,31,34,37,40]:
+                        edge = 134+(upper-134)*(42-(y+.5))/(42-y0)
+                        for x in range(119,164):
+                            if abs(x+.5-edge)<2.5:
+                                continue
+                            actual = np.array_equal(picture[y+oy,x+ox],target)
+                            expected = x+.5<edge
+                            assert expected == actual, ("animated corner",name,frame,mode,slot,x,y,edge,picture[y+oy,x+ox])
+                            tested += 1
+                            inside += int(expected)
+                            outside += int(not expected)
+                region = picture[:,205:405]
+                if name == point_cases[0]:
+                    locked[frame,mode] = region.copy()
+                else:
+                    assert np.array_equal(region,locked[frame,mode]), ("animated detach jump",name,mode,frame)
+    assert len(locked) == 2*len(order) and inside and outside
+    print(f"Keyed node motion: {tested} independent HTML/SVG inside/outside probes over {len(locked)*3} pictures; detached A exact.")

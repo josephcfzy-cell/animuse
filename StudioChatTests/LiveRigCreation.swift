@@ -37,13 +37,16 @@ private final class LiveRigCreationTransport: URLProtocol {
         } else if StudioWorkspace(rawValue:tool)?.isRigPointEdit == true,
                   let instance = fields["target"] as? String, let source = fields["switchTo"] as? String,
                   let shape = fields["to"] as? Int, let command = fields["value"] as? Int {
+            let frame=fields["from"] as? Int ?? 0
             if genericReadFirst {
                 steps += [("inspect_project",["kind":"scene","page":1]),finish,
                           ("inspect_rig_point",["instance":instance,"source":source,"shape":shape,
-                                                "command":command+1,"frame":24]), finish]
+                                                "command":command+1,"frame":frame]),finish,
+                          ("inspect_rig_point",["instance":instance,"source":source,"shape":shape,
+                                                "command":command,"frame":frame+1]),finish]
             }
             steps.append(("inspect_rig_point",["instance":instance,"source":source,"shape":shape,
-                                               "command":command,"frame":24]))
+                                               "command":command,"frame":frame]))
         } else { steps.append(("inspect_project",["kind":"scene","page":1])) }
         steps.append(finish)
         return steps
@@ -659,6 +662,83 @@ extension StudioChatTests {
         }
     }
 
+    @MainActor static func savedPerformanceChat() async throws {
+        let start = total, beforeFailures = failures.count
+        var actor = Project(name:"灯下")
+        let bone = Bone(name:"尾骨",head:Vec2(10,10),length:25)
+        var actorRoot = Layer(name:"棕狐",kind:.group)
+        let tail = Layer(name:"尾巴",kind:.vector,parentID:actorRoot.id,
+            art:.init(shapes:[VectorShape(fillHex:"#FF7700",commands:Shapes.rect(Rect(minX:10,minY:8,maxX:40,maxY:14)))]),
+            boundBoneIDs:[bone.id])
+        actorRoot.childIDs = [tail.id]; actor.layers = [actorRoot,tail]; actor.bones = [bone]
+        let fileName = "private-master.animuse"
+        var host = Project(name:"镜头"); host.duration = 2; host.fps = 24
+        try LinkedScenes.attach(source:actor,sourceID:fileName,sourceLayerID:actorRoot.id,hostID:"take",to:&host)
+        let shelf = host.fileLinkedSceneList[0]
+        host.layers[host.layerIndex(shelf.groupID)!].visible = false
+        let name = host.layer(shelf.groupID)!.name
+        let vm = AppModel()
+        vm.project = host; vm.plannerKind = .cloud
+        vm.cloudBaseURL = "https://example.invalid/v1"
+        vm.cloudAPIKey = "rig-fixture-token"; vm.cloudProvider = .anthropic
+        vm.cloudModel = "rig-fixture"; vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        LiveRigCreationTransport.packets = []
+        let request = "新建实时角色引用 《" + name + "》 命名《灯下表演》"
+        await vm.sendChat("新建实时角色引用 " + shelf.layers[actorRoot.id]!.uuidString)
+        check(vm.pendingStudioReview == nil && vm.project == host && LiveRigCreationTransport.packets.isEmpty,
+              "never accept a hidden nested shelf child in place of the explicit wrapper")
+        await vm.sendChat(request)
+        guard let literal = vm.pendingStudioReview else {
+            check(false,"no local cached rig review: " + (vm.chatMessages.last?.text ?? "none")); return
+        }
+        check(vm.project == host && !vm.history.canUndo && vm.lookupCount == 0 &&
+              LiveRigCreationTransport.packets.isEmpty && literal.proposed.liveRigReferences.count == 1,
+              "the local path stages one performance with no provider request or library lookup")
+        vm.finishStudioReview(literal,apply:false)
+        let fields:[String:Any] = ["preset":"link_live_rig","target":name,"text":"灯下表演"]
+        let script = try LiveRigCreationTransport.agentScript("link_live_rig",fields)
+        LiveRigCreationTransport.agentSteps = script
+        await vm.sendChat("Agent：" + request)
+        guard let review = vm.pendingStudioReview, let live = review.proposed.liveRigReferences.first,
+              let cached = shelf.layers[tail.id], let copied = live.layers[cached],
+              let cachedBone = shelf.bones[bone.id], let ownBone = live.bones[cachedBone] else {
+            check(false,"no authorized saved-rig Agent preview: " + (vm.chatMessages.last?.text ?? "none")); return
+        }
+        check(LiveRigCreationTransport.packets.count == script.count && LiveRigCreationTransport.agentSteps.isEmpty &&
+              LiveRigCreationTransport.packets.allSatisfy({ !$0.body.contains(fileName) }) &&
+              vm.project == host && !vm.history.canUndo && live.sourceLayerID == shelf.layers[actorRoot.id] &&
+              review.proposed.fileLinkedSceneList == [shelf], "Agent touches only the selected cache, no file path or source read")
+        vm.finishStudioReview(review,apply:true)
+        let acted = vm.project
+        check(acted == review.proposed && vm.history.undoStack.count == 1 &&
+              vm.lastStudioReceipt?.tools == ["link_live_rig"] &&
+              Pose(project:acted,time:0).isVisible(acted.layer(copied)!) &&
+              !Pose(project:acted,time:0).isVisible(acted.layer(cached)!), "approved copy remains visible off the hidden shelf")
+        await vm.sendChat("角色引用骨骼键 《灯下表演》 原骨《尾骨》 第12帧 旋转 30")
+        guard let key = vm.pendingStudioReview else { check(false,"no cached performance key review");return }
+        vm.finishStudioReview(key,apply:true)
+        let keyed = vm.project
+        check(keyed.bone(ownBone)?.anim.rotation.value(at:0.5) == 30 &&
+              keyed.bone(cachedBone)?.anim.rotation.value(at:0.5) == 0 &&
+              vm.lastStudioReceipt?.tools == ["link_rig_bone_key"] && vm.history.undoStack.count == 2,
+              "existing checked key command can address an independent saved-project actor")
+        var changed = keyed
+        actor.layers[1].art!.shapes[0].fillHex = "#336699"
+        actor.bones[0].anim.rotation.setKey(time:0,value:-12)
+        try LinkedScenes.refresh(shelf.id,source:actor,hostID:"take",in:&changed)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(changed))
+        check(reopened == changed && reopened.layer(copied)?.art?.shapes.first?.fillHex == "#336699" &&
+              reopened.bone(ownBone)?.anim.rotation.value(at:0.5) == 30 &&
+              reopened.bone(cachedBone)?.anim.rotation.value(at:0.5) == -12,
+              "new saved drawing and old native private pose survive reload together")
+        vm.undo()
+        check(vm.project == acted && vm.imported.isEmpty && vm.exportRequests.isEmpty &&
+              LiveRigCreationTransport.packets.count == script.count, "one undo restores the creation, no extra provider work")
+        if failures.count == beforeFailures {
+            print("PASS saved-rig chat: \(total-start) checks · native reviewed command, mocked Anthropic Agent, private key, refresh, reopen, undo.")
+        }
+    }
+
     @MainActor static func liveRigPointChat() async throws {
         let start=total, failed=failures.count
         var scene=Project(name:"局部节点偏移");scene.duration=3;scene.fps=24
@@ -800,7 +880,178 @@ extension StudioChatTests {
         vm.undo()
         check(vm.project==twoOffsets && vm.history.undoStack.count==2 && vm.imported.isEmpty && vm.exportRequests.isEmpty,
               "single undo restores exact private offset and touches no external files")
-        if failures.count==failed { print("PASS reviewed live rig anchor offsets: \(total-start) checks · animated node, true local router, mocked OpenAI/Anthropic, exact Agent proof, approval/reopen/undo.") }
+        let countStatic = total - start
+        try await liveRigPointKeys(in:twoOffsets,source:paw,instance:one,copy:a,sibling:b)
+        if failures.count==failed { print("PASS reviewed live rig anchor offsets: \(countStatic) checks · animated node, true local router, mocked OpenAI/Anthropic, exact Agent proof, approval/reopen/undo.") }
+    }
+
+    @MainActor static func liveRigPointKeys(in base:Project,source:Layer,instance:UUID,copy:UUID,sibling:UUID) async throws {
+        let start=total, failed=failures.count
+        let vm=AppModel();vm.project=base
+        let anchor=PointRef(shape:0,command:1,role:.anchor)
+        let other=PointRef(shape:0,command:2,role:.anchor)
+        let address=" 《第一分身》 原层《爪部》 形状0 锚点1"
+        let key="角色引用节点键"+address+" 第24帧 偏移0,0"
+        let remove="角色引用节点删键"+address+" 第24帧"
+        let follow="角色引用节点恢复跟随"+address
+        let inspect="检查角色引用节点"+address
+        let config=URLSessionConfiguration.ephemeral
+        config.protocolClasses=[LiveRigCreationTransport.self]
+        let session=URLSession(configuration:config)
+        defer { session.invalidateAndCancel() }
+        func configure(_ provider:CloudProvider) {
+            vm.plannerKind = .cloud;vm.cloudProvider=provider;vm.cloudModel="rig-fixture"
+            vm.cloudAPIKey="rig-fixture-token";vm.cloudBaseURL="https://example.invalid/v1"
+            vm.taskTestPlanner=CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,model:vm.cloudModel,provider:provider,session:session)
+            vm.animationAgentTestTransport=LiveRigCreationTransport.self
+        }
+        func track(_ p:Project) -> [LinkedScene.RigStepKey<Vec2>] {
+            LinkedScenes.liveRigPointOffsets(instance,sourceLayer:source.id,in:p)
+                .first(where:{ $0.point == anchor })?.control.keys ?? []
+        }
+        func shifted(_ p:Project,_ frame:Int,_ delta:Vec2) -> Bool {
+            let t=p.frameClock.seconds(frame)
+            guard p.layer(source.id)==base.layer(source.id),p.layer(sibling)==base.layer(sibling),
+                  let art=source.vectorArt(at:t,samplingPaint:false),
+                  let replica=p.layer(copy)?.vectorArt(at:t,samplingPaint:false) else { return false }
+            let points=PointEditing.points(in:art), destinations=PointEditing.points(in:replica)
+            guard points.count==destinations.count else { return false }
+            return zip(points,destinations).allSatisfy { src,dst in
+                let offset = src.ref==anchor ? delta : (src.ref==other ? Vec2(-3,7) : .zero)
+                return src.ref==dst.ref && (src.position + offset).distance(to:dst.position) < 1e-7
+            }
+        }
+        // Read individual native tool observations, not the number of times
+        // an error string is echoed in each provider's cumulative history.
+        func lastResults() throws -> [[String:Any]] {
+            guard let raw=LiveRigCreationTransport.packets.last?.body,
+                  let body=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
+                  let messages=body["messages"] as? [[String:Any]] else { return [] }
+            return try messages.compactMap { m -> [String:Any]? in
+                let first=(m["content"] as? [[String:Any]])?.first
+                let output:String?
+                if m["role"] as? String == "tool" { output=m["content"] as? String }
+                else if first?["type"] as? String == "tool_result" { output=first?["content"] as? String }
+                else { return nil }
+                guard let output else { return nil }
+                return try JSONSerialization.jsonObject(with:Data(output.utf8)) as? [String:Any]
+            }
+        }
+        configure(.openAI);LiveRigCreationTransport.packets=[]
+        for bad in [key.replacingOccurrences(of:"第24帧",with:"第72帧"),
+                    key.replacingOccurrences(of:"第24帧",with:"第-1帧"),
+                    key.replacingOccurrences(of:"第24帧",with:"第2.5帧"),
+                    key.replacingOccurrences(of:"第24帧 ",with:""),
+                    key.replacingOccurrences(of:"偏移0,0",with:"偏移0"),
+                    key.replacingOccurrences(of:"偏移0,0",with:"偏移-4096,4097"),
+                    key.replacingOccurrences(of:"《爪部》",with:"《"+copy.uuidString+"》"),
+                    key+"；"+follow,remove] {
+            await vm.sendChat(bad)
+            check(vm.project==base && !vm.history.canUndo && vm.pendingStudioReview==nil &&
+                  LiveRigCreationTransport.packets.isEmpty,"refuse bad local timed anchor without network: "+bad)
+        }
+        await vm.sendChat("只用本机，Agent："+key)
+        guard let stale=vm.pendingStudioReview else {
+            check(false,"missing local keyed anchor preview: "+(vm.chatMessages.last?.text ?? ""));return
+        }
+        check(stale.initialTime==1 && vm.project==base && LiveRigCreationTransport.packets.isEmpty &&
+              stale.summary.joined().contains("第 24 帧"),"offline Agent anchors preview at selected project frame")
+        vm.revision += 1; vm.finishStudioReview(stale,apply:true)
+        check(vm.project==base && !vm.history.canUndo,"stale key cannot be committed")
+        let fields:[String:Any]=["preset":"link_rig_point_key","target":"第一分身","switchTo":"爪部",
+                                 "to":0,"value":1,"from":24,"x":0,"y":0]
+        var wrong=fields;wrong["from"]=25
+        LiveRigCreationTransport.answer=String(decoding:try JSONSerialization.data(withJSONObject:["actions":[wrong]]),as:UTF8.self)
+        await vm.sendChat("仅用工具 link_rig_point_key："+key)
+        check(vm.project==base && vm.pendingStudioReview==nil && !vm.history.canUndo &&
+              LiveRigCreationTransport.packets.count==1,"scoped cloud cannot substitute a different valid frame")
+        let script=try LiveRigCreationTransport.agentScript("link_rig_point_key",fields,genericReadFirst:true)
+        LiveRigCreationTransport.agentSteps=script
+        await vm.sendChat("Agent："+key)
+        guard let preview=vm.pendingStudioReview else {
+            check(false,"missing verified Agent keyed preview: "+(vm.chatMessages.last?.text ?? ""));return
+        }
+        let trace=try lastResults()
+        let last=trace.last ?? [:]
+        check(trace.filter({ ($0["error"] as? String)?.contains("No verified completed edit") == true }).count == 3 &&
+              trace.contains(where:{ ($0["verify_with_inspect_rig_point"] as? [String:Any])?["frame"] as? Int == 24 }) &&
+              last["has_key"] as? Bool == true && last["key_x"] as? Double == 0 && last["key_y"] as? Double == 0 &&
+              last["key_count"] as? Int == 2 && last["source_x"] as? Double == 28 && last["instance_x"] as? Double == 28 &&
+              LiveRigCreationTransport.agentSteps.isEmpty,"generic, other-node and same-value wrong-frame reads cannot seal a real zero key")
+        check(vm.project==base && !vm.history.canUndo && preview.initialTime==1 &&
+              track(preview.proposed).map(\.value)==[Vec2(12,-5),.zero] && track(preview.proposed).map(\.time)==[0,1],
+              "key conversion carries forward static offset as the private frame-zero seed")
+        vm.finishStudioReview(preview,apply:true)
+        let keyed=vm.project
+        check(vm.history.undoStack.count==1 && keyed==preview.proposed && vm.lastStudioReceipt?.tools==["link_rig_point_key"],
+              "one approval records exactly one timed anchor commit")
+        for f in [0,1,12,23,24,25,48,71] {
+            let delta=Vec2(12,-5) * max(0,1-keyed.frameClock.seconds(f))
+            check(shifted(keyed,f,delta),"geometry, handles, untouched anchor, sibling and source at frame \(f)")
+        }
+        let count=LiveRigCreationTransport.packets.count
+        await vm.sendChat(inspect+" 第12帧")
+        let half=vm.chatMessages.last?.text ?? ""
+        check(half.contains("本帧无键") && half.contains("私有偏移 (6.000, -2.500)") && half.contains("共 2 个偏移键"),
+              "sampled midpoint is not labeled an authored private key")
+        await vm.sendChat(inspect+" 第24帧")
+        let exact=vm.chatMessages.last?.text ?? ""
+        check(exact.contains("本帧键 (0.000, 0.000)") && exact.contains("实例 (28.000, 3.000)"),
+              "explicit zero offset key remains distinguishable from inheritance")
+        for bad in [key,remove.replacingOccurrences(of:"第24帧",with:"第23帧"),"角色引用节点偏移"+address+" 偏移9,-2"] {
+            await vm.sendChat(bad)
+            check(vm.project==keyed && vm.history.undoStack.count==1 && vm.pendingStudioReview==nil &&
+                  LiveRigCreationTransport.packets.count==count,"refuse unchanged key, absent deletion and destructive static overwrite")
+        }
+        await vm.sendChat("角色引用节点键"+address+" 第48帧 偏移20,10")
+        guard let add=vm.pendingStudioReview else { check(false,"no local third key");return }
+        vm.finishStudioReview(add,apply:true)
+        let three=vm.project
+        let archive=FileManager.default.temporaryDirectory.appendingPathComponent("live-keys-\(UUID()).animuse-pack")
+        defer { try? FileManager.default.removeItem(at:archive) }
+        try ProjectPack.save(three,audioURL:nil,to:archive)
+        let reopened=try ProjectPack.load(Data(contentsOf:archive)).0
+        check(three==reopened && track(reopened).map(\.time)==[0,1,2] && shifted(reopened,36,Vec2(10,5)),
+              "three native keys reopen with exact source and private interpolation")
+        configure(.anthropic)
+        let erased:[String:Any]=["preset":"link_rig_point_delete","target":"第一分身","switchTo":"爪部","to":0,"value":1,"from":24]
+        LiveRigCreationTransport.agentSteps=try LiveRigCreationTransport.agentScript("link_rig_point_delete",erased,genericReadFirst:true)
+        await vm.sendChat("Agent："+remove)
+        guard let previewDelete=vm.pendingStudioReview else {
+            check(false,"missing verified private delete: "+(vm.chatMessages.last?.text ?? ""));return
+        }
+        let deletedTrace=try lastResults(), after=previewDelete.proposed
+        let receipt=deletedTrace.last ?? [:]
+        check(deletedTrace.filter({ ($0["error"] as? String)?.contains("No verified completed edit") == true }).count==3 &&
+              receipt["has_key"] as? Bool == false && receipt["key_count"] as? Int == 2 &&
+              receipt["offset_x"] as? Double == 16 && receipt["offset_y"] as? Double == 2.5 &&
+              shifted(after,24,Vec2(16,2.5)) && vm.project==three && previewDelete.initialTime==1,
+              "Anthropic deletion must read the exact absent key plus the inherited interpolated pose")
+        check(track(after)==[track(three)[0],track(three)[2]],"retains both neighboring keys and stable IDs")
+        vm.finishStudioReview(previewDelete,apply:true)
+        check(vm.project==after && vm.history.undoStack.count==3 && vm.lastStudioReceipt?.tools==["link_rig_point_delete"],
+              "one reviewed deletion commits the verified copy")
+        await vm.sendChat(follow)
+        guard let clear=vm.pendingStudioReview else { check(false,"restore whole keyed anchor unavailable");return }
+        check(clear.summary.joined().contains("全部 2 个偏移键") && track(clear.proposed).isEmpty &&
+              shifted(clear.proposed,24,.zero),"restore explains all private keys, keeps other anchor and source intact")
+        vm.finishStudioReview(clear,apply:false)
+        check(vm.project==after && vm.history.undoStack.count==3,"cancel whole keyed-anchor restore writes nothing")
+        vm.undo()
+        check(vm.project==three,"undo restores the exact three-key track")
+        vm.undo()
+        check(vm.project==keyed,"undo restores seeded track")
+        for frame in [24,0] {
+            await vm.sendChat("角色引用节点删键"+address+" 第\(frame)帧")
+            guard let cut=vm.pendingStudioReview else { check(false,"cannot delete private key at \(frame)");return }
+            vm.finishStudioReview(cut,apply:true)
+        }
+        check(track(vm.project).isEmpty && shifted(vm.project,0,.zero) && shifted(vm.project,24,.zero) &&
+              LinkedScenes.liveRigPointOffset(instance,sourceLayer:source.id,point:anchor,in:vm.project)==nil &&
+              vm.imported.isEmpty && vm.exportRequests.isEmpty,"deleting the final key resumes source inheritance without file effects")
+        if failures.count==failed {
+            print("PASS reviewed live rig anchor timing: \(total-start) checks · actual chat, mock OpenAI and Anthropic, exact-frame proof, native editable geometry, zero keys, undo and pack reopen.")
+        }
     }
 
 }

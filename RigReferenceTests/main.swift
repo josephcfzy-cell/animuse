@@ -231,6 +231,7 @@ import Foundation
         try layerOverrideChecks(to:dir)
         try discreteOverrideChecks(to:dir)
         try pointOverrideChecks(to:dir)
+        try keyedPointChecks(to:dir)
         #if RIG_REF_RIPPLE
         try layerOverrideRippleChecks()
         #endif

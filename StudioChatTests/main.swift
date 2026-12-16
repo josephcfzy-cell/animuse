@@ -207,6 +207,7 @@ enum StudioChatTests {
         try await liveRigBoneChat()
         try await liveRigLayerChat()
         try await liveRigStepsChat()
+        try await savedPerformanceChat()
         try await liveRigPointChat()
         #endif
         await clearCanvasCommands()

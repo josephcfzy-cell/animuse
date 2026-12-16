@@ -50,7 +50,7 @@ echo '}' >> "$scratch/Shell.swift"
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$scratch/modules" -j "${SWIFT_JOBS:-2}" \
     Animuse/Core/{Geometry,Keyframes,Scene,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Editing,Pose,IK,TimelineEditing,CelExposure,ZipWriter,ZipReader,LinkedScenes,PropFactory,HTMExport,LayerComps}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG}.swift \
-    LinkedSceneTests/Astrarium.swift Animuse/App/{AppModel+References,SavedReferenceRefresh,LiveReferenceDrafts}.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/{Checks,SavedReferenceChecks,LiveRigChecks,LiveDraftReferenceChecks}.swift -o "$scratch/check"
+    LinkedSceneTests/Astrarium.swift Animuse/App/{AppModel+References,SavedReferenceRefresh,LiveReferenceDrafts}.swift Animuse/IO/DocumentLibrary.swift "$scratch/Shell.swift" LinkedSceneTests/{Checks,SavedReferenceChecks,LiveRigChecks,SavedRigPerformanceChecks,LiveDraftReferenceChecks}.swift -o "$scratch/check"
 if [[ ${LINKED_SCENE_PIXELS:-0} == 1 ]]; then
     export LINKED_SCENE_OUTPUT="${LINKED_SCENE_OUTPUT:-$scratch/evidence}"
 fi

@@ -52,6 +52,7 @@ private func fixture() throws -> Project {
         try await savedReferenceChecks()
         try await liveDraftReferenceChecks()
         try runLiveRigChecks()
+        try await savedRigPerformanceChecks()
         let library = ProjectStore.library
         var source = try fixture()
         let sourceHandle = DocumentLibrary.draft(name: source.name)

@@ -19,6 +19,14 @@ The discrete fixture adds true editable visibility gates, stable UUID drawing re
 
 The vector fixture uses a real two-shape, single-bone rigid vector with inherited point animation. It verifies private relative anchors, stable addresses through line/cubic subdivision and painter reordering, ambiguous rest geometry refusal, follow/undo, native pack reopen, and detached HTML/SVG comparisons after continuing to edit the source.
 
+The keyed fixture tests two private anchor clocks on a shared eased source,
+the authored half-frame positions and holds, nonperiodic adjacent keys,
+reorder/split identity, static conversion, per-key removal, exact 29.97,
+malformed data, reopen and detach. With ripple enabled it covers inserted
+holds and trims on static, held and nonlinearly animated source artwork.
+The analytic pixel oracle checks both sides of the moving polygon edge,
+including other instances, detached playback and a subsequent source edit.
+
 The pixel checker draws both the native standalone SVG sequence and the
 shipped interactive HTML renderer out of order. It compares discrete Switch
 appearance, analytic bone/weight/Smart motion, new vs old colors, and

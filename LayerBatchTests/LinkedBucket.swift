@@ -187,3 +187,121 @@ func linkedBucketTests28() throws {
     print("PASS D15 live fills: \(checks-before) checks, 25 native + SVG samples, both sides, static bake, 9 px movement, reorder, archive, undo and atomic refusals")
 }
 try linkedBucketTests28()
+
+// The seed at (120,77) lies to the right of the endpoints' chord but to
+// the left of the actual bowed divider. Drive only its original handles.
+func curvedLinkedBucketTests() throws {
+    let before = checks
+    let yellow = "#FBAA32", blue = "#1769CD"
+    let a = Vec2(88,2), b = Vec2(88,152), u = Vec2(156,52), v = Vec2(156,102)
+    let rect = [Vec2(20,20),Vec2(180,20),Vec2(180,140),Vec2(20,140)]
+    let cubic = [PathCommand.move(a),.cubic(c1:u,c2:v,to:b)]
+    func scene(_ rim:[Vec2], _ divider:[PathCommand]) -> Project {
+        let art = VectorArt(shapes:[Shapes.polygon(rim),divider].map {
+            VectorShape(fillHex:"#00000000",strokeHex:"#41628A",strokeWidth:4,commands:$0)
+        })
+        var p = Project(name:"曲线联动填色")
+        p.canvasWidth = 240; p.canvasHeight = 160; p.fps = 24; p.duration = 2; p.transparentBackground = true
+        p.layers = [Layer(name:"线稿",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)]
+        return p
+    }
+    let app = AppModel()
+    func fill(_ x:Double,_ color:String = "#FBAA32", _ mode:VectorBucket.Mode = .linked) throws {
+        try app.fillVectorRegion(layerID:app.project.layers[0].id,seed:Vec2(x,77),gap:0,color:color,mode:mode)
+    }
+    func sample(_ q:Project,_ x:Double,_ t:Double = 0) throws -> String {
+        try VectorBucket.sample(layerID:q.layers[0].id,seed:Vec2(x,77),time:t,in:q).color
+    }
+    for reversed in [false,true] {
+        for invert in [false,true] {
+            let rim = reversed ? Array(rect.reversed()) : rect
+            let q = PathCommand.quad(control:Vec2(163,77),to:invert ? a : b)
+            app.project = scene(rim,[.move(invert ? b : a),q])
+            try fill(113)
+            check(app.project.layers[0].art!.shapes[0].bucketRole == (invert ? .negative : .positive))
+            check(try sample(app.project,113) == yellow)
+            reject { try fill(54,blue) }
+            try fill(160,blue)
+            check(try sample(app.project,160) == blue)
+            let both = app.project
+            try fill(113,"",.bake)
+            check(app.project.layers[0].art!.hasBucketRegions)
+            try fill(160,"",.bake)
+            check(!app.project.layers[0].art!.hasBucketRegions)
+            check(app.project.layers[0].art!.shapes.prefix(2).allSatisfy { shape in
+                shape.commands.contains { if case .quad = $0 { return true }; return false }
+            })
+            check(try sample(app.project,113) == yellow)
+            check(try sample(app.project,160) == blue)
+            app.project = both
+            try fill(113,"#E3475F",.recolor)
+            check(try sample(app.project,113) == "#E3475F")
+            check(app.project.layers[0].art!.shapes[1].commands.isEmpty)
+        }
+    }
+    var animated = scene(rect,cubic)
+    try animated.layers[0].keyPoint(PointRef(shape:1,command:1,role:.controlOut),to:Vec2(44,52),at:1,easing:.linear)
+    try animated.layers[0].keyPoint(PointRef(shape:1,command:1,role:.controlIn),to:Vec2(44,102),at:1,easing:.linear)
+    app.project = animated
+    try fill(120)
+    let single = app.project
+    check(single.layers[0].art!.shapes[0].bucketRole == .positive)
+    check(app.history.undo(current:single,time:0)?.0 == animated,"one confirmation = one undo")
+    try fill(165,blue)
+    let pair = app.project
+    reject { try fill(120,"",.bake) }
+    check(app.project == pair)
+    check(pair.layers[0].art!.shapes.prefix(2).allSatisfy({ $0.commands.isEmpty }))
+    check(pair.layers[0].art!.shapes.suffix(2).map(\.commands) == animated.layers[0].art!.shapes.map(\.commands))
+    check(pair.layers[0].pointAnimation?.keys == animated.layers[0].pointAnimation?.keys)
+    let pack = out.appendingPathComponent("Linked-Curve.animuse-pack")
+    try ProjectPack.save(pair,audioURL:nil,to:pack)
+    let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+    check(reopened == pair)
+    let html = HTMExport.encode(project:reopened,audio:nil,options:.init(fps:24))
+    check(!html.isEmpty)
+    try html.write(to:out.appendingPathComponent("Linked-Curve.html"),atomically:true,encoding:.utf8)
+    for f in 0...24 {
+        let t = reopened.frameClock.seconds(f)
+        check(try sample(reopened,35,t) == yellow)
+        check(try sample(reopened,165,t) == blue)
+        guard let active = RenderInputs.pointFrame(layer:reopened.layers[0],pose:Pose(project:reopened,time:t))?.art else { fatalError("missing sampled curve") }
+        let first = active.shapes[0].commands, second = active.shapes[1].commands
+        guard case .cubic(let l1,let l2,let l3) = first[1],
+              case .cubic(let r1,let r2,let r3) = second[1] else { fatalError("lost cubic") }
+        near(first[0].endPoint!,r3); near(second[0].endPoint!,l3)
+        near(l1,r2); near(l2,r1)
+        for x in [l3,r3] {
+            let phase = (x.y-2)/150
+            let expected = 88.0 + 3.0 * phase * (1.0-phase) * (68.0-112.0*t)
+            near(x,Vec2(expected,x.y))
+        }
+        check(abs(l3.y-20)<1e-6 && abs(r3.y-140)<1e-6)
+        let svg = try StandaloneSVG.encode(reopened,time:t)
+        try svg.write(to:out.appendingPathComponent("Linked-Curve-\(f).svg"))
+    }
+    check(try sample(reopened,120) == yellow)
+    check(try sample(reopened,120,1) == blue)
+    var hidden = pair
+    try hidden.layers[0].keyPoint(PointRef(shape:3,command:1,role:.controlOut),to:Vec2(44,130),at:1)
+    let blank = try hidden.layers[0].vectorArt(at:1)!.resolvingBucketRegions()
+    check(blank.shapes.prefix(2).allSatisfy { $0.commands.isEmpty })
+    let restored = try hidden.layers[0].vectorArt(at:0)!.resolvingBucketRegions()
+    check(restored.shapes.prefix(2).allSatisfy { !$0.commands.isEmpty })
+    // An unsupported request is atomic. No silent chord or fallback trace.
+    let concave = [Vec2(20,20),Vec2(180,20),Vec2(160,80),Vec2(180,140),Vec2(20,140)]
+    for invalid in [
+        scene(concave,cubic),
+        scene(rect,[.move(a),.quad(control:Vec2(160,80),to:Vec2(88,90))]),
+        scene(rect,[.move(a),.cubic(c1:Vec2(80,118),c2:v,to:b)]),
+        scene(rect,[.move(a),.quad(control:Vec2(500,77),to:b)]),
+        scene(rect,[.move(a),.quad(control:u,to:v),.line(b)]),
+        scene(rect,[.move(Vec2(0,0)),.quad(control:Vec2(100,100),to:Vec2(200,200))])
+    ] {
+        app.project = invalid
+        reject { try fill(45) }
+        check(app.project == invalid)
+    }
+    print("PASS D15 curved divider: \(checks-before) checks; quadratic orientations, cubic handles, directional selection, 25 frames and archive")
+}
+try curvedLinkedBucketTests()

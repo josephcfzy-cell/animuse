@@ -134,10 +134,10 @@ struct PreparedPlan {
         case "bad link_rig_visibility_key","bad link_rig_visibility_follow","bad link_rig_drawing_key","bad link_rig_drawing_follow",
              "bad link_rig_visibility_delete","bad link_rig_drawing_delete":
             guidance = "请指定唯一的实例、原层和直接子稿，不能使用复制层或下标。 " + StudioWorkspace.rigStepHelp
-        case "bad link_rig_point_offset","bad link_rig_point_follow":
+        case "bad link_rig_point_offset","bad link_rig_point_follow","bad link_rig_point_key","bad link_rig_point_delete":
             guidance = "请选择唯一实例与原矢量层中的现有锚点。当前节点、绑定或拓扑不能安全编辑时不写入。 " + StudioWorkspace.rigPointHelp
         case "bad link_live_rig":
-            guidance = "请指定唯一的顶层角色组或它的 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个实例。 " + StudioWorkspace.rigCommandHelp
+            guidance = "请指定唯一的顶层角色组、已载入的单角色工程引用组或其 UUID。实例名称不能重复；位置时间须在片内。不能引用另一个表演实例。 " + StudioWorkspace.rigCommandHelp
         case "bad link_place","bad link_local":
             guidance = "请「检查引用组」，指定已存在的本机引用组完整名称。本次编辑不读来源；如需更新，单独发送「刷新第1个引用」并核对来源。"
         case "bad render_checkpoint","bad render_checkpoint_clear":
@@ -238,7 +238,7 @@ struct PreparedPlan {
         case "bad stack":
             guidance = "请使用未做布尔运算的矢量图层，核对形状编号及排序方向。"
         case "bad linked bucket":
-            guidance = "请选只有一个无填充凸轮廓和一条贯穿直线的普通线稿层，指定一侧的局部内点。只能固定已有的静态联动填色。"
+            guidance = "选同层无填充轮廓和贯穿线，指定一侧的局部内点。直线可贯穿凸曲线或简单多边形；单段单调贝塞尔须贯穿凸多边形。只能固定已有的静态联动填色。"
         case "bad bucket":
             guidance = "请选未绑权重且没有形状键的本地闭合线稿，指定图层局部坐标内点和 0–16 像素的补缝值。"
         case "bad camera3d":

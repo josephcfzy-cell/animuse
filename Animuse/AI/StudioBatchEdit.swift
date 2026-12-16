@@ -36,7 +36,7 @@ enum StudioBatchEdit: String, CaseIterable, StudioOperation {
         case .stamp:
             let edges = VectorBrush.ImageStamp.edges.map(String.init).joined(separator:"/")
             return ("图像印章","星 纹理 alpha 24 #3564AA 60,80 130,80","嵌入PNG层 模式 长边[,角度,间距] 色值 1–32个路径点x,y[,压力]。模式alpha/dark旧8×8；加 \(edges) 后缀保比例、256级，如 alpha64。color 加相同后缀须写原色而非色值。长边1–256，角度±360，间距0.25–4，压力0–1全填或不填。例：图像印章 星 纹理 color32 96,15,1.5 原色 60,80,1")
-        case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible或linked 补缝0–16 2–16个局部x,y,#RRGGBB。重着色和联动时补缝为0。linked须为同一凸轮廓与贯穿直线的两侧各取一个点。")
+        case .paint: return ("多区上色","星 recolor 0 70,70,#2196F3 135,85,#FFE045","模式recolor或vector或visible或linked 补缝0–16 2–16个局部x,y,#RRGGBB。重着色和联动时补缝为0。linked在同一贯穿线两侧各取一点：直线贯穿凸曲线或简单多边形，或单段单调贝塞尔贯穿凸多边形。")
         case .seam: return ("融合包络","星 1 0,2 12,14 24,3","形状编号 2–32组帧号,融合半径1–128。仅已配置的液态运算，按帧递增。")
         case .alphaRig: return ("轮廓建骨","纹理 布偶 96","角色名前缀 透明度门限1–254。从未绑定的独立PNG估算双足骨架，保留透明留白的位置与比例。")
         case .pins: return ("叠加针场","星 布 120 60,65 140,65 60,105 140,105","针名前缀 半径8–2048 1–16个静止坐标x,y。按序命名，保留原蒙皮。")

@@ -51,8 +51,16 @@ enum LinkedScenes {
         // Preview eyes are not authored overrides. Merge with the underlying
         // eyes, update the return state, then reinstate the current display.
         // This also lets source deletions remove temporarily hidden objects.
+        let hasPerformances = old.hasShotPerformances(in:host)
+        // A temporary eye preview cannot be treated as authored visibility.
+        // Refuse the whole refresh rather than stamp a new source onto stale
+        // performance copies. Restore the named preview first.
+        guard !hasPerformances || host.layerCompRestore == nil else { throw RigFailure.conflict }
         guard var originals = host.layerCompRestore else {
-            try install(link, prior: old, source: source, hostID: hostID, host: &host, modified: modified, reset: reset)
+            var candidate = host
+            try install(link, prior: old, source: source, hostID: hostID, host: &candidate, modified: modified, reset: reset)
+            if hasPerformances { try candidate.refreshRigReferences(previous:host) }
+            host = candidate
             return
         }
         var base = host
@@ -78,7 +86,8 @@ enum LinkedScenes {
     /// Remove only link ownership. Former instance remains editable, including
     /// its group, its transforms, and the exact visual stacking relationship.
     @discardableResult static func unlink(_ id: UUID, in host: inout Project) -> Bool {
-        guard let link = host.linkedSceneList.first(where: { $0.id == id }) else { return false }
+        guard let link = host.linkedSceneList.first(where: { $0.id == id }),
+              !link.hasShotPerformances(in:host) else { return false }
         var draft = host
         draft.linkedScenes?.removeAll { $0.id == id }
         if draft.linkedScenes?.isEmpty == true { draft.linkedScenes = nil }
@@ -182,6 +191,11 @@ enum LinkedScenes {
     }
 
     static func sourceScope(_ source: Project, root: UUID?, validated: Bool = false) throws -> Scope {
+        try sourceScope(source,root:root,validated:validated,shelfParent:nil)
+    }
+
+    private static func sourceScope(_ source:Project, root:UUID?, validated:Bool,
+                                    shelfParent:UUID?) throws -> Scope {
         guard source.linkedSceneList.count <= 32 else { throw Problem.limits }
         guard source.layers.count <= 8_192, source.bones.count <= 4_096 else { throw Problem.limits }
         if !validated { try ProjectFile.validate(source) }
@@ -189,7 +203,7 @@ enum LinkedScenes {
         try checkTree(source.bones, id: \.id, parent: \.parentID)
         let layers: Set<UUID>
         if let root {
-            guard let item = source.layer(root), item.parentID == nil else { throw Problem.sourceLayer }
+            guard let item = source.layer(root), item.parentID == shelfParent else { throw Problem.sourceLayer }
             layers = Set([root] + source.descendants(ofLayer: root))
         } else { layers = Set(source.layers.filter { $0.stageLane?.clip == nil }.map(\.id)) }
         let picked = source.layers.filter { layers.contains($0.id) }
@@ -437,7 +451,10 @@ enum LinkedScenes {
         if let old = prior {
             try removeOld(old, next: link, from: &draft, reset: reset)
         }
-        let roots = source.layers.filter { $0.parentID == nil }.compactMap { link.layers[$0.id] }
+        // A saved performance deliberately skips the storage/placement wrapper.
+        // Its single selected child sits under the new independent wrapper.
+        let roots = source.layers.filter { $0.parentID == nil || (input.isLiveRig && $0.id == input.sourceLayerID) }
+            .compactMap { link.layers[$0.id] }
         if let i = draft.layerIndex(link.groupID) {
             draft.layers[i].childIDs = roots
         } else {
@@ -452,7 +469,14 @@ enum LinkedScenes {
                               kind: .group, order: host.maxOrder + 10, childIDs: roots,
                               pivot: center, bounds: Rect(center: center, size: center * 2),
                               tags: [LinkedScene.stackTag, link.ownerTag])
-            if dest != center {
+            if input.isLiveRig, let parent = source.layer(input.sourceLayerID)?.parentID,
+               let shelf = source.layer(parent) {
+                // Seed its placement once (including size compensation between
+                // different canvas sizes), never its eye, masks or permissions.
+                group.pivot = shelf.pivot
+                group.bounds = shelf.bounds
+                group.anim = shelf.anim
+            } else if dest != center {
                 group.anim.x.setKey(time: 0, value: dest.x - center.x)
                 group.anim.y.setKey(time: 0, value: dest.y - center.y)
             }
@@ -674,18 +698,36 @@ extension LinkedScenes {
     typealias RigFailure = LinkedScene.LiveRigFailure
 
     static func isRigCandidate(_ layer:Layer, in p:Project) -> Bool {
-        layer.kind == .group && layer.parentID == nil && !layer.childIDs.isEmpty &&
-        !layer.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) &&
-        (!layer.boundBoneIDs.isEmpty || p.layers.contains { $0.parentID == layer.id &&
-            (!$0.rigDriverIDs.isEmpty || !$0.childIDs.isEmpty) })
+        guard layer.kind == .group, layer.parentID == nil, !layer.childIDs.isEmpty else { return false }
+        if layer.tags.contains(where:{ $0.hasPrefix("animuse:linked:") }) {
+            return p.fileLinkedSceneList.contains { $0.groupID == layer.id && $0.savedRigRoot(in:p) != nil }
+        }
+        return !layer.boundBoneIDs.isEmpty || p.layers.contains { $0.parentID == layer.id &&
+            (!$0.rigDriverIDs.isEmpty || !$0.childIDs.isEmpty) }
     }
 
     private static func liveScope(_ root:UUID, in p:Project) throws -> Scope {
-        guard let layer = p.layer(root), isRigCandidate(layer,in:p) else { throw RigFailure.source }
-        let scope = try sourceScope(p,root:root,validated:true)
+        guard let layer = p.layer(root) else { throw RigFailure.source }
+        var shelf:LinkedScene?
+        if let parent = layer.parentID {
+            guard let link = p.fileLinkedSceneList.first(where:{ $0.groupID == parent }),
+                  link.savedRigRoot(in:p) == root else { throw RigFailure.source }
+            try validateOwnership(link,in:p)
+            shelf = link
+        } else {
+            guard isRigCandidate(layer,in:p), !p.linkedSceneList.contains(where:{ $0.groupID == root })
+            else { throw RigFailure.source }
+        }
+        let scope = try sourceScope(p,root:root,validated:true,shelfParent:shelf?.groupID)
         guard !scope.boneIDs.isEmpty else { throw RigFailure.source }
         guard scope.layerIDs.count <= 128, scope.boneIDs.count <= 128 else { throw RigFailure.limit }
-        for link in p.linkedSceneList {
+        if let shelf {
+            guard scope.layerIDs == Set(shelf.layers.values), scope.boneIDs == Set(shelf.bones.values),
+                  scope.assetIDs == Set(shelf.assets.values),
+                  Set(scope.drivers.map(\.id)) == Set(shelf.smartBones.values),
+                  Set(scope.rigs.map(\.id)) == Set(shelf.rigs.values) else { throw RigFailure.conflict }
+        }
+        for link in p.linkedSceneList where link.id != shelf?.id {
             guard !scope.layerIDs.contains(link.groupID),
                   scope.layerIDs.isDisjoint(with:link.layers.values),
                   scope.boneIDs.isDisjoint(with:link.bones.values) else { throw RigFailure.conflict }
@@ -698,11 +740,13 @@ extension LinkedScenes {
         return scope
     }
 
-    @discardableResult static func createLiveRig(_ root:UUID, in p:inout Project) throws -> UUID {
+    @discardableResult static func createLiveRig(_ selected:UUID, in p:inout Project) throws -> UUID {
         guard p.linkedSceneList.count < 32, p.liveRigReferences.count < LinkedScene.liveRigLimit else {
             throw RigFailure.limit
         }
         try ProjectFile.validate(p)
+        guard let row = p.layer(selected), isRigCandidate(row,in:p) else { throw RigFailure.source }
+        let root = p.fileLinkedSceneList.first(where:{ $0.groupID == selected })?.savedRigRoot(in:p) ?? selected
         let scope = try liveScope(root,in:p)
         var link = LinkedScene(sourceID:LinkedScene.liveRigPrefix + root.uuidString,
                                sourceName:p.name,sourceLayerID:root)
@@ -810,6 +854,8 @@ extension LinkedScenes {
 
     enum LiveRigPointEdit {
         case offset(point: PointRef, delta: Vec2)
+        case key(point: PointRef, frame: Int, delta: Vec2)
+        case deleteKey(point: PointRef, id: UUID)
         case followSource(point: PointRef)
         case remove(UUID)
     }
@@ -900,10 +946,91 @@ extension LinkedScenes {
         let contours = art.shapes.map(pointContour)
         var used = Set<PointRef>()
         return try controls.map { row in
+            if let keys = row.keys {
+                guard keys.first?.value == row.delta, keys.count <= LinkedScene.rigChannelKeyLimit,
+                      keys.allSatisfy({ liveRigPointRange.contains($0.value.x) && liveRigPointRange.contains($0.value.y) })
+                else { throw RigFailure.channelValue }
+            }
             guard liveRigPointRange.contains(row.delta.x), liveRigPointRange.contains(row.delta.y),
-                  row.delta != .zero, let ref = resolveRigPoint(row.address,contours:contours),
+                  row.keys != nil || row.delta != .zero, let ref = resolveRigPoint(row.address,contours:contours),
                   used.insert(ref).inserted else { throw RigFailure.pointIdentity }
             return (row,ref)
+        }
+    }
+
+    /// A normal point pose shares one clock across the entire drawing.
+    /// Restrict that clock at each private key rather than restarting easing
+    /// on every segment or silently baking the other anchors to frame samples.
+    struct RigPointClock {
+        let source: VectorPointAnimation?
+        init(_ source: VectorPointAnimation?) { self.source = source }
+
+        private func leftIndex(at time:Double) -> Int? {
+            guard let keys = source?.keys, let first = keys.first, let last = keys.last,
+                  first.time <= time && time < last.time else { return nil }
+            var a = 0, b = keys.count-1
+            while a+1 < b {
+                let m = a+(b-a)/2
+                if keys[m].time <= time { a = m } else { b = m }
+            }
+            return a
+        }
+
+        /// The original key's window might already be an editorial slice.
+        private func restricted(_ segment: VectorPointKey, end: Double, from t0: Double, to t1: Double) throws -> Vec2? {
+            guard !segment.hold, segment.easing != .linear, segment.easing != .segmentStep else { return nil }
+            if t0 == segment.time && t1 == end { return segment.curveWindow }
+            let original = segment.curveWindow ?? Vec2(0,1)
+            func bound(_ t: Double) -> Double {
+                if t == segment.time { return original.x }
+                if t == end { return original.y }
+                return original.x + (original.y-original.x)*((t-segment.time)/(end-segment.time))
+            }
+            let window = Vec2(bound(t0),bound(t1))
+            guard segment.easing.valid(window:window) else { throw RigFailure.pointTiming }
+            return window
+        }
+
+        /// Interpolate a private row on *its own* interval, split only by
+        /// source poses. Inserting a key on another node must not affect it.
+        func value(_ row: LinkedScene.RigPointOverride, at time:Double) throws -> Vec2 {
+            guard let keys = row.keys, let first = keys.first, let last = keys.last else { return row.delta }
+            // The renderer treats an exposure one ULP before a pose as
+            // that exact pose. A held source can otherwise produce a stale
+            // readback when only the source has a key at this boundary.
+            var t = time
+            if let source, let i = leftIndex(at:t), source.keys[i+1].time == t.nextUp { t = t.nextUp }
+            if t <= first.time { return first.value }
+            if t.nextUp >= last.time { return last.value }
+            var a = 0, b = keys.count-1
+            while a+1 < b {
+                let m = a+(b-a)/2
+                if keys[m].time <= t.nextUp { a = m } else { b = m }
+            }
+            let left = keys[a], right = keys[b]
+            if left.value == right.value || t.nextUp == left.time || t == left.time { return left.value }
+            func linear(_ time:Double) -> Vec2 {
+                left.value.lerp(right.value,(time-left.time)/(right.time-left.time))
+            }
+            guard let i = leftIndex(at:t), let source else { return linear(t) }
+            let segment = source.keys[i], end = source.keys[i+1].time
+            let t0 = max(left.time,segment.time), t1 = min(right.time,end)
+            if segment.hold || segment.easing == .segmentStep { return linear(t0) }
+            if segment.easing == .linear { return linear(t) }
+            let arc = try restricted(segment,end:end,from:t0,to:t1)
+            return linear(t0).lerp(linear(t1),segment.easing.phase((t-t0)/(t1-t0),within:arc))
+        }
+
+        func setTiming(of key:inout VectorPointKey, until end:Double) throws {
+            guard let i = leftIndex(at:key.time), let source else {
+                key.easing = .linear; key.hold = false; key.curveWindow = nil
+                return
+            }
+            let original = source.keys[i], finish = source.keys[i+1].time
+            guard key.time >= original.time && end <= finish else { throw RigFailure.pointTiming }
+            key.easing = original.easing
+            key.hold = original.hold || original.easing == .segmentStep
+            key.curveWindow = try restricted(original,end:finish,from:key.time,to:end)
         }
     }
 
@@ -912,25 +1039,54 @@ extension LinkedScenes {
         guard let base = layer.art else { throw RigFailure.pointIdentity }
         let flat = PointEditing.points(in:base)
         let positions = Dictionary(uniqueKeysWithValues:flat.enumerated().map { ($1.ref,$0) })
-        let edits = try controls.map { row -> (slot:Int, offset:Vec2) in
+        let edits = try controls.map { row -> (slot:Int, control:LinkedScene.RigPointOverride) in
             guard let slot = positions[row.point] else { throw RigFailure.pointIdentity }
-            return (slot,row.control.delta)
+            return (slot,row.control)
         }
-        func adjusted(_ coords:[Vec2]) throws -> [Vec2] {
+        let clock = RigPointClock(layer.pointAnimation)
+        func adjusted(_ coords:[Vec2], at t:Double) throws -> [Vec2] {
             guard coords.count == flat.count else { throw RigFailure.pointIdentity }
             var points = coords
             for edit in edits {
-                let new = points[edit.slot]+edit.offset
+                let new = try points[edit.slot] + clock.value(edit.control,at:t)
                 guard VectorPointAnimation.valid(new) else { throw RigFailure.point }
                 points[edit.slot] = new
             }
             return points
         }
-        guard let rest = base.replacingPositions(try adjusted(flat.map(\.position))) else {
+        let baseline = flat.map(\.position)
+        guard let rest = base.replacingPositions(try adjusted(baseline,at:0)) else {
             throw RigFailure.pointIdentity
         }
-        if var track = layer.pointAnimation {
-            for i in track.keys.indices { track.keys[i].positions = try adjusted(track.keys[i].positions) }
+        var times = Set(edits.flatMap { $0.control.keys?.map(\.time) ?? [] })
+        if times.isEmpty {
+            if var track = layer.pointAnimation {
+                for i in track.keys.indices { track.keys[i].positions = try adjusted(track.keys[i].positions,at:0) }
+                try track.validate(for:rest)
+                layer.pointAnimation = track
+            }
+        } else {
+            // Merge exact key times, keeping source IDs and stable identifiers
+            // for inserted poses. No random IDs on refresh or preview replay.
+            let source = layer.pointAnimation
+            if let source { times.formUnion(source.keys.map(\.time)) }
+            guard (1...4096).contains(flat.count), times.count <= 1_000_000 / flat.count
+            else { throw VectorPointError.limit }
+            let ordered = times.sorted()
+            var track = VectorPointAnimation(art:rest), index = 0
+            for (n,t) in ordered.enumerated() {
+                if n > 0 && t-ordered[n-1] <= 1e-7 { throw RigFailure.pointTiming }
+                var key: VectorPointKey
+                if let source, index < source.keys.count, source.keys[index].time == t {
+                    key = source.keys[index]; index += 1
+                } else {
+                    let id = scoped(layer.id,in:layer.id,domain:"rig-point-\(t.bitPattern)")
+                    key = VectorPointKey(id:id,time:t,positions:source?.positions(at:t) ?? baseline,easing:.linear)
+                }
+                key.positions = try adjusted(key.positions,at:t)
+                if n+1 < ordered.count { try clock.setTiming(of:&key,until:ordered[n+1]) }
+                track.keys.append(key)
+            }
             try track.validate(for:rest)
             layer.pointAnimation = track
         }
@@ -949,6 +1105,13 @@ extension LinkedScenes {
 
     static func liveRigPointOffset(_ wrapper:UUID, sourceLayer:UUID, point:PointRef, in p:Project) -> Vec2? {
         liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first { $0.point == point }?.control.delta
+    }
+
+    static func liveRigPointOffset(_ wrapper:UUID, sourceLayer:UUID, point:PointRef, at time:Double, in p:Project) -> Vec2? {
+        guard time.isFinite, let original = p.layer(sourceLayer),
+              let control = liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first(where:{ $0.point == point })?.control
+        else { return nil }
+        return try? RigPointClock(original.pointAnimation).value(control,at:time)
     }
 
     static func canEditLiveRigPoints(_ original:Layer) -> Bool { pointArt(original) != nil }
@@ -985,17 +1148,38 @@ extension LinkedScenes {
             guard let row = liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first(where:{ $0.point == point })
             else { return }
             all.removeAll { $0.id == row.control.id }
-        case .offset(let point,let delta):
+        case .deleteKey(let point,let id):
+            guard let row = liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first(where:{ $0.point == point }),
+                  let slot = all.firstIndex(where:{ $0.id == row.control.id }),
+                  var keys = row.control.keys, let key = keys.firstIndex(where:{ $0.id == id })
+            else { throw RigFailure.changed }
+            keys.remove(at:key)
+            if let first = keys.first { all[slot].keys = keys; all[slot].delta = first.value }
+            else { all.remove(at:slot) }
+        case .offset(let point,let delta), .key(let point,_,let delta):
             guard let art = pointArt(original), point.role == .anchor,
                   art.shapes.indices.contains(point.shape),
                   art.shapes[point.shape].commands.indices.contains(point.command),
                   let anchor = art.shapes[point.shape].commands[point.command].endPoint,
                   liveRigPointRange.contains(delta.x), liveRigPointRange.contains(delta.y) else { throw RigFailure.point }
+            let existing = liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first(where:{ $0.point == point })
             let contours = art.shapes.map(pointContour)
-            let address = RigPointAddress(contour:contours[point.shape],anchor:anchor)
+            let address = existing?.control.address ?? RigPointAddress(contour:contours[point.shape],anchor:anchor)
             guard resolveRigPoint(address,contours:contours) == point else { throw RigFailure.point }
-            if let row = liveRigPointOffsets(wrapper,sourceLayer:sourceLayer,in:p).first(where:{ $0.point == point }),
-               let slot = all.firstIndex(where:{ $0.id == row.control.id }) {
+            let slot = existing.flatMap { item in all.firstIndex { $0.id == item.control.id } }
+            if case .key(_,let frame,_) = edit {
+                var row = existing?.control ?? .init(source:sourceLayer,address:address,delta:.zero)
+                // A non-grid authored key is not an instruction to replace
+                // the nearest integer frame. It is deletable by exact ID.
+                let tick = p.frameClock.seconds(frame)
+                guard row.keys?.contains(where:{ abs($0.time-tick) <= 1e-7 && abs($0.time-tick) > 1e-9 }) != true
+                else { throw RigFailure.pointTiming }
+                let keys = try setRigStep(row.keys ?? [],edit:.key(frame,delta),in:p) { row.delta }
+                guard let first = keys.first else { throw RigFailure.channelValue }
+                row.keys = keys; row.delta = first.value
+                if let slot { all[slot] = row } else { all.append(row) }
+            } else if let slot {
+                guard all[slot].keys == nil else { throw RigFailure.pointTiming }
                 if delta == .zero { all.remove(at:slot) } else { all[slot].delta = delta }
             } else if delta != .zero {
                 all.append(.init(source:sourceLayer,address:address,delta:delta))

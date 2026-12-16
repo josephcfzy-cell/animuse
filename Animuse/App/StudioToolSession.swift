@@ -705,7 +705,7 @@ enum AnimationAgent {
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
-        schema("inspect_rig_point","Read an explicitly indexed original vector anchor of one live instance. Shape, path command and sample frame are zero-based. Returns the native private offset and one pre-skin layer-local source/instance point pair, not pixels.",
+        schema("inspect_rig_point","Read an explicitly indexed original vector anchor of one live instance. Shape, path command and sample frame are zero-based. Returns the sampled private offset, exact key if present, key count and pre-skin local source/instance point pair. Not pixels.",
                ["instance":["type":"string"],"source":["type":"string"],"shape":["type":"integer"],"command":["type":"integer"],"frame":["type":"integer"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
@@ -729,7 +729,7 @@ enum AnimationAgent {
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
-    For a live-instance anchor offset/restoration, verify with inspect_rig_point using the exact native verify_with_inspect_rig_point address returned by the write. A generic inspection, a copied layer or a different node does not verify this edit. Only use explicit original path-command indices.
+    For live-instance anchor edits, call inspect_rig_point with the exact verify_with_inspect_rig_point address and frame returned by the write. An interpolated sample is not a key. Only use explicit original path-command indices.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
@@ -755,11 +755,12 @@ enum AnimationAgent {
             let address: Address
             enum Address: Hashable {
                 case step(StudioWorkspace.RigStepKind,Int)
-                case anchor(PointRef)
+                case anchor(PointRef,Int)
             }
         }
         private enum RigStepExpectation {
-            case visibility(Bool), drawing(UUID), noKey, follows, anchorOffset(Vec2), anchorFollows
+            case visibility(Bool), drawing(UUID), noKey, follows
+            case anchorOffset(Vec2), anchorKey(Vec2), anchorDelete(remaining:Int), anchorFollows
             func matches(_ output:Object) -> Bool {
                 switch self {
                 case .visibility(let state):
@@ -769,11 +770,23 @@ enum AnimationAgent {
                 case .noKey: return output["has_key"] as? Bool == false
                 case .follows: return output["private_track"] as? Bool == false
                 case .anchorOffset(let delta):
-                    return output["offset_x"] as? Double == delta.x && output["offset_y"] as? Double == delta.y &&
-                        Self.anchorSample(output,delta)
+                    return output["key_count"] as? Int == 0 && Self.anchorOffsetMatches(output,delta)
+                case .anchorKey(let delta):
+                    return output["has_key"] as? Bool == true && output["key_x"] as? Double == delta.x &&
+                        output["key_y"] as? Double == delta.y && Self.anchorOffsetMatches(output,delta)
+                case .anchorDelete(let remaining):
+                    guard output["key_count"] as? Int == remaining, output["has_key"] as? Bool == false else { return false }
+                    if remaining == 0 { return Self.anchorFollows.matches(output) }
+                    guard let x = output["offset_x"] as? Double, let y = output["offset_y"] as? Double else { return false }
+                    return Self.anchorSample(output,Vec2(x,y))
                 case .anchorFollows:
-                    return output["has_offset"] as? Bool == false && Self.anchorSample(output,Vec2(0,0))
+                    return output["has_offset"] as? Bool == false && output["key_count"] as? Int == 0 &&
+                        Self.anchorSample(output,Vec2(0,0))
                 }
+            }
+            private static func anchorOffsetMatches(_ output:Object,_ delta:Vec2) -> Bool {
+                output["offset_x"] as? Double == delta.x && output["offset_y"] as? Double == delta.y &&
+                    anchorSample(output,delta)
             }
             private static func anchorSample(_ output:Object,_ delta:Vec2) -> Bool {
                 guard let sx = output["source_x"] as? Double, let sy = output["source_y"] as? Double,
@@ -860,8 +873,8 @@ enum AnimationAgent {
                        let kind = (output["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
                        let frame = output["frame"] as? Int { address = .step(kind,frame) }
                     else if call.name == "inspect_rig_point", let shape = output["shape"] as? Int,
-                            let command = output["command"] as? Int,
-                            let node = StudioWorkspace.rigPoint(Double(shape),Double(command)) { address = .anchor(node) }
+                            let command = output["command"] as? Int, let frame = output["frame"] as? Int,
+                            let node = StudioWorkspace.rigPoint(Double(shape),Double(command)) { address = .anchor(node,frame) }
                     else { address = nil }
                     if let address {
                         let check = RigStepCheck(instance:instanceID,source:sourceID,address:address)
@@ -1362,8 +1375,11 @@ enum AnimationAgent {
                 else { return error("Unknown instance, original vector anchor or sample frame.") }
                 var receipt:Object = ["ok":true,"instance_id":hit.wrapperID.uuidString,"source_id":hit.sourceID.uuidString,
                                       "shape":node.shape,"command":node.command,"frame":indices[2],
+                                      "has_key":hit.key != nil,"key_count":hit.keyCount,
                                       "has_offset":hit.offset != nil,"source_x":hit.source.x,"source_y":hit.source.y,
                                       "instance_x":hit.instance.x,"instance_y":hit.instance.y]
+                receipt["key_x"] = hit.key?.x
+                receipt["key_y"] = hit.key?.y
                 receipt["offset_x"] = hit.offset?.x
                 receipt["offset_y"] = hit.offset?.y
                 return receipt
@@ -1633,15 +1649,28 @@ enum AnimationAgent {
                       let source = StudioActions.exactLiveRigSourceLayer(action.switchTo,of:link,in:result),
                       AnimationAgent.safeLabel(action.target,keys:keys) != nil,
                       AnimationAgent.safeLabel(action.switchTo,keys:keys) != nil,
-                      let node = StudioWorkspace.rigPoint(action.to,action.value)
+                      let node = StudioWorkspace.rigPoint(action.to,action.value),
+                      let frame = op.hasRigPointFrame ? Int(exactly:action.from) : 0
                 else {
                     rejectedID = id
                     return error("The native edit did not identify exactly one source anchor.")
                 }
-                let expected:RigStepExpectation = op == .rigPointOffset ? .anchorOffset(Vec2(action.x,action.y)) : .anchorFollows
-                unreadRigSteps[.init(instance:link.groupID,source:source,address:.anchor(node))] = expected
+                let expected:RigStepExpectation
+                switch op {
+                case .rigPointKey: expected = .anchorKey(Vec2(action.x,action.y))
+                case .rigPointDelete:
+                    let prior = LinkedScenes.liveRigPointOffsets(link.groupID,sourceLayer:source,in:draft)
+                        .first(where:{ $0.point == node })?.control.keys ?? []
+                    guard prior.contains(where:{ abs($0.time - draft.frameClock.seconds(frame)) <= 1e-9 })
+                    else { rejectedID = id; return error("The requested anchor had no key at that frame.") }
+                    expected = .anchorDelete(remaining:prior.count-1)
+                case .rigPointOffset: expected = .anchorOffset(Vec2(action.x,action.y))
+                case .rigPointFollow: expected = .anchorFollows
+                default: rejectedID = id; return error("Unknown anchor operation.")
+                }
+                unreadRigSteps[.init(instance:link.groupID,source:source,address:.anchor(node,frame))] = expected
                 pointVerification = ["instance":action.target,"source":action.switchTo,
-                                     "shape":node.shape,"command":node.command,"frame":0]
+                                     "shape":node.shape,"command":node.command,"frame":frame]
             }
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions

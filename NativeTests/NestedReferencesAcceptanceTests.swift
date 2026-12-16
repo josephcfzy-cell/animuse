@@ -62,6 +62,62 @@ final class NestedReferencesAcceptanceTests: XCTestCase {
 }
 
 extension NestedReferencesAcceptanceTests {
+    func testPrivatePointKeysReadBackFromMetal() throws {
+        var p = Project(name:"Private smile")
+        p.canvasWidth = 240; p.canvasHeight = 80
+        p.fps = 24; p.duration = 2; p.transparentBackground = true
+        let root = Bone(name:"Root",head:Vec2(20,48),length:16)
+        var source = Layer(name:"Speaker",kind:.group,order:1)
+        let box = Rect(minX:10,minY:16,maxX:38,maxY:60)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.rect(box))])
+        var patch = Layer(name:"Lip",kind:.vector,parentID:source.id,order:1,art:art,pivot:box.center,bounds:box)
+        let point = PointRef(shape:0,command:1,role:.anchor)
+        patch.boundBoneIDs = [root.id]; patch.bindingMode = .rigid
+        try patch.capturePointKey(at:0,easing:.easeInOut)
+        try patch.keyPoint(point,to:Vec2(42,16),at:1,easing:.linear)
+        source.childIDs = [patch.id]
+        p.bones = [root]; p.layers = [source,patch]
+        let a = try p.makeRigReference(to:source.id)
+        let b = try p.makeRigReference(to:source.id)
+        for (wrapper,x) in [(a,80.0),(b,160.0)] {
+            let i = try XCTUnwrap(p.layerIndex(wrapper))
+            p.layers[i].anim.x.setKey(time:0,value:x,easing:.linear)
+        }
+        try p.editRigReferencePoint(a,sourceLayer:patch.id,edit:.key(point:point,frame:12,delta:Vec2(28,0)))
+        try p.editRigReferencePoint(a,sourceLayer:patch.id,edit:.key(point:point,frame:24,delta:.zero))
+        p = try ProjectFile.decode(JSONEncoder().encode(p))
+        let renderer = try XCTUnwrap(Renderer.make())
+        func frames(_ scene:Project) throws -> [[UInt8]] {
+            renderer.prepare(project:scene,streamingShotAssets:true)
+            return try [12,24,6,0,18,12].map { frame in
+                let pixels = try XCTUnwrap(renderer.renderBGRA(project:scene,time:scene.frameClock.seconds(frame),width:240,height:80))
+                for dx in [0,80,160] {
+                    let outer = 4*(20*240 + dx + 53)
+                    let inner = 4*(20*240 + dx + 20)
+                    let expanded = dx == 80 && frame == 12
+                    XCTAssertGreaterThan(pixels[inner+3],245)
+                    XCTAssertEqual(Double(pixels[outer+3]),expanded ? 255 : 0,accuracy:3)
+                    XCTAssertEqual(Double(pixels[outer+2]),expanded ? 255 : 0,accuracy:3)
+                }
+                return pixels
+            }
+        }
+        let live = try frames(p)
+        try p.unlinkRigReference(a)
+        XCTAssertEqual(try frames(p),live,"detaching must retain keyed poses, not just frame zero")
+        p.layers[try XCTUnwrap(p.layerIndex(patch.id))].art?.shapes[0].fillHex = "#00FF00"
+        try p.refreshRigReferences()
+        let refreshed = try frames(p)
+        for frame in refreshed {
+            for dx in [0,80,160] {
+                let i = 4*(20*240 + dx + 20)
+                XCTAssertGreaterThan(frame[i+(dx == 80 ? 2 : 1)],245)
+            }
+        }
+    }
+}
+
+extension NestedReferencesAcceptanceTests {
     func testC09PlateRefreshAndKeyedLightMetal() throws {
         func blank(_ name: String) -> Project {
             var p = Project(name:name)
@@ -194,5 +250,60 @@ extension NestedReferencesAcceptanceTests {
         check(after,193,127.5)
         check(after,207,0)
         XCTAssertEqual(try frame(ProjectFile.decode(JSONEncoder().encode(project))),after)
+    }
+}
+
+extension NestedReferencesAcceptanceTests {
+    func testSavedRigPerformanceReopensWithoutShelfInMetal() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("saved-performer-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let library = DocumentLibrary(directory:dir)
+        var host = Project(name:"Take")
+        host.canvasWidth = 160; host.canvasHeight = 80
+        host.transparentBackground = true; host.fps = 24; host.duration = 1
+        var source = host
+        source.name = "Actor"
+        let bone = Bone(name:"Finger",head:Vec2(12,24),length:16)
+        let mark = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",
+            commands:Shapes.rect(Rect(minX:10,minY:18,maxX:26,maxY:30)))])
+        var root = Layer(name:"Rig",kind:.group)
+        let hand = Layer(name:"Hand",kind:.vector,parentID:root.id,order:1,
+                         art:mark,bounds:mark.bounds,boundBoneIDs:[bone.id],bindingMode:.rigid)
+        root.childIDs = [hand.id]; source.layers = [root,hand]; source.bones = [bone]
+        let actor = DocumentLibrary.draft(name:source.name), shot = DocumentLibrary.draft(name:host.name)
+        try library.save(source,to:actor)
+        host = try ReferenceShelf.perform(.attach(actor.id,root.id),host:host,hostID:shot.id,library:library).project
+        let shelf = try XCTUnwrap(host.fileLinkedSceneList.first)
+        let cached = try XCTUnwrap(shelf.layers[hand.id])
+        let index = try XCTUnwrap(host.layerIndex(shelf.groupID))
+        host.layers[index].visible = false
+        let first = try host.makeRigReference(to:shelf.groupID)
+        let second = try host.makeRigReference(to:shelf.groupID)
+        let firstIndex = try XCTUnwrap(host.layerIndex(first)), secondIndex = try XCTUnwrap(host.layerIndex(second))
+        host.layers[firstIndex].anim.x.setKey(time:0,value:50)
+        host.layers[secondIndex].anim.x.setKey(time:0,value:100)
+        try host.editRigReferenceLayerChannel(first,sourceLayer:cached,channel:.y,edit:.key(frame:12,value:28))
+        source.layers[1].art?.shapes[0].fillHex = "#00FF00"
+        try library.save(source,to:actor)
+        let refreshed = try ReferenceShelf.perform(.refresh(shelf.id,reset:false),host:host,hostID:shot.id,library:library).project
+        let pack = dir.appendingPathComponent("TwoTakes.animuse-pack")
+        try ProjectPack.save(refreshed,audioURL:nil,to:pack)
+        try library.delete(id:actor.id)
+        let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+        XCTAssertEqual(refreshed,reopened)
+        let renderer = try XCTUnwrap(Renderer.make())
+        for (project,green) in [(host,false),(reopened,true)] {
+            renderer.prepare(project:project,streamingShotAssets:true)
+            for (t,y) in [(0.0,24),(0.5,52)] {
+                let pixels = try XCTUnwrap(renderer.renderBGRA(project:project,time:t,width:160,height:80))
+                for (x,h) in [(68,y),(118,24)] {
+                    let k = 4*(h*160+x)
+                    XCTAssertGreaterThan(pixels[k + (green ? 1:2)],245)
+                    XCTAssertLessThan(pixels[k + (green ? 2:1)],10)
+                }
+                XCTAssertEqual(pixels[4*(24*160+18)+3],0,"Hidden cached rig must not leak onto stage")
+                XCTAssertEqual(pixels[4*(52*160+118)+3],0,"The other performance cannot inherit the first one's move")
+            }
+        }
     }
 }

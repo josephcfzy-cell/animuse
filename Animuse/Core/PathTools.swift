@@ -680,7 +680,11 @@ extension VectorArt {
             guard case .move? = path.first else { throw VectorPointError.topology }
             if role == .divider {
                 guard (2...130).contains(path.count), path.dropFirst().allSatisfy({
-                    if case .line = $0 { return true }; return false
+                    switch $0 {
+                    case .line: return true
+                    case .quad, .cubic: return path.count == 2
+                    default: return false
+                    }
                 }) else { throw VectorPointError.topology }
             } else {
                 guard (4...130).contains(path.count), path.last == .close else { throw VectorPointError.topology }
@@ -717,6 +721,13 @@ extension VectorArt {
         return (a,b)
     }
 
+    static func bucketPaths(rim: [PathCommand], divider: [PathCommand]) -> [BucketRole:[PathCommand]] {
+        if let (a,b) = bucketDividerAxis(divider) {
+            return BucketSlice.solve(rim,from:a,to:b)
+        }
+        return BucketSlice.solveCurve(rim,divider:divider)
+    }
+
     /// Called *after* sampling point animation/rigging. An open, tangent or
     /// ambiguous region is empty for this pose, never frozen or flood-filled.
     /// Strip the tags in the display copy to avoid applying the operator twice.
@@ -726,10 +737,7 @@ extension VectorArt {
         guard let rim = shapes.first(where: { $0.bucketRole == .rim }),
               let divider = shapes.first(where: { $0.bucketRole == .divider })
         else { throw VectorPointError.topology }
-        let paths: [BucketRole:[PathCommand]]
-        if let (a,b) = Self.bucketDividerAxis(divider.commands) {
-            paths = BucketSlice.solve(rim.commands,from:a,to:b)
-        } else { paths = [:] }
+        let paths = Self.bucketPaths(rim:rim.commands,divider:divider.commands)
         var result = self
         for i in shapes.indices {
             guard let role = shapes[i].bucketRole else { continue }
@@ -740,10 +748,9 @@ extension VectorArt {
     }
 }
 
-/// Conservative domain: one convex Bézier control polygon OR a simple
-/// straight-sided concave polygon, and a directed straight divider crossing
-/// its perimeter twice. Split only
-/// for display, in parameter space, so cubic handles survive every frame.
+/// Straight divider through a convex Bézier rim or a simple polygon;
+/// alternatively a single monotone Bézier through a convex polygon.
+/// Split only for display, in parameter space, so cubic handles survive every frame.
 private enum BucketSlice {
     private struct Piece {
         var start: Vec2
@@ -822,6 +829,89 @@ private enum BucketSlice {
             }
         }
         return true
+    }
+
+    /// Clip the authored Bézier against each inward half-plane. Require one
+    /// unambiguous entry and exit; do not substitute the endpoint chord for a
+    /// bent stroke, including on a frame where its control points double back.
+    static func solveCurve(_ path:[PathCommand], divider:[PathCommand]) -> [BucketRole:[PathCommand]] {
+        let eps = 1e-7
+        guard divider.count == 2, case .move(let a) = divider[0],
+              case .move(let first)? = path.first, path.last == .close,
+              (4...130).contains(path.count) else { return [:] }
+        let curve = Piece(start:a,command:divider[1])
+        guard !curve.controls.isEmpty else { return [:] }
+        let controls = [a]+curve.controls+[curve.end]
+        let axis = (curve.end-a).normalized
+        guard controls.allSatisfy(VectorPointAnimation.valid),
+              zip(controls,controls.dropFirst()).allSatisfy({ ($1-$0).dot(axis) > eps })
+        else { return [:] }
+        var vertices = [first]
+        for c in path.dropFirst().dropLast() {
+            guard case .line(let p) = c else { return [:] }
+            vertices.append(p)
+        }
+        if vertices.last == first { vertices.removeLast() }
+        guard vertices.allSatisfy(VectorPointAnimation.valid), convex(vertices) else { return [:] }
+        let n = vertices.count
+        var area = 0.0
+        for i in vertices.indices {
+            area += (vertices[i]-first).perpendicular.dot(vertices[(i+1)%n]-first)
+        }
+        guard abs(area) > eps else { return [:] }
+        let winding = area > 0 ? 1.0 : -1.0
+        var entry = (t:0.0,edge:-1), exit = (t:1.0,edge:-1)
+        var normals = [Vec2]()
+        for i in vertices.indices {
+            let start = vertices[i], edge = vertices[(i+1)%n]-start
+            guard edge.length > eps else { return [:] }
+            let normal = edge.normalized.perpendicular * winding
+            normals.append(normal)
+            func distance(_ p:Vec2) -> Double { (p-start).dot(normal) }
+            let d = controls.map(distance)
+            if d.allSatisfy({ $0 >= 0 }), d.contains(where:{ $0 > eps }) { continue }
+            // Exactly one Bernstein sign change certifies a single crossing.
+            // Multiple crossings of a supporting line are out of scope even
+            // if they would happen on the extension of a short polygon edge.
+            let signs = d.filter { $0 != 0 }.map { $0 > 0 }
+            guard abs(d[0]) > eps, abs(d[d.count-1]) > eps,
+                  zip(signs,signs.dropFirst()).filter({ $0 != $1 }).count == 1 else { return [:] }
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<48 {
+                let mid = (lo+hi)/2
+                if (distance(curve.split(mid).0.end) < 0) == (d[0] < 0) { lo = mid } else { hi = mid }
+            }
+            let t = (lo+hi)/2
+            if d[0] < 0 {
+                if t > entry.t { entry = (t,i) }
+            } else if t < exit.t { exit = (t,i) }
+        }
+        guard entry.edge >= 0, exit.edge >= 0, entry.edge != exit.edge, entry.t < exit.t else { return [:] }
+        let middle = curve.split(exit.t).0.split(entry.t/exit.t).1
+        // Avoid corners, slivers and coincident planes. This also checks the
+        // roots on their finite edges instead of on infinite extensions.
+        for (p,index) in [(middle.start,entry.edge),(middle.end,exit.edge)] {
+            for i in vertices.indices {
+                let distance = (p-vertices[i]).dot(normals[i])
+                if i == index ? abs(distance) > eps : distance <= eps { return [:] }
+            }
+        }
+        let reverse:PathCommand
+        switch middle.command {
+        case .quad(let c,_): reverse = .quad(control:c,to:middle.start)
+        case .cubic(let c1,let c2,_): reverse = .cubic(c1:c2,c2:c1,to:middle.start)
+        default: return [:]
+        }
+        func loop(_ start:Vec2,_ divider:PathCommand,from:Int,to:Int) -> [PathCommand] {
+            var commands = [PathCommand.move(start),divider], i = from
+            while i != to { i = (i+1)%n; commands.append(.line(vertices[i])) }
+            commands.append(.close)
+            return commands
+        }
+        // The forward curve's left side is positive, independent of winding.
+        let forward = loop(middle.start,middle.command,from:exit.edge,to:entry.edge)
+        let backward = loop(middle.end,reverse,from:entry.edge,to:exit.edge)
+        return area > 0 ? [.positive:forward,.negative:backward] : [.positive:backward,.negative:forward]
     }
 
     static func solve(_ path:[PathCommand], from a:Vec2, to b:Vec2) -> [BucketRole:[PathCommand]] {

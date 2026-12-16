@@ -66,7 +66,8 @@ enum StudioActions {
     static func exactRigSource(_ name:String, in p:Project) -> Layer? {
         // Copied children intentionally have the same display names as the
         // original. Resolve unique top-level identity before testing rig
-        // capability; never pick an ordinal, fuzzy alias or a linked copy.
+        // capability; a selected cached actor is addressed by its file
+        // wrapper, never a nested child, ordinal, fuzzy alias or live copy.
         let target = name.trimmingCharacters(in:.whitespacesAndNewlines)
         if let id = UUID(uuidString:target) {
             guard let candidate = p.layer(id), p.mayReferenceRig(candidate) else { return nil }

@@ -210,6 +210,11 @@ enum TimelineRipple {
 
         func project(_ p: inout Project, report: inout Report) throws {
             let copiedBones = p.liveRigReadOnlyBones, copiedLayers = p.liveRigReadOnlyLayers
+            // Private offsets share the *original* source's easing at each cut;
+            // the materialized rig layers below are always rebuilt, never spliced.
+            let pointSources = Set(p.liveRigReferences.flatMap { $0.rigPointOverrideList.map(\.source) })
+            var inherited = [UUID:VectorPointAnimation]()
+            for l in p.layers where pointSources.contains(l.id) { inherited[l.id] = l.pointAnimation }
             if var sets = p.rigSets {
                 let copiedRigs = Set(p.liveRigReferences.flatMap { Array($0.rigs.values) })
                 for i in sets.indices where !copiedRigs.contains(sets[i].id) {
@@ -308,6 +313,13 @@ enum TimelineRipple {
                     if var rows = links[i].rigDrawingChannels {
                         for j in rows.indices { rows[j].keys = privateSteps(rows[j].keys,report:&report) }
                         links[i].rigDrawingChannels = rows
+                    }
+                    if var rows = links[i].rigPointOverrides {
+                        for j in rows.indices {
+                            let original = inherited[rows[j].source]
+                            try privatePoints(&rows[j],source:original,report:&report)
+                        }
+                        links[i].rigPointOverrides = rows
                     }
                 }
                 p.linkedScenes = links
@@ -577,6 +589,42 @@ private extension TimelineRipple.Splice {
         }
         if original != result { report.curves += 1 }
         return result
+    }
+
+    /// Sparse XY metadata uses the same freeze / trim seams as vector
+    /// geometry. If a seam falls inside a nonlinear source segment, retain
+    /// the adjacent original boundary too: otherwise re-interpolating across
+    /// that boundary would change an earlier or later private pose.
+    private func privatePoints(_ row:inout LinkedScene.RigPointOverride, source:VectorPointAnimation?,
+                               report:inout Report) throws {
+        guard let keys = row.keys, let first = keys.first, let last = keys.last,
+              canonical(last.time) >= cut else { return }
+        let timing = LinkedScenes.RigPointClock(source)
+        let saved = row
+        var input = keys.map { VectorPointKey(id:$0.id,time:$0.time,positions:[$0.value],easing:.linear) }
+        if let poses = source?.keys, poses.count > 1 {
+            func anchor(_ t:Double, keepingLeft:Bool) throws {
+                guard let i = poses.lastIndex(where:{ $0.time < t }), i+1 < poses.count,
+                      t < poses[i+1].time, poses[i].hold || poses[i].easing != .linear else { return }
+                let boundary = keepingLeft ? poses[i].time : poses[i+1].time
+                guard first.time < boundary, boundary < last.time,
+                      !input.contains(where:{ $0.time == boundary }) else { return }
+                let id = derived(saved.id,"anchor:\(boundary.bitPattern)",except:Set(input.map(\.id)))
+                let value = try timing.value(saved,at:boundary)
+                input.append(.init(id:id,time:boundary,positions:[value],easing:.linear))
+            }
+            if at > 0 { try anchor(delta > 0 ? cut : clock.seconds(at-1), keepingLeft:true) }
+            try anchor(right,keepingLeft:false)
+            input.sort { $0.time < $1.time }
+        }
+        let result = try curve(input,report:&report) { t, seed in
+            var k = seed
+            k.positions = [try timing.value(saved,at:t)]
+            return k
+        }
+        guard let initial = result.first?.positions.first else { throw Problem.curve }
+        row.delta = initial
+        row.keys = result.map { .init(id:$0.id,time:$0.time,value:$0.positions[0]) }
     }
 
     private func privateSteps<Value>(_ keys:[LinkedScene.RigStepKey<Value>],

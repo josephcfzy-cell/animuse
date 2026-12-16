@@ -77,6 +77,12 @@ extension StudioChatTests {
         ("rig-point-offset","角色引用节点偏移 《狐影》 原层《狐爪》 形状0 锚点1 偏移10,-4",#"""
         {"actions":[{"preset":"link_rig_point_offset","target":"狐影","switchTo":"狐爪","to":0,"value":1,"x":10,"y":-4}]}
         """#),
+        ("rig-point-key","角色引用节点键 《狐影》 原层《狐爪》 形状0 锚点1 第24帧 偏移0,0",#"""
+        {"actions":[{"preset":"link_rig_point_key","target":"狐影","switchTo":"狐爪","to":0,"value":1,"from":24,"x":0,"y":0}]}
+        """#),
+        ("rig-point-delete","角色引用节点删键 《狐影》 原层《狐爪》 形状0 锚点1 第24帧",#"""
+        {"actions":[{"preset":"link_rig_point_delete","target":"狐影","switchTo":"狐爪","to":0,"value":1,"from":24}]}
+        """#),
         ("rig-point-follow","角色引用节点恢复跟随 《狐影》 原层《狐爪》 形状0 锚点1",#"""
         {"actions":[{"preset":"link_rig_point_follow","target":"狐影","switchTo":"狐爪","to":0,"value":1}]}
         """#)
@@ -293,6 +299,28 @@ extension StudioChatTests {
                   old.rigVisibilityChannelList.count == (keyed ? 0 : 1) &&
                   link.rigVisibilityChannelList.count == (keyed ? 1 : 0),
                   "only the mapped private layer steps off at frame 24 and resumes the original")
+        case "rig-point-key","rig-point-delete":
+            let node = PointRef(shape:0,command:1,role:.anchor)
+            guard let link = p.liveRigReferences.first,
+                  let source = link.layers.keys.first(where:{ p.layer($0)?.name == "狐爪" }),
+                  let copy = link.layers[source], let art = p.layer(source)?.art,
+                  let rest = PointEditing.points(in:art).first(where:{ $0.ref == node })?.position,
+                  let row = LinkedScenes.liveRigPointOffsets(link.groupID,sourceLayer:source,in:p)
+                    .first(where:{ $0.point == node }), let keys = row.control.keys
+            else { check(false,"missing referenced anchor timeline");return }
+            let keyed = id == "rig-point-key"
+            check(keys.map(\.time) == (keyed ? [0.0,1.0] : [0.0]) &&
+                  keys.map(\.value) == (keyed ? [Vec2(10,-4),Vec2.zero] : [Vec2(10,-4)]) &&
+                  p.layer(source) == prior.layer(source) && p.layer(link.groupID) == prior.layer(link.groupID) &&
+                  p.bones == prior.bones, "key/delete retain frame-zero seed, original, wrapper and bones")
+            for frame in [0,12,24,25] {
+                let time=p.frameClock.seconds(frame)
+                let offset=Vec2(10,-4) * (keyed ? max(0,1-time) : 1)
+                let drawn=p.layer(copy)?.vectorArt(at:time,samplingPaint:false)
+                    .flatMap { PointEditing.points(in:$0).first(where:{ $0.ref == node })?.position }
+                check(drawn.map{ $0.distance(to:rest + offset) < 1e-8 } == true,
+                      "live key/delete samples the materialized vector, not just override metadata")
+            }
         case "rig-point-offset","rig-point-follow":
             let ref=PointRef(shape:0,command:1,role:.anchor)
             guard let link=p.liveRigReferences.first, let old=prior.liveRigReferences.first,

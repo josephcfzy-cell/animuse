@@ -25,7 +25,7 @@ enum VectorBucket {
         case input, overlay, seed, open, complexity, protected, profile, canvas, occupied, trim, linked
         var errorDescription: String? {
             switch self {
-            case .linked: return "联动填色需要同层无填充的凸曲线或简单直边凹轮廓，以及恰好两次穿过它的直线（可由共线线段组成）。两者均为普通描边。带节点动画时不能固定填色。"
+            case .linked: return "联动填色需要同层两条普通无填充描边：用直线贯穿凸曲线或简单多边形，或用一段单调的二次、三次曲线贯穿凸多边形。分界线须有两个明确交点；有节点动画时不能固定。"
             case .input: return "请检查颜色、坐标和时间；新增路径请选无形状键和布尔效果的本地矢量层。"
             case .overlay: return "没有可用的边界，或目标图层只读、隐藏、受骨骼变形控制。"
             case .seed: return "请点选远离边线的区域内部。"
@@ -246,12 +246,23 @@ enum VectorBucket {
             art.shapes[1-rim].bucketRole = .divider
         }
         guard let index = art.shapes.firstIndex(where:{ $0.bucketRole == .divider }),
-              let (start,end) = VectorArt.bucketDividerAxis(sample.shapes[index].commands)
-        else { throw Problem.linked }
-        let d = end-start
-        let sign = (seed-start).dot(Vec2(-d.y,d.x))
-        let role:BucketRole = sign > 0 ? .positive : .negative
-        guard sign.isFinite, d.length > 1e-7, abs(sign) > 1e-7*d.length else { throw Problem.seed }
+              let rim = art.shapes.firstIndex(where:{ $0.bucketRole == .rim }),
+              sample.shapes.count == art.shapes.count else { throw Problem.linked }
+        let divider = sample.shapes[index].commands
+        let role:BucketRole
+        if let (start,end) = VectorArt.bucketDividerAxis(divider) {
+            let d = end-start
+            let sign = (seed-start).dot(Vec2(-d.y,d.x))
+            guard sign.isFinite, d.length > 1e-7, abs(sign) > 1e-7*d.length else { throw Problem.seed }
+            role = sign > 0 ? .positive : .negative
+        } else {
+            // The seed can be across the endpoint chord while still on the
+            // curve's positive side. Hit-test the actual clipped geometry.
+            let paths = VectorArt.bucketPaths(rim:sample.shapes[rim].commands,divider:divider)
+            guard let path = paths[.positive] else { throw Problem.linked }
+            let side = VectorArt(shapes:[VectorShape(fillHex:color,commands:path)])
+            role = try hit(side,seed,rejectStroke:false) == nil ? .negative : .positive
+        }
         guard !art.shapes.contains(where:{ $0.bucketRole == role }) else { throw Problem.occupied }
         if try hit(sample.resolvingBucketRegions(),seed,rejectStroke:true) != nil { throw Problem.occupied }
         let followers = p.layers.indices.filter { p.layers[$0].pathFollow?.guide == l.id }

@@ -131,7 +131,76 @@ extension StudioChatTests {
             app.undo(); check(app.project == direct,"D15 undo movement")
             app.undo(); check(app.project == source,"D15 undo link")
         }
+        try await curvedBucket424()
         if bad == failures.count { print("PASS D15 AI: \(total-before) checks via sendChat, exact tool JSON, confirmation, movement, reopened color, freeze and undo") }
+    }
+}
+#endif
+
+#if ANIMUSE_CONTROLLER_HOST
+extension StudioChatTests {
+    @MainActor static func curvedBucket424() async throws {
+        let before = total, bad = failures.count
+        let rim = Shapes.rect(Rect(minX:20,minY:20,maxX:180,maxY:140))
+        let edge = [PathCommand.move(Vec2(88,2)),.cubic(c1:Vec2(156,52),c2:Vec2(156,102),to:Vec2(88,152))]
+        let art = VectorArt(shapes:[rim,edge].map {
+            VectorShape(fillHex:"#00000000",strokeHex:"#41628A",strokeWidth:4,commands:$0)
+        })
+        let layer = Layer(name:"线稿",kind:.vector,art:art,pivot:art.bounds.center,bounds:art.bounds)
+        var source = Project(name:"弯曲分界线")
+        source.canvasWidth = 240; source.canvasHeight = 160; source.fps = 24; source.duration = 2
+        source.layers = [layer]
+        let prompt = "联动填色 线稿 120,77 #FBAA32"
+        let action = ##"{"preset":"vector_bucket","target":"线稿","x":120,"y":77,"shape":"linked","value":0,"color":"#FBAA32"}"##
+        let encoded = "{\"request\":\"" + prompt + "\",\"actions\":[" + action + "]}"
+        var direct = source
+        try VectorBucket.apply(layerID:layer.id,seed:Vec2(120,77),gap:0,color:"#FBAA32",mode:.linked,in:&direct)
+        check(direct.layers[0].art?.shapes.first?.bucketRole == .positive,"D15 curve not chord")
+        for text in [prompt,"工具调用 "+encoded] {
+            let app = AppModel(); app.project = source
+            await app.sendChat(text)
+            guard let review = app.pendingStudioReview else { check(false,"D15 missing curve preview"); continue }
+            check(app.project == source && review.proposed == direct,"D15 curve preview has exact native geometry")
+            app.finishStudioReview(review,apply:true)
+            check(app.project == direct && app.lastStudioReceipt?.tools == ["vector_bucket"],"D15 curve commit")
+            app.undo(); check(app.project == source,"D15 curve undo")
+        }
+        let app = AppModel(); app.project = source
+        await app.sendChat("多区上色 线稿 linked 0 120,77,#FBAA32 165,77,#1769CD")
+        guard let both = app.pendingStudioReview else { check(false,"D15 missing batch preview"); return }
+        app.finishStudioReview(both,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(app.project))
+        check(try VectorBucket.sample(layerID:layer.id,seed:Vec2(120,77),time:0,in:reopened).color == "#FBAA32","D15 positive after reopen")
+        check(try VectorBucket.sample(layerID:layer.id,seed:Vec2(165,77),time:0,in:reopened).color == "#1769CD","D15 negative after reopen")
+        app.undo(); check(app.project == source,"D15 two linked halves are one undo")
+        await app.sendChat("多区上色 线稿 linked 0 120,77,#FBAA32 42,77,#1769CD")
+        check(app.pendingStudioReview == nil && app.project == source,"D15 two seeds on the same curved side reject together")
+        // Exercise the actual Agent Stage, including paginated tool discovery
+        // and its inspection of the staged local fill, without a network call.
+        var stage = AnimationAgent.Stage(project:source,goal:prompt,at:0)
+        let address:[String:Any] = ["target":"线稿","page":1,"x":120,"y":77,"time":0]
+        let observation = stage.read(try StudioToolCall(id:"before",name:"inspect_bucket",arguments:address))
+        check(observation["has_linked_fill"] as? Bool == false,"D15 Agent inspected source")
+        var page = 1
+        while !stage.discovered.contains("vector_bucket") && page <= 8 {
+            let request = try StudioToolCall(id:"contract-\(page)",name:"describe_tool",arguments:["id":"vector_bucket","page":page])
+            guard stage.read(request)["ok"] as? Bool == true else { check(false,"D15 Agent missing tool"); return }
+            page += 1
+        }
+        let call = try StudioToolCall(id:"create",name:"apply_edit",arguments:["action_json":action])
+        guard let plan = stage.prepare(call) else { check(false,"D15 Agent requested edit refused"); return }
+        let prepared = PreparedPlan(plan,project:stage.draft,at:0)
+        let accepted = stage.receive(prepared,requested:plan)
+        check(accepted["ok"] as? Bool == true && !stage.checkedAfterEdit && stage.draft == direct,"D15 Agent staged exact edit")
+        let inspect = stage.read(try StudioToolCall(id:"after",name:"inspect_bucket",arguments:address))
+        let slots = inspect["slots"] as? [[String:Any]]
+        let sample = inspect["seed"] as? [String:Any]
+        check(inspect["has_linked_fill"] as? Bool == true && slots?.first?["active"] as? Bool == true &&
+              slots?.first?["role"] as? String == "positive" && sample?["color"] as? String == "#FBAA32",
+              "D15 Agent reads exact seed and live side")
+        let finish = try StudioToolCall(id:"finish",name:"finish_task",arguments:["outcome":"complete","note":"核对联动色块"])
+        check(stage.read(finish)["ok"] as? Bool == true && stage.sealed()?.editedProject == direct,"D15 Agent sealed draft")
+        if failures.count == bad { print("PASS D15 curved divider Chat + Agent: \(total-before) checks; local, exact JSON, batch, Agent Stage, inspect_bucket") }
     }
 }
 #endif

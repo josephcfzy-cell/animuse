@@ -148,7 +148,7 @@ struct SceneReferencesView: View {
                 .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
             }
         } header: { Text("本工程 · 实时角色引用") } footer: {
-            Text("本工程自包含角色可单独定位。未覆盖的轴、画稿、蒙皮、换画及动作实时跟随；也可让单个骨骼轴或图层属性按实例打键。")
+            Text("本工程骨架组或已载入的单角色工程引用均可单独表演。未覆盖的轨道跟随来源；跨工程以已载入的保存版本为准，不会自动授权读取文件。")
         }
         .disabled(worker != nil)
     }
@@ -293,6 +293,18 @@ struct SceneReferencesView: View {
                         .font(.caption).foregroundStyle(Theme.accent)
                 }
             }
+            if link.savedRigRoot(in:vm.project) != nil {
+                Button("从已载入的骨架创建本镜表演") { localEdit(.createRig(link.groupID)) }
+                    .disabled(vm.project.liveRigReferences.count >= LinkedScene.liveRigLimit ||
+                              vm.project.linkedSceneList.count >= 32)
+                    .accessibilityIdentifier("references.savedRig." + link.id.uuidString)
+                Text("可在图层中隐藏这个素材组，不影响新建的表演。刷新后，未单独编辑的骨骼、换画与图层跟随已保存版本。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if link.hasShotPerformances(in:vm.project) {
+                    Text("要解除来源，请先在上方解除依赖它的实时角色引用，保留各自表演。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Button("跨镜布景灯光 · \(link.plateList.count) 组") { shots = link }
                 .accessibilityIdentifier("references.plates." + link.id.uuidString)
             Button("为引用组打位置键") { placing = link }
@@ -340,6 +352,7 @@ struct SceneReferencesView: View {
                 Button("重置子层和骨骼的本地覆盖", role: .destructive) { request = .refresh(link.id, reset: true) }
                     .disabled(source == nil || group == nil)
                 Button("解除关联，保留当前画面") { request = .unlink(link.id) }
+                    .disabled(link.hasShotPerformances(in:vm.project))
             }
         } header: {
             Text(group?.name ?? "引用组已移除")
@@ -643,6 +656,7 @@ private struct LiveRigPointSheet: View {
     @State private var shape:Int?
     @State private var point:PointRef?
     @State private var choices = [ArtPoint]()
+    @State private var frame = "0"
     @State private var x = "0"
     @State private var y = "0"
     @State private var problem = ""
@@ -656,9 +670,74 @@ private struct LiveRigPointSheet: View {
     }
     private var shapes:[Int] { Set(choices.map { $0.ref.shape }).sorted() }
     private var anchors:[ArtPoint] { choices.filter { $0.ref.shape == shape } }
-    private var current:Vec2? {
+    private var current:LinkedScene.RigPointOverride? {
         guard let source, let point else { return nil }
-        return LinkedScenes.liveRigPointOffset(wrapper,sourceLayer:source,point:point,in:vm.project)
+        return LinkedScenes.liveRigPointOffsets(wrapper,sourceLayer:source,in:vm.project)
+            .first { $0.point == point }?.control
+    }
+    private var lastFrame:Int { max(0,(vm.project.frameClock.count(seconds:vm.project.duration) ?? 1)-1) }
+    private var selectedFrame:Int? {
+        guard let f = Int(frame.trimmingCharacters(in:.whitespacesAndNewlines)), (0...lastFrame).contains(f)
+        else { return nil }
+        return f
+    }
+    private func nearest(_ time:Double) -> Int {
+        Int(exactly:(vm.project.frameClock.rate*time).rounded()) ?? 0
+    }
+
+    @ViewBuilder private var offsetFields:some View {
+        LabeledContent("帧号（0–\(lastFrame)）") {
+            TextField("帧号",text:$frame).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                .accessibilityIdentifier("references.liveRig.pointFrame")
+        }
+        HStack {
+            Button("使用播放头帧") { selectFrame(vm.currentTime) }
+            Spacer()
+            Button("读取此帧偏移") { readOffset() }.disabled(selectedFrame == nil)
+        }.buttonStyle(.borderless)
+        TextField("水平偏移（像素）",text:$x).keyboardType(.numbersAndPunctuation)
+            .accessibilityIdentifier("references.liveRig.pointX")
+        TextField("垂直偏移（像素）",text:$y).keyboardType(.numbersAndPunctuation)
+            .accessibilityIdentifier("references.liveRig.pointY")
+        Button("打实例锚点关键帧") { applyOffset(keyed:true) }
+            .disabled(point == nil || selectedFrame == nil)
+            .accessibilityIdentifier("references.liveRig.pointKey")
+        if current?.keys == nil {
+            Button("应用固定偏移（全片）") { applyOffset(keyed:false) }.disabled(point == nil)
+                .accessibilityIdentifier("references.liveRig.pointApply")
+        }
+        if current != nil {
+            Button("此锚点恢复跟随",role:.destructive) { confirmFollow = true }
+                .accessibilityIdentifier("references.liveRig.pointFollow")
+        }
+    }
+
+    @ViewBuilder private var keyedRows:some View {
+        if let point, let keys = current?.keys {
+            Section("本实例的锚点关键帧") {
+                ForEach(keys) { key in
+                    let f = nearest(key.time)
+                    let onGrid = abs(key.time-vm.project.frameClock.seconds(f)) <= 1e-9 && (0...lastFrame).contains(f)
+                    HStack {
+                        Button {
+                            selectFrame(key.time)
+                            vm.scrub(to:key.time)
+                        } label: {
+                            VStack(alignment:.leading) {
+                                Text(onGrid ? "第 \(f) 帧" : "\(key.time.formatted()) 秒（非当前帧格）")
+                                Text("偏移 \(key.value.x.formatted()), \(key.value.y.formatted())").font(.caption)
+                            }
+                        }.disabled(!onGrid)
+                        Spacer()
+                        Button(role:.destructive) {
+                            apply(.deleteKey(point:point,id:key.id))
+                        } label: {
+                            Image(systemName:"trash").accessibilityLabel("删除 \(key.time.formatted()) 秒的锚点键")
+                        }.accessibilityIdentifier("references.liveRig.pointDelete.\(key.id.uuidString)")
+                    }.buttonStyle(.borderless)
+                }
+            }
+        }
     }
 
     var body:some View {
@@ -677,7 +756,7 @@ private struct LiveRigPointSheet: View {
                         if shapes.isEmpty { Text("这个图层没有可唯一定位的锚点。") }
                         else {
                             Picker("形状",selection:$shape) {
-                                ForEach(shapes,id:\.self) { n in Text("形状 \(n+1)").tag(Optional(n)) }
+                                ForEach(shapes,id:\.self) { n in Text("形状 \(n)").tag(Optional(n)) }
                             }
                             Picker("来源锚点",selection:$point) {
                                 ForEach(anchors,id:\.ref) { anchor in
@@ -685,21 +764,15 @@ private struct LiveRigPointSheet: View {
                                         .tag(Optional(anchor.ref))
                                 }
                             }
-                            TextField("水平偏移（像素）",text:$x).keyboardType(.numbersAndPunctuation)
-                            TextField("垂直偏移（像素）",text:$y).keyboardType(.numbersAndPunctuation)
-                            Button("应用实例偏移") { applyOffset() }.disabled(point == nil)
-                                .accessibilityIdentifier("references.liveRig.pointApply")
-                            if current != nil {
-                                Button("此锚点恢复跟随",role:.destructive) { confirmFollow = true }
-                                    .accessibilityIdentifier("references.liveRig.pointFollow")
-                            }
+                            offsetFields
                         }
                     }
                 } header: {
                     Text(vm.project.layer(wrapper)?.name ?? "实时角色实例")
                 } footer: {
-                    Text("只移动此实例的锚点。偏移随来源点动画保留，不移动控制柄或改动原画。若原轮廓变化后无法唯一匹配，先恢复跟随，再编辑来源。")
+                    Text("只改当前实例。每个键是相对原层的像素偏移，不累加。首次在中途打键会保留第 0 帧的偏移。默认线性，来源有点动画时沿用该段缓动或停格。")
                 }
+                keyedRows
                 if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
             }
             .navigationTitle("实例锚点偏移")
@@ -708,13 +781,13 @@ private struct LiveRigPointSheet: View {
             }
             .onAppear {
                 epoch = vm.documentEpoch; revision = vm.revision
-                source = layers.first?.id; selectLayer()
+                source = layers.first?.id; selectLayer(); selectFrame(vm.currentTime)
             }
             .onChange(of:source) { _,_ in selectLayer() }
             .onChange(of:shape) { _,_ in point = anchors.first?.ref; readOffset() }
             .onChange(of:point) { _,_ in readOffset() }
             .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
-            .confirmationDialog("移除此实例选中锚点的偏移？",isPresented:$confirmFollow) {
+            .confirmationDialog("移除此实例选中锚点的偏移及所有关键帧？",isPresented:$confirmFollow) {
                 Button("恢复跟随",role:.destructive) { if let point { apply(.followSource(point:point)) } }
                 Button("取消",role:.cancel) {}
             }
@@ -723,27 +796,46 @@ private struct LiveRigPointSheet: View {
 
     private func selectLayer() {
         choices = source.flatMap { vm.project.layer($0) }.map(LinkedScenes.editableLiveRigPoints) ?? []
+        // An existing witness can still match a subdivided contour longer
+        // than the limit for acquiring *new* anchors. Keep its reset visible.
+        if let source, let art = vm.project.layer(source)?.art {
+            let owned = LinkedScenes.liveRigPointOffsets(wrapper,sourceLayer:source,in:vm.project)
+            let missing = Set(owned.map(\.point)).subtracting(choices.map(\.ref))
+            if !missing.isEmpty { choices += PointEditing.points(in:art).filter { missing.contains($0.ref) } }
+        }
         shape = shapes.first; point = anchors.first?.ref; readOffset()
     }
 
-    private func readOffset() {
-        x = String(current?.x ?? 0); y = String(current?.y ?? 0)
+    private func selectFrame(_ time:Double) {
+        frame = String(min(lastFrame,max(0,nearest(time))))
+        readOffset()
     }
 
-    private func applyOffset() {
+    private func readOffset() {
+        guard let source, let point else { x = "0"; y = "0"; return }
+        let t = vm.project.frameClock.seconds(selectedFrame ?? 0)
+        let sample = LinkedScenes.liveRigPointOffset(wrapper,sourceLayer:source,point:point,at:t,in:vm.project) ?? .zero
+        x = String(sample.x); y = String(sample.y)
+    }
+
+    private func applyOffset(keyed:Bool) {
         func number(_ s:String) -> Double? { Double(s.replacingOccurrences(of:",",with:".")) }
         guard let point, let dx = number(x), let dy = number(y) else {
             problem = "请选择锚点，并输入有效的像素偏移。"; return
         }
-        apply(.offset(point:point,delta:Vec2(dx,dy)))
+        if keyed {
+            guard let f = selectedFrame else { problem = "请输入片长内的整数帧号。"; return }
+            if apply(.key(point:point,frame:f,delta:Vec2(dx,dy))) { vm.scrub(to:vm.project.frameClock.seconds(f)) }
+        } else { apply(.offset(point:point,delta:Vec2(dx,dy))) }
     }
 
-    private func apply(_ edit:LinkedScenes.LiveRigPointEdit) {
-        guard let source, let epoch else { return }
+    @discardableResult private func apply(_ edit:LinkedScenes.LiveRigPointEdit) -> Bool {
+        guard let source, let epoch else { return false }
         do {
             try vm.editLocalReference(.rigPoint(wrapper,sourceLayer:source,edit:edit),epoch:epoch,revision:revision)
             revision = vm.revision; problem = ""; readOffset()
-        } catch { problem = error.localizedDescription }
+            return true
+        } catch { problem = error.localizedDescription; return false }
     }
 }
 

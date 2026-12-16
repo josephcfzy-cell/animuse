@@ -123,3 +123,31 @@ for f in range(25):
 assert all(a<=b for a,b in zip(centers,centers[1:])) and centers[0]==70 and centers[-1]==79,centers
 assert movie(0,74,70)==blue and movie(24,74,70)==yellow
 print(f"PASS D15: {probed:,} pixel pairs from 25 timeline frames and 25 baked SVGs; divider moved 70→79, witness pixel changed blue→amber.")
+
+# A genuinely bowed boundary, animated by changing only its two Bézier
+# handles. y(t) = 2 + 150*t by construction, so this independent oracle
+# needs neither the Swift clipping kernel nor a fitted/observed center.
+curved=get('Linked-Curve',240,160,list(range(25)))
+tested=0
+for f in range(25):
+    tree=ET.parse(root/f'Linked-Curve-{f}.svg').getroot()
+    if not any(el.get('id')=='cam' for el in tree.iter()):
+        ET.SubElement(tree,'{http://www.w3.org/2000/svg}g',{'id':'cam'})
+    render.setup(ET.tostring(tree),240,160)
+    _,buf=render.frame(json.dumps([f,{}]))
+    for y in range(24,136):
+        t=(y+0.5-2)/150
+        boundary=88+3*t*(1-t)*(68-112*f/24)
+        for x in range(24,176):
+            if abs(x+0.5-boundary)<7:
+                continue
+            expected=yellow if x+0.5<boundary else blue
+            i=4*(240*y+x)
+            b,g,r,a=buf[i:i+4]
+            assert (r,g,b,a)==curved(f,x,y)==expected,(f,x,y,boundary,(r,g,b,a),curved(f,x,y),expected)
+            tested+=1
+    for x,y in [(2,77),(200,77),(30,1),(28,155)]:
+        i=4*(240*y+x)
+        assert buf[i+3]==curved(f,x,y)[3]==0
+assert curved(0,120,77)==yellow and curved(24,120,77)==blue
+print(f"PASS D15 curved divider: {tested:,} analytic pixel pairs from 25 HTML frames and 25 independent SVGs; at y=77 the cubic moves 139→55 while the chord stays at x=88.")

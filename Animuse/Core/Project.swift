@@ -2588,7 +2588,9 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         var id = UUID()
         let source: UUID
         let address: LinkedScenes.RigPointAddress
+        /// Legacy static offset, or the value before the first animated key.
         var delta: Vec2
+        var keys: [RigStepKey<Vec2>]?
     }
     var rigPointOverrides: [RigPointOverride]?
     var rigPointOverrideList: [RigPointOverride] { rigPointOverrides ?? [] }
@@ -2601,10 +2603,10 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var ownerTag: String { "animuse:linked:" + id.uuidString }
 
     enum LiveRigFailure: LocalizedError {
-        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing, point, pointIdentity
+        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing, point, pointIdentity, pointTiming
         var errorDescription: String? {
             switch self {
-            case .source: return "请选择含已绑定画稿的顶层角色组。引用组和外部工程不能作为实时角色来源。"
+            case .source: return "请选择含已绑定画稿的顶层角色组，或仅引用一个骨架根组的已载入工程引用。不能从另一个表演实例创建引用。"
             case .conflict: return "角色包含组外或未支持的依赖，或修改会破坏实时引用。保留原画面；要独立修改请先解除引用。"
             case .limit: return "每个工程最多 8 个实时角色引用；单个角色限 128 层、128 根骨骼。"
             case .invalid: return "实时角色引用的所有权、来源或层级无效，未读取外部工程。"
@@ -2613,6 +2615,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .channelRemoved: return "这次编辑会移除含本地轨道的来源骨骼、图层或正在使用的原稿。请先让该轨恢复跟随，或解除角色引用。"
             case .drawing: return "请选择来源普通切换组的直接子图层；不能用外部工程、列表索引或引用副本。"
             case .point: return "请选择来源中可区分的普通矢量锚点。局部偏移每轴限 ±4096 像素，不支持共用节点、控制柄和混合蒙皮。"
+            case .pointTiming: return "锚点已有动画或来源缓动无法无损分割。请编辑对应帧、恢复跟随，或先切换来源分段为线性。"
             case .pointIdentity: return "来源轮廓或锚点发生无法唯一对应的变化。请先让该实例锚点恢复跟随，或解除实例，再编辑来源。"
             }
         }
@@ -2644,9 +2647,28 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         }
     }
 
+    /// A selected, already materialized file reference may feed private
+    /// performance instances. Its UI wrapper identifies the selection, but
+    /// the mapped artwork root is the only source. No paths or file reads.
+    func savedRigRoot(in p:Project) -> UUID? {
+        guard !isLiveRig, !sourceID.hasPrefix(Self.liveRigPrefix), dependencyList.isEmpty,
+              let original = sourceLayerID, let root = layers[original], !bones.isEmpty,
+              layers.count <= 128, bones.count <= 128,
+              let shelf = p.layer(groupID), shelf.parentID == nil, shelf.kind == .group,
+              shelf.childIDs == [root], shelf.tags.contains(Self.stackTag), shelf.tags.contains(ownerTag),
+              let actor = p.layer(root), actor.parentID == groupID, actor.kind == .group,
+              actor.tags.contains(ownerTag), !actor.childIDs.isEmpty else { return nil }
+        return root
+    }
+
+    func hasShotPerformances(in p:Project) -> Bool {
+        guard !isLiveRig, let original = sourceLayerID, let root = layers[original] else { return false }
+        return p.liveRigReferences.contains { $0.sourceLayerID == root }
+    }
+
     /// Cold decode and every scoped edit share a cheap structural gate.
     /// Allow source topology to change before the transaction refresh, but
-    /// never accept a source owned by an instance, malformed child mapping or
+    /// never accept a source owned by another live instance, malformed mapping or
     /// a same-document value masquerading as permission for file access.
     static func validateLiveRigMetadata(in p:Project) throws {
         let all = p.linkedSceneList
@@ -2683,9 +2705,26 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             }
         }) else { throw LiveRigFailure.conflict }
         for edge in local {
-            guard let root = edge.sourceLayerID, !owned.contains(root),
-                  let source = rows[root], source.kind == .group, source.parentID == nil,
-                  edge.sourceID == liveRigPrefix + root.uuidString,
+            guard let root = edge.sourceLayerID, let source = rows[root], source.kind == .group
+            else { throw LiveRigFailure.invalid }
+            if let parent = source.parentID {
+                // Only one file owner may supply the local source namespace.
+                // Never accept a live copy, a second file's bones, a nested
+                // sub-selection or stale IDs after a destructive replacement.
+                guard let shelf = p.fileLinkedSceneList.first(where:{ $0.groupID == parent }),
+                      shelf.savedRigRoot(in:p) == root,
+                      Set(edge.layers.keys).isSubset(of:shelf.layers.values),
+                      Set(edge.bones.keys).isSubset(of:shelf.bones.values),
+                      Set(edge.assets.keys).isSubset(of:shelf.assets.values),
+                      edge.layers.keys.allSatisfy({ rows[$0]?.tags.contains(shelf.ownerTag) == true }),
+                      edge.bones.keys.allSatisfy({ skeleton[$0]?.tags.contains(shelf.ownerTag) == true })
+                else { throw LiveRigFailure.conflict }
+            } else {
+                guard !owned.contains(root), Set(edge.layers.keys).isDisjoint(with:owned),
+                      Set(edge.bones.keys).isDisjoint(with:allCopies)
+                else { throw LiveRigFailure.invalid }
+            }
+            guard edge.sourceID == liveRigPrefix + root.uuidString,
                   edge.sourceModified == nil, edge.dependencies == nil, edge.platePairs == nil,
                   let wrapper = rows[edge.groupID], wrapper.kind == .group, wrapper.parentID == nil,
                   wrapper.tags.contains(stackTag), wrapper.tags.contains(edge.ownerTag),
@@ -2705,10 +2744,13 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
                 drawingOverrides.reduce(0,{ $0 + $1.keys.count })
             guard boneOverrides.count + layerOverrides.count + visOverrides.count + drawingOverrides.count +
                     pointOverrides.count <= rigChannelLimit,
-                  scalarKeys + steppedKeys + pointOverrides.count <= 8192,
+                  scalarKeys + steppedKeys + pointOverrides.reduce(0, { $0 + ($1.keys?.count ?? 1) }) <= 8192,
                   pointOverrides.count <= 32, pointOverrides.reduce(0, { $0 + $1.address.contour.count }) <= 4096,
                   Set(pointOverrides.map(\.id)).count == pointOverrides.count
             else { throw LiveRigFailure.channelValue }
+            for row in pointOverrides {
+                if let keys = row.keys { try validateRigSteps(keys) }
+            }
             for (id, controls) in Dictionary(grouping:pointOverrides,by:\.source) {
                 guard edge.layers[id] != nil, let original = rows[id] else { throw LiveRigFailure.channelRemoved }
                 _ = try LinkedScenes.resolveRigPointControls(controls, layer:original)
@@ -2746,8 +2788,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             // namespace. Validate both parent and child edges before walking.
             let copies = Set(edge.layers.values), copiesBones = Set(edge.bones.values)
             let copiesAssets = Set(edge.assets.values)
-            guard !copies.contains(wrapper.id), Set(edge.layers.keys).isDisjoint(with:owned),
-                  Set(edge.bones.keys).isDisjoint(with:allCopies), takenLayers.isDisjoint(with:copies),
+            guard !copies.contains(wrapper.id), takenLayers.isDisjoint(with:copies),
                   takenBones.isDisjoint(with:copiesBones), takenAssets.isDisjoint(with:copiesAssets)
             else { throw LiveRigFailure.invalid }
             takenLayers.formUnion(copies); takenBones.formUnion(copiesBones); takenAssets.formUnion(copiesAssets)

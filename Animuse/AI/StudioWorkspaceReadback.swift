@@ -128,7 +128,7 @@ enum StudioWorkspaceReadback {
 
     static let pointInspectionCommand = "检查角色引用节点"
     static let pointInspectionExample = "检查角色引用节点 《分身》 原层《围巾》 形状0 锚点1 第24帧"
-    static let pointInspectionHelp = "请发送「" + pointInspectionExample + "」。帧号可省略；偏移是图层局部坐标，不是屏幕位置。"
+    static let pointInspectionHelp = "请发送「" + pointInspectionExample + "」。帧号可省略；会区分当前采样与该帧实际偏移键。偏移是图层局部坐标，不是屏幕位置。"
 
     struct PointInspection {
         let wrapper:String, original:String
@@ -155,7 +155,10 @@ enum StudioWorkspaceReadback {
             else { return "找不到该实例中能安全识别的原始矢量锚点。请核对图层绑定、形状与命令编号；重名可在本机填 UUID。" }
             func xy(_ q:Vec2) -> String { String(format:"(%.3f, %.3f)",q.x,q.y) }
             let state = info.offset.map { "私有偏移 " + xy($0) } ?? "跟随来源（无私有偏移）"
-            return "「\(StudioDiscovery.label(info.ownerName))」 · 原层「\(StudioDiscovery.label(info.sourceName))」 · 形状 \(point.shape) 锚点命令 \(point.command) · \(state)\n" +
+            let sample = frame.map { "第 \($0) 帧" } ?? String(format:"%.6f 秒",sampled)
+            let track = info.keyCount == 0 ? (info.offset == nil ? "" : " · 静态") :
+                " · 共 \(info.keyCount) 个偏移键 · " + (info.key.map { "本帧键 " + xy($0) } ?? "本帧无键，显示采样值")
+            return "「\(StudioDiscovery.label(info.ownerName))」 · 原层「\(StudioDiscovery.label(info.sourceName))」 · 形状 \(point.shape) 锚点命令 \(point.command) · \(sample) · \(state)\(track)\n" +
                 "来源 \(xy(info.source))，实例 \(xy(info.instance))。这是变形和投影前的图层局部坐标。"
         }
     }
@@ -165,6 +168,7 @@ enum StudioWorkspaceReadback {
         let wrapperID:UUID, sourceID:UUID
         let ownerName:String, sourceName:String
         let offset:Vec2?, source:Vec2, instance:Vec2
+        let keyCount:Int, key:Vec2?
 
         init?(wrapper:String,original:String,point:PointRef,time:Double,in p:Project) {
             guard let link = StudioActions.exactLiveRig(wrapper,in:p), let owner = p.layer(link.groupID),
@@ -177,7 +181,11 @@ enum StudioWorkspaceReadback {
                   let r = PointEditing.points(in:dstArt).first(where:{ $0.ref == point })?.position
             else { return nil }
             wrapperID=link.groupID; sourceID=id; ownerName=owner.name; sourceName=original.name
-            offset=LinkedScenes.liveRigPointOffset(link.groupID,sourceLayer:id,point:point,in:p)
+            let track=LinkedScenes.liveRigPointOffsets(link.groupID,sourceLayer:id,in:p)
+                .first(where:{ $0.point == point })?.control.keys ?? []
+            keyCount=track.count
+            key=track.first(where:{ abs($0.time-time) <= 1e-9 })?.value
+            offset=LinkedScenes.liveRigPointOffset(link.groupID,sourceLayer:id,point:point,at:time,in:p)
             source=q; instance=r
         }
     }
