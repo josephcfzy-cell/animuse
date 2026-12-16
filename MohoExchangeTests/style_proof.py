@@ -107,6 +107,40 @@ def verify(work):
           f"{attachments-off} stroked + {off} non-stroked users, {press} variable-pressure paths; "
           f"{receipt['preservedJSONBytes']} other original JSON bytes identical")
 
+    # Independently reconstruct both approved copies from the source text,
+    # not a reserialized object. Neither the selected primary UUID nor any
+    # per-point channel may be changed by these operations.
+    original_nose = ("layers", 0, "layers", 6, "layers", 2)
+    nose = parsed["layers"][0]["layers"][6]["layers"][2]
+    assert nose["name"] == "nose"
+    shape = nose["mesh"]["shapes"][0]
+    assert shape["inherited_style_uuid"].lower() == UUID
+    assert shape["style"]["define_line_width"] is False
+    assert shape["style"]["line_width"] == 0.005556
+    local = original_nose + ("mesh", "shapes", 0, "style")
+    changes = {
+        ("styles", pos, "name"): '"雨墨"',
+        ("styles", pos, "line_width"): TOKEN,
+        local + ("define_line_width",): "true",
+        local + ("line_width",): "0.004167",
+    }
+    held = raw(work / "Private-Moho-Local.moho", True)
+    edits = [(*scalar_span(original, path), token) for path, token in changes.items()]
+    expected = original
+    preserved = len(original.encode())
+    for lo, hi, token in sorted(edits, reverse=True):
+        preserved -= len(original[lo:hi].encode())
+        expected = expected[:lo] + token + expected[hi:]
+    assert held == expected
+    receipt = json.loads((work / "Private-Moho-Local.json").read_text())
+    assert receipt["preservedJSONBytes"] == preserved and receipt["changedValues"] == 4
+    lo, hi = scalar_span(held, local + ("define_line_width",))
+    restored = raw(work / "Private-Moho-Restored.moho", True)
+    assert restored == held[:lo] + "false" + held[hi:]
+    assert len(list(layers(json.loads(restored)))) == len(list(layers(parsed)))
+    print(f"PASS Kusi independent width override + rename: {preserved} other JSON bytes identical; "
+          "restore changed exactly one flag, source pressure and UUID bytes unchanged")
+
 
 def pixels(work, render):
     if not os.getenv("MOHO_COURSE_FIXTURES"):
@@ -121,3 +155,20 @@ def pixels(work, render):
     assert len(target) == 6 and target == reopened
     assert all(a != b for a,b in zip(left,target))
     print("PASS Kusi 6 SVG/librsvg renders: edited/reopened identical and all differ from original")
+
+    held, preflight, returned = (
+        work / ("Private-Moho-" + label + ".html")
+        for label in ("HeldTarget", "HeldReadback", "RestoredReadback")
+    )
+
+    def picture(path):
+        return [sha256(raw).digest() for _, raw in
+                render.frames(path, render.extract(path)[1], 960, 540, 1, [0, 23, 59, 119, 179, 239])]
+
+    saved = picture(held)
+    assert len(saved) == 6 and saved == picture(preflight)
+    restored = picture(returned)
+    assert restored == picture(work / "Private-Line1-Target.html")
+    assert all(a != b for a, b in zip(saved, restored))
+    print("PASS nose pressure: six 960×540 librsvg frames held/reopened identical; "
+          "all differ from resumed, all resumed equal uniform shared-width target")

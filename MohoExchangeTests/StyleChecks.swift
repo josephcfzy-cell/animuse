@@ -38,6 +38,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
         fatalError("Missing source UUID shared width")
     }
     check(p.sharedStyles.count == 1 && w.id == styleID && w.name == "Line1" && w.mohoLineWidth == true)
+    try localWidthChecks(source:src,project:p,styleID:styleID)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -143,4 +144,120 @@ func sharedCourseWidthChecks(_ root:URL) throws {
         }
     }
     print("PASS explicit local width wins; two-style ambiguity prevents global overlay")
+}
+
+// Same document, independently selected original at every handoff. No
+// source document, derivative or provider credentials are in the fixture.
+private func localWidthChecks(source:URL,project p:Project,styleID:UUID) throws {
+    guard let nose = p.layers.first(where:{ $0.name == "nose" }),
+          let first = nose.art?.shapes.first, let originalPressure = first.ink?.stops,
+          originalPressure.count == 3 else { fatalError("Kusi nose fixture drifted") }
+    func count(_ q:Project) -> Int { StyleBook.counts(in:q)[styleID] ?? 0 }
+    func shape(_ q:Project) -> VectorShape { q.layer(nose.id)!.art!.shapes[0] }
+    var protected = p
+    try StyleBook.apply(.detach(nose.id,0,[.width]),in:&protected)
+    let only = try MohoOverlay.preview(protected,original:source)
+    check(only.receipt.changedValues == 2 && count(only.output.preview.project) == 47)
+    check(shape(only.output.preview.project).ink == first.ink)
+    let change = try StyleBook.apply(.update(styleID,StyleValues(width:6.75)),in:&protected)
+    check(change.changed == 47 && count(protected) == 47)
+    try StyleBook.apply(.rename(styleID,"雨墨"),in:&protected)
+    check(shape(protected).strokeWidth == first.strokeWidth && shape(protected).ink == first.ink)
+    let pack = work.appendingPathComponent("Private-Moho-Local.animuse-pack")
+    try ProjectPack.save(protected,audioURL:nil,to:pack)
+    let stored = try ProjectPack.load(Data(contentsOf:pack)).0
+    check(stored == protected)
+    let preview = try MohoOverlay.preview(stored,original:source)
+    check(preview.receipt.changedValues == 4 && preview.receipt.changes.count == 3)
+    check(preview.receipt.changes.contains(where:{ $0.contains("47 个继承轮廓") }))
+    let output = work.appendingPathComponent("Private-Moho-Local.moho")
+    try preview.output.bytes.write(to:output)
+    try JSONEncoder().encode(preview.receipt).write(to:work.appendingPathComponent("Private-Moho-Local.json"))
+    let read = try MohoExchange.load(output).project
+    check(read.sharedStyles.first?.name == "雨墨" && read.sharedStyles.first?.id == styleID)
+    check(count(read) == 47 && shape(read).styleLinks?.width == nil)
+    near(shape(read).strokeWidth,first.strokeWidth)
+    check(shape(read).ink == first.ink)
+    for l in p.layers {
+        for (i,a) in (l.art?.shapes ?? []).enumerated() {
+            let b = read.layer(l.id)!.art!.shapes[i]
+            let follows = a.styleLinks?.width == styleID && l.id != nose.id
+            near(b.strokeWidth,follows ? 6.75 : a.strokeWidth)
+            check(b.strokeHex == a.strokeHex && b.fillHex == a.fillHex && a.commands == b.commands)
+            check(b.styleLinks?.width == (follows ? styleID : nil))
+        }
+    }
+    var relink = read
+    try StyleBook.apply(.link(nose.id,0,styleID,[.width]),in:&relink)
+    let linked = try MohoOverlay.preview(relink,original:output)
+    check(linked.receipt.changedValues == 1 && count(linked.output.preview.project) == 48)
+    try linked.output.bytes.write(to:work.appendingPathComponent("Private-Moho-Restored.moho"))
+    let rejoined = shape(linked.output.preview.project)
+    near(rejoined.strokeWidth,6.75)
+    check(rejoined.ink?.stops.count == 3)
+    for (prior,new) in zip(originalPressure,rejoined.ink!.stops) {
+        near(prior.width/first.strokeWidth,new.width/6.75)
+        check(prior.command == new.command && prior.time == new.time && prior.hex == new.hex)
+    }
+    if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+        try saveHTML(protected,"Private-Moho-HeldTarget")
+        try saveHTML(read,"Private-Moho-HeldReadback")
+        try saveHTML(linked.output.preview.project,"Private-Moho-RestoredReadback")
+    }
+    // The opposite action order freezes the NEW width, not the stale
+    // fallback embedded in the original Moho mesh.
+    var reverse = p
+    try StyleBook.apply(.update(styleID,StyleValues(width:6.75)),in:&reverse)
+    try StyleBook.apply(.detach(nose.id,0,[.width]),in:&reverse)
+    let fixed = try MohoOverlay.preview(reverse,original:source)
+    check(fixed.receipt.changedValues == 3 && count(fixed.output.preview.project) == 47)
+    near(shape(fixed.output.preview.project).strokeWidth,6.75)
+    // Detached point pressure is still native relative data. Refuse to
+    // publish unrelated local pressure edits as if they were overrides.
+    var forged = protected
+    let n = forged.layerIndex(nose.id)!
+    forged.layers[n].art!.shapes[0].ink!.stops[0].width += 0.25
+    rejected { _ = try MohoOverlay.preview(forged,original:source) }
+    // Link to an unrelated outline without an original selector: native
+    // editing is fine, but it cannot invent or rewrite an owner on export.
+    let unowned = p.layers.first(where:{ l in
+        l.art?.shapes.contains(where:{ $0.styleLinks == nil && $0.strokeHex != nil && $0.strokeWidth > 0 }) == true
+    })
+    guard let l = unowned, let j = l.art?.shapes.firstIndex(where:{
+        $0.styleLinks == nil && $0.strokeHex != nil && $0.strokeWidth > 0
+    }) else { fatalError("Kusi missing unowned outline") }
+    var wrong = p
+    try StyleBook.apply(.link(l.id,j,styleID,[.width]),in:&wrong)
+    rejected { _ = try MohoOverlay.preview(wrong,original:source) }
+    // Even an unresolved legacy name outside the editable layers could
+    // silently acquire or lose a target on rename.
+    for name in ["LINE1","雨墨"] {
+        var raw = try MohoExchange.prepared(MohoExchange.readSource(source)).1
+        raw["opaque"] = [["inherited_style2_name":name]]
+        let unsafe = work.appendingPathComponent("Private-Ambiguous-Rename.moho")
+        try MohoExchange.archive(JSONSerialization.data(withJSONObject:raw)).write(to:unsafe)
+        var bad = try MohoExchange.load(unsafe).project
+        try StyleBook.apply(.rename(styleID,"雨墨"),in:&bad)
+        do { _ = try MohoOverlay.preview(bad,original:unsafe); fatalError("legacy name lookup changed") }
+        catch MohoOverlay.Failure.dependency {}
+    }
+    // All local overrides must not strand the source UUID. The last
+    // project-wide link can be restored after a real archive re-open.
+    var all = p
+    for layer in p.layers {
+        for (i,s) in (layer.art?.shapes ?? []).enumerated() where s.styleLinks?.width == styleID {
+            try StyleBook.apply(.detach(layer.id,i,[.width]),in:&all)
+        }
+    }
+    let allCopy = try MohoOverlay.preview(all,original:source)
+    let allFile = work.appendingPathComponent("Private-Moho-AllLocal.moho")
+    try allCopy.output.bytes.write(to:allFile)
+    var one = try MohoExchange.load(allFile).project
+    check(count(one) == 0 && one.sharedStyles.first?.id == styleID)
+    try StyleBook.apply(.update(styleID,StyleValues(width:6.75)),in:&one)
+    try StyleBook.apply(.link(nose.id,0,styleID,[.width]),in:&one)
+    let restoredOne = try MohoOverlay.preview(one,original:allFile)
+    check(restoredOne.receipt.changedValues == 2 && count(restoredOne.output.preview.project) == 1)
+    near(shape(restoredOne.output.preview.project).strokeWidth,6.75)
+    print("PASS Kusi width overrides: hold one nose + rename + edit 47, restore 48 with 3 pressures, all-local roundtrip, one-use restoration, mismatched pressure refused")
 }

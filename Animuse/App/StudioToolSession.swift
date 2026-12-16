@@ -733,7 +733,7 @@ enum AnimationAgent {
     Use inspect_bucket before and after a fill to check the local seed and live slots at the requested time. A missing solid hit can mean an empty region, protected paint or a seed on a stroke. Do not infer pixel visibility through masks or other layers.
     Use inspect_liquid after boolean operations to check the sampled local contour and radius, and inspect_geometry for source indices. An empty resolved result can be intentional; it does not establish pixel visibility or artistic success.
     Use inspect_ik before and after rig changes at the requested time. The residual is the world-pixel distance to the weighted goal; an intentionally partial FK/IK influence or an unreachable goal can produce nonzero residual. Do not confuse this with a solver failure.
-    Use inspect_bone_pose after smart-bone, parenting or rig changes; compare actual world endpoints and evaluated local rotation rather than authored rotation alone.
+    Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
@@ -985,9 +985,45 @@ enum AnimationAgent {
                     }
                 }
                 checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
-                    (checkedAfterEdit || verifiesLatestShutter(call,output:output))
+                    (checkedAfterEdit || (verifiesMatteDial(call,output:output) && verifiesLatestShutter(call,output:output)))
             }
             return output
+        }
+
+        /// A document edit may create a blur control and then key its
+        /// driver. Only this explicitly ordered literal bypasses one-tool
+        /// parsing; never widen a control request to other Smart properties.
+        private var literalMatteDial:PlanSpec? {
+            guard goal.hasPrefix("智能骨通道"), original.camera.multiplane?.enabled == true,
+                  !CompositeMaskGraph.sources(in:original.layers).isEmpty,
+                  let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                  let first = exact.actions.first, first.preset == "smart_channel",
+                  first.target == "camera", first.shape == "cameraBlur",
+                  exact.actions.dropFirst().allSatisfy({
+                      $0.preset == "smart_driver" && $0.target == first.switchTo
+                  }) else { return nil }
+            return exact
+        }
+
+        private var completeMatteDial:Bool {
+            guard let request = literalMatteDial else { return true }
+            return request.actions == plan.actions
+        }
+
+        private func verifiesMatteDial(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let first = literalMatteDial?.actions.first, let last = plan.actions.last else { return true }
+            guard call.name == "inspect_bone_pose", let bone = StudioActions.exactBone(first.switchTo,in:draft),
+                  output["id"] as? String == bone.id.uuidString,
+                  output["time"] as? Double == (last.preset == "smart_driver" ? last.from : at),
+                  let dial = output["camera_blur"] as? Object,
+                  dial["stop_degrees"] as? Double == first.rotate,
+                  dial["stop_delta"] as? Double == first.value,
+                  dial["stop_ease"] as? String == first.ease,
+                  dial["gain"] is Double else { return false }
+            if last.preset != "smart_driver" { return true }
+            guard let angle = output["local_rotation"] as? Double else { return false }
+            return dial["key_degrees"] as? Double == last.rotate &&
+                   dial["key_ease"] as? String == last.ease && abs(angle-last.rotate) <= 1e-6
         }
 
         private func verifiesLatestShutter(_ call:StudioToolCall,output:Object) -> Bool {
@@ -1173,7 +1209,7 @@ enum AnimationAgent {
                         "composite_sources":graph.order.count,"projected":graph.usesProjectedMattes,
                         "per_eye_projection":graph.usesProjectedMattes && draft.camera.multiplane?.stereo != nil,
                         "per_sample_projection":graph.usesProjectedMattes && draft.camera.exposure?.active == true,
-                        "gaussian_after_clip":graph.usesGaussianMatte,
+                        "gaussian_after_clip":graph.usesGaussianMatte && (pose.depthPlanes?.resolvedLens.aperture ?? 0) > 0,
                         "space":"matte_expression_not_pixel_coverage","items":rows]
             case "inspect_vector_pose":
                 guard Set(a.keys) == ["target","shape","page","time"],let p = page(a),
@@ -1439,6 +1475,23 @@ enum AnimationAgent {
                     if let parent, AnimationAgent.safeLabel(parent.name,keys:keys) != nil {
                         result["parent_id"] = parent.id.uuidString
                     }
+                }
+                if let lens = draft.camera.multiplane, lens.enabled, lens.photoDefocus == nil,
+                   let resolved = pose.depthPlanes?.resolvedLens,
+                   let channel = draft.camera.smartChannels?.first(where:{ $0.driver == bone.id && $0.property == .cameraBlur }) {
+                    var dial:Object = ["base":lens.aperture,"gain":resolved.aperture,
+                        "stop_count":channel.stops.count,"space":"evaluated_lens_not_pixels"]
+                    if let request = literalMatteDial?.actions.first,
+                       let stop = channel.stops.first(where:{ $0.angle == request.rotate }) {
+                        dial["stop_degrees"] = stop.angle
+                        dial["stop_delta"] = stop.delta
+                        dial["stop_ease"] = stop.easing.rawValue
+                    }
+                    if let key = bone.anim.rotation.keys.first(where:{ $0.time == time }) {
+                        dial["key_degrees"] = key.value
+                        dial["key_ease"] = key.easing.rawValue
+                    }
+                    result["camera_blur"] = dial
                 }
                 return result
             case "inspect_cage":
@@ -1758,6 +1811,7 @@ enum AnimationAgent {
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
                     guard completeRigRequest else { return error("Complete all requested live-rig edits in exact order before finishing.") }
+                    guard completeMatteDial else { return error("Finish the exact camera-blur control and every requested key before completing.") }
                     guard completeShutterRequest else { return error("Complete all requested shutter edits in exact order before finishing.") }
                     guard unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) })
                     else { return error("Read each authored face key with inspect_track at the returned layer, channel and absolute time. A later edit must not invalidate a verified key.") }
@@ -1821,7 +1875,8 @@ enum AnimationAgent {
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
                 else { return nil }
                 checked = parsed
-            } else if let literal = literalShutterRequest {
+            } else if let literal = literalMatteDial ?? literalShutterRequest {
+                if literalMatteDial != nil && !plan.actions.isEmpty && !checkedAfterEdit { return nil }
                 guard StudioBridge.allowed(literal),
                       literal.actions.starts(with:plan.actions + parsed.actions),
                       StudioToolScope(ids:literal.actions.map(\.preset),body:goal).checked(literal).actions == literal.actions
@@ -1976,6 +2031,10 @@ enum AnimationAgent {
             var receipt: Object = ["ok":true,"tool":id,"native_status":compact(prepared.report.items[0].status),
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
+            if let literal = literalMatteDial, let first = literal.actions.first {
+                receipt["verify_with_inspect_bone_pose"] = ["target":first.switchTo,
+                    "time":id == "smart_driver" ? action.from : at] as Object
+            }
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
@@ -1993,7 +2052,7 @@ enum AnimationAgent {
         }
 
         func sealed() -> PreparedPlan? {
-            guard ended, completed, completeRigRequest, completeShutterRequest, rejectedID == nil,
+            guard ended, completed, completeRigRequest, completeShutterRequest, completeMatteDial, rejectedID == nil,
                   !unresolvedRejection, checkedAfterEdit, draft != original,
                   unreadRigSteps.isEmpty, unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
                   !report.items.isEmpty, (try? ProjectFile.validate(draft)) != nil else { return nil }

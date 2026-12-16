@@ -10,9 +10,9 @@ extension MohoReader {
         return n.boolValue == expected
     }
 
-    static func primaryWidthOwner(_ raw:Obj) -> UUID? {
+    static func primaryWidthOwner(_ raw:Obj, localOverride:Bool = false) -> UUID? {
         guard styleFlag(raw["has_outline"],true), let local = raw["style"] as? Obj,
-              styleFlag(local["define_line_width"],false),
+              styleFlag(local["define_line_width"],localOverride),
               let selector = raw["inherited_style_uuid"] as? String, let id = UUID(uuidString:selector),
               raw.allSatisfy({ key,value in
                   !key.hasPrefix("inherited_style") || key == "inherited_style_uuid" || value as? String == ""

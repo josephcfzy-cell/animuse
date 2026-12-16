@@ -12,6 +12,9 @@ final class MohoReader {
     var first = 1, last = 1
     var styles = [String: Obj]()
     var widthStyles = [UUID: SharedStyle]()
+    // A locally overridden outline still points to its source style. Keep
+    // that entry selectable even when the last linked user was detached.
+    var overriddenWidths = Set<UUID>()
     var importedPaint = [String: PaintStyle]()
     var seen = Set<UUID>()
     var pathRequests = [UUID: Set<Int>]()
@@ -103,10 +106,10 @@ final class MohoReader {
         try collectGuides(layers, depth: 0)
         for layer in layers { _ = try append(layer, parent: nil, rig: [], depth: 0) }
         try restorePathLinks()
-        let linkedWidths = Set(project.layers.flatMap { ($0.art?.shapes ?? []).compactMap { $0.styleLinks?.width } })
+        let linkedWidths = overriddenWidths.union(project.layers.flatMap { ($0.art?.shapes ?? []).compactMap { $0.styleLinks?.width } })
         if !linkedWidths.isEmpty {
             project.styleLibrary = widthStyles.values.filter { linkedWidths.contains($0.id) }.sorted { $0.name < $1.name }
-            notes.insert("UUID 继承的静态描边宽度保留为共享样式及本地压力。")
+            notes.insert("UUID 描边宽度保留为共享样式，支持单独覆写线宽与恢复继承。")
         }
         guard !project.bones.isEmpty || project.layers.contains(where: { $0.art?.isEmpty == false }) else {
             throw Problem.empty

@@ -63,6 +63,10 @@ enum StudioInventory {
 
     static func camera(_ p: Project) -> [String] {
         var result = StudioCraftReadback.optics(p)
+        if let lens = p.camera.multiplane, lens.enabled, lens.photoDefocus == nil,
+           CompositeMaskGraph.hasBlurDriver(p), !CompositeMaskGraph.sources(in:p.layers).isEmpty {
+            result.append("组合成蒙版使用智能骨虚化：逐采样求值，可回到清晰。基础值 \(lens.aperture)；用「检查智能骨」核对播放头合成值。")
+        }
         if let e = p.camera.exposure {
             result.append("摄影快门 \(e.angle)° · 采样 \(e.samples) · 颗粒 \(e.grain) · 种子 \(e.seed) · 相位 \(e.phase) · \(e.profile?.title ?? "均匀") · \(e.scanTitle)")
         } else { result.append("摄影快门与颗粒已关闭。") }

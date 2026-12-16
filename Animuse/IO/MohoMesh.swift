@@ -39,6 +39,8 @@ extension MohoReader {
                                  commands: [])
         if let inheritedWidth {
             result.styleLinks = StyleLinks(width:inheritedWidth.id)
+        } else if let owner = Self.primaryWidthOwner(shape,localOverride:true), widthStyles[owner] != nil {
+            overriddenWidths.insert(owner)
         }
         if fill {
             let source = resolved("define_fill_color")

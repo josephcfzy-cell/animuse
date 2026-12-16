@@ -125,6 +125,67 @@ extension StudioChatTests {
         let retained = try MohoExchange.readSource(source)
         check(bytes == retained,"W06 original remains read-only")
         if failures.count == count { print("PASS W06 style_update chat → review → cancel/commit → undo → native pack → original scalar overlay (48 linked outlines)") }
+        // Protect one pressure-sensitive contour, update all remaining
+        // outlines and rename in a single reviewed, undoable transaction.
+        let label = "W06 local width override"
+        guard let nose = StudioActions.exactLayer("nose",in:original), let noseShape = nose.art?.shapes.first,
+              noseShape.ink?.stops.count == 3 else { check(false,label+" missing pressure fixture"); return }
+        let batch = "解除共享样式 nose 0 线宽；更新共享样式 Line1 线宽:6.75；共享样式改名 Line1 雨墨"
+        let tools = ["style_detach","style_update","style_rename"]
+        await vm.sendChat(batch)
+        guard let decline = vm.pendingStudioReview else { check(false,label+" review missing"); return }
+        check(decline.plan.actions.map(\.preset) == tools && vm.project == original && vm.lookupCount == 0,
+              label+" review has no effect")
+        vm.finishStudioReview(decline,apply:false)
+        check(!vm.history.canUndo && vm.project == original,label+" cancellation")
+        await vm.sendChat(batch)
+        guard let edit = vm.pendingStudioReview else { check(false,label+" repeated review missing"); return }
+        vm.finishStudioReview(edit,apply:true)
+        let protected = vm.project
+        check(vm.lastStudioReceipt?.tools == tools && vm.history.undoStack.count == 1
+              && vm.lookupCount == 0 && vm.exportRequests.isEmpty && vm.imported.isEmpty,
+              label+" one transaction, no model or files")
+        check(protected.sharedStyles.first?.name == "雨墨" && protected.sharedStyles.first?.id == style.id
+              && protected.sharedStyles.first?.values.width == 6.75 && StyleBook.counts(in:protected)[style.id] == 47,
+              label+" exact style + use count")
+        check(protected.layer(nose.id)?.art?.shapes.first?.ink == noseShape.ink
+              && protected.layer(nose.id)?.art?.shapes.first?.strokeWidth == noseShape.strokeWidth
+              && protected.layer(nose.id)?.art?.shapes.first?.styleLinks?.width == nil,label+" pressure protected")
+        let palette = StudioCraftReadback.palette(protected,maxLines:96)
+        check(palette.contains(where:{ $0.contains("雨墨") && $0.contains("width:6.75") && $0.contains("uses=47") })
+              && !palette.contains(where:{ $0.contains("style_link nose 0") }),label+" exact readback")
+        await vm.sendChat("撤销")
+        check(vm.project == original && !vm.history.canUndo,label+" single undo")
+        let packed = scratch.appendingPathComponent("Private-Override-Chat.animuse-pack")
+        try ProjectPack.save(protected,audioURL:nil,to:packed)
+        let unpacked = try ProjectPack.load(Data(contentsOf:packed)).0
+        check(protected == unpacked,label+" reopen pack")
+        let held = try MohoOverlay.preview(unpacked,original:source)
+        check(held.receipt.changedValues == 4 && held.output.preview.project.sharedStyles.first?.name == "雨墨"
+              && held.output.preview.project.layer(nose.id)?.art?.shapes.first?.ink == noseShape.ink,
+              label+" protected output")
+        let selected = scratch.appendingPathComponent("Private-Override-Chat.moho")
+        try held.output.bytes.write(to:selected)
+        let stored = try MohoExchange.load(selected).project
+        let restore = AppModel()
+        restore.project = stored
+        restore.plannerKind = .cloud
+        await restore.sendChat("关联共享样式 nose 0 雨墨 线宽")
+        guard let again = restore.pendingStudioReview else { check(false,label+" relink review missing"); return }
+        check(again.plan.actions.map(\.preset) == ["style_link"] && restore.project == stored,label+" relink staged")
+        restore.finishStudioReview(again,apply:true)
+        let restored = restore.project
+        check(restored.layer(nose.id)?.art?.shapes.first?.strokeWidth == 6.75 &&
+              restored.layer(nose.id)?.art?.shapes.first?.styleLinks?.width == style.id &&
+              StyleBook.counts(in:restored)[style.id] == 48 && restore.lookupCount == 0,label+" same UUID restored")
+        let returned = try MohoOverlay.preview(restored,original:selected)
+        check(returned.receipt.changedValues == 1 &&
+              returned.output.preview.project.layer(nose.id)?.art?.shapes.first?.strokeWidth == 6.75,
+              label+" only the local flag changed")
+        await restore.sendChat("撤销")
+        check(restore.project == stored && !restore.history.canUndo,label+" relink undo")
+        if failures.count == count { print("PASS W06 sendChat style_detach + update + rename → 47 linked + 1 protected → undo → pack → .moho → style_link → 48 → one flag → undo") }
+
     }
 
     /// Keep the existing exact command grammars. The model stages project

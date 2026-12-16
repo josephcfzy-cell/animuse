@@ -55,6 +55,7 @@ extension StudioChatTests {
         try await compositedMask39()
         try await sharpStereoMatte()
         try await monoGaussianMatte()
+        try await dialGaussianMatte()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1140,5 +1141,126 @@ extension StudioChatTests {
         vm.undo()
         check(vm.project == original && !vm.history.canUndo,"original sharp artwork when undoing Gaussian setup")
         if failures.count == failed { print("PASS mono Gaussian matte: \(total-start) exact checks, actual chat and Agent + serialized optics and refusal.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func dialGaussianMatte() async throws {
+        let begin = total, bad = failures.count
+        let goal = DialMatteFixture.request
+        let dir = ProcessInfo.processInfo.environment["ANIMUSE_DIAL_MATTE_CHAT"].map { URL(fileURLWithPath:$0,isDirectory:true) }
+        if let dir { try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true) }
+        for (label,pinhole) in [("parallel",false),("pinhole",true)] {
+            let master = try DialMatteFixture.base(pinhole:pinhole)
+            let vm = AppModel(); vm.project = master
+            await vm.sendChat(goal)
+            guard let no = vm.pendingStudioReview else { check(false,"missing dial draft: \(vm.notices)"); return }
+            vm.finishStudioReview(no,apply:false)
+            check(vm.project == master && !vm.history.canUndo,"cancelled projected dial leaves project untouched")
+            await vm.sendChat(goal)
+            guard let yes = vm.pendingStudioReview else { check(false,"second dial proposal missing"); return }
+            check(vm.project == master && !vm.history.canUndo && yes.proposed.layers == master.layers,
+                  "dial preview preserves mask expression and hidden sources")
+            vm.finishStudioReview(yes,apply:true)
+            let chat = vm.project
+            check(vm.lastStudioReceipt?.tools == ["smart_channel","smart_driver"] &&
+                  vm.history.undoStack.count == 1 && chat.camera.multiplane == master.camera.multiplane &&
+                  chat.layers == master.layers && vm.exportRequests.isEmpty,"one review, saved lens base unmodified, no export")
+            vm.scrub(to:0.25)
+            await vm.sendChat("检查智能骨")
+            if let handoff = vm.pendingStudioHandoff,case .inspection(let answer) = handoff.kind {
+                check(answer.contains("虚化强度=12px") && answer.contains("光斑"),"midpoint gain from live camera, not the endpoint")
+                vm.finishStudioHandoff(handoff,confirm:false)
+            } else { check(false,"missing authored/actual dial readback") }
+            vm.undo()
+            check(vm.project == master,"undo restores entire sharp stage")
+            typealias Object = [String:Any]
+            var agent = AnimationAgent.Stage(project:master,goal:goal,at:0)
+            func query(_ name:String,_ arguments:Object) throws -> Object {
+                let call = try StudioToolCall(id:"query",name:name,arguments:arguments)
+                let output = agent.read(call)
+                _ = try StudioToolSession.Exchange(call:call,output:output)
+                return output
+            }
+            let scene = ["kind":"scene","page":1] as Object
+            let finish = ["outcome":"complete","note":"已核对拨杆，并未渲染。"] as Object
+            _ = try query("inspect_project",scene)
+            for name in ["smart_channel","smart_driver"] {
+                var i = 1, count = 1, text = ""
+                while i <= count {
+                    let desc = try query("describe_tool",["id":name,"page":i])
+                    check(desc["ok"] as? Bool == true,"dial Agent reads paginated contract")
+                    text += desc["contract"] as? String ?? ""
+                    count = min(6,desc["pages"] as? Int ?? 1); i += 1
+                }
+                if name == "smart_channel" { check(text.contains("inspect_bone_pose"),"cameraBlur names verification contract") }
+            }
+            func edit(_ json:String) throws -> StudioToolCall {
+                try StudioToolCall(id:"dial",name:"apply_edit",arguments:["action_json":json])
+            }
+            let set = #"{"preset":"smart_channel","target":"camera","switchTo":"光斑","shape":"cameraBlur","rotate":60,"value":24,"ease":"linear"}"#
+            let key = #"{"preset":"smart_driver","target":"光斑","from":0.5,"rotate":60,"ease":"linear"}"#
+            let wrong = try edit(set.replacingOccurrences(of:"24",with:"23"))
+            let later = try edit(key)
+            check(agent.prepare(later) == nil && agent.prepare(wrong) == nil && agent.draft == master,
+                  "cannot substitute another gain or reorder the instructions")
+            for (step,json) in [set,key].enumerated() {
+                let call = try edit(json)
+                guard let plan = agent.prepare(call) else { check(false,"dial step \(step) rejected"); return }
+                let draft = await PreparedPlan.prepareForEditor(plan,project:agent.draft,at:0)
+                let receipt = agent.receive(draft,requested:plan)
+                _ = try StudioToolSession.Exchange(call:call,output:receipt)
+                guard let lookup = receipt["verify_with_inspect_bone_pose"] as? Object else {
+                    check(false,"missing dial verification address \(receipt)"); return
+                }
+                let time = step == 0 ? 0.0 : 0.5
+                check(lookup["target"] as? String == "光斑" && lookup["time"] as? Double == time,"exact key address")
+                _ = try query("inspect_project",scene)
+                _ = try query("inspect_bone_pose",["target":"不相关","time":time])
+                _ = try query("inspect_bone_pose",["target":"光斑","time":0.25])
+                let early = try query("finish_task",finish)
+                check(!agent.checkedAfterEdit && early["ok"] as? Bool == false && agent.sealed() == nil,
+                      "generic, wrong-bone and wrong-time checks cannot verify the optical write")
+                if step == 0 { check(agent.prepare(later) == nil,"cannot advance without optical readback") }
+                let dial = try query("inspect_bone_pose",lookup)["camera_blur"] as? Object
+                check(agent.checkedAfterEdit && dial?["base"] as? Double == 0 &&
+                      dial?["gain"] as? Double == (step == 0 ? 0 : 24) &&
+                      dial?["stop_delta"] as? Double == 24 && dial?["stop_degrees"] as? Double == 60,
+                      "dial addresses the authored stop and reports current lens gain")
+                if step == 0 {
+                    let partial = try query("finish_task",finish)
+                    check(partial["ok"] as? Bool == false && agent.sealed() == nil,"cannot finish after only setting the stop")
+                } else {
+                    check(dial?["key_degrees"] as? Double == 60 && dial?["key_ease"] as? String == "linear",
+                          "authored angle and ease, not just sampled pose")
+                }
+            }
+            for t in [0.0,0.25,0.5] {
+                let mask = try query("inspect_mask_stack",["target":"套上蒙版后模糊的红色底","time":t,"page":1])
+                check(mask["gaussian_after_clip"] as? Bool == (t > 0) && mask["per_eye_projection"] as? Bool == true,
+                      "resolved gain, not base gain or only the existence of a dial")
+            }
+            let done = try query("finish_task",finish)
+            guard done["completed"] as? Bool == true, let staged = agent.sealed()?.editedProject else {
+                check(false,"unsealed valid dial proposal"); return
+            }
+            for (route,project) in [("chat",chat),("agent",staged)] {
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(project))
+                check(reopened == project && reopened.layers == master.layers &&
+                      reopened.camera == chat.camera && reopened.bones[1] == master.bones[1],"project reopen retains original identities")
+                for frame in 0...12 {
+                    let pose = Pose(project:reopened,time:reopened.frameClock.seconds(frame))
+                    check(abs((pose.depthPlanes?.resolvedLens.aperture ?? -1)-Double(frame)*2) < 1e-7,
+                          "editable \(route) projected dial follows source frame \(frame)")
+                }
+                if let dir {
+                    let url = dir.appendingPathComponent(label+"-"+route+".animuse-pack")
+                    try ProjectPack.save(project,audioURL:nil,to:url)
+                    let decoded = try ProjectPack.load(Data(contentsOf:url)).0
+                    check(decoded == project,"delivery pack reopens without baking the gain")
+                }
+            }
+        }
+        if failures.count == bad { print("PASS \(total-begin) camera-blur dial: conversation, exact Agent trajectory and deep masks.") }
     }
 }

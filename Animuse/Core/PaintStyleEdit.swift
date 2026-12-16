@@ -316,8 +316,12 @@ enum StyleBook {
         }
         if channels.contains(.stroke), let color = v.stroke, !v.matches(shape,.stroke) { shape.strokeHex = color }
         if channels.contains(.width), let width = v.width {
-            if style.mohoLineWidth == true, links.width == style.id, width != shape.strokeWidth,
+            // Linking back to a Moho width adopts the same relative
+            // pressure convention as later changes to that shared width.
+            // Ordinary Animuse styles still use absolute pressure.
+            if style.mohoLineWidth == true, width != shape.strokeWidth,
                var ink = shape.ink, !ink.stops.isEmpty {
+                guard shape.strokeWidth > 0 else { throw StyleProblem.fields }
                 let ratio = width / shape.strokeWidth
                 for j in ink.stops.indices {
                     let next = ink.stops[j].width * ratio
