@@ -702,6 +702,13 @@ extension StudioChatTests {
         check(smoothingStage.read(try call("inspect_bone_motion_comparison",["target":"missing","first_frame":0,"count":3,"endpoint":"head"]))["ok"] as? Bool == false,
               "motion comparison rejects pre-edit inspection")
         let gatedGoal = "曲线组数值平滑 动作组 1到3秒 强度 0.5；运动验收 前腿 tail 24 8"
+        let automaticGoal = gatedGoal.replacingOccurrences(of:"强度 0.5",with:"强度 自动")
+        let automatic = AnimationAgent.MotionAcceptance.parse(automaticGoal)
+        check(automatic?.automatic == true && automatic?.editAt(0.75).hasSuffix("强度 0.75") == true,
+              "automatic smoothing candidate generates explicit strength")
+        var autoStage = AnimationAgent.Stage(project:native.project,goal:automaticGoal,at:0)
+        check(autoStage.read(try call("inspect_curve_smoothing_candidates",["group":"missing"]))["ok"] as? Bool == false &&
+              autoStage.draft == native.project,"candidate selection rejects unrelated group without mutation")
         let acceptance = AnimationAgent.MotionAcceptance.parse(gatedGoal)
         check(acceptance?.target == "前腿" && acceptance?.endpoint == "tail" &&
               acceptance?.first == 24 && acceptance?.count == 8,"explicit motion acceptance address")

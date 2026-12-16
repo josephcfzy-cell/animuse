@@ -751,6 +751,8 @@ enum AnimationAgent {
             return MotionAcceptance(edit:pieces[0],target:String(fields[0]),endpoint:String(fields[1]),first:first,count:count)
         }
         var arguments:Object { ["target":target,"endpoint":endpoint,"first_frame":first,"count":count] }
+        var automatic:Bool { edit.hasSuffix("强度 自动") }
+        func editAt(_ strength:Double) -> String { automatic ? String(edit.dropLast(2))+String(strength) : edit }
     }
     static let maximumCalls = 24
     static let maximumEdits = 8
@@ -833,6 +835,7 @@ enum AnimationAgent {
         schema("inspect_motion_path","Read at most 12 samples of an actual pre-camera stage trajectory, including first and last zero-based project frame. kind layerPivot|boneHead|boneTail|vectorPoint; shape and point must be -1 except for vectorPoint (use inspect_vector_pose first for zero-based shape/point). step is positive integer frames. Returns missing frames, sampled travel, peak interval speed and finite-difference acceleration; not pixel coverage or continuous motion proof. Layer pivot is affine, not a skinned control point.",
                ["target":["type":"string"],"kind":["type":"string","enum":["layerPivot","boneHead","boneTail","vectorPoint"]],
                 "shape":["type":"integer"],"point":["type":"integer"],"first":["type":"integer"],"last":["type":"integer"],"step":["type":"integer"]]),
+        schema("inspect_curve_smoothing_candidates","Only for explicit 曲线组数值平滑 GROUP FROM到TO秒 强度 自动；运动验收 BONE head|tail FIRST COUNT. Before editing, try four native private candidates and choose the improved candidate with lowest peak acceleration, then speed, then strength. Use selected_strength in curve_transform. No document changes.",["group":["type":"string"]]),
         schema("inspect_curve_smoothing","Verify the exact explicit curve value smoothing edit against the original project by native deterministic replay. Call after the edit, with its exact group name. Authored data verification, not visual or world motion approval.",["group":["type":"string"]]),
         schema("inspect_curve_value","Compare one keyed channel's authored value and read-only sampled evaluation at absolute clip time. channel syntax layer:NAME:x, bone:NAME:rotation or camera:zoom. Scope distinguishes resolved bone and layer local inputs, actual camera/switch evaluation, and action-mixed optical tracks. Layer values are before parent, binding, path and visibility; not pixels.",
                ["channel":["type":"string"],"time":["type":"number"]]),
@@ -948,6 +951,7 @@ enum AnimationAgent {
     For exact IK锁地修正, first inspect_planted_contact with the literal tip, boneTail, frame range and tolerance; an outside_tolerance result with no missing frames is required. Apply only ik_plant_repair and inspect the exact same address again with within_tolerance before finishing.
     For a declared planted foot/hand interval use inspect_planted_contact at the exact named bone endpoint, inclusive frame range and user tolerance. Never guess a planted interval from speed alone. Missing samples are incomplete, not a pass; outside_tolerance identifies measured drift, not a rendered contact defect. Read the same parameters after any approved edit.
     Use inspect_motion_path for frame-indexed pre-camera trajectories of bone heads/tails, layer affine pivots and stable vector control points. Inspect the same address before and after motion edits. Peak speed and acceleration are sampled measurements, not an automatic quality verdict; missing samples break intervals. Use consecutive frames to investigate suspected discontinuities. Do not infer pixels or contact from a pivot.
+    For explicit automatic curve smoothing (强度 自动 with 运动验收), first call inspect_curve_smoothing_candidates on the exact group, then use its selected_strength in the described curve_transform smoothValues action. If no improved candidate exists, finish blocked. Recheck both exact smoothing and motion acceptance after editing.
     Use inspect_curve_value for authored versus evaluated curve comparisons. Read the returned scope; do not equate action-mixed local values with world transforms or pixels. Use inspect_layer_pose and inspect_bone_pose for world geometry.
     Use inspect_bone_pose after smart-bone, parenting or rig changes. For a cameraBlur dial and its keys, verify every write with the exact verify_with_inspect_bone_pose target and time from the receipt before proceeding.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
@@ -1065,6 +1069,7 @@ enum AnimationAgent {
         private(set) var draft:Project
         private(set) var plan = PlanSpec()
         private(set) var report = ApplyReport()
+        private var automaticSmoothingBody:String?
         private struct RigStepCheck: Hashable {
             let instance: UUID
             let source: UUID
@@ -1331,7 +1336,7 @@ enum AnimationAgent {
         private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") || goal.hasPrefix("曲线组数值平滑") }
         private var literalCurveSnap:PlanSpec? {
             guard claimsCurveSnap, (!claimsMotionAcceptance || motionAcceptance != nil),
-                  let exact = StudioPhrases.plan(motionAcceptance?.edit ?? goal),!exact.clearFirst,
+                  let body = curveEditBody, let exact = StudioPhrases.plan(body),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.transform.rawValue,
                   let shape = exact.actions.first?.shape, ["snapFrames","smoothValues"].contains(shape) else { return nil }
             return exact
@@ -1340,6 +1345,10 @@ enum AnimationAgent {
         private var claimsCurveSmoothing:Bool { goal.hasPrefix("曲线组数值平滑") }
         private var claimsMotionAcceptance:Bool { claimsCurveSmoothing && goal.contains("；运动验收") }
         private var motionAcceptance:AnimationAgent.MotionAcceptance? { AnimationAgent.MotionAcceptance.parse(goal) }
+        private var curveEditBody:String? {
+            if let request = motionAcceptance { return request.automatic ? automaticSmoothingBody : request.edit }
+            return goal
+        }
 
         private var literalVisibility:PlanSpec? {
             guard goal.hasPrefix("时间块 "), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
@@ -3141,6 +3150,56 @@ enum AnimationAgent {
                 output["peak_acceleration_px_s2"] = report.peakAcceleration
                 output["peak_acceleration_end_frame"] = report.peakAccelerationFrame
                 return output
+            case "inspect_curve_smoothing_candidates":
+                guard Set(a.keys) == ["group"], let group = a["group"] as? String,
+                      AnimationAgent.safeLabel(group,keys:keys) != nil, plan.actions.isEmpty,
+                      let request = motionAcceptance, request.automatic,
+                      AnimationAgent.safeLabel(request.target,keys:keys) != nil,
+                      let bone = StudioActions.exactBone(request.target,in:original),
+                      AnimationAgent.safeLabel(bone.name,keys:keys) != nil,
+                      let total = original.frameClock.count(seconds:original.duration),
+                      request.first <= total-request.count,
+                      let template = StudioPhrases.plan(request.editAt(0.25)), !template.clearFirst,
+                      template.actions.count == 1, let action = template.actions.first,
+                      action.preset == StudioDynamics.transform.rawValue, action.shape == "smoothValues",
+                      action.target == group else { return error("Specify the exact automatic smoothing request and existing motion window.") }
+                let clock = original.frameClock
+                func metrics(_ project:Project) -> Object? {
+                    let points:[[Double]?] = (request.first..<(request.first+request.count)).map { frame in
+                        let time = clock.seconds(frame), pose = Pose(project:project,time:time)
+                        guard !pose.inactiveBoneIDs.contains(bone.id), pose.boneWorld[bone.id] != nil else { return nil }
+                        let evaluated = project.evaluatingActions(at:time).bone(bone.id) ?? bone
+                        let point = request.endpoint == "head" ? pose.boneHead(evaluated) : pose.boneTail(evaluated)
+                        return [point.x,point.y]
+                    }
+                    return AnimationAgent.motionMetrics(points,rate:clock.rate,firstFrame:request.first)
+                }
+                guard let baseline = metrics(original) else { return error("Original motion is not finite.") }
+                var rows = [Object](), best:(strength:Double,acceleration:Double,speed:Double)?
+                for strength in [0.25,0.5,0.75,1.0] {
+                    var candidate = original
+                    guard (try? CurveStudio.smoothGroup(group,from:action.from,to:action.to,strength:strength,in:&candidate)) != nil,
+                          let after = metrics(candidate) else {
+                        rows.append(["strength":strength,"status":"unavailable"]); continue
+                    }
+                    let comparison = AnimationAgent.compareMotion(baseline,after,count:request.count)
+                    let status = comparison["status"] as? String ?? "insufficient_evidence"
+                    var row:Object = ["strength":strength,"status":status]
+                    row["max_speed"] = after["max_speed"]; row["max_acceleration"] = after["max_acceleration"]
+                    rows.append(row)
+                    if status == "improved", let acceleration = after["max_acceleration"] as? Double,
+                       let speed = after["max_speed"] as? Double {
+                        if best == nil || acceleration < best!.acceleration ||
+                           (acceleration == best!.acceleration && speed < best!.speed) {
+                            best = (strength,acceleration,speed)
+                        }
+                    }
+                }
+                automaticSmoothingBody = best.map { request.editAt($0.strength) }
+                var receipt:Object = ["ok":true,"candidates":rows,"status":best == nil ? "no_improved_candidate" : "candidate_selected",
+                                      "pixel_verified":false,"document_changed":false]
+                receipt["selected_strength"] = best?.strength
+                return receipt
             case "inspect_curve_smoothing":
                 guard Set(a.keys) == ["group"], let group = a["group"] as? String,
                       AnimationAgent.safeLabel(group,keys:keys) != nil,
@@ -4159,7 +4218,7 @@ enum AnimationAgent {
             } else if claimsCurveSnap || ["snapFrames","smoothValues"].contains(parsed.actions[0].shape) {
                 guard plan.actions.isEmpty,let exact = literalCurveSnap,exact.actions == parsed.actions,
                       !["不要","禁止","无需","do not","don't"].contains(where:goal.lowercased().contains),
-                      StudioToolScope(ids:[id],body:motionAcceptance?.edit ?? goal).checked(exact).actions == exact.actions
+                      let body = curveEditBody, StudioToolScope(ids:[id],body:body).checked(exact).actions == exact.actions
                 else { return nil }
                 checked = parsed
             } else if claimsRigidBoundary {
