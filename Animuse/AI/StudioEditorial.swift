@@ -272,10 +272,10 @@ enum StudioEditorial: String, CaseIterable, StudioOperation {
 struct StudioShotFraming: StudioOperation {
     static let id = "shot_reframe"
     static let example = "把第2镜改成缓慢推近12%"
-    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」或「单镜构图 第2镜 移到中心1080,510 倍率1.4」。使用从 1 起连续编号、已有硬切保护的平面镜头。"
+    static let help = "请单独说「把第2镜改成缓慢推近12%」「把第2镜改成缓慢拉远」「把第2镜改成定镜」「单镜构图 第2镜 移到中心1080,510 倍率1.4」「单镜构图 第2镜 固定中心960,540 倍率1.2」或「单镜构图 第2镜 起点中心960,540 倍率1.2 终点中心1080,510 倍率1.4」。使用已有硬切保护的编号平面镜头。"
     let rawValue = Self.id
     let title = "单镜构图"
-    let spec = "Standalone only. target camera. from=ONE-based director shot, NOT time. 把第2镜改成缓慢推近12%: shape push, value=12, closing zoom relative to first. 缓慢拉远: pull, tight opening relative to last. Percent is 1..80 integer, default 12. 定镜: hold, value=0. 单镜构图 第2镜 移到中心1080,510 倍率1.4: shape move, x,y endpoint px, value end zoom 1..6. Inspect with inspect_shot_camera before and after. Only existing protected flat shots. Replace this shot's camera curves, never regenerate artwork, sound or a file."
+    let spec = "Standalone target=camera, from=1-based protected flat shot. 推近/拉远: shape=push/pull, value=1..80 integer %, default 12. 定镜: hold,value=0. 单镜构图 第2镜 移到中心400,205 倍率1.5: move,x/y/value=end. 固定中心: compose,x/y/value=both ends. 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5: path,moveX/moveY/size=start,x/y/value=end. Coordinates absolute px, zoom 1..6. Inspect exact shot before/after; preserve other shots, artwork and sound."
     let requiredNumbers:[ActionSpec.CodingKeys] = [.from,.value]
     func timed(_ mode:String) -> Bool { false }
     func requiresExactRequest(_ a:ActionSpec) -> Bool { true }
@@ -303,9 +303,15 @@ struct StudioShotFraming: StudioOperation {
                 a.shape = m[2].hasSuffix("推近") ? "push" : "pull"
                 a.value = Double(m[3]) ?? 12
             }
-        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+移到中心\s*"# + n + #"\s*[,，]\s*"# + n + #"\s+倍率\s*"# + n,s),
-                  let index = Double(m[1]), let x = Double(m[2]), let y = Double(m[3]), let z = Double(m[4]) {
-            a.shape = "move"; a.from = index; a.x = x; a.y = y; a.value = z
+        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+(移到中心|固定中心)\s*"# + n + #"\s*[,，]\s*"# + n + #"\s+倍率\s*"# + n,s),
+                  let index = Double(m[1]), let x = Double(m[3]), let y = Double(m[4]), let z = Double(m[5]) {
+            a.shape = m[2] == "固定中心" ? "compose" : "move"
+            a.from = index; a.x = x; a.y = y; a.value = z
+        } else if let m = StudioPhrases.match(#"单镜构图\s+"# + shot + #"\s+起点中心\s*"# + n + #"\s*[,，]\s*"# + n + #"\s+倍率\s*"# + n + #"\s+终点中心\s*"# + n + #"\s*[,，]\s*"# + n + #"\s+倍率\s*"# + n,s),
+                  let index = Double(m[1]), let sx = Double(m[2]), let sy = Double(m[3]), let sz = Double(m[4]),
+                  let ex = Double(m[5]), let ey = Double(m[6]), let ez = Double(m[7]) {
+            a.shape = "path"; a.from = index
+            a.moveX = sx; a.moveY = sy; a.size = sz; a.x = ex; a.y = ey; a.value = ez
         } else { return nil }
         return Self().valid(a) ? a : nil
     }
@@ -317,9 +323,13 @@ struct StudioShotFraming: StudioOperation {
         case "push","pull":
             guard StudioSuite.integer(a.value,1...80) else { return false }
             c.value = a.value
-        case "move":
+        case "move","compose","path":
             guard (1...6).contains(a.value), (0...8192).contains(a.x), (0...8192).contains(a.y) else { return false }
             c.x = a.x; c.y = a.y; c.value = a.value
+            if a.shape == "path" {
+                guard (1...6).contains(a.size), (0...8192).contains(a.moveX), (0...8192).contains(a.moveY) else { return false }
+                c.moveX = a.moveX; c.moveY = a.moveY; c.size = a.size
+            }
         case "hold": break
         default: return false
         }
@@ -400,6 +410,8 @@ struct StudioShotFraming: StudioOperation {
             case "push": finish = start; finish[2] *= 1+a.value/100
             case "pull": start = finish; start[2] *= 1+a.value/100
             case "move": finish = [a.x,a.y,a.value]
+            case "compose": start = [a.x,a.y,a.value]; finish = start
+            case "path": start = [a.moveX,a.moveY,a.size]; finish = [a.x,a.y,a.value]
             default: finish = start
             }
             // 1/z is convex. One common monotone progress curve for all

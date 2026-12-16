@@ -1460,6 +1460,63 @@ extension StudioChatTests {
                 check(q?.camera.x.value(at:47/24) == 400 && q?.camera.y.value(at:47/24) == 205,"numbered shot: authored end centre")
             }
         }
+        // Both endpoints can be authored explicitly, or one new composition
+        // can be held across the entire protected shot.
+        let modes = [
+            ("单镜构图 第2镜 固定中心400,205 倍率1.5",
+             #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"compose","x":400,"y":205,"value":1.5}"#,
+             [400.0,205,1.5],[400.0,205,1.5]),
+            ("单镜构图 第2镜 起点中心320,180 倍率1.2 终点中心400,205 倍率1.5",
+             #"{"preset":"shot_reframe","target":"camera","from":2,"shape":"path","moveX":320,"moveY":180,"size":1.2,"x":400,"y":205,"value":1.5}"#,
+             [320.0,180,1.2],[400.0,205,1.5])
+        ]
+        for (input,actionJSON,opening,closing) in modes {
+            let local = try await builtin(input,p)
+            let scoped = try StudioBridge.scopedPlan("{\"actions\":["+actionJSON+"]}")
+            check(local.actions == scoped.actions && StudioActions.checkedModelPlan(scoped,prompt:input).actions == scoped.actions,
+                  "numbered shot: new mode exact local and model contract")
+            guard let q = PreparedPlan(local,project:p,at:0).editedProject else {
+                check(false,"numbered shot: new mode failed native edit");continue
+            }
+            var expected = p; expected.camera = q.camera
+            check(expected == q && q.camera.x.keys.map(\.id) == p.camera.x.keys.map(\.id),
+                  "numbered shot: explicit framing preserves project and key identities")
+            for i in 0..<288 {
+                let t = p.frameClock.seconds(i)/4
+                let now = Pose(project:q,time:t).camera
+                if (96..<192).contains(i) {
+                    let u = min(1,Double(i-96)/92)
+                    let e = 6*pow(u,5)-15*pow(u,4)+10*pow(u,3)
+                    let v = zip(opening,closing).map { $0.0+($0.1-$0.0)*e }
+                    check(abs(now.center.x-v[0])<1e-8 && abs(now.center.y-v[1])<1e-8 && abs(now.zoom-v[2])<1e-8,
+                          "numbered shot: explicit endpoints at subframe \(i)")
+                } else {
+                    let old = Pose(project:p,time:t).camera
+                    check(now.center == old.center && now.zoom == old.zoom,"numbered shot: adjacent shot unchanged")
+                }
+            }
+            let changed = actionJSON.replacingOccurrences(of:"\"x\":400",with:"\"x\":401")
+            let wrong = try StudioBridge.scopedPlan("{\"actions\":["+changed+"]}")
+            check(StudioActions.checkedModelPlan(wrong,prompt:input).actions.isEmpty,
+                  "numbered shot: Agent cannot substitute explicit center")
+            var stage = AnimationAgent.Stage(project:p,goal:input,at:0)
+            func call(_ name:String,_ args:[String:Any]) throws -> StudioToolCall {
+                try .init(id:"shot-mode",name:name,arguments:args)
+            }
+            let d = stage.read(try call("describe_tool",["id":id,"page":1]))
+            let pages = d["pages"] as? Int ?? 1
+            if pages > 1 { for page in 2...pages { _ = stage.read(try call("describe_tool",["id":id,"page":page])) } }
+            let apply = try call("apply_edit",["action_json":actionJSON])
+            check(stage.prepare(apply) == nil,"numbered shot: new mode requires before read")
+            let read = try call("inspect_shot_camera",["shot":2])
+            _ = stage.read(read)
+            check(stage.prepare(apply)?.actions == scoped.actions,"numbered shot: Agent can stage exact new mode")
+        }
+        let missing = modes[1].1.replacingOccurrences(of:",\"size\":1.2",with:"")
+        check((try? StudioBridge.scopedPlan("{\"actions\":["+missing+"]}")) == nil,
+              "numbered shot: missing initial zoom cannot default")
+        let invalidPath = try await builtin("单镜构图 第2镜 起点中心1,1 倍率2 终点中心400,205 倍率1.5",p)
+        check(PreparedPlan(invalidPath,project:p,at:0).editedProject == nil,"numbered shot: invalid opening composition rejected")
         let crop = try await builtin("单镜构图 第2镜 移到中心1,1 倍率2",p)
         check(PreparedPlan(crop,project:p,at:0).editedProject == nil,"numbered shot: no out-of-canvas move")
         let corrupt:[(inout Project)->Void] = [
