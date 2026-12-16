@@ -717,6 +717,36 @@ extension StudioChatTests {
         }
         check(StudioDirectory.numericReview("output.exr",request:"导出 EXR ACEScg PIZ 范围23到0帧") == nil,
               "invalid range stays rejected")
+        for (id,request) in [
+            ("output.jpg","导出 JPEG 质量85 序列 0 到 1 帧 75%"),
+            ("output.bmp","导出透明 BMP 32位 序列 0 到 1 帧"),
+            ("output.tga","导出透明 TGA RLE 序列 0 到 1 帧"),
+            ("output.tiff","导出透明 TIFF PackBits 序列 0 到 1 帧"),
+            ("output.png","导出当前帧透明 PNG"),
+            ("output.exr","导出 EXR 线性Rec.709 ZIPS 范围0到1帧")
+        ] {
+            check(StudioDirectory.numericReview(id,request:request) != nil,"native delivery recipe "+id)
+            var project = Project(name:"Preflight")
+            project.canvasWidth = 320; project.canvasHeight = 180; project.fps = 24; project.duration = 2
+            var probe = AnimationAgent.Stage(project:project,goal:request,at:0)
+            let preflight = try call("preflight_delivery",["id":id,"request":request])
+            check(probe.read(preflight)["ok"] as? Bool == false,"preflight requires discovery")
+            _ = probe.read(try call("find_capabilities",["query":id,"page":1]))
+            let reply = probe.read(preflight)
+            _ = try StudioToolSession.Exchange(call:preflight,output:reply)
+            let settings = reply["settings"] as? [String:Any]
+            check(reply["ok"] as? Bool == true && reply["rendered"] as? Bool == false &&
+                  settings?["frames"] as? Int == (id == "output.png" ? 1 : 2) &&
+                  probe.nativeReview == nil && !probe.ended && probe.draft == project,
+                  "native export preflight only "+id)
+            let bad = try call("preflight_delivery",["id":id,"request":request+" /private"])
+            check(probe.read(bad)["ok"] as? Bool == false,"delivery preflight refuses paths")
+        }
+        var invalidDelivery = AnimationAgent.Stage(project:Project(),goal:"导出 TIFF",at:0)
+        _ = invalidDelivery.read(try call("find_capabilities",["query":"output.tiff","page":1]))
+        let invalidSpan = try call("preflight_delivery",["id":"output.tiff","request":"导出 TIFF 序列 0 到 999999 帧"])
+        check(invalidDelivery.read(invalidSpan)["ok"] as? Bool == false && !invalidDelivery.ended,
+              "native preflight rejects out of range TIFF")
         var rig = Project(name:"Agent pose readback")
         var controller = Bone(name:"Dial",head:Vec2(20,20))
         let follower = Bone(name:"Follower",head:Vec2(100,80))

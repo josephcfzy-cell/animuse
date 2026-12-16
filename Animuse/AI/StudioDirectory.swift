@@ -190,6 +190,7 @@ enum StudioDirectory {
         "media.videoPitch":"保调音画重剪 # 源#到#帧 放到#帧 倒放#%",
         "output.png":"导出 PNG 序列","output.exr":"导出 EXR 序列","output.psd":"导出 PSD",
         "output.jpg":"导出当前帧 JPEG 质量#",
+        "output.bmp":"导出当前帧 BMP","output.tga":"导出当前帧 TGA",
         "output.tiff":"导出透明 TIFF 16位 PackBits 序列 # 到 # 帧",
         "output.svg":"导出 SVG 序列 # 到 # 帧",
         "output.batch":"生成批渲染清单 #到#帧 有声"
@@ -210,12 +211,32 @@ enum StudioDirectory {
         case "desk.guide_power": return [recipe,"描摹参考 关闭"]
         case "desk.guide_reset": return [recipe,"复位描摹 将来"]
         case "output.png":
-            return [recipe,"导出 PNG 范围#到#帧","导出 PNG P3 16位 范围#到#帧",
+            return [recipe,"导出当前帧透明 PNG","导出 PNG 不嵌入配置 范围#到#帧",
+                    "导出 PNG 范围#到#帧","导出 PNG P3 16位 范围#到#帧",
                     "导出 PNG sRGB 16位 范围#到#帧","导出所有图层组合 PNG P3 16位 范围#到#帧"]
         case "output.exr":
             return [recipe,"导出 EXR 范围#到#帧","导出 EXR ACEScg PIZ 范围#到#帧",
                     "导出 EXR ACEScg float32 ZIP 范围#到#帧","导出 EXR Rec.2020 PXR24 范围#到#帧",
-                    "导出 EXR P3 B44 范围#到#帧","导出所有图层组合 EXR ACEScg float32 ZIP 范围#到#帧"]
+                    "导出 EXR P3 B44 范围#到#帧","导出 EXR 线性Rec.709 ZIPS 范围#到#帧",
+                    "导出 EXR 非线性sRGB 无压缩 范围#到#帧",
+                    "导出 EXR ACEScg float32 浮点底片 ZIP 范围#到#帧",
+                    "导出所有图层组合 EXR ACEScg float32 ZIP 范围#到#帧"]
+        case "output.jpg":
+            return [recipe,"导出第#帧 JPEG 质量#","导出 JPEG 质量# 序列 # 到 # 帧",
+                    "导出 JPEG 质量# 序列 # 到 # 帧 50%","导出 JPEG 质量# 序列 # 到 # 帧 75%"]
+        case "output.bmp":
+            return [recipe,"导出第#帧 BMP","导出透明 BMP 32位","导出透明 BMP 32位 序列 # 到 # 帧",
+                    "导出 BMP 序列 # 到 # 帧"]
+        case "output.tga":
+            return [recipe,"导出第#帧 TGA","导出透明 TGA RLE","导出透明 TGA RLE 序列 # 到 # 帧",
+                    "导出 TGA 序列 # 到 # 帧"]
+        case "output.tiff":
+            return [recipe,"导出当前帧 TIFF","导出第#帧 TIFF 16位","导出 TIFF 序列 # 到 # 帧",
+                    "导出透明 TIFF PackBits 序列 # 到 # 帧","导出透明 TIFF 16位 序列 # 到 # 帧",
+                    "导出所有图层组合 透明 TIFF 16位 PackBits 序列 # 到 # 帧"]
+        case "output.svg":
+            return [recipe,"导出当前帧 SVG","导出第#帧 SVG","导出透视 SVG 序列 # 到 # 帧",
+                    "导出所有图层组合 SVG 序列 # 到 # 帧"]
         case "output.psd":
             return [recipe,"导出第#帧 PSD","导出 PSD 序列",
                     "导出 PSD 序列 #到#帧 16位","导出 PSD 序列 #到#帧"]
@@ -241,6 +262,16 @@ enum StudioDirectory {
         }
         guard matches, let parsed = handoff(request), parsed.id == id else { return nil }
         return parsed.plan.actions.first
+    }
+
+    /// Reuse the finite directory and the local parser for a path-free export
+    /// preflight. This does not select a destination or create a handoff.
+    static func deliveryPreflightAction(_ id:String,request:String) -> ActionSpec? {
+        guard id.hasPrefix("output."),request.utf8.count <= 240 else { return nil }
+        if let action = numericReview(id,request:request) { return action }
+        guard let action = reviewable[id],let parsed = handoff(request),
+              parsed.id == id,parsed.plan.actions.first == action else { return nil }
+        return action
     }
 
     static func handoff(_ prompt:String) -> (id:String,plan:PlanSpec)? {
