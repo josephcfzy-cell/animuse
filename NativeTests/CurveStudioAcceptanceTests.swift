@@ -615,6 +615,12 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,maxCrossing:6,
             maxVelocityDelta:100,maxShift:1,in:&p))
         XCTAssertEqual(p,original)
+        var spike = original
+        spike.bones[0].anim.x.keys.insert(Keyframe(time:4.5/24,value:100,easing:.linear),at:5)
+        let spikeOriginal = spike
+        XCTAssertThrowsError(try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,maxCrossing:6,
+            maxVelocityDelta:100,maxShift:24,in:&spike))
+        XCTAssertEqual(spike,spikeOriginal)
         _ = try CurveStudio.repairTransition(root:root.id,first:1,last:8,cut:5,maxCrossing:6,
             maxVelocityDelta:100,maxShift:24,in:&p)
         for f in 2...8 {

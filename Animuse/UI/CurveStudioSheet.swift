@@ -349,7 +349,10 @@ struct CurveStudioSheet: View {
                             guard let frame = Int(exactly:(time*p.frameRate).rounded()),
                                   abs(p.frameClock.seconds(frame)-time) <= 1e-8
                             else { throw CurveStudio.Problem.range }
-                            let report = try CurveStudio.inspectTransition(target,frame:frame,
+                            let endpoint:CurveStudio.MotionTarget
+                            if case .bone(let id,_) = active,p.bone(id)?.parentID == nil { endpoint = .boneHead(id) }
+                            else { endpoint = target }
+                            let report = try CurveStudio.inspectTransition(endpoint,frame:frame,
                                 maxCrossing:try number(transitionCrossing),maxVelocityDelta:try number(transitionVelocityDelta),in:p)
                             func fmt(_ value:Double?) -> String { value.map { String(format:"%.3f",$0) } ?? "不可用" }
                             let status = report.status == "within_tolerance" ? "容差内" : report.status == "incomplete" ? "样本不完整" : "超出容差"
@@ -358,7 +361,7 @@ struct CurveStudioSheet: View {
                                 +"\n入段速度变化 "+fmt(report.incomingDelta)+" px/s"
                                 +"\n出段速度变化 "+fmt(report.outgoingDelta)+" px/s"
                                 +"\n缺失帧："+report.missing.map(String.init).joined(separator:",")
-                                +"\n仅为所选骨尾/图层轴心的离散几何检查，不验证最终像素。"
+                                +"\n仅为所选根骨骨头、其他骨尾或图层轴心的离散几何检查，不验证最终像素。"
                         }
                     }.buttonStyle(.bordered).accessibilityIdentifier("curves.transitionCheck")
                     if case .bone(let root,_) = active,p.bone(root)?.parentID == nil {

@@ -1565,6 +1565,15 @@ enum CurveStudio {
         var draft = p
         draft.bones[index].anim.x = try rewrite(bone.anim.x,axis:\.x)
         draft.bones[index].anim.y = try rewrite(bone.anim.y,axis:\.y)
+        // The norm of a linear difference is convex on each interval.
+        // Check the union of old/new XY knots, not only integer frames:
+        // a narrow authored subframe spike must not evade the shift cap.
+        let newX = draft.bones[index].anim.x,newY = draft.bones[index].anim.y
+        let knots = Set([bone.anim.x,bone.anim.y,newX,newY].flatMap { $0.keys.map(\.time) })
+        for t in knots where (times[0]...times[span]).contains(t) {
+            let delta = Vec2(newX.value(at:t)-bone.anim.x.value(at:t),newY.value(at:t)-bone.anim.y.value(at:t))
+            guard delta.length.isFinite,delta.length <= maxShift+1e-6 else { throw Problem.range }
+        }
         try ProjectFile.validate(draft)
         let actual = try ((first-1)...(last+1)).map { try read(draft,$0) }
         for i in 0...span {
