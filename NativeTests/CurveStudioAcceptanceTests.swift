@@ -498,6 +498,48 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertEqual(offFloor,snapshot)
     }
 
+    func testGaitCandidatesSplitAtMotionAndMissing() throws {
+        let clock = FrameClock(numerator:24,denominator:1)
+        let positions:[Vec2?] = [Vec2(0,100),Vec2(0,100),Vec2(0,100),Vec2(6,100),Vec2(12,100),
+            nil,Vec2(20,100),Vec2(20,100),Vec2(20,100),Vec2(20,94),Vec2(20,106)]
+        let samples = positions.enumerated().map { CurveStudio.MotionSample(frame:10+$0.offset,position:$0.element) }
+        let r = try CurveStudio.gaitFoot(samples,clock:clock,floorY:100,floorTolerance:1,maxSpeed:12,minRun:3,driftTolerance:2)
+        XCTAssertEqual(r.candidates,[10...12,16...18])
+        XCTAssertEqual(r.states.map(\.rawValue).joined(),"PPPMM?PPPAB")
+        XCTAssertEqual(r.driftFrames,0)
+        let creeping = (0...8).map { CurveStudio.MotionSample(frame:$0,position:Vec2(Double($0)*0.4,100)) }
+        let d = try CurveStudio.gaitFoot(creeping,clock:clock,floorY:100,floorTolerance:1,maxSpeed:12,minRun:3,driftTolerance:2)
+        XCTAssertEqual(d.candidates,[0...8])
+        XCTAssertEqual(d.firstDrift,6)
+        XCTAssertEqual(d.driftFrames,3)
+        XCTAssertEqual(d.maxDrift,3.2,accuracy:1e-9)
+        XCTAssertThrowsError(try CurveStudio.gaitFoot(samples,clock:clock,floorY:100,floorTolerance:1,
+            maxSpeed:12,minRun:1,driftTolerance:2))
+    }
+
+    func testGaitAgentReadsActualBoneTails() throws {
+        var p = Project(name:"步态候选")
+        p.fps = 24; p.duration = 2
+        let left = Bone(name:"左脚",head:Vec2(10,100),length:10)
+        var right = Bone(name:"右脚",head:Vec2(70,100),length:10)
+        right.anim.y.keys = [.init(time:0,value:-10,easing:.linear),.init(time:1,value:-10,easing:.linear)]
+        p.bones = [left,right]
+        let result = try CurveStudio.gaitAnalysis(left:left.id,right:right.id,first:0,last:24,floorY:100,
+            floorTolerance:1,maxSpeed:30,minRun:3,driftTolerance:2,in:p)
+        XCTAssertEqual(result.leftOnly,25)
+        XCTAssertEqual(result.left.candidates,[0...24])
+        XCTAssertEqual(result.right.candidates,[])
+        var stage = AnimationAgent.Stage(project:p,goal:"分析步态",at:0)
+        let query:[String:Any] = ["left":"左脚","right":"右脚","first":0,"last":24,"floor_y":100,
+            "floor_tolerance_px":1,"max_speed_px_s":30,"min_run_frames":3,"drift_tolerance_px":2]
+        let receipt = stage.read(try StudioToolCall(id:"gait",name:"inspect_gait_candidates",arguments:query))
+        XCTAssertEqual(receipt["ok"] as? Bool,true)
+        XCTAssertEqual(receipt["phase_codes"] as? String,String(repeating:"L",count:25))
+        XCTAssertEqual(receipt["physical_contact_verified"] as? Bool,false)
+        XCTAssertEqual(stage.draft,p)
+        XCTAssertTrue(stage.plan.actions.isEmpty)
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

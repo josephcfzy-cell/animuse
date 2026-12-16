@@ -700,6 +700,10 @@ enum AnimationAgent {
         schema("inspect_moho_bone_stop","Read one existing imported Smart Bone's authored signed X/Y stop, not a sampled pose. Provide exact destination bone, driver, boneX or boneY, and signed degrees. Reports actual angle and additive delta.",
                ["target":["type":"string"],"driver":["type":"string"],
                 "channel":["type":"string","enum":["boneX","boneY"]],"angle":["type":"number"]]),
+        schema("inspect_gait_candidates","Read-only candidate gait phases from two named bone tails over 2..121 consecutive project frames. Explicit floor_y, floor_tolerance_px, max_speed_px_s, min_run_frames (2..30), drift_tolerance_px. Code strings per frame: foot P planted candidate, A above floor, M moving near floor, B below floor, U uncertain, ? missing; phase L/R/D/F left/right/double/flight candidate, U uncertain, ? missing. Never infer a physical contact, floor or approved edit.",
+               ["left":["type":"string"],"right":["type":"string"],"first":["type":"integer"],"last":["type":"integer"],
+                "floor_y":["type":"number"],"floor_tolerance_px":["type":"number"],"max_speed_px_s":["type":"number"],
+                "min_run_frames":["type":"integer"],"drift_tolerance_px":["type":"number"]]),
         schema("inspect_support_balance","Read every frame in two explicitly declared inclusive support windows (union 2..121 frames, no gaps). center=body reference bone head, left/right=distinct foot bone tails. Explicit floor_y, foot_half_width_px and tolerance_px. Measures horizontal support range, planted-foot drift and floor distance. No inferred stance, actual center of mass, dynamics or pixel verification.",
                ["center":["type":"string"],"left":["type":"string"],"right":["type":"string"],
                 "left_first":["type":"integer"],"left_last":["type":"integer"],"right_first":["type":"integer"],"right_last":["type":"integer"],
@@ -805,6 +809,7 @@ enum AnimationAgent {
     For an exact imported 智能骨转盘 retouch, inspect_track on the named bone's rotation at the requested absolute time before editing; then use the identical verify_with_inspect_track address. A pose or another key cannot verify a stored rotation key.
     For declared hand/prop contact in motion, use inspect_moving_contact with the exact named endpoint and reference point. Read vector indices with inspect_vector_pose first; do not substitute a layer pivot for a drawn grip. A nonzero initial separation is an error measurement, not an offset to subtract. Missing frames are not proof of contact.
     For exact 支撑参照修正 use inspect_support_balance with the literal schedule, floor, width and tolerance. Before edit require outside_count > 0, zero missing/sliding/off_floor. Apply only support_repair with literal max shift. After edit require the same receipt within_tolerance. Native edit verifies both original foot endpoints and center height.
+    To suggest stance windows in existing motion, inspect_gait_candidates with explicit foot names, frame interval, floor and thresholds. Treat P as a geometric candidate only, report missing/uncertain and cumulative drift; do not automatically turn candidate windows into an authorized support_repair or infer a physical contact.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
     For exact IK双手握持, first use inspect_dual_grip with both literal tips, same prop and four local offsets, exact frame range and tolerance. Require outside_tolerance and no missing frames. Apply only ik_plant_repair shape dualGrip, then inspect exactly the same pair with within_tolerance. Do not replace with two separately approved edits.
@@ -2561,6 +2566,36 @@ enum AnimationAgent {
                 return ["ok":true,"target_id":read.target.uuidString,"driver_id":read.driver.uuidString,
                         "channel":read.channel,"angle":read.stop.angle,"delta":read.stop.delta,
                         "easing":read.stop.easing.rawValue,"space":"signed_authored_stop_not_evaluated_pose"]
+            case "inspect_gait_candidates":
+                func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
+                    guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
+                    return (try? JSONDecoder().decode([T].self,from:data))?.first
+                }
+                guard Set(a.keys) == ["left","right","first","last","floor_y","floor_tolerance_px","max_speed_px_s","min_run_frames","drift_tolerance_px"],
+                      let left = a["left"] as? String,let right = a["right"] as? String,
+                      [left,right].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let l = StudioActions.exactBone(left,in:draft),let r = StudioActions.exactBone(right,in:draft),
+                      [l.name,r.name].allSatisfy({ AnimationAgent.safeLabel($0,keys:keys) != nil }),
+                      let first = numeric("first",Int.self),let last = numeric("last",Int.self),
+                      let floor = numeric("floor_y",Double.self),let floorTol = numeric("floor_tolerance_px",Double.self),
+                      let speed = numeric("max_speed_px_s",Double.self),let run = numeric("min_run_frames",Int.self),
+                      let drift = numeric("drift_tolerance_px",Double.self),
+                      let report = try? CurveStudio.gaitAnalysis(left:l.id,right:r.id,first:first,last:last,
+                          floorY:floor,floorTolerance:floorTol,maxSpeed:speed,minRun:run,driftTolerance:drift,in:draft)
+                else { return error("Specify distinct foot bones, exact inclusive frames, floor and candidate thresholds.") }
+                var output:Object = ["ok":true,"left_id":l.id.uuidString,"right_id":r.id.uuidString,"first":first,"last":last,
+                    "floor_y":floor,"floor_tolerance_px":floorTol,"max_speed_px_s":speed,"min_run_frames":run,"drift_tolerance_px":drift,
+                    "left_codes":report.left.states.map(\.rawValue).joined(),"right_codes":report.right.states.map(\.rawValue).joined(),
+                    "phase_codes":report.phases.joined(),"left_only_count":report.leftOnly,"right_only_count":report.rightOnly,
+                    "double_support_count":report.doubleSupport,"flight_count":report.flight,"uncertain_count":report.uncertain,
+                    "missing_count":report.missing,"left_candidate_count":report.left.candidates.count,
+                    "right_candidate_count":report.right.candidates.count,"left_drift_count":report.left.driftFrames,
+                    "right_drift_count":report.right.driftFrames,"left_max_drift_px":report.left.maxDrift,
+                    "right_max_drift_px":report.right.maxDrift,"scope":"stage_2d_gait_candidates","read_only":true,
+                    "pixel_verified":false,"physical_contact_verified":false]
+                output["left_first_drift_frame"] = report.left.firstDrift
+                output["right_first_drift_frame"] = report.right.firstDrift
+                return output
             case "inspect_support_balance":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }

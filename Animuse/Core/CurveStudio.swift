@@ -966,6 +966,132 @@ enum CurveStudio {
 
     /// User-declared support windows. This is a 2D geometric stability
     /// proxy, not physical center of mass, dynamic balance or contact inference.
+    // Read-only gait phase candidates from explicitly named foot tails.
+    // A stationary candidate needs consecutive near-floor samples and
+    // actual frame-clock speed evidence. Never infer a floor or a force.
+    enum FootState:String {
+        case planted = "P", airborne = "A", moving = "M", penetrating = "B", uncertain = "U", missing = "?"
+    }
+
+    struct FootGait {
+        let states:[FootState]
+        let candidates:[ClosedRange<Int>]
+        let driftFrames:Int
+        let firstDrift:Int?
+        let maxDrift:Double
+    }
+
+    struct GaitReport {
+        let first:Int
+        let last:Int
+        let left:FootGait
+        let right:FootGait
+        let phases:[String]
+        var leftOnly:Int { phases.filter { $0 == "L" }.count }
+        var rightOnly:Int { phases.filter { $0 == "R" }.count }
+        var doubleSupport:Int { phases.filter { $0 == "D" }.count }
+        var flight:Int { phases.filter { $0 == "F" }.count }
+        var uncertain:Int { phases.filter { $0 == "U" }.count }
+        var missing:Int { phases.filter { $0 == "?" }.count }
+    }
+
+    static func gaitFoot(_ samples:[MotionSample],clock:FrameClock,floorY:Double,floorTolerance:Double,
+                         maxSpeed:Double,minRun:Int,driftTolerance:Double) throws -> FootGait {
+        guard (2...121).contains(samples.count),let first = samples.first?.frame,
+              let last = samples.last?.frame,first >= 0,last <= Int(Int32.max),
+              last >= first,last-first == samples.count-1,
+              clock.rate.isFinite,clock.rate > 0,
+              floorY.isFinite,abs(floorY) <= 1e8,(0.001...10000).contains(floorTolerance),
+              (0...1e6).contains(maxSpeed),(2...30).contains(minRun),
+              (0.001...10000).contains(driftTolerance) else { throw Problem.range }
+        var positions = [Vec2?]()
+        var states = [FootState]()
+        for (i,sample) in samples.enumerated() {
+            guard sample.frame == first+i else { throw Problem.range }
+            guard let point = sample.position,point.x.isFinite,point.y.isFinite,
+                  abs(point.x) <= 1e8,abs(point.y) <= 1e8 else {
+                positions.append(nil); states.append(.missing); continue
+            }
+            positions.append(point)
+            if point.y < floorY-floorTolerance { states.append(.airborne) }
+            else if point.y > floorY+floorTolerance { states.append(.penetrating) }
+            else { states.append(.uncertain) }
+        }
+        // Stable edges join two valid near-floor points with bounded speed.
+        // Split at every missing sample, fast edge or off-floor observation.
+        var edges = Array(repeating:false,count:samples.count-1)
+        for i in edges.indices {
+            guard states[i] == .uncertain,states[i+1] == .uncertain,
+                  let a = positions[i],let b = positions[i+1] else { continue }
+            let dt = clock.seconds(first+i+1)-clock.seconds(first+i)
+            guard dt.isFinite,dt > 0 else { throw Problem.range }
+            let speed = a.distance(to:b)/dt
+            guard speed.isFinite else { throw Problem.range }
+            edges[i] = speed <= maxSpeed
+        }
+        var candidates = [ClosedRange<Int>](),driftFrames = 0
+        var firstDrift:Int?,maxDrift = 0.0
+        var i = 0
+        while i < samples.count {
+            guard states[i] == .uncertain else { i += 1; continue }
+            var end = i
+            while end < edges.count,edges[end] { end += 1 }
+            if end-i+1 >= minRun,let anchor = positions[i] {
+                candidates.append((first+i)...(first+end))
+                for j in i...end {
+                    states[j] = .planted
+                    guard let pt = positions[j] else { throw Problem.range }
+                    let drift = anchor.distance(to:pt)
+                    maxDrift = max(maxDrift,drift)
+                    if drift > driftTolerance {
+                        driftFrames += 1
+                        if firstDrift == nil { firstDrift = first+j }
+                    }
+                }
+            } else if i == end {
+                // A near-floor singleton with a fast, observed near-floor
+                // neighbor is moving; missing/off-floor neighbors are not
+                // evidence of a slide. Short stable runs stay uncertain.
+                let fastBefore = i > 0 && positions[i-1] != nil &&
+                    abs(positions[i-1]!.y-floorY) <= floorTolerance && !edges[i-1]
+                let fastAfter = i < edges.count && positions[i+1] != nil &&
+                    abs(positions[i+1]!.y-floorY) <= floorTolerance && !edges[i]
+                if fastBefore || fastAfter { states[i] = .moving }
+            }
+            i = end+1
+        }
+        return FootGait(states:states,candidates:candidates,driftFrames:driftFrames,firstDrift:firstDrift,maxDrift:maxDrift)
+    }
+
+    static func gaitAnalysis(left:UUID,right:UUID,first:Int,last:Int,floorY:Double,floorTolerance:Double,
+                             maxSpeed:Double,minRun:Int,driftTolerance:Double,in p:Project) throws -> GaitReport {
+        guard left != right,first >= 0,last > first,last <= Int(Int32.max),last-first <= 120,
+              p.frameClock.rate.isFinite,p.frameClock.rate > 0,p.frameClock.seconds(last) <= p.duration,
+              [left,right].allSatisfy({ p.bone($0)?.isIKTarget == false }) else { throw Problem.range }
+        let readLeft = try motionReader(.boneTail(left),in:p),readRight = try motionReader(.boneTail(right),in:p)
+        var ls = [MotionSample](),rs = [MotionSample]()
+        for f in first...last {
+            let pose = Pose.unprojected(project:p,time:p.frameClock.seconds(f))
+            ls.append(.init(frame:f,position:readLeft(pose)))
+            rs.append(.init(frame:f,position:readRight(pose)))
+        }
+        let l = try gaitFoot(ls,clock:p.frameClock,floorY:floorY,floorTolerance:floorTolerance,
+                            maxSpeed:maxSpeed,minRun:minRun,driftTolerance:driftTolerance)
+        let r = try gaitFoot(rs,clock:p.frameClock,floorY:floorY,floorTolerance:floorTolerance,
+                            maxSpeed:maxSpeed,minRun:minRun,driftTolerance:driftTolerance)
+        let phases = zip(l.states,r.states).map { a,b -> String in
+            switch (a,b) {
+            case (.missing,_),(_,.missing): return "?"
+            case (.planted,.planted): return "D"
+            case (.planted,.airborne): return "L"
+            case (.airborne,.planted): return "R"
+            case (.airborne,.airborne): return "F"
+            default: return "U"
+            }
+        }
+        return GaitReport(first:first,last:last,left:l,right:r,phases:phases)
+    }
+
     struct SupportSchedule {
         let left:ClosedRange<Int>
         let right:ClosedRange<Int>

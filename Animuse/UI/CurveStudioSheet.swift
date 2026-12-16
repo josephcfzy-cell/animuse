@@ -27,6 +27,9 @@ struct CurveStudioSheet: View {
     @State private var supportFloor = "0"
     @State private var supportWidth = "10"
     @State private var supportMaxShift = "30"
+    @State private var gaitSpeed = "30"
+    @State private var gaitMinRun = "3"
+    @State private var gaitDrift = "2"
     @State private var gripAX = "-20"
     @State private var gripAY = "0"
     @State private var gripBX = "20"
@@ -496,6 +499,35 @@ struct CurveStudioSheet: View {
             HStack { field("第一脚起帧",$supportLFrom,"supportLFrom"); field("末帧",$supportLTo,"supportLTo") }
             HStack { field("第二脚起帧",$supportRFrom,"supportRFrom"); field("末帧",$supportRTo,"supportRTo") }
             HStack { field("地面Y",$supportFloor,"supportFloor"); field("脚半宽",$supportWidth,"supportWidth") }
+            DisclosureGroup("自动识别候选步态区间（当前选帧范围）") {
+                field("近地最大速度 px/s",$gaitSpeed,"gaitSpeed")
+                field("最短支撑帧数",$gaitMinRun,"gaitMinRun")
+                field("累计漂移容差 px",$gaitDrift,"gaitDrift")
+                Text("使用上方地面 Y 与锁地容差，按项目帧率逐帧读取骨尾。缺失、近地高速、穿地及证据不足不视为支撑；候选不自动应用。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Button("识别步态候选") {
+                    attempt {
+                        let range = try readRange()
+                        guard let left = supportLeft,let right = supportRight,
+                              let first = Int(exactly:ceil(range.lowerBound*p.frameRate-1e-9)),
+                              let last = Int(exactly:floor(range.upperBound*p.frameRate+1e-9)),
+                              let minRun = Int(gaitMinRun) else { throw CurveStudio.Problem.range }
+                        let report = try CurveStudio.gaitAnalysis(left:left,right:right,first:first,last:last,
+                            floorY:try number(supportFloor),floorTolerance:try number(contactTolerance),
+                            maxSpeed:try number(gaitSpeed),minRun:minRun,driftTolerance:try number(gaitDrift),in:p)
+                        func ranges(_ foot:CurveStudio.FootGait) -> String {
+                            let list = foot.candidates.prefix(8).map { "F\($0.lowerBound)–\($0.upperBound)" }
+                            return (list.isEmpty ? "无" : list.joined(separator:"，")) + (foot.candidates.count > 8 ? "（另有 \(foot.candidates.count-8) 段）" : "")
+                        }
+                        motionSummary = "第一脚候选："+ranges(report.left)+"\n第二脚候选："+ranges(report.right)
+                            +"\n左/右/双支撑 \(report.leftOnly)/\(report.rightOnly)/\(report.doubleSupport) 帧"
+                            +"\n腾空候选 \(report.flight) · 不确定 \(report.uncertain) · 缺失 \(report.missing) 帧"
+                            +"\n累计漂移超差 左 \(report.left.driftFrames) / 右 \(report.right.driftFrames) 帧"
+                            +"\n仅为几何候选；修正需另行确认。"
+                    }
+                }.buttonStyle(.bordered).disabled(supportLeft == nil || supportRight == nil)
+                    .accessibilityIdentifier("curves.gaitCandidates")
+            }
             Button("逐帧检查支撑稳定性") {
                 attempt {
                     guard let left = supportLeft,let right = supportRight,
