@@ -173,6 +173,8 @@ extension StudioDynamics {
             case .transform:
                 if a.shape == "snapFrames" {
                     status = try CurveStudio.apply(.snapFrames,a.target,from:a.from,to:a.to,in:&draft)
+                } else if a.shape == "smoothValues" {
+                    status = try CurveStudio.smoothGroup(a.target,from:a.from,to:a.to,strength:a.moveX,in:&draft)
                 } else {
                     status = try CurveStudio.transform(a.target,from:a.from,to:a.to,shift:a.x,stretch:a.y,
                                                        gain:a.moveX,offset:a.moveY,in:&draft)

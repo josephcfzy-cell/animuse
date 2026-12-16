@@ -286,6 +286,10 @@ extension StudioPhrases {
         func range(_ m: [String], _ op: StudioDynamics) {
             a.preset = op.rawValue; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3])
         }
+        if let m = match("曲线组数值平滑" + group + #"\s+强度\s*"# + n,t) {
+            range(m,.transform); a.shape = "smoothValues"; a.x = 0; a.y = 1; a.moveX = number(m[4]); a.moveY = 0
+            return a
+        }
         if let m = match("曲线组吸附整帧" + group,t) {
             range(m,.transform); a.shape = "snapFrames"; a.x = 0; a.y = 1; a.moveX = 1; a.moveY = 0
             return a

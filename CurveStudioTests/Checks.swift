@@ -92,6 +92,11 @@ check(smoothed.layers[1].anim.x.keys[0] == p.layers[1].anim.x.keys[0] &&
       smoothed.layers[1].anim.x.keys[3] == p.layers[1].anim.x.keys[3] &&
       smoothed.layers[1].anim.y == p.layers[1].anim.y)
 reject(p) { q in _ = try CurveStudio.smoothValues(selection:smoothSelection,strength:1.1,in:&q) }
+var groupSmoothed = p
+_ = try CurveStudio.smoothGroup(name,from:1,to:2,strength:0.5,in:&groupSmoothed)
+check(groupSmoothed.layers[1].anim.x == smoothed.layers[1].anim.x)
+check(groupSmoothed.layers[1].anim.x.keys.map(\.time) == p.layers[1].anim.x.keys.map(\.time))
+reject(p) { q in _ = try CurveStudio.smoothGroup(name,from:1,to:2,strength:0,in:&q) }
 try proof(p,"Before")
 let vm = AppModel(); vm.project = p
 let rows = CurveStudio.available(p)

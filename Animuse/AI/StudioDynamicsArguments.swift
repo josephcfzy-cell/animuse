@@ -257,6 +257,9 @@ extension StudioDynamics {
                     if a.shape == "snapFrames" {
                         guard a.x == 0,a.y == 1,a.moveX == 1,a.moveY == 0 else { return nil }
                         c.shape = a.shape
+                    } else if a.shape == "smoothValues" {
+                        guard a.x == 0,a.y == 1,a.moveX > 0,a.moveX <= 1,a.moveY == 0 else { return nil }
+                        c.shape = a.shape
                     } else {
                         guard a.shape.isEmpty, abs(a.x) <= 86400, (0.01...100).contains(a.y), abs(a.moveX) <= 100, abs(a.moveY) <= 1e6,
                               a.x != 0 || a.y != 1 || a.moveX != 1 || a.moveY != 0 else { return nil }

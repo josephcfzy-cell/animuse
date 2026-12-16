@@ -399,6 +399,18 @@ enum CurveStudio {
         return report
     }
 
+    static func smoothGroup(_ name:String, from:Double, to:Double, strength:Double, in p:inout Project) throws -> String {
+        guard let deck = p.curveGroups?.first(where:{ $0.name == name }) else { throw Problem.missing }
+        let restored = restore(deck,in:p)
+        guard restored.lostTracks == 0 else { throw Problem.stale }
+        let keys = try selection(restored.lanes.map(\.row),from:from,to:to,in:p)
+        var draft = p
+        let report = try smoothValues(selection:keys,strength:strength,in:&draft)
+        try save(name,lanes:restored.lanes,selected:keys,scale:deck.scale,in:&draft)
+        p = draft
+        return "「\(name)」· 已平滑 \(report.tracks) 轨 \(report.keys) 键；保留 \(report.terminal) 个首尾键"
+    }
+
     static func apply(_ edit: Edit, _ name: String, from: Double, to: Double, in p: inout Project) throws -> String {
         guard let deck = p.curveGroups?.first(where: { $0.name == name }) else { throw Problem.missing }
         let restored = restore(deck, in: p)

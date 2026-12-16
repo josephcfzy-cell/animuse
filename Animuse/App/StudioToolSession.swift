@@ -1291,11 +1291,11 @@ enum AnimationAgent {
             return true
         }
 
-        private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") }
+        private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") || goal.hasPrefix("曲线组数值平滑") }
         private var literalCurveSnap:PlanSpec? {
             guard claimsCurveSnap,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
                   exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.transform.rawValue,
-                  exact.actions.first?.shape == "snapFrames" else { return nil }
+                  let shape = exact.actions.first?.shape, ["snapFrames","smoothValues"].contains(shape) else { return nil }
             return exact
         }
 
@@ -4050,7 +4050,7 @@ enum AnimationAgent {
                       offered.contains("plant-before"),
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
                 checked = parsed
-            } else if claimsCurveSnap || parsed.actions[0].shape == "snapFrames" {
+            } else if claimsCurveSnap || ["snapFrames","smoothValues"].contains(parsed.actions[0].shape) {
                 guard plan.actions.isEmpty,let exact = literalCurveSnap,exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
                 else { return nil }
