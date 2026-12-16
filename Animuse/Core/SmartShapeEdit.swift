@@ -146,14 +146,19 @@ extension Project {
            bones.contains(where: { $0.parentID == target && $0.ikTargetID != nil && $0.ikChain == nil }) {
             throw SmartDialError.invalidKey
         }
+        let keepImportedAngle = mohoOrigin != nil && (property == .boneX || property == .boneY)
         try editSmartChannels(target: target, property: property) { tracks in
             let i = tracks.firstIndex(where: { $0.driver == driver && $0.property == property && $0.scope == scope }) ?? tracks.count
             if i == tracks.count { tracks.append(SmartChannelTrack(driver: driver, property: property, stops: [], scope: scope)) }
             var replacement = SmartChannelStop(angle:angle, delta:delta, easing:easing)
             // Changing a value must not silently replace an action's held cut
             // with an interpolated index, or discard an unchanged custom curve.
-            if let old = tracks[i].stops.first(where: { abs($0.angle - angle) <= 1e-7 }),
-               old.easing == easing || old.incoming?.hold == true { replacement.incoming = old.incoming }
+            if let old = tracks[i].stops.first(where: { abs($0.angle - angle) <= 1e-7 }) {
+                if old.easing == easing || old.incoming?.hold == true { replacement.incoming = old.incoming }
+                // A displayed/typed decimal can identify the imported
+                // signed stop without rewriting its exact angle.
+                if keepImportedAngle { replacement.angle = old.angle }
+            }
             try tracks[i].stops.putStop(replacement)
         }
     }

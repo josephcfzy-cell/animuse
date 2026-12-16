@@ -1796,9 +1796,104 @@ final class MohoOverlay {
         }
     }
 
+    private func smartActionPair(_ channel:Obj,name:String,kind:String) throws -> (Int,Obj,[Int],[Any])? {
+        guard channel["type"] as? String == kind, MohoReader.styleFlag(channel["ref"],false),
+              MohoReader.styleFlag(channel["mute"],false),
+              let actions = channel["actions"] as? [Obj], actions.count <= 256 else { throw Failure.dependency }
+        let found = actions.enumerated().filter { $0.element["name"] as? String == name }
+        guard !found.isEmpty else { return nil }
+        guard found.count == 1, let action = found.first, Set(action.element.keys) == ["name","pose"],
+              let pose = action.element["pose"] as? Obj, pose["type"] as? String == kind,
+              Set(pose.keys) == ["type","ref","mute","when","val","interp"],
+              MohoReader.styleFlag(pose["ref"],false), MohoReader.styleFlag(pose["mute"],false),
+              let frames = pose["when"] as? [Any], frames.count == 2, Self.integer(frames[0]) == 0,
+              let last = Self.integer(frames[1]), last > 0,
+              last <= MohoPreflight.maximumActionLastFrame(p.frameClock),
+              let values = pose["val"] as? [Any], values.count == 2,
+              let shape = pose["interp"] as? [Obj], shape.count == 2,
+              shape.allSatisfy({ k in
+                  Set(k.keys) == Set(interp.keys) && Self.integer(k["im"]) == 1 && Self.integer(k["in"]) == 1 &&
+                  Self.integer(k["h"]) == 0 && Self.integer(k["t"]) == 0 && MohoReader.styleFlag(k["s"],false) &&
+                  Self.smartValue(k["v1"],limit:2) == 0.1 && Self.smartValue(k["v2"],limit:2) == 0.5
+              }) else { throw Failure.dependency }
+        return (action.offset,pose,[0,last],values)
+    }
+
+    private static func smartValue(_ x:Any?,limit:Double) -> Double? {
+        guard let n = x as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite, abs(n.doubleValue) <= limit else { return nil }
+        return n.doubleValue
+    }
+
+    /// Retouch existing signed XY stops of an existing relative Smart
+    /// Bone only. A source action stores a position, not a delta; convert
+    /// through its own unchanged frame-zero setup. The other coordinate,
+    /// complementary angular branch, driver and action clock stay raw.
+    private func smartBonePosition(_ i:Int,old:inout Bone,new:Bone,raw:Obj,path:Path) throws {
+        guard let prior = old.smartChannels, let requested = new.smartChannels,
+              prior.count == requested.count, let position = raw["anim_pos"] as? Obj,
+              raw["name"] as? String == old.name else { throw Failure.dependency }
+        let owner = Array(path.dropLast())
+        for (before,after) in zip(prior,requested) where before != after {
+            guard before.driver == after.driver, before.property == after.property,
+                  before.scope == nil, after.scope == nil, before.stops.count == after.stops.count,
+                  before.property == .boneX || before.property == .boneY,
+                  let d = p.bones.firstIndex(where:{ $0.id == before.driver }), d != i else { throw Failure.dependency }
+            let (driver,dpath,driven) = sourceBones[d], driverName = p.bones[d].name
+            guard !driven, Array(dpath.dropLast()) == owner, driver["name"] as? String == driverName,
+                  sourceBones.filter({ Array($0.1.dropLast()) == owner && $0.0["name"] as? String == driverName }).count == 1,
+                  let rotation = driver["anim_angle"] as? Obj else { throw Failure.dependency }
+            let siblingName = driverName+" 2"
+            let hasSibling = sourceBones.contains { Array($0.1.dropLast()) == owner && $0.0["name"] as? String == siblingName }
+            let titles = hasSibling ? [driverName] : [driverName,siblingName]
+            let axis = before.property == .boneX ? "x" : "y", factor = before.property == .boneX ? unit : -unit
+            var visited = Set<Int>()
+            for (was,want) in zip(before.stops,after.stops) where was != want {
+                guard was.angle == want.angle, was.easing == .linear, want.easing == .linear,
+                      was.incoming == nil, want.incoming == nil, abs(want.delta) > 1e-10 else { throw Failure.dependency }
+                var matches = [(Int,Double)]()
+                for title in titles {
+                    guard let (_,dial,df,dv) = try smartActionPair(rotation,name:title,kind:"Val"),
+                          dv.allSatisfy({ Self.smartValue($0,limit:10_000) != nil }),
+                          let (slot,_,pf,pv) = try smartActionPair(position,name:title,kind:"Vec2"),
+                          pf == df else { continue }
+                    let r = try MohoReader.Series(dial,limit:10_000)
+                    let source = MohoReader.Dial(driver:before.driver,rotation:r).angle(df[1])
+                    guard abs(source-want.angle) <= 1e-8 else { continue }
+                    guard let setup = pv[0] as? Obj, let end = pv[1] as? Obj,
+                          Set(setup.keys) == ["x","y"], Set(end.keys) == ["x","y"],
+                          [setup,end].allSatisfy({ $0.values.allSatisfy({ Self.smartValue($0,limit:120) != nil }) }),
+                          let zero = Self.smartValue(setup[axis],limit:120), let oldAt = Self.smartValue(end[axis],limit:120),
+                          abs(factor*(oldAt-zero)-was.delta) <= 1e-8
+                    else { throw Failure.dependency }
+                    // Stable across divide/multiply and inverse edits,
+                    // while below the editor's sub-pixel readback tolerance.
+                    let next = ((zero+want.delta/factor)*1e12).rounded()/1e12
+                    guard next.isFinite, abs(next) <= 120, next != oldAt else { throw Failure.invalidTrack }
+                    matches.append((slot,next))
+                }
+                guard matches.count == 1, let m = matches.first, visited.insert(m.0).inserted else { throw Failure.dependency }
+                try splice.replace(path+["anim_pos","actions",String(m.0),"pose","val","1",axis],m.1)
+                changes.append("骨骼 \(i+1) · 拨杆 \(axis.uppercased()) · \(want.angle)°，保留源动作")
+            }
+            let property = before.property, desired = after.stops
+            checks.append { copy in
+                guard let read = copy.bones[i].smartChannels?.first(where:{ $0.driver == copy.bones[d].id && $0.property == property && $0.scope == nil }),
+                      read.stops.count == desired.count,
+                      zip(read.stops,desired).allSatisfy({ a,b in
+                          a.angle == b.angle && a.easing == b.easing && a.incoming == b.incoming && abs(a.delta-b.delta) <= 1e-8
+                      }) else { throw Failure.verification }
+            }
+        }
+        old.smartChannels = new.smartChannels
+    }
+
     private func bone(_ i: Int, old: inout Bone, new: Bone) throws {
         let (raw,path,driven) = sourceBones[i]
         guard !driven else { throw Failure.dependency }
+        if old.smartChannels != new.smartChannels {
+            try smartBonePosition(i,old:&old,new:new,raw:raw,path:path)
+        }
         let prefix = "骨骼 \(i+1) · ", a = old.anim, b = new.anim
         let scale = unit
         if a.x != b.x || a.y != b.y {
