@@ -1684,6 +1684,24 @@ extension StudioChatTests {
         } else { check(false,"smooth follow: reversal") }
         check(StudioShotFraming.Shot.cubicMotionBounds(values:[0,10,20],times:[0,1,2],segments:[(0,1),(0.5,1)]) == nil,
               "smooth follow: discontinuous velocity rejected")
+        // Exact constant-velocity corridor feasibility: an oscillating
+        // preferred path can be replaced with a stationary or steady line.
+        let stationary = StudioShotFraming.Shot.linearFollowAxis([(0,10),(4,14),(2,12)],preferred:[0,14,2],times:[0,1,2],speed:50)
+        check(stationary?.count == 3 && stationary?.allSatisfy { abs($0-16.0/3)<1e-8 } == true,
+              "smooth follow corridor: stationary feasible despite oscillating preference")
+        if let steady = StudioShotFraming.Shot.linearFollowAxis([(0,2),(4,6),(8,10)],preferred:[0,5,10],times:[0,1,2],speed:5) {
+            check(steady == [2,5,8],"smooth follow corridor: minimum-speed straight line")
+            if let segments = StudioShotFraming.Shot.smoothSegments(values:steady,times:[0,1,2]),
+               let bounds = StudioShotFraming.Shot.cubicMotionBounds(values:steady,times:[0,1,2],segments:segments) {
+                check(abs(bounds.speed-3)<1e-8 && bounds.acceleration<1e-8,"smooth follow corridor: continuous derivative proof")
+            } else { check(false,"smooth follow corridor: derivative proof") }
+        } else { check(false,"smooth follow corridor: feasible line") }
+        check(StudioShotFraming.Shot.linearFollowAxis([(0,0),(10,10),(0,0)],preferred:[0,10,0],times:[0,1,2],speed:100) == nil,
+              "smooth follow corridor: impossible reversal on a straight line")
+        check(StudioShotFraming.Shot.linearFollowAxis([(0,0),(10,10)],preferred:[0,10],times:[0,1],speed:9) == nil,
+              "smooth follow corridor: speed cap")
+        check(StudioShotFraming.Shot.linearFollowAxis([(0,1),(0,1)],preferred:[0,0],times:[0,0],speed:1) == nil,
+              "smooth follow corridor: duplicate times rejected")
         // Multi-subject union, ordered per-target coverage and atomic rejection.
         var pair = fitted
         let partnerBounds = Rect(minX:60,minY:150,maxX:120,maxY:210)

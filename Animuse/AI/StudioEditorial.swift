@@ -608,6 +608,46 @@ struct StudioShotFraming: StudioOperation {
             }
             return result
         }
+        // Exact feasibility of a constant-velocity line inside every sampled
+        // centre interval. For each pair of timestamps eliminate the unknown
+        // intercept; intersect the resulting slope bounds with the speed cap.
+        // Prefer the smallest absolute slope, then the nearest mean centre.
+        static func linearFollowAxis(_ intervals:[(lo:Double,hi:Double)],preferred:[Double],times:[Double],speed:Double) -> [Double]? {
+            guard (2...240).contains(intervals.count),intervals.count == preferred.count,intervals.count == times.count,
+                  speed.isFinite,speed > 0,
+                  intervals.allSatisfy({ $0.lo.isFinite && $0.hi.isFinite && $0.lo <= $0.hi }),
+                  preferred.allSatisfy(\.isFinite),times.allSatisfy(\.isFinite),
+                  zip(times,times.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else { return nil }
+            let origin = times[0], relative = times.map { $0-origin }
+            var low = -speed, high = speed
+            for i in intervals.indices {
+                for j in (i+1)..<intervals.count {
+                    let dt = relative[j]-relative[i]
+                    guard dt.isFinite,dt > 0 else { return nil }
+                    let a = (intervals[j].lo-intervals[i].hi)/dt
+                    let b = (intervals[j].hi-intervals[i].lo)/dt
+                    guard a.isFinite,b.isFinite else { return nil }
+                    low = max(low,a); high = min(high,b)
+                    if low > high { return nil }
+                }
+            }
+            let slope = min(high,max(low,0))
+            var lo = -Double.infinity, hi = Double.infinity, mean = 0.0
+            for i in intervals.indices {
+                let offset = slope*relative[i]
+                guard offset.isFinite else { return nil }
+                lo = max(lo,intervals[i].lo-offset)
+                hi = min(hi,intervals[i].hi-offset)
+                mean += (preferred[i]-offset)/Double(intervals.count)
+            }
+            guard lo.isFinite,hi.isFinite,mean.isFinite,lo <= hi+1e-8 else { return nil }
+            let intercept = min(hi,max(lo,mean))
+            let result = relative.map { intercept+slope*$0 }
+            guard result.allSatisfy(\.isFinite),
+                  result.indices.allSatisfy({ result[$0] >= intervals[$0].lo-1e-7 && result[$0] <= intervals[$0].hi+1e-7 })
+            else { return nil }
+            return result
+        }
         // Shape-preserving cubic Hermite tangents, shared by adjacent
         // segments. At a reversal or a plateau use zero tangent. The
         // normalized Bezier x handles make time affine in the cubic parameter.
@@ -714,41 +754,54 @@ struct StudioShotFraming: StudioOperation {
                 let sx = (width/2-margin)/z,sy = (height/2-margin)/z
                 let xIntervals = boxes.map { b in (lo:max(hx,b.maxX-sx),hi:min(width-hx,b.minX+sx)) }
                 let yIntervals = boxes.map { b in (lo:max(hy,b.maxY-sy),hi:min(height-hy,b.minY+sy)) }
-                guard let x = Self.followAxis(xIntervals,preferred:boxes.map { $0.center.x },times:frameTimes,speed:width*1.5),
-                      let y = Self.followAxis(yIntervals,preferred:boxes.map { $0.center.y },times:frameTimes,speed:height*1.5) else { continue }
-                var result = camera
-                func write(_ track:inout Track,_ values:[Double],segments:[(c1:Double,c2:Double)]? = nil) {
-                    var j = 0
-                    for i in track.keys.indices where (begin...end).contains(track.keys[i].time) {
-                        track.keys[i].value = values[frames[j]]
-                        track.keys[i].curveWindow = nil; track.keys[i].cp1 = nil; track.keys[i].cp2 = nil
-                        if j == frames.count-1 { track.keys[i].easing = .segmentStep }
-                        else if let segments {
-                            track.keys[i].easing = .bezier
-                            track.keys[i].cp1 = Vec2(1.0/3,segments[j].c1)
-                            track.keys[i].cp2 = Vec2(2.0/3,segments[j].c2)
-                        } else { track.keys[i].easing = .linear }
-                        j += 1
-                    }
+                let px = boxes.map { $0.center.x },py = boxes.map { $0.center.y }
+                guard let x = Self.followAxis(xIntervals,preferred:px,times:frameTimes,speed:width*1.5),
+                      let y = Self.followAxis(yIntervals,preferred:py,times:frameTimes,speed:height*1.5) else { continue }
+                // Try the established subject-centred trajectory first. If it
+                // fails cubic limits or sparse-key coverage, try constant-
+                // velocity alternatives on either or both axes at this scale.
+                var candidates = [(x,y)]
+                if smooth {
+                    let lx = Self.linearFollowAxis(xIntervals,preferred:px,times:frameTimes,speed:width*1.5)
+                    let ly = Self.linearFollowAxis(yIntervals,preferred:py,times:frameTimes,speed:height*1.5)
+                    if let lx,let ly { candidates.append((lx,ly)) }
+                    if let lx { candidates.append((lx,y)) }
+                    if let ly { candidates.append((x,ly)) }
                 }
-                if smooth {
-                    guard let xs = Self.smoothSegments(values:frames.map { x[$0] },times:times),
-                          let ys = Self.smoothSegments(values:frames.map { y[$0] },times:times) else { continue }
-                    write(&result.x,x,segments:xs); write(&result.y,y,segments:ys)
-                } else { write(&result.x,x); write(&result.y,y) }
-                write(&result.zoom,Array(repeating:z,count:samples.count))
-                if smooth {
-                    guard smoothVerified(in:result) else { continue }
-                    // Check the actual authored curve against every sampled
-                    // interval, not only the knots used to construct it.
+                for (cx,cy) in candidates {
+                    if Task.isCancelled { return nil }
+                    var result = camera
+                    func write(_ track:inout Track,_ values:[Double],segments:[(c1:Double,c2:Double)]? = nil) {
+                        var j = 0
+                        for i in track.keys.indices where (begin...end).contains(track.keys[i].time) {
+                            track.keys[i].value = values[frames[j]]
+                            track.keys[i].curveWindow = nil; track.keys[i].cp1 = nil; track.keys[i].cp2 = nil
+                            if j == frames.count-1 { track.keys[i].easing = .segmentStep }
+                            else if let segments {
+                                track.keys[i].easing = .bezier
+                                track.keys[i].cp1 = Vec2(1.0/3,segments[j].c1)
+                                track.keys[i].cp2 = Vec2(2.0/3,segments[j].c2)
+                            } else { track.keys[i].easing = .linear }
+                            j += 1
+                        }
+                    }
+                    if smooth {
+                        guard let xs = Self.smoothSegments(values:frames.map { cx[$0] },times:times),
+                              let ys = Self.smoothSegments(values:frames.map { cy[$0] },times:times) else { continue }
+                        write(&result.x,cx,segments:xs); write(&result.y,cy,segments:ys)
+                    } else { write(&result.x,cx); write(&result.y,cy) }
+                    write(&result.zoom,Array(repeating:z,count:samples.count))
+                    if smooth && !smoothVerified(in:result) { continue }
+                    // Both modes must verify the actual authored sparse curve
+                    // before accepting a candidate, not only its selected knots.
                     let safe = frameTimes.indices.allSatisfy { i in
-                        let cx = result.x.value(at:frameTimes[i]),cy = result.y.value(at:frameTimes[i])
-                        return cx >= xIntervals[i].lo-1e-7 && cx <= xIntervals[i].hi+1e-7 &&
-                               cy >= yIntervals[i].lo-1e-7 && cy <= yIntervals[i].hi+1e-7
+                        let x = result.x.value(at:frameTimes[i]),y = result.y.value(at:frameTimes[i])
+                        return x >= xIntervals[i].lo-1e-7 && x <= xIntervals[i].hi+1e-7 &&
+                               y >= yIntervals[i].lo-1e-7 && y <= yIntervals[i].hi+1e-7
                     }
                     guard safe else { continue }
+                    return result
                 }
-                return result
             }
             return nil
         }
