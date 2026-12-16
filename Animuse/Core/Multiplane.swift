@@ -413,6 +413,7 @@ extension FilmExposure {
         guard p.camera.multiplane?.enabled == true,
               !CompositeMaskGraph.sources(in:p.layers).isEmpty else { return }
         let graph = try CompositeMaskGraph.plan(p)
+        try ProjectedPupil.checkWork(in:p,width:width,height:height)
         let margin = graph.usesGaussianMatte ? DepthOverscan.maximumGaussianMargin : 0
         let workingBytes = width * height * (recipe.angle > 0 ? 24 : 8)
         guard (0...FilmExposure.pixelLimit * 8).contains(retainedEyeBytes)
@@ -1407,10 +1408,11 @@ struct StereoProbe {
 /// apply per eye; each rendered matte atlas is reused, not retained per tap.
 enum ProjectedPupil {
     enum Problem:LocalizedError {
-        case limit, ray
+        case limit, ray, shutterBackend
         var errorDescription:String? {
             switch self {
             case .limit: return "多平面组合蒙版的逐光圈输出超过单眼像素或取样预算，请降低导出分辨率。"
+            case .shutterBackend: return "当前输出后端没有提供原始光圈光线，不能组合快门和逐光圈蒙版。请选择支持此配方的光栅输出。"
             case .ray: return "当前光圈取样穿过景深平面或超出镜头取样范围。请缩小光圈、降低放大倍率，或让镜头和焦点留在画稿正面。"
             }
         }
@@ -1418,12 +1420,27 @@ enum ProjectedPupil {
 
     static func check(_ project:Project,width:Int,height:Int) throws {
         guard CompositeMaskGraph.usesSampledPupil(project) else { return }
+        try checkWork(in:project,width:width,height:height)
+        try CompositeMaskGraph.plan(project).checkSurface(width:width,height:height,margin:0)
+    }
+
+    static func checkWork(in project:Project,width:Int,height:Int) throws {
+        guard CompositeMaskGraph.usesSampledPupil(project) else { return }
         guard let iris = project.camera.multiplane?.photoDefocus?.iris, iris.valid,
               (1...16_384).contains(width), (1...16_384).contains(height), width*height <= 3_145_728
         else { throw Problem.limit }
         let taps = iris.footprint().taps.count
         guard (1...44).contains(taps), width*height <= 126_000_000/taps else { throw Problem.limit }
-        try CompositeMaskGraph.plan(project).checkSurface(width:width,height:height,margin:0)
+        if let shutter = project.camera.exposure, shutter.angle > 0 {
+            try shutter.validate()
+            var times = shutter.samples
+            if height > 1, let scan = shutter.readout, scan != 0 {
+                times += 2*((times+1)/2)
+            }
+            // Count the worst product before opening a render target. At
+            // shot cuts actual time stamps may coalesce, never exceed it.
+            guard width*height <= 201_326_592/taps/times else { throw Problem.limit }
+        }
     }
 
 }

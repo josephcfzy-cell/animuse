@@ -111,8 +111,7 @@ struct MovieHost {
         }
         for frame in plan.range {
             try Task.checkCancellation()
-            var pixels = try FilmExposureRenderer.render(project:source.project,time:plan.clock.seconds(frame),
-                width:plan.width,height:plan.height,sample:SVGHost.pixels)
+            var pixels = try SVGHost.exposedPixels(source.project,plan.clock.seconds(frame),plan.width,plan.height)
             guard pixels.count == plan.width * plan.height * 4 else { throw FrameDeliveryProblem.pixels }
             // Cairo returns premultiplied BGRA; the delivery matte is white.
             if source.project.transparentBackground {

@@ -6,6 +6,7 @@ enum StereoHost {
         guard (1...16_384).contains(width), (1...16_384).contains(height), width*height <= 9_437_184 else {
             throw StereoDelivery.Problem.pixels
         }
+        if CompositeMaskGraph.usesSampledPupil(project) { return try SVGHost.pixels(project,time,width,height) }
         return try StereoMeshFrame.render(project:project,time:time,width:width,height:height) { p,t,w,h,mesh in
             guard let mesh, !mesh.plates.isEmpty else { return try SVGHost.pixels(p,t,w,h) }
             var images = [UUID:StandaloneSVG.ProjectedRaster](), pixels = 12_582_912

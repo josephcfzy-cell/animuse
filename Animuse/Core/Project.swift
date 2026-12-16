@@ -4598,7 +4598,7 @@ enum CompositeMaskGraph {
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
             case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭不带有限光圈的摄影景深（摄影高斯模式）、粒子蒙版、像素外扩和真三维网格。"
-            case .pupil: return "多平面组合蒙版的摄影景深需要有限光圈，最多 4 个来源及 96 个图层。暂不支持与快门、逐组深度排序或传统智能骨虚化叠加。"
+            case .pupil: return "多平面组合蒙版的摄影景深需要有限光圈，最多 4 个来源及 96 个图层。逐组深度排序和传统智能骨虚化仍不能与它叠加。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4886,7 +4886,7 @@ enum CompositeMaskGraph {
         if let optics = lens.photoDefocus {
             guard optics.iris != nil else { throw Problem.depth }
             guard optics.valid, optics.validKeys,
-                  project.camera.exposure?.active != true, lens.trueDistanceSort != true,
+                  lens.trueDistanceSort != true,
                   !resolved.contains(where:{ $0.childPlaneOrder != nil }),
                   !hasBlurDriver(project), resolved.count <= 96,
                   sources(in:resolved).union(sources(in:project.layers)).count <= 4

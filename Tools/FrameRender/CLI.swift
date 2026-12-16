@@ -218,8 +218,7 @@ struct FrameRender {
                     }
                     let written = try request.write(project: p, playhead: 0, to: url,
                         prepare: StandaloneSVG.checkRaster, render: { scene, time, width, height in
-                            try FilmExposureRenderer.render(project: scene, time: time, width: width,
-                                                            height: height, sample: SVGHost.pixels)
+                            try SVGHost.exposedPixels(scene,time,width,height)
                         }, progress: { _ in })
                     receipt["images"] = written
                     Self.report(receipt)

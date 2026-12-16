@@ -58,3 +58,16 @@ python3 ProjectedMatteTests/pupil_pixels.py "$root/models" "$root/animuse-stereo
 ```
 
 平行和针孔镜头，2.5 / 8 / 14 米三个深度，两级嵌套来源，圆形和旋转的三叶瞳孔，三个实际 f/ 值。独立 Python 先按薄透镜方程推导每只眼和各深度位置，再用等面积样本积分每条射线的嵌套矩形覆盖。对照错误模型：先平均各层后才应用蒙版、只移动接收层、用另一眼、冻住 f 值。交叉核对的是实际 CLI 归档中的 TIFF，并验交换眼序。Apple 验收 `testFinitePupilReprojectsEachDeepMatteInMetal` 独立运行，参考光栅不替代 iOS 实机。
+
+
+## 有限光圈 × 联合曝光复核
+
+```sh
+root=$(mktemp -d)
+ANIMUSE_PUPIL_SHUTTER_EVIDENCE="$root/models" bash ProjectedMatteTests/run.sh
+STEREO_OPTIMIZATION=-Onone bash Tools/StereoRender/build.sh "$root/stereo"
+FRAME_OPTIMIZATION=-Onone bash Tools/FrameRender/build.sh "$root/mono"
+python3 ProjectedMatteTests/pupil_shutter_pixels.py "$root/models" "$root/stereo" "$root/readback" "$root/mono"
+```
+
+真实项目包含 27 光线三叶瞳孔、光圈动画、两个独立移动的蒙版平面、四样本三角快门和镜头切点。滚动版另外启用负向扫描与中间蒙版局部时间固定。独立 NumPy 按各眼、各光线以及真实时刻计算矩形透明度，再用独立的行插值权重核对 TIFF。脚本比较故意漏掉切点、局部保持、眼位、快门或行扫描的反例。Swift 另外查证单一线性光累加器：先把每个时刻量化成 8 位再平均，会吞掉用来校准的半透明像素。Apple 验收 `testStereoPupilShutterPreservesEyeCutAndEditedLocalClockInMetal` 需另行运行。

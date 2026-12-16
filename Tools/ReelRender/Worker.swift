@@ -45,7 +45,7 @@ struct ReelWorker: BatchRenderWorker {
                 throw CLIProblem("Pack your audio in .animuse-pack or explicitly choose --mute. No external path is read.")
             }
         }
-        try StandaloneSVG.check(p)
+        try StandaloneSVG.checkRaster(p)
         let library = DocumentLibrary(directory: scratch.appendingPathComponent("project"))
         let handle = DocumentLibrary.draft(name: "clip")
         _ = try library.save(p, to: handle)
@@ -174,8 +174,7 @@ struct ReelWorker: BatchRenderWorker {
             for frame in range {
                 try Task.checkCancellation()
                 let t = spec.seconds(frame)
-                let pixels = try FilmExposureRenderer.render(project: p, time: t, width: spec.width, height: spec.height,
-                                                             sample: SVGHost.pixels)
+                let pixels = try SVGHost.exposedPixels(p,t,spec.width,spec.height)
                 guard pixels.count == spec.width * spec.height * 4 else { throw FrameDeliveryProblem.pixels }
                 try pixels.withUnsafeBytes { try handle.write(contentsOf: $0) }
                 progress(0.93 * Double(frame + 1 - range.lowerBound) / Double(spec.frames))
@@ -330,7 +329,7 @@ extension ReelWorker {
         let plan = try Media.Plan(project:p,currentAudio:current,scratch:scratch,settings:settings)
         for n in Set(plan.master.cuts.map(\.pictureSource)) {
             guard let shot = plan.shots[n] else { throw FilmMaster.Problem.source }
-            try StandaloneSVG.check(shot.picture)
+            try StandaloneSVG.checkRaster(shot.picture)
         }
         let spec = plan.spec, file = scratch.appendingPathComponent("film.mp4")
         let mix = scratch.appendingPathComponent("mix.wav")
@@ -364,8 +363,7 @@ extension ReelWorker {
                                   "sourceFrame":c.pictureStart,"frames":c.count])
                 for f in c.pictureStart..<(c.pictureStart+c.count) {
                     try Task.checkCancellation()
-                    let pixels = try FilmExposureRenderer.render(project:shot.picture,time:spec.seconds(f),
-                                                                 width:spec.width,height:spec.height,sample:SVGHost.pixels)
+                    let pixels = try SVGHost.exposedPixels(shot.picture,spec.seconds(f),spec.width,spec.height)
                     guard pixels.count == spec.width * spec.height * 4 else { throw FrameDeliveryProblem.pixels }
                     try pixels.withUnsafeBytes { try handle.write(contentsOf:$0) }
                     cursor += 1

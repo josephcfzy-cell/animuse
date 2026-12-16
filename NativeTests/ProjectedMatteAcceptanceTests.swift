@@ -643,3 +643,49 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+enum PupilShutterFixture {
+    static let cut = 2
+    static func make(pinhole:Bool,rolling:Bool,hold:Bool) throws -> Project {
+        var p = try ProjectedPupilFixture.master(pinhole:pinhole,blades:3)
+        p.duration = 4.0/24
+        let clock = p.frameClock
+        p.markers = [.init(time:clock.seconds(cut),name:"切镜：瞳孔")]
+        for (depth,name,speed) in [(2.5,"近处叶片",9.0),(8.0,"中间镂窗",-4.0)] {
+            guard let i = p.layers.firstIndex(where:{ $0.name == name }) else { fatalError("incomplete calibration") }
+            let unit = pinhole ? depth/10 : 1
+            p.layers[i].anim.x.setKey(time:0,value:0,easing:.linear)
+            p.layers[i].anim.x.setKey(time:clock.seconds(4),value:4*speed*unit,easing:.linear)
+            if hold && name == "中间镂窗" { p.layers[i].holdLocalShutter = true }
+        }
+        try FilmExposure(angle:360,samples:4,grain:0,seed:23,phase:0.125,profile:.triangle,
+                         readout:rolling ? -0.625 : nil).apply(to:&p)
+        return p
+    }
+}
+
+#if !ANIMUSE_PROJECTED_MATTE_HOST && !ANIMUSE_CONTROLLER_HOST
+extension ProjectedMatteAcceptanceTests {
+    func testStereoPupilShutterPreservesEyeCutAndEditedLocalClockInMetal() throws {
+        let w = ProjectedPupilFixture.width, h = ProjectedPupilFixture.height
+        let renderer = try XCTUnwrap(Renderer.make())
+        let master = try PupilShutterFixture.make(pinhole:true,rolling:true,hold:true)
+        let scene = try ProjectFile.decode(JSONEncoder().encode(master))
+        renderer.prepare(project:scene,streamingShotAssets:true)
+        let t = scene.frameClock.seconds(PupilShutterFixture.cut)
+        let left = try scene.stereoView(.left)
+        let right = try scene.stereoView(.right)
+        let a = try renderer.renderStereoBGRA(project:left,time:t,width:w,height:h)
+        let b = try renderer.renderStereoBGRA(project:right,time:t,width:w,height:h)
+        let mono = try XCTUnwrap(renderer.renderBGRA(project:scene,time:t,width:w,height:h))
+        XCTAssertEqual(a.count,w*h*4)
+        XCTAssertNotEqual(a,b); XCTAssertNotEqual(a,mono)
+        try XCTAssertEqual(a,renderer.renderStereoBGRA(project:left,time:t,width:w,height:h))
+        var staticLens = left
+        staticLens.camera.exposure = nil
+        let sharpTime = try renderer.renderStereoBGRA(project:staticLens,time:t,width:w,height:h)
+        let different = zip(a,sharpTime).map { abs(Int($0)-Int($1)) }.max() ?? 0
+        XCTAssertGreaterThan(different,4)
+    }
+}
+#endif

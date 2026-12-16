@@ -41,6 +41,9 @@ final class Renderer {
         precondition(streamingShotAssets)
         prepared = project
     }
+    func renderPupilRay(_ project:Project,_ time:Double,_ width:Int,_ height:Int,_ tap:Vec2) throws -> [UInt8] {
+        try SVGHost.pupilRay(project,time,width,height,tap)
+    }
     func renderStereoBGRA(project: Project, time: Double, width: Int, height: Int) throws -> [UInt8] {
         precondition((try? project.stereoView(.center)) == prepared)
         return try StereoHost.pixels(project,time,width,height)

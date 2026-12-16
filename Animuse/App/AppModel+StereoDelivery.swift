@@ -65,7 +65,7 @@ extension AppModel {
                     renderer.prepare(project: pass, streamingShotAssets: true)
                 }, render: { pass, t, width, height in
                     try renderer.renderStereoBGRA(project:pass,time:t,width:width,height:height)
-                }, progress: { fraction in
+                }, pupil:renderer.renderPupilRay, progress: { fraction in
                     let percent = Int(fraction * 100)
                     if percent > lastPercent { lastPercent = percent; progress(fraction) }
                 })

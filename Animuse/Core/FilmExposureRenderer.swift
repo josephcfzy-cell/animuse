@@ -187,12 +187,28 @@ enum FilmExposureRenderer {
 
     static func render(project: Project, time: Double, width: Int, height: Int,
                        sample: Sample) throws -> [UInt8] {
-        try Task.checkCancellation()
-        guard let recipe = project.camera.exposure else {
-            return try sample(project, time, width, height)
+        if CompositeMaskGraph.usesSampledPupil(project), project.camera.exposure?.active == true {
+            throw ProjectedPupil.Problem.shutterBackend
         }
+        return try integrated(project:project,time:time,width:width,height:height,pupil:[nil]) { p,t,w,h,_ in
+            try sample(p,t,w,h)
+        }
+    }
+
+    /// A single accumulator for the correlated joint shutter/pupil schedule.
+    /// Do not first quantize each time's pupil average to BGRA8.
+    fileprivate static func integrated(project:Project,time:Double,width:Int,height:Int,pupil:[Vec2?],
+                                       sample:(Project,Double,Int,Int,Vec2?) throws -> [UInt8]) throws -> [UInt8] {
+        try Task.checkCancellation()
+        func poseFrame(_ p:Project,_ t:Double) throws -> [UInt8] {
+            if let only = pupil.first, pupil.count == 1 { return try sample(p,t,width,height,only) }
+            return try average(samples:pupil.compactMap{$0},width:width,height:height) { tap in
+                try sample(p,t,width,height,tap)
+            }
+        }
+        guard let recipe = project.camera.exposure else { return try poseFrame(project,time) }
         try recipe.validate()
-        guard recipe.active else { return try sample(project, time, width, height) }
+        guard recipe.active else { return try poseFrame(project,time) }
         try FilmExposure.checkRenderSurface(in:project,width:width,height:height)
         let clock = try schedule(project: project, time: time, recipe: recipe)
         let stamps = clock.raw.map { clock.clipped($0) }
@@ -210,7 +226,7 @@ enum FilmExposureRenderer {
         // directly in the one source buffer instead of allocating a float
         // accumulator (~126.6 MiB at 3840×2160) and a second output buffer.
         if recipe.angle == 0 {
-            var pixels = try sample(clean, stamps[0], width, height)
+            var pixels = try poseFrame(clean,stamps[0])
             guard pixels.count == n * 4 else { throw Problem.frame }
             for j in 0..<n {
                 if j & 0xFFFF == 0 { try Task.checkCancellation() }
@@ -238,10 +254,13 @@ enum FilmExposureRenderer {
         }
         if let readout = recipe.readout, readout != 0, height > 1 {
             try rolling(clock, seconds: readout / project.frameRate, height: height) { t, weights in
-                let bytes = try sample(clean, t, width, height)
-                guard bytes.count == n * 4 else { throw Problem.frame }
-                for row in weights.indices where weights[row] > 0 {
-                    try accumulate(bytes, into: &sums, range: row*width..<(row+1)*width, factor: weights[row])
+                for tap in pupil {
+                    try Task.checkCancellation()
+                    let bytes = try sample(clean,t,width,height,tap)
+                    guard bytes.count == n*4 else { throw Problem.frame }
+                    for row in weights.indices where weights[row] > 0 {
+                        try accumulate(bytes,into:&sums,range:row*width..<(row+1)*width,factor:weights[row])
+                    }
                 }
             }
         } else {
@@ -251,14 +270,17 @@ enum FilmExposureRenderer {
                 let t = stamps[index]
                 var end = index + 1
                 while end < stamps.count, stamps[end] == t { end += 1 }
-                let bytes = try sample(clean, t, width, height)
-                guard bytes.count == n * 4 else { throw Problem.frame }
-                try accumulate(bytes, into: &sums, range: 0..<n, factor: Float(end - index))
+                for tap in pupil {
+                    try Task.checkCancellation()
+                    let bytes = try sample(clean,t,width,height,tap)
+                    guard bytes.count == n*4 else { throw Problem.frame }
+                    try accumulate(bytes,into:&sums,range:0..<n,factor:Float(end-index))
+                }
                 index = end
             }
         }
         var out = [UInt8](repeating: 0, count: n * 4)
-        let count = Float(stamps.count)
+        let count = Float(stamps.count*pupil.count)
         for j in sums.indices {
             if j & 0xFFFF == 0 { try Task.checkCancellation() }
             let p = sums[j]
@@ -283,6 +305,14 @@ extension ProjectedPupil {
     static func render(_ project:Project,time:Double,width:Int,height:Int,
                        sample:(Vec2?) throws -> [UInt8]) throws -> [UInt8] {
         guard CompositeMaskGraph.usesSampledPupil(project) else { return try sample(nil) }
+        guard project.camera.exposure?.active != true else { throw Problem.shutterBackend }
+        return try renderTemporal(project,time:time,width:width,height:height) { _,_,_,_,tap in
+            try sample(tap)
+        }
+    }
+
+    typealias Ray = (Project,Double,Int,Int,Vec2) throws -> [UInt8]
+    static func renderTemporal(_ project:Project,time:Double,width:Int,height:Int,sample:Ray) throws -> [UInt8] {
         try check(project,width:width,height:height)
         guard time.isFinite, time >= 0, time <= project.duration,
               let iris = project.camera.multiplane?.photoDefocus?.iris
@@ -290,8 +320,10 @@ extension ProjectedPupil {
         // At the exact fade-out endpoint the normal renderer already uses
         // the chosen frame time. Consumers that require t<duration clamp
         // consistently at their existing entry point.
-        return try FilmExposureRenderer.average(samples:iris.footprint().taps,width:width,height:height) {
-            try sample($0)
+        return try FilmExposureRenderer.integrated(project:project,time:time,width:width,height:height,
+                                                    pupil:iris.footprint().taps.map(Optional.some)) { p,t,w,h,tap in
+            guard let tap else { throw Problem.shutterBackend }
+            return try sample(p,t,w,h,tap)
         }
     }
 }

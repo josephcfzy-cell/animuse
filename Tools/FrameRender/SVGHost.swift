@@ -19,9 +19,23 @@ enum SVGHost {
 
     static func pixels(_ project: Project, _ t: Double, _ width: Int, _ height: Int,
                        projectedRasters: [UUID:StandaloneSVG.ProjectedRaster]) throws -> [UInt8] {
-        try ProjectedPupil.render(project,time:t,width:width,height:height) { tap in
-            try ray(project,t,width,height,projectedRasters:projectedRasters,pupil:tap)
+        if CompositeMaskGraph.usesSampledPupil(project) {
+            guard projectedRasters.isEmpty else { throw ProjectedPupil.Problem.shutterBackend }
+            return try ProjectedPupil.renderTemporal(project,time:t,width:width,height:height,sample:pupilRay)
         }
+        return try ray(project,t,width,height,projectedRasters:projectedRasters,pupil:nil)
+    }
+
+    /// A complete raster frame; preserve the existing single-pose API
+    /// for callers that own temporal sampling of ordinary projects.
+    static func exposedPixels(_ project:Project,_ time:Double,_ width:Int,_ height:Int) throws -> [UInt8] {
+        if CompositeMaskGraph.usesSampledPupil(project) { return try pixels(project,time,width,height) }
+        return try FilmExposureRenderer.render(project:project,time:time,width:width,height:height,sample:pixels)
+    }
+
+    static func pupilRay(_ project:Project,_ time:Double,_ width:Int,_ height:Int,_ tap:Vec2) throws -> [UInt8] {
+        guard project.camera.exposure?.active != true else { throw ProjectedPupil.Problem.shutterBackend }
+        return try ray(project,time,width,height,projectedRasters:[:],pupil:tap)
     }
 
     private static func ray(_ project:Project,_ t:Double,_ width:Int,_ height:Int,

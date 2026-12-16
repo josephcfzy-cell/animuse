@@ -165,11 +165,16 @@ struct StereoDelivery {
         return result
     }
 
-    private func eye(_ p:Project,frame:Int,plan:Plan,temporalMatte:Bool,render:Render) throws -> [UInt8] {
+    private func eye(_ p:Project,frame:Int,plan:Plan,temporalMatte:Bool,render:Render,
+                     pupil:ProjectedPupil.Ray?) throws -> [UInt8] {
         func sample(_ half: Bool) throws -> [UInt8] {
             try Task.checkCancellation()
             let t = min(p.duration.nextDown, plan.seconds(frame, half: half))
             let w = plan.inputWidth, h = plan.inputHeight
+            if temporalMatte && CompositeMaskGraph.usesSampledPupil(p) {
+                guard let pupil else { throw ProjectedPupil.Problem.shutterBackend }
+                return try raster(ProjectedPupil.renderTemporal(p,time:t,width:w,height:h,sample:pupil),plan)
+            }
             if temporalMatte {
                 // The delivery owns this integration: even a raw-only renderer
                 // must receive one correctly registered eye for every ray.
@@ -256,6 +261,12 @@ struct StereoDelivery {
     @discardableResult
     func write(_ project: Project, to url: URL, audioURL: URL? = nil, prepare: (Project) throws -> Void,
                render: Render, progress: (Double) -> Void) throws -> Int {
+        try write(project,to:url,audioURL:audioURL,prepare:prepare,render:render,pupil:nil,progress:progress)
+    }
+
+    @discardableResult
+    func write(_ project:Project,to url:URL,audioURL:URL? = nil,prepare:(Project) throws -> Void,
+               render:Render,pupil:ProjectedPupil.Ray?,progress:(Double)->Void) throws -> Int {
         try Task.checkCancellation()
         let plan = try plan(project)
         let fm = FileManager.default
@@ -267,6 +278,9 @@ struct StereoDelivery {
         let l = try p.stereoView(.left), r = try p.stereoView(.right)
         let temporalMatte = p.camera.exposure?.active == true &&
             !CompositeMaskGraph.sources(in:p.layers).isEmpty
+        if temporalMatte && CompositeMaskGraph.usesSampledPupil(p) && pupil == nil {
+            throw ProjectedPupil.Problem.shutterBackend
+        }
         // Before preparing Metal, opening the soundtrack or creating a
         // temporary output, validate the first actual eye pair. Later focus
         // and camera keys are checked again in the renderer before allocation.
@@ -308,9 +322,14 @@ struct StereoDelivery {
                 "images":plan.images, "channels":channels, "alpha":"straight", "removeCanvas":transparent
             ]
             if temporalMatte, let exposure = p.camera.exposure {
-                manifest["exposure"] = ["recipe":try JSONSerialization.jsonObject(with:JSONEncoder().encode(exposure)),
-                                        "space":"per_eye_before_standard_fit_and_layout",
-                                        "sourceFrameRate":[p.frameClock.numerator,p.frameClock.denominator]]
+                var capture:[String:Any] = ["recipe":try JSONSerialization.jsonObject(with:JSONEncoder().encode(exposure)),
+                    "space":"per_eye_before_standard_fit_and_layout",
+                    "sourceFrameRate":[p.frameClock.numerator,p.frameClock.denominator]]
+                if CompositeMaskGraph.usesSampledPupil(p), let iris = p.camera.multiplane?.photoDefocus?.iris {
+                    capture["pupilSampling"] = "joint_time_and_pupil_linear_premultiplied"
+                    capture["pupilRaysPerPose"] = iris.footprint().taps.count
+                }
+                manifest["exposure"] = capture
             }
             try zip.add(name: "stereo.json", data: JSONSerialization.data(withJSONObject: manifest,
                           options: [.prettyPrinted, .sortedKeys]), date: fixed)
@@ -342,8 +361,8 @@ struct StereoDelivery {
             }
         }
         for frame in plan.range {
-            let a = try eye(l,frame:frame,plan:plan,temporalMatte:temporalMatte,render:render)
-            let b = try eye(r,frame:frame,plan:plan,temporalMatte:temporalMatte,render:render)
+            let a = try eye(l,frame:frame,plan:plan,temporalMatte:temporalMatte,render:render,pupil:pupil)
+            let b = try eye(r,frame:frame,plan:plan,temporalMatte:temporalMatte,render:render,pupil:pupil)
             if settings.layout == .pair {
                 try publish(a, frame, "left"); try publish(b, frame, "right")
             } else {

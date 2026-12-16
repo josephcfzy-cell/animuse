@@ -925,13 +925,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     func renderBGRA(project: Project, time: Double, width: Int, height: Int) -> [UInt8]? {
         do {
             if CompositeMaskGraph.usesSampledPupil(project) {
-                return try ProjectedPupil.render(project,time:time,width:width,height:height) { tap in
-                    try autoreleasepool {
-                        guard let pixels = self.sampleBGRA(project:project,time:time,width:width,height:height,pupil:tap)
-                        else { throw ExportError.renderFailed }
-                        return pixels
-                    }
-                }
+                return try ProjectedPupil.renderTemporal(project,time:time,width:width,height:height,
+                                                         sample:renderPupilRay)
             }
             if project.camera.exposure == nil {
                 return sampleBGRA(project: project, time: time, width: width, height: height)
@@ -958,13 +953,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func renderStereoBGRA(project: Project, time: Double, width: Int, height: Int) throws -> [UInt8] {
         if CompositeMaskGraph.usesSampledPupil(project) {
-            return try ProjectedPupil.render(project,time:time,width:width,height:height) { tap in
-                try autoreleasepool {
-                    guard let pixels = self.sampleBGRA(project:project,time:time,width:width,height:height,pupil:tap)
-                    else { throw ExportError.renderFailed }
-                    return pixels
-                }
-            }
+            return try ProjectedPupil.renderTemporal(project,time:time,width:width,height:height,
+                                                     sample:renderPupilRay)
         }
         return try StereoMeshFrame.render(project:project,time:time,width:width,height:height) { p,t,w,h,meshes in
             try autoreleasepool {
@@ -976,6 +966,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
                 return pixels
             }
+        }
+    }
+
+    /// Raw eye and pupil only. The calling integrator owns shutter, pupil
+    /// quadrature, grading grain and the surrounding delivery transaction.
+    func renderPupilRay(_ project:Project,_ time:Double,_ width:Int,_ height:Int,_ tap:Vec2) throws -> [UInt8] {
+        try autoreleasepool {
+            guard project.camera.exposure?.active != true,
+                  let pixels = self.sampleBGRA(project:project,time:time,width:width,height:height,pupil:tap)
+            else { throw ExportError.renderFailed }
+            return pixels
         }
     }
 

@@ -671,8 +671,8 @@ for pinhole in [false,true] {
         bad.camera.exposure = FilmExposure(angle:270,samples:8,grain:0,seed:0,phase:0)
         do {
             _ = try ProjectedPupil.render(bad,time:0,width:1,height:1) { _ in fatalError("failure before raw ray 1") }
-            fatalError("admitted unbounded combined shutter/iris")
-        } catch CompositeMaskGraph.Problem.pupil { prove(true,"shutter+pupil explicitly refused") }
+            fatalError("accepted a callback without a time-aware raw ray")
+        } catch ProjectedPupil.Problem.shutterBackend { prove(true,"old callback cannot silently drop combined shutter") }
         if let out = ProcessInfo.processInfo.environment["ANIMUSE_PROJECTED_PUPIL_EVIDENCE"] {
             let dir = URL(fileURLWithPath:out,isDirectory:true)
             try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -682,3 +682,87 @@ for pinhole in [false,true] {
     }
 }
 print("PASS \(checks-beforePupil) deep matte finite-iris checks: calibrated two-axis rays, keyed f-stop, real per-eye matrices, light integration and fail-closed output.")
+
+let beforeJointPupil = checks
+for pinhole in [false,true] {
+    for rolling in [false,true] {
+        let original = try PupilShutterFixture.make(pinhole:pinhole,rolling:rolling,hold:rolling)
+        let master = try ProjectFile.decode(JSONEncoder().encode(original))
+        let recipe = master.camera.exposure!
+        prove(original == master && recipe.active && CompositeMaskGraph.usesSampledPupil(master),
+              "joint exposure is editable and round-trips")
+        let cut = master.frameClock.seconds(2)
+        let taps = master.camera.multiplane!.photoDefocus!.iris!.footprint().taps
+        let id = master.layers.first { $0.name == "中间镂窗" }!.id
+        for side in [StereoEye.left,.center,.right] {
+            let current = try master.stereoView(side)
+            for f in [0,2,1,3] {
+                let t = master.frameClock.seconds(f)
+                var captured:[Double] = [], addresses:[Double:[Vec2]] = [:]
+                let buffer = try ProjectedPupil.renderTemporal(current,time:t,width:2,height:4) { raw,stamp,_,_,tap in
+                    prove(raw.camera.exposure == nil &&
+                          raw.camera.multiplane?.stereo == current.camera.multiplane?.stereo &&
+                          (stamp >= cut) == (t >= cut),"raw tap keeps real eye and its own shot")
+                    prove(raw.camera.exposureFrameTime == (rolling ? t : nil),"local hold only uses output frame time")
+                    let pose = try Pose.projectedPupil(project:raw,time:stamp,tap:tap)
+                    let keyTime = rolling ? t : stamp
+                    let source = current.layer(id)!
+                    let actual = pose.layerTransform[id]!.tx
+                    let a = pose.depthPlanes?[id]?.projection.tx ?? 0
+                    prove(abs(actual-a-source.anim.x.value(at:keyTime)) < 1e-8,"actual fold and optical camera run on separate clocks")
+                    prove(abs((pose.depthPlanes?.resolvedLens.photoDefocus?.fNumber(at:stamp) ?? 0)
+                              - (1.3+6.7*min(1,stamp*12))) < 1e-8,"every ray sees subframe f-stop")
+                    if addresses[stamp] == nil { captured.append(stamp) }
+                    addresses[stamp,default:[]].append(tap)
+                    return Array(repeating:[0,0,129,129],count:8).flatMap{$0}
+                }
+                prove(buffer == Array(repeating:[0,0,129,129],count:8).flatMap{$0},
+                      "every row and tap conserve flat premultiplied color and coverage")
+                prove(captured == captured.sorted() && addresses.values.allSatisfy({ $0 == taps }),
+                      "serial exactly one complete optical footprint per distinct time")
+                if !rolling {
+                    let expected = try FilmExposureRenderer.times(project:current,time:t,recipe:recipe)
+                    prove(captured == Array(Set(expected)).sorted(),"global clock cut clamp and coalescing are exact")
+                } else { prove(captured.count <= 8,"rolling 4-node shutter uses at most 8 virtual poses") }
+            }
+        }
+        if let out = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_SHUTTER_EVIDENCE"] {
+            let directory = URL(fileURLWithPath:out,isDirectory:true)
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+            let name = (pinhole ? "pinhole" : "parallel")+"-"+(rolling ? "rolling" : "global")
+            try JSONEncoder().encode(master).write(to:directory.appendingPathComponent(name+".animuse"))
+        }
+    }
+}
+
+let jointMaster = try PupilShutterFixture.make(pinhole:true,rolling:false,hold:false)
+var tapIndex = 0
+let precision = try ProjectedPupil.renderTemporal(jointMaster,time:1.0/24,width:1,height:1) { _,_,_,_,_ in
+    defer { tapIndex += 1 }
+    let alpha:UInt8 = (tapIndex/27 == 3 || tapIndex%27 < 13) ? 1 : 0
+    return [alpha,alpha,alpha,alpha]
+}
+prove(tapIndex == 108 && precision == [1,1,1,1],"integrate 66 alpha contributions over 108 rays; rounding each pose first loses this pixel")
+do {
+    var slow = jointMaster
+    slow.camera.exposure?.samples = 16
+    _ = try ProjectedPupil.renderTemporal(slow,time:0,width:1920,height:1080) { _,_,_,_,_ in
+        fatalError("oversized Cartesian product should never enter backend")
+    }
+    fatalError("unbounded shutter/iris")
+} catch ProjectedPupil.Problem.limit { prove(true,"joint work is checked before any ray") }
+do {
+    _ = try FilmExposureRenderer.render(project:jointMaster,time:0,width:1,height:1) { _,_,_,_ in
+        fatalError("legacy time-only sampler should fail before callback")
+    }
+    fatalError("unverified aperture rendered")
+} catch ProjectedPupil.Problem.shutterBackend { prove(true,"legacy mono backend refuses combined optics") }
+do {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".zip")
+    var job = StereoDelivery(settings:jointMaster.camera.multiplane!.stereo!)
+    job.first = 0; job.last = 0
+    _ = try job.write(jointMaster,to:url,prepare:{_ in fatalError("fail before output creation")},
+                      render:{_,_,_,_ in fatalError("unverified eye")},progress:{_ in})
+    fatalError("legacy stereo backend falsely claims combined exposure")
+} catch ProjectedPupil.Problem.shutterBackend { prove(true,"legacy stereo path fails before output") }
+print("PASS \(checks-beforeJointPupil) joint shutter/pupil assertions: ocular/time Cartesian, cut/hold/rolling, no 8-bit intermediate and strict budget.")
