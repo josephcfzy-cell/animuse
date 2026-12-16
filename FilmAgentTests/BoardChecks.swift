@@ -91,6 +91,30 @@ extension FilmAgentTests {
         wrong.cast[0].name = "小猫"
         check((try? wrong.spacingForGeneration().board.checked(brief:brief)) == nil,"cast substitution guard")
 
+        // Shared lift is a real paired action, not a free-form beat or
+        // an ordinary single-owner crate. Keep the old board schema intact.
+        let liftBrief = "剧情成片：林舟与阿洛一起抬起箱子。"
+        var liftBoard = DirectorBoard(title:"合力",setting:DirectorBoard.settings[0],
+            cast:[.init(name:"林舟",design:"蓝衣"),.init(name:"阿洛",design:"红衣")],
+            shots:[
+                .init(beat:"两人就位",lens:"全景",moves:["静候","静候"],end:[41,59],weight:1),
+                .init(beat:"共同抬起箱子",lens:"全景",moves:["共同抬举","共同抬举"],end:[41,59],weight:2,prop:"crate"),
+                .init(beat:"松手",lens:"双人",moves:["静候","静候"],end:[41,59],weight:1)
+            ])
+        check((try? liftBoard.checked(brief:liftBrief)) != nil &&
+              (try? liftBoard.checked(brief:"林舟与阿洛挥手。")) == nil &&
+              (try? liftBoard.checked(brief:"林舟与阿洛不要一起抬起箱子。")) == nil,
+              "shared lift requires explicit non-negated intent")
+        let legalLift = liftBoard
+        liftBoard.shots[1].moves[1] = "静候"
+        check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject unpaired lift")
+        liftBoard = legalLift; liftBoard.shots[1].carry = 0
+        check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject concurrent single ownership")
+        liftBoard = legalLift; liftBoard.shots[2].prop = "crate"
+        check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject repeated shared object outside shot")
+        liftBoard = legalLift; liftBoard.shots[1].prop = "dot"
+        check((try? liftBoard.checked(brief:liftBrief)) == nil,"reject unsupported grip geometry")
+
         let endpoint = "https://example.invalid/board-fixture/v1"
         var reports: [Int] = []
         let service = DirectorService(provider:.anthropic,url:endpoint,key:"token-test-only",model:"glm-5.4",

@@ -897,6 +897,15 @@ extension AppModel {
                                                 hasBackdrop:assets.hasBackdrop,deviceDraft:deviceDraft)
             try check()
             if deviceDraft == nil && !script.scenic {
+                let prefix = "director:shared-lift-proof:"
+                for layer in film.layers where layer.tags.contains("director:shared-lift") {
+                    for tag in layer.tags where tag.hasPrefix(prefix) {
+                        let fields = tag.dropFirst(prefix.count).split(separator:":")
+                        if fields.count == 2,let shot = Int(fields[0]),fields[1] == "shutter" {
+                            filmAgent.steps.append("镜 \(shot) · 共同抬举 · 双手与同一箱子握点复检通过（默认快门采样）")
+                        }
+                    }
+                }
                 for (i,role) in board.cast.enumerated() {
                     guard script.sources.indices.contains(i),case .drawing = script.sources[i],
                           let root = film.layers.first(where:{ $0.parentID == nil && $0.name == role.name && $0.order == 30+i*50 }) else { continue }

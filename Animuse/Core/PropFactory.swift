@@ -238,8 +238,8 @@ public enum ClothRigger {
 
 /// Parametric props and particle sprites, centred on the origin with radius ≈ 50.
 public enum PropFactory {
-    public static let names = ["star", "heart", "arrow", "bubble", "cloud", "bolt", "sparkle", "dot", "ring", "drop", "snowflake", "flower", "moon", "note", "leaf", "petal"]
-    public static let labels: [String: String] = ["star": "星星", "heart": "爱心", "arrow": "箭头", "bubble": "对话气泡", "cloud": "云朵", "bolt": "闪电", "sparkle": "闪光", "dot": "圆点", "ring": "圆环", "drop": "雨滴", "snowflake": "雪花", "flower": "小花", "moon": "月亮", "note": "音符", "leaf": "叶", "petal": "花瓣"]
+    public static let names = ["star", "heart", "arrow", "bubble", "cloud", "bolt", "sparkle", "dot", "ring", "drop", "snowflake", "flower", "moon", "note", "leaf", "petal", "crate"]
+    public static let labels: [String: String] = ["star": "星星", "heart": "爱心", "arrow": "箭头", "bubble": "对话气泡", "cloud": "云朵", "bolt": "闪电", "sparkle": "闪光", "dot": "圆点", "ring": "圆环", "drop": "雨滴", "snowflake": "雪花", "flower": "小花", "moon": "月亮", "note": "音符", "leaf": "叶", "petal": "花瓣", "crate": "箱子"]
 
     public static func normalized(_ name: String) -> String {
         let n = name.lowercased()
@@ -293,6 +293,13 @@ public enum PropFactory {
             add(Shapes.roundedRect(Rect(minX: -46, minY: 4, maxX: 46, maxY: 30), radius: 13), "#FFFFFF", gradient: Gradient(fromHex: "#FFFFFF", toHex: "#DCE9FF"))
         case "bolt":
             add(Shapes.polygon([Vec2(10, -50), Vec2(-24, 4), Vec2(-2, 4), Vec2(-12, 50), Vec2(26, -10), Vec2(4, -10)]), "#FFD60A")
+        case "crate":
+            // Symmetric side-centre grip marks on the outer rectangle.
+            add(Shapes.rect(Rect(minX:-50,minY:-32,maxX:50,maxY:32)), "#A97448",stroke: "#604225",width: 3,gradient: nil)
+            add(Shapes.rect(Rect(minX:-44,minY:-26,maxX:44,maxY:26)), "#C99A63",stroke: "#80532F",width: 2,gradient: nil)
+            for x in [-32.0,32.0] {
+                add(Shapes.rect(Rect(minX:x-4,minY:-26,maxX:x+4,maxY:26)), "#865C37",stroke: nil,width: 0,gradient: nil)
+            }
         case "dot":
             add(Shapes.circle(center: .zero, r: 22), colorHex)
         case "ring":

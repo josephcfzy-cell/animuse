@@ -623,7 +623,14 @@ enum DirectorStage {
     /// authored neutral poses; interpolate wrist goals and palm heading
     /// into a stationary contact hold. All writes are native FK keys
     /// solved from IK and are committed only after the common re-read.
-    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project) throws -> Bool {
+    /// Lift and return while the hands are in the shared contact interval.
+    /// The two local grip marks never change relative to the prop centre.
+    static func sharedLiftOffset(_ phase:Double) -> Vec2 {
+        guard phase>=0.35,phase<=0.65 else { return .zero }
+        return Vec2(0,-24*pow(sin(.pi*(phase-0.35)/0.30),2))
+    }
+
+    static func lockDrawnHandshake(_ rigs:[Rig],cut:Range<Int>,in p:inout Project,sharedProp:Int? = nil) throws -> Bool {
         guard rigs.count == 2,cut.count>=12 else { return false }
         let times = try drawnWalkSampleTimes(cut,in:p,shutter:true)
         guard !times.isEmpty,times.count<=8640,
@@ -673,13 +680,39 @@ enum DirectorStage {
                               goalYaw:actor == 0 ? 0 : .pi))
         }
         let left = arms[0],right = arms[1]
+        let prop:Layer?
+        if let i = sharedProp {
+            guard p.layers.indices.contains(i) else { return false }
+            let layer = p.layers[i]
+            guard layer.parentID == nil,layer.kind == .vector,layer.boundBoneIDs.isEmpty,
+                  layer.tags.contains("director:shared-lift"),!layer.bounds.isEmpty,
+                  layer.bounds.width.isFinite,layer.bounds.height.isFinite,
+                  layer.bounds.width>=16,layer.bounds.width<=240 else { return false }
+            prop = layer
+        } else { prop = nil }
+        // Grip marks are the two side centres of one rigid crate. For a
+        // handshake both offsets are zero, preserving the old behaviour.
+        let localGrips = prop.map { layer in
+            [Vec2(layer.bounds.minX,layer.bounds.center.y),Vec2(layer.bounds.maxX,layer.bounds.center.y)]
+        } ?? [.zero,.zero]
+        let offsets = prop.map { layer in localGrips.map { $0-layer.pivot } } ?? [.zero,.zero]
         guard Set(left.chain+right.chain).count == 6,
               left.placement.apply(left.shoulder).x<right.placement.apply(right.shoulder).x,
-              let contact = sharedHandPoint(left.centre,right.centre,innerA:left.inner,outerA:left.outer,
+              let contact = sharedHandPoint(left.centre-offsets[0],right.centre-offsets[1],innerA:left.inner,outerA:left.outer,
                                             innerB:right.inner,outerB:right.outer) else { return false }
         var candidate = p
+        if let i = sharedProp {
+            // The crate is local to this shot, not a second ownership
+            // state in the single-holder / throw continuity engine.
+            if first>0 { candidate.layers[i].anim.opacity.setKey(time:0,value:0,easing:.segmentStep) }
+            candidate.layers[i].anim.opacity.setKey(time:first,value:1,easing:.segmentStep)
+            candidate.layers[i].anim.opacity.setKey(time:last,value:1,easing:.segmentStep)
+            if let total = p.frameClock.count(seconds:p.duration),cut.upperBound<total {
+                candidate.layers[i].anim.opacity.setKey(time:p.frameClock.seconds(cut.upperBound),value:0,easing:.segmentStep)
+            }
+        }
         var previous = [[0.0,0,0],[0.0,0,0]]
-        var targets:[[Vec2]] = [], headings:[[Double]] = []
+        var targets:[[Vec2]] = [], headings:[[Double]] = [], centres:[Vec2] = []
         var holdCount = 0
         for time in times {
             try Task.checkCancellation()
@@ -687,9 +720,16 @@ enum DirectorStage {
             let t = min(1,max(0,min(phase/0.35,(1-phase)/0.35)))
             let amount = t*t*(3-2*t)
             if amount==1 { holdCount += 1 }
+            let centre = contact+(prop == nil ? .zero : sharedLiftOffset(phase))
+            centres.append(centre)
+            if let index = sharedProp,let prop {
+                let ease:Easing = time == last ? .segmentStep : .linear
+                candidate.layers[index].anim.x.setKey(time:time,value:centre.x-prop.pivot.x,easing:ease)
+                candidate.layers[index].anim.y.setKey(time:time,value:centre.y-prop.pivot.y,easing:ease)
+            }
             var points:[Vec2] = [], yaws:[Double] = []
             for (i,arm) in arms.enumerated() {
-                let wristGoal = arm.placement.inverted.apply(contact)-arm.palmVector
+                let wristGoal = arm.placement.inverted.apply(centre+offsets[i])-arm.palmVector
                 let wrist = arm.wrist.lerp(wristGoal,amount)
                 let yaw = arm.restYaw+Angle.difference(arm.goalYaw,arm.restYaw)*amount
                 let endpoint = time==first || time==last
@@ -735,11 +775,25 @@ enum DirectorStage {
             }
             let phase = (time-first)/(last-first)
             if phase>=0.35 && phase<=0.65 {
-                let camera = pose.camera
-                guard measured[0].distance(to:measured[1])<1e-5,
-                      measured[0].distance(to:contact)<1e-5,camera.zoom.isFinite,camera.zoom>0,
-                      abs(contact.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth,
-                      abs(contact.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight else { return false }
+                let camera = pose.camera, centre = centres[i]
+                func inFrame(_ v:Vec2) -> Bool {
+                    abs(v.x-camera.center.x)*camera.zoom<0.47*p.canvasWidth &&
+                    abs(v.y-camera.center.y)*camera.zoom<0.47*p.canvasHeight
+                }
+                guard camera.zoom.isFinite,camera.zoom>0,
+                      measured[0].distance(to:centre+offsets[0])<1e-5,
+                      measured[1].distance(to:centre+offsets[1])<1e-5,
+                      measured.allSatisfy(inFrame) else { return false }
+                if let prop {
+                    let current = candidate.layer(prop.id) ?? prop
+                    guard pose.isVisible(current),let m = pose.layerTransform[prop.id],
+                          m.apply(prop.pivot).distance(to:centre)<1e-5,
+                          zip(localGrips,measured).allSatisfy({ m.apply($0).distance(to:$1)<1e-5 }),
+                          [Vec2(prop.bounds.minX,prop.bounds.minY),Vec2(prop.bounds.maxX,prop.bounds.maxY)]
+                            .allSatisfy({ inFrame(m.apply($0)) }) else { return false }
+                } else {
+                    guard measured[0].distance(to:measured[1])<1e-5 else { return false }
+                }
             }
         }
         p = candidate
@@ -1046,7 +1100,7 @@ enum DirectorStage {
                 }
                 directions[i] = facing
             }
-            if let prop = shot.prop {
+            if let prop = shot.prop, !shot.moves.contains("共同抬举") {
                 let sender = shot.moves.firstIndex(of:"抛出") ?? shot.carry
                 let receiver = shot.moves.firstIndex(of:"接住")
                 let label = PropFactory.labels[prop] ?? prop
@@ -1223,12 +1277,27 @@ enum DirectorStage {
                 p.layers[rigs[i].base].tags.append("director:drawn-foot-lock:\(k+1):"+status)
             }
             if shot.moves.contains("握手") {
-                guard from == end,rigs.count == 2,sources.allSatisfy({ source in
+                guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
                     if case .drawing = source { return true }; return false
                 }),try lockDrawnHandshake(rigs,cut:cut,in:&p) else {
                     throw DirectionFailure("镜 \(k+1) 握手未通过双人手掌 IK。请先让两位原创三骨手臂角色走近，保持站位，并使用能看到手部的全景。")
                 }
                 p.layers[rigs[0].base].tags.append("director:drawn-handshake:\(k+1):shutter")
+            }
+            if shot.moves.contains("共同抬举") {
+                guard from == end,possessions.isEmpty,rigs.count == 2,sources.allSatisfy({ source in
+                    if case .drawing = source { return true }; return false
+                }) else {
+                    throw DirectionFailure("镜 \(k+1) 共同抬举只支持两位原地站立、未携带其他道具的原创角色。")
+                }
+                let crate = PropFactory.makeLayer(name:"箱子 · 共同抬举",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                    position:.zero,size:125,order:220+k,tags:["prop","director:shared-lift"])
+                let index = p.layers.count
+                p.layers.append(crate)
+                guard try lockDrawnHandshake(rigs,cut:cut,in:&p,sharedProp:index) else {
+                    throw DirectionFailure("镜 \(k+1) 共同抬举未通过双方手骨与箱子握点复检；请先调整角色间距、臂长或机位。")
+                }
+                p.layers[index].tags.append("director:shared-lift-proof:\(k+1):shutter")
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

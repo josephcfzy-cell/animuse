@@ -373,6 +373,47 @@ extension FilmAgentTests {
             check(point == Vec2(50,0),"analytic shared reach overlap")
             check(DirectorStage.sharedHandPoint(.zero,Vec2(200,0),innerA:5,outerA:60,innerB:10,outerB:70)==nil,
                   "disjoint hand reach rejected")
+            // The shared rigid prop uses two distinct local side grips,
+            // not two copies of an object or a coincident hand point.
+            var lift = pairBefore
+            // Use the actual public storyboard minimum (18% separation)
+            // instead of the closer handshake-only test placement.
+            for f in 0...48 {
+                let t = Double(f)/24,u = Double(f)/48
+                DirectorStage.act(p0,"共同抬举",0,41,u,t,&lift)
+                DirectorStage.act(p1,"共同抬举",1,59,u,t,&lift)
+            }
+            let crate = PropFactory.makeLayer(name:"箱子",art:PropFactory.art("crate",colorHex:"#C99A63"),
+                position:.zero,size:125,order:222,tags:["prop","director:shared-lift"])
+            let crateIndex = lift.layers.count
+            lift.layers.append(crate)
+            let liftBefore = lift
+            let lifted = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<49,in:&lift,sharedProp:crateIndex)
+            check(lifted,"paired native arms lift one rigid crate")
+            let lifts = try DirectorStage.drawnWalkSampleTimes(0..<49,in:lift,shutter:true)
+            var highest = Double.infinity, lowest = -Double.infinity
+            for t in lifts where t>=0.7 && t<=1.3 {
+                let pose = Pose(project:lift,time:t)
+                let box = lift.layers[crateIndex], m = pose.layerTransform[box.id]!
+                let a = lift.layers[p0.joints["近臂"]!], b = lift.layers[p1.joints["近臂"]!]
+                let gripA = pose.layerTransform[a.id]!.apply(pose.boneTail(lift.bone(a.boundBoneIDs.last!)!))
+                let gripB = pose.layerTransform[b.id]!.apply(pose.boneTail(lift.bone(b.boundBoneIDs.last!)!))
+                check(gripA.distance(to:m.apply(Vec2(box.bounds.minX,box.bounds.center.y)))<1e-5 &&
+                      gripB.distance(to:m.apply(Vec2(box.bounds.maxX,box.bounds.center.y)))<1e-5 &&
+                      abs(gripA.distance(to:gripB)-box.bounds.width)<1e-5,"two distinct rigid crate contacts at each held ray")
+                let y = m.apply(box.pivot).y
+                highest = min(highest,y); lowest = max(lowest,y)
+            }
+            check(lowest-highest>20 && lowest-highest<=24+1e-6,"actual rigid prop rises then returns")
+            check(Array(lift.layers.dropLast()) == Array(liftBefore.layers.dropLast()) &&
+                  lift.camera == liftBefore.camera,"shared lift preserves other layer and camera tracks")
+            let liftRead = try ProjectFile.decode(JSONEncoder().encode(lift))
+            check(liftRead == lift,"shared prop and native keys reopen")
+            var badLift = liftBefore
+            for f in 0...48 { badLift.layers[p1.base].anim.x.setKey(time:Double(f)/24,value:1600,easing:.linear) }
+            let unmodified = badLift
+            let badLiftResult = try DirectorStage.lockDrawnHandshake([p0,p1],cut:0..<49,in:&badLift,sharedProp:crateIndex)
+            check(!badLiftResult && badLift == unmodified,"failed shared lift preserves both actors and crate")
             // Exercise the same shot repair called by the film compiler.
             // Give both legs verified ankle/toe landmarks, not a guessed sole.
             var walkingPieces = articulated
