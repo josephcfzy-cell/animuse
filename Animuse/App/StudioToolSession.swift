@@ -1052,6 +1052,16 @@ enum AnimationAgent {
             return exact
         }
 
+        private var claimsStyledGait:Bool {
+            let text = goal.trimmingCharacters(in:.whitespacesAndNewlines)
+            return text.hasPrefix("落地步态") && ["先近脚","先远脚","匀速","缓起缓停"].contains(where:text.contains)
+        }
+        private var literalStyledGait:PlanSpec? {
+            guard claimsStyledGait,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+                  exact.actions.count == 1,exact.actions.first?.preset == StudioPerformance.gait.rawValue else { return nil }
+            return exact
+        }
+
         private var claimsSupportRepair:Bool {
             goal.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("支撑参照修正")
         }
@@ -3476,6 +3486,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsStyledGait || literalStyledGait?.actions == plan.actions else {
+                        return error("Complete the literal lead-foot and pacing request without substitutions.")
+                    }
                     guard !claimsSupportRepair || (literalSupportRepair?.actions == plan.actions && offered.contains("support-after")) else {
                         return error("Complete and verify the exact support repair before finishing.")
                     }
@@ -3646,7 +3659,11 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if claimsSupportRepair || id == StudioDynamics.support.rawValue {
+            if claimsStyledGait || (id == StudioPerformance.gait.rawValue && !parsed.actions[0].hint.isEmpty) {
+                guard plan.actions.isEmpty,let exact = literalStyledGait,exact.actions == parsed.actions,
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }
+                checked = parsed
+            } else if claimsSupportRepair || id == StudioDynamics.support.rawValue {
                 guard plan.actions.isEmpty,let exact = literalSupportRepair,exact.actions == parsed.actions,
                       offered.contains("support-before"),
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions else { return nil }

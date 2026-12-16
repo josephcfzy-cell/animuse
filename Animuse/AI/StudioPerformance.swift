@@ -150,7 +150,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                     farLeads:["farLead","farLeadEase"].contains(a.hint),easedTravel:["easeTravel","farLeadEase"].contains(a.hint))
                 description = "\(Int(a.from))–\(Int(a.to)) 帧（含首尾），\(Int(a.value)) 步，水平 \(a.x) px，脚踝 Y \(a.y)" +
                     "\n抬脚 \(a.size) · 起伏 \(a.moveY) · 重叠 \(a.moveX) · 摆臂 \(a.rotate)° · 小腿/脚/臂（近、远）：\(a.switchTo)" +
-                    "\n起步支撑 "+(["farLead","farLeadEase"].contains(a.hint) ? "远脚" : "近脚")+" · "+(["easeTravel","farLeadEase"].contains(a.hint) ? "缓起缓停" : "匀速")+
+                    "\n起步支撑 " + (["farLead","farLeadEase"].contains(a.hint) ? "远脚" : "近脚") + " · " + (["easeTravel","farLeadEase"].contains(a.hint) ? "缓起缓停" : "匀速") +
                     "\n写入 \(report.keys) 个键 · 双支撑 \(report.doubleSupport) 帧 · 腾空 \(report.airborne) 帧"
             case .outline:
                 guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
