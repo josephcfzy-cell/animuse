@@ -37,6 +37,7 @@ extension StudioDynamics {
     IK锁地修正 左脚 其他 右脚,左手 24到72帧 容差2
     IK握持修正 右手 跟随 道具 24到72帧 容差2
     IK双手握持 左手 右手 跟随 道具 接触 -20,0 20,0 24到72帧 容差2
+    IK握持修正 左手 其他 右手,伙伴手 跟随 道具 接触 -20,0 20,0 0,10 24到72帧 容差2
     道具骨交接 道具骨 从 左手 到 右手 第48帧 容差2
     根骨衔接修正 髋 10到20帧 接缝15 位移10 速度差120 限移30
     多骨衔接修正 肩 其他 肘,腕 10到20帧 接缝15 角步15 角速差360 限角45
@@ -116,6 +117,15 @@ extension StudioPhrases {
             a.preset = "ik_plant_repair"; a.shape = "dualGrip"; a.target = m[1]; a.text = m[2]; a.switchTo = m[3]
             a.x = number(m[4]); a.y = number(m[5]); a.moveX = number(m[6]); a.moveY = number(m[7])
             a.from = number(m[8]); a.to = number(m[9]); a.value = number(m[10])
+            return StudioDynamics.plant.valid(a) ? a : nil
+        }
+        let gripPairs = #"\s+接触\s+([+0-9.,，\-]+(?:\s+[+0-9.,，\-]+){1,3})"#
+        if let m = match("IK握持修正" + target + #"\s+其他"# + list + #"\s+跟随\s+"# + name + gripPairs + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {
+            a.preset = "ik_plant_repair"; a.shape = "gripGroup"; a.target = m[1]
+            a.text = m[2].replacingOccurrences(of:"，",with:",").replacingOccurrences(of:"、",with:",")
+            a.switchTo = m[3]
+            a.hint = m[4].replacingOccurrences(of:"，",with:",").split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+            a.from = number(m[5]); a.to = number(m[6]); a.value = number(m[7])
             return StudioDynamics.plant.valid(a) ? a : nil
         }
         if let m = match("IK握持修正" + target + #"\s+跟随\s+"# + name + #"\s+([0-9]{1,10})\s*(?:到|至)\s*([0-9]{1,10})帧\s+容差\s*"# + n,t) {

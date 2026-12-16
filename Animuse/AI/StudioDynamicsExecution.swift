@@ -50,7 +50,14 @@ extension StudioDynamics {
                 guard let id = bone(a.target) else { return (t,bad) }
                 let reference = a.switchTo.isEmpty ? nil : layer(a.switchTo)
                 guard a.switchTo.isEmpty || reference != nil else { return (t,bad) }
-                if a.shape == "plantGroup" {
+                if a.shape == "gripGroup" {
+                    let names = a.text.components(separatedBy:",")
+                    let others = names.compactMap { bone($0) }
+                    guard let reference,others.count == names.count,
+                          let offsets = StudioDynamics.gripOffsets(a.hint,count:names.count+1) else { return (t,bad) }
+                    status = try CurveStudio.repairPlantGroup([id]+others,reference:reference,offsets:offsets,
+                        first:Int(a.from),last:Int(a.to),tolerance:a.value,in:&draft)
+                } else if a.shape == "plantGroup" {
                     let names = a.text.components(separatedBy:",")
                     let others = names.compactMap { bone($0) }
                     guard others.count == names.count else { return (t,bad) }

@@ -1,6 +1,24 @@
 import Foundation
 
 extension StudioDynamics {
+    static func gripOffsets(_ text:String,count:Int) -> [Vec2]? {
+        guard (2...4).contains(count),text.utf8.count <= 180 else { return nil }
+        let pairs = text.components(separatedBy:" ")
+        guard pairs.count == count else { return nil }
+        var result:[Vec2] = []
+        for pair in pairs {
+            let fields = pair.components(separatedBy:",")
+            guard fields.count == 2,fields.allSatisfy({ field in
+                !field.isEmpty && field.utf8.count <= 20 &&
+                field.utf8.allSatisfy({ $0 == 43 || $0 == 45 || $0 == 46 || (48...57).contains($0) })
+            }),let x = Double(fields[0]),let y = Double(fields[1]),abs(x) <= 1e6,abs(y) <= 1e6 else { return nil }
+            let v = Vec2(x,y)
+            guard !result.contains(v) else { return nil }
+            result.append(v)
+        }
+        return result
+    }
+
     /// A model may not default a missing index to 0, drop a malformed list
     /// entry or add an unrelated transform. Required numbers are decoded
     /// strictly in ActionSpec; this projection also covers offline commands.
@@ -114,6 +132,11 @@ extension StudioDynamics {
                     let names = [a.target]+a.text.components(separatedBy:",")
                     guard (2...4).contains(names.count),Self.unique(names),a.switchTo.isEmpty else { return nil }
                     c.shape = a.shape; c.text = a.text
+                } else if a.shape == "gripGroup" {
+                    let names = [a.target]+a.text.components(separatedBy:",")
+                    guard Self.unique(names),!a.switchTo.isEmpty,
+                          StudioDynamics.gripOffsets(a.hint,count:names.count) != nil else { return nil }
+                    c.shape = a.shape; c.text = a.text; c.hint = a.hint
                 } else if a.shape == "dualGrip" {
                     guard !a.switchTo.isEmpty,Self.unique([a.target,a.text]),
                           [a.x,a.y,a.moveX,a.moveY].allSatisfy({ $0.isFinite && abs($0) <= 1e6 }),

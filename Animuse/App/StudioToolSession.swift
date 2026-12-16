@@ -935,6 +935,8 @@ enum AnimationAgent {
         schema("inspect_prop_handoff","Read exact prop controller head, giver/receiver bone-tail separation and active parent at one zero-based project frame. Explicit prop, giver, receiver, frame, tolerance_px; includes world affine matrix. Not a pixel or collision test.",
                ["target":["type":"string"],"giver":["type":"string"],"receiver":["type":"string"],
                 "frame":["type":"integer"],"tolerance_px":["type":"number"]]),
+        schema("inspect_grip_group","Inspect 2–4 distinct configured IK tips at declared distinct local offsets on one prop. targets comma-separated, reference exact layer, offsets space-separated x,y pairs in target order. Inclusive 2–121 frames. Reports per-tip drift against coincident affine prop anchors; no inferred grip or pixel proof.",
+               ["targets":["type":"string"],"reference":["type":"string"],"offsets":["type":"string"],"first":["type":"integer"],"last":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_plant_group","Inspect 2–4 distinct configured IK tips (comma-separated targets) against each sampled first-frame stationary contact anchor over inclusive 2–121 frames. The native group repair independently preserves the original anchors. Reports per-tip drift, missing samples and combined status. For an exact group plant repair, use the identical address before and after. No pixel or inferred contact proof.",
                ["targets":["type":"string"],"first":["type":"integer"],"last":["type":"integer"],"tolerance_px":["type":"number"]]),
         schema("inspect_dual_grip","Read two distinct named bone tails against two distinct affine local offsets from the same prop pivot, inclusive frame range 2..121. Explicit x1,y1,x2,y2, tolerance_px; no pixel or contact inference. Returns each endpoint error and combined status.",
@@ -1069,6 +1071,7 @@ enum AnimationAgent {
     To suggest stance windows in existing motion, inspect_gait_candidates with explicit foot names, frame interval, floor and thresholds. Treat P as a geometric candidate only, report missing/uncertain and cumulative drift; do not automatically turn candidate windows into an authorized support_repair or infer a physical contact.
     For an explicitly declared left/right support schedule, use inspect_support_balance with the named center reference and foot tips, both inclusive support ranges, floor_y, foot_half_width_px and tolerance_px. Never infer support or claim actual center of mass or physics. Missing support anchors remain incomplete; report first/worst offending frames. Use the same address after approved edits.
     For exact 道具骨交接, inspect_prop_handoff with the literal controller, giver, receiver, frame and tolerance first. Require giver ownership and both grip distances in tolerance. Apply only prop_handoff and read the same address afterward. Receiver ownership and unchanged world matrix are mandatory.
+    For exact IK握持修正 FIRST 其他 SECOND,THIRD 跟随 PROP 接触 OFFSETS, use inspect_grip_group before and after with identical ordered targets, prop, offsets, frames and tolerance. Require outside_tolerance with no missing samples, apply only ik_plant_repair shape gripGroup, and require within_tolerance before finish. Do not substitute pivot or split the group.
     For exact IK锁地修正 FIRST 其他 SECOND,THIRD, use inspect_plant_group with the identical tip list, frame range and tolerance before and after. Apply only ik_plant_repair shape plantGroup when outside_tolerance and no missing samples. Require within_tolerance after; each original anchor must be preserved. Do not split into separate approved edits.
     For exact IK双手握持, first use inspect_dual_grip with both literal tips, same prop and four local offsets, exact frame range and tolerance. Require outside_tolerance and no missing frames. Apply only ik_plant_repair shape dualGrip, then inspect exactly the same pair with within_tolerance. Do not replace with two separately approved edits.
     For exact IK握持修正, use inspect_moving_contact before and after with the literal tip boneTail, exact independent layer reference, reference_kind layerPivot, shape=-1, point=-1, same first/last/tolerance. Require outside_tolerance before and within_tolerance after, no missing samples. Apply only ik_plant_repair with switchTo set to the exact reference. Never substitute stationary contact.
@@ -1512,13 +1515,18 @@ enum AnimationAgent {
 
         private func matchesPlantInspection(_ call:StudioToolCall,output:Object) -> Bool {
             guard let action = literalPlantRepair?.actions.first else { return false }
-            if action.shape == "plantGroup" {
+            if action.shape == "plantGroup" || action.shape == "gripGroup" {
                 let names = [action.target]+action.text.components(separatedBy:",")
                 let ids = names.compactMap { StudioActions.exactBone($0,in:draft)?.id.uuidString }
-                return call.name == "inspect_plant_group" && ids.count == names.count &&
-                    output["tip_ids"] as? [String] == ids && output["first"] as? Int == Int(action.from) &&
-                    output["last"] as? Int == Int(action.to) && output["tolerance_px"] as? Double == action.value &&
-                    output["missing_count"] as? Int == 0
+                guard ids.count == names.count,output["tip_ids"] as? [String] == ids,
+                      output["first"] as? Int == Int(action.from),output["last"] as? Int == Int(action.to),
+                      output["tolerance_px"] as? Double == action.value,output["missing_count"] as? Int == 0 else { return false }
+                if action.shape == "plantGroup" { return call.name == "inspect_plant_group" }
+                guard call.name == "inspect_grip_group",let layer = StudioActions.exactLayer(action.switchTo,in:draft),
+                      let offsets = StudioDynamics.gripOffsets(action.hint,count:names.count),
+                      output["layer_id"] as? String == layer.id.uuidString,
+                      output["offsets"] as? [[Double]] == offsets.map({ [$0.x,$0.y] }) else { return false }
+                return true
             }
             if action.shape == "dualGrip" {
                 guard call.name == "inspect_dual_grip",
@@ -3889,8 +3897,10 @@ enum AnimationAgent {
                     "active_parent_id":r.parent?.uuidString ?? "world","frame":frame,"tolerance_px":tolerance,
                     "giver_error_px":r.giverError,"receiver_error_px":r.receiverError,"contact_ready":r.contactReady,
                     "world_matrix":r.matrix.array,"grip_stage_xy":[r.grip.x,r.grip.y],"read_only":true,"pixel_verified":false]
-            case "inspect_plant_group":
-                guard Set(a.keys) == ["targets","first","last","tolerance_px"],
+            case "inspect_plant_group","inspect_grip_group":
+                let moving = call.name == "inspect_grip_group"
+                let fields:Set<String> = moving ? ["targets","reference","offsets","first","last","tolerance_px"] : ["targets","first","last","tolerance_px"]
+                guard Set(a.keys) == fields,
                       let names = a["targets"] as? String,names.utf8.count <= 512,
                       let first = number(a["first"],0...Int(Int32.max)),
                       let last = number(a["last"],0...Int(Int32.max)),
@@ -3909,15 +3919,25 @@ enum AnimationAgent {
                     }
                     ids.append(bone.id)
                 }
-                guard let report = try? CurveStudio.plantGroup(ids,first:first,last:last,tolerance:tolerance,in:draft) else {
-                    return error("Group contact data unavailable.")
+                var reference:UUID?,offsets:[Vec2] = []
+                if moving {
+                    guard let name = a["reference"] as? String,AnimationAgent.safeLabel(name,keys:keys) != nil,
+                          let layer = StudioActions.exactLayer(name,in:draft),AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                          let raw = a["offsets"] as? String,let points = StudioDynamics.gripOffsets(raw,count:ids.count) else {
+                        return error("Choose exact prop and distinct local offsets in tip order.")
+                    }
+                    reference = layer.id; offsets = points
                 }
-                return ["ok":true,"tip_ids":ids.map(\.uuidString),"first":first,"last":last,
+                guard let report = try? CurveStudio.plantGroup(ids,reference:reference,offsets:offsets,
+                    first:first,last:last,tolerance:tolerance,in:draft) else { return error("Group contact data unavailable.") }
+                var result:Object = ["ok":true,"tip_ids":ids.map(\.uuidString),"first":first,"last":last,
                     "tolerance_px":tolerance,"status":report.status,"missing_count":report.missingCount,
                     "tips":report.reports.map { r -> Object in
                         ["anchor":[r.anchor.x,r.anchor.y],"max_drift_px":r.maxDrift,"max_frame":r.maxDriftFrame,
                          "violations":r.violationCount,"missing":r.missingCount]
-                    },"scope":"stationary_stage_contact_per_tip","pixel_verified":false]
+                    },"scope":moving ? "stage_affine_local_anchors_before_skinning" : "stationary_stage_contact_per_tip","pixel_verified":false]
+                if let reference { result["layer_id"] = reference.uuidString; result["offsets"] = offsets.map { [$0.x,$0.y] } }
+                return result
             case "inspect_dual_grip":
                 func numeric<T:Decodable>(_ name:String,_ type:T.Type) -> T? {
                     guard let value = a[name],let data = try? JSONSerialization.data(withJSONObject:[value]) else { return nil }
@@ -5463,7 +5483,7 @@ enum AnimationAgent {
                 var expected = draft
                 expected.bones[index].anim.x = repaired.anim.x
                 expected.bones[index].anim.y = repaired.anim.y
-                if edit.shape == "plantGroup" {
+                if edit.shape == "plantGroup" || edit.shape == "gripGroup" {
                     var handles:Set<UUID> = [handle]
                     for name in edit.text.components(separatedBy:",") {
                         guard let other = StudioActions.exactBone(name,in:draft),
@@ -5474,37 +5494,21 @@ enum AnimationAgent {
                         expected.bones[slot].anim.x = updated.anim.x
                         expected.bones[slot].anim.y = updated.anim.y
                     }
-                    // Verify against the original anchors, not only the
-                    // newly sampled first frame of a candidate project.
                     let names = [edit.target]+edit.text.components(separatedBy:",")
-                    let tips = names.compactMap { StudioActions.exactBone($0,in:draft) }
-                    guard tips.count == names.count,
-                          let before = try? CurveStudio.plantGroup(tips.map(\.id),first:Int(edit.from),last:Int(edit.to),tolerance:edit.value,in:draft),
-                          before.missingCount == 0 else { rejectedID = id; return error("Missing original group anchors.") }
-                    for frame in Int(edit.from)...Int(edit.to) {
-                        if Task.isCancelled { rejectedID = id; return error("Group contact verification cancelled.") }
-                        let pose = Pose.unprojected(project:result,time:result.frameClock.seconds(frame))
-                        for i in tips.indices {
-                            guard !pose.inactiveBoneIDs.contains(tips[i].id),pose.boneWorld[tips[i].id] != nil,
-                                  pose.boneTail(tips[i]).distance(to:before.reports[i].anchor) <= edit.value else {
-                                rejectedID = id; return error("A group contact moved away from its original anchor.")
-                            }
+                    let tips = names.compactMap { StudioActions.exactBone($0,in:draft)?.id }
+                    guard tips.count == names.count else { rejectedID = id; return error("Missing group tip.") }
+                    var reference:UUID?,offsets:[Vec2] = []
+                    if edit.shape == "gripGroup" {
+                        guard let prop = StudioActions.exactLayer(edit.switchTo,in:draft),
+                              let points = StudioDynamics.gripOffsets(edit.hint,count:tips.count) else {
+                            rejectedID = id; return error("Missing group grip reference.")
                         }
+                        reference = prop.id; offsets = points
                     }
-                    let clock = draft.frameClock,first = Int(edit.from),last = Int(edit.to)
-                    let end = clock.seconds(last)
-                    let guards = (first > 0 ? [clock.seconds(first-1)] : []) +
-                        (end < draft.duration ? [min(clock.seconds(last+1),draft.duration)] : [])
-                    for time in guards {
-                        let old = Pose.unprojected(project:draft,time:time),new = Pose.unprojected(project:result,time:time)
-                        for tip in tips {
-                            guard !old.inactiveBoneIDs.contains(tip.id),!new.inactiveBoneIDs.contains(tip.id),
-                                  old.boneWorld[tip.id] != nil,new.boneWorld[tip.id] != nil,
-                                  old.boneTail(tip).distance(to:new.boneTail(tip)) <= 1e-6 else {
-                                rejectedID = id; return error("Group repair changed an adjacent contact guard frame.")
-                            }
-                        }
-                    }
+                    do {
+                        try CurveStudio.verifyGroupContact(tips,reference:reference,offsets:offsets,
+                            first:Int(edit.from),last:Int(edit.to),tolerance:edit.value,before:draft,after:result)
+                    } catch { rejectedID = id; return self.error("Original contact target or adjacent frame was not preserved.") }
                 } else if edit.shape == "dualGrip" {
                     guard let second = StudioActions.exactBone(edit.text,in:draft),
                           let secondHandle = second.ikTargetID,secondHandle != handle,
@@ -5781,10 +5785,13 @@ enum AnimationAgent {
             if id == StudioDynamics.plant.rawValue {
                 var contact:Object = ["target":action.target,"kind":"boneTail","first":Int(action.from),
                     "last":Int(action.to),"tolerance_px":action.value]
-                if action.shape == "plantGroup" {
+                if action.shape == "plantGroup" || action.shape == "gripGroup" {
                     contact.removeValue(forKey:"kind"); contact.removeValue(forKey:"target")
                     contact["targets"] = action.target+","+action.text
-                    receipt["verify_with_inspect_plant_group"] = contact
+                    if action.shape == "gripGroup" {
+                        contact["reference"] = action.switchTo; contact["offsets"] = action.hint
+                        receipt["verify_with_inspect_grip_group"] = contact
+                    } else { receipt["verify_with_inspect_plant_group"] = contact }
                 } else if action.shape == "dualGrip" {
                     contact.removeValue(forKey:"kind")
                     contact["second"] = action.text; contact["reference"] = action.switchTo

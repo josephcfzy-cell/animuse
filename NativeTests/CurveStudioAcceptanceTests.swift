@@ -392,6 +392,61 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         XCTAssertNotNil(stage.sealed())
     }
 
+    func testMovingGripGroupThreeChainsAndExactReceipt() throws {
+        var p = Project(name:"三手移动握持")
+        p.fps = 24; p.duration = 2
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(160,120),r:20))])
+        var prop = Layer(name:"GripProp",kind:.vector,art:art,pivot:Vec2(160,120),bounds:art.bounds)
+        prop.anim.x.keys = [.init(time:0,value:0,easing:.linear),.init(time:2,value:8,easing:.linear)]
+        p.layers = [prop]
+        var tips:[UUID] = []
+        let offsets = [Vec2(-20,0),Vec2(20,0),Vec2(0,10)]
+        for i in 0..<3 {
+            let root = Bone(name:"GripRoot"+String(i),head:Vec2(80+Double(i)*10,100),length:60)
+            let tip = Bone(name:"GripTip"+String(i),parentID:root.id,head:Vec2(60,0),length:60)
+            let handle = Bone(name:"GripHandle"+String(i),head:Vec2(145+Double(i)*8,145),isIKTarget:true)
+            p.bones += [root,tip,handle]
+            try IK.configureChain(tipID:tip.id,count:2,targetID:handle.id,in:&p)
+            tips.append(tip.id)
+        }
+        let original = p
+        XCTAssertEqual(try CurveStudio.plantGroup(tips,reference:prop.id,offsets:offsets,first:12,last:24,tolerance:0.5,in:p).status,"outside_tolerance")
+        _ = try CurveStudio.repairPlantGroup(tips,reference:prop.id,offsets:offsets,first:12,last:24,tolerance:0.5,in:&p)
+        XCTAssertEqual(try CurveStudio.plantGroup(tips,reference:prop.id,offsets:offsets,first:12,last:24,tolerance:0.5,in:p).status,"within_tolerance")
+        XCTAssertEqual(p.layers,original.layers)
+        for i in tips.indices { XCTAssertEqual(p.bone(tips[i]),original.bone(tips[i])) }
+        var invalid = original
+        XCTAssertThrowsError(try CurveStudio.repairPlantGroup(tips,reference:prop.id,offsets:[offsets[0],offsets[1],Vec2(900,0)],
+            first:12,last:24,tolerance:0.5,in:&invalid))
+        XCTAssertEqual(invalid,original)
+        XCTAssertNil(StudioDynamics.gripOffsets("-20,0 -20,0 0,10",count:3))
+        let goal = "IK握持修正 GripTip0 其他 GripTip1,GripTip2 跟随 GripProp 接触 -20,0 20,0 0,10 12到24帧 容差0.5"
+        let action = try XCTUnwrap(StudioPhrases.plan(goal)?.actions.first)
+        XCTAssertEqual(action.shape,"gripGroup")
+        XCTAssertEqual(action.hint,"-20,0 20,0 0,10")
+        var agent = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        let args:[String:Any] = ["targets":"GripTip0,GripTip1,GripTip2","reference":"GripProp","offsets":action.hint,
+            "first":12,"last":24,"tolerance_px":0.5]
+        let query = try StudioToolCall(id:"grip",name:"inspect_grip_group",arguments:args)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"outside_tolerance")
+        let contract = agent.read(try StudioToolCall(id:"grip-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":1]))
+        if let pages = contract["pages"] as? Int,pages > 1 {
+            for page in 2...pages {
+                _ = agent.read(try StudioToolCall(id:"grip-discover",name:"describe_tool",arguments:["id":"ik_plant_repair","page":page]))
+            }
+        }
+        let raw = #"{"preset":"ik_plant_repair","shape":"gripGroup","target":"GripTip0","text":"GripTip1,GripTip2","switchTo":"GripProp","hint":"-20,0 20,0 0,10","from":12,"to":24,"value":0.5}"#
+        let request = try XCTUnwrap(agent.prepare(try StudioToolCall(id:"grip-write",name:"apply_edit",arguments:["action_json":raw])))
+        XCTAssertEqual(agent.receive(PreparedPlan(request,project:agent.draft,at:0),requested:request)["ok"] as? Bool,true)
+        let finish = try StudioToolCall(id:"grip-finish",name:"finish_task",arguments:["outcome":"complete","note":"verified"])
+        var wrong = args; wrong["offsets"] = "20,0 -20,0 0,10"
+        _ = agent.read(try StudioToolCall(id:"grip-wrong",name:"inspect_grip_group",arguments:wrong))
+        XCTAssertEqual(agent.read(finish)["ok"] as? Bool,false)
+        XCTAssertEqual(agent.read(query)["status"] as? String,"within_tolerance")
+        XCTAssertEqual(agent.read(finish)["completed"] as? Bool,true)
+        XCTAssertNotNil(agent.sealed())
+    }
+
     func testDualGripAtomicAndDistinctOffsets() throws {
         var p = Project(name:"双手")
         p.fps = 24; p.duration = 2
