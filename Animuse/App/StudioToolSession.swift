@@ -703,6 +703,8 @@ enum AnimationAgent {
         schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
+        schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
+               ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
         schema("inspect_master_timeline","Inspect staged film master cuts by page (1-based). Zero-based cut and source frame. Source 0 is current. Only numeric timing and audio parameters, no file names.",["page":["type":"integer"]]),
         schema("request_native_review","End an unedited session by proposing one discovered review ID to the user. This is not execution. Only a fixed ID. File pickers and export settings stay local for explicit human confirmation. No paths, scripts or execution.",["id":["type":"string"]]),
         schema("find_tools","Find native edit contracts by Chinese/English keyword or list all with an empty keyword. Paginate.",["query":["type":"string"],"page":["type":"integer"]]),
@@ -724,6 +726,7 @@ enum AnimationAgent {
     Use inspect_bone_pose after smart-bone, parenting or rig changes; compare actual world endpoints and evaluated local rotation rather than authored rotation alone.
     Use inspect_cage before editing indexed cage controls and after changes. Vertex coordinates include rest, keyed control and evaluated bone-bound position; face indices refer to source topology. This is not pixel verification.
     Check authored scalar keys with inspect_track. For face_key, read the same layer, channel, and absolute key time returned by the edit before completing; other reads do not verify that key. Use inspect_edit_timeline to verify marker times or audio clip boundaries. For standalone native panels, reports, local delivery proposals and editor commands search find_capabilities after inspection. Only propose the requested review item via request_native_review or request_numeric_review. Use describe_capability to read additional literal templates when template_count exceeds the list. Never assume example numbers or choose a range without user intent. Never mix it with edits. For local_only items finish blocked.
+    For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
     Only for explicit user requests you may propose a discovered local file dialog or export recipe for review. Do not access files, delete documents, publish, run scripts, activate hardware, buy anything, execute an export or send material to another service. Those use separate native authorization. Do not clear the entire project or delete assets to make a difficult task easier. If a requested operation is outside the tool catalog, finish blocked. You cannot authorize yourself. Up to 24 calls and 8 successful edits; use them efficiently.
     """
@@ -743,6 +746,27 @@ enum AnimationAgent {
         private(set) var draft:Project
         private(set) var plan = PlanSpec()
         private(set) var report = ApplyReport()
+        private struct RigStepCheck: Hashable {
+            let instance: UUID
+            let source: UUID
+            let kind: StudioWorkspace.RigStepKind
+            let frame: Int
+        }
+        private enum RigStepExpectation {
+            case visibility(Bool), drawing(UUID), noKey, follows
+            func matches(_ output:Object) -> Bool {
+                switch self {
+                case .visibility(let state):
+                    return output["key_visibility"] as? Bool == state
+                case .drawing(let sourceID):
+                    return output["key_drawing_id"] as? String == sourceID.uuidString
+                case .noKey: return output["has_key"] as? Bool == false
+                case .follows: return output["private_track"] as? Bool == false
+                }
+            }
+        }
+        private var unreadRigSteps = [RigStepCheck:RigStepExpectation]()
+
         private(set) var discovered = Set<String>()
         private var contractPagesRead = [String:Set<Int>]()
         private(set) var rejectedID:String?
@@ -812,7 +836,15 @@ enum AnimationAgent {
                         unreadFaceKeys.remove(key)
                     }
                 }
-                checkedAfterEdit = unreadFaceKeys.isEmpty
+                if call.name == "inspect_rig_step", let instance = output["instance_id"] as? String,
+                   let original = output["source_id"] as? String,
+                   let instanceID = UUID(uuidString:instance), let sourceID = UUID(uuidString:original),
+                   let kind = (output["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
+                   let frame = output["frame"] as? Int {
+                    let check = RigStepCheck(instance:instanceID,source:sourceID,kind:kind,frame:frame)
+                    if unreadRigSteps[check]?.matches(output) == true { unreadRigSteps[check] = nil }
+                }
+                checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty
             }
             return output
         }
@@ -824,9 +856,15 @@ enum AnimationAgent {
                 guard Set(a.keys) == Set(["kind","page"]),let p = page(a), let kind = a["kind"] as? String else { return error("Invalid inspection.") }
                 if kind == "scene" {
                     guard p == 1 else { return error("Scene has one page.") }
-                    return ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
+                    var scene:Object = ["ok":true,"width":draft.canvasWidth,"height":draft.canvasHeight,"duration":draft.duration,
                             "fps":draft.frameRate,"playhead":at,"layers":draft.layers.count,"bones":draft.bones.count,
                             "actions":draft.actionList.count,"transparent":draft.transparentBackground,"edits":report.items.count]
+                    if let lens = draft.camera.multiplane, let settings = lens.stereo {
+                        scene["stereo"] = ["enabled":lens.enabled,"baseline_mm":settings.baselineMM,
+                                           "convergence_m":settings.convergenceM,"layout":settings.layout.rawValue,
+                                           "swap_eyes":settings.swapEyes]
+                    }
+                    return scene
                 }
                 let objects:[(String,UUID)]
                 if kind == "layers" { objects = draft.layers.map { ($0.name,$0.id) } }
@@ -1278,6 +1316,62 @@ enum AnimationAgent {
                 let entries:[Object] = slice.map { ["time":$0.time,"value":$0.value,"easing":$0.easing.rawValue] }
                 return ["ok":true,"channel":property,"page":p,"total":track.keys.count,"keys":entries,
                         "time":time,"sample":track.value(at:time),"muted":track.isMuted]
+            case "inspect_rig_step":
+                guard Set(a.keys) == ["instance","source","kind","frame","page"], let p = page(a),
+                      let wrapper = a["instance"] as? String, let source = a["source"] as? String,
+                      AnimationAgent.safeLabel(wrapper,keys:keys) != nil,
+                      AnimationAgent.safeLabel(source,keys:keys) != nil,
+                      let kind = (a["kind"] as? String).flatMap(StudioWorkspace.RigStepKind.init(rawValue:)),
+                      let n = a["frame"], let encoded = try? JSONSerialization.data(withJSONObject:[n]),
+                      let frame = (try? JSONDecoder().decode([Int].self,from:encoded))?.first,
+                      let count = draft.frameClock.count(seconds:draft.duration),
+                      (0..<count).contains(frame),
+                      let link = StudioActions.exactLiveRig(wrapper,in:draft),
+                      let original = StudioActions.exactLiveRigSourceLayer(source,of:link,in:draft),
+                      let copiedID = link.layers[original], let copy = draft.layer(copiedID),
+                      let sourceLayer = draft.layer(original),
+                      AnimationAgent.safeLabel(sourceLayer.name,keys:keys) != nil,
+                      draft.layer(link.groupID).flatMap({ AnimationAgent.safeLabel($0.name,keys:keys) }) != nil
+                else { return error("Unknown live instance, original layer or frame.") }
+                let time = draft.frameClock.seconds(frame), start = (p-1)*4
+                var result:Object = ["ok":true,"instance_id":link.groupID.uuidString,"source_id":original.uuidString,
+                                     "kind":kind.rawValue,"frame":frame,"page":p]
+                let total:Int
+                switch kind {
+                case .visibility:
+                    let entries = link.rigVisibilityChannelList.first(where:{ $0.source == original })?.keys ?? []
+                    total=entries.count
+                    let exact = entries.first(where:{ abs($0.time-time) <= 1e-9 })
+                    result["has_key"] = exact != nil
+                    result["key_visibility"] = exact?.value
+                    // This is the native instance gate, not parent visibility,
+                    // opacity, masking, occlusion, or final pixel coverage.
+                    result["layer_gate"] = copy.visible && copy.timelineBlock?.shown(at:time) != false
+                    result["keys"] = entries.dropFirst(start).prefix(4).map {
+                        ["seconds":$0.time,"frame":$0.time*draft.frameRate,"shown":$0.value] as Object
+                    }
+                case .drawing:
+                    guard VectorSwitchInterpolation.ordinary(sourceLayer) else { return error("The original layer is not an ordinary Switch.") }
+                    let entries = link.rigDrawingChannelList.first(where:{ $0.source == original })?.keys ?? []
+                    total=entries.count
+                    let exact = entries.first(where:{ abs($0.time-time) <= 1e-9 })
+                    result["has_key"] = exact != nil
+                    func safeDrawing(_ sourceID:UUID) -> (name:String,id:String)? {
+                        guard sourceLayer.childIDs.contains(sourceID), let child = draft.layer(sourceID),
+                              let name = AnimationAgent.safeLabel(child.name,keys:keys) else { return nil }
+                        return (name,sourceID.uuidString)
+                    }
+                    result["key_drawing_id"] = exact.flatMap { safeDrawing($0.value)?.id }
+                    result["keys"] = entries.dropFirst(start).prefix(4).map { row in
+                        let child = safeDrawing(row.value)
+                        return ["seconds":row.time,"frame":row.time*draft.frameRate,
+                                "original_child":child?.name ?? "","original_child_id":child?.id ?? ""] as Object
+                    }
+                }
+                guard p == 1 || start < total else { return error("Page out of range.") }
+                result["private_track"] = total > 0
+                result["total"] = total
+                return result
             case "inspect_master_timeline":
                 guard Set(a.keys) == ["page"], let p = page(a) else { return error("Invalid master page.") }
                 let cuts = draft.filmMaster?.cuts ?? []
@@ -1457,6 +1551,32 @@ enum AnimationAgent {
                 unreadFaceKeys.insert(key)
                 keyReceipt = ["kind":"layer","target":address,"channel":channel.rawValue,"time":time,"page":1]
             }
+            let action = requested.actions[0]
+            var stepVerification:Object = [:]
+            if let op = StudioWorkspace(rawValue:id), let kind = op.rigStepKind {
+                guard let link = StudioActions.exactLiveRig(action.target,in:result),
+                      let source = StudioActions.exactLiveRigSourceLayer(action.switchTo,of:link,in:result),
+                      AnimationAgent.safeLabel(action.target,keys:keys) != nil,
+                      AnimationAgent.safeLabel(action.switchTo,keys:keys) != nil,
+                      let frame = op.hasRigStepFrame ? Int(exactly:action.from) : 0 else {
+                    rejectedID = id
+                    return error("The native step edit did not identify one reviewed original.")
+                }
+                let expected:RigStepExpectation
+                switch op {
+                case .rigVisibilityKey: expected = .visibility(action.shape == "show")
+                case .rigDrawingKey:
+                    guard let original = result.layer(source),
+                          let child = StudioActions.exactLiveRigSourceDrawing(action.text,under:original,of:link,in:result)
+                    else { rejectedID = id; return error("The native step edit did not identify one original drawing.") }
+                    expected = .drawing(child.id)
+                case .rigVisibilityDelete,.rigDrawingDelete: expected = .noKey
+                default: expected = .follows
+                }
+                unreadRigSteps[.init(instance:link.groupID,source:source,kind:kind,frame:frame)] = expected
+                stepVerification = ["instance":action.target,"source":action.switchTo,
+                                    "kind":kind.rawValue,"frame":frame,"page":1]
+            }
             draft = result; rejectedID = nil; unresolvedRejection = false
             plan.actions += prepared.scene.actions
             report.items += prepared.report.items
@@ -1465,12 +1585,13 @@ enum AnimationAgent {
                                   "layers":draft.layers.count,"bones":draft.bones.count,"duration":draft.duration,
                                   "edits":report.items.count]
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
+            if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             return receipt
         }
 
         func sealed() -> PreparedPlan? {
             guard ended, completed, rejectedID == nil, !unresolvedRejection, checkedAfterEdit, draft != original,
-                  unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
+                  unreadRigSteps.isEmpty, unreadFaceKeys.isEmpty, faceKeys.allSatisfy({ $0.key.exists(in:draft,value:$0.value) }),
                   !report.items.isEmpty, (try? ProjectFile.validate(draft)) != nil else { return nil }
             return PreparedPlan(scene:plan,report:report,verifiedProject:draft)
         }

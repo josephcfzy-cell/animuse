@@ -35,7 +35,7 @@ enum TimelineRipple {
             switch self {
             case .range: return "请检查起始帧、帧数和片长。至少保留一帧，单次最多增减 144000 帧。"
             case .linked: return "包含跨工程引用，整片波纹会使其失去同步。请先解除跨工程引用。"
-            case .liveRigTiming: return "请先结束图层组合预览，或处理定时换父级、切换骨架和弹簧动态后再波纹编辑本工程角色引用。"
+            case .liveRigTiming: return "请先结束图层组合预览，或烘焙弹簧动态后再波纹编辑本工程角色引用。"
             case .procedural(let name): return "「\(name)」含实时修饰、错帧跟随或程序动画，请先烘焙或关闭。"
             case .curve: return "有无效、过密或无法无损分割的曲线。请改用相邻切点。"
             case .media(let name): return "请先把「\(name)」转为专用素材轨，避免改写源帧序列。"
@@ -58,11 +58,10 @@ enum TimelineRipple {
         else { throw Problem.range }
         guard project.fileLinkedSceneList.isEmpty else { throw Problem.linked }
         if !project.liveRigReferences.isEmpty {
-            // These pose-time lanes do not yet have a lossless splice for
-            // both an authored group and its live instances.
-            guard project.layerCompRestore == nil,
-                  !project.rigSetList.contains(where:{ !$0.switches.isEmpty }),
-                  !project.bones.contains(where:{ $0.parentCuts?.isEmpty == false || $0.dynamics != nil })
+            // Held angle/parent cuts splice only in the authored source;
+            // the copied rigs are refreshed afterwards. A spring instead
+            // depends on frame history and has no safe live splice.
+            guard project.layerCompRestore == nil, !project.bones.contains(where:{ $0.dynamics != nil })
             else { throw Problem.liveRigTiming }
         }
         try ProjectFile.validate(project)
@@ -301,6 +300,14 @@ enum TimelineRipple {
                             try track(&rows[j].track,name:name,report:&report)
                         }
                         links[i].rigLayerChannels = rows
+                    }
+                    if var rows = links[i].rigVisibilityChannels {
+                        for j in rows.indices { rows[j].keys = privateSteps(rows[j].keys,report:&report) }
+                        links[i].rigVisibilityChannels = rows
+                    }
+                    if var rows = links[i].rigDrawingChannels {
+                        for j in rows.indices { rows[j].keys = privateSteps(rows[j].keys,report:&report) }
+                        links[i].rigDrawingChannels = rows
                     }
                 }
                 p.linkedScenes = links
@@ -570,6 +577,18 @@ private extension TimelineRipple.Splice {
         }
         if original != result { report.curves += 1 }
         return result
+    }
+
+    private func privateSteps<Value>(_ keys:[LinkedScene.RigStepKey<Value>],
+                                     report:inout Report) -> [LinkedScene.RigStepKey<Value>] {
+        // The temporary numeric value is a slot in this array, NOT a
+        // Switch child ordinal. The authored UUID/Bool survives unchanged.
+        let slots = keys.enumerated().map { index, key in
+            Keyframe(id:key.id,time:key.time,value:Double(index),easing:.linear)
+        }
+        return discrete(slots,report:&report).map {
+            .init(id:$0.id,time:$0.time,value:keys[Int($0.value)].value)
+        }
     }
 
     func discrete(_ keys: [Keyframe], report: inout Report) -> [Keyframe] {

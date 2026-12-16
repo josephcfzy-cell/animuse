@@ -4,7 +4,7 @@ import Foundation
 /// evaluated by editing, PSD, Metal and HTML. Each artwork is a normal vector
 /// layer, not an external raster file or transient preview image.
 enum CelExposure {
-    static let rootTag = "animuse:cel-exposures"
+    static let rootTag = Layer.celExposureTag
     static let drawingTag = "animuse:cel-drawing"
     private static let limit = 500
     private static let epsilon = 1e-8
@@ -32,7 +32,7 @@ enum CelExposure {
         let drawing: Layer
     }
     static func isTrack(_ layer: Layer) -> Bool {
-        layer.kind == .switchLayer && layer.tags.contains(rootTag)
+        layer.isCelExposureTrack
     }
     static func parent(for layerID: UUID?, in p: Project) -> UUID? {
         guard let layer = p.layer(layerID) else { return nil }

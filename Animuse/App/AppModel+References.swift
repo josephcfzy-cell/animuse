@@ -334,6 +334,8 @@ extension AppModel {
         case releaseRig(UUID)
         case rigChannel(UUID, sourceBone: UUID, channel: BoneProperty, edit: LinkedScenes.LiveRigChannelEdit)
         case rigLayerChannel(UUID, sourceLayer: UUID, channel: LayerProperty, edit: LinkedScenes.LiveRigChannelEdit)
+        case rigVisibility(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigVisibilityEdit)
+        case rigDrawing(UUID, sourceLayer: UUID, edit: LinkedScenes.LiveRigDrawingEdit)
 
         var label: String {
             switch self {
@@ -354,6 +356,8 @@ extension AppModel {
                 case .deleteKey: return "删除引用图层关键帧：" + channel.title
                 case .followSource: return "引用图层通道恢复跟随：" + channel.title
                 }
+            case .rigVisibility: return "编辑引用实例显隐"
+            case .rigDrawing: return "编辑引用实例换画"
             }
         }
     }
@@ -381,6 +385,12 @@ extension AppModel {
             focus = wrapper
         case .rigLayerChannel(let wrapper, let sourceLayer, let channel, let edit):
             try draft.editRigReferenceLayerChannel(wrapper,sourceLayer:sourceLayer,channel:channel,edit:edit)
+            focus = wrapper
+        case .rigVisibility(let wrapper, let sourceLayer, let edit):
+            try draft.editRigReferenceVisibility(wrapper,sourceLayer:sourceLayer,edit:edit)
+            focus = wrapper
+        case .rigDrawing(let wrapper, let sourceLayer, let edit):
+            try draft.editRigReferenceDrawing(wrapper,sourceLayer:sourceLayer,edit:edit)
             focus = wrapper
         }
         try ProjectFile.validate(draft)

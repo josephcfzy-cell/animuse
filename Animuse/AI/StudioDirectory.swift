@@ -21,6 +21,7 @@ enum StudioDirectory {
     static let inspectionExamples = [
         "tool_lookup":"查找AI工具 样式", "tool_contract":"检查AI工具 point_bend",
         "layer":"检查图层 星", "point_rig":"检查逐点绑定 星", "master_frame":"检查母片帧 0",
+        "rig_steps":"检查角色引用显隐 《分身》 原层《围巾》 第24帧",
         "production_filter":"筛选制作层 全部 标签 夜景 色标 蓝色 类型 vector 显隐 可见 搜索 -",
         "bucket":"检查取色 星 40,30", "picture_qc":"像素审片 0到23帧",
         "picture_result":"检查审片结果","picture_notes":"将审片结果标记到时间轴"

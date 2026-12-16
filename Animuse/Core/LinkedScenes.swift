@@ -417,8 +417,12 @@ enum LinkedScenes {
         link.cuts = idMap(scope.rigs.flatMap { $0.switches.map(\.id) }, old: input.cuts, owner: input.id, kind: "cuts")
         let localChannels = Dictionary(grouping:input.rigBoneChannelList,by:\.source)
         let privateLayers = Dictionary(grouping:input.rigLayerChannelList,by:\.source)
+        let privateVisibility = Dictionary(uniqueKeysWithValues:input.rigVisibilityChannelList.map { ($0.source,$0.keys) })
+        let privateDrawings = Dictionary(uniqueKeysWithValues:input.rigDrawingChannelList.map { ($0.source,$0.keys) })
         guard localChannels.keys.allSatisfy({ link.bones[$0] != nil }),
-              privateLayers.keys.allSatisfy({ link.layers[$0] != nil }) else { throw RigFailure.channelRemoved }
+              privateLayers.keys.allSatisfy({ link.layers[$0] != nil }),
+              privateVisibility.keys.allSatisfy({ link.layers[$0] != nil }),
+              privateDrawings.keys.allSatisfy({ link.layers[$0] != nil }) else { throw RigFailure.channelRemoved }
         link.actionPlayback = LinkedActionPlayback.snapshot(of: source, mappedBy: link)
         if input.isLiveRig, let animation = link.actionPlayback {
             guard animation.clips.count <= 64, Set(animation.clips.map(\.id)).count == animation.clips.count
@@ -484,6 +488,7 @@ enum LinkedScenes {
         for var l in source.layers {
             let originalID = l.id
             guard let mapped = link.layers[originalID] else { continue }
+            let originalChildren = l.childIDs
             l.id = mapped
             // Linked snapshots carry already-resolved values, not permission
             // to publish edits into the source or the host's palette.
@@ -524,6 +529,33 @@ enum LinkedScenes {
                 // PSD merge authority remain with the source object only.
                 l.psdBinding = nil; l.externalMedia = nil; l.portableLeaf = nil
                 for item in privateLayers[originalID] ?? [] { l.anim[item.channel] = item.track }
+                if let keys = privateVisibility[originalID], let first = keys.first {
+                    // This is the native visibility gate; opacity and the
+                    // separate editorial start remain independently inherited.
+                    l.visible = true
+                    var block = l.timelineBlock ?? TimelineBlock()
+                    block.gates = keys.map { .init(time:$0.time,shown:$0.value) }
+                    if first.time > 0 { block.gates.insert(.init(time:0,shown:first.value),at:0) }
+                    l.timelineBlock = block
+                }
+                if let keys = privateDrawings[originalID], let first = keys.first {
+                    guard VectorSwitchInterpolation.ordinary(l), l.childIDs.count == originalChildren.count
+                    else { throw RigFailure.channelRemoved }
+                    let ordinal = Dictionary(uniqueKeysWithValues:originalChildren.enumerated().map { ($1,$0) })
+                    guard let zero = ordinal[first.value] else { throw RigFailure.channelRemoved }
+                    // Keep the authored source-child UUIDs in metadata while
+                    // the normal renderer receives native current ordinals.
+                    let cuts = try keys.map { key -> Keyframe in
+                        guard let index = ordinal[key.value] else { throw RigFailure.channelRemoved }
+                        return Keyframe(id:key.id,time:key.time,value:Double(index),easing:.linear)
+                    }
+                    l.anim.switchIndex = Track(defaultValue:Double(zero),isDiscrete:true,keys:cuts)
+                    l.switchChildInterpolation = nil
+                    if let channels = l.smartChannels {
+                        let otherChannels = channels.filter { $0.property != .layerSwitch }
+                        l.smartChannels = otherChannels.isEmpty ? nil : otherChannels
+                    }
+                }
             } else {
                 let local = existingLayers[mapped] ?? l
                 try merged.merge(&l, local: local)
@@ -533,6 +565,9 @@ enum LinkedScenes {
         for var sb in scope.drivers {
             guard let mapped = link.smartBones[sb.id], let driver = link.bones[sb.boneID] else { throw Problem.invalid }
             sb.id = mapped; sb.boneID = driver
+            // Do not let an inherited dial change the locally owned step.
+            // Unrelated destinations on the same Smart Bone keep working.
+            sb.targets.removeAll { $0.kind == .layerSwitch && privateDrawings[$0.targetID] != nil }
             for i in sb.targets.indices {
                 let t = sb.targets[i]
                 guard let new = t.kind == .boneRotation ? link.bones[t.targetID] : link.layers[t.targetID] else { throw Problem.invalid }
@@ -758,6 +793,107 @@ extension LinkedScenes {
         try installRigOverride(link, at:index,in:&p)
     }
 
+    enum LiveRigVisibilityEdit {
+        case key(frame:Int,visible:Bool)
+        case deleteKey(UUID)
+        case followSource
+    }
+
+    enum LiveRigDrawingEdit {
+        case key(frame:Int,sourceChild:UUID)
+        case deleteKey(UUID)
+        case followSource
+    }
+
+    private enum RigStepEdit<Value> {
+        case key(Int,Value), deleteKey(UUID), followSource
+    }
+
+    private static func setRigStep<Value>(_ input:[LinkedScene.RigStepKey<Value>], edit:RigStepEdit<Value>,
+                                          in p:Project, seed:()->Value) throws -> [LinkedScene.RigStepKey<Value>] {
+        var keys = input
+        switch edit {
+        case .key(let frame,let value):
+            guard let count = p.frameClock.count(seconds:p.duration), (0..<count).contains(frame)
+            else { throw RigFailure.channelValue }
+            if keys.isEmpty && frame > 0 { keys.append(.init(time:0,value:seed())) }
+            let t = p.frameClock.seconds(frame)
+            if let i = keys.firstIndex(where:{ abs($0.time-t) <= 1e-8 }) { keys[i].value = value }
+            else {
+                let index = keys.firstIndex { $0.time > t } ?? keys.count
+                keys.insert(.init(time:t,value:value),at:index)
+            }
+        case .deleteKey(let id):
+            guard keys.contains(where:{ $0.id == id }) else { throw RigFailure.changed }
+            keys.removeAll { $0.id == id }
+        case .followSource:
+            keys.removeAll()
+        }
+        return keys
+    }
+
+    private static func rigStepTarget(_ wrapper:UUID, sourceLayer:UUID, in p:Project) throws -> (Int,Layer,Layer) {
+        guard let index = p.linkedSceneList.firstIndex(where:{ $0.groupID == wrapper && $0.isLiveRig }),
+              let destination = p.linkedSceneList[index].layers[sourceLayer],
+              let original = p.layer(sourceLayer), let copy = p.layer(destination), p.layerCompRestore == nil
+        else { throw RigFailure.changed }
+        return (index,original,copy)
+    }
+
+    static func editLiveRigVisibility(_ wrapper:UUID, sourceLayer:UUID, edit:LiveRigVisibilityEdit,
+                                      in p:inout Project) throws {
+        let (index,_,copy) = try rigStepTarget(wrapper,sourceLayer:sourceLayer,in:p)
+        var link = p.linkedSceneList[index]
+        var rows = link.rigVisibilityChannelList
+        let slot = rows.firstIndex { $0.source == sourceLayer }
+        let update:RigStepEdit<Bool>
+        switch edit {
+        case .key(let frame,let visible): update = .key(frame,visible)
+        case .deleteKey(let id): update = .deleteKey(id)
+        case .followSource: update = .followSource
+        }
+        let keys = try setRigStep(slot.map { rows[$0].keys } ?? [],edit:update,in:p) {
+            var gates = copy.timelineBlock ?? TimelineBlock()
+            gates.start = 0
+            return copy.visible && gates.shown(at:0)
+        }
+        if let slot {
+            if keys.isEmpty { rows.remove(at:slot) } else { rows[slot].keys = keys }
+        } else if !keys.isEmpty { rows.append(.init(source:sourceLayer,keys:keys)) }
+        else { return }
+        link.rigVisibilityChannels = rows.isEmpty ? nil : rows
+        try installRigOverride(link,at:index,in:&p)
+    }
+
+    static func editLiveRigDrawing(_ wrapper:UUID, sourceLayer:UUID, edit:LiveRigDrawingEdit,
+                                   in p:inout Project) throws {
+        let (index,original,copy) = try rigStepTarget(wrapper,sourceLayer:sourceLayer,in:p)
+        guard VectorSwitchInterpolation.ordinary(original), let first = original.childIDs.first
+        else { throw RigFailure.drawing }
+        var link = p.linkedSceneList[index]
+        var rows = link.rigDrawingChannelList
+        let slot = rows.firstIndex { $0.source == sourceLayer }
+        let update:RigStepEdit<UUID>
+        switch edit {
+        case .key(let frame,let child):
+            guard original.childIDs.contains(child), p.layer(child)?.parentID == sourceLayer, link.layers[child] != nil
+            else { throw RigFailure.drawing }
+            update = .key(frame,child)
+        case .deleteKey(let id): update = .deleteKey(id)
+        case .followSource: update = .followSource
+        }
+        let keys = try setRigStep(slot.map { rows[$0].keys } ?? [],edit:update,in:p) {
+            let current = Pose(project:p,time:0).activeChild[copy.id]
+            return original.childIDs.first { link.layers[$0] == current } ?? first
+        }
+        if let slot {
+            if keys.isEmpty { rows.remove(at:slot) } else { rows[slot].keys = keys }
+        } else if !keys.isEmpty { rows.append(.init(source:sourceLayer,keys:keys)) }
+        else { return }
+        link.rigDrawingChannels = rows.isEmpty ? nil : rows
+        try installRigOverride(link,at:index,in:&p)
+    }
+
     private static func installRigOverride(_ link:LinkedScene, at index:Int, in p:inout Project) throws {
         var draft = p
         draft.linkedScenes?[index] = link
@@ -823,6 +959,14 @@ extension Project {
                                                edit:LinkedScenes.LiveRigChannelEdit) throws {
         try LinkedScenes.editLiveRigLayerChannel(wrapper,sourceLayer:sourceLayer,channel:channel,edit:edit,in:&self)
     }
+    mutating func editRigReferenceVisibility(_ wrapper:UUID, sourceLayer:UUID,
+                                             edit:LinkedScenes.LiveRigVisibilityEdit) throws {
+        try LinkedScenes.editLiveRigVisibility(wrapper,sourceLayer:sourceLayer,edit:edit,in:&self)
+    }
+    mutating func editRigReferenceDrawing(_ wrapper:UUID, sourceLayer:UUID,
+                                          edit:LinkedScenes.LiveRigDrawingEdit) throws {
+        try LinkedScenes.editLiveRigDrawing(wrapper,sourceLayer:sourceLayer,edit:edit,in:&self)
+    }
     mutating func refreshRigReferences(previous:Project? = nil) throws {
         try LinkedScenes.refreshLiveRigs(in:&self,previous:previous)
     }
@@ -868,6 +1012,7 @@ private extension LinkedActionPlayback {
         var clips = [ActionClip](), instances = [ActionInstance](), names = Set<String>()
         let localChannels = Dictionary(grouping:link.rigBoneChannelList,by:\.source)
         let privateLayers = Dictionary(grouping:link.rigLayerChannelList,by:\.source)
+        let privateDrawingOwners = Set(link.rigDrawingChannelList.map(\.source))
         // Child actions render before local ones, as in evaluatingActions.
         // A duplicated child often has the same source clip and placement
         // UUIDs; namespace them by child instance, then by target mapping.
@@ -883,6 +1028,7 @@ private extension LinkedActionPlayback {
                     guard let mapped = link.layers[id] else { continue }
                     var a = source
                     for item in privateLayers[id] ?? [] { a[item.channel] = Track() }
+                    if privateDrawingOwners.contains(id) { a.switchIndex = Track(isDiscrete:true) }
                     if !a.isEmpty { c.layers[mapped] = a }
                 }
                 for (id, source) in original.bones where !source.isEmpty {

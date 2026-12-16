@@ -19,7 +19,7 @@ if [[ "${STEREO_CHECKS:-0}" == 1 ]]; then
 fi
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "$work/modules" -j "${SWIFT_JOBS:-3}" \
     "${STEREO_OPTIMIZATION:--O}" "${flags[@]}" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipReader,ZipWriter,FilmExposureRenderer,AnimEncoders,StereoMeshFrame}.swift Animuse/Core/MeshStage*.swift \
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipReader,ZipWriter,FilmExposureRenderer,AnimEncoders,StereoMeshFrame,CelExposure}.swift Animuse/Core/MeshStage*.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG,StereoDelivery,StereoMovie}.swift \
     Tools/StereoRender/StereoHost.swift Tools/FrameRender/SVGHost.swift "${extra[@]}" -o "$out"
 printf 'Built %s\n' "$out"

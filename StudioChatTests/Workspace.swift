@@ -55,6 +55,24 @@ extension StudioChatTests {
         """#),
         ("rig-layer-follow","角色引用图层恢复跟随 《狐影》 原层《狐爪》 不透明度",#"""
         {"actions":[{"preset":"link_rig_layer_follow","target":"狐影","switchTo":"狐爪","shape":"opacity"}]}
+        """#),
+        ("rig-vis-key","角色引用显隐键 《狐影》 原层《狐爪》 第24帧 隐藏",#"""
+        {"actions":[{"preset":"link_rig_visibility_key","target":"狐影","switchTo":"狐爪","shape":"hide","from":24}]}
+        """#),
+        ("rig-vis-delete","角色引用显隐删键 《狐影》 原层《狐爪》 第24帧",#"""
+        {"actions":[{"preset":"link_rig_visibility_delete","target":"狐影","switchTo":"狐爪","from":24}]}
+        """#),
+        ("rig-vis-follow","角色引用显隐恢复跟随 《狐影》 原层《狐爪》",#"""
+        {"actions":[{"preset":"link_rig_visibility_follow","target":"狐影","switchTo":"狐爪"}]}
+        """#),
+        ("rig-drawing-key","角色引用换画键 《狐影》 原层《嘴形》 第24帧 子稿《张嘴》",#"""
+        {"actions":[{"preset":"link_rig_drawing_key","target":"狐影","switchTo":"嘴形","text":"张嘴","from":24}]}
+        """#),
+        ("rig-drawing-delete","角色引用换画删键 《狐影》 原层《嘴形》 第24帧",#"""
+        {"actions":[{"preset":"link_rig_drawing_delete","target":"狐影","switchTo":"嘴形","from":24}]}
+        """#),
+        ("rig-drawing-follow","角色引用换画恢复跟随 《狐影》 原层《嘴形》",#"""
+        {"actions":[{"preset":"link_rig_drawing_follow","target":"狐影","switchTo":"嘴形"}]}
         """#)
     ]
     static func workspaceReply(_ request:URLRequest) -> String {
@@ -107,8 +125,13 @@ extension StudioChatTests {
         var paw = circle("狐爪",212,137,"#EF9748",5)
         paw.parentID = fox.id; paw.boundBoneIDs = [leg.id]
         paw.anim.opacity.setKey(time:0,value:0.8)
-        fox.childIDs = [paw.id]
-        p.layers += [fox,paw]; p.bones.append(leg)
+        var mouth = Layer(name:"嘴形",kind:.switchLayer,parentID:fox.id,order:6)
+        var closed = circle("闭嘴",206,105,"#9D6271",7)
+        var opened = circle("张嘴",208,108,"#DC8298",8)
+        closed.parentID = mouth.id; opened.parentID = mouth.id
+        mouth.childIDs = [closed.id,opened.id]
+        fox.childIDs = [paw.id,mouth.id]
+        p.layers += [fox,paw,mouth,closed,opened]; p.bones.append(leg)
         p.layers[3].production = LayerProduction(tags:["LOCAL_NOTE"],note:"LOCAL_NOTE",color:nil)
         try LinkedScenes.attach(source:hero,sourceID:"SECRETSHOT-Hero",hostID:"SECRETSHOT-Host",to:&p)
         try ProjectFile.validate(p)
@@ -177,7 +200,7 @@ extension StudioChatTests {
                     print("PASS D07 point_snap mock \(wire) + local parser · typed review, stale refusal, receipt, pack reopen and projected grid")
                 }
                 if let out, wire == .openAI {
-                    let prefix = "0\(i+1)-" + script.id
+                    let prefix = String(format:"%02d",i+1) + "-" + script.id
                     try data.write(to:out.appendingPathComponent(prefix + ".animuse-pack"))
                     try Data(receipt.json.utf8).write(to:out.appendingPathComponent(prefix + ".receipt.json"))
                     try Data(script.wire.utf8).write(to:out.appendingPathComponent(prefix + ".actions.json"))
@@ -214,7 +237,7 @@ extension StudioChatTests {
                   original.anim.rotation.value(at:frameTime) == 11,
                   "committed rig retains its separate placement and original source")
             if id == "rig-make" {
-                check(prior.liveRigReferences.isEmpty && link.layers.count == 2 && link.bones.count == 1 &&
+                check(prior.liveRigReferences.isEmpty && link.layers.count == 5 && link.bones.count == 1 &&
                       link.rigBoneChannelList.isEmpty && replica.anim.rotation.value(at:frameTime) == 11,
                       "creation materializes an inherited skeleton, not just a label")
             } else {
@@ -247,6 +270,42 @@ extension StudioChatTests {
                               link.rigLayerChannelList.first?.channel == .opacity)) &&
                   replica.anim.opacity.value(at:t) == (keyed ? 0.35 : 0.8),
                   "only the mapped layer opacity changes and then follows the source again")
+        case "rig-vis-delete":
+            check(p.liveRigReferences.first?.rigVisibilityChannelList.first?.keys.count == 1,
+                  "delete keeps the authoritative frame-zero visibility exposure")
+        case "rig-vis-key","rig-vis-follow":
+            guard let link = p.liveRigReferences.first, let old = prior.liveRigReferences.first,
+                  let source = link.layers.keys.first(where:{ p.layer($0)?.name == "狐爪" }),
+                  let original = p.layer(source), let replica = p.layer(link.layers[source])
+            else { check(false,"missing original and private visibility target"); return }
+            let keyed = id == "rig-vis-key"
+            let frame = p.frameClock.seconds(24), before = p.frameClock.seconds(23)
+            let pose = Pose(project:p,time:frame), lead = Pose(project:p,time:before)
+            check(lead.isVisible(replica) && pose.isVisible(replica) == !keyed && pose.isVisible(original) &&
+                  p.layer(source) == prior.layer(source) && p.layer(link.groupID) == prior.layer(link.groupID) &&
+                  link.rigLayerChannelList == old.rigLayerChannelList && link.rigDrawingChannelList == old.rigDrawingChannelList &&
+                  old.rigVisibilityChannelList.count == (keyed ? 0 : 1) &&
+                  link.rigVisibilityChannelList.count == (keyed ? 1 : 0),
+                  "only the mapped private layer steps off at frame 24 and resumes the original")
+        case "rig-drawing-delete":
+            check(p.liveRigReferences.first?.rigDrawingChannelList.first?.keys.count == 1,
+                  "delete keeps the authoritative frame-zero drawing exposure")
+        case "rig-drawing-key","rig-drawing-follow":
+            guard let link = p.liveRigReferences.first, let old = prior.liveRigReferences.first,
+                  let source = link.layers.keys.first(where:{ p.layer($0)?.name == "嘴形" }),
+                  let original = p.layer(source), original.childIDs.count == 2,
+                  let replica = p.layer(link.layers[source])
+            else { check(false,"missing original and private Switch group"); return }
+            let keyed = id == "rig-drawing-key"
+            let before = Pose(project:p,time:p.frameClock.seconds(23))
+            let pose = Pose(project:p,time:p.frameClock.seconds(24))
+            check(before.activeSwitchChild(replica)?.id == link.layers[original.childIDs[0]] &&
+                  pose.activeSwitchChild(replica)?.id == link.layers[original.childIDs[keyed ? 1 : 0]] &&
+                  pose.activeSwitchChild(original)?.id == original.childIDs[0] && original == prior.layer(source) &&
+                  link.rigLayerChannelList == old.rigLayerChannelList && link.rigVisibilityChannelList == old.rigVisibilityChannelList &&
+                  old.rigDrawingChannelList.count == (keyed ? 0 : 1) &&
+                  link.rigDrawingChannelList.count == (keyed ? 1 : 0),
+                  "only the mapped Switch changes native active drawing at frame 24 and follows the original after reset")
         case "snap":
             guard let l = cloud, let old = prior.layer(l.id) else { check(false,"missing snapped cloud"); return }
             let ref = PointRef(shape:0,command:0,role:.anchor)

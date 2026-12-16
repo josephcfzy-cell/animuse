@@ -212,3 +212,68 @@ if (root / "layerOverrideBefore").exists():
                     assert np.array_equal(picture[:,205:405],saved[key][:,205:405]),(
                         "changed source image leaks into detached region",key)
     print(f"Instance layer tracks: {count-start_count} decoded PNG centers; detached frame and later A region exact.")
+
+
+if (root / "stepsBefore").exists():
+    start_count = count
+    saved = {}
+    visibility_samples = 0
+    for state in ("stepsBefore","stepsDetached","stepsLater"):
+        location = root / state
+        page = location / "puppet.html"
+        _, svg, _ = render.extract(page)
+        for f, raw in render.frames(page,svg,620,224,1,[100,90,69,119,70,95]):
+            q = f-30
+            shift = 10*min(q,120-q)/60
+            for mode,picture in [("HTML",rgb(raw)),("SVG",standalone(location / f"{f}.svg"))]:
+                for slot,(ox,oy) in enumerate(placements):
+                    if slot == 1:
+                        selected_green = f in (69,95,100,119)
+                        show_crest = f in (70,90,95,119)
+                        shade = crest[1]
+                    else:
+                        selected_green = not 40 <= q < 80
+                        if state == "stepsLater":
+                            selected_green = not selected_green
+                        show_crest = state == "stepsLater" or f < 72 or f >= 113
+                        shade = crest[2] if state == "stepsLater" else crest[1]
+                    face = green if selected_green else gold
+                    measure(picture,face,ox,(142+shift+ox,65.5+oy),(state,mode,f,slot,"Switch step"))
+                    other = np.array(gold if selected_green else green)
+                    zone = picture[54+oy:77+oy,128+ox:169+ox]
+                    assert not np.any(np.all(zone == other,axis=-1)),(state,mode,f,slot,"hidden original leaked")
+                    badge = picture[62+oy:67+oy,70+ox:76+ox]
+                    matches = np.all(badge == np.array(shade),axis=-1)
+                    assert np.all(matches) if show_crest else not np.any(matches),(state,mode,f,slot,"visibility step")
+                    visibility_samples += matches.size
+                pair = (mode,f)
+                if state == "stepsBefore":
+                    saved[pair] = picture
+                elif state == "stepsDetached":
+                    assert np.array_equal(picture,saved[pair]),("step detach changes frame",pair)
+                else:
+                    assert np.array_equal(picture[:,205:405],saved[pair][:,205:405]),("detached steps follow source",pair)
+    print(f"Instance visibility/Switch: {count-start_count} independent drawing centers, {visibility_samples} stepped badge pixels; no detach jump.")
+
+
+# The new physical frame after each timeline splice matches independently
+# rendered SVG pixels from the intended surviving/held source frame.
+ripple_pixels = 0
+for state in ("stepsRigInsert","stepsRigDelete","stepsRigJoin"):
+    folder = root / state
+    if not folder.exists():
+        continue
+    for new in sorted(folder.glob("new-*.svg")):
+        old = folder / new.name.replace("new-", "old-")
+        rendered = standalone(new)
+        before = standalone(old)
+        for ox, oy in placements:
+            # All three disjoint views: the true visibility bitmap, late face
+            # cel, and the front/side alternate rig color swatch.
+            x = slice(67+ox,179+ox)
+            y = slice(56+oy,88+oy)
+            block = rendered[y,x]
+            assert np.array_equal(block,before[y,x]), ("rig ripple pixels",state,new.name,ox)
+            ripple_pixels += block.shape[0]*block.shape[1]
+if ripple_pixels:
+    print(f"Cross-cut live rigs: {ripple_pixels} exact decoded SVG pixels covering visibility, Switch and alternate rig across insert/delete.")

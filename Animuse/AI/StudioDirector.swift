@@ -101,7 +101,7 @@ enum StudioDirector: String, CaseIterable {
         case .adjust: return "target existing patch, x,y offset, size radius, hint=source (omit color) or manual color #RRGGBB (omit hint). Optionally switchTo=new source, text=new bone, shape=exact foreground to move above; omit to keep them."
         case .remove: return "target exact patch name. Only on explicit request; does not remove original shape."
         case .shutter: return "target camera, rotate shutter angle 0..360, from integer samples 2..16, value grain 0..1, to integer seed 0..2147483647, x centre phase -0.5..0.5. Optional hint triangle or sine for explicit 三角 or 正弦 temporal response. Optional y signed readout -1..1 frames (positive scans down, default 0 global) only with nonzero angle. Both angle and grain 0 disables. Alternative shape layer, target exact local layer, value 0 hold local tracks at output frame or 1 follow shutter; no other args. Exact request for readout, layer, profile or disable. Settings not an export."
-        case .stereo: return "target camera, from baseline mm 0..400, to convergence m 2..100, shape pair|sideBySide|topBottom|anaglyph|rows|columns|checker, hint normal|swap. Settings only, enables depth. Project-camera mesh tracks use real geometry in stereo views. To deliver send 打开立体输出 separately."
+        case .stereo: return "target camera, from baseline mm 0..400, to convergence m 2..100, shape pair|sideBySide|topBottom|anaglyph|rows|columns|checker, hint normal|swap. Settings only, enables depth. Sharp flat-sheet composed masks use independent eye projections; no defocus, shutter, text in matte sources, scoped particles, expanded masks or true meshes in those shots. Otherwise project-camera mesh tracks use real stereo geometry. To deliver send 打开立体输出 separately."
         case .mono: return "target camera, only on explicit request to disable stereo."
         case .detach: return "target one-based slot as digit string from 检查媒体关联. Require explicit 解除媒体关联 N; keeps embedded asset. Relinking requires separate 打开媒体管理, no names/paths."
         }
@@ -621,7 +621,12 @@ enum StudioDirector: String, CaseIterable {
                 guard let slot = Int(a.target) else { return (t,"bad media_detach") }
                 try PortableMedia.detach(in:&draft,slot:slot)
             }
-        } catch { return (t,"bad " + rawValue) }
+        } catch {
+            if self == .stereo, error is CompositeMaskGraph.Problem {
+                return (t,"bad stereo_set: " + error.localizedDescription)
+            }
+            return (t,"bad " + rawValue)
+        }
         if [.curverLink,.curverDial,.unbend,.bend,.curverAxis].contains(self), let layer = existing {
             let stage = self == .curverLink && a.shape == "share" ? draft : p
             if let curves = stage.layer(layer.id)?.curvers, curves.indices.contains(Int(a.from)),

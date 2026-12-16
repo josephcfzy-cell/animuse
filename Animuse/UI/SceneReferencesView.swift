@@ -15,6 +15,7 @@ struct SceneReferencesView: View {
     @State private var placing: LinkedScene?
     @State private var rigTrackEditor: LinkedScene?
     @State private var rigLayerEditor: LinkedScene?
+    @State private var rigStepEditor: LinkedScene?
     @State private var shots: LinkedScene?
     @State private var editingLight = false
     @State private var pendingLocal: LocalChange?
@@ -74,6 +75,7 @@ struct SceneReferencesView: View {
         .sheet(item:$placing) { link in ReferencePlacementSheet(link:link).environmentObject(vm) }
         .sheet(item:$rigTrackEditor) { link in LiveRigTracksSheet(wrapper:link.groupID).environmentObject(vm) }
         .sheet(item:$rigLayerEditor) { link in LiveRigTracksSheet(wrapper:link.groupID,layerTracks:true).environmentObject(vm) }
+        .sheet(item:$rigStepEditor) { link in LiveRigDiscreteSheet(wrapper:link.groupID).environmentObject(vm) }
         .sheet(item:$shots) { link in PlateEditingSheet(link:link).environmentObject(vm) }
         .sheet(isPresented:$editingLight) { PlateEditingSheet(link:nil).environmentObject(vm) }
         .onDisappear { stop() }
@@ -126,7 +128,7 @@ struct SceneReferencesView: View {
             ForEach(links) { link in
                 let groupName = vm.project.layer(link.groupID)?.name ?? "角色引用"
                 DisclosureGroup(groupName + " ← " + (link.sourceLayerName ?? "角色来源")) {
-                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(link.rigBoneChannelList.count + link.rigLayerChannelList.count) 条本地轨")
+                    Text("\(link.layers.count) 层 · \(link.bones.count) 骨 · \(link.rigBoneChannelList.count + link.rigLayerChannelList.count + link.rigVisibilityChannelList.count + link.rigDrawingChannelList.count) 条本地轨")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("选中角色来源") { vm.selectLayer(link.sourceLayerID) }
                     Button("选中角色引用位置") { vm.selectLayer(link.groupID) }
@@ -135,6 +137,8 @@ struct SceneReferencesView: View {
                         .accessibilityIdentifier("references.liveRig.tracks")
                     Button("编辑实例图层轨") { rigLayerEditor = link }
                         .accessibilityIdentifier("references.liveRig.layerTracks")
+                    Button("编辑实例显隐与换画") { rigStepEditor = link }
+                        .accessibilityIdentifier("references.liveRig.stepTracks")
                     Button("解除角色引用，保留画面和动画") { askLocal(.releaseRig(link.groupID)) }
                 }
                 .accessibilityIdentifier("references.liveRig." + link.groupID.uuidString)
@@ -620,6 +624,178 @@ private struct LiveRigTracksSheet: View {
             }
             try vm.editLocalReference(request,epoch:epoch,revision:start)
             start = vm.revision; problem = ""
+            return true
+        } catch { problem = error.localizedDescription; return false }
+    }
+}
+
+/// An exposure edit changes a discrete gate, never the layer alpha curve.
+private struct LiveRigDiscreteSheet: View {
+    @EnvironmentObject private var vm:AppModel
+    @Environment(\.dismiss) private var dismiss
+    let wrapper:UUID
+
+    private enum Mode: String, CaseIterable, Identifiable {
+        case visibility, drawing
+        var id:String { rawValue }
+        var title:String { self == .visibility ? "显隐" : "换画" }
+    }
+    private struct Row: Identifiable {
+        let id:UUID; let time:Double; let title:String
+    }
+    @State private var mode:Mode = .visibility
+    @State private var source:UUID?
+    @State private var child:UUID?
+    @State private var visible = true
+    @State private var frame = ""
+    @State private var problem = ""
+    @State private var epoch:UUID?
+    @State private var revision = 0
+    @State private var reset = false
+
+    private var link:LinkedScene? { vm.project.liveRigReferences.first { $0.groupID == wrapper } }
+    private var layers:[Layer] {
+        guard let link else { return [] }
+        return vm.project.sortedLayers.filter { layer in
+            link.layers[layer.id] != nil && (mode == .visibility ||
+                VectorSwitchInterpolation.ordinary(layer) && !layer.childIDs.isEmpty)
+        }
+    }
+    private var drawings:[Layer] {
+        guard let source, let owner = vm.project.layer(source) else { return [] }
+        return owner.childIDs.compactMap { vm.project.layer($0) }
+    }
+    private var rows:[Row] {
+        if mode == .visibility {
+            return (link?.rigVisibilityChannelList.first { $0.source == source }?.keys ?? []).map {
+                Row(id:$0.id,time:$0.time,title:$0.value ? "显示" : "隐藏")
+            }
+        }
+        return (link?.rigDrawingChannelList.first { $0.source == source }?.keys ?? []).map {
+            Row(id:$0.id,time:$0.time,title:vm.project.layer($0.value)?.name ?? "原稿已变更")
+        }
+    }
+    private var maxFrame:Int { max(0,(vm.project.frameClock.count(seconds:vm.project.duration) ?? 1)-1) }
+    private func frameNumber(_ t:Double) -> Int { Int(exactly:(t*vm.project.frameClock.rate).rounded()) ?? 0 }
+    private func name(_ layer:Layer, in choices:[Layer]) -> String {
+        choices.filter { $0.name == layer.name }.count > 1 ?
+            layer.name + " · " + layer.id.uuidString.prefix(8) : layer.name
+    }
+
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("编辑",selection:$mode) {
+                        ForEach(Mode.allCases) { item in Text(item.title).tag(item) }
+                    }
+                    Picker(mode == .visibility ? "来源图层" : "来源普通切换组",selection:$source) {
+                        ForEach(layers) { layer in Text(name(layer,in:layers)).tag(Optional(layer.id)) }
+                    }
+                    if mode == .visibility { Toggle("显示实例图层",isOn:$visible) }
+                    else {
+                        Picker("显示原稿",selection:$child) {
+                            ForEach(drawings) { layer in Text(name(layer,in:drawings)).tag(Optional(layer.id)) }
+                        }
+                    }
+                    LabeledContent("帧号（0–\(maxFrame)）") {
+                        TextField("帧号",text:$frame).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    }
+                    Button("使用播放头帧") { usePlayhead() }
+                    Button("打阶跃关键帧") { key() }
+                        .disabled(source == nil || mode == .drawing && child == nil)
+                        .accessibilityIdentifier("references.liveRig.stepKey")
+                } footer: {
+                    Text(mode == .visibility ?
+                         "显隐是原生阶跃控制，不改不透明度。父层、出场时间和蒙版仍有各自的规则。" :
+                         "按原稿身份换画，不因排序变化选错。此实例所选层的来源换画动作暂停，其他通道继续更新。")
+                }
+                Section(rows.isEmpty ? "跟随来源" : "本地阶跃关键帧") {
+                    ForEach(rows) { row in
+                        HStack {
+                            Text("第 \(frameNumber(row.time)) 帧 · \(row.title)")
+                            Spacer()
+                            Button(role:.destructive) { remove(row.id) } label: {
+                                Image(systemName:"trash").accessibilityLabel("删除第 \(frameNumber(row.time)) 帧的键")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    if !rows.isEmpty {
+                        Button("恢复跟随来源",role:.destructive) { reset = true }
+                            .accessibilityIdentifier("references.liveRig.stepFollow")
+                    }
+                }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
+            }
+            .navigationTitle("实例显隐与换画")
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } }
+            }
+            .onAppear {
+                epoch = vm.documentEpoch; revision = vm.revision
+                source = layers.first?.id
+                usePlayhead()
+            }
+            .onChange(of:mode) { _,_ in source = layers.first?.id; read() }
+            .onChange(of:source) { _,_ in read() }
+            .onChange(of:vm.documentEpoch) { _,_ in dismiss() }
+            .confirmationDialog("移除此通道所有本地关键帧？",isPresented:$reset) {
+                Button("恢复跟随",role:.destructive) { follow() }
+                Button("取消",role:.cancel) {}
+            }
+        }
+    }
+
+    private func usePlayhead() {
+        frame = String(min(maxFrame,max(0,frameNumber(vm.currentTime))))
+        read()
+    }
+
+    private func read() {
+        guard let source, let link, let id = link.layers[source], let layer = vm.project.layer(id) else { return }
+        let t = vm.project.frameClock.seconds(Int(frame) ?? 0)
+        if mode == .visibility {
+            var gate = layer.timelineBlock ?? TimelineBlock(); gate.start = 0
+            visible = layer.visible && gate.shown(at:t)
+        } else {
+            let active = Pose(project:vm.project,time:t).activeChild[id]
+            child = drawings.first { link.layers[$0.id] == active }?.id ?? drawings.first?.id
+        }
+    }
+
+    private func key() {
+        guard let source, let f = Int(frame.trimmingCharacters(in:.whitespacesAndNewlines)) else {
+            problem = "请输入整数帧号。"; return
+        }
+        let request:AppModel.LocalReferenceEdit
+        if mode == .visibility { request = .rigVisibility(wrapper,sourceLayer:source,edit:.key(frame:f,visible:visible)) }
+        else if let child { request = .rigDrawing(wrapper,sourceLayer:source,edit:.key(frame:f,sourceChild:child)) }
+        else { return }
+        if apply(request) { vm.scrub(to:vm.project.frameClock.seconds(f)) }
+    }
+
+    private func remove(_ id:UUID) {
+        guard let source else { return }
+        let request:AppModel.LocalReferenceEdit = mode == .visibility ?
+            .rigVisibility(wrapper,sourceLayer:source,edit:.deleteKey(id)) :
+            .rigDrawing(wrapper,sourceLayer:source,edit:.deleteKey(id))
+        if apply(request) { read() }
+    }
+
+    private func follow() {
+        guard let source else { return }
+        let request:AppModel.LocalReferenceEdit = mode == .visibility ?
+            .rigVisibility(wrapper,sourceLayer:source,edit:.followSource) :
+            .rigDrawing(wrapper,sourceLayer:source,edit:.followSource)
+        if apply(request) { read() }
+    }
+
+    private func apply(_ request:AppModel.LocalReferenceEdit) -> Bool {
+        guard let epoch else { return false }
+        do {
+            try vm.editLocalReference(request,epoch:epoch,revision:revision)
+            revision = vm.revision; problem = ""
             return true
         } catch { problem = error.localizedDescription; return false }
     }

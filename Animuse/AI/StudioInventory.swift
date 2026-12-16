@@ -58,6 +58,9 @@ enum StudioInventory {
         if let s = p.camera.multiplane?.stereo {
             let enabled = p.camera.multiplane?.enabled == true ? "" : "（当前景深层级停用）"
             result.append("立体相机\(enabled) · 基线 \(s.baselineMM) mm · 会聚 \(s.convergenceM) m · \(s.layout.title) · " + (s.swapEyes ? "交换眼序" : "正常眼序"))
+            if enabled.isEmpty, let graph = try? CompositeMaskGraph.plan(p), graph.usesProjectedMattes {
+                result.append("清晰多平面组合成蒙版随左右眼分别求值；普通画布和单眼导出仍用中心视图。")
+            }
             let linked = p.layers.lazy.filter { $0.meshStage?.projectRadius != nil }.count
             if linked > 0 {
                 result.append(p.isPerspectiveCamera

@@ -53,6 +53,7 @@ extension StudioChatTests {
         try await maskOpacity28()
         try await maskExpand28()
         try await compositedMask39()
+        try await sharpStereoMatte()
         try await textMatteAgent()
         try await particleMatte42()
         try await curveParticleMatte420()
@@ -886,5 +887,117 @@ extension StudioChatTests {
             }
         }
         if failures.count == failuresBefore { print("PASS text matte: \(total-checksBefore) checks across Agent discovery/receipt, chat, native reopen and SVG/HTML.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func sharpStereoMatte() async throws {
+        let start = total, initialFailures = failures.count
+        let bounds = Rect(minX:24,minY:18,maxX:130,maxY:72)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#440088",commands:Shapes.rect(bounds))])
+        var base = Project(name:"双眼蒙版")
+        base.canvasWidth = 160; base.canvasHeight = 96; base.fps = 24; base.duration = 1
+        base.camera.multiplane = MultiplaneCamera(aperture:0,perspective:0.8)
+        base.layers = zip(["近层","远层","中层","接收层"],[6.0,16.0,10.0,12.0]).enumerated().map { row in
+            var layer = Layer(name:row.element.0,kind:.vector,order:row.offset,art:art,bounds:bounds)
+            layer.planeDistance = row.element.1
+            return layer
+        }
+        let ids = base.layers.map(\.id), receiver = ids[3]
+        let first = try GroupCompositeEdit.create(name:"内蒙版",members:[ids[0],ids[1]],in:&base)
+        let second = try GroupCompositeEdit.create(name:"外蒙版",members:[first,ids[2]],in:&base)
+        try GroupCompositeEdit.routeMask(target:second,policy:MemberMask(seed:.hide,rules:[.init(child:first,role:.compositeAddHidden)]),in:&base)
+        try MaskStackEdit.apply(.set(target:receiver,entries:[.init(source:second,opacity:0.65,composited:true)]),in:&base)
+        let request = "立体相机 基线380 会聚9 独立 正常"
+        let vw = AppModel(); vw.project = base
+        await vw.sendChat(request)
+        guard let review = vw.pendingStudioReview else { check(false,"sharp stereo matte settings did not reach review"); return }
+        check(vw.project == base && vw.exportRequests.isEmpty,"chat proposes only native camera settings")
+        vw.finishStudioReview(review,apply:true)
+        let master = vw.project, reopen = try ProjectFile.decode(JSONEncoder().encode(master))
+        check(master == reopen && master.layers == base.layers && vw.lastStudioReceipt?.tools == ["stereo_set"] &&
+              vw.history.undoStack.count == 1 && vw.exportRequests.isEmpty,"matched stereo edit and source masks persist, one undo, no export")
+        let left = try master.stereoView(.left), right = try master.stereoView(.right)
+        for p in [left,right] {
+            let graph = try CompositeMaskGraph.plan(p)
+            check(graph.usesProjectedMattes && graph.order == [first,second],"both eyes retain the full nested graph")
+        }
+        let centre = bounds.center
+        func sample(_ id:UUID,_ view:Project) -> Vec2? { Pose(project:view,time:0).depthPlanes?[id]?.projection.apply(centre) }
+        for (id,z) in zip([ids[0],ids[1],receiver],[6.0,16.0,12.0]) {
+            let expected = (80*sqrt(3.0))*0.38*(1/9.0 - 1/z)
+            check(abs((sample(id,right)?.x ?? 0)-(sample(id,left)?.x ?? 0)-expected) <= 1e-9,
+                  "independent expected disparity at depth \(z)")
+        }
+        await vw.sendChat("检查立体相机")
+        guard let reviewRead = vw.pendingStudioHandoff, case .inspection(let detail) = reviewRead.kind else {
+            check(false,"chat optical readback missing"); return
+        }
+        check(detail.contains("组合成蒙版随左右眼分别求值") && detail.contains("基线 380.0"),
+              "chat reports saved stereo settings and matte scope, not proof of delivered pixels")
+        vw.finishStudioHandoff(reviewRead,confirm:false)
+        await vw.sendChat("打开立体输出")
+        if let handoff = vw.pendingStudioHandoff, case .tool(.stereo) = handoff.kind {
+            check(vw.exportRequests.isEmpty && vw.project == master,"opening stereo output doesn't write files")
+            vw.finishStudioHandoff(handoff,confirm:false)
+        } else { check(false,"expected local stereo panel handoff") }
+        vw.undo()
+        check(vw.project == base,"settings undo leaves original mono matte intact")
+
+        func call(_ id:String,_ name:String,_ arguments:[String:Any]) throws -> StudioToolCall {
+            try StudioToolCall(id:id,name:name,arguments:arguments)
+        }
+        let edit = try call("camera-apply","apply_edit",["action_json":
+            #"{"preset":"stereo_set","target":"camera","from":380,"to":9,"shape":"pair","hint":"normal"}"#])
+        let read = try call("camera-inspect","inspect_project",["kind":"scene","page":1])
+        let finish = try call("camera-finish","finish_task",["outcome":"complete","note":"已核对双眼设置"])
+        func describe(_ session:inout AnimationAgent.Stage) throws -> String {
+            var contract = ""
+            var count = 1, page = 1
+            while page <= count {
+                let a = try call("camera-\(page)","describe_tool",["id":"stereo_set","page":page])
+                let result = session.read(a)
+                _ = try StudioToolSession.Exchange(call:a,output:result)
+                guard result["ok"] as? Bool == true else { return "" }
+                contract += result["contract"] as? String ?? ""
+                count = min(6,result["pages"] as? Int ?? 1); page += 1
+            }
+            return contract
+        }
+        var session = AnimationAgent.Stage(project:base,goal:request,at:0)
+        _ = session.read(read)
+        let contract = try describe(&session)
+        check(contract.contains("independent eye projections") && contract.contains("text in matte sources"),
+              "Agent contract distinguishes supported eyes and unsupported sources")
+        if let prepared = session.prepare(edit) {
+            let draft = await PreparedPlan.prepareForEditor(prepared,project:session.draft,at:0)
+            let result = session.receive(draft,requested:prepared)
+            let verified = session.read(read)["stereo"] as? [String:Any]
+            check(result["ok"] as? Bool == true && verified?["baseline_mm"] as? Double == 380 &&
+                  verified?["convergence_m"] as? Double == 9 && verified?["layout"] as? String == "pair" &&
+                  verified?["swap_eyes"] as? Bool == false,"Agent verifies exact saved settings after native edit")
+            check(session.read(finish)["completed"] as? Bool == true &&
+                  session.sealed()?.editedProject == master,"Agent seals same reviewed camera document")
+        } else { check(false,"Agent rejected valid scoped stereo edit") }
+
+        var incompatible = base
+        incompatible.camera.multiplane?.enabled = false
+        incompatible.camera.multiplane?.aperture = 8
+        try ProjectFile.validate(incompatible)
+        vw.project = incompatible
+        await vw.sendChat(request)
+        check(vw.pendingStudioReview == nil && vw.project == incompatible && !vw.history.canUndo &&
+              vw.chatMessages.last?.text.contains("请关闭景深、快门") == true,
+              "enabling stereo rejects defocus rather than clearing the camera or mask")
+        var denied = AnimationAgent.Stage(project:incompatible,goal:request,at:0)
+        _ = denied.read(read)
+        _ = try describe(&denied)
+        if let plan = denied.prepare(edit) {
+            let draft = await PreparedPlan.prepareForEditor(plan,project:denied.draft,at:0)
+            let rejected = denied.receive(draft,requested:plan)
+            check(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("请关闭景深、快门") == true &&
+                  denied.draft == incompatible && denied.sealed() == nil,"Agent returns exact native refusal, no failed change")
+        } else { check(false,"Agent didn't reach native compatibility check") }
+        if failures.count == initialFailures { print("PASS sharp stereo matte: \(total-start) checks across actual chat and Agent, center save, per-eye projection and atomic refusal.") }
     }
 }

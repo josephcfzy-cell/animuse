@@ -229,6 +229,7 @@ import Foundation
         try controllerChecks()
         try rigOverrideChecks(to:dir)
         try layerOverrideChecks(to:dir)
+        try discreteOverrideChecks(to:dir)
         #if RIG_REF_RIPPLE
         try layerOverrideRippleChecks()
         #endif

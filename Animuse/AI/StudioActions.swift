@@ -96,6 +96,17 @@ enum StudioActions {
         let matches = link.layers.keys.filter { p.layer($0)?.name == literal }
         return matches.count == 1 ? matches.first : nil
     }
+    static func exactLiveRigSourceDrawing(_ target:String, under parent:Layer, of link:LinkedScene,
+                                          in p:Project) -> Layer? {
+        guard VectorSwitchInterpolation.ordinary(parent), link.layers[parent.id] != nil else { return nil }
+        let literal = target.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard Int(literal) == nil else { return nil }
+        let id = UUID(uuidString:literal)
+        let candidates = parent.childIDs.compactMap { p.layer($0) }.filter { child in
+            child.parentID == parent.id && link.layers[child.id] != nil && (id.map { $0 == child.id } ?? (child.name == literal))
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
     static func bone(_ name: String, in p: Project) -> Bone? {
         resolve(name, in: p.bones, id: \.id, label: \.name, aliases: boneNames)
     }

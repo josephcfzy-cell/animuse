@@ -62,7 +62,7 @@ enum StudioDiscovery {
         "inspect stage":"overview", "inspect tools":"tools", "inspect actions":"actions",
         "inspect sheets":"sheets", "inspect vectors":"vectors", "inspect tracking":"tracking"
     ]
-    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","point_rig"]).union(StudioPictureQC.shapes).sorted() }
+    static var inspectionNames: [String] { Set(queries.values).union(["tool_lookup","tool_contract","layer","bucket","production_filter","master_frame","point_rig","rig_steps"]).union(StudioPictureQC.shapes).sorted() }
     static func localPlan(_ prompt: String) -> PlanSpec? {
         if prompt.hasPrefix("打开面板") { return StudioTool.localPlan(prompt) }
         if prompt.hasPrefix("执行编辑命令") {
@@ -85,6 +85,12 @@ enum StudioDiscovery {
         let raw = prompt.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn:"。！？!?")))
         var a = ActionSpec(); a.preset = "inspect_stage"
         if let kind = queries[raw.lowercased()] { a.shape = kind }
+        else if StudioWorkspaceReadback.isStepInspection(raw) {
+            guard StudioWorkspaceReadback.StepInspection(raw) != nil else {
+                return StudioToolScope.reply(StudioWorkspaceReadback.stepInspectionHelp)
+            }
+            a.shape = "rig_steps"; a.target = raw
+        }
         else if raw.hasPrefix("检查制作流程") {
             let id = String(raw.dropFirst("检查制作流程".count)).trimmingCharacters(in:.whitespaces).uppercased()
             guard StudioWorkflow.all.contains(where:{ $0.id == id }) else { return StudioToolScope.reply("请使用流程编号，例如「检查制作流程 R06」。") }
@@ -194,6 +200,7 @@ enum StudioDiscovery {
             return canonical == a && StudioSuite.validName(a.target) && abs(a.x) <= 1e6 && abs(a.y) <= 1e6
         }
         guard canonical == a else { return false }
+        if a.shape == "rig_steps" { return StudioWorkspaceReadback.StepInspection(a.target) != nil }
         if a.shape == "curvers" {
             return a.target.isEmpty || StudioInventory.dialDefinition(a.target) != nil || StudioInventory.axisDefinition(a.target) != nil
         }

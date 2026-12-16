@@ -80,7 +80,9 @@ struct StudioReview: Identifiable {
         if item.action.preset == "link_live_rig", item.action.shape == "place" {
             return min(proposed.duration,max(0,item.action.from))
         }
-        if ["link_rig_bone_key","link_rig_layer_key"].contains(item.action.preset), let frame = Int(exactly:item.action.from) {
+        if let op = StudioWorkspace(rawValue:item.action.preset),
+           op == .rigBoneKey || op == .rigLayerKey || op.hasRigStepFrame,
+           let frame = Int(exactly:item.action.from) {
             return min(proposed.duration,proposed.frameClock.seconds(frame))
         }
         // A master proposal describes a different clock. Never display its

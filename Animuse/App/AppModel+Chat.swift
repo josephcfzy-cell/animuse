@@ -141,7 +141,8 @@ extension AppModel {
         // existing request-bound parser, review and one-step undo. Even
         // malformed JSON must stay out of provider requests and task facts.
         let literal = DirectorRequest.explicitAgentGoal(prompt).flatMap { goal -> String? in
-            guard goal.hasPrefix("工具调用") || goal.hasPrefix("制作流程") else { return nil }
+            guard goal.hasPrefix("工具调用") || goal.hasPrefix("制作流程") ||
+                    (localOnly && StudioWorkspace.rigEditCommands.contains(where:goal.hasPrefix)) else { return nil }
             return goal
         }
         let text = literal ?? qcFollowUp ?? prompt
@@ -184,6 +185,19 @@ extension AppModel {
             // A bare number is never independent permission to change a document.
             answered = true
             assistantNote("请直接说要执行的选项内容，我不会猜测或修改画布。")
+            return
+        }
+
+        // Source labels are local data, even when an Agent prefix is present.
+        // This small readout belongs in the conversation and must not open a
+        // modal or fall through to film, file or cloud routing.
+        let stepInspection = DirectorRequest.explicitAgentGoal(text) ?? text
+        if StudioWorkspaceReadback.isStepInspection(stepInspection) {
+            answered = true
+            let request = StudioDiscovery.localPlan(stepInspection)
+            let reply = request?.actions.first.map { StudioDiscovery.answer($0,in:project,at:playhead) } ??
+                request?.reply ?? StudioWorkspaceReadback.stepInspectionHelp
+            if inChat { assistantNote(reply) } else { showToast(reply) }
             return
         }
 

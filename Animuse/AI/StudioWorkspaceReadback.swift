@@ -65,6 +65,67 @@ enum StudioWorkspaceReadback {
         return data
     }
 
+    static let stepInspectionHelp = "请单独发送「检查角色引用显隐 《分身》 原层《围巾》 第24帧」或「检查角色引用换画 《分身》 原层《嘴形》」。可选帧号和页号。"
+
+    static func isStepInspection(_ raw:String) -> Bool {
+        raw.hasPrefix("检查角色引用显隐") || raw.hasPrefix("检查角色引用换画")
+    }
+
+    struct StepInspection {
+        let wrapper:String, original:String
+        let kind:StudioWorkspace.RigStepKind
+        let frame:Int?
+        let page:Int
+
+        init?(_ text:String) {
+            let literal = #"《([^《》/\\;；\n\r]{1,160})》"#
+            guard text.utf8.count <= 512, let parts = StudioPhrases.match(
+                #"检查角色引用(显隐|换画)\s+"# + literal + #"\s+原(?:图)?层\s*"# + literal +
+                #"(?:\s+第([0-9]{1,7})帧)?(?:\s+第([0-9]{1,4})页)?"#,text),
+                StudioSuite.validName(parts[2]), StudioSuite.validName(parts[3]),
+                let page = parts[5].isEmpty ? 1 : Int(parts[5]), (1...64).contains(page)
+            else { return nil }
+            wrapper=parts[2];original=parts[3];kind=parts[1] == "显隐" ? .visibility : .drawing
+            frame=Int(parts[4]); self.page=page
+        }
+
+        func report(in p:Project,at playhead:Double) -> String {
+            guard let link = StudioActions.exactLiveRig(wrapper,in:p),
+                  let owner = p.layer(link.groupID), let id = StudioActions.exactLiveRigSourceLayer(original,of:link,in:p),
+                  let source = p.layer(id), let copy = p.layer(link.layers[id]),
+                  let count = p.frameClock.count(seconds:p.duration)
+            else { return "找不到唯一的实时实例和它的原层。重名可在本机按 UUID 指定。" }
+            let time = frame.map(p.frameClock.seconds) ?? playhead
+            guard (0...p.duration).contains(time), frame.map({ (0..<count).contains($0) }) != false
+            else { return "帧号超出当前工程。" }
+            let title = "「" + StudioDiscovery.label(owner.name) + "」 · 原层「" + StudioDiscovery.label(source.name) + "」"
+            let selected = frame.map { "第 \($0) 帧" } ?? String(format:"%.3f 秒",time)
+            let start=(page-1)*16
+            func child(_ id:UUID) -> String { p.layer(id).map { "「" + StudioDiscovery.label($0.name) + "」" } ?? "未找到原稿" }
+            func t(_ seconds:Double) -> String {
+                let raw=seconds*p.frameRate
+                if abs(raw-raw.rounded())<=1e-8, let frame=Int(exactly:raw.rounded()) { return "第 \(frame) 帧" }
+                return String(format:"%.6f 秒",seconds)
+            }
+            switch kind {
+            case .visibility:
+                let keys = link.rigVisibilityChannelList.first(where:{ $0.source == id })?.keys ?? []
+                let state = copy.visible && copy.timelineBlock?.shown(at:time) != false ? "显示" : "隐藏"
+                guard page == 1 || start < keys.count else { return "页号超出该实例的私有显隐键。" }
+                let header = "\(title) · \(selected) · 图层显隐门：\(state)。不计透明度、父层或蒙版；\(keys.isEmpty ? "跟随来源" : "私有显隐键 \(keys.count) 个")。"
+                return ([header]+keys.dropFirst(start).prefix(16).map { "\(t($0.time)) · \($0.value ? "显示" : "隐藏")" }).joined(separator:"\n")
+            case .drawing:
+                guard VectorSwitchInterpolation.ordinary(source) else { return "这个原层不是可实例换画的普通切换层。" }
+                let keys = link.rigDrawingChannelList.first(where:{ $0.source == id })?.keys ?? []
+                guard page == 1 || start < keys.count else { return "页号超出该实例的私有换画键。" }
+                let active = Pose(project:p,time:time).activeSwitchChild(copy)?.id
+                let live = link.layers.first(where:{ $0.value == active }).map { child($0.key) } ?? "无有效原稿"
+                let header = "\(title) · \(selected) · 实例选择 \(live)；\(keys.isEmpty ? "跟随来源" : "私有换画键 \(keys.count) 个")。"
+                return ([header]+keys.dropFirst(start).prefix(16).map { "\(t($0.time)) · \(child($0.value))" }).joined(separator:"\n")
+            }
+        }
+    }
+
     static func answer(_ a:ActionSpec,in p:Project,at time:Double) -> String? {
         switch a.shape {
         case "bone_labels":
@@ -80,6 +141,8 @@ enum StudioWorkspaceReadback {
         case "isolation":
             let all = p.layers.filter { $0.kind == .group && $0.stageLane == nil }
             return (["文件夹 \(all.count) 个，显示前 64 个 · \(time)s"] + all.prefix(64).map { group($0,at:time) + " · " + GroupCompositeEdit.depthSummary(for:$0.id,in:p) }).joined(separator:"\n")
+        case "rig_steps":
+            return StepInspection(a.target)?.report(in:p,at:time) ?? stepInspectionHelp
         case "references":
             var lines = ["本机引用快照 \(p.linkedSceneList.count) 个 · \(time)s，未读取源工程。"]
             for (index,item) in p.linkedSceneList.prefix(32).enumerated() {

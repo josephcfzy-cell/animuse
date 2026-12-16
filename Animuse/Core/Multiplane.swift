@@ -1091,6 +1091,13 @@ enum StereoEdit {
             var lens = project.camera.multiplane ?? MultiplaneCamera(aperture: 0, perspective: 0)
             lens.enabled = true
             lens.stereo = settings
+            // Legacy flat projects gain a lens here too. Validate on a copy
+            // before installing it so incompatible mattes never disappear.
+            if !CompositeMaskGraph.sources(in:project.layers).isEmpty {
+                var draft = project
+                draft.camera.multiplane = lens
+                try GroupCompositeEdit.validate(draft)
+            }
             project.camera.multiplane = lens
         case .clear:
             project.camera.multiplane?.stereo = nil

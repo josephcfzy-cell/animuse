@@ -77,6 +77,11 @@ struct StereoMeshFrame {
     /// integrator. A 50i field or moving aperture may request its own time.
     static func render(project: Project, time: Double, width: Int, height: Int,
                        sample: Sample) throws -> [UInt8] {
+        // Temporal integration below may strip the shutter recipe from
+        // individual samples. Reject before it can hide an invalid combo
+        // on either eye, including direct preview/reference calls.
+        if project.camera.multiplane?.enabled == true, project.camera.exposure?.active == true,
+           !CompositeMaskGraph.sources(in:project.layers).isEmpty { throw CompositeMaskGraph.Problem.depth }
         let hasMeshes = project.camera.multiplane?.stereo != nil &&
             project.layers.contains { $0.meshStage?.projectRadius != nil }
         return try FilmExposureRenderer.render(project:project,time:time,width:width,height:height) { p,t,w,h in

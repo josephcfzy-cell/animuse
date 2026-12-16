@@ -1197,7 +1197,7 @@ enum TimelineCycle {
             }
             guard edit.channels > 0, edit.added > 0 else { throw Problem.empty }
             if end > draft.duration { draft.duration = end }
-            for layer in draft.layers where CelExposure.isTrack(layer) {
+            for layer in draft.layers where layer.isCelExposureTrack {
                 let track = layer.anim.switchIndex
                 guard track.isDiscrete, track.keys.count <= 4000, track.keys.first?.time == 0,
                       track.keys.first?.value == track.defaultValue,
@@ -1951,7 +1951,7 @@ enum SmartProperty: String, Codable, Hashable, CaseIterable {
         case .rampScale: return (-0.99...9).contains(delta)
         case .layerSwitch:
             guard let l = layer, l.kind == .switchLayer, l.meshStage == nil, l.mediaSamples == nil,
-                  !l.tags.contains("animuse:cel-exposures") else { return false }
+                  !l.tags.contains(Layer.celExposureTag) else { return false }
             return delta.rounded() == delta && abs(delta) < Double(l.childIDs.count)
         case .boneScaleX, .boneScaleY, .layerScaleX, .layerScaleY, .cameraZoom:
             return (-0.99...9).contains(delta)

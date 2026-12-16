@@ -83,6 +83,82 @@ final class StereoDeliveryAcceptanceTests: XCTestCase {
         XCTAssertEqual(first.image.width,640)
     }
 
+    func testSharpCrossDepthNestedAlphaUsesTheActualEye() throws {
+        var p = Project(name:"Cross-depth stereo alpha")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 1
+        p.transparentBackground = true
+        p.camera.multiplane = MultiplaneCamera(aperture:0,perspective:0.65)
+        func plate(_ name:String,_ depth:Double,_ order:Int,_ left:Double,_ right:Double,
+                   opacity:Double, visible:Bool = true) -> Layer {
+            let art = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:
+                Shapes.rect(Rect(minX:left,minY:44,maxX:right,maxY:136)))])
+            var layer = Layer(name:name,kind:.vector,order:order,visible:visible,art:art,bounds:art.bounds)
+            layer.planeDistance = depth
+            layer.anim.opacity.setKey(time:0,value:opacity)
+            return layer
+        }
+        let raw = plate("Hidden raw trim",16,0,104,211,opacity:1,visible:false)
+        let near = plate("Near original",5,1,80,184,opacity:0.7)
+        let auxNear = plate("Unused A child",6,2,38,45,opacity:0,visible:false)
+        let mid = plate("Nested consumer",12,3,96,237,opacity:0.9)
+        let auxMid = plate("Unused B child",6,4,47,54,opacity:0,visible:false)
+        let cover = plate("Delivered red",8,5,34,286,opacity:0.85)
+        p.layers = [raw,near,auxNear,mid,auxMid,cover]
+        let a = try GroupCompositeEdit.create(name:"Hidden matte A",members:[near.id,auxNear.id],in:&p)
+        let b = try GroupCompositeEdit.create(name:"Hidden matte B",members:[mid.id,auxMid.id],in:&p)
+        try GroupCompositeEdit.apply(target:a,isolate:true,blend:.normal,opacity:0.65,at:0,in:&p)
+        try GroupCompositeEdit.apply(target:b,isolate:true,blend:.normal,opacity:0.75,at:0,in:&p)
+        try MaskStackEdit.apply(.set(target:a,entries:[.init(source:raw.id,opacity:0.8)]),in:&p)
+        try MaskStackEdit.apply(.set(target:mid.id,entries:[.init(source:a,composited:true)]),in:&p)
+        try MaskStackEdit.apply(.set(target:cover.id,entries:[.init(source:b,opacity:0.72,composited:true)]),in:&p)
+        let ai = try XCTUnwrap(p.layerIndex(a)), bi = try XCTUnwrap(p.layerIndex(b))
+        p.layers[ai].visible = false
+        p.layers[bi].visible = false
+        try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&p)
+        let renderer = try XCTUnwrap(Renderer.make())
+
+        for pinhole in [false,true] {
+            var master = p
+            if pinhole { try Camera3DEdit.enable(true).apply(to:&master,at:0) }
+            let reopened = try ProjectFile.decode(JSONEncoder().encode(master))
+            XCTAssertEqual(reopened,master)
+            renderer.prepare(project:reopened,streamingShotAssets:true)
+
+            func row(_ eye:StereoEye) throws -> [UInt8] {
+                let view = try reopened.stereoView(eye)
+                let pixels = try renderer.renderStereoBGRA(project:view,time:0,width:320,height:180)
+                XCTAssertEqual(pixels.count,320*180*4)
+                return (0..<320).map { pixels[(90*320+$0)*4+3] }
+            }
+            func expected(_ x:Double,_ eye:StereoEye) -> Double {
+                func inside(_ z:Double,_ left:Double,_ right:Double) -> Bool {
+                    let offset = Double(eye.rawValue)*0.19
+                    let shift = (160 * sqrt(3.0))*offset*(1/9.0 - 1/z)
+                    let scale = pinhole ? 10/z : 1 + 0.65*(10/z - 1)
+                    let original = 160 + (x-160-shift)/scale
+                    return left <= original && original < right
+                }
+                guard inside(5,80,184), inside(16,104,211), inside(12,96,237),
+                      inside(8,34,286) else { return 0 }
+                return 255*0.7*0.65*0.8*0.9*0.75*0.85*0.72
+            }
+            let left = try row(.left), right = try row(.right)
+            XCTAssertEqual(try row(.left),left,"the right-eye atlas must not leak into the next left-eye pass")
+            var mismatches = 0, hitCount = 0
+            for (eye,actual) in [(StereoEye.left,left),(.right,right)] {
+                for x in 2..<318 {
+                    let px = Double(x)+0.5, a = expected(px,eye)
+                    guard expected(px-1.2,eye) == a && expected(px+1.2,eye) == a else { continue }
+                    XCTAssertEqual(Double(actual[x]),a,accuracy:5)
+                    if a > 0 { hitCount += 1 }
+                    if left[x] != right[x] { mismatches += 1 }
+                }
+            }
+            XCTAssertGreaterThan(hitCount,50)
+            XCTAssertGreaterThan(mismatches,3)
+        }
+    }
+
     func testProjectLinkedMeshReprojectsRealDepthForEachEye() throws {
         var p = Project(name:"Stereo mesh")
         p.canvasWidth = 480; p.canvasHeight = 270; p.duration = 1

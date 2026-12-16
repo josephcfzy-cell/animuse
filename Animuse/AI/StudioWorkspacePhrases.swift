@@ -28,6 +28,12 @@ extension StudioWorkspace {
     角色引用骨骼恢复跟随 《小狐狸分身》 原骨《前腿》 旋转
     角色引用图层键 《小狐狸分身》 原层《围巾》 第24帧 不透明度 0.5
     角色引用图层恢复跟随 《小狐狸分身》 原层《围巾》 不透明度
+    角色引用显隐键 《小狐狸分身》 原层《围巾》 第24帧 隐藏
+    角色引用显隐恢复跟随 《小狐狸分身》 原层《围巾》
+    角色引用显隐删键 《小狐狸分身》 原层《围巾》 第24帧
+    角色引用换画键 《小狐狸分身》 原层《嘴形》 第24帧 子稿《张嘴》
+    角色引用换画恢复跟随 《小狐狸分身》 原层《嘴形》
+    角色引用换画删键 《小狐狸分身》 原层《嘴形》 第24帧
     吸附图层 云,星 1秒 grid16
     吸附节点 云 1秒 形状0 命令1 锚点 grid16；吸附节点 云 1秒 形状0 命令1 入柄 angle15
     延长片长 1440帧；分段恢复 10秒；清除分段恢复
@@ -38,12 +44,16 @@ extension StudioWorkspace {
     static let rigBoneFollowCommand = "角色引用骨骼恢复跟随"
     static let rigLayerKeyCommand = "角色引用图层键"
     static let rigLayerFollowCommand = "角色引用图层恢复跟随"
-    static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand]
+    static let rigSteppedTools = allCases.filter { $0.rigStepKind != nil }
+    static let rigEditCommands = [rigCommand,rigBoneKeyCommand,rigBoneFollowCommand,rigLayerKeyCommand,rigLayerFollowCommand] +
+        rigSteppedTools.map(\.title)
+    static let rigStepHelp = "例如「角色引用显隐键 《分身》 原层《围巾》 第24帧 隐藏」或「角色引用换画键 《分身》 原层《嘴形》 第24帧 子稿《张嘴》」。发送「角色引用显隐恢复跟随」或「角色引用换画恢复跟随」加实例和原层，可解除该条局部覆盖。「角色引用显隐删键」或「角色引用换画删键」加第几帧，仅移除该帧的私有键。帧号从 0 开始；子稿须是来源切换层的直接子稿。重名可用本机命令或指定工具填 UUID。"
     static let rigLayerHelp = "例如「角色引用图层键 《分身》 原层《围巾》 第24帧 不透明度 0.5」或「角色引用图层恢复跟随 《分身》 原层《围巾》 不透明度」。支持横移、纵移、旋转、横向缩放、纵向缩放、不透明度。帧号从 0 开始，重名请填实例组和原层 UUID。"
 
     static func rigEditHelp(_ prompt:String, attempted:PlanSpec? = nil) -> String {
         let operations = attempted?.actions.compactMap { StudioWorkspace(rawValue:$0.preset) } ?? []
         if prompt.hasPrefix(rigCommand) || operations.contains(.rig) { return rigCommandHelp }
+        if rigSteppedTools.contains(where:{ prompt.hasPrefix($0.title) || operations.contains($0) }) { return rigStepHelp }
         if [rigLayerKeyCommand,rigLayerFollowCommand].contains(where:prompt.hasPrefix) ||
            operations.contains(.rigLayerKey) || operations.contains(.rigLayerFollow) { return rigLayerHelp }
         return rigBoneHelp
@@ -137,6 +147,23 @@ extension StudioPhrases {
         }
         let placement = "定位引用组" + target + at + #"\s+位移\s*"# + pair
         let appearance = #"\s+缩放\s*"# + n + #"\s+旋转\s*"# + n + #"(?:°|度)?\s+不透明度\s*"# + n
+        if let tool = StudioWorkspace.rigSteppedTools.first(where:{ source.hasPrefix($0.title) }) {
+            let address = #"\s+《([^《》/\\;；\n\r]{1,160})》\s+原(?:图)?层\s*《([^《》/\\;；\n\r]{1,160})》"#
+            let frame = #"\s+第([0-9]{1,7})帧"#
+            let suffix: String
+            switch tool {
+            case .rigVisibilityKey: suffix = frame + #"\s+(显示|隐藏|show|hide)"#
+            case .rigDrawingKey: suffix = frame + #"\s+子稿\s*《([^《》/\\;；\n\r]{1,160})》"#
+            case .rigVisibilityDelete,.rigDrawingDelete: suffix = frame
+            default: suffix = ""
+            }
+            guard let m = match(tool.title + address + suffix,source) else { return nil }
+            a.preset = tool.rawValue; a.target = m[1]; a.switchTo = m[2]
+            if tool.hasRigStepFrame { a.from = number(m[3]) }
+            if tool == .rigVisibilityKey { a.shape = ["显示","show"].contains(m[4].lowercased()) ? "show" : "hide" }
+            if tool == .rigDrawingKey { a.text = m[4] }
+            return a
+        }
         let layerOverride = [StudioWorkspace.rigLayerKeyCommand,StudioWorkspace.rigLayerFollowCommand].contains(where:source.hasPrefix)
         if layerOverride || [StudioWorkspace.rigBoneKeyCommand,StudioWorkspace.rigBoneFollowCommand].contains(where:source.hasPrefix) {
             let wrapper = #"\s+《([^《》/\\;；\n\r]{1,160})》"#

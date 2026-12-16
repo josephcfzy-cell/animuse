@@ -74,8 +74,24 @@ for pinhole in [false,true] {
     highAperture.camera.multiplane?.aperture = 1
     try reject(highAperture,"aperture rejected")
     var withStereo = freeze
-    withStereo.camera.multiplane?.stereo = StereoSettings()
-    try reject(withStereo,"stereo rejected")
+    try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&withStereo)
+    let sourceOpacity = withStereo.layer(s.cover)?.anim.opacity
+    let left = try withStereo.stereoView(.left), right = try withStereo.stereoView(.right)
+    for (eye,offset) in [(left,-0.19),(right,0.19)] {
+        let eyeGraph = try CompositeMaskGraph.plan(eye)
+        let reopenedEye = try ProjectFile.decode(JSONEncoder().encode(eye))
+        prove(eyeGraph.usesProjectedMattes && eyeGraph.order == plan.order, "sharp stereo keeps the full matte DAG")
+        prove(eye.camera.multiplane?.stereo?.offsetM == offset && reopenedEye == withStereo,
+              "opposing transient eyes never persist")
+        prove(eye.layer(s.cover)?.anim.opacity == sourceOpacity,"stereo doesn't edit the mask receiver")
+    }
+    var forbidden = highAperture
+    do {
+        try StereoEdit.set(baselineMM:380,convergenceM:9,layout:.pair,swapEyes:false).apply(to:&forbidden)
+        fatalError("Stereo authoring allowed defocus with a projected matte")
+    } catch CompositeMaskGraph.Problem.depth {
+        prove(forbidden == highAperture,"combined defocus refuses stereo atomically")
+    }
     var withExpansion = freeze
     var entry = withExpansion.layer(s.cover)!.maskStencils[0]
     entry.expandPixel = true

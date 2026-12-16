@@ -867,6 +867,12 @@ enum StageLane: Hashable, Codable {
 }
 
 extension Layer {
+    // Serialized contract shared by frame-rate validation, range repetition,
+    // and the optional exposure-sheet editor. Keep the core readers usable
+    // without linking the entire editor/authoring implementation.
+    static let celExposureTag = "animuse:cel-exposures"
+    var isCelExposureTrack: Bool { kind == .switchLayer && tags.contains(Self.celExposureTag) }
+
     var stagePeriod: Double? {
         if let m = mediaSamples, (1...240).contains(m.fps), (1...240).contains(m.hold), (1...180).contains(m.count) {
             if let cut = stageLane?.playback?.window, cut.valid(m) {
@@ -2555,6 +2561,19 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     }
     var rigLayerChannels: [RigLayerChannel]?
     var rigLayerChannelList: [RigLayerChannel] { rigLayerChannels ?? [] }
+    struct RigStepKey<Value: Codable & Hashable>: Codable, Hashable, Identifiable {
+        var id: UUID = UUID()
+        var time: Double
+        var value: Value
+    }
+    struct RigStepChannel<Value: Codable & Hashable>: Codable, Hashable {
+        var source: UUID
+        var keys: [RigStepKey<Value>]
+    }
+    var rigVisibilityChannels: [RigStepChannel<Bool>]?
+    var rigDrawingChannels: [RigStepChannel<UUID>]?
+    var rigVisibilityChannelList: [RigStepChannel<Bool>] { rigVisibilityChannels ?? [] }
+    var rigDrawingChannelList: [RigStepChannel<UUID>] { rigDrawingChannels ?? [] }
     static let rigChannelLimit = 128
     static let rigChannelKeyLimit = 1024
 
@@ -2564,7 +2583,7 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
     var ownerTag: String { "animuse:linked:" + id.uuidString }
 
     enum LiveRigFailure: LocalizedError {
-        case source, conflict, limit, invalid, changed, channelValue, channelRemoved
+        case source, conflict, limit, invalid, changed, channelValue, channelRemoved, drawing
         var errorDescription: String? {
             switch self {
             case .source: return "请选择含已绑定画稿的顶层角色组。引用组和外部工程不能作为实时角色来源。"
@@ -2573,7 +2592,8 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
             case .invalid: return "实时角色引用的所有权、来源或层级无效，未读取外部工程。"
             case .changed: return "实时角色引用已改变，请重新选择。"
             case .channelValue: return "请选择片长内的帧号、有效来源和原生范围内的数值。单轨最多 1024 键，单个实例最多 128 条本地轨。"
-            case .channelRemoved: return "这次编辑会删除含本地轨道的来源骨骼或图层。请先恢复该轨跟随，或解除角色引用。"
+            case .channelRemoved: return "这次编辑会移除含本地轨道的来源骨骼、图层或正在使用的原稿。请先让该轨恢复跟随，或解除角色引用。"
+            case .drawing: return "请选择来源普通切换组的直接子图层；不能用外部工程、列表索引或引用副本。"
             }
         }
     }
@@ -2593,6 +2613,17 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         }
     }
 
+    private static func validateRigSteps<Value>(_ keys:[RigStepKey<Value>]) throws {
+        guard (1...rigChannelKeyLimit).contains(keys.count), Set(keys.map(\.id)).count == keys.count
+        else { throw LiveRigFailure.channelValue }
+        var previous = -1.0
+        for key in keys {
+            guard (0..<1_000_000).contains(key.time), key.time > previous + 1e-8
+            else { throw LiveRigFailure.channelValue }
+            previous = key.time
+        }
+    }
+
     /// Cold decode and every scoped edit share a cheap structural gate.
     /// Allow source topology to change before the transaction refresh, but
     /// never accept a source owned by an instance, malformed child mapping or
@@ -2601,12 +2632,14 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         let all = p.linkedSceneList
         let local = p.liveRigReferences
         guard !local.isEmpty || all.contains(where:{
-            $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil || $0.rigLayerChannels != nil
+            $0.sourceID.hasPrefix(liveRigPrefix) || $0.rigBoneChannels != nil || $0.rigLayerChannels != nil ||
+                $0.rigVisibilityChannels != nil || $0.rigDrawingChannels != nil
         }) else { return }
         guard local.count <= liveRigLimit, all.count <= 32,
               Set(all.map(\.id)).count == all.count,
               Set(all.map(\.groupID)).count == all.count,
               p.fileLinkedSceneList.allSatisfy({ !$0.sourceID.hasPrefix(liveRigPrefix) && $0.rigBoneChannels == nil && $0.rigLayerChannels == nil &&
+                  $0.rigVisibilityChannels == nil && $0.rigDrawingChannels == nil &&
                   $0.dependencyList.allSatisfy { !$0.sourceID.hasPrefix(liveRigPrefix) } })
         else { throw LiveRigFailure.invalid }
         let owned = Set(all.flatMap { [$0.groupID] + Array($0.layers.values) })
@@ -2644,9 +2677,13 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
                   Set(edge.assets.values).isSubset(of:assets) else { throw LiveRigFailure.invalid }
 
             let boneOverrides = edge.rigBoneChannelList, layerOverrides = edge.rigLayerChannelList
-            guard boneOverrides.count + layerOverrides.count <= rigChannelLimit,
-                  boneOverrides.reduce(0,{ $0 + $1.track.keys.count }) +
-                    layerOverrides.reduce(0,{ $0 + $1.track.keys.count }) <= 8192
+            let visOverrides = edge.rigVisibilityChannelList, drawingOverrides = edge.rigDrawingChannelList
+            let scalarKeys = boneOverrides.reduce(0,{ $0 + $1.track.keys.count }) +
+                layerOverrides.reduce(0,{ $0 + $1.track.keys.count })
+            let steppedKeys = visOverrides.reduce(0,{ $0 + $1.keys.count }) +
+                drawingOverrides.reduce(0,{ $0 + $1.keys.count })
+            guard boneOverrides.count + layerOverrides.count + visOverrides.count + drawingOverrides.count <= rigChannelLimit,
+                  scalarKeys + steppedKeys <= 8192
             else { throw LiveRigFailure.channelValue }
             var authoredBones: [UUID:Set<BoneProperty>] = [:]
             for row in boneOverrides {
@@ -2659,6 +2696,22 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
                 guard edge.layers[row.source] != nil, authoredLayers[row.source,default:[]].insert(row.channel).inserted
                 else { throw LiveRigFailure.channelValue }
                 try validateRigOverride(row.track,range:row.channel.rigOverrideRange)
+            }
+
+            var visLayers = Set<UUID>(), drawingLayers = Set<UUID>()
+            for row in visOverrides {
+                guard edge.layers[row.source] != nil, visLayers.insert(row.source).inserted
+                else { throw LiveRigFailure.channelValue }
+                try validateRigSteps(row.keys)
+            }
+            for row in drawingOverrides {
+                guard let mapped = edge.layers[row.source], let owner = rows[mapped],
+                      VectorSwitchInterpolation.ordinary(owner), drawingLayers.insert(row.source).inserted,
+                      row.keys.allSatisfy({ key in
+                          guard let child = edge.layers[key.value] else { return false }
+                          return owner.childIDs.contains(child) && rows[child]?.parentID == mapped
+                      }) else { throw LiveRigFailure.drawing }
+                try validateRigSteps(row.keys)
             }
 
             // A cached graph can lag an edit, but only inside its own static
@@ -3254,7 +3307,7 @@ public struct Project: Codable, Hashable {
         let next = try FrameClock(numerator:numerator,denominator:denominator)
         guard next != frameClock else { return }
         guard filmMaster == nil else { throw FrameClock.Problem.master }
-        for layer in layers where layer.kind == .switchLayer && layer.tags.contains("animuse:cel-exposures") {
+        for layer in layers where layer.isCelExposureTrack {
             for key in layer.anim.switchIndex.keys {
                 let index = key.time * next.rate
                 guard index.isFinite, abs(index.rounded() - index) <= 1e-8 else {
@@ -3972,8 +4025,8 @@ enum CompositeMaskGraph {
         /// These emitters resolve all authored stamps before applying the
         /// emitter's own opacity and mask. Legacy, unrelated emitters stay unchanged.
         let particleLayers: Set<UUID>
-        /// Sharp mono atlases produced after applying the active camera to
-        /// each source sheet, not a planar approximation of their Z.
+        /// Sharp atlases use the current eye's camera on each source sheet,
+        /// not the project center, or a planar approximation of their Z.
         let usesProjectedMattes: Bool
 
         static let empty = Plan(order:[],layers:[:],members:[:],particleLayers:[],usesProjectedMattes:false)
@@ -3991,7 +4044,7 @@ enum CompositeMaskGraph {
             case .portableParticleBudget: return "网页或 SVG 中反复引用的组合成粒子蒙版过多。请减少来源层或共享引用，或直接导出视频。"
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
-            case .depth: return "多平面组合成蒙版仅支持锐利的单眼平面画稿。请关闭景深、快门、立体、粒子蒙版、像素外扩和真三维网格。"
+            case .depth: return "多平面组合成蒙版仅支持清晰的平面画稿。请关闭景深、快门、粒子蒙版、像素外扩和真三维网格。立体模式也必须遵守这些限制。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
             }
@@ -4247,10 +4300,11 @@ enum CompositeMaskGraph {
         guard !plan.usesProjectedMattes else { throw Problem.projectedPortable }
     }
 
-    /// Full-canvas sharp mono surfaces cannot replace a padded aperture
-    /// pupil, clip exposure or integrated/external-depth camera assets.
+    /// Per-eye sharp surfaces cannot replace a padded aperture pupil,
+    /// clip exposure or integrated/external-depth camera assets.
     private static func validateProjected(_ project:Project,lens:MultiplaneCamera,resolved:[Layer]) throws {
-        guard lens.aperture == 0, lens.photoDefocus == nil, lens.stereo == nil,
+        if let stereo = lens.stereo { try stereo.validate() }
+        guard lens.aperture == 0, lens.photoDefocus == nil,
               project.camera.exposure?.active != true,
               project.camera.smartChannels?.contains(where:{ $0.property == .cameraBlur }) != true,
               !resolved.contains(where:{ l in

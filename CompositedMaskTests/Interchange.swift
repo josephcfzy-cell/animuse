@@ -28,22 +28,58 @@ import Foundation
             _ = try ExportOptions.layeredPSD(project:project,scope:"",playhead:0,deep:false)
             fatalError("legacy PSD planner claimed independent projected plates")
         } catch PSDSequence.Problem.compositedMatte {}
-        let stereo = StereoDelivery(settings:.init(),first:0,last:1)
-        let output = url.deletingLastPathComponent().appendingPathComponent("unsupported-stereo.zip")
+        var settings = StereoSettings()
+        settings.baselineMM = 380; settings.convergenceM = 9
+        let stereo = StereoDelivery(settings:settings,first:0,last:1)
         for lens in [project.camera.multiplane,nil] {
             p.camera.multiplane = lens
+            let before = p
+            let layout = try stereo.plan(p)
+            let staged = try stereo.snapshot(p)
+            let left = try staged.stereoView(.left), right = try staged.stereoView(.right)
+            precondition(p == before && layout.images == 4)
+            precondition(left.camera.multiplane?.stereo?.offsetM == -0.19)
+            precondition(right.camera.multiplane?.stereo?.offsetM == 0.19)
+            precondition(staged.camera.multiplane?.stereo?.offsetM == 0)
+            for eye in [left,right] {
+                let graph = try CompositeMaskGraph.plan(eye)
+                precondition(graph.usesProjectedMattes)
+                let reopened = try ProjectFile.decode(JSONEncoder().encode(eye))
+                precondition(reopened == staged,"eye offset cannot be persisted in the master")
+            }
+        }
+
+        // A flat document can legitimately store these settings. Only when
+        // stereo implies a projected camera do the additional constraints
+        // apply. A failed edit leaves both project and destination untouched.
+        let output = url.deletingLastPathComponent().appendingPathComponent("unsupported-stereo.zip")
+        var defocused = project
+        defocused.camera.multiplane?.enabled = false
+        defocused.camera.multiplane?.aperture = 8
+        var withShutter = project
+        withShutter.camera.multiplane?.enabled = false
+        try FilmExposure(angle:90,samples:4,grain:0,seed:0,phase:0).apply(to:&withShutter)
+        for original in [defocused,withShutter] {
+            try ProjectFile.validate(original)
+            var draft = original
             do {
-                _ = try stereo.plan(p)
-                fatalError("stereo admitted a mono or flat projected matte")
-            } catch StereoDelivery.Problem.compositedMatte {}
+                try settings.edit.apply(to:&draft)
+                fatalError("stereo editor admitted unsupported camera")
+            } catch CompositeMaskGraph.Problem.depth {
+                precondition(draft == original)
+            }
             do {
-                _ = try stereo.write(p,to:output,prepare:{ _ in
-                    fatalError("stereo prepared textures without both eye mattes")
-                },render:{ _,_,_,_ in fatalError("stereo rendered incorrect eye matte") },progress:{ _ in })
-                fatalError("stereo published unsupported layered alpha")
-            } catch StereoDelivery.Problem.compositedMatte {}
+                _ = try stereo.plan(draft)
+                fatalError("stereo planner admitted unsupported camera")
+            } catch CompositeMaskGraph.Problem.depth {}
+            do {
+                _ = try stereo.write(draft,to:output,prepare:{ _ in
+                    fatalError("stereo prepared textures with unsupported camera")
+                },render:{ _,_,_,_ in fatalError("stereo rendered an incorrect eye matte") },progress:{ _ in })
+                fatalError("stereo published unsupported matte output")
+            } catch CompositeMaskGraph.Problem.depth {}
             precondition(!FileManager.default.fileExists(atPath:output.path))
         }
-        print("PASS projected-render interchange: native graph valid; GLB/FBX art and PSD/Stereo refused before writes; guide rigs preserved")
+        print("PASS projected interchange: both eye graphs, center-only persistence, atomic stereo refusal for defocus and shutter; PSD and GLB/FBX art remain refused, guide rigs retained")
     }
 }

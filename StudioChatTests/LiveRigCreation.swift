@@ -10,6 +10,34 @@ private final class LiveRigCreationTransport: URLProtocol {
     @MainActor static var packets: [(body: String, system: String)] = []
     @MainActor static var answer = ""
     @MainActor static var agentSteps: [(String,[String:Any])] = []
+    static func agentScript(_ tool:String, _ fields:[String:Any],
+                            genericReadFirst:Bool = false) throws -> [(String,[String:Any])] {
+        guard let contract = StudioToolScope.contracts[tool] else { throw PlannerError.parse("missing \(tool) contract") }
+        var pageCount = 1, byteCount = 0
+        for scalar in contract.unicodeScalars {
+            let bytes = String(scalar).utf8.count
+            if byteCount + bytes > 620 { pageCount += 1; byteCount = 0 }
+            byteCount += bytes
+        }
+        let encoded = String(decoding:try JSONSerialization.data(withJSONObject:fields),as:UTF8.self)
+        var steps:[(String,[String:Any])] = [("inspect_project",["kind":"scene","page":1])]
+        for page in 1...pageCount { steps.append(("describe_tool",["id":tool,"page":page])) }
+        steps.append(("apply_edit",["action_json":encoded]))
+        let finish = ("finish_task",["outcome":"complete","note":"已验证本机图层通道"] as [String:Any])
+        if let op = StudioWorkspace(rawValue:tool), let kind = op.rigStepKind,
+           let instance = fields["target"] as? String, let source = fields["switchTo"] as? String {
+            if genericReadFirst {
+                steps += [("inspect_project",["kind":"scene","page":1]),finish,
+                          ("inspect_rig_step",["instance":instance,"source":source,
+                                               "kind":kind.rawValue,"frame":(fields["from"] as? Int ?? 0) + 1,"page":1]),
+                          finish]
+            }
+            steps.append(("inspect_rig_step",["instance":instance,"source":source,
+                                              "kind":kind.rawValue,"frame":fields["from"] as? Int ?? 0,"page":1]))
+        } else { steps.append(("inspect_project",["kind":"scene","page":1])) }
+        steps.append(finish)
+        return steps
+    }
     override class func canInit(with request:URLRequest) -> Bool { true }
     override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -28,13 +56,19 @@ private final class LiveRigCreationTransport: URLProtocol {
             else { client?.urlProtocol(self,didFailWithError:URLError(.userAuthenticationRequired)); return }
             Self.packets.append((String(decoding:data,as:UTF8.self),system))
             let output:[String:Any]
-            if body["tools"] != nil, !isAnthropic, !Self.agentSteps.isEmpty {
+            if body["tools"] != nil, !Self.agentSteps.isEmpty {
                 let (name,expected) = Self.agentSteps.removeFirst()
                 let args = String(decoding:try! JSONSerialization.data(withJSONObject:expected),as:UTF8.self)
-                output = ["choices":[["finish_reason":"tool_calls","message":["role":"assistant","tool_calls":[
-                    ["id":"live-rig-fixture-\(Self.agentSteps.count)","type":"function",
-                     "function":["name":name,"arguments":args]]
-                ]]]]]
+                let id = "live-rig-fixture-\(Self.agentSteps.count)"
+                if isAnthropic {
+                    output = ["role":"assistant","stop_reason":"tool_use","content":[
+                        ["type":"tool_use","id":id,"name":name,"input":expected]
+                    ]]
+                } else {
+                    output = ["choices":[["finish_reason":"tool_calls","message":["role":"assistant","tool_calls":[
+                        ["id":id,"type":"function","function":["name":name,"arguments":args]]
+                    ]]]]]
+                }
             } else {
                 output = isAnthropic ? ["content":[["type":"text","text":Self.answer]]] :
                     ["choices":[["message":["content":Self.answer]]]]
@@ -349,26 +383,10 @@ extension StudioChatTests {
               LiveRigCreationTransport.packets.count == beforeAgent,
               "credential-like UUID input is blocked before Agent transport; local and selected routes above still support it")
 
-        func script(_ tool:String, _ fields:[String:Any]) throws -> [(String,[String:Any])] {
-            guard let contract = StudioToolScope.contracts[tool] else { throw PlannerError.parse("missing \(tool) contract") }
-            var pageCount = 1, byteCount = 0
-            for scalar in contract.unicodeScalars {
-                let bytes = String(scalar).utf8.count
-                if byteCount + bytes > 620 { pageCount += 1; byteCount = 0 }
-                byteCount += bytes
-            }
-            let encoded = String(decoding:try JSONSerialization.data(withJSONObject:fields),as:UTF8.self)
-            var steps:[(String,[String:Any])] = [("inspect_project",["kind":"scene","page":1])]
-            for page in 1...pageCount { steps.append(("describe_tool",["id":tool,"page":page])) }
-            steps += [("apply_edit",["action_json":encoded]),
-                      ("inspect_project",["kind":"scene","page":1]),
-                      ("finish_task",["outcome":"complete","note":"已验证本机图层通道"])]
-            return steps
-        }
         let nameAddress = "《第一分身》 原层《做一条动画短片》"
         let agentFields:[String:Any] = ["preset":"link_rig_layer_key","target":"第一分身",
                                        "switchTo":"做一条动画短片","shape":"opacity","from":12,"value":0.52]
-        let keyScript = try script("link_rig_layer_key",agentFields)
+        let keyScript = try LiveRigCreationTransport.agentScript("link_rig_layer_key",agentFields)
         LiveRigCreationTransport.agentSteps = keyScript
         await vm.sendChat("Agent：" + keyTitle + nameAddress + " 第12帧 不透明度 0.52")
         guard let agentKey = vm.pendingStudioReview else {
@@ -385,7 +403,7 @@ extension StudioChatTests {
               vm.history.undoStack.count == 3,"reviewed Agent key is a real commit")
         let agentFollow:[String:Any] = ["preset":"link_rig_layer_follow","target":"第一分身",
                                        "switchTo":"做一条动画短片","shape":"opacity"]
-        let followScript = try script("link_rig_layer_follow",agentFollow)
+        let followScript = try LiveRigCreationTransport.agentScript("link_rig_layer_follow",agentFollow)
         LiveRigCreationTransport.agentSteps = followScript
         await vm.sendChat("Agent：" + followTitle + nameAddress + " 不透明度")
         guard let agentReset = vm.pendingStudioReview else {
@@ -401,6 +419,233 @@ extension StudioChatTests {
         check(vm.project == agentKeyed && vm.history.undoStack.count == 3,"Agent layer reset may be cancelled")
         if failures.count == beforeFailures {
             print("PASS reviewed live rig layer channels: \(total-start) checks · composer local + OpenAI + Anthropic + Agent · range, identity, stale, cancel, reopen and undo.")
+        }
+    }
+
+
+    @MainActor static func liveRigStepsChat() async throws {
+        let start = total, failed = failures.count
+        var scene = Project(name:"实例踏格显隐与换画")
+        scene.duration = 4; scene.fps = 24
+        var source = Layer(name:"狐狸骨架",kind:.group)
+        let bone = Bone(name:"姿势",head:Vec2(0,0),length:18)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#E86985",
+                                                commands:Shapes.rect(Rect(minX:0,minY:0,maxX:18,maxY:6)))])
+        var scarf = Layer(name:"围巾",kind:.vector,parentID:source.id,order:1,art:art,boundBoneIDs:[bone.id])
+        scarf.anim.opacity.setKey(time:0,value:0.8)
+        var mouth = Layer(name:"嘴形",kind:.switchLayer,parentID:source.id,order:2)
+        let closed = Layer(name:"闭嘴",kind:.vector,parentID:mouth.id,order:3,art:art)
+        let open = Layer(name:"张嘴",kind:.vector,parentID:mouth.id,order:4,art:art)
+        let otherOpen = Layer(name:"张嘴",kind:.vector,parentID:mouth.id,order:5,art:art)
+        mouth.childIDs = [closed.id,open.id,otherOpen.id]
+        source.childIDs = [scarf.id,mouth.id]
+        scene.layers = [source,scarf,mouth,closed,open,otherOpen]; scene.bones = [bone]
+        let one = try scene.makeRigReference(to:source.id)
+        let two = try scene.makeRigReference(to:source.id)
+        let first = scene.liveRigReferences[0], second = scene.liveRigReferences[1]
+        let scarf1 = first.layers[scarf.id]!, scarf2 = second.layers[scarf.id]!
+        let mouth1 = first.layers[mouth.id]!, mouth2 = second.layers[mouth.id]!
+        let close1 = first.layers[closed.id]!, close2 = second.layers[closed.id]!
+        let open1 = first.layers[open.id]!
+        scene.layers[scene.layerIndex(one)!].name = "第一分身"
+        scene.layers[scene.layerIndex(two)!].name = "第二分身"
+        let before = scene.frameClock.seconds(11), frame = scene.frameClock.seconds(12)
+        func visible(_ p:Project,_ id:UUID,_ t:Double) -> Bool {
+            guard let layer = p.layer(id) else { return false }
+            return Pose(project:p,time:t).isVisible(layer)
+        }
+        func drawing(_ p:Project,_ id:UUID,_ t:Double) -> UUID? {
+            guard let layer = p.layer(id) else { return nil }
+            return Pose(project:p,time:t).activeSwitchChild(layer)?.id
+        }
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:settings)
+        defer { session.invalidateAndCancel() }
+        let vm = AppModel()
+        func configure(_ provider:CloudProvider) {
+            vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"
+            vm.cloudAPIKey = "rig-fixture-token"; vm.cloudBaseURL = "https://example.invalid/v1"
+            vm.cloudProvider = provider
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                             model:vm.cloudModel,provider:provider,session:session)
+        }
+        func respond(_ fields:[String:Any]) throws {
+            LiveRigCreationTransport.answer = String(decoding:try JSONSerialization.data(withJSONObject:["actions":[fields]]),as:UTF8.self)
+        }
+        configure(.openAI); LiveRigCreationTransport.packets = []
+        vm.project = scene
+        let hide = "角色引用显隐键 《第一分身》 原层《围巾》 第12帧 隐藏"
+        let visFollow = "角色引用显隐恢复跟随 《第一分身》 原层《围巾》"
+        let drawBase = "角色引用换画键 《第一分身》 原层《嘴形》 第12帧 子稿《"
+        let draw = drawBase + open.id.uuidString + "》"
+        let drawFollow = "角色引用换画恢复跟随 《第一分身》 原层《嘴形》"
+        for bad in [drawBase + "张嘴》",drawBase + "1》",drawBase + open1.uuidString + "》",drawBase + scarf.id.uuidString + "》",
+                    draw.replacingOccurrences(of:"《嘴形》",with:"《" + mouth1.uuidString + "》"),
+                    hide.replacingOccurrences(of:"第12帧",with:"第96帧"),visFollow,drawFollow] {
+            await vm.sendChat(bad)
+            check(vm.pendingStudioReview == nil && vm.project == scene && !vm.history.canUndo &&
+                  LiveRigCreationTransport.packets.isEmpty, "invalid exact ownership/frame/empty follow is local: " + bad)
+        }
+        await vm.sendChat(hide)
+        guard let firstVis = vm.pendingStudioReview else { check(false,"missing private visibility preview"); return }
+        check(vm.project == scene && firstVis.initialTime == frame && visible(firstVis.proposed,scarf1,before) &&
+              !visible(firstVis.proposed,scarf1,frame) && visible(firstVis.proposed,scarf2,frame) &&
+              visible(firstVis.proposed,scarf.id,frame) && firstVis.proposed.layer(scarf1)?.anim.opacity.value(at:frame) == 0.8 &&
+              LiveRigCreationTransport.packets.isEmpty,
+              "visibility is a private step, not opacity; frame before and unrelated layers are unaffected")
+        vm.revision += 1
+        vm.finishStudioReview(firstVis,apply:true)
+        check(vm.project == scene && !vm.history.canUndo && vm.lastStudioReceipt == nil,
+              "stale explicit native step cannot commit or issue a receipt")
+        await vm.sendChat(hide)
+        guard let nextVis = vm.pendingStudioReview else { check(false,"missing visibility retry"); return }
+        vm.finishStudioReview(nextVis,apply:true)
+        let hidden = vm.project
+        check(hidden == nextVis.proposed && vm.lastStudioReceipt?.tools == ["link_rig_visibility_key"] &&
+              vm.lastStudioReceipt?.matches(nextVis.epoch,nextVis.revision+1) == true && vm.history.undoStack.count == 1,
+              "actual composer visibility commits exactly once after review")
+
+        let selected = "仅用工具 link_rig_drawing_key：" + draw
+        var action:[String:Any] = ["preset":"link_rig_drawing_key","target":"第一分身","switchTo":"嘴形",
+                                  "from":12,"text":closed.id.uuidString]
+        try respond(action)
+        await vm.sendChat(selected)
+        check(vm.project == hidden && vm.pendingStudioReview == nil &&
+              LiveRigCreationTransport.packets.count == 1 && vm.history.undoStack.count == 1,
+              "simulated OpenAI cannot substitute a different, otherwise valid source drawing")
+        action["text"] = open.id.uuidString; try respond(action)
+        await vm.sendChat(selected)
+        guard let swap = vm.pendingStudioReview else {
+            check(false,"exact scoped drawing did not reach review: \(vm.chatMessages.last?.text ?? "none")")
+            return
+        }
+        check(vm.project == hidden && swap.initialTime == frame && drawing(swap.proposed,mouth1,before) == close1 &&
+              drawing(swap.proposed,mouth1,frame) == open1 && drawing(swap.proposed,mouth2,frame) == close2 &&
+              drawing(swap.proposed,mouth.id,frame) == closed.id && !visible(swap.proposed,scarf1,frame),
+              "exact original child UUID disambiguates while keeping the source, other instance and visibility")
+        vm.finishStudioReview(swap,apply:true)
+        let swapped = vm.project
+        let loaded = try ProjectFile.decode(JSONEncoder().encode(swapped))
+        check(swapped == swap.proposed && loaded == swapped && drawing(loaded,mouth1,frame) == open1 &&
+              !visible(loaded,scarf1,frame) && vm.lastStudioReceipt?.tools == ["link_rig_drawing_key"] &&
+              vm.history.undoStack.count == 2,"both accepted independent step tracks survive reopen")
+
+        configure(.anthropic)
+        try respond(["preset":"link_rig_visibility_follow","target":"第一分身","switchTo":"围巾"])
+        let selectedFollow = "仅用工具 link_rig_visibility_follow：" + visFollow
+        await vm.sendChat(selectedFollow)
+        guard let follow = vm.pendingStudioReview else { check(false,"missing Anthropic visibility reset review"); return }
+        check(vm.project == swapped && visible(follow.proposed,scarf1,frame) &&
+              drawing(follow.proposed,mouth1,frame) == open1 &&
+              LiveRigCreationTransport.packets.count == 3,"selected Anthropic restores visibility only, in preview")
+        vm.finishStudioReview(follow,apply:false)
+        check(vm.project == swapped && vm.history.undoStack.count == 2,"cancel reset leaves both private channels")
+        await vm.sendChat(selectedFollow)
+        guard let visReset = vm.pendingStudioReview else { check(false,"no Anthropic retry"); return }
+        vm.finishStudioReview(visReset,apply:true)
+        let visibleButSwapped = vm.project
+        check(visibleButSwapped == visReset.proposed && vm.history.undoStack.count == 3 &&
+              vm.lastStudioReceipt?.tools == ["link_rig_visibility_follow"] &&
+              LiveRigCreationTransport.packets.count == 4,"native visibility-follow has its own exact receipt")
+
+        configure(.openAI)
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let agentCalls = try LiveRigCreationTransport.agentScript("link_rig_drawing_follow",[
+            "preset":"link_rig_drawing_follow","target":"第一分身","switchTo":"嘴形"
+        ])
+        LiveRigCreationTransport.agentSteps = agentCalls
+        await vm.sendChat("Agent：" + drawFollow)
+        guard let drawReset = vm.pendingStudioReview else {
+            check(false,"named Agent reset didn't reach review; remaining calls \(LiveRigCreationTransport.agentSteps.count); reply: \(vm.chatMessages.last?.text ?? "none")")
+            return
+        }
+        check(vm.project == visibleButSwapped && drawing(drawReset.proposed,mouth1,frame) == close1 &&
+              drawing(drawReset.proposed,mouth2,frame) == close2 && visible(drawReset.proposed,scarf1,frame) &&
+              LiveRigCreationTransport.agentSteps.isEmpty && LiveRigCreationTransport.packets.count == 4 + agentCalls.count &&
+              vm.history.undoStack.count == 3,"named real Agent must wait for approval and does not reset other channels")
+        vm.finishStudioReview(drawReset,apply:true)
+        check(vm.project == drawReset.proposed && vm.history.undoStack.count == 4 &&
+              vm.lastStudioReceipt?.tools == ["link_rig_drawing_follow"] &&
+              vm.lastStudioReceipt?.matches(drawReset.epoch,drawReset.revision+1) == true,
+              "confirmed Agent drawing follow emits a revision-bound native receipt")
+        vm.undo()
+        check(vm.project == visibleButSwapped && drawing(vm.project,mouth1,frame) == open1 &&
+              visible(vm.project,scarf1,frame) && vm.history.undoStack.count == 3 &&
+              vm.imported.isEmpty && vm.exportRequests.isEmpty,"one undo restores only the local drawing sequence, no file effects")
+        // Delete one exact existing private key, not a source key or the
+        // whole track. Read after through the real local and Agent entries.
+        let actualVM = AppModel()
+        actualVM.project=swapped
+        actualVM.plannerKind = .cloud;actualVM.cloudModel="rig-fixture"
+        actualVM.cloudProvider = .anthropic;actualVM.cloudAPIKey="rig-fixture-token"
+        actualVM.cloudBaseURL="https://example.invalid/v1"
+        actualVM.animationAgentTestTransport=LiveRigCreationTransport.self
+        let inspectText = "检查角色引用换画 《第一分身》 原层《嘴形》 第12帧 第1页"
+        guard let query = StudioDiscovery.localPlan(inspectText)?.actions.first else {
+            check(false,"local step inspection missing");return
+        }
+        let lookup = StudioDiscovery.answer(query,in:swapped,at:0)
+        check(lookup.contains("实例选择 「张嘴」") && lookup.contains("私有换画键 2 个") &&
+              lookup.contains("第 12 帧 · 「张嘴」"),"local readback shows sampled original child and private keys")
+        let priorPackets = LiveRigCreationTransport.packets.count
+        await actualVM.sendChat(inspectText)
+        check(actualVM.project==swapped && !actualVM.history.canUndo && actualVM.pendingStudioHandoff==nil &&
+              LiveRigCreationTransport.packets.count==priorPackets && actualVM.chatMessages.last?.text==lookup,
+              "exact local readback returns in chat and never asks a provider: " + (actualVM.chatMessages.last?.text ?? "none"))
+
+        let removeDrawing = "角色引用换画删键 《第一分身》 原层《嘴形》 第12帧"
+        await actualVM.sendChat(removeDrawing.replacingOccurrences(of:"第12帧",with:"第11帧"))
+        check(actualVM.project==swapped && actualVM.pendingStudioReview==nil &&
+              !actualVM.history.canUndo && LiveRigCreationTransport.packets.count==priorPackets,
+              "missing key deletion refuses locally without mutation")
+        let deleteCalls = try LiveRigCreationTransport.agentScript("link_rig_drawing_delete",[
+            "preset":"link_rig_drawing_delete","target":"第一分身","switchTo":"嘴形","from":12
+        ],genericReadFirst:true)
+        LiveRigCreationTransport.agentSteps = deleteCalls
+        await actualVM.sendChat("Agent：" + removeDrawing)
+        guard let deleteReview = actualVM.pendingStudioReview else {
+            check(false,"Anthropic delete failed exact post-edit readback " + (actualVM.chatMessages.last?.text ?? "none"));return
+        }
+        let transcript = LiveRigCreationTransport.packets.dropFirst(priorPackets).map(\.body)
+        check(transcript.count == deleteCalls.count && transcript.filter({ $0.contains("No verified completed edit") }).count >= 2 &&
+              transcript.contains(where:{ $0.contains("verify_with_inspect_rig_step") }) &&
+              LiveRigCreationTransport.agentSteps.isEmpty && actualVM.project == swapped && !actualVM.history.canUndo &&
+              deleteReview.initialTime == frame && drawing(deleteReview.proposed,mouth1,frame) == close1 &&
+              !visible(deleteReview.proposed,scarf1,frame),
+              "Agent cannot prove deletion using a generic or wrong-frame inspection, then honest read stages exact deleted key")
+        actualVM.finishStudioReview(deleteReview,apply:true)
+        let deletedDrawing = actualVM.project
+        check(actualVM.lastStudioReceipt?.tools==["link_rig_drawing_delete"] &&
+              deletedDrawing.liveRigReferences[0].rigDrawingChannelList.first?.keys.map(\.value) == [closed.id] &&
+              deletedDrawing.liveRigReferences[0].rigVisibilityChannelList == swapped.liveRigReferences[0].rigVisibilityChannelList &&
+              deletedDrawing.layer(open.id) == swapped.layer(open.id) && deletedDrawing.layer(mouth2) == swapped.layer(mouth2) &&
+              actualVM.history.undoStack.count == 1,"delete keeps base drawing key, separate visibility, other rig and source intact")
+        actualVM.undo()
+        check(actualVM.project==swapped && !actualVM.history.canUndo,"one undo restores exact removed source-drawing identity")
+
+        let removeVisibility = "角色引用显隐删键 《第一分身》 原层《围巾》 第12帧"
+        await actualVM.sendChat("只用本机，Agent：" + removeVisibility)
+        guard let removeVis = actualVM.pendingStudioReview else { check(false,"offline literal Agent delete did not stage");return }
+        check(visible(removeVis.proposed,scarf1,frame) && drawing(removeVis.proposed,mouth1,frame)==open1 &&
+              actualVM.project==swapped && LiveRigCreationTransport.packets.count == priorPackets + deleteCalls.count,
+              "offline Agent prefix retains zero-network directly reviewed exact command")
+        actualVM.finishStudioReview(removeVis,apply:true)
+        let deletedVis = actualVM.project
+        check(actualVM.lastStudioReceipt?.tools==["link_rig_visibility_delete"] &&
+              deletedVis.liveRigReferences[0].rigVisibilityChannelList.first?.keys.count==1 &&
+              deletedVis.layer(scarf1)?.anim.opacity.value(at:frame)==0.8,
+              "visibility deletion removes only the requested private key, no opacity edits")
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent("steps-"+UUID().uuidString+".animuse-pack")
+        try ProjectPack.save(deletedVis,audioURL:nil,to:archive)
+        let revived = try ProjectPack.load(Data(contentsOf:archive)).0
+        try FileManager.default.removeItem(at:archive)
+        check(revived==deletedVis,"deletion and remaining private steps survive an editable package reopen")
+        actualVM.undo()
+        check(actualVM.project==swapped,"visibility deletion undo restores both step tracks")
+
+        if failed == failures.count {
+            print("PASS reviewed live rig visibility/drawing: \(total-start) checks · local, OpenAI, Anthropic, Agent, native Pose, stale/cancel/reopen/undo.")
         }
     }
 

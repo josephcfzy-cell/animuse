@@ -14,9 +14,32 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
     case place = "link_place", local = "link_local", rig = "link_live_rig"
     case rigBoneKey = "link_rig_bone_key", rigBoneFollow = "link_rig_bone_follow"
     case rigLayerKey = "link_rig_layer_key", rigLayerFollow = "link_rig_layer_follow"
+    case rigVisibilityKey = "link_rig_visibility_key", rigVisibilityFollow = "link_rig_visibility_follow"
+    case rigVisibilityDelete = "link_rig_visibility_delete"
+    case rigDrawingKey = "link_rig_drawing_key", rigDrawingFollow = "link_rig_drawing_follow"
+    case rigDrawingDelete = "link_rig_drawing_delete"
     case segment = "render_checkpoint", whole = "render_checkpoint_clear"
 
-    var alwaysReviewsLiveRig: Bool { [.rig,.rigBoneKey,.rigBoneFollow,.rigLayerKey,.rigLayerFollow].contains(self) }
+    var alwaysReviewsLiveRig: Bool {
+        [.rig,.rigBoneKey,.rigBoneFollow,.rigLayerKey,.rigLayerFollow,.rigVisibilityKey,
+         .rigVisibilityFollow,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete].contains(self)
+    }
+
+    enum RigStepKind: String {
+        case visibility, drawing
+    }
+
+    var rigStepKind: RigStepKind? {
+        switch self {
+        case .rigVisibilityKey,.rigVisibilityFollow,.rigVisibilityDelete: return .visibility
+        case .rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete: return .drawing
+        default: return nil
+        }
+    }
+
+    var hasRigStepFrame: Bool {
+        [.rigVisibilityKey,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingDelete].contains(self)
+    }
 
     var title: String {
         switch self {
@@ -40,6 +63,12 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigBoneFollow: return "角色引用骨骼恢复跟随"
         case .rigLayerKey: return "角色引用图层键"
         case .rigLayerFollow: return "角色引用图层恢复跟随"
+        case .rigVisibilityKey: return "角色引用显隐键"
+        case .rigVisibilityFollow: return "角色引用显隐恢复跟随"
+        case .rigVisibilityDelete: return "角色引用显隐删键"
+        case .rigDrawingKey: return "角色引用换画键"
+        case .rigDrawingFollow: return "角色引用换画恢复跟随"
+        case .rigDrawingDelete: return "角色引用换画删键"
         case .segment: return "分段恢复"
         case .whole: return "清除分段恢复"
         }
@@ -67,6 +96,12 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
         case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review."
         case .rigLayerFollow: return "Explicit 角色引用图层恢复跟随 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact mapped original layer name or UUID. shape=x|y|rotation|scaleX|scaleY|opacity. Clear one existing private channel and restore its inherited animation. Never edit the original, other instances or other axes. Always requires review."
+        case .rigVisibilityKey: return "Explicit 角色引用显隐键 only. target is the exact live instance wrapper name or group UUID; switchTo is its exact mapped original layer name or UUID, not the copy. from is a zero-based absolute frame; shape=show|hide. Step this instance's visibility only, not opacity, wrapper placement or the original. Always requires review."
+        case .rigVisibilityFollow: return "Explicit 角色引用显隐恢复跟随 only. target is the exact live instance wrapper; switchTo its unique original layer. Names or UUIDs. Clear its existing private visibility keys and resume the source's visibility. Keep opacity, other tracks and instances. Always requires review."
+        case .rigVisibilityDelete: return "Explicit 角色引用显隐删键 only. exact instance target, original layer switchTo, from zero-based absolute frame of the existing private key. Delete only that key, never a source key; removing the last resumes source inheritance. Always requires review."
+        case .rigDrawingKey: return "Explicit 角色引用换画键 only. target is the exact live instance wrapper; switchTo is its original Switch layer; text is the exact direct source child, never an index or a materialized copy. Unique names or UUIDs. from is a zero-based absolute frame. Select this instance's drawing as a step without changing the source, siblings or shape artwork. Always requires review."
+        case .rigDrawingFollow: return "Explicit 角色引用换画恢复跟随 only. target is the exact live instance wrapper; switchTo its original Switch layer. Unique names or UUIDs. Clear that private drawing sequence and resume the source. Never change other channels or instances. Always requires review."
+        case .rigDrawingDelete: return "Explicit 角色引用换画删键 only. exact instance target, original Switch layer switchTo, from zero-based absolute frame of the existing private key. Delete only that key, never a source drawing; removing the last resumes source inheritance. Always requires review."
         case .segment: return "target project, value integer checkpoint duration in seconds 1..600. Save a recovery recipe only. Does not queue, render, overwrite or export."
         case .whole: return "target project, only on 清除分段恢复. Clear checkpoint recipe only, not queue files, media or completed frames."
         }
@@ -76,6 +111,7 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         switch self {
         case .group: return [.from,.opacity]
         case .rigBoneKey,.rigLayerKey: return [.from,.value]
+        case .rigVisibilityKey,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingDelete: return [.from]
         case .iris: return [.value,.rotate,.scaleX]
         case .place: return [.from,.x,.y,.scaleX,.rotate,.opacity]
         case .segment,.reel: return [.value]
@@ -109,6 +145,17 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .erase: return p.layers.contains { $0.production != nil } ? nil : "needs_artist_metadata"
         case .place,.local: return p.linkedSceneList.isEmpty ? "needs_existing_local_reference" : nil
         case .rigBoneKey,.rigLayerKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
+        case .rigVisibilityKey: return p.liveRigReferences.isEmpty ? "needs_existing_live_rig" : nil
+        case .rigVisibilityFollow,.rigVisibilityDelete: return p.liveRigReferences.contains { !$0.rigVisibilityChannelList.isEmpty } ?
+            nil : "needs_existing_live_rig_visibility_override"
+        case .rigDrawingKey: return p.liveRigReferences.contains { link in
+            link.layers.keys.contains { id in
+                guard let layer = p.layer(id) else { return false }
+                return VectorSwitchInterpolation.ordinary(layer) && !layer.childIDs.isEmpty
+            }
+        } ? nil : "needs_existing_live_rig_switch"
+        case .rigDrawingFollow,.rigDrawingDelete: return p.liveRigReferences.contains { !$0.rigDrawingChannelList.isEmpty } ?
+            nil : "needs_existing_live_rig_drawing_override"
         case .rigLayerFollow: return p.liveRigReferences.contains { !$0.rigLayerChannelList.isEmpty } ?
             nil : "needs_existing_live_rig_layer_channel_override"
         case .rigBoneFollow: return p.liveRigReferences.contains { !$0.rigBoneChannelList.isEmpty } ?
@@ -166,6 +213,21 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                 guard StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames),
                       channel.rigOverrideRange.contains(a.value) else { return false }
                 c.from = a.from; c.value = a.value
+            }
+        case .rigVisibilityKey,.rigVisibilityFollow,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete:
+            guard StudioSuite.validName(a.switchTo) else { return false }
+            c.switchTo = a.switchTo
+            if hasRigStepFrame {
+                guard StudioSuite.integer(a.from,0...FrameClock.maxProductionFrames) else { return false }
+                c.from = a.from
+            }
+            if self == .rigVisibilityKey {
+                guard ["show","hide"].contains(a.shape) else { return false }
+                c.shape = a.shape
+            }
+            if self == .rigDrawingKey {
+                guard StudioSuite.validName(a.text) else { return false }
+                c.text = a.text
             }
         case .pass,.local: break
         case .rig:
@@ -307,6 +369,49 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                     else { return (t,bad) }
                     try draft.editRigReferenceLayerChannel(link.groupID,sourceLayer:layerID,channel:channel,edit:.followSource)
                     result = "移除「\(wrapper)」中「\(original.name)」的 \(channel.title) 本地键，恢复该通道跟随来源"
+                }
+            case .rigVisibilityKey,.rigVisibilityFollow,.rigVisibilityDelete,.rigDrawingKey,.rigDrawingFollow,.rigDrawingDelete:
+                guard let link = StudioActions.exactLiveRig(a.target,in:p),
+                      let layerID = StudioActions.exactLiveRigSourceLayer(a.switchTo,of:link,in:p),
+                      let original = p.layer(layerID) else { return (t,bad) }
+                let label = "「\(p.layer(link.groupID)?.name ?? a.target)」的原层「\(original.name)」"
+                switch self {
+                case .rigVisibilityKey:
+                    guard let frame = Int(exactly:a.from) else { return (t,bad) }
+                    try draft.editRigReferenceVisibility(link.groupID,sourceLayer:layerID,
+                                                         edit:.key(frame:frame,visible:a.shape == "show"))
+                    result = label + " · 第 \(frame) 帧起" + (a.shape == "show" ? "显示" : "隐藏") + "，不修改不透明度或原件"
+                case .rigVisibilityFollow:
+                    guard link.rigVisibilityChannelList.contains(where:{ $0.source == layerID }) else { return (t,bad) }
+                    try draft.editRigReferenceVisibility(link.groupID,sourceLayer:layerID,edit:.followSource)
+                    result = label + " · 移除本地显隐键，恢复跟随"
+                case .rigVisibilityDelete:
+                    guard let frame = Int(exactly:a.from), let count = p.frameClock.count(seconds:p.duration),
+                          frame < count, let row = link.rigVisibilityChannelList.first(where:{ $0.source == layerID }),
+                          let key = row.keys.first(where:{ abs($0.time-p.frameClock.seconds(frame)) <= 1e-9 })
+                    else { return (t,bad) }
+                    try draft.editRigReferenceVisibility(link.groupID,sourceLayer:layerID,edit:.deleteKey(key.id))
+                    result = label + " · 删除第 \(frame) 帧的本地显隐键" + (row.keys.count == 1 ? "，恢复跟随来源" : "")
+                case .rigDrawingKey:
+                    guard let frame = Int(exactly:a.from),
+                          let child = StudioActions.exactLiveRigSourceDrawing(a.text,under:original,of:link,in:p)
+                    else { return (t,bad) }
+                    try draft.editRigReferenceDrawing(link.groupID,sourceLayer:layerID,
+                                                      edit:.key(frame:frame,sourceChild:child.id))
+                    result = label + " · 第 \(frame) 帧切换到「\(child.name)」"
+                case .rigDrawingFollow:
+                    guard original.kind == .switchLayer,
+                          link.rigDrawingChannelList.contains(where:{ $0.source == layerID }) else { return (t,bad) }
+                    try draft.editRigReferenceDrawing(link.groupID,sourceLayer:layerID,edit:.followSource)
+                    result = label + " · 移除本地换画键，恢复跟随"
+                case .rigDrawingDelete:
+                    guard let frame = Int(exactly:a.from), let count = p.frameClock.count(seconds:p.duration),
+                          frame < count, let row = link.rigDrawingChannelList.first(where:{ $0.source == layerID }),
+                          let key = row.keys.first(where:{ abs($0.time-p.frameClock.seconds(frame)) <= 1e-9 })
+                    else { return (t,bad) }
+                    try draft.editRigReferenceDrawing(link.groupID,sourceLayer:layerID,edit:.deleteKey(key.id))
+                    result = label + " · 删除第 \(frame) 帧的本地换画键" + (row.keys.count == 1 ? "，恢复跟随来源" : "")
+                default: return (t,bad)
                 }
             case .rig:
                 guard let source = StudioActions.exactRigSource(a.target,in:p),

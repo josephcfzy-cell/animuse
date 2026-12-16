@@ -615,12 +615,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Refuse independent plates and recheck the evaluated optics. A
         // clamped pose-time lens must not substitute a parallel projection,
         // padded aperture ray or another eye for an authored sharp view.
+        // This pass clears every atlas and evaluates the current eye's
+        // layout before the final draw consumes any alpha.
         if plan.usesProjectedMattes {
             guard let depth = pose.depthPlanes, layout != nil, depth.resolvedLens.aperture == 0,
-                  depth.resolvedLens.photoDefocus == nil, depth.resolvedLens.stereo == nil,
+                  depth.resolvedLens.photoDefocus == nil,
+                  depth.resolvedLens.stereo == pose.project.camera.multiplane?.stereo,
                   depth.resolvedLens.camera3D?.enabled != true || depth.frame != nil else {
                 initial.endEncoding()
-                setupError = "合成蒙版：镜头不是已支持的单眼清晰多平面。"
+                setupError = "合成蒙版：当前视图的清晰多平面投影不可用。"
                 return nil
             }
         }

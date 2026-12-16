@@ -15,7 +15,7 @@ trap 'rm -rf -- "$work"' EXIT
 flags=()
 if [[ "$(uname -s)" == Linux ]]; then flags=(-I SequenceColorTests/zshim -Xlinker -lz); fi
 "${SWIFTC:-swiftc}" -swift-version 5 -module-cache-path "${SWIFT_MODULE_CACHE:-$work/modules}" -j "${SWIFT_JOBS:-2}" "${flags[@]}" \
-    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,FilmExposureRenderer,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipReader,ZipWriter,PSD,PSDWriter}.swift \
+    Animuse/Core/{Geometry,Keyframes,Pose,Project,RigSets,Multiplane,FilmExposureRenderer,PathTools,VectorPointAnimation,Scene,IK,PropFactory,HTMExport,LayerComps,ZipReader,ZipWriter,PSD,PSDWriter,CelExposure}.swift \
     Animuse/Export/{LayerCompArchive,FrameBitmap,FrameJPEG,FrameDelivery,StandaloneSVG,GLBExport,FBXExport,PSDLayerVisibility,PSDSequence,StereoDelivery,StereoMovie}.swift \
     "$work/ExportOptions.swift" CompositedMaskTests/Interchange.swift -o "$work/check"
 "$work/check" "$input"
