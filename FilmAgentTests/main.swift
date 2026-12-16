@@ -719,6 +719,36 @@ enum FilmAgentTests {
               DirectorRequest.routes("Agent："+frameBrief),"exact fractional shot durations and film routing")
         let secondsBrief = "剧情成片（镜头时长：1、2、3秒）：小兔点头。小兔挥手。小兔点头。"
         check((try? FilmAgentStory.ShotTiming.parse(secondsBrief))?.frames == [24,48,72],"legacy seconds convert to exact frames")
+        let decimalBody = "小兔点头。小兔挥手。小兔点头。"
+        for (header, frames) in [
+            ("镜头时长：1.5秒、2.5秒、2秒",[36,60,48]),
+            ("镜头时长：１．１２５、２．８７５、２秒",[27,69,48]),
+            ("镜头帧数：36帧、60帧、48帧",[36,60,48]),
+            ("镜头时长：1.250000秒、2.750000秒、2秒",[30,66,48])
+        ] {
+            let brief = "剧情成片（" + header + "）：" + decimalBody
+            guard let timing = try FilmAgentStory.ShotTiming.parse(brief) else { fatalError("missing clock") }
+            let locked = try timing.apply(FilmAgentStory.local(brief,actorIDs:[],hasBackdrop:false).board)
+            try locked.validateClock(6)
+            check(timing.frames == frames && timing.total == 6 &&
+                  locked.cuts(6).map(\.count) == frames &&
+                  DirectorRequest.routes("Agent："+brief) &&
+                  (try? FilmAgentStory.checkedLength(.init(brief:brief))) == 6,
+                  "exact decimal or per-item clock \(header)")
+        }
+        let allShots = "剧情成片（镜头时长：" + Array(repeating:"2.500秒",count:24).joined(separator:"、") + "）：" +
+            String(repeating:"小兔点头。",count:24)
+        check((try? FilmAgentStory.ShotTiming.parse(allShots))?.frames == Array(repeating:60,count:24),
+              "24 explicit decimal durations fit the bounded header")
+        for header in ["镜头时长：1.1、2.9、2秒","镜头时长：1.5、2.5、2.125秒",
+                       "镜头时长：1.5帧、2.5、2秒","镜头时长：0.5、2.5、3秒",
+                       "镜头帧数：36.0、60、48帧","镜头时长：1.5秒、2.5秒、2",
+                       "镜头时长：1.5、2.5、2.0000001秒"] {
+            let brief = "剧情成片（" + header + "）：" + decimalBody
+            check(FilmAgentStory.ShotTiming.claims(brief) &&
+                  (try? FilmAgentStory.checkedLength(.init(brief:brief))) == nil,
+                  "reject mixed units, off-grid or invalid decimal clock \(header)")
+        }
         let frameBoard = try FilmAgentStory.local(frameBrief,actorIDs:[],hasBackdrop:false).board
         let lockedBoard = try frameTiming.apply(frameBoard)
         try lockedBoard.validateClock(6)

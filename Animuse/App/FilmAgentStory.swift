@@ -24,7 +24,7 @@ enum FilmAgentStory {
 
         static func fields(_ raw:String) -> (durations:String,body:String)? {
             let text = DirectorRequest.withoutLocalPrefix(raw)
-            let pattern = prefix + #"([^）)\r\n]{1,160})[）)]\s*[:：]"#
+            let pattern = prefix + #"([^）)\r\n]{1,256})[）)]\s*[:：]"#
             guard let re = try? NSRegularExpression(pattern:pattern),
                   let m = re.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),
                   let header = Range(m.range,in:text),let values = Range(m.range(at:1),in:text)
@@ -34,16 +34,30 @@ enum FilmAgentStory {
 
         static func parse(_ raw:String) throws -> Self? {
             guard claims(raw) else { return nil }
-            let problem = DirectionFailure("逐镜时长格式：剧情成片（镜头时长：3、4、5秒）或（镜头帧数：36、60、48帧）：三句剧情。24 fps，每镜至少24帧，3–24镜，总长6–60整秒。")
+            let problem = DirectionFailure("逐镜时长格式：剧情成片（镜头时长：1.5秒、2.5秒、2秒）或（镜头帧数：36、60、48帧）：三句剧情。24 fps，每镜至少24帧，3–24镜，总长6–60整秒；小数秒必须准确落在画格上。")
             let frameMode = DirectorRequest.withoutLocalPrefix(raw).range(of:framePrefix,options:.regularExpression) != nil
-            guard let fields = fields(raw), fields.durations.hasSuffix(frameMode ? "帧" : "秒") else { throw problem }
-            let parts = fields.durations.dropLast().components(separatedBy:CharacterSet(charactersIn:"、,，"))
-            guard (3...24).contains(parts.count) else { throw problem }
+            let unit = frameMode ? "帧" : "秒"
+            guard let fields = fields(raw) else { throw problem }
+            let normalized = fields.durations.applyingTransform(.fullwidthToHalfwidth,reverse:false) ?? fields.durations
+            let parts = normalized.components(separatedBy:CharacterSet(charactersIn:"、,，､"))
+                .map { $0.trimmingCharacters(in:.whitespaces) }
+            guard (3...24).contains(parts.count), parts.last?.hasSuffix(unit) == true else { throw problem }
             let values = parts.compactMap { token -> Int? in
-                let s = token.trimmingCharacters(in:.whitespaces)
-                guard s.range(of:#"^[1-9][0-9]{0,3}$"#,options:.regularExpression) != nil,
-                      let value = Int(s), (frameMode ? (24...1440) : (1...60)).contains(value) else { return nil }
-                return frameMode ? value : value*24
+                let s = (token.hasSuffix(unit) ? String(token.dropLast(unit.count)) : token).trimmingCharacters(in:.whitespaces)
+                if frameMode {
+                    guard s.range(of:#"^[1-9][0-9]{0,3}$"#,options:.regularExpression) != nil,
+                          let frames = Int(s), (24...1440).contains(frames) else { return nil }
+                    return frames
+                }
+                // Exact rational conversion, no floating-point rounding at a cut.
+                guard s.range(of:#"^[1-9][0-9]?(?:\.[0-9]{1,6})?$"#,options:.regularExpression) != nil else { return nil }
+                let fields = s.components(separatedBy:".")
+                guard let whole = Int(fields[0]) else { return nil }
+                let fraction = fields.count == 2 ? fields[1] : ""
+                let scale = fraction.reduce(1) { n,_ in n*10 }
+                let numerator = (whole*scale + (Int(fraction) ?? 0))*24
+                guard numerator % scale == 0, (24...1440).contains(numerator/scale) else { return nil }
+                return numerator/scale
             }
             let total = values.reduce(0,+)
             guard values.count == parts.count, (144...1440).contains(total), total % 24 == 0 else { throw problem }
