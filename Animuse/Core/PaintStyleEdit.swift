@@ -540,6 +540,59 @@ enum VectorSolidFillEdit {
         s.commands.contains(.close)
     }
 
+    // Moho flat RGBA curves use the same evaluation and rendering as two
+    // coincident paint stops. Match the canonical local shape exactly: do
+    // not convert a true gradient, a shared fill or a procedural effect.
+    static func uniform(_ hex:String) -> Gradient {
+        Gradient(stops:[.init(offset:0,hex:hex),.init(offset:1,hex:hex)],start:Vec2(0,0.5),end:Vec2(1,0.5))
+    }
+
+    static func uniformKey(_ gradient:Gradient) -> Bool {
+        VectorOutlineEdit.rgba(gradient.fromHex) != nil && gradient == uniform(gradient.fromHex)
+    }
+
+    static func keyEligible(_ s:VectorShape) -> Bool {
+        guard s.styleLinks?.fill == nil, s.opacity == 1 else { return false }
+        if eligible(s) { return true }
+        guard let track = s.paintStyle, track.name.isEmpty, !track.keys.isEmpty,
+              track.keys.first?.time == 0, track.keys.first?.gradient == track.base,
+              track.base == uniform(s.fillHex), s.gradient == track.base,
+              track.keys.allSatisfy({ uniformKey($0.gradient) }) else { return false }
+        var flat = s; flat.gradient = nil; flat.paintStyle = nil
+        return eligible(flat)
+    }
+
+    static func keyTime(_ frame:Int,in p:Project) -> Double? {
+        guard let count = p.frameClock.count(seconds:p.duration), (1..<max(1,count)).contains(frame) else { return nil }
+        return p.frameClock.seconds(frame)
+    }
+
+    static func applyKey(layer:UUID,shape:Int,frame:Int,colorHex:String,in p:inout Project) throws {
+        guard let i = p.layerIndex(layer), p.layers[i].kind == .vector,
+              !p.paintReadOnlyLayers.contains(layer), !p.layers[i].hasSmartShapes,
+              p.layers[i].mediaSamples == nil, p.layers[i].meshStage == nil,
+              var art = p.layers[i].art, art.shapes.indices.contains(shape),
+              let time = keyTime(frame,in:p) else { throw Failure.target }
+        var s = art.shapes[shape]
+        guard keyEligible(s) else { throw Failure.fill }
+        guard let color = VectorOutlineEdit.rgba(colorHex) else { throw Failure.color }
+        let hex = HexColor.format(r:color.r,g:color.g,b:color.b,a:color.a)
+        let base = uniform(s.fillHex)
+        var track = s.paintStyle ?? PaintStyle(name:"",base:base,keys:[PaintKey(time:0,gradient:base)])
+        let key = PaintKey(time:time,gradient:uniform(hex))
+        if let j = track.keys.firstIndex(where:{ $0.time == time }) {
+            guard track.keys[j] != key else { throw Failure.unchanged }
+            track.keys[j] = key
+        } else {
+            guard track.keys.count < 512, s.paintStyle != nil || key.gradient != base else { throw Failure.unchanged }
+            track.keys.insert(key,at:track.keys.firstIndex(where:{ $0.time > time }) ?? track.keys.count)
+        }
+        try track.validate()
+        s.gradient = base; s.paintStyle = track
+        art.shapes[shape] = s
+        p.layers[i].art = art
+    }
+
     static func apply(layer: UUID, shape: Int, colorHex: String, in p: inout Project) throws {
         guard let i = p.layerIndex(layer), p.layers[i].kind == .vector,
               !p.linkedSceneList.contains(where:{ $0.groupID == layer || $0.layers.values.contains(layer) }),

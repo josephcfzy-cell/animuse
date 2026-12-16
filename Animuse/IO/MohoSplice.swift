@@ -10,6 +10,7 @@ final class MohoSplice {
         var children = [String: Node]()
         var replacement: Data?
         var tail: Data?
+        var insertions = [Int:Data]()
         var permutation: [Int]?
     }
     private let root = Node()
@@ -41,13 +42,15 @@ final class MohoSplice {
     func reorder(_ path: [String], sourceIndices: [Int]) throws {
         guard (2...1024).contains(sourceIndices.count), Set(sourceIndices) == Set(sourceIndices.indices),
               sourceIndices != Array(sourceIndices.indices) else { throw Failure.structure }
-        try locate(path).permutation = sourceIndices
+        let node = try locate(path)
+        guard node.insertions.isEmpty else { throw Failure.collision }
+        node.permutation = sourceIndices
         count += 1
     }
 
     func replace(_ path: [String], _ new: Any) throws {
         let node = try locate(path)
-        guard node.children.isEmpty else { throw Failure.collision }
+        guard node.children.isEmpty, node.insertions.isEmpty else { throw Failure.collision }
         let data = try JSONSerialization.data(withJSONObject: new, options: [.fragmentsAllowed, .withoutEscapingSlashes])
         bytesReserved += data.count
         guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
@@ -59,7 +62,7 @@ final class MohoSplice {
     /// original setup entry (an arbitrary valid JSON scalar or object).
     func replaceArrayTail(_ path:[String], _ entries:[Any]) throws {
         let node = try locate(path)
-        guard node.children.isEmpty else { throw Failure.collision }
+        guard node.children.isEmpty, node.insertions.isEmpty else { throw Failure.collision }
         let encoded = try JSONSerialization.data(withJSONObject:entries,options:[.sortedKeys,.withoutEscapingSlashes])
         var tail = entries.isEmpty ? Data() : Data([44])
         tail.append(contentsOf:encoded.dropFirst().dropLast())
@@ -67,6 +70,23 @@ final class MohoSplice {
         guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
         node.tail = tail
         count += 1
+    }
+
+    /// Insert after original array positions without rewriting either neighbor
+    /// or existing scalars; original indices are stable across all patches.
+    func insertArray(_ path:[String], after:[Int:[Any]]) throws {
+        let node = try locate(path)
+        guard node.insertions.isEmpty, !after.isEmpty else { throw Failure.collision }
+        for (index,entries) in after {
+            guard index >= 0, !entries.isEmpty else { throw Failure.structure }
+            let values = try JSONSerialization.data(withJSONObject:entries,options:[.sortedKeys,.withoutEscapingSlashes])
+            var data = Data([44])
+            data.append(contentsOf:values.dropFirst().dropLast())
+            bytesReserved += data.count
+            guard bytesReserved <= MohoExchange.maxJSON else { throw Failure.budget }
+            node.insertions[index] = data
+            count += 1
+        }
     }
 
     private func spaces() {
@@ -138,7 +158,7 @@ final class MohoSplice {
         spaces()
         guard depth <= 96, pos < data.count else { throw Failure.syntax }
         let start = pos
-        if (node?.permutation != nil || node?.tail != nil) && data[pos] != 91 { throw Failure.syntax }
+        if (node?.permutation != nil || node?.tail != nil || node?.insertions.isEmpty == false) && data[pos] != 91 { throw Failure.syntax }
         var appendedSpan:Range<Int>?
         if take(123) {
             spaces()
@@ -177,6 +197,12 @@ final class MohoSplice {
                         spans.append(lower..<output.count)
                     }
                     let valueEnd = pos
+                    if let insertion = node?.insertions[index] {
+                        try copyOriginal(to:valueEnd)
+                        guard output.count + insertion.count <= MohoExchange.maxJSON else { throw Failure.budget }
+                        output.append(insertion)
+                        pending -= 1
+                    }
                     if index == 0 { firstEnd = valueEnd }
                     index += 1; spaces()
                     if take(93) {

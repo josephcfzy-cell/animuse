@@ -1148,6 +1148,14 @@ final class MohoOverlay {
                     before.strokeWidth = after.strokeWidth
                 }
             }
+            if changedFill, !((after.paintStyle?.keys ?? []).isEmpty),
+               VectorSolidFillEdit.keyEligible(before), VectorSolidFillEdit.keyEligible(after),
+               shapes[j]["combo_mode"] != nil {
+                try localFillAnimation(i,j,layer:raw,prior:&before,next:after,raw:shapes[j],style:style,path:path)
+                guard before == after else { throw Failure.unsupported }
+                art.shapes[j] = after
+                continue
+            }
             if changedFill, VectorSolidFillEdit.eligible(before), VectorSolidFillEdit.eligible(after),
                shapes[j]["combo_mode"] != nil || MohoReader.styleFlag(style["define_fill_color"],false) {
                 try localStaticFill(i,j,prior:&before,next:after,raw:shapes[j],style:style,path:path)
@@ -1432,6 +1440,105 @@ final class MohoOverlay {
                   shapes[j].styleLinks == nil, shapes[j].ink == nil,
                   shapes[j].strokeHex.flatMap(VectorOutlineEdit.rgba) == to,
                   abs(shapes[j].strokeWidth-next.strokeWidth) <= 1e-7 else { throw Failure.verification }
+        }
+    }
+
+    /// Edit the actual mainline Color channel. The setup slot and any
+    /// untouched visible keys keep their original precision/byte spelling.
+    private func localFillAnimation(_ i:Int,_ j:Int,layer:Obj,prior:inout VectorShape,next:VectorShape,
+                                    raw:Obj,style:Obj,path:Path) throws {
+        let selectors = raw.filter { $0.key.hasPrefix("inherited_style") && ($0.value as? String) != "" }
+        if !selectors.isEmpty {
+            guard let owner = MohoReader.primaryWidthOwner(raw) ?? MohoReader.primaryWidthOwner(raw,localOverride:true),
+                  sourceWidthNoFillStyles.contains(owner), prior.styleLinks?.width == next.styleLinks?.width,
+                  prior.styleLinks?.width == nil || prior.styleLinks?.width == owner else { throw Failure.dependency }
+        }
+        guard end == sourceEnd, Self.independent(layer),
+              raw["type"] as? String == "Shape", Set(raw.keys).isSubset(of:Self.plainNativeShapeFields),
+              Self.integer(raw["combo_mode"]) == 0, MohoReader.styleFlag(raw["has_fill"],true),
+              MohoReader.styleFlag(raw["fill_allowed"],true),
+              style["type"] as? String == "Style", Set(style.keys).isSubset(of:Self.plainNativeStyleFields),
+              style["name"] as? String == "",
+              MohoReader.styleFlag(style["define_fill_color"],true) || MohoReader.styleFlag(style["define_fill_color"],false),
+              let channel = style["fill_color"] as? Obj, channel["type"] as? String == "Color",
+              Set(channel.keys).isSubset(of:["type","ref","mute","when","val","interp"]),
+              MohoReader.styleFlag(channel["ref"],false), MohoReader.styleFlag(channel["mute"],false),
+              let times = channel["when"] as? [Int], let values = channel["val"] as? [Obj],
+              let timing = channel["interp"] as? [Obj], !times.isEmpty, times.count <= 513,
+              times.count == values.count, times.count == timing.count,
+              times.first == 0, zip(times,times.dropFirst()).allSatisfy({ $0 < $1 }),
+              times.dropFirst().allSatisfy({ (start...end).contains($0) }),
+              times.count == 1 || times.dropFirst().first == start,
+              // The dormant frame-zero setup from Kusi/Cans carries
+              // different interpolation defaults; the visible first key
+              // below isolates those defaults from the authored interval.
+              Set(timing[0].keys) == Set(interp.keys), Self.integer(timing[0]["in"]) == 0,
+              [1,3].contains(Self.integer(timing[0]["im"]) ?? -1),
+              Self.integer(timing[0]["h"]) == 0, Self.integer(timing[0]["t"]) == 0,
+              MohoReader.styleFlag(timing[0]["s"],false),
+              timing.dropFirst().allSatisfy({ NSDictionary(dictionary:$0) == NSDictionary(dictionary:interp) }),
+              values.allSatisfy({ item in
+                  Set(item.keys) == ["r","g","b","a"] && item.values.allSatisfy({
+                      guard let n = $0 as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+                      return (0...1).contains(n.doubleValue)
+                  })
+              }), let desired = next.paintStyle, !desired.keys.isEmpty, desired.keys.count <= 512,
+              next.fillHex == prior.fillHex, try MohoReader.color(values[0]) == prior.fillHex
+        else { throw Failure.dependency }
+        let old = prior.paintStyle?.keys ?? []
+        guard old.count == times.count-1, old.isEmpty || old.first?.time == 0,
+              old.isEmpty || MohoReader.styleFlag(style["define_fill_color"],true) else { throw Failure.dependency }
+        let clock = p.frameClock
+        for (index,key) in old.enumerated() {
+            guard key.time == clock.seconds(times[index+1]-start),
+                  key.gradient.fromHex == (try MohoReader.color(values[index+1])) else { throw Failure.dependency }
+        }
+        let rows = try desired.keys.map { key -> (Int,String) in
+            let frame = (key.time * clock.rate).rounded()
+            guard let slot = Int(exactly:frame), slot >= 0, slot < frameCount,
+                  clock.seconds(slot) == key.time else { throw Failure.time }
+            return (start+slot,key.gradient.fromHex)
+        }
+        let targets = Dictionary(uniqueKeysWithValues:rows)
+        guard Set(times.dropFirst()).isSubset(of:targets.keys), rows.first?.0 == start,
+              rows.first?.1 == prior.fillHex else { throw Failure.dependency }
+        let stylePath = path+["mesh","shapes",String(j),"style"]
+        let key = stylePath+["fill_color"]
+        if MohoReader.styleFlag(style["define_fill_color"],false) {
+            try splice.replace(stylePath+["define_fill_color"],true)
+        }
+        var inserts = [Int:[(Int,Obj)]](), cursor = 0
+        for (frame,hex) in rows {
+            while cursor+1 < times.count, times[cursor+1] <= frame { cursor += 1 }
+            let color = HexColor.parse(hex)
+            if times[cursor] == frame {
+                let source = HexColor.parse(try MohoReader.color(values[cursor]))
+                for (name,before,after) in [("r",source.r,color.r),("g",source.g,color.g),
+                                            ("b",source.b,color.b),("a",source.a,color.a)] where before != after {
+                    try splice.replace(key+["val",String(cursor),name],after)
+                }
+            } else {
+                let item:Obj = frame == start ? values[0] : ["r":color.r,"g":color.g,"b":color.b,"a":color.a]
+                inserts[cursor,default:[]].append((frame,item))
+            }
+        }
+        if !inserts.isEmpty {
+            try splice.insertArray(key+["when"],after:inserts.mapValues { $0.map { $0.0 } })
+            try splice.insertArray(key+["val"],after:inserts.mapValues { $0.map { $0.1 } })
+            try splice.insertArray(key+["interp"],after:inserts.mapValues { $0.map { _ in interp } })
+        }
+        prior.gradient = next.gradient; prior.paintStyle = next.paintStyle
+        let frames = frameCount, base = next.fillHex
+        try reserve(frames)
+        changes.append("图层 \(i+1) · 形状 \(j+1) · 连续纯色 RGBA · \(rows.count) 键，保留设置色")
+        checks.append { copy in
+            guard let shapes = copy.layers[i].art?.shapes, shapes.indices.contains(j),
+                  let read = shapes[j].paintStyle, read == desired, shapes[j].fillHex == base,
+                  shapes[j].gradient == desired.base else { throw Failure.verification }
+            for frame in 0..<frames {
+                let t = clock.seconds(frame)
+                guard read.sample(at:t) == desired.sample(at:t) else { throw Failure.verification }
+            }
         }
     }
 

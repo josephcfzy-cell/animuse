@@ -38,8 +38,7 @@ extension MohoReader {
 /// genuine non-uniform gradient never passes this check.
 extension MohoReader {
     static func uniformPaint(_ hex: String) -> Gradient {
-        Gradient(stops:[.init(offset:0,hex:hex),.init(offset:1,hex:hex)],
-                 start:Vec2(0,0.5), end:Vec2(1,0.5))
+        VectorSolidFillEdit.uniform(hex)
     }
 
     struct ColorSeries {
