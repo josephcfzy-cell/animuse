@@ -83,6 +83,10 @@ enum FilmAgentStory {
             let startFrame: Int
             let actor: String?
             let text: String
+            // Preserve the whole unquoted subject until the actual cast is
+            // known. Never trim a suffix from an arbitrary proper name.
+            var subject: String? = nil
+            var acting: String = ""
             // Optional shot lock for explicit paragraph dialogue only.
             // Timed takes and off-camera narration may continue across cuts.
             var shotEnd: Int? = nil
@@ -91,6 +95,7 @@ enum FilmAgentStory {
             let frames: Range<Int>
             let actor: String?
             let text: String
+            var acting: String = ""
         }
         var cues: [Cue] = []
 
@@ -167,19 +172,20 @@ enum FilmAgentStory {
                     throw DirectionFailure("第 \(i+1) 句超出片长或与下一句重叠。请按时间顺序为每句留至少 0.5 秒。")
                 }
                 let stop = speakingBeats.isEmpty ? end : min(end,cue.startFrame+30*24)
-                return .init(frames:cue.startFrame..<stop,actor:cue.actor,text:cue.text)
+                return .init(frames:cue.startFrame..<stop,actor:cue.actor,text:cue.text,acting:cue.acting)
             }
         }
 
         private static let aliases: [Set<String>] = [["小狐狸","狐狸","小狐","fox"],["小兔","兔子","兔","rabbit","bunny"],
             ["小猫","猫咪","猫","cat","kitten"],["机器人","小机器人","robot"]]
 
+        private static func normalized(_ name: String) -> String {
+            name.filter { !$0.isWhitespace }.precomposedStringWithCanonicalMapping.lowercased()
+        }
+
         /// Match exact cast names (spacing-insensitive) first. Use only the
         /// four known aliases, never guessed substring identity on user art.
         static func actorIndex(_ who: String, in cast: [DirectorBoard.Role]) throws -> Int {
-            func normalized(_ name: String) -> String {
-                name.filter { !$0.isWhitespace }.precomposedStringWithCanonicalMapping.lowercased()
-            }
             let wanted = normalized(who)
             guard !cast.isEmpty else { throw DirectionFailure("没有可说台词的角色。无人镜头请使用「0秒 旁白：…」。") }
             if wanted == "主角" { return 0 }
@@ -217,9 +223,9 @@ enum FilmAgentStory {
         var beatCount = 0
         /// Keep acting directions in the visual beat, never in the actor ID.
         /// Match complete stock aliases, not arbitrary names containing 猫/兔.
+        private static let actingSuffix = #"(?:(?:挥手|点头|摇头|鞠躬|眨眼|闭眼|睁眼|抬眼|垂眼|微笑|笑|轻声|低声|大声|喊|惊讶|惊喜|吃惊|开心|难过|伤心|担心|皱眉|生气)(?:着|地)?){1,4}$"#
         private static func paragraphSpeaker(_ speaker:String, previous:String) throws -> String {
-            let suffix = #"(?:(?:挥手|点头|摇头|鞠躬|眨眼|闭眼|睁眼|抬眼|垂眼|微笑|笑|轻声|低声|大声|喊|惊讶|惊喜|吃惊|开心|难过|伤心|担心|皱眉|生气)(?:着|地)?){1,4}$"#
-            guard let direction = speaker.range(of:suffix,options:.regularExpression) else { return speaker }
+            guard let direction = speaker.range(of:actingSuffix,options:.regularExpression) else { return speaker }
             let name = String(speaker[..<direction.lowerBound])
             if !name.isEmpty {
                 // Preserve a preceding walk/turn in e.g. 小兔跑来挥手说;
@@ -241,6 +247,35 @@ enum FilmAgentStory {
                 }
             }
             throw DirectionFailure("请在对白前写明说话角色。")
+        }
+
+        /// A full credited name (including a name such as 阿笑) wins over
+        /// any reading as an acting cue. For free-form roles accept only a
+        /// complete cast name + explicit 地/着 direction, never a word found
+        /// inside the dialogue, the provider's shot description or design.
+        private static func delivery(_ cue:Cue, cast:[DirectorBoard.Role]) throws -> (actor:String?,acting:String) {
+            guard let who = cue.actor, let subject = cue.subject else { return (cue.actor,"") }
+            let raw = normalized(subject)
+            let names = cast.map { normalized($0.name) }
+            if names.contains(raw) {
+                _ = try actorIndex(subject,in:cast)
+                return (subject,"")
+            }
+            let options = names.enumerated().compactMap { (index,name) -> (Int,String)? in
+                guard !name.isEmpty, raw.hasPrefix(name) else { return nil }
+                let suffix = String(raw.dropFirst(name.count))
+                guard suffix.contains("地") || suffix.contains("着"),
+                      suffix.range(of:"^" + actingSuffix,options:.regularExpression) != nil else { return nil }
+                return (index,suffix)
+            }
+            guard options.count <= 1 else {
+                throw DirectionFailure("台词角色与表演提示有歧义，请分开写明角色和动作。")
+            }
+            if let (i,acting) = options.first { return (cast[i].name,acting) }
+            // Retain the stock alias / explicit 主角 resolution already
+            // established by the paragraph parser. Unknown names still fail.
+            let acting = who != subject ? subject.range(of:actingSuffix,options:.regularExpression).map { String(subject[$0]) } : nil
+            return (who,acting ?? "")
         }
 
         static func paragraph(_ rawBody:String) throws -> Self {
@@ -265,7 +300,7 @@ enum FilmAgentStory {
                 let index = FilmAgentStory.storyBeats(visual).count-1
                 guard indices.last != index else { throw DirectionFailure("请用句号分开每位角色的对白，每镜一句。") }
                 indices.append(index)
-                lines.append(.init(startFrame:0,actor:role == "旁白" ? nil : role,text:line))
+                lines.append(.init(startFrame:0,actor:role == "旁白" ? nil : role,text:line,subject:speaker))
                 cursor = full.upperBound
             }
             visual += body[cursor...]
@@ -308,8 +343,10 @@ enum FilmAgentStory {
                 let shot = index + (beatCount == 1 ? 1 : 0)
                 guard cuts.indices.contains(shot) else { throw Self.cueExample }
                 let cue = cues[i]
-                result.cues[i] = Cue(startFrame:cuts[shot].lowerBound,actor:cue.actor,text:cue.text,
-                                     shotEnd:lockDialogue && cue.actor != nil ? cuts[shot].upperBound : nil)
+                let mark = try Self.delivery(cue,cast:board.cast)
+                result.cues[i] = Cue(startFrame:cuts[shot].lowerBound,actor:mark.actor,text:cue.text,
+                                     subject:cue.subject,acting:mark.acting,
+                                     shotEnd:lockDialogue && mark.actor != nil ? cuts[shot].upperBound : nil)
             }
             return result
         }
@@ -667,16 +704,27 @@ enum FilmAgentStory {
               p.layers[owner].childIDs.count == 4 else { throw invalid }
         let worried = MouthMood.worried.drawings(reflected:reflected)
         let surprised = MouthMood.surprised.drawings(reflected:reflected)
+        try keyMouth(owner,cuts:cuts,in:&p) { level, base in
+            let poses = [base,worried[level],surprised[level]]
+            return moods.map { poses[$0.rawValue] }
+        }
+    }
+
+    /// The dry take owns the switch. The director owns only the point keys
+    /// of each exposure, so an artist can retake one without erasing the other.
+    private static func keyMouth(_ owner:Int, cuts:[Range<Int>], in p:inout Project,
+                                 posesForCel:(Int,VectorArt) -> [VectorArt]) throws {
+        let invalid = DirectionFailure("无法保留这位演员的表情口型，请重新制作。")
         let ids = p.layers[owner].childIDs
         for (level,id) in ids.enumerated() {
+            try Task.checkCancellation()
             guard let i = p.layerIndex(id), let base = p.layers[i].art, p.layers[i].parentID == p.layers[owner].id,
                   p.layers[i].pointAnimation == nil else { throw invalid }
             var cel = p.layers[i]
-            let poses = [base,worried[level],surprised[level]]
-            guard poses.allSatisfy({ $0.pointTopology == base.pointTopology }) else { throw invalid }
+            let poses = posesForCel(level,base)
+            guard poses.count == cuts.count, poses.allSatisfy({ $0.pointTopology == base.pointTopology }) else { throw invalid }
             var track = VectorPointAnimation(art:base)
-            for (shot,mood) in moods.enumerated() {
-                let art = poses[mood.rawValue]
+            for (shot,art) in poses.enumerated() {
                 cel.bounds = cel.bounds.union(art.bounds)
                 track.keys.append(VectorPointKey(time:p.frameClock.seconds(cuts[shot].lowerBound),
                     positions:PointEditing.points(in:art).map(\.position),easing:.linear,hold:true))
@@ -686,6 +734,123 @@ enum FilmAgentStory {
             cel.pointAnimation = track
             p.layers[i] = cel
             p.layers[owner].bounds = p.layers[owner].bounds.union(cel.bounds)
+        }
+    }
+
+    private enum DrawnMood {
+        case neutral, happy, worried, surprised, angry
+        init(_ token:String) {
+            if ["惊讶","惊喜","吃惊"].contains(where:token.contains) { self = .surprised }
+            else if ["担心","伤心","难过"].contains(where:token.contains) { self = .worried }
+            else if ["皱眉","生气"].contains(where:token.contains) { self = .angry }
+            else if ["开心","笑"].contains(where:token.contains) { self = .happy }
+            else { self = .neutral }
+        }
+
+        // Positive determinant, the same transform for every contour and
+        // handle in all four cels. No stock paths or guessed fill colours.
+        // Limit expansion by the clearance of the entire mouth bank, not
+        // by each individual cel, to avoid drift or pumping between vowels.
+        func transform(mouth:Rect, in head:Rect, facing:Double) -> AffineTransform {
+            let sx, sy, slope:Double
+            switch self {
+            case .neutral: return .identity
+            case .happy: (sx,sy,slope) = (1.15,0.92,0.17)
+            case .worried: (sx,sy,slope) = (0.86,0.95,-0.19)
+            case .angry: (sx,sy,slope) = (0.94,0.74,-0.12)
+            case .surprised: (sx,sy,slope) = (0.64,1.26,0)
+            }
+            let anchor = mouth.center
+            let halfWidth = min(anchor.x-head.minX,head.maxX-anchor.x)
+            let halfHeight = min(anchor.y-head.minY,head.maxY-anchor.y)
+            let x = min(sx,2*halfWidth/mouth.width)
+            let y = min(sy,2*halfHeight/mouth.height)
+            let limit = max(0,(2*halfHeight-y*mouth.height)/mouth.width)
+            let tilt = min(limit,max(-limit,slope*facing))
+            return .init(a:x,b:tilt,c:0,d:y,tx:(1-x)*anchor.x,ty:(1-y)*anchor.y-tilt*anchor.x)
+        }
+
+        var eyes:(height:Double,lift:Double,angle:Double) {
+            switch self {
+            case .neutral: return (1,0,0)
+            case .happy: return (0.52,0.18,-6)
+            case .worried: return (0.79,0.21,-18)
+            case .angry: return (0.66,-0.15,17)
+            case .surprised: return (1.25,0.4,0)
+            }
+        }
+    }
+
+    /// Only the freshly validated director drawing is eligible. A pasted
+    /// branch, even with identical names, tags or colours, has its own rig.
+    static func performDrawing(_ target:UUID, for actor:Int, name:String,
+                               guide:DirectorDrawing.Speaking.Guide?, cuts:[Range<Int>],
+                               slots:[VoicePlan.Slot], roles:[Int:Int], in p:inout Project) throws {
+        let invalid = DirectionFailure("原画面部结构已改变，未覆盖已有角色绑定。")
+        guard let owner = p.layerIndex(target), let parent = p.layers[owner].parentID,
+              let face = p.layerIndex(parent), p.layers[face].childIDs.count == 2,
+              p.layers[face].childIDs.last == target, let headID = p.layers[face].childIDs.first,
+              let h = p.layerIndex(headID), let ink = p.layers[h].art, p.layers[h].pointAnimation == nil,
+              p.layers[owner].kind == .switchLayer, p.layers[owner].childIDs.count == 4 else { throw invalid }
+        var cues = Array(repeating:"",count:cuts.count)
+        for i in slots.indices where roles[i] == actor {
+            guard let k = cuts.firstIndex(where:{ $0.lowerBound == slots[i].frames.lowerBound }) else { throw invalid }
+            cues[k] = slots[i].acting
+        }
+        let moods = cues.map(DrawnMood.init)
+        let lip = p.layers[owner].bounds, head = ink.bounds
+        guard !lip.isEmpty, !head.isEmpty, head.contains(Vec2(lip.minX,lip.minY)),
+              head.contains(Vec2(lip.maxX,lip.maxY)) else { throw invalid }
+        let facing:Double = actor == 0 ? 1 : -1
+        var space = head
+        if let guide {
+            guard ink.shapes.count > guide.eyes+guide.brows else { throw invalid }
+            let top = ink.shapes.suffix(guide.eyes+guide.brows)
+            var eye = DirectorStage.vector(name+" · 眼神",Array(top.prefix(guide.eyes)),p.layers[h].order+1)
+            var brow = DirectorStage.vector(name+" · 眉毛",Array(top.suffix(guide.brows)),p.layers[h].order+2)
+            let e = eye.bounds, b = brow.bounds
+            guard !e.isEmpty, !b.isEmpty, b.maxY <= e.minY, e.maxY < lip.minY else { throw invalid }
+            let gap = e.minY-b.maxY
+            let clearance = min(b.minX-head.minX,head.maxX-b.maxX,b.minY-head.minY,gap)
+            let turn = max(0,clearance)*0.45 / hypot(b.width/2,b.height/2) * Angle.rad2deg
+            // Leave room for the brow above, and for both an enlarged eye
+            // and a wider vowel below. The two channels can never compete
+            // for the entire same gap.
+            let lower = (e.maxY+lip.minY)/2
+            let maxHeight = 1+2*min(gap*0.3,lower-e.maxY)/e.height
+            space.minY = lower
+            eye.tags.append("film-eyes"); brow.tags.append("film-brow")
+            eye.parentID = parent; brow.parentID = parent
+            for (k,cut) in cuts.enumerated() {
+                try Task.checkCancellation()
+                let first = cut.lowerBound, last = cut.upperBound-1
+                let beat = first + cut.count*2/5
+                let blink = cues[k].contains("眨眼") || (moods[k] == .neutral && (k+actor*2)%3 == 1)
+                let mark = moods[k].eyes
+                let lift = min((b.minY-head.minY)*0.5,max(-gap*0.2,mark.lift*e.height))
+                let angle = facing*min(turn,max(-turn,mark.angle))
+                var samples = Set([first,first+3,beat,last-3,last])
+                if blink { samples.formUnion([beat-2,beat+1,beat+3]) }
+                for f in samples.sorted() {
+                    let time = p.frameClock.seconds(f)
+                    let amount = min(1,Double(f-first)/3,Double(last-f)/3)
+                    let shut = blink && (beat...beat+1).contains(f)
+                    let scale = shut ? 0.08 : 1+(min(mark.height,maxHeight)-1)*amount
+                    let ease:Easing = f == last ? .segmentStep : .easeInOut
+                    eye.anim.scaleY.setKey(time:time,value:scale,easing:ease)
+                    brow.anim.y.setKey(time:time,value:-lift*amount,easing:ease)
+                    brow.anim.rotation.setKey(time:time,value:angle*amount,easing:ease)
+                }
+            }
+            p.layers[h].art = VectorArt(shapes:Array(ink.shapes.dropLast(top.count)))
+            p.layers[face].childIDs = [headID,eye.id,brow.id,target]
+            p.layers[owner].order = p.layers[h].order+3
+            p.layers += [eye,brow]
+        }
+        guard moods.contains(where:{ $0 != .neutral }) else { return }
+        let transforms = moods.map { $0.transform(mouth:lip,in:space,facing:facing) }
+        try keyMouth(owner,cuts:cuts,in:&p) { _,base in
+            transforms.map { $0 == .identity ? base : base.transformed(by:$0) }
         }
     }
 

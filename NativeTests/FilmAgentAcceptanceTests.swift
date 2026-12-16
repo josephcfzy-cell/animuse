@@ -269,6 +269,33 @@ final class FilmAgentAcceptanceTests: XCTestCase {
 }
 
 /// Local protocol only. Never use a live endpoint or a stored credential.
+private final class DrawnDialogueProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var count = 0
+    static var calls:Int { lock.withLock { count } }
+    static func reset() { lock.withLock { count = 0 } }
+    override class func canInit(with request:URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request:URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let n = Self.lock.withLock { Self.count += 1; return Self.count }
+        guard (1...3).contains(n), let client, let url = request.url, url.host == "example.invalid",
+              request.httpMethod == "POST", request.value(forHTTPHeaderField:"x-api-key") == "local-fixture" else {
+            self.client?.urlProtocol(self,didFailWithError:URLError(.unsupportedURL))
+            return
+        }
+        let content = n == 1 ? try! JSONEncoder().encode(DrawnVoiceFixture.board) :
+            DrawnVoiceFixture.drawing(left:n == 3)
+        let bytes = try! JSONSerialization.data(withJSONObject:[
+            "content":[["type":"text","text":String(decoding:content,as:UTF8.self)]]])
+        let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",
+            headerFields:["Content-Length":String(bytes.count)])!
+        client.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client.urlProtocol(self,didLoad:bytes)
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
 private final class InterruptedArtworkProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private static var count = 0
@@ -304,6 +331,64 @@ private final class InterruptedArtworkProtocol: URLProtocol, @unchecked Sendable
 }
 
 extension FilmAgentAcceptanceTests {
+    @MainActor
+    func testDrawnDialogueRestoresInkAndExpressiveCels() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"en-US") == nil, "Install an offline English system voice")
+        let original = try XCTUnwrap(vm.docID)
+        defer {
+            vm.pause()
+            if let result = vm.docID, result != original {
+                vm.openDocument(id:original)
+                if vm.docID == original { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .cloud
+        vm.cloudProvider = .anthropic
+        vm.cloudBaseURL = "https://example.invalid/drawn-dialogue"
+        vm.cloudAPIKey = "local-fixture"
+        vm.cloudModel = "glm-5.4"
+        DrawnDialogueProtocol.reset()
+        let brief = try XCTUnwrap(DirectorRequest.agentFilmBrief(DrawnVoiceFixture.prompt))
+        await vm.runConversationFilm(.init(brief:brief),protocolClass:DrawnDialogueProtocol.self)
+        vm.pause()
+        XCTAssertEqual(DrawnDialogueProtocol.calls,3)
+        XCTAssertNil(vm.filmAgent.failure,vm.filmAgent.failure ?? "")
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(id,original)
+        let saved = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(saved,vm.project)
+        XCTAssertEqual(saved.audioArrangement?.fileClips.count,4)
+        let film = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let audio = try await film.loadTracks(withMediaType:.audio)
+        XCTAssertEqual(audio.count,1)
+        let grab = AVAssetImageGenerator(asset:film)
+        grab.requestedTimeToleranceBefore = .zero; grab.requestedTimeToleranceAfter = .zero
+        let markers = saved.markersList.map(\.time)
+        XCTAssertEqual(markers.count,6)
+        for (i,name) in DrawnVoiceFixture.cast.enumerated() {
+            let face = try XCTUnwrap(saved.layers.first { $0.name == name+" · 面部" })
+            let parts = face.childIDs.compactMap { saved.layer($0) }
+            let originalArt = try JSONDecoder().decode(DirectorDrawing.Speaking.self,
+                from:DrawnVoiceFixture.drawing(left:i == 1)).checked()
+            let head = try XCTUnwrap(originalArt.parts.first { $0.joint == "头" })
+            XCTAssertEqual(parts.prefix(3).compactMap(\.art).flatMap(\.shapes),head.art.shapes)
+            let mouth = try XCTUnwrap(parts.first { $0.kind == .switchLayer })
+            XCTAssertEqual(mouth.childIDs.count,4)
+            for child in mouth.childIDs {
+                let keys = try XCTUnwrap(saved.layer(child)?.pointAnimation?.keys)
+                XCTAssertEqual(keys.map(\.time),markers)
+                XCTAssertTrue(keys.allSatisfy(\.hold))
+                XCTAssertEqual(Set(keys.map(\.positions)).count,3)
+            }
+            let first = try XCTUnwrap(mouth.anim.switchIndex.keys.first { $0.value > 0 })
+            let frame = try await grab.image(at:CMTime(seconds:first.time,preferredTimescale:24)).image
+            XCTAssertEqual(frame.width,1920)
+            XCTAssertEqual(frame.height,1080)
+        }
+    }
+
     @MainActor
     func testArtworkTimeoutCanExplicitlyContinueInSameWindowOnly() async throws {
         let vm = AppModel()

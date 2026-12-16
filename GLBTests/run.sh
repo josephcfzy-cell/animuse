@@ -22,3 +22,6 @@ if [[ "${GLB_BLENDER:-0}" == 1 ]]; then
     blender -b --factory-startup --python-exit-code 1 -t 2 -P GLBTests/blender.py -- "$out"
     blender -b --factory-startup --python-exit-code 1 -t 2 -P GLBTests/blender.py -- --fbx "$out"
 fi
+if [[ "${GLB_CYCLES:-0}" == 1 ]]; then
+    blender -b --factory-startup --python-exit-code 1 -t 2 -P GLBTests/render_contours.py -- "$out"
+fi

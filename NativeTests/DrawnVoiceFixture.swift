@@ -1,0 +1,115 @@
+import Foundation
+#if !ANIMUSE_FILM_HOST
+@testable import Animuse
+#endif
+
+/// Original layered artwork delivered by the intercepted drawing contract.
+/// No app-side actor template, no network, no prerendered frames.
+enum DrawnVoiceFixture {
+    static let lines = ["Is that our ship?","I see a light!","It is coming home.","We made it."]
+    static let cast = ["林舟","阿洛"]
+    static let prompt = "Agent：剧情成片：12秒，对白不跨镜，【灯塔湾】林舟和阿洛站在栈桥边。" +
+        "林舟担心地问：“\(lines[0])”阿洛惊喜地说：“\(lines[1])”林舟微笑着回答：“\(lines[2])”" +
+        "阿洛笑着说：“\(lines[3])”两人一起挥手，镜头拉远。"
+    static let board = DirectorBoard(title:"归航",setting:"灯塔湾",cast:[
+        .init(name:cast[0],design:"靛蓝大衣，赤红围巾，铜扣，深蓝短发"),
+        .init(name:cast[1],design:"紫色短外套，湖蓝围巾，金色发夹，栗色长发")
+    ],shots:[
+        .init(beat:"栈桥的黄昏",lens:"全景",moves:["静候","静候"],end:[19,84],weight:3),
+        .init(beat:"水面，特写",lens:"主角",moves:["表情","静候"],end:[19,84],weight:4),
+        .init(beat:"灯光，特写",lens:"对手",moves:["静候","表情"],end:[19,84],weight:4),
+        .init(beat:"归船，特写",lens:"主角",moves:["点头","静候"],end:[19,84],weight:4),
+        .init(beat:"释然，特写",lens:"对手",moves:["静候","点头"],end:[19,84],weight:4),
+        .init(beat:"两人挥手",lens:"拉远",moves:["挥手","挥手"],end:[19,84],weight:3)
+    ])
+
+    static func reply(_ body:String) -> String {
+        let data = body.contains("pieces") ? drawing(left:body.contains("facing left")) : try! JSONEncoder().encode(board)
+        return String(decoding:data,as:UTF8.self)
+    }
+
+    static func drawing(left:Bool, guide:Any? = [4,1]) -> Data {
+        let sign = left ? -1 : 1
+        let jacket = left ? "84466E" : "225377", piping = left ? "BC6791" : "4785A4"
+        let scarf = left ? "15868C" : "CA4132", scarfLight = left ? "53DADE" : "FB8547"
+        let hair = left ? "4B243F" : "162238", shine = left ? "964464" : "354266"
+        let skin = left ? "FFD3A0" : "EDA26E", cheek = left ? "E9936F" : "CC7056"
+        func path(_ line:String) -> String {
+            var x = true
+            return line.split(separator:" ").enumerated().map { i,t in
+                guard i > 0, let v = Int(t) else { return String(t) }
+                defer { x.toggle() }
+                return String(x ? v*sign : v)
+            }.joined(separator:" ")
+        }
+        func piece(_ name:String,_ x:Int,_ y:Int,_ contours:[String]) -> [String:Any] {
+            ["part":name,"x":x*sign,"y":y,"paths":contours.map(path)]
+        }
+        let farLeg = piece("远腿",25,-171,[
+            "191D34 M 2 -194 L 50 -191 L 59 -35 L 76 -22 L 72 -10 L 24 -10 Z",
+            "28223B M 19 -49 L 62 -51 L 68 -25 Q 112 -22 108 0 L 18 0 Z",
+            "BB784E M 20 -9 L 106 -10 L 108 0 L 18 0 Z"])
+        let nearLeg = piece("近腿",-25,-165,[
+            "23304A M -51 -194 L 5 -175 L -33 -28 L -70 -25 Z",
+            "3C4965 M -13 -151 L -3 -154 L -31 -56 L -40 -51 Z",
+            "362638 M -76 -59 L -27 -55 L -31 -25 Q 23 -20 12 0 L -80 0 Z",
+            "A76548 M -75 -55 L -26 -52 L -28 -43 L -75 -47 Z",
+            "E6A765 M -80 -9 L 13 -9 L 12 0 L -80 0 Z"])
+        let farArm = piece("远臂",36,-286,[
+            "1C2036 M 19 -287 Q 43 -332 65 -293 L 95 -180 L 61 -177 Z",
+            "\(cheek) M 65 -186 L 94 -187 Q 105 -146 87 -151 L 72 -154 Z"])
+        let body = piece("躯干",0,-199,[
+            "1B1930 M -76 -133 L -57 -295 Q -26 -347 50 -318 L 69 -259 L 64 -152 L 55 -126 L 5 -125 L -7 -140 L -18 -124 Z",
+            "\(jacket) M -69 -137 L -52 -295 Q -14 -341 47 -314 L 61 -259 L 57 -152 L 51 -134 L 7 -131 L -6 -151 L -22 -131 Z",
+            "\(piping) M 8 -297 L 45 -318 L 61 -259 L 57 -152 L 46 -135 L 44 -206 L 41 -271 Z",
+            "EDAB66 M 35 -268 L 40 -268 L 44 -130 L 39 -131 Z",
+            "242539 M -54 -207 L 60 -211 L 60 -194 L -57 -189 Z",
+            "F2B04F M 22 -215 L 52 -217 L 53 -191 L 22 -190 Z",
+            "5D4048 M 26 -210 L 47 -211 L 47 -196 L 27 -195 Z",
+            "\(scarf) M -52 -348 L 39 -347 L 69 -323 L 46 -278 L -58 -310 Z",
+            "\(scarfLight) M -55 -334 L 44 -328 L 67 -322 L 58 -306 L -61 -319 Z"])
+        let nearArm = piece("近臂",-35,-286,[
+            "1A1D34 M -65 -266 Q -70 -324 -26 -306 Q -6 -295 -12 -257 L -17 -164 L -60 -163 Z",
+            "\(jacket) M -59 -265 Q -67 -307 -34 -303 L -20 -266 L -23 -171 L -53 -172 Z",
+            "\(piping) M -41 -300 Q -19 -306 -18 -261 L -25 -185 L -36 -185 Z",
+            "FDA954 M -56 -196 L -20 -194 L -20 -183 L -58 -184 Z",
+            "\(skin) M -54 -165 L -21 -165 L -13 -139 L -20 -132 L -25 -140 L -26 -124 Q -51 -110 -54 -133 Z"])
+        let ribbon = piece("衣带",-37,-327,[
+            "\(scarf) M -22 -342 Q -76 -316 -124 -302 Q -146 -299 -191 -337 L -179 -308 L -203 -299 Q -135 -252 -42 -305 Z",
+            "\(scarfLight) M -53 -323 Q -125 -282 -180 -315 Q -129 -269 -53 -323 Z"])
+        let hairpiece = left ?
+            "\(hair) M -62 -475 Q -117 -462 -136 -374 L -152 -269 Q -108 -282 -92 -326 L -99 -291 Q -45 -303 -42 -361 Z" :
+            "\(hair) M -42 -467 L -93 -470 L -81 -448 L -121 -430 L -95 -417 L -112 -368 L -73 -381 L -74 -351 L -17 -376 Z"
+        let head = piece("头",7,-336,[
+            hairpiece,
+            "371D30 M -63 -467 Q 88 -511 105 -415 L 120 -389 L 106 -384 Q 102 -332 49 -332 L -16 -339 L -82 -396 Z",
+            "\(cheek) M -56 -470 Q 81 -510 100 -415 L 114 -391 L 101 -387 Q 98 -334 46 -337 L -10 -342 L -75 -398 Z",
+            "\(skin) M -19 -456 Q 94 -502 99 -415 L 114 -391 L 101 -387 Q 99 -343 52 -343 L 16 -350 L -22 -397 Z",
+            "FFE4AB M 88 -452 L 99 -416 L 114 -391 L 101 -387 L 89 -398 Z",
+            "\(cheek) M 1 -395 Q 22 -403 36 -388 Q 24 -376 0 -382 Z",
+            "\(hair) M -104 -397 Q -126 -499 -41 -501 Q -7 -520 50 -492 L 86 -499 L 80 -482 L 109 -480 Q 100 -466 35 -470 L 10 -425 L 8 -446 L -22 -396 L -34 -381 L -71 -378 Z",
+            "\(shine) M -94 -450 Q -76 -498 -24 -489 Q -55 -478 -94 -450 Z",
+            "\(shine) M -48 -458 Q -12 -504 58 -476 Q 1 -480 -48 -458 Z",
+            left ? "FFD785 M -56 -451 L -28 -440 L -31 -435 L -62 -443 Z" :
+                "EC985F M 5 -495 Q 62 -473 82 -495 Q 65 -474 5 -495 Z",
+            "\(cheek) M -18 -397 Q -49 -432 -54 -402 Q -53 -378 -15 -381 Z",
+            "\(skin) M -25 -395 Q -45 -411 -48 -401 L -45 -391 L -22 -385 Z",
+            "291B34 M 31 -413 Q 45 -436 79 -429 Q 93 -417 74 -401 Q 48 -394 31 -413 Z",
+            "FFF5DF M 36 -413 Q 57 -433 78 -425 Q 86 -415 73 -403 Q 50 -401 36 -413 Z",
+            "15283B M 59 -430 Q 80 -437 78 -412 Q 73 -397 59 -406 Q 53 -416 59 -430 Z",
+            "FFFFEC M 66 -428 Q 73 -431 72 -422 Q 67 -416 64 -422 Z",
+            "372031 M 27 -454 Q 54 -467 82 -454 L 79 -450 Q 54 -459 29 -447 Z"])
+        let mouths = [
+            ["532436 M 45 -368 Q 62 -365 88 -370 Q 68 -361 45 -368 Z"],
+            ["502032 M 45 -369 Q 62 -374 88 -370 Q 68 -356 45 -369 Z"],
+            ["401A30 M 44 -370 C 59 -380 81 -377 88 -370 Q 66 -349 44 -370 Z",
+             "E36C6E M 54 -364 Q 61 -371 77 -363 Q 69 -356 54 -364 Z"],
+            ["31152C M 44 -371 C 56 -387 79 -383 89 -370 Q 64 -340 44 -371 Z",
+             "FFEBCB M 51 -374 Q 68 -384 82 -374 Q 65 -368 51 -374 Z",
+             "EF8171 M 54 -360 Q 63 -368 78 -359 Q 65 -348 54 -360 Z"]]
+        var json:[String:Any] = ["pieces":[farLeg,nearLeg,farArm,ribbon,body,nearArm,head],
+                                 "mouths":mouths.map { $0.map(path) }]
+        json["faceInk"] = guide
+        return try! JSONSerialization.data(withJSONObject:json)
+    }
+}

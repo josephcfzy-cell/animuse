@@ -56,7 +56,12 @@ final class FilmFixture: URLProtocol {
             }
         }
         let drawing = String(decoding:try! JSONSerialization.data(withJSONObject:art),as:UTF8.self)
-        let content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : (scripted ?? board))
+        let content: String
+        if url.path.contains("drawn-acting") {
+            content = DrawnVoiceFixture.reply(body)
+        } else {
+            content = url.path.contains("bad-board") ? "{}" : (body.contains("pieces") ? drawing : (scripted ?? board))
+        }
         let payload:[String:Any]
         if anthropic {
             precondition(body.contains("glm-5.4"))
@@ -285,6 +290,7 @@ enum FilmAgentTests {
     }
 
     static func main() async throws {
+        try await drawnVoiceChecks()
         try await dialoguePerformanceChecks()
         try await propContinuityChecks()
         if ProcessInfo.processInfo.environment["ANIMUSE_FILM_CARRY_ONLY"] == "1" {

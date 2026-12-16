@@ -43,6 +43,16 @@ struct DirectorDrawing:Decodable {
     struct Speaking: Decodable {
         let pieces: [Piece]
         let mouths: [[String]]
+        private let faceInk: [Int]?
+        private enum CodingKeys: String, CodingKey { case pieces, mouths, faceInk }
+        init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy:CodingKeys.self)
+            pieces = try box.decode([Piece].self,forKey:.pieces)
+            mouths = try box.decode([[String]].self,forKey:.mouths)
+            // A missing or malformed hint must not trigger another art
+            // request or invalidate otherwise usable legacy artwork.
+            faceInk = try? box.decode([Int].self,forKey:.faceInk)
+        }
         static let instructions = """
         Leave the mouth out of the head artwork. Add a second top-level JSON field named "mouths".
         This is an array of FOUR arrays of 1-4 path strings each, in order closed, slight, open, wide.
@@ -50,10 +60,41 @@ struct DirectorDrawing:Decodable {
         must share a center inside the head, at least 4 units wide, increasing positive heights,
         smaller than 65% head width and 40% head height. No words, audio or other fields.
         """
-        func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]]) {
+        static let actingInstructions = """
+        Optional third top-level field for an editable profile: "faceInk":[E,B].
+        The last E+B paths of 头 must then be ONE complete visible eye (E=1-5 contours,
+        including pupil and glint), then its eyebrow (B=1-2). Place both entirely
+        inside the face above all mouths. Omit faceInk for any other design.
+        """
+
+        struct Guide {
+            let eyes: Int
+            let brows: Int
+        }
+
+        /// Never guess anatomy from an artist's colours. Split only a
+        /// declared contiguous tail, with all other painter order preserved.
+        private func guide(_ shapes:[VectorShape], mouths:Rect) -> Guide? {
+            guard let counts = faceInk, counts.count == 2, (1...5).contains(counts[0]),
+                  (1...2).contains(counts[1]), shapes.count > counts[0]+counts[1] else { return nil }
+            let eye = VectorArt(shapes:Array(shapes.dropLast(counts[1]).suffix(counts[0]))).bounds
+            let brow = VectorArt(shapes:Array(shapes.suffix(counts[1]))).bounds
+            let head = VectorArt(shapes:Array(shapes.dropLast(counts[0]+counts[1]))).bounds
+            let all = eye.union(brow).union(mouths)
+            guard !head.isEmpty, !eye.isEmpty, !brow.isEmpty,
+                  head.contains(Vec2(all.minX,all.minY)), head.contains(Vec2(all.maxX,all.maxY)),
+                  eye.width >= 3, eye.height >= 3, eye.width <= head.width*0.42, eye.height <= head.height*0.4,
+                  brow.width <= head.width*0.55, brow.height <= head.height*0.22,
+                  abs(brow.center.x-eye.center.x) <= max(eye.width,brow.width)*0.6,
+                  brow.maxY <= eye.minY, eye.maxY < mouths.minY else { return nil }
+            return Guide(eyes:counts[0],brows:counts[1])
+        }
+
+        func checked() throws -> (parts:[DirectorPart],poses:[[VectorShape]],guide:Guide?) {
             let parts = try DirectorDrawing(pieces:pieces).parts()
             let bad = DirectionFailure("请绘制 4 个在头部范围内、位置一致且高度递增的口型。")
-            guard mouths.count == 4, let head = parts.first(where:{ $0.joint == "头" })?.art.bounds else { throw bad }
+            guard mouths.count == 4, let ink = parts.first(where:{ $0.joint == "头" })?.art else { throw bad }
+            let head = ink.bounds
             var poses: [[VectorShape]] = []
             var origin: Vec2?
             var prior = 0.0
@@ -71,7 +112,7 @@ struct DirectorDrawing:Decodable {
                 prior = box.height
                 poses.append(art.shapes)
             }
-            return (parts,poses)
+            return (parts,poses,guide(ink.shapes,mouths:VectorArt(shapes:poses.flatMap { $0 }).bounds))
         }
     }
 

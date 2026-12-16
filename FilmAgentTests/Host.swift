@@ -215,6 +215,20 @@ final class AppModel {
     }
     func cancelExport() { exportTask?.cancel(); exportEpoch = UUID(); exportTask = nil; exportResult = nil }
     nonisolated static func renderSpeech(_ line:String,style:String,sampleRate:Double) async throws -> [Float] {
+        if let role = DrawnVoiceFixture.lines.firstIndex(of:line) {
+            if let path = ProcessInfo.processInfo.environment["ANIMUSE_DRAWN_DIALOGUE_EXPORT"], !path.isEmpty {
+                // Fixed, allowlisted test lines only, not user-controlled filter syntax.
+                let voice = role.isMultiple(of:2) ? "rms" : "slt"
+                let pcm = try FilmAgentMedia.command(["ffmpeg","-v","error","-threads","1","-f","lavfi","-i",
+                    "flite=text="+DrawnVoiceFixture.lines[role]+":voice="+voice,"-ac","1","-ar","48000","-f","s16le","-"])
+                return pcm.withUnsafeBytes { $0.bindMemory(to:Int16.self).map { Float(Int16(littleEndian:$0))/32768 } }
+            }
+            // Core coverage must also work on hosts without libflite.
+            return (0..<24_000).map { i in
+                let level = [0.20,0,0.48,0.74,0,0.31][i/4000]
+                return Float(level * sin(Double(i) * (0.045+Double(role)*0.02)))
+            }
+        }
         if line == "一路有光" {
             return (0..<24000).map { Float(sin(Double($0) * 0.05) * 0.3) }
         }

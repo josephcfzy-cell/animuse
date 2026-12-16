@@ -33,6 +33,7 @@ EXTRA = (
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExplicitOfflineConflictCannotSpendOrStripPrivacyOnRetry",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testTimedDialogueThroughSendChat",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testExpressiveParagraphThroughSendChat",
+    "AnimuseNativeTests/FilmAgentAcceptanceTests/testDrawnDialogueRestoresInkAndExpressiveCels",
     "AnimuseNativeTests/AutoRig28AcceptanceTests/testChatCanSplitTwoActorsBeforeAnyInspectorAction",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testSendChatCreatesEditableFilmAndDecodedMovie",
     "AnimuseNativeTests/FilmAgentAcceptanceTests/testCancelAtFirstRealPreviewPreservesOriginal",

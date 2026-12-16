@@ -42,7 +42,7 @@
 
 ```sh
 bash GLBTests/run.sh
-GLB_ROBOT=1 GLB_BLENDER=1 GLB_VALIDATOR=/absolute/path/to/node_modules/gltf-validator \
+GLB_ROBOT=1 GLB_BLENDER=1 GLB_CYCLES=1 GLB_VALIDATOR=/absolute/path/to/node_modules/gltf-validator \
   GLB_OUTPUT=/tmp/animuse-glb-demo bash GLBTests/run.sh
 ```
 
@@ -66,6 +66,7 @@ GLB_ROBOT=1 GLB_BLENDER=1 GLB_VALIDATOR=/absolute/path/to/node_modules/gltf-vali
 - 从保存重开的原生工程导出一个带二次、三次曲线的口形。五份样例覆盖主时间线手调控制柄、正负拨杆、未放置的 Smile / Narrow、无主线形变的独立动作、仅有逐点键的无骨架工程，以及同场的带笼纹理。在纯色路径模式下，Swift 夹具若调用贴图回调即失败。
 - [解析曲线参考](../GLBTests/contour.py)只用手写几何及时间公式，不读取 Swift 的预期顶点。221 帧、8683 个顶点的独立读回最大误差为 0.00001948 个设计像素，弧段中点最大弦差 0.097779 像素。逐帧将实际三角形覆盖同高细分参考轮廓比较，累计 500662 个参考内部像素；单帧对称差面积除以参考面积最大为 0.708%。这是二值轮廓测试，不代表抗锯齿、屏幕颜色或审美质量。
 - Blender 4.3.2 导入后逐一切换形状与图层动作，221 帧顶点最大偏差 0.00003298 像素，另验证手动调节形状键确实改变顶点。对独立三角笼矢量贴图，正负智能骨骼驱动控制点的 57 个样本最大偏差 0.00002333 像素。静态矢量笼的测试贴图来自夹具，不验证 iOS 端栅格化。含旧版在内 23 份 GLB 的 Khronos 校验为零错误、零警告。无 iOS、Moho 桌面或游戏引擎实测。
+- 开启 `GLB_CYCLES=1` 会[实际渲染并重新读取 PNG](../GLBTests/render_contours.py)。Blender 4.3.2、Cycles CPU、32 采样、正交 400×240，主线、Smile、Narrow 各取首中末帧。9 张图在参考区域内的 RGBA 中位值均为 192、68、136、153，以半额定透明度为门槛，单帧覆盖对称差占参考面积最大 0.4933%。该结果只适用于这个纯色口形夹具。
 
 ## 原有复测范围
 

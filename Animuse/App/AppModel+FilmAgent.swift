@@ -66,6 +66,7 @@ private struct FilmDrawingHold {
     let adjusted: Int
     var drawings: [Int:[DirectorPart]] = [:]
     var mouths: [Int:[[VectorShape]]] = [:]
+    var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
 
     var next: Int { localActors + drawings.count }
     var remaining: Int { board.cast.count - next }
@@ -292,6 +293,7 @@ extension AppModel {
             let origin: String
             var deviceDraft: ShortFilmDraft?
             var drawnMouths: [Int:[[VectorShape]]] = [:]
+            var eyeGuides: [Int:DirectorDrawing.Speaking.Guide] = [:]
             if usesCloud {
                 // No discovery/redirect/automatic provider fallback during a film job.
                 let manual = configured.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -310,7 +312,7 @@ extension AppModel {
                 if paragraph {
                     instruction = instruction.replacingOccurrences(of:"3-8 shots",with:"3-24 shots")
                         .replacingOccurrences(of:"Keep a consistent location.",with:"Keep actor designs and screen direction consistent across scene changes.")
-                    instruction += "\nOne shot per story sentence, exactly \(max(3,voicePlan.beatCount)) shots. For one sentence add establishing and closing shots. For two sentences add a closing shot. 开口 means a local speech cue. Frame the indicated speaker."
+                    instruction += "\nOne shot per story sentence, exactly \(max(3,voicePlan.beatCount)) shots. For one sentence add establishing and closing shots. For two sentences add a closing shot. 开口 means a local speech cue. Frame the indicated speaker. Preserve each speaker's exact name without acting directions: 林舟担心地开口 means actor 林舟."
                 }
                 if !assets.actorIDs.isEmpty {
                     instruction += "\nFirst \(assets.actorIDs.count) actors use on-device artwork. Include at least that many actors in the order described; do not request files."
@@ -370,20 +372,24 @@ extension AppModel {
                     } else if let reused {
                         sources.append(.drawing(reused))
                         drawnMouths[i] = resume?.mouths[i]
+                        eyeGuides[i] = resume?.eyeGuides[i]
                     } else {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let specification = DirectorDrawing.instructions + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
+                            let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
-                                system:specification + "\n" + DirectorDrawing.Speaking.instructions,
+                                system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description) { _ = try $0.checked() }
                             try check()
                             let art = try drawing.checked()
                             drawnMouths[i] = art.poses
+                            eyeGuides[i] = art.guide
                             hold?.drawings[i] = art.parts
                             hold?.mouths[i] = art.poses
+                            hold?.eyeGuides[i] = art.guide
                             sources.append(.drawing(art.parts))
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
@@ -479,8 +485,21 @@ extension AppModel {
                     throw DirectionFailure("多位角色指向同一个口型轨道，请为演员分别绑定各自的口型。")
                 }
             }
-            if paragraph && !usesCloud && deviceDraft == nil {
-                try FilmAgentStory.performFaces(board,seconds:seconds,in:&film)
+            if paragraph && deviceDraft == nil {
+                if usesCloud {
+                    let cuts = board.cuts(seconds)
+                    for index in drawnMouths.keys.sorted() {
+                        guard script.sources.indices.contains(index), case .drawing = script.sources[index],
+                              let target = timedSpeakers[index] else { continue }
+                        try FilmAgentStory.performDrawing(target,for:index,name:board.cast[index].name,
+                            guide:eyeGuides[index],cuts:cuts,slots:slots,roles:roles,in:&film)
+                    }
+                    if !drawnMouths.isEmpty {
+                        filmAgent.steps.append("原画口型 \(drawnMouths.count) 位 · 可编辑眼眉 \(eyeGuides.count) 位")
+                    }
+                } else {
+                    try FilmAgentStory.performFaces(board,seconds:seconds,in:&film)
+                }
                 if film.layers.contains(where:{ $0.tags.contains("film-mouth-expression") }) {
                     filmAgent.steps.append("表情已按镜头写入口型画稿 · 与对白开合分轨")
                 }

@@ -73,15 +73,16 @@ def response(frame, eye, *, scale=1., yaw=0., exterior=True, baseline=BASELINE):
     return ALPHA * 255 * sum(box(*b) for b in (BOXES if exterior else BOXES[1:]))
 
 
-def run(scene, name, frame_range, *args, baseline=BASELINE, movie=False):
+def run(scene, name, frame_range, *args, baseline=BASELINE, movie=False, layout="pair"):
     output = OUT / (name + (".mov" if movie else ".zip"))
     cmd = [str(CLI), str(scene), str(output), "--baseline", str(baseline),
            "--convergence", str(CONVERGENCE), "--range", frame_range, "--layout"]
-    cmd += ["sideBySide"] if movie else ["pair", "--transparent"]
+    cmd += ["sideBySide"] if movie else [layout, "--transparent"]
     report = subprocess.run([*cmd, *args], check=True, text=True, capture_output=True)
     info = json.loads(report.stdout)
     assert info["fps"] == [24, 1]
-    assert info["images"] == (info["last"] - info["first"] + 1) * (1 if movie else 2)
+    outputs = 1 if movie or layout != "pair" else 2
+    assert info["images"] == (info["last"] - info["first"] + 1) * outputs * (5 if "--channels" in args else 1)
     if not movie:
         with zipfile.ZipFile(output) as archive:
             meta = json.loads(archive.read("stereo.json"))
@@ -151,6 +152,26 @@ for label in ("parallel", "pinhole"):
                 assert spill >= 6, (label, side, "viewport clipped offscreen source", spill)
                 min_spill = min(min_spill, spill)
 
+    # Recheck delivery layout at the focus pull, not just the sharp frame.
+    left, right = (image(pair, side, 6) for _, side in SIDES)
+    split = run(scene, label+"-channels", "6:6", "--channels")
+    for plate, side in ((left, "left"), (right, "right")):
+        assert np.array_equal(plate[:,:,3], image(split, side+"/A", 6)[:,:,0])
+    rows, columns = np.indices((H, W))
+    for layout in ("sideBySide", "topBottom", "rows", "columns", "checker", "anaglyph"):
+        packed = run(scene, label+"-"+layout, "6:6", layout=layout)
+        actual = image(packed, layout, 6)
+        if layout == "anaglyph":
+            alpha = np.maximum(left[:,:,3], right[:,:,3])
+            red = np.rint(255 * left[:,:,3].astype(float) / np.maximum(1, alpha))
+            assert np.array_equal(actual[:,:,3], alpha) and not np.any(actual[:,:,1:3])
+            assert np.max(np.abs(actual[:,:,0]-red)) <= 1
+        elif layout in ("sideBySide", "topBottom"):
+            assert np.array_equal(actual, np.concatenate((left, right), axis=int(layout == "sideBySide")))
+        else:
+            plane = {"rows":rows, "columns":columns, "checker":rows+columns}[layout]
+            assert np.array_equal(actual, np.where((plane % 2 == 1)[:,:,None], right, left))
+
     for scale in (.5, .75):
         scaled = run(scene, f"{label}-scale-{scale}", "6:6", "--scale", str(scale))
         for eye, side in SIDES:
@@ -178,4 +199,4 @@ assert distinguished > 5_000
 print(f"PASS {samples} stereo Gaussian TIFF alpha samples, max {peak:.3f}/255; "
       f"{movie_samples} decoded MOV pixels, max {movie_peak:.3f}/255, worst frame RMSE {movie_rmse:.3f}/255; "
       f"{distinguished} unambiguous eye checks, exterior contribution >= {min_spill}/255. "
-      "Pinhole, oblique, parallel, scaled, reversed and zero-baseline controls; reference raster, not Metal.")
+      "Seven TIFF layouts, alpha plates, pinhole, oblique, parallel, scaled, reversed and zero-baseline controls; reference raster, not Metal.")
