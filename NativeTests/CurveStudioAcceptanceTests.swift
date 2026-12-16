@@ -1,6 +1,43 @@
 import XCTest
 @testable import Animuse
 final class CurveStudioAcceptanceTests: XCTestCase {
+    func testCurveSnapFramesPreservesIdentityAndRejectsCollision() throws {
+        var p = Project(name:"整帧吸附")
+        try p.setFrameRate(numerator:24000,denominator:1001)
+        p.duration = 2
+        let clock = p.frameClock
+        var layer = Layer(name:"点",kind:.vector)
+        var first = Keyframe(time:clock.seconds(4)+0.01,value:15,easing:.easeOut)
+        first.editorialLabel = .blue
+        layer.anim.x.keys = [.init(time:0,value:0),first,.init(time:clock.seconds(12)-0.01,value:80)]
+        layer.anim.y.keys = [.init(time:0,value:0),.init(time:clock.seconds(7)+0.01,value:20)]
+        p.layers = [layer]
+        _ = try CurveStudio.group("XY",channels:["layer:点:x","layer:点:y"],in:&p)
+        let original = p
+        let request = "曲线组吸附整帧 XY 0到1秒"
+        let action = try XCTUnwrap(StudioPhrases.plan(request)?.actions.first)
+        XCTAssertEqual(action.shape,"snapFrames")
+        XCTAssertTrue(StudioDynamics.transform.requiresExactRequest(action))
+        var wrong = action; wrong.moveX = 2
+        XCTAssertFalse(StudioDynamics.transform.valid(wrong))
+        _ = try CurveStudio.apply(.snapFrames,"XY",from:0,to:1,in:&p)
+        let x = p.layers[0].anim.x.keys
+        XCTAssertEqual(x.map(\.time),[0,clock.seconds(4),clock.seconds(12)])
+        XCTAssertEqual(p.layers[0].anim.y.keys[1].time,clock.seconds(7))
+        var expected = first; expected.time = clock.seconds(4)
+        XCTAssertEqual(x[1],expected)
+        XCTAssertEqual(try ProjectFile.decode(JSONEncoder().encode(p)),p)
+        var agentDraft = original
+        _ = StudioDynamics.transform.apply(action,at:0,in:&agentDraft)
+        XCTAssertEqual(agentDraft,p)
+        var collision = original
+        collision.layers[0].anim.x.keys.insert(.init(time:clock.seconds(4)-0.005,value:10),at:1)
+        let prior = collision
+        XCTAssertThrowsError(try CurveStudio.apply(.snapFrames,"XY",from:0,to:1,in:&collision))
+        XCTAssertEqual(collision,prior)
+        XCTAssertThrowsError(try CurveStudio.apply(.snapFrames,"XY",from:0,to:1,in:&p))
+    }
+
     func testSavedGroupCurveUndoRedo() throws {
         var p = Project(name: "曲线")
         p.canvasWidth = 192; p.canvasHeight = 128; p.duration = 2; p.fps = 24

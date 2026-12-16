@@ -41,6 +41,8 @@ enum CurveStudio {
         case rangeCycle(from:Double,to:Double)
         case customNoise(amplitude:Double,frequency:Double,seed:Int)
         case setValue(Double)
+        /// Move selected authored scalar keys onto the closest project frame.
+        case snapFrames
     }
     struct Report {
         var keys = 0
@@ -228,7 +230,7 @@ enum CurveStudio {
             guard [a,b].allSatisfy({ (0...1).contains($0.x) && (-1...2).contains($0.y) }) else { throw Problem.handle }
         case .setValue(let value):
             guard value.isFinite else { throw Problem.value }
-        case .easing,.neighborSmooth: break
+        case .easing,.neighborSmooth,.snapFrames: break
         case .rangeCycle(let a,let b):
             guard a >= 0, b <= p.duration, b-a >= 0.000001 else { throw Problem.sourceRange }
         case .customNoise(let a,let f,let seed):
@@ -257,6 +259,12 @@ enum CurveStudio {
             try validate(edit, in: p)
             guard var track = row.track(in: p) else { throw Problem.stale }
             guard editable(row, in: p) else { throw Problem.locked }
+            if case .snapFrames = edit {
+                guard TimelineEditing.canEdit(row,in:p), track.modifier == nil,
+                      !track.keys.contains(where:{ $0.motion != nil }),
+                      (1...240).contains(p.fps), p.frameRate.isFinite, p.frameRate > 0
+                else { throw Problem.locked }
+            }
             var remaining = Set(refs.map(\.keyID))
             let startCount = report.keys
             for i in track.keys.indices where remaining.contains(track.keys[i].id) {
@@ -276,6 +284,15 @@ enum CurveStudio {
                     guard (0...p.duration).contains(time) else { throw Problem.range }
                     k.time = time
                     k.value = original.value * gain + offset
+                case .snapFrames:
+                    // Use the rational project clock for the actual timestamp.
+                    // Round half a frame toward the later frame. Never clamp,
+                    // merge or reorder a key that would cross a neighbor.
+                    let frame = (k.time*p.frameRate).rounded(.toNearestOrAwayFromZero)
+                    guard let index = Int(exactly:frame), index >= 0 else { throw Problem.range }
+                    let stamp = p.frameClock.seconds(index)
+                    guard (0...p.duration).contains(stamp) else { throw Problem.range }
+                    if abs(stamp-k.time) > 1e-12 { k.time = stamp }
                 case .setValue(let v): k.value = v
                 case .neighborSmooth:
                     guard i+1 < track.keys.count else { throw Problem.terminal }

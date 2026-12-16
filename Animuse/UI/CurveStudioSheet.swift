@@ -361,6 +361,9 @@ struct CurveStudioSheet: View {
                     .buttonStyle(.borderedProminent).disabled(selection.isEmpty)
                     .accessibilityIdentifier("curves.preview")
                 Spacer()
+                Button("吸附整帧") { attempt { try draft.edit(.snapFrames) } }
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("curves.snapFrames")
                 Menu("套用缓动") {
                     ForEach(Easing.allCases, id: \.self) { ease in
                         Button(ease.displayName) { attempt { try draft.edit(.easing(ease)) } }

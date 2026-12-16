@@ -30,6 +30,7 @@ extension StudioDynamics {
     删除变形网格键 飘带 1秒；解除变形网格 飘带
     曲线组 轻摇 layer:星:x,bone:手:rotation
     曲线组变换 轻摇 0到1秒 平移0.25 倍时1.5 增益1 偏移2
+    曲线组吸附整帧 轻摇 0到1秒
     曲线组手柄 轻摇 0到1秒 0.2,0.1 0.8,0.9
     曲线组留格 纸船组 6到30帧 每3帧 相位1
     曲线组缓动 轻摇 1到1秒 邻键平滑
@@ -231,6 +232,10 @@ extension StudioPhrases {
         let group = target + span
         func range(_ m: [String], _ op: StudioDynamics) {
             a.preset = op.rawValue; a.target = m[1]; a.from = number(m[2]); a.to = number(m[3])
+        }
+        if let m = match("曲线组吸附整帧" + group,t) {
+            range(m,.transform); a.shape = "snapFrames"; a.x = 0; a.y = 1; a.moveX = 1; a.moveY = 0
+            return a
         }
         if let m = match("曲线组变换" + group + #"\s+平移\s*"# + n + #"\s+倍时\s*"# + n + #"\s+增益\s*"# + n + #"\s+偏移\s*"# + n,t) {
             range(m,.transform); a.x = number(m[4]); a.y = number(m[5]); a.moveX = number(m[6]); a.moveY = number(m[7]); return a

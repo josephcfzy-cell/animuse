@@ -215,8 +215,13 @@ extension StudioDynamics {
             case .transform,.handles:
                 guard time.contains(a.from), time.contains(a.to), a.from <= a.to else { return nil }
                 if kind == .transform {
-                    guard abs(a.x) <= 86400, (0.01...100).contains(a.y), abs(a.moveX) <= 100, abs(a.moveY) <= 1e6,
-                          a.x != 0 || a.y != 1 || a.moveX != 1 || a.moveY != 0 else { return nil }
+                    if a.shape == "snapFrames" {
+                        guard a.x == 0,a.y == 1,a.moveX == 1,a.moveY == 0 else { return nil }
+                        c.shape = a.shape
+                    } else {
+                        guard a.shape.isEmpty, abs(a.x) <= 86400, (0.01...100).contains(a.y), abs(a.moveX) <= 100, abs(a.moveY) <= 1e6,
+                              a.x != 0 || a.y != 1 || a.moveX != 1 || a.moveY != 0 else { return nil }
+                    }
                 } else {
                     guard (0...1).contains(a.x), (0...1).contains(a.moveX), (-1...2).contains(a.y),
                           (-1...2).contains(a.moveY) else { return nil }

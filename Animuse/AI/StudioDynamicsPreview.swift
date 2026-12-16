@@ -84,7 +84,9 @@ extension StudioDynamics {
         case .flip: return "点 \(i)–\(Int(exactly:a.to) ?? 0) · 全帧替换共享对角线 · \(result)"
         case .rebind: return "点 \(i) 的原始位置 → (\(a.x),\(a.y)) px · 保留各帧偏移 · \(result)"
         case .curves: return "\(result)\n\(a.switchTo)"
-        case .transform: return "\(window) · 时间 ×\(a.y) 再移 \(a.x)s · 数值 ×\(a.moveX) 再加 \(a.moveY)\n\(result)"
+        case .transform:
+            if a.shape == "snapFrames" { return "\(window) · 吸附最近项目整帧，保留值与关键帧 ID；冲突整批拒绝\n\(result)" }
+            return "\(window) · 时间 ×\(a.y) 再移 \(a.x)s · 数值 ×\(a.moveX) 再加 \(a.moveY)\n\(result)"
         case .handles: return "\(window) · 出发键贝塞尔手柄 (\(a.x),\(a.y))、(\(a.moveX),\(a.moveY))\n\(result)"
         case .easeGroup:
             let detail:String

@@ -136,8 +136,12 @@ extension StudioDynamics {
             case .curves: status = try CurveStudio.group(a.target,channels:args.names,in:&draft)
             case .removeGroup: status = try CurveStudio.remove(a.target,in:&draft)
             case .transform:
-                status = try CurveStudio.transform(a.target,from:a.from,to:a.to,shift:a.x,stretch:a.y,
-                                                   gain:a.moveX,offset:a.moveY,in:&draft)
+                if a.shape == "snapFrames" {
+                    status = try CurveStudio.apply(.snapFrames,a.target,from:a.from,to:a.to,in:&draft)
+                } else {
+                    status = try CurveStudio.transform(a.target,from:a.from,to:a.to,shift:a.x,stretch:a.y,
+                                                       gain:a.moveX,offset:a.moveY,in:&draft)
+                }
             case .handles:
                 status = try CurveStudio.handles(a.target,from:a.from,to:a.to,cp1:Vec2(a.x,a.y),
                                                  cp2:Vec2(a.moveX,a.moveY),in:&draft)
