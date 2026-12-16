@@ -708,6 +708,7 @@ enum AnimationAgent {
         schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
         schema("inspect_rig_step","Read one same-document live instance's authored visibility or drawing track and exact key at a zero-based project frame. Choose exact unique instance and original source layer names. Page from 1. Not rendered pixel coverage.",
                ["instance":["type":"string"],"source":["type":"string"],"kind":["type":"string","enum":["visibility","drawing"]],"frame":["type":"integer"],"page":["type":"integer"]]),
+        schema("inspect_rig_curvers","Read authored Curver controls, clocks and mappings of the newly staged live rig from this exact original source. Numeric summary only; validates copied bindings, not rendered art.",["source":["type":"string"]]),
         schema("inspect_rig_take","Inspect an exact donor and same-source recipient of this literal private performance copy. Report counts and whether the staged copy exactly matches. Call before and after apply_edit; counts alone do not verify.",
                ["donor":["type":"string"],"recipient":["type":"string"]]),
         schema("inspect_rig_channel","Read one live-rig replica's private scalar key and sampled source/instance channel at a zero-based project frame. Use the unique wrapper and original (not copied) bone or layer. opacity is layer only. Samples include action clips, not IK, Smart Bones or world transforms.",
@@ -768,6 +769,7 @@ enum AnimationAgent {
     For live-instance visibility or drawing edits, call inspect_rig_step with the verify_with_inspect_rig_step fields returned by the edit before finishing. Inspect the private key, not opacity, a child index or a copied drawing. Use unique original names.
     For a standalone explicit 导出立体 TIFF goal, inspect_project, find_capabilities query output.stereo_tiff, then call request_stereo_tiff_review with the exact goal literal. Do not edit the project, change any option, or use other delivery tools. Human confirmation remains local.
     For 复制角色实例表演, 移植角色实例轴, 粘贴实例阶跃 or 粘贴实例节点段 call inspect_rig_take for the exact donor and recipient before and after proposing link_live_rig. Require verified=true before finish.
+    When creating a live Curver rig, obey verify_with_inspect_rig_curvers: check every remapped vector curve clock and control on the exact staged copy before finish.
     For a live-instance bone or layer scalar key or restore, call inspect_rig_channel with every exact verify_with_inspect_rig_channel field from that edit. Only the same instance, original, kind, axis and frame verify it. A generic project read or interpolated sample is not proof of a key.
     For live-instance points use the explicit original command and role. For each stated beat apply one edit in order. Verify EVERY write with inspect_rig_point using its exact verify_with_inspect_rig_point address, role and frame. An interpolated sample is not a key.
     Each edit runs on a private project copy. On rejection, read the failure, correct the same tool or finish blocked. Do not repeat successful edits or finish while an error is unresolved. Verify after the final edit with a successful relevant inspection (for example inspect_layer_pose, inspect_vector_pose, inspect_bone_pose, inspect_track or inspect_project). Discovery and failed reads do not count. Native receipt and structural validity are not artistic or pixel verification.
@@ -1184,10 +1186,20 @@ enum AnimationAgent {
                         verifiesLatestPupilRoute(call,output:output) &&
                         verifiesLatestMatteRevision(call,output:output) && verifiesLatestShutter(call,output:output) &&
                         verifiesLatestSolidFill(call,output:output) && verifiesLatestInkEdge(call,output:output) &&
+                        (newCurverRig == nil || (call.name == "inspect_rig_curvers" && output["verified"] as? Bool == true)) &&
                         (!StudioWorkspace.rigCopyShapes.contains(plan.actions.last?.shape ?? "") ||
                          (call.name == "inspect_rig_take" && output["verified"] as? Bool == true))))
             }
             return output
+        }
+
+        private var newCurverRig:LinkedScene? {
+            guard let action = plan.actions.last, action.preset == StudioWorkspace.rig.rawValue,
+                  !StudioWorkspace.rigCopyShapes.contains(action.shape) else { return nil }
+            let existing = Set(original.liveRigReferences.map(\.id))
+            return draft.liveRigReferences.first { link in
+                !existing.contains(link.id) && link.layers.keys.contains { draft.layer($0)?.curvers?.isEmpty == false }
+            }
         }
 
         /// A document edit may create a blur control and then key its
@@ -2242,6 +2254,20 @@ enum AnimationAgent {
                 receipt["offset_x"] = hit.offset?.x
                 receipt["offset_y"] = hit.offset?.y
                 return receipt
+            case "inspect_rig_curvers":
+                guard Set(a.keys) == ["source"], let label = a["source"] as? String,
+                      let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first,
+                      exact.preset == StudioWorkspace.rig.rawValue,
+                      !StudioWorkspace.rigCopyShapes.contains(exact.shape), exact.target == label,
+                      AnimationAgent.safeLabel(label,keys:keys) != nil,
+                      plan.actions == [exact], let link = newCurverRig,
+                      let root = StudioActions.exactRigSource(label,in:original),
+                      link.sourceLayerID == (original.fileLinkedSceneList.first(where:{ $0.groupID == root.id })?.savedRigRoot(in:original) ?? root.id),
+                      let curves = LinkedScenes.liveCurverWitness(link,in:draft)
+                else { return error("Curver inspection requires the exact reviewed new instance and source.") }
+                return ["ok":true,"verified":true,"curver_layers":curves.layers,"curves":curves.curves,
+                        "motion_keys":curves.motionKeys,"axis_keys":curves.axisKeys,
+                        "bone_slots":curves.bones,"signed_dials":curves.dials]
             case "inspect_rig_take":
                 guard let exact = StudioWorkspace.literalRigPlan(goal)?.actions.first, StudioWorkspace.rigCopyShapes.contains(exact.shape),
                       Set(a.keys) == ["donor","recipient"],
@@ -3068,6 +3094,9 @@ enum AnimationAgent {
             if let keyReceipt { receipt["verify_with_inspect_track"] = keyReceipt }
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
+            if id == StudioWorkspace.rig.rawValue, newCurverRig != nil {
+                receipt["verify_with_inspect_rig_curvers"] = ["source":action.target]
+            }
             if id == StudioWorkspace.rig.rawValue && StudioWorkspace.rigCopyShapes.contains(action.shape) {
                 receipt["verify_with_inspect_rig_take"] = ["donor":action.target,"recipient":action.switchTo]
             }

@@ -842,7 +842,158 @@ extension StudioChatTests {
         }
     }
 
+    /// Native Curver shape clock, source-axis clock, signed dial, and bound
+    /// control are independent signals. Sample their measured world knots.
+    @MainActor static func liveRigCurverChat() async throws {
+        let begin = total, failuresBefore = failures.count
+        var base = Project(name:"弯曲角色引用"); try base.setFrameRate(numerator:60_000,denominator:1001)
+        let clock = base.frameClock; base.duration = clock.seconds(96)
+        let start = Vec2(0,0), end = Vec2(100,0)
+        let rootLabel = "弯曲骨架"
+        var root = Layer(name:rootLabel,kind:.group)
+        var pin = Bone(name:"夹点",head:Vec2(50,0),length:15)
+        var dial = Bone(name:"拨杆",head:Vec2(5,0),length:15)
+        pin.anim.y.setKey(time:0,value:0,easing:.linear)
+        pin.anim.y.setKey(time:clock.seconds(48),value:10,easing:.linear)
+        dial.anim.rotation.setKey(time:0,value:-30,easing:.linear)
+        dial.anim.rotation.setKey(time:clock.seconds(48),value:30,easing:.linear)
+        let art = VectorArt(shapes:[.init(fillHex:"#DB9B49",commands:Shapes.rect(.init(minX:0,minY:-4,maxX:100,maxY:4)))])
+        let scarf = Layer(name:"衣带",kind:.vector,parentID:root.id,order:1,art:art,bounds:art.bounds)
+        root.childIDs = [scarf.id]; base.layers = [root,scarf]; base.bones = [pin,dial]
+        func setShape(_ p:inout Project,_ frame:Int,_ height:Double,_ ease:Easing,_ hold:Bool) throws {
+            try p.setCurver(layerID:scarf.id,index:0,start:start,end:end,controls:[start,Vec2(50,height),end],
+                            widths:[1,1.1,1],compress:true,time:clock.seconds(frame),easing:ease,hold:hold,
+                            bones:[nil,pin.id,nil],radius:40)
+        }
+        try setShape(&base,0,8,.easeIn,false)
+        try setShape(&base,24,20,.linear,true)
+        try setShape(&base,48,12,.linear,false)
+        try base.editCurverAxis(layerID:scarf.id,index:0,time:0,points:[start,Vec2(50,-6),end],
+                                tensions:[1,1.1,1],easing:.easeOut)
+        try base.editCurverAxis(layerID:scarf.id,index:0,time:clock.seconds(48),points:[start,Vec2(50,5),end],
+                                tensions:[1,1.25,1])
+        for (angle,offset,factor) in [(-60.0,-8.0,0.8),(60.0,12.0,1.4)] {
+            try base.editCurverDial(layerID:scarf.id,index:0,driver:dial.id,angle:angle,
+                                    offsets:[.zero,Vec2(0,offset),.zero],factors:[1,factor,1])
+        }
+        var shared = base
+        var sharedSource = shared.layer(scarf.id)!
+        sharedSource.curvers![0].sharedID = UUID()
+        shared.layers[shared.layerIndex(scarf.id)!] = sharedSource
+        var other = Layer(name:"第二衣带",kind:.vector,parentID:root.id,order:2,art:art,bounds:art.bounds)
+        other.curvers = sharedSource.curvers; shared.layers.append(other)
+        shared.layers[shared.layerIndex(root.id)!].childIDs.append(other.id)
+        try ProjectFile.validate(shared)
+        let unchangedShared = shared
+        do {
+            _ = try shared.makeRigReference(to:root.id)
+            check(false,"editable shared Curver was silently flattened")
+        } catch { check(shared == unchangedShared,"shared Curver remains outside scope") }
+        let existing = try base.makeRigReference(to:root.id)
+        let a = base.liveRigReferences[0]
+        try LinkedScenes.place(a.id,at:0,x:-35,y:12,scale:1,rotation:0,opacity:1,in:&base)
+        base.layers[base.layerIndex(existing)!].name = "旧镜"
+        check(LinkedScenes.liveCurverWitness(a,in:base)?.axisKeys == 2,"native live scope sees independent authored Curver clocks")
+        let vm = AppModel(); vm.project = base
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let cfg = URLSessionConfiguration.ephemeral; cfg.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:cfg)
+        defer { session.invalidateAndCancel() }
+        func provider(_ kind:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = kind; vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:kind,session:session)
+        }
+        let cmd = "新建实时角色引用 《弯曲骨架》 命名《新镜》 0秒 位移120,5 缩放1 旋转0 不透明度1"
+        provider(.openAI)
+        LiveRigCreationTransport.packets = []
+        await vm.sendChat(cmd)
+        guard let literal = vm.pendingStudioReview else { check(false,"offline Curver rig creation missing");return }
+        check(vm.project == base && LiveRigCreationTransport.packets.isEmpty &&
+              LinkedScenes.liveCurverWitness(literal.proposed.liveRigReferences.last!,in:literal.proposed)?.dials == 1,
+              "offline draft contains real mapped Curver, not an empty clone")
+        vm.finishStudioReview(literal,apply:false)
+        let exact = ("inspect_rig_curvers",["source":rootLabel] as [String:Any])
+        let wrong = ("inspect_rig_curvers",["source":"旧镜"] as [String:Any])
+        let generic = ("inspect_project",["kind":"scene","page":1] as [String:Any])
+        let finish = ("finish_task",["outcome":"complete","note":"已验证弯曲引用"] as [String:Any])
+        let fields:[String:Any] = ["preset":"link_live_rig","target":rootLabel,"text":"新镜","shape":"place",
+                                   "from":0,"x":120,"y":5,"scaleX":1,"rotate":0,"opacity":1]
+        let lead = Array(try LiveRigCreationTransport.agentScript("link_live_rig",fields).dropLast(2))
+        for i in 0..<3 {
+            provider(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = lead+[generic,finish,wrong,finish,exact,finish]
+            await vm.sendChat("Agent："+cmd)
+            let trace = try LiveRigCreationTransport.lastResults()
+            guard let review = vm.pendingStudioReview else { check(false,"Curver Agent review missing "+(vm.chatMessages.last?.text ?? ""));return }
+            check(trace.filter({$0["ok"] as? Bool == false}).count == 3 &&
+                  trace.last?["verified"] as? Bool == true && trace.last?["curves"] as? Int == 1 &&
+                  trace.last?["motion_keys"] as? Int == 3 && trace.last?["axis_keys"] as? Int == 2 &&
+                  trace.last?["bone_slots"] as? Int == 1 && trace.last?["signed_dials"] as? Int == 1 && vm.project == base,
+                  "wrong alias and scene summary can't attest exact copied Curver ownership")
+            vm.finishStudioReview(review,apply:true)
+            let b = vm.project.liveRigReferences.last!, bScarf = b.layers[scarf.id]!, aScarf = a.layers[scarf.id]!
+            let bCurve = vm.project.layer(bScarf)!.curvers!.first!
+            check(bCurve.bones == [nil,b.bones[pin.id],nil] && bCurve.dials?.first?.driver == b.bones[dial.id] &&
+                  vm.project.layer(aScarf)!.curvers!.first!.dials?.first?.driver == a.bones[dial.id],
+                  "all control and dial IDs owned by the right copy")
+            var rejected = vm.project
+            do {
+                try rejected.editCurverAxis(layerID:bScarf,index:0,time:0,points:[start,Vec2(50,9),end],tensions:[1,1,1])
+                check(false,"raw child Curver edit slipped past reference ownership")
+            } catch { check(rejected == vm.project,"raw Curver edit stayed atomic") }
+            await vm.sendChat("角色引用骨骼键 《新镜》 原骨《拨杆》 第0帧 旋转 -60")
+            guard let edit = vm.pendingStudioReview else { check(false,"offline private Curver driver key missing");return }
+            vm.finishStudioReview(edit,apply:true)
+            let beforeSource = vm.project
+            var refreshed = beforeSource
+            try setShape(&refreshed,48,22,.linear,false)
+            refreshed = try refreshed.reconcilingLiveRigEdit(from:beforeSource)
+            let deliver = FileManager.default.temporaryDirectory.appendingPathComponent("curver-rig-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:deliver) }
+            try ProjectPack.save(refreshed,audioURL:nil,to:deliver)
+            let reopened = try ProjectPack.load(Data(contentsOf:deliver)).0
+            check(reopened == refreshed && reopened.liveRigReferences.last?.rigBoneChannelList.count == 1 &&
+                  LinkedScenes.liveCurverWitness(reopened.liveRigReferences.last!,in:reopened)?.axisKeys == 2,
+                  "source refresh keeps private signed dial through pack reopen")
+            var peak = 0.0
+            for q in 0...208 {
+                let f = Double(q)/4, t = q%4 == 0 ? clock.seconds(q/4) : f/clock.rate
+                let shapeY = f < 24 ? 8+12*pow(f/24,3) : f < 48 ? 20 : 22
+                let u = min(1,f/48), sourceAxis = -6+11*(1-pow(1-u,3))
+                let angle = -30+60*u, signed = angle < 0 ? 8*angle/60 : 12*angle/60
+                let expected = [Vec2(50,shapeY+signed+10*u), Vec2(15,12+shapeY+signed+10*u),
+                                Vec2(170,5+shapeY-8+10*u)]
+                let pose = Pose(project:reopened,time:t)
+                for (j,id) in [scarf.id,aScarf,bScarf].enumerated() {
+                    let field = try CurverField(layer:reopened.layer(id)!,pose:pose)
+                    guard let spline = field.splines.first, spline.path.count > 32, spline.bindPath.count > 32
+                    else { check(false,"missing actual deformed Curver field");continue }
+                    let xy = pose.layerTransform[id]!.apply(spline.path[32])
+                    peak = max(peak,xy.distance(to:expected[j]))
+                    check(xy.distance(to:expected[j]) < 1e-7 && abs(spline.bindPath[32].y-sourceAxis) < 1e-7,
+                          "real Curver knot combines authored hold, animated axis, mapped bone and signed dial")
+                }
+            }
+            // Confirm that the vector delivery path consumes the physical field.
+            let time = clock.seconds(48), pose = Pose(project:reopened,time:time)
+            let layer = reopened.layer(bScarf)!
+            let vector = try VectorPointPose(layer:layer,pose:pose)!.renderedArt(layer:layer,pose:pose)
+            check(vector.shapes[0].commands.count > art.shapes[0].commands.count && vector != art,
+                  "tessellated native vector delivery really deforms geometry")
+            print("Live Curver max analytic world error "+String(peak))
+            vm.undo(); vm.undo()
+            check(vm.project == base && !vm.history.canUndo,"undo local driver change and reviewed rig creation")
+        }
+        if failures.count == failuresBefore {
+            print("PASS live Curver: "+String(total-begin)+" checks, 1881 native deformed-world knot samples, three intercepted Agent wires")
+        }
+    }
+
     @MainActor static func liveRigCreationChat() async throws {
+        try await liveRigCurverChat()
         try await liveRigPointSpanChat()
         try await liveRigStepSpanChat()
         try await liveRigScalarSpanChat()

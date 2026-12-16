@@ -734,9 +734,50 @@ extension LinkedScenes {
         guard p.layers.filter({ scope.layerIDs.contains($0.id) }).allSatisfy({
             [.group,.switchLayer,.vector,.image,.text].contains($0.kind) && $0.stageLane == nil &&
                 $0.meshStage == nil && $0.mediaSamples == nil && $0.sourceSample == nil &&
-                $0.psdArchive == nil && !$0.hasCurvers
+                $0.psdArchive == nil && (!$0.hasCurvers || supportsLiveVectorCurvers($0))
         }), p.layerCompRestore == nil else { throw RigFailure.conflict }
         return scope
+    }
+
+    /// Keep bitmap deformation, Warp Cage and path bending on their
+    /// existing paths until their reference ownership can be proved. Shared
+    /// Curver groups cannot be imported as editable managed layers.
+    private static func supportsLiveVectorCurvers(_ layer:Layer) -> Bool {
+        guard layer.kind == .vector, layer.warpCage == nil, layer.pathFollow?.bend != true,
+              layer.jointPatch == nil, let curves = layer.curvers, !curves.isEmpty else { return false }
+        return curves.allSatisfy { $0.sharedID == nil }
+    }
+
+    struct LiveCurverWitness {
+        var layers = 0
+        var curves = 0
+        var motionKeys = 0
+        var axisKeys = 0
+        var bones = 0
+        var dials = 0
+    }
+
+    /// Read actual authored clocks and bindings on the staged instance.
+    /// The alias and count alone cannot prove Curver ownership.
+    static func liveCurverWitness(_ link:LinkedScene, in p:Project) -> LiveCurverWitness? {
+        guard link.isLiveRig, let root = link.sourceLayerID, p.layer(root) != nil else { return nil }
+        var result = LiveCurverWitness()
+        for (originalID,copyID) in link.layers {
+            guard var original = p.layer(originalID), let copy = p.layer(copyID) else { return nil }
+            guard let curves = original.curvers, !curves.isEmpty else { continue }
+            guard supportsLiveVectorCurvers(original), original.curverBoneIDs.allSatisfy({
+                guard let mapped = link.bones[$0], mapped != $0 else { return false }
+                return p.bone(mapped)?.tags.contains(link.ownerTag) == true
+            }) else { return nil }
+            original.mapCurverBones(sharing:[:]) { link.bones[$0] }
+            guard original.curvers == copy.curvers, copy.tags.contains(link.ownerTag) else { return nil }
+            result.layers += 1; result.curves += curves.count
+            result.motionKeys += curves.reduce(0) { $0+$1.keys.count }
+            result.axisKeys += curves.reduce(0) { $0+($1.axisKeys?.count ?? 0) }
+            result.bones += curves.reduce(0) { $0+$1.bones.compactMap({ $0 }).count }
+            result.dials += curves.reduce(0) { $0+($1.dials?.count ?? 0) }
+        }
+        return result.curves > 0 ? result : nil
     }
 
     @discardableResult static func createLiveRig(_ selected:UUID, in p:inout Project) throws -> UUID {
@@ -755,6 +796,10 @@ extension LinkedScenes {
         try install(link,prior:nil,source:original,hostID:localHost,host:&draft,
                     modified:nil,reset:true,validatedScope:scope)
         try ProjectFile.validate(draft)
+        if scope.layerIDs.contains(where:{ p.layer($0)?.curvers?.isEmpty == false }) {
+            guard let installed = draft.liveRigReferences.first(where:{ $0.id == link.id }),
+                  liveCurverWitness(installed,in:draft) != nil else { throw RigFailure.conflict }
+        }
         p = draft
         return link.groupID
     }
