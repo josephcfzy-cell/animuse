@@ -2701,3 +2701,112 @@ extension StudioChatTests {
     }
 }
 #endif
+
+#if ANIMUSE_CONTROLLER_HOST && ANIMUSE_POINT_RIG_BRIDGE
+extension StudioChatTests {
+    @MainActor static func combinedPressurePenInChat(source:URL,scratch:URL) async throws {
+        typealias Object = [String:Any]
+        typealias Step = (String,Object)
+        let first = failures.count, baseline = total
+        let original = try MohoExchange.load(source).project
+        guard let nose = StudioActions.exactLayer("nose",in:original), let old = nose.art?.shapes.first,
+              let owner = old.styleLinks?.width, old.ink?.stops.count == 3 else {
+            check(false,"Kusi combined pen fixture"); return
+        }
+        let native = AppModel(); native.project = original
+        let epoch = native.documentEpoch, revision = native.revision
+        try native.editVectorOutline(layer:nose.id,shape:0,colorHex:"#FF000080",strokeWidth:13.5,
+                                     epoch:epoch,revision:revision)
+        let expected = native.project
+        let new = expected.layer(nose.id)!.art!.shapes[0]
+        let sourceKnots = old.ink!.stops, editedKnots = new.ink?.stops ?? []
+        check(new.strokeHex == "#FF000080" && new.strokeWidth == 13.5 && new.styleLinks?.width == nil,
+              "Combined manual inspector: selected swatch and local width")
+        check(new.commands == old.commands && new.fillHex == old.fillHex && editedKnots.count == 3,
+              "Combined manual inspector: exact source geometry and fill")
+        for (a,b) in zip(sourceKnots,editedKnots) {
+            check(a.command == b.command && a.time == b.time && b.hex == "#FF000080",
+                  "Combined manual inspector: same knot receives uniform colour")
+            check(abs(a.width/old.strokeWidth-b.width/new.strokeWidth) < 1e-8,
+                  "Combined manual inspector: unchanged knot ratio")
+        }
+        check(expected.sharedStyles == original.sharedStyles && StyleBook.counts(in:expected)[owner] == 47,
+              "Combined manual inspector: 47 untouched UUID links")
+        do {
+            try native.editVectorOutline(layer:nose.id,shape:0,colorHex:"#00FF00",strokeWidth:3,
+                                         epoch:epoch,revision:revision)
+            check(false,"Kusi combined pen stale inspector")
+        } catch VectorOutlineEdit.Failure.stale {}
+        check(native.project == expected,"Stale original inspector cannot overwrite reviewed value")
+        native.undo()
+        check(native.project == original && !native.history.canUndo,"Inspector: one undo")
+
+        let exact = "调整轮廓 nose 形状0 描边#FF000080 宽13.5 保持压力比例"
+        let goal = "把 nose 形状0的描边改为 #FF000080，局部线宽 13.5 像素。保持原压力比例，不改填色或其他轮廓。"
+        let act = ##"{"preset":"shape_outline","target":"nose","from":0,"shape":"both","size":13.5,"color":"#FF000080","hint":"relative"}"##
+        let id = StudioPerformance.outline.rawValue
+        let read:Step = ("inspect_ink",["target":"nose","shape":0,"time":0,"page":1])
+        let calls:[Step] = [("inspect_project",["kind":"scene","page":1]),("find_capabilities",["query":id,"page":1]),
+                            ("describe_tool",["id":id,"page":1]),read,("apply_edit",["action_json":act]),read,
+                            ("finish_task",["outcome":"complete","note":"已核对指定轮廓的配色和压力比例"])]
+        func penSamples(_ reply:Object) -> [(Int,Double,String)] {
+            (reply["stops"] as? [Object] ?? []).compactMap { row in
+                guard let i = row["command"] as? Int, let w = row["width"] as? Double,
+                      let c = row["color"] as? String else { return nil }
+                return (i,w,c)
+            }
+        }
+        defer { Agent33Transport.state = nil }
+        for mode in ["Chat","completions","messages","responses"] {
+            let vm = AppModel(); vm.project = original; vm.plannerKind = .cloud
+            if mode == "Chat" {
+                await vm.sendChat(exact)
+                guard let cancel = vm.pendingStudioReview else { check(false,"Kusi combined missing review"); continue }
+                vm.finishStudioReview(cancel,apply:false)
+                check(vm.project == original && !vm.history.canUndo,"Kusi combined exact cancel")
+                await vm.sendChat(exact)
+            } else {
+                vm.cloudProvider = mode == "messages" ? .anthropic : .openAI
+                vm.cloudAPIKey = Agent33Transport.key; vm.cloudModel = "fixture-agent-33"
+                vm.cloudBaseURL = "https://example.invalid/v1" + (mode == "responses" ? "/responses" : "")
+                vm.animationAgentTestTransport = Agent33Transport.self
+                Agent33Transport.state = .init(beforeSend:{ _ in
+                    check(vm.project == original && !vm.history.canUndo && vm.imported.isEmpty && vm.exportRequests.isEmpty,
+                          mode+" no live mutation during model turns")
+                },expectedGoal:goal,excluded:[".moho",original.mohoOrigin!.sha256],reviewScript:calls)
+                await vm.sendChat("预演：Agent："+goal)
+                let trace = Agent33Transport.state?.results ?? []
+                guard trace.count == 6 else {
+                    check(false,mode+" Kusi combined incomplete trace \(Agent33Transport.state?.errors ?? [])"); continue
+                }
+                let a = penSamples(trace[3]), b = penSamples(trace[5])
+                check(Agent33Transport.state?.errors.isEmpty == true &&
+                      trace.allSatisfy({ $0["ok"] as? Bool == true }),mode+" completed review tool calls")
+                check(trace[4]["tool"] as? String == id && trace[3]["layer"] as? String == nose.id.uuidString &&
+                      trace[5]["layer"] as? String == nose.id.uuidString,mode+" exact edit and readback target")
+                check(a.count >= 3 && a.count == b.count,mode+" pressure probe count")
+                for (x,y) in zip(a,b) {
+                    check(x.0 == y.0 && x.2 == "#000000" && y.2 == "#FF000080",mode+" same source knot, new RGBA")
+                    check(abs(x.1/old.strokeWidth-y.1/new.strokeWidth) < 1e-8,mode+" unchanged pressure ratio")
+                }
+            }
+            guard let review = vm.pendingStudioReview else { check(false,mode+" combined review missing"); continue }
+            check(vm.project == original && !vm.history.canUndo && review.proposed == expected &&
+                  review.plan.actions.count == 1 && review.plan.actions[0].shape == "both",
+                  mode+" one reviewed edit equals native inspector")
+            vm.finishStudioReview(review,apply:true)
+            check(vm.project == expected && vm.history.undoStack.count == 1 && vm.lookupCount == 0 &&
+                  vm.imported.isEmpty && vm.exportRequests.isEmpty,mode+" one acceptance, no file access")
+            let pack = scratch.appendingPathComponent("Private-Moho-CombinedPen-\(mode).animuse-pack")
+            try ProjectPack.save(vm.project,audioURL:nil,to:pack)
+            let reopened = try ProjectPack.load(Data(contentsOf:pack)).0
+            let output = try MohoOverlay.preview(reopened,original:source)
+            check(reopened == expected && output.receipt.changedValues == 5,mode+" save/reopen exactly")
+            try output.output.bytes.write(to:scratch.appendingPathComponent("Private-Moho-CombinedPen-\(mode).moho"))
+            await vm.sendChat("撤销")
+            check(vm.project == original && !vm.history.canUndo,mode+" exact undo")
+        }
+        if failures.count == first { print("PASS Kusi one combined pen edit: \(total-baseline) checks on native inspector, local chat and three intercepted Agent wires") }
+    }
+}
+#endif

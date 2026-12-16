@@ -2937,6 +2937,21 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         }
     }
 
+    // Every private scalar segment stays within its authored endpoints.
+    // No overshooting curves, custom tangents or procedural motion.
+    static let rigInterpolations:[Easing] = [.linear,.easeIn,.easeOut,.easeInOut,.segmentSmooth,.segmentStep]
+    static func rigInterpolationTitle(_ curve:Easing) -> String {
+        switch curve {
+        case .linear: return "线性"
+        case .easeIn: return "缓入"
+        case .easeOut: return "缓出"
+        case .easeInOut: return "缓入缓出"
+        case .segmentSmooth: return "平滑"
+        case .segmentStep: return "保持"
+        default: return curve.displayName
+        }
+    }
+
     private static func validateRigOverride(_ track:Track, range:ClosedRange<Double>) throws {
         guard !track.isEmpty, track.keys.count <= rigChannelKeyLimit, !track.isDiscrete,
               track.modifier == nil, !track.isMuted, track.defaultValue.isFinite,
@@ -2945,9 +2960,16 @@ public struct LinkedScene: Codable, Hashable, Identifiable {
         var previous = -1.0
         for key in track.keys {
             guard (0..<1_000_000).contains(key.time), key.time > previous + 1e-8,
-                  range.contains(key.value), key.easing == .linear, key.motion == nil,
-                  key.cp1 == nil, key.cp2 == nil, key.curveWindow == nil
+                  range.contains(key.value), rigInterpolations.contains(key.easing), key.motion == nil,
+                  key.cp1 == nil, key.cp2 == nil
             else { throw LiveRigFailure.channelValue }
+            // Time-line ripple may cut a nonlinear segment into two windows.
+            if let w = key.curveWindow {
+                guard key.easing != .linear, key.easing != .segmentStep,
+                      w.x >= 0, w.x < w.y, w.y <= 1,
+                      key.baseCurve(w.y) - key.baseCurve(w.x) > 1e-9
+                else { throw LiveRigFailure.channelValue }
+            }
             previous = key.time
         }
     }
@@ -4598,7 +4620,7 @@ enum CompositeMaskGraph {
             case .cycle: return "组合成来源依赖自身或形成循环。请把来源放到独立分支，或移除回指的蒙版。"
             case .budget: return "组合成蒙版最多 8 个独立来源，每个 128 个子树节点，累计不超过 384 个。"
             case .depth: return "多平面组合成蒙版支持单眼或独立双眼的清晰画稿、传统高斯景深和离屏快门。请关闭不带有限光圈的摄影景深（摄影高斯模式）、粒子蒙版、像素外扩和真三维网格。"
-            case .expandedPupil: return "投影外扩需有限光圈和组合成来源；同栈可外扩独立的原始矢量，不可外扩位图、子层或绑定图稿。每条光线最多 16 次外扩。"
+            case .expandedPupil: return "投影外扩需有限光圈和组合成来源；可外扩同栈的独立原始矢量，或联动组内直接同级的原始矢量。位图、绑定图稿和跨组采样不支持。"
             case .pupil: return "多平面组合蒙版的摄影景深需要有限光圈，最多 4 个来源及 96 个图层。传统智能骨虚化仍不能与摄影有限光圈叠加。"
             case .projectedText: return "多平面镜头不能把含文字的隔离组用作组合成蒙版，即使光圈为 0。请关闭多平面镜头，或用矢量图稿替换来源组里的文字。"
             case .projectedPortable: return "此导出后端尚不能准确重建多平面组合成蒙版。请选择原生光栅图片或视频。"
@@ -4872,6 +4894,16 @@ enum CompositeMaskGraph {
             !sources(in:project.layers).isEmpty
     }
 
+    static func isFreeProjectedVector(_ art:Layer) -> Bool {
+        art.kind == .vector && art.art?.isEmpty == false && art.maskStencils.isEmpty &&
+            !art.hasVisualEffects && !art.hasCurvers && !art.hasPointRig &&
+            art.boundBoneIDs.isEmpty && art.warpCage == nil && art.stageLane == nil && art.jointPatch == nil
+    }
+
+    static func isRawProjectedRole(_ role:MemberMask.Role) -> Bool {
+        role != .skip && !role.composited && !role.silhouettes
+    }
+
     /// Gaussian is applied only after clipping each receiving sheet.
     /// Each eye serially clips in its own overscanned screen space, then
     /// blurs the receiving sheet before offline temporal accumulation.
@@ -4884,21 +4916,28 @@ enum CompositeMaskGraph {
         else { throw Problem.depth }
         if resolved.contains(where:{ $0.maskStencils.contains { $0.expandPixel == true } }) {
             guard lens.photoDefocus?.iris != nil else { throw Problem.depth }
-            // The matrix used by raw stencil expansion unprojects each of
-            // the nine screen positions on the *source* plane. Allow a
-            // free vector alongside the detached alpha only; a standalone
-            // raw stack does not opt into this optical compositor.
+            // The matrix used by raw stencil expansion unprojects each
+            // of the nine screen positions on the source plane. A local
+            // source is allowed only when authored as an ordered rule of
+            // the same isolated folder, never an arbitrary nested image.
             let byID = Dictionary(resolved.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
             for receiver in resolved {
                 let rows = receiver.maskStencils
                 for edge in rows where edge.expandPixel == true && edge.composited != true {
                     guard rows.contains(where:{ $0.composited == true }),
-                          let art = byID[edge.source], art.kind == .vector, art.art?.isEmpty == false,
-                          art.parentID == nil, art.maskStencils.isEmpty,
-                          !art.hasVisualEffects, !art.hasCurvers, !art.hasPointRig,
-                          art.boundBoneIDs.isEmpty, art.warpCage == nil,
-                          art.stageLane == nil, art.jointPatch == nil
+                          let art = byID[edge.source], isFreeProjectedVector(art)
                     else { throw Problem.expandedPupil }
+                    if let parent = art.parentID {
+                        guard receiver.parentID == parent, let folder = byID[parent],
+                              eligibleGroup(folder), let policy = folder.memberMask,
+                              policy.rules.contains(where:{ rule in
+                                  rule.child == art.id && isRawProjectedRole(rule.role) && rule.expandPixel == true &&
+                                  (rule.excludeStrokes == true) == (edge.excludeStrokes == true) &&
+                                  (rule.role.removes ? edge.operation == .subtract :
+                                      (edge.operation == .add || edge.operation == .intersect))
+                              })
+                        else { throw Problem.expandedPupil }
+                    }
                 }
             }
         }

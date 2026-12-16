@@ -760,7 +760,7 @@ extension LinkedScenes {
     }
 
     enum LiveRigChannelEdit {
-        case key(frame:Int, value:Double)
+        case key(frame:Int, value:Double, outgoing:Easing? = nil)
         case deleteKey(UUID)
         case followSource
     }
@@ -769,7 +769,7 @@ extension LinkedScenes {
                                            defaultValue:Double, edit:LiveRigChannelEdit,
                                            in p:Project, seed:()->Double) throws -> Track? {
         switch edit {
-        case .key(let frame,let value):
+        case .key(let frame,let value,let outgoing):
             guard let count = p.frameClock.count(seconds:p.duration), (0..<count).contains(frame),
                   range.contains(value) else { throw RigFailure.channelValue }
             var curve = previous ?? Track(defaultValue:defaultValue)
@@ -780,7 +780,15 @@ extension LinkedScenes {
                 guard range.contains(anchor) else { throw RigFailure.channelValue }
                 curve.setKey(time:0,value:anchor,easing:.linear)
             }
-            curve.setKey(time:p.frameClock.seconds(frame),value:value,easing:.linear)
+            let time = p.frameClock.seconds(frame)
+            if let outgoing, !LinkedScene.rigInterpolations.contains(outgoing) { throw RigFailure.channelValue }
+            if let key = curve.key(at:time), outgoing == nil {
+                // Updating just the value must not replace a private curve or
+                // restart its timing after a non-linear ripple splice.
+                curve.update(id:key.id,value:value)
+            } else {
+                curve.setKey(time:time,value:value,easing:outgoing ?? .linear)
+            }
             return curve
         case .deleteKey(let id):
             guard var previous, previous.keys.contains(where:{ $0.id == id }) else { throw RigFailure.changed }

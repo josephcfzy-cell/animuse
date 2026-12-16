@@ -933,3 +933,32 @@ for pinhole in [false,true] {
     }
 }
 print("PASS \(checks-compoundStart) projected mixed-stack validation, exact restoration and refusal.")
+
+let routedStart = checks
+for pinhole in [false,true] {
+    let original = try PupilRoutedInkFixture.make(pinhole:pinhole)
+    var next = original
+    try PupilRoutedInkFixture.toggle(&next,on:true)
+    let reopened = try ProjectFile.decode(JSONEncoder().encode(next))
+    let graph = try CompositeMaskGraph.plan(reopened)
+    let middle = reopened.layers.first { $0.name == PupilRoutedInkFixture.recipient }!
+    let raw = reopened.layers.first { $0.name == PupilRoutedInkFixture.ink }!
+    let resolved = graph.layers[middle.id]!.maskStencils
+    prove(reopened == next && middle.maskStencils.isEmpty && resolved.count == 2 &&
+          resolved[1].source == raw.id && resolved[1].expandPixel == true && resolved[1].excludeStrokes == true &&
+          resolved[1].operation == .subtract, "planned ink subtraction must reach only the live recipient, not be baked into its authored stack")
+    prove(graph.pupilExpansion().depth == 2 && graph.pupilExpansion().passes == 5,"nested ink and inner silhouette split the prior shutter budget")
+    if let path = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_GROW_EVIDENCE"] {
+        let url = URL(fileURLWithPath:path,isDirectory:true).appendingPathComponent(pinhole ? "routed-pinhole.animuse" : "routed-parallel.animuse")
+        try JSONEncoder().encode(reopened).write(to:url)
+    }
+    try PupilRoutedInkFixture.toggle(&next,on:false)
+    prove(next == original, "restoring the flag preserves all layer IDs, clocks, art and routing")
+    let root = reopened.layers.first { $0.name == PupilGrowFixture.growTarget }!
+    var bad = reopened
+    do {
+        try MaskStackEdit.apply(.set(target:root.id,entries:root.maskStencils+[resolved[1]]),in:&bad)
+        fatalError("cross-folder raw source accepted")
+    } catch CompositeMaskGraph.Problem.expandedPupil { prove(bad == reopened,"cross-folder sampling refuses without partial mutation") }
+}
+print("PASS \(checks-routedStart) routed ink growth, original unmodified, and cross-folder refusal.")

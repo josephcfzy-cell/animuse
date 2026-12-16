@@ -66,6 +66,43 @@ final class FilmAgentAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testDialogueFirstKeepsEditableMixBusesThroughSendChat() async throws {
+        let vm = AppModel()
+        try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")
+        try XCTSkipIf(AVSpeechSynthesisVoice(language:"zh-CN") == nil, "Install a Chinese system voice")
+        let prior = try XCTUnwrap(vm.docID), planner = vm.plannerKind
+        defer {
+            vm.pause()
+            vm.plannerKind = planner
+            if let result = vm.docID, result != prior {
+                vm.openDocument(id:prior)
+                if vm.docID == prior { vm.deleteDocument(id:result) }
+            }
+        }
+        vm.plannerKind = .builtin
+        await vm.sendChat("仅本机，Agent：剧情成片：12秒，对白优先混音，【雨夜街道】固定机位小狐狸挥手，小兔点头。小狐狸问：“我们去看花灯吗？”小兔反应特写。小兔说：“我也想去看花灯。”固定机位两人鞠躬。")
+        vm.pause()
+        XCTAssertNil(vm.filmAgent.failure, vm.filmAgent.failure ?? "")
+        XCTAssertTrue(vm.filmAgent.steps.contains { $0.contains("对白优先混音 ·") })
+        let id = try XCTUnwrap(vm.docID)
+        XCTAssertNotEqual(id,prior)
+        let reopened = try ProjectStore.library.open(id:id).0
+        XCTAssertEqual(reopened,vm.project)
+        let mix = try XCTUnwrap(reopened.audioArrangement)
+        XCTAssertTrue(mix.isPublished(in:reopened))
+        XCTAssertEqual(mix.busList.map(\.name),["对白","配乐","环境"])
+        XCTAssertEqual(mix.fileClips.count,2)
+        XCTAssertTrue(mix.fileClips.allSatisfy { $0.busID == mix.bus(slot:1)?.id })
+        XCTAssertNil(mix.bus(slot:1)?.automation)
+        XCTAssertEqual(mix.bus(slot:2)?.automation?.gain.map(\.value).min(),0.48)
+        XCTAssertEqual(mix.bus(slot:3)?.automation?.gain.map(\.value).min(),0.75)
+        XCTAssertTrue(mix.clips.filter { $0.score != nil }.allSatisfy { $0.score?.duck == 0 })
+        let movie = AVURLAsset(url:try XCTUnwrap(vm.filmAgent.outputURL))
+        let sound = try await movie.loadTracks(withMediaType:.audio)
+        XCTAssertEqual(sound.count,1)
+    }
+
+    @MainActor
     func testDialogueLeadKeepsEditableStemsAndReactionThroughSendChat() async throws {
         let vm = AppModel()
         try XCTSkipIf(vm.autoSyncCloud, "Use an isolated local test library")

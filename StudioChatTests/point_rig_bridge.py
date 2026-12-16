@@ -85,6 +85,12 @@ def main(stage):
             assert style_raw(staging / f"Private-Moho-CanPen-{mode}.moho", True) == pen, mode
         print(f"PASS Cans: local chat and three intercepted Agents wrote identical pen changes ({preserve:,} other JSON bytes)")
 
+        from style_proof import combined_pen_payload
+        pressure, preserve, _ = combined_pen_payload(style_raw(root / "Kusi.moho"))
+        for mode in ("Chat", "completions", "messages", "responses"):
+            assert style_raw(staging / f"Private-Moho-CombinedPen-{mode}.moho", True) == pressure, mode
+        print(f"PASS Kusi: local chat and three intercepted Agents wrote identical pressure pen ({preserve:,} other JSON bytes)")
+
         if "ANIMUSE_PERFORMANCE_EVIDENCE" in os.environ:
             path = Path(os.environ["ANIMUSE_PERFORMANCE_EVIDENCE"]) / "PointRig-native.json"
             path.write_text(json.dumps(receipts, indent=2) + "\n")

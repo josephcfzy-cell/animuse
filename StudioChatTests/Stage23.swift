@@ -60,6 +60,7 @@ extension StudioChatTests {
         try await jointPupilCapture()
         try await pupilPainterOrder()
         try await pupilGrowthComposer()
+        try await pupilRoutedInkComposer()
         try await monoTemporalMatte()
         try await stereoTemporalMatte()
         try await textMatteAgent()
@@ -1662,5 +1663,103 @@ extension StudioChatTests {
             try JSONEncoder().encode(edited).write(to:url.appendingPathComponent("stack-pinhole.animuse"))
         }
         if failures.count == failed { print("PASS \(total-begin) projected pupil growth composer, exact Agent witness and rollback.") }
+    }
+}
+
+extension StudioChatTests {
+    @MainActor static func pupilRoutedInkComposer() async throws {
+        let begin = total, fail = failures.count
+        let original = try PupilRoutedInkFixture.make(pinhole:true)
+        let goal = PupilRoutedInkFixture.goal
+        var expected = original
+        try PupilRoutedInkFixture.toggle(&expected,on:true)
+        let vm = AppModel(); vm.project = original
+        await vm.sendChat("预演："+goal)
+        guard let review = vm.pendingStudioReview else {
+            check(false,"Missing member-ink preview (vm.chatMessages.map(.text))"); return
+        }
+        check(review.proposed == expected && vm.project == original && !vm.history.canUndo,"authored only the selected group source flag")
+        vm.finishStudioReview(review,apply:true)
+        let reopened = try ProjectFile.decode(JSONEncoder().encode(vm.project))
+        check(reopened == expected,"reopen keeps fixed source identity, free vectors and local condition")
+        vm.undo()
+        check(vm.project == original,"one-step undo restores group source, unaffected shots and camera")
+
+        typealias Dict = [String:Any]
+        var runner = AnimationAgent.Stage(project:original,goal:goal,at:0)
+        func read(_ name:String,_ args:Dict) throws -> Dict {
+            let call = try StudioToolCall(id:"routed-edits",name:name,arguments:args)
+            let result = runner.read(call)
+            _ = try StudioToolSession.Exchange(call:call,output:result)
+            return result
+        }
+        let scene:Dict = ["kind":"scene","page":1], finish:Dict = ["outcome":"complete","note":"已检查联动墨线"]
+        var script:[(String,Dict)] = [("inspect_project",scene)]
+        _ = try read("inspect_project",scene)
+        var page = 1,pages = 1
+        while page <= pages {
+            let args:Dict = ["id":"group_mask_members","page":page]
+            script.append(("describe_tool",args))
+            let response = try read("describe_tool",args)
+            pages = min(6,response["pages"] as? Int ?? 1)
+            page += 1
+        }
+        let stroke:Dict = ["target":PupilRoutedInkFixture.recipient,"time":0,"page":1]
+        let prior = try read("inspect_mask_stack",stroke)
+        check((prior["items"] as? [Dict])?.last?["expand_pixel"] as? Bool == false,"the previous closure did not expand raw ink")
+        let json = #"{"preset":"group_mask_members","target":"两级窗蒙版","switchTo":"窗内墨线","shape":"expand"}"#
+        func edit(_ body:String) throws -> StudioToolCall {
+            try StudioToolCall(id:"routed-write",name:"apply_edit",arguments:["action_json":body])
+        }
+        let different = try edit(json.replacingOccurrences(of:"窗内墨线",with:"隐藏叶组"))
+        let reverse = try edit(json.replacingOccurrences(of:"expand",with:"unexpand"))
+        check(runner.prepare(different) == nil && runner.prepare(reverse) == nil,
+              "Agent cannot substitute source or invert the requested flag")
+        let tool = try edit(json)
+        guard let plan = runner.prepare(tool) else { check(false,"literal optical member toggle declined"); return }
+        let receipt = runner.receive(await PreparedPlan.prepareForEditor(plan,project:runner.draft,at:0),requested:plan)
+        guard let address = receipt["verify_with_inspect_mask_stack"] as? Dict else {
+            check(false,"no addressed recipient: (receipt)"); return
+        }
+        check(address["target"] as? String == PupilRoutedInkFixture.recipient,
+              "receipt addresses the one actually affected sibling")
+        _ = try read("inspect_mask_stack",["target":PupilRoutedInkFixture.group,"time":0,"page":1])
+        _ = try read("inspect_mask_stack",["target":PupilRoutedInkFixture.recipient,"time":1.0/24,"page":1])
+        let incomplete = try read("finish_task",finish)
+        check(incomplete["ok"] as? Bool != true && runner.sealed() == nil,
+              "old, wrong-target and wrong-time reads do not verify")
+        let got = try read("inspect_mask_stack",address)
+        let row = (got["items"] as? [Dict])?.last
+        check(row?["operation"] as? String == "subtract" && row?["exclude_strokes"] as? Bool == true &&
+              row?["expand_pixel"] as? Bool == true && row?["source_opacity"] as? Double == 0.82 &&
+              got["authored_total"] as? Int == 0 && got["inherited_or_routed"] as? Bool == true,
+              "checks evaluated risk-free opacity, exact raw source, and no baked recipient recipe")
+        let done = try read("finish_task",finish)
+        check(done["completed"] as? Bool == true && runner.sealed()?.editedProject == reopened,
+              "verified route matches native reviewed result")
+        script += [("apply_edit",tool.arguments),("inspect_mask_stack",address),("finish_task",finish)]
+        await pupilGrowthWire(source:original,expected:reopened,goal:goal,script:script)
+
+        var extra = original
+        let existing = extra.layers.first { $0.name == PupilRoutedInkFixture.recipient }!
+        var second = existing; second.name = "另一个接收者"; second.id = UUID(); second.order = extra.maxOrder+1
+        extra.layers[extra.layerIndex(existing.parentID!)!].childIDs.append(second.id)
+        extra.layers.append(second)
+        runner = AnimationAgent.Stage(project:extra,goal:goal,at:0)
+        for (name,args) in script.dropLast(3) { _ = try read(name,args) }
+        guard let multi = runner.prepare(tool) else { check(false,"ungated native multi-recipient case"); return }
+        let blocked = runner.receive(await PreparedPlan.prepareForEditor(multi,project:extra,at:0),requested:multi)
+        check(blocked["ok"] as? Bool != true && runner.draft == extra,"multiple recipients require native manual review; Agent never commits only one")
+        await vm.sendChat("预演："+goal)
+        if let local = vm.pendingStudioReview { vm.finishStudioReview(local,apply:true) }
+        await vm.sendChat("预演："+PupilRoutedInkFixture.restore)
+        guard let restored = vm.pendingStudioReview else { check(false,"the explicit reverse toggle did not preview"); return }
+        check(restored.proposed == original,"removing growth preserves original dark shape and raw silhouette routing")
+        if let dir = ProcessInfo.processInfo.environment["ANIMUSE_PUPIL_ROUTED_AGENT"] {
+            let out = URL(fileURLWithPath:dir,isDirectory:true)
+            try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
+            try JSONEncoder().encode(reopened).write(to:out.appendingPathComponent("routed-pinhole.animuse"))
+        }
+        if fail == failures.count { print("PASS \(total-begin) projected group ink composer/Agent receipts, undo, reopening and scoped refusal.") }
     }
 }

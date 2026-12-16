@@ -163,6 +163,53 @@ def check_compound(chat=None):
           ("; reopened Agent stack byte-identical RGBA." if chat else "."))
 
 
+def routed(name,frame,eye):
+    """A source sibling subtracts inside beta, before beta's own halo."""
+    sums=np.zeros((5,h,w))
+    for t,weight in temporal(name,frame):
+        for k in taps:
+            a=canvas_box((-19.8,24.3,-2.1,97.8),2.5,t,k,eye,9*t,name)
+            a+=canvas_box((26.2,17.3,76.1,86.7),2.5,t,k,eye,9*t,name)
+            b=canvas_box((-18,26.5,52.3,99.8),8,t,k,eye,-4*(frame if name=="pinhole" else t),name)
+            r=canvas_box((-32,4.6,107.3,105.8),14,t,k,eye,0,name)
+            ink=canvas_box((31.3,29.25,38.7,84.75),6.5,t,k,eye,0,name)
+            wrong_plane=canvas_box((31.3,29.25,38.7,84.75),8,t,k,eye,0,name)
+            extra=1.5/(.65 if name=="pinhole" else 1)
+            painted=canvas_box((31.3-extra,29.25-extra,38.7+extra,84.75+extra),6.5,t,k,eye,0,name)
+            beta=.7*b*.8*grow(a)
+            for i,alpha in enumerate([grow(beta*(1-.82*grow(ink))),
+                                      grow(beta*(1-.82*ink)),
+                                      grow(beta*(1-.82*grow(wrong_plane))),
+                                      grow(beta*(1-.82*grow(painted))),
+                                      grow(beta)*(1-.82*grow(ink))]):
+                m,opacity=(1-alpha,.8) if name=="pinhole" else (alpha,.9)
+                sums[i]+=(r*m)[sy,sx]*weight[:,None]*(.85*opacity/len(taps))
+    return sums*255
+
+
+def check_routed(chat=None):
+    peak=0
+    negative=np.zeros(4)
+    n=0
+    for name in ("parallel","pinhole"):
+        frames=archive("routed-"+name,4)
+        if chat and name=="pinhole":
+            reread=archive("routed-"+name,4,source=chat)
+            assert all(np.array_equal(frames[key],reread[key]) for key in frames)
+        for (frame,eye),rgba in frames.items():
+            actual=rgba[:,:,3]
+            ref=routed(name,frame,eye)
+            err=float(np.max(abs(actual-ref[0])))
+            assert err<4,(name,frame,eye,err)
+            peak=max(peak,err)
+            negative=np.maximum(negative,np.max(abs(actual-ref[1:]),axis=(1,2)))
+            n+=actual.size
+    assert np.all(negative>6),negative
+    print(f"PASS {n} routed sibling TIFF alpha samples, peak {peak:.3f}/255; " +
+          ", ".join(f"{k} {v:.1f}/255" for k,v in zip(["skip grow","parent plane","stroke included","wrong mask stage"],negative)) +
+          ("; saved Agent/direct native RGBA exact." if chat else "."))
+
+
 def verify_movie(compound_stack=False):
     manifest=models/("stack-movie.json" if compound_stack else "grow-movie.json")
     source="stack-pinhole.animuse" if compound_stack else "pinhole.animuse"
@@ -187,6 +234,11 @@ def verify_movie(compound_stack=False):
 if len(sys.argv)==6 and sys.argv[4]=="--compound-movie":
     mono=Path(sys.argv[5]).resolve()
     verify_movie(compound_stack=True)
+    sys.exit(0)
+
+
+if len(sys.argv)>4 and sys.argv[4]=="--routed":
+    check_routed(Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None)
     sys.exit(0)
 
 

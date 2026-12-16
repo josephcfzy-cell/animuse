@@ -207,12 +207,67 @@ def verify_can_pen(work, source):
     print(f"PASS Cans pen: only two fields per requested attribute, {kept:,} other bytes retained together, re-edit only B")
 
 
+def combined_pen_payload(original):
+    doc = json.loads(original)
+    source = doc["layers"][0]["layers"][6]["layers"][2]
+    style = source["mesh"]["shapes"][0]["style"]
+    assert source["name"] == "nose" and doc["project_data"]["height"] == 1080
+    assert style["define_line_col"] is style["define_line_width"] is False
+    assert style["line_color"]["val"][0] == {"r":0.0,"g":0.0,"b":0.0,"a":1.0}
+    key = ("layers",0,"layers",6,"layers",2,"mesh","shapes",0,"style")
+    fields = {
+        key + ("define_line_col",): "true",
+        key + ("define_line_width",): "true",
+        key + ("line_color","val",0,"r"): "1",
+        key + ("line_color","val",0,"a"): repr(128/255),
+        key + ("line_width",): "0.0125",
+    }
+    expected, retained = replace_tokens(original,fields)
+    return expected, retained, key
+
+
+def replace_tokens(original, fields):
+    spans = [(*scalar_span(original, path), token) for path, token in fields.items()]
+    expected, kept = original, len(original.encode())
+    for lo, hi, token in sorted(spans, reverse=True):
+        kept -= len(original[lo:hi].encode())
+        expected = expected[:lo] + token + expected[hi:]
+    return expected, kept
+
+
+def verify_combined_pen(work, source):
+    assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
+    expected, retained, key = combined_pen_payload(raw(source))
+    path = work / "Private-Moho-CombinedPen.moho"
+    assert raw(path, True) == expected
+    receipt = json.loads(path.with_suffix(".json").read_text())
+    assert receipt["preservedJSONBytes"] == retained and receipt["changedValues"] == 5
+    assert not receipt["verifiedInDesktopMoho"]
+    repeated, _ = replace_tokens(expected, {
+        key + ("line_width",): "0.003125",
+        key + ("line_color","val",0,"a"): repr(224/255),
+    })
+    assert raw(work / "Private-Moho-CombinedPen-Reedit.moho", True) == repeated
+    hand = ("layers",0,"layers",2,"mesh","shapes",5,"style")
+    both, _ = replace_tokens(expected, {
+        key + ("define_fill_color",): "true",
+        key + ("fill_color","val",0,"b"): "0",
+        hand + ("define_line_col",): "true",
+        hand + ("define_line_width",): "true",
+        hand + ("line_color","val",0,"b"): "1",
+        hand + ("line_width",): "0.00625",
+    })
+    assert raw(work / "Private-Moho-CombinedPen-HandFill.moho",True) == both
+    print(f"PASS Kusi combined pen: 5 source values, {retained:,} untouched bytes, 2-field re-edit, another pressure outline and an independent fill")
+
+
 def verify(work):
     root = os.getenv("MOHO_COURSE_FIXTURES")
     if not root:
         return
     verify_can_pen(work, Path(root) / "Cans.moho")
     source = Path(root) / "Kusi.moho"
+    verify_combined_pen(work, source)
     assert (source.stat().st_size, sha256(source.read_bytes()).hexdigest()) == DOCUMENTS[source.name]
     original = raw(source)
     parsed = json.loads(original)
@@ -390,3 +445,8 @@ def pixels(work, render):
     assert len(pen) == 6 and pen == picture(work / "Private-Moho-CanPenReadback.html")
     assert all(a != b for a, b in zip(pen, picture(work / "Private-Moho-CanPenSource.html")))
     print("PASS Cans pen: all six 960×540 frames changed, exact reread")
+
+    pen = picture(work / "Private-Moho-CombinedPenTarget.html")
+    assert len(pen) == 6 and pen == picture(work / "Private-Moho-CombinedPenReadback.html")
+    assert all(a != b for a, b in zip(pen, picture(work / "Private-Moho-CombinedPenSource.html")))
+    print("PASS Kusi combined pen: exact reread of all six RGBA + pressure width frames")

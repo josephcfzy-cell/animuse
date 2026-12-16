@@ -74,7 +74,7 @@ enum FilmAgentStory {
     /// Keeping the spoken line out of the visual brief also prevents "30 秒"/
     /// "静音"/character names inside dialogue from changing the film.
     struct VoicePlan {
-        let story: String
+        var story: String
         var line: String?
         var miMo = false
         var lead = false
@@ -1467,8 +1467,8 @@ enum FilmAgentStory {
         return result
     }
 
-    static func atmosphere(_ places:[String], cuts:[Range<Int>], into mix:inout AudioArrangement) {
-        guard Set(places).count > 1, places.count == cuts.count else { return }
+    static func atmosphere(_ places:[String], cuts:[Range<Int>], includeSingle:Bool = false, into mix:inout AudioArrangement) {
+        guard (includeSingle || Set(places).count > 1), places.count == cuts.count else { return }
         var start = 0
         while start < places.count {
             var end = start+1

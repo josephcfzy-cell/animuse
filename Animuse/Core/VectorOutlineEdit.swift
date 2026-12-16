@@ -74,7 +74,14 @@ enum VectorOutlineEdit {
             art.shapes[shape].strokeWidth = strokeWidth
         }
         if let color = colorHex?.uppercased() {
-            if inheritsWidth {
+            // An explicit pressure-preserving edit of a local imported pen
+            // also carries a uniform swatch through its existing knots.
+            // Ordinary native ink may have intentionally authored colours.
+            let uniformMohoPen = preservingPressureRatio && project.mohoOrigin != nil &&
+                old.strokeHex.flatMap(rgba).map { base in
+                    (old.ink?.stops ?? []).allSatisfy { rgba($0.hex) == base }
+                } == true
+            if inheritsWidth || uniformMohoPen {
                 if old.strokeHex.flatMap(rgba) != rgba(color) {
                     art.shapes[shape].ink = recoloredPressure(art.shapes[shape].ink,from:old.strokeHex,to:color)
                     art.shapes[shape].strokeHex = color

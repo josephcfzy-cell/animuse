@@ -735,7 +735,7 @@ enum AnimationAgent {
     Use inspect_layer_pose before and after placement, parent, physics bake or camera edits. It reports the actual evaluated matrix including parent transforms and live constraints. Read rest-box bounds as a proxy only, use inspect_vector_pose or inspect_cage for deformed geometry, and do not infer pixel coverage.
     Use inspect_vector_pose before and after subdivision or binding edits when the requested result depends on the evaluated drawing. Compare stage positions at the same absolute clip time. The point coordinates are not composited pixels, and cannot establish fill coverage, occlusion or final image quality. Use inspect_cage for a cage.
     Use inspect_ink to verify authored pen color, width, stroke visibility and reveal settings at the relevant time. These are source values, not final raster colors or screen-space widths.
-    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha.
+    Use inspect_mask_stack before and after mask or group-member routing edits. Distinguish authored masks from inherited resolved stacks, and source opacity from final pixel coverage. Hidden matte sources can still contribute alpha. For projected group-edge toggles use the returned receiver and page, not the source group.
     For master_extract read inspect_master_extract with the same original first/last twice. Confirm compact duration and correct source phase on each surviving side. Do not substitute a per-cut deletion or trim.
     For master_slip read inspect_master_slip before and after: change both source in-points by the requested signed amount; keep master boundaries fixed.
     For master_slide, inspect_master_slide at the stated MIDDLE shot before and after. Move both cut boundaries by the exact signed shift while preserving the selected shot content, outside anchors, neighbors’ source phase and the reel duration. Human preview/approval is required.
@@ -837,6 +837,13 @@ enum AnimationAgent {
                                  "has_key":key != nil,"source_sample":source,"instance_sample":copy,
                                  "authored_track_matches":authoredMatches]
             result["key_value"] = key?.value
+            result["outgoing"] = key?.easing.rawValue
+            if let key, let local, let following = local.keys.first(where:{ $0.time > time }) {
+                result["next_key_time"] = following.time
+                result["quarter_sample"] = local.value(at:time+(following.time-time)*0.25)
+                result["window_start"] = key.curveWindow?.x ?? 0.0
+                result["window_end"] = key.curveWindow?.y ?? 1.0
+            }
             return result
         }
     }
@@ -862,7 +869,7 @@ enum AnimationAgent {
         private enum RigStepExpectation {
             case visibility(Bool), drawing(UUID), noKey, follows
             case pointOffset(Vec2), pointKey(Vec2), pointDelete(remaining:Int), pointFollows
-            case scalarKey(Double), scalarFollows
+            case scalarKey(Double,Easing), scalarFollows
             func matches(_ output:Object) -> Bool {
                 switch self {
                 case .visibility(let state):
@@ -884,9 +891,10 @@ enum AnimationAgent {
                 case .pointFollows:
                     return output["has_offset"] as? Bool == false && output["key_count"] as? Int == 0 &&
                         Self.pointSample(output,Vec2(0,0))
-                case .scalarKey(let value):
+                case .scalarKey(let value,let outgoing):
                     return output["private_track"] as? Bool == true && output["authored_track_matches"] as? Bool == true &&
                         output["has_key"] as? Bool == true && output["key_value"] as? Double == value &&
+                        output["outgoing"] as? String == outgoing.rawValue &&
                         output["instance_sample"] as? Double == value
                 case .scalarFollows:
                     guard let source = output["source_sample"] as? Double else { return false }
@@ -1027,7 +1035,8 @@ enum AnimationAgent {
                 checkedAfterEdit = unreadFaceKeys.isEmpty && unreadRigSteps.isEmpty &&
                     (checkedAfterEdit || (verifiesMatteDial(call,output:output) &&
                         verifiesLatestPupil(call,output:output) && verifiesLatestPlaneOrder(call,output:output) &&
-                        verifiesLatestPupilGrowth(call,output:output) && verifiesLatestShutter(call,output:output)))
+                        verifiesLatestPupilGrowth(call,output:output) &&
+                        verifiesLatestPupilRoute(call,output:output) && verifiesLatestShutter(call,output:output)))
             }
             return output
         }
@@ -1122,6 +1131,71 @@ enum AnimationAgent {
             offered.insert("pupil-growth-read:\(page)")
             return offered.contains("pupil-growth-read:1") &&
                 (args.mattes.count <= 4 || offered.contains("pupil-growth-read:2"))
+        }
+
+        private func isPupilRoute(_ a:ActionSpec) -> Bool {
+            a.preset == StudioEditorial.maskMembers.rawValue && ["expand","unexpand"].contains(a.shape)
+        }
+
+        private var latestPupilRoute:ActionSpec? {
+            guard CompositeMaskGraph.usesSampledPupil(original), let a = plan.actions.last,
+                  isPupilRoute(a) else { return nil }
+            return a
+        }
+
+        /// Validate the write scope by comparing whole authored documents.
+        /// A receipt addresses the actual derived recipient row, not the
+        /// folder or the hidden ink layer. Multiple affected recipients can
+        /// be edited natively but this bounded Agent route does not guess.
+        private func pupilRouteWitness(_ a:ActionSpec,in result:Project) -> (Layer,Int,MaskStencil)? {
+            guard AnimationAgent.safeLabel(a.target,keys:keys) != nil,
+                  AnimationAgent.safeLabel(a.switchTo,keys:keys) != nil,
+                  let owner = StudioActions.exactLayer(a.target,in:original), let i = original.layerIndex(owner.id),
+                  let child = StudioActions.exactLayer(a.switchTo,in:original), child.parentID == owner.id,
+                  var policy = owner.memberMask,
+                  let rule = policy.rules.firstIndex(where:{ $0.child == child.id }),
+                  policy.rules[rule].role != .skip, !policy.rules[rule].role.silhouettes,
+                  (policy.rules[rule].expandPixel == true) != (a.shape == "expand")
+            else { return nil }
+            var expected = original
+            policy.rules[rule].expandPixel = a.shape == "expand" ? true : nil
+            expected.layers[i].memberMask = policy
+            guard expected == result,
+                  let before = try? MemberMask.resolve(original.sortedLayers),
+                  let after = try? MemberMask.resolve(result.sortedLayers),
+                  after.count == before.count
+            else { return nil }
+            let changed = zip(before,after).filter { $0.0.maskStencils != $0.1.maskStencils }
+            guard changed.count == 1, let (old,row) = changed.first,
+                  row.id == old.id, row.parentID == owner.id,
+                  AnimationAgent.safeLabel(row.name,keys:keys) != nil,
+                  StudioActions.exactLayer(row.name,in:result)?.id == row.id,
+                  row.maskStencils.count == old.maskStencils.count
+            else { return nil }
+            let hits = row.maskStencils.indices.filter { row.maskStencils[$0] != old.maskStencils[$0] }
+            guard hits.count == 1, let slot = hits.first else { return nil }
+            var edge = old.maskStencils[slot]
+            edge.expandPixel = policy.rules[rule].expandPixel
+            guard edge.source == child.id, edge == row.maskStencils[slot] else { return nil }
+            return (row,slot,edge)
+        }
+
+        private func verifiesLatestPupilRoute(_ call:StudioToolCall,output:Object) -> Bool {
+            guard let action = latestPupilRoute else { return true }
+            guard call.name == "inspect_mask_stack", let (receiver,slot,edge) = pupilRouteWitness(action,in:draft),
+                  output["time"] as? Double == at, output["page"] as? Int == slot/4+1,
+                  output["layer"] as? String == receiver.id.uuidString,
+                  output["inherited_or_routed"] as? Bool == true,
+                  output["per_pupil_projection"] as? Bool == true,
+                  let items = output["items"] as? [Object],
+                  let row = items.first(where:{ $0["index"] as? Int == slot }) else { return false }
+            return row["source_id"] as? String == edge.source.uuidString &&
+                row["operation"] as? String == edge.operation.rawValue &&
+                row["opacity"] as? Double == edge.opacity && row["inverted"] as? Bool == edge.inverted &&
+                row["exclude_strokes"] as? Bool == (edge.excludeStrokes == true) &&
+                row["expand_pixel"] as? Bool == (edge.expandPixel == true) &&
+                row["composited"] as? Bool == (edge.composited == true) &&
+                row["begins_product"] as? Bool == edge.beginsProduct
         }
 
         private var latestPupilOrder:ActionSpec? {
@@ -2160,7 +2234,7 @@ enum AnimationAgent {
                   report.items.count < AnimationAgent.maximumEdits,
                   plan.actions.isEmpty || checkedAfterEdit ||
                     (plan.actions.last?.preset != "shutter_set" && literalShutterRequest == nil && latestPupilOrder == nil &&
-                     latestPupilGrowth == nil &&
+                     latestPupilGrowth == nil && latestPupilRoute == nil &&
                      !(plan.actions.last?.preset == "depth_lens" && plan.actions.last?.shape == "pupil")),
                   Set(call.arguments.keys) == Set(["action_json"]),
                   let raw = call.arguments["action_json"] as? String, raw.utf8.count <= 1800,
@@ -2209,6 +2283,12 @@ enum AnimationAgent {
                       exact.actions == parsed.actions, isPupilGrowth(parsed.actions[0]),
                       let flags = StudioDynamics.Arguments(.mask,parsed.actions[0])?.mattes,
                       flags.contains(where:{ $0.composited }), flags.contains(where:{ $0.expandPixel })
+                else { return nil }
+                checked = parsed
+            } else if CompositeMaskGraph.usesSampledPupil(original),
+                isPupilRoute(parsed.actions[0]) || StudioPhrases.plan(goal)?.actions.contains(where:isPupilRoute) == true {
+                guard plan.actions.isEmpty, let exact = StudioPhrases.plan(goal), !exact.clearFirst,
+                      exact.actions == parsed.actions, isPupilRoute(parsed.actions[0])
                 else { return nil }
                 checked = parsed
             } else if CompositeMaskGraph.usesSampledPupil(original),
@@ -2291,6 +2371,14 @@ enum AnimationAgent {
                 keyReceipt = ["kind":"layer","target":address,"channel":channel.rawValue,"time":time,"page":1]
             }
             let action = requested.actions[0]
+            var routeVerification:Object?
+            if CompositeMaskGraph.usesSampledPupil(original), isPupilRoute(action) {
+                guard let (receiver,slot,_) = pupilRouteWitness(action,in:result) else {
+                    rejectedID = id
+                    return error("Projected member-mask toggle needs exactly one inspectable direct receiver. Use the native member-mask panel for a broader edit.")
+                }
+                routeVerification = ["target":receiver.name,"time":at,"page":slot/4+1]
+            }
             if id == "shutter_set", action.shape == "layer" {
                 guard AnimationAgent.safeLabel(action.target,keys:keys) != nil,
                       let layer = StudioActions.exactLayer(action.target,in:result),
@@ -2317,10 +2405,13 @@ enum AnimationAgent {
                           return min(count-1,max(0,near))
                       }()
                 else { rejectedID = id; return error("The native scalar edit did not identify one reviewed original and frame.") }
-                let expected:RigStepExpectation = keying ? .scalarKey(action.value) : .scalarFollows
+                let time = result.frameClock.seconds(frame)
+                let before = RigScalarBinding(wrapper:action.target,source:action.switchTo,axis:axis,in:draft,keys:keys)
+                let outgoing = Easing(rawValue:action.hint) ?? before?.local?.key(at:time)?.easing ?? .linear
+                let expected:RigStepExpectation = keying ? .scalarKey(action.value,outgoing) : .scalarFollows
                 guard binding.authoredMatches,
                       keying ? binding.local?.keys.contains(where:{
-                          $0.time == result.frameClock.seconds(frame) && $0.value == action.value
+                          $0.time == time && $0.value == action.value && $0.easing == outgoing
                       }) == true : binding.local == nil
                 else { rejectedID = id; return error("The native result does not contain the exact private scalar change.") }
                 unreadRigSteps[.init(instance:binding.instance,source:binding.original,address:.scalar(axis,frame))] = expected
@@ -2405,6 +2496,7 @@ enum AnimationAgent {
             if !stepVerification.isEmpty { receipt["verify_with_inspect_rig_step"] = stepVerification }
             if !pointVerification.isEmpty { receipt["verify_with_inspect_rig_point"] = pointVerification }
             if !scalarVerification.isEmpty { receipt["verify_with_inspect_rig_channel"] = scalarVerification }
+            if let routeVerification { receipt["verify_with_inspect_mask_stack"] = routeVerification }
             if latestPupilGrowth != nil {
                 receipt["verify_with_inspect_mask_stack"] = ["target":action.target,"time":at,"page":1] as Object
                 if let args = StudioDynamics.Arguments(.mask,action), args.mattes.count > 4 {

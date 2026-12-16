@@ -47,6 +47,7 @@ func sharedCourseWidthChecks(_ root:URL) throws {
     try isolatedMohoStrokeChecks(source:src,project:p,styleID:styleID)
     try localSolidMohoFillChecks(source:src,cans:root.appendingPathComponent("Cans.moho"))
     try unstyledMohoPenChecks(root.appendingPathComponent("Cans.moho"))
+    try combinedMohoPenChecks(src)
     near(originalWidth,0.004167*1080)
     let wanted = p.layers.flatMap { layer in
         (layer.art?.shapes ?? []).enumerated().compactMap { i,s in
@@ -796,4 +797,130 @@ func unstyledMohoPenChecks(_ source:URL) throws {
         catch MohoOverlay.Failure.dependency {}
     }
     print("PASS Cans independent pen: 2/2/4 colour/width/both, 1-field re-edit, wrong original and 9 unsafe variants refused")
+}
+
+func combinedMohoPenChecks(_ source:URL) throws {
+    func matchesArt(_ a:Project,_ b:Project) -> Bool {
+        guard a.layers.count == b.layers.count else { return false }
+        for i in a.layers.indices where a.layers[i].art != b.layers[i].art { return false }
+        return true
+    }
+    let rawSource = try MohoExchange.readSource(source)
+    let p = try MohoExchange.load(source).project
+    let i = p.layers.firstIndex(where:{ $0.name == "nose" })!
+    let id = p.layers[i].id, a = p.layers[i].art!.shapes[0], owner = a.styleLinks!.width!
+    let color = "#FF000080", width = 13.5
+    check(a.ink?.stops.count == 3 && StyleBook.counts(in:p)[owner] == 48)
+    var edit = p
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:color,strokeWidth:width,in:&edit)
+    let target = edit.layers[i].art!.shapes[0]
+    check(target.styleLinks?.width == nil && edit.sharedStyles == p.sharedStyles &&
+          target.commands == a.commands && target.fillHex == a.fillHex && target.ink?.stops.count == 3 &&
+          StyleBook.counts(in:edit)[owner] == 47)
+    for (old,new) in zip(a.ink!.stops,target.ink!.stops) {
+        check(old.command == new.command && old.time == new.time && new.hex == color)
+        near(old.width/a.strokeWidth,new.width/target.strokeWidth)
+    }
+    var unselected = edit
+    unselected.layers[i] = p.layers[i]; check(unselected == p)
+    let copy = work.appendingPathComponent("Private-Moho-CombinedPen.moho")
+    let result = try MohoOverlay.preview(edit,original:source)
+    check(result.receipt.changedValues == 5)
+    try result.output.bytes.write(to:copy)
+    try JSONEncoder().encode(result.receipt).write(to:copy.deletingPathExtension().appendingPathExtension("json"))
+    let reread = try MohoExchange.load(copy).project
+    check(reread.sharedStyles == p.sharedStyles && matchesArt(reread,edit))
+    if ProcessInfo.processInfo.environment["MOHO_PIXELS"] == "1" {
+        try saveHTML(p,"Private-Moho-CombinedPenSource")
+        try saveHTML(edit,"Private-Moho-CombinedPenTarget")
+        try saveHTML(reread,"Private-Moho-CombinedPenReadback")
+    }
+
+    for widthFirst in [false,true] {
+        var q = p
+        if widthFirst {
+            try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,in:&q)
+            try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:color,strokeWidth:nil,preservingPressureRatio:true,in:&q)
+        } else {
+            try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:color,strokeWidth:nil,in:&q)
+            try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:nil,strokeWidth:width,in:&q)
+        }
+        check(q == edit,"order-independent reviewed pressure edits")
+        let out = try MohoOverlay.preview(q,original:source)
+        let outJSON = try MohoExchange.prepared(out.output.bytes).0
+        let expectedJSON = try MohoExchange.prepared(result.output.bytes).0
+        check(outJSON == expectedJSON,"order-independent raw source copy")
+    }
+
+    // Re-open the desktop-readable copy, then make a narrower and more
+    // opaque pen from its still-editable original pressure points.
+    var q = reread
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:"#FF0000E0",strokeWidth:3.375,
+                                preservingPressureRatio:true,in:&q)
+    let repeated = try MohoOverlay.preview(q,original:copy)
+    check(repeated.receipt.changedValues == 2 && matchesArt(repeated.output.preview.project,q))
+    try repeated.output.bytes.write(to:work.appendingPathComponent("Private-Moho-CombinedPen-Reedit.moho"))
+
+    // An independent contour shares the same library width, not the same
+    // pressure sequence or fill. Do not repaint another use of the width.
+    var multiple = edit
+    let hand = p.layers.first(where:{ $0.name == "hand 2" })!, handSource = hand.art!.shapes[5]
+    check(handSource.styleLinks?.width == owner && handSource.ink?.stops.isEmpty == false)
+    try VectorOutlineEdit.apply(layer:hand.id,shape:5,colorHex:"#0000FF",strokeWidth:6.75,in:&multiple)
+    try VectorSolidFillEdit.apply(layer:id,shape:0,colorHex:"#A56900",in:&multiple)
+    let mixed = try MohoOverlay.preview(multiple,original:source)
+    check(mixed.receipt.changedValues == 11 && matchesArt(mixed.output.preview.project,multiple))
+    check(multiple.layer(hand.id)?.art?.shapes[6] == hand.art?.shapes[6])
+    try mixed.output.bytes.write(to:work.appendingPathComponent("Private-Moho-CombinedPen-HandFill.moho"))
+    let sourceAgain = try MohoExchange.readSource(source)
+    check(sourceAgain == rawSource)
+    rejected { _ = try MohoOverlay.preview(reread,original:source) }
+
+    // Ordinary edits may deliberately author individual colors or absolute
+    // ink widths. Do not pretend those are a uniform source pen.
+    var wrong = edit
+    wrong.layers[i].art!.shapes[0].ink!.stops[0].hex = "#112233"
+    rejected { _ = try MohoOverlay.preview(wrong,original:source) }
+    wrong = edit
+    wrong.layers[i].art!.shapes[0].ink!.stops[0].width += 0.5
+    rejected { _ = try MohoOverlay.preview(wrong,original:source) }
+    var absolute = reread
+    try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:"#FF0000E0",strokeWidth:3.375,in:&absolute)
+    rejected { _ = try MohoOverlay.preview(absolute,original:copy) }
+
+    // Real source with adversarial schema/data mutations, not merely a
+    // local String substitution. None may produce a desktop archive.
+    typealias Row = MohoExchange.Object
+    for variant in 0...5 {
+        var doc = try MohoExchange.prepared(rawSource).1
+        var root = doc["layers"] as! [Row], rig = root[0]["layers"] as! [Row],
+            head = rig[6]["layers"] as! [Row], mesh = head[2]["mesh"] as! Row,
+            shapes = mesh["shapes"] as! [Row], points = mesh["points"] as! [Row]
+        var style = shapes[0]["style"] as! Row, line = style["line_color"] as! Row,
+            pressure = points[0]["width"] as! Row
+        switch variant {
+        case 0: points[0]["colored"] = true
+        case 1: pressure["future_interpolation"] = "unsupported"
+        case 2:
+            pressure["when"] = [0,5]
+            pressure["val"] = [0.9,0.9]
+            let config = pressure["interp"] as! [Row]
+            pressure["interp"] = config + config
+        case 3: line["future_effect"] = true
+        case 4: shapes[0]["inherited_style2_name"] = "unproved"
+        default:
+            var library = doc["styles"] as! [Row]
+            library[0]["define_line_col"] = true
+            doc["styles"] = library
+        }
+        style["line_color"] = line; shapes[0]["style"] = style; mesh["shapes"] = shapes
+        points[0]["width"] = pressure; mesh["points"] = points
+        head[2]["mesh"] = mesh; rig[6]["layers"] = head; root[0]["layers"] = rig; doc["layers"] = root
+        let unsafe = work.appendingPathComponent("Private-Moho-CombinedPen-Refused-\(variant).moho")
+        try MohoExchange.archive(JSONSerialization.data(withJSONObject:doc)).write(to:unsafe)
+        var bad = try MohoExchange.load(unsafe).project
+        try VectorOutlineEdit.apply(layer:id,shape:0,colorHex:color,strokeWidth:width,preservingPressureRatio:true,in:&bad)
+        rejected({ _ = try MohoOverlay.preview(bad,original:unsafe) })
+    }
+    print("PASS Kusi raw pressure pens: exact width + RGBA, order invariance, local re-edit, independent hand + fill and refusal tests")
 }

@@ -19,7 +19,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
         case .rate: return "Only on exact 设定帧率. Standalone, target timeline, hint exact rational e.g. 24/1 or 24000/1001, 30000/1001, 60000/1001. Integer rates 1..120 (e.g. 120/1). Change sampling only, preserve seconds. No master edit list."
         case .lip: return "target exact ordinary mouth switch. from zero-based first project frame, value frame COUNT 1..6000. shape variant with text exact child or index; silence (no text); pinyin or english with text 1..256 chars; levels with text one 0..3 digit per frame; shift with text signed integer offset inside range. Optional switchTo='0,1,2,3' closed/small/open/wide child indices for mouth mapping. No file, TTS or audio analysis. Only change the requested interval."
         case .gait: return "target profile root bone. switchTo six comma-separated exact bones: NearShin,FarShin,NearFoot,FarFoot,NearArm,FarArm (use -,- for each missing optional pair). from,to inclusive zero-based project frames. value integer steps 1..128 (4+ frames each); x signed horizontal distance px; y world ankle Y px; size lift px; moveY bounce px; moveX overlap -0.35..0.35 (negative flight); rotate arm swing 0..60 degrees (zero if absent). All required. FK profile only, never infer or redraw a side view. No conflicting keys."
-        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. For a local width, set hint=relative only when asked to preserve pressure ratios (width mode, 0.01..512 px). No topology or fill edits."
+        case .outline: return "target writable vector layer; from zero-based shape number. shape both|color|width. color #RRGGBB[AA] unless width. size width 0..512 px, required even for color (0 sentinel then keeps width). Zero only for ordinary strokes. Moho inherited width preserves ratios. Color-only on it preserves width and existing point pressures. If asked to preserve pressure on a local pen, set hint=relative in width or both mode (0.01..512 px) or color mode (size 0). On a uniform imported Moho pen the local swatch also reaches its pressure knots. No topology/fill edits."
         case .shapeFill: return "target one exact writable vector layer, from one zero-based shape index, color nontransparent #RRGGBB[AA]. Change ONLY its existing closed solid fill. No gradient, bucket region, liquid or point colors. Preserve stroke, shared width, opacity, paths and keys. Inspect the selected local seed with inspect_bucket."
         }
     }
@@ -103,7 +103,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
             guard StudioSuite.integer(a.from,0...65535), ["both","color","width"].contains(a.shape),
                   (0...512).contains(a.size), a.shape != "color" || a.size == 0,
                   a.shape == "width" ? a.color.isEmpty : StudioSuite.color(a.color,alpha:true) else { return false }
-            guard a.hint.isEmpty || (a.hint == "relative" && a.shape == "width" && a.size >= 0.01) else { return false }
+            guard a.hint.isEmpty || (a.hint == "relative" && (a.shape == "color" || a.size >= 0.01)) else { return false }
             c.from = a.from; c.size = a.size; c.shape = a.shape; c.color = a.color; c.hint = a.hint
         case .shapeFill:
             guard StudioSuite.integer(a.from,0...65535), VectorSolidFillEdit.color(a.color) != nil else { return false }
@@ -155,6 +155,7 @@ enum StudioPerformance: String, CaseIterable, StudioOperation {
                     (width.map { "\($0) px" } ?? "保留") + " · 不改填色或控制点"
                     + (localMohoWidth ? " · 只覆盖此形状的共享线宽，保留压力比例"
                        : hasMohoWidth && a.shape == "color" ? " · 继承线宽和压力宽度不变"
+                       : a.hint == "relative" && a.shape == "color" ? " · 原有压力宽度不变"
                        : a.hint == "relative" ? " · 原有压力节点按比例缩放" : "")
             case .shapeFill:
                 guard let layer = StudioActions.exactLayer(a.target,in:draft) else { return (t,bad) }
@@ -186,6 +187,7 @@ extension StudioPerformance {
     没有脚或手臂时分别写「脚 -,-」「臂 -,-」，无臂时摆臂0。侧视原画需自行准备。
     调整轮廓 墨迹 形状0 描边#2271AC 宽2；调整轮廓 墨迹 形状1 描边保留 宽3
     调整轮廓 nose 形状0 描边保留 宽3.375 保持压力比例
+    调整轮廓 nose 形状0 描边#FF000080 宽6.75 保持压力比例
     调整填色 nose 形状0 #A56900
     """
     static func matchesVocabulary(_ s:String) -> Bool {

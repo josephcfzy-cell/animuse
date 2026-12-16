@@ -496,6 +496,7 @@ private struct LiveRigTracksSheet: View {
     struct Source: Identifiable { let id:UUID; let name:String }
     @State private var source:UUID?
     @State private var channel:Axis
+    @State private var outgoing:Easing?
     @State private var frame = ""
     @State private var value = ""
     @State private var problem = ""
@@ -553,6 +554,14 @@ private struct LiveRigTracksSheet: View {
                     LabeledContent("数值") {
                         TextField("数值",text:$value).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
                     }
+                    Picker("出段插值",selection:$outgoing) {
+                        Text("保留原曲线 · 新键线性").tag(Optional<Easing>.none)
+                        ForEach(LinkedScene.rigInterpolations,id:\.self) { e in
+                            Text(LinkedScene.rigInterpolationTitle(e)).tag(Optional(e))
+                        }
+                    }
+                    .accessibilityIdentifier("references.liveRig.outgoing")
+                    Text("只影响本键到下一键，末键的设置留给下次接续。").font(.footnote)
                     Button("使用播放头帧") {
                         frame = String(min(maxFrame,max(0,nearestFrame(vm.currentTime))))
                         readValue()
@@ -561,7 +570,7 @@ private struct LiveRigTracksSheet: View {
                         guard let index = Int(frame.trimmingCharacters(in:.whitespacesAndNewlines)),
                               let amount = Double(value.replacingOccurrences(of:",",with:"."))
                         else { problem = "请输入整数帧号和有效数值。"; return }
-                        if apply(.key(frame:index,value:amount)) { vm.scrub(to:vm.project.frameClock.seconds(index)) }
+                        if apply(.key(frame:index,value:amount,outgoing:outgoing)) { vm.scrub(to:vm.project.frameClock.seconds(index)) }
                     }
                     .accessibilityIdentifier(layerTracks ? "references.liveRig.layerTrackKey" : "references.liveRig.trackKey")
                     .disabled(source == nil)
@@ -572,14 +581,14 @@ private struct LiveRigTracksSheet: View {
                         "这条局部曲线只替代实例所选图层属性与同属性的来源动作。其余属性、换画、显隐和素材继续跟随。首次在非零帧打键会以来源第零帧的值为起点。" :
                         "局部曲线只替代本实例所选骨骼轴的动画与来源动作；其他轴和画稿继续跟随。首次在非零帧打键会以来源第零帧的姿势为起点。IK、智能骨骼和约束仍参与解算。")
                 }
-                Section(local == nil ? "跟随来源" : "本地覆盖 · 线性关键帧") {
+                Section(local == nil ? "跟随来源" : "本地覆盖 · 关键帧与出段") {
                     if let local {
                         ForEach(local.keys) { key in
                             HStack {
                                 Button {
-                                    frame = String(nearestFrame(key.time)); value = String(key.value)
+                                    frame = String(nearestFrame(key.time)); value = String(key.value); outgoing = nil
                                 } label: {
-                                    Text("第 \(nearestFrame(key.time)) 帧 · \(key.value.formatted())")
+                                    Text("第 \(nearestFrame(key.time)) 帧 · \(key.value.formatted()) · \(LinkedScene.rigInterpolationTitle(key.easing))")
                                 }
                                 .buttonStyle(.borderless)
                                 Spacer()
@@ -619,6 +628,7 @@ private struct LiveRigTracksSheet: View {
 
     private func readValue() {
         guard let source else { return }
+        outgoing = nil
         let t = vm.project.frameClock.seconds(Int(frame) ?? 0)
         let evaluated = vm.project.evaluatingActions(at:t)
         switch channel {

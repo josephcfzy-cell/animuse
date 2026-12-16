@@ -465,7 +465,135 @@ extension StudioChatTests {
 
     /// Same-value, authored keys on another axis/frame/replica/source are
     /// genuine reads, not proof of the requesting instance's scalar edit.
+    /// The target and sibling share the original, not each other's timing.
+    /// Independent closed form oracle, unrounded 60000/1001 clock.
+    @MainActor static func privateRigCurveChat() async throws {
+        let begin = total, before = failures.count
+        var p = Project(name:"单独给分身加节奏")
+        p.duration = 2
+        try p.setFrameRate(numerator:60_000,denominator:1001)
+        let arm = Bone(name:"手腕",head:Vec2(0,0),length:30)
+        var root = Layer(name:"舞者",kind:.group)
+        let patch = Layer(name:"袖口",kind:.vector,parentID:root.id,
+                          art:.init(shapes:[.init(fillHex:"#CC0055",commands:Shapes.rect(Rect(minX:0,minY:0,maxX:20,maxY:10)))]),
+                          boundBoneIDs:[arm.id])
+        root.childIDs = [patch.id]
+        p.layers = [root,patch]; p.bones = [arm]
+        let wrapper = try p.makeRigReference(to:root.id)
+        let other = try p.makeRigReference(to:root.id)
+        p.layers[p.layerIndex(wrapper)!].name = "领舞"
+        p.layers[p.layerIndex(other)!].name = "群舞"
+        let link = p.liveRigReferences[0], neighbor = p.liveRigReferences[1]
+        let wrist = link.bones[arm.id]!, art = link.layers[patch.id]!
+        let clock = p.frameClock
+        try p.editRigReferenceChannel(wrapper,sourceBone:arm.id,channel:.x,edit:.key(frame:48,value:80))
+        try p.editRigReferenceLayerChannel(wrapper,sourceLayer:patch.id,channel:.x,edit:.key(frame:48,value:80))
+        let vm = AppModel()
+        vm.project = p
+        vm.plannerKind = .cloud; vm.cloudModel = "rig-fixture"; vm.cloudAPIKey = "rig-fixture-token"
+        vm.animationAgentTestTransport = LiveRigCreationTransport.self
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [LiveRigCreationTransport.self]
+        let session = URLSession(configuration:settings)
+        defer { session.invalidateAndCancel() }
+        func configure(_ provider:CloudProvider,responses:Bool = false) {
+            vm.cloudProvider = provider
+            vm.cloudBaseURL = "https://example.invalid/v1" + (responses ? "/responses" : "")
+            vm.taskTestPlanner = CloudPlanner(baseURL:vm.cloudBaseURL,apiKey:vm.cloudAPIKey,
+                                              model:vm.cloudModel,provider:provider,session:session)
+        }
+        configure(.openAI)
+        let literal = "角色引用骨骼键 《领舞》 原骨《手腕》 第0帧 横移 0 出段 "
+        let layer = "角色引用图层键 《领舞》 原层《袖口》 第0帧 横移 0 出段 "
+        let curves:[(String,Easing,Double)] = [
+            ("线性",.linear,20),("缓入",.easeIn,1.25),("缓出",.easeOut,46.25),
+            ("缓入缓出",.easeInOut,5),("平滑",.segmentSmooth,8.28125),("保持",.segmentStep,0)]
+        LiveRigCreationTransport.packets = []
+        let quarter = clock.seconds(12)
+        for (name,e,expected) in curves {
+            var preview = p
+            try preview.editRigReferenceChannel(wrapper,sourceBone:arm.id,channel:.x,edit:.key(frame:0,value:0,outgoing:e))
+            check(abs(preview.bone(wrist)!.anim.x.value(at:quarter)-expected) < 1e-7,"native private "+name)
+            let request = StudioWorkspace.literalRigPlan(literal+name)?.actions.first
+            check(request?.hint == e.rawValue,"exact private timing phrase "+name)
+            if e == .linear { continue }
+            await vm.sendChat(literal + name)
+            guard let proposal = vm.pendingStudioReview else { check(false,"private easing missing "+name);return }
+            check(proposal.proposed == preview && vm.project == p && !vm.history.canUndo && LiveRigCreationTransport.packets.isEmpty,
+                  "native and Chinese exact local review "+name)
+            vm.finishStudioReview(proposal,apply:false)
+        }
+        for word in ["抖动","线性 删键","缓出 旋转","弹性"] {
+            await vm.sendChat(layer+word)
+            check(vm.pendingStudioReview == nil && vm.project == p && LiveRigCreationTransport.packets.isEmpty,
+                  "unsupported timing fails closed "+word)
+        }
+        var invalid = p
+        do {
+            try invalid.editRigReferenceLayerChannel(wrapper,sourceLayer:patch.id,channel:.x,
+                                                     edit:.key(frame:0,value:0,outgoing:.easeOutElastic))
+            check(false,"unbounded private curve accepted")
+        } catch { check(invalid == p,"unbounded private curve rejected atomically") }
+        for i in 0..<3 {
+            let isBone = i == 0
+            let tool = isBone ? "link_rig_bone_key" : "link_rig_layer_key"
+            let (label,e,expected) = curves[[4,5,2][i]]
+            let goal = (isBone ? literal : layer)+label
+            configure(i == 1 ? .anthropic : .openAI,responses:i == 2)
+            let fields:[String:Any] = ["preset":tool,"target":"领舞","switchTo":isBone ? "手腕":"袖口",
+                                       "shape":"x","from":0,"value":0,"hint":e.rawValue]
+            LiveRigCreationTransport.packets = []
+            LiveRigCreationTransport.agentSteps = try LiveRigCreationTransport.agentScript(tool,fields)
+            await vm.sendChat("Agent："+goal)
+            guard let proposal = vm.pendingStudioReview else {
+                check(false,"easing Agent missing "+(vm.chatMessages.last?.text ?? ""));return
+            }
+            let results = try LiveRigCreationTransport.lastResults()
+            let witness = results.last
+            check(witness?["outgoing"] as? String == e.rawValue &&
+                  abs((witness?["quarter_sample"] as? Double ?? -1)-expected) < 1e-7 &&
+                  witness?["next_key_time"] as? Double == clock.seconds(48) && vm.project == p,
+                  "real Agent verifies curve, not just endpoint "+label)
+            vm.finishStudioReview(proposal,apply:true)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("rig-curve-"+UUID().uuidString+".animuse-pack")
+            defer { try? FileManager.default.removeItem(at:file) }
+            try ProjectPack.save(vm.project,audioURL:nil,to:file)
+            let reopened = try ProjectPack.load(Data(contentsOf:file)).0
+            check(reopened == proposal.proposed && reopened.bone(arm.id) == p.bone(arm.id) &&
+                  reopened.layer(patch.id) == p.layer(patch.id) &&
+                  reopened.layer(neighbor.layers[patch.id]!) == p.layer(neighbor.layers[patch.id]!) &&
+                  reopened.bone(neighbor.bones[arm.id]!) == p.bone(neighbor.bones[arm.id]!),
+                  "only the selected instance changed "+label)
+            let curve = isBone ? reopened.bone(wrist)!.anim.x : reopened.layer(art)!.anim.x
+            for tick in 0...192 {
+                let t = Double(tick)/192
+                let u = i == 0 ? t*t*t*(10-15*t+6*t*t) : i == 1 ? (tick == 192 ? 1.0 : 0) : 1-pow(1-t,3)
+                let instant = t*clock.seconds(48)
+                check(abs(curve.value(at:instant)-80*u) < 1e-6,"private quarter-frame curve "+label)
+            }
+            var edited = reopened
+            if isBone {
+                try edited.editRigReferenceChannel(wrapper,sourceBone:arm.id,channel:.x,edit:.key(frame:0,value:4))
+                check(edited.bone(wrist)!.anim.x.keys.first?.easing == e,"value-only edit retains private curve")
+            }
+            if i != 1 {
+                var ripple = reopened
+                _ = try TimelineRipple.apply(atFrame:12,frames:6,in:&ripple)
+                let shifted = isBone ? ripple.bone(wrist)!.anim.x : ripple.layer(art)!.anim.x
+                for f in 0...54 {
+                    let old = f < 12 ? f : max(12,f-6)
+                    check(abs(shifted.value(at:clock.seconds(f))-curve.value(at:clock.seconds(old))) < 1e-6,
+                          "nonlinear private seam stays on original phase")
+                }
+            }
+            vm.undo()
+            check(vm.project == p && !vm.history.canUndo,"one private timing undo")
+        }
+        if failures.count == before { print("PASS private rig timing: \(total-begin) checks, 579 quarter-frame samples and 110 retained seam samples, all three mocked Agent wires.") }
+    }
+
     @MainActor static func liveRigScalarAgentChat() async throws {
+        try await privateRigCurveChat()
         typealias Fields = [String:Any]
         typealias Step = (String,Fields)
         let start = total, failed = failures.count

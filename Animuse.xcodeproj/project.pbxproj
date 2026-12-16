@@ -345,6 +345,46 @@
 			isa = PBXBuildFile;
 			fileRef = BDE58EE81031887BD782954C;
 		};
+		B4BDA9EDB1BDDD1D8A6D9D86 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilmActionMatch.swift";
+			sourceTree = "<group>";
+		};
+		37156832FD05D26D07607F2B = {
+			isa = PBXBuildFile;
+			fileRef = B4BDA9EDB1BDDD1D8A6D9D86;
+		};
+		B73AE2303560A4FBBCB92FCB = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilmDialogueMix.swift";
+			sourceTree = "<group>";
+		};
+		CD636970374E7BF97ACDE086 = {
+			isa = PBXBuildFile;
+			fileRef = B73AE2303560A4FBBCB92FCB;
+		};
+		30D196F783FA4B119F2C5480 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilmDialogueOverlap.swift";
+			sourceTree = "<group>";
+		};
+		07F75887E980934816E64C5C = {
+			isa = PBXBuildFile;
+			fileRef = 30D196F783FA4B119F2C5480;
+		};
+		6EA4F77C8E0F009EA877CEDA = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "FilmSceneContinuity.swift";
+			sourceTree = "<group>";
+		};
+		3F380CB273D79C9579288B09 = {
+			isa = PBXBuildFile;
+			fileRef = 6EA4F77C8E0F009EA877CEDA;
+		};
 		26805C006391ECC061ABBD05 = {
 			isa = PBXFileReference;
 			lastKnownFileType = "sourcecode.swift";
@@ -2132,6 +2172,10 @@
 				D622CC5F1FEFC1B1FF819487,
 				205EED33896015FDDE56D0E2,
 				26B9EC1AF806C4190DD6BD15,
+				B4BDA9EDB1BDDD1D8A6D9D86,
+				B73AE2303560A4FBBCB92FCB,
+				30D196F783FA4B119F2C5480,
+				6EA4F77C8E0F009EA877CEDA,
 				26805C006391ECC061ABBD05,
 				B5F076BE40BD862BBC827A97,
 				00590E5D94E197833F93027B,
@@ -6055,6 +6099,10 @@
 				D93F5B8B6939C2C686F4A236,
 				C5242C96715CEB83177F05F1,
 				26BEAE98D83902B890832B87,
+				37156832FD05D26D07607F2B,
+				CD636970374E7BF97ACDE086,
+				07F75887E980934816E64C5C,
+				3F380CB273D79C9579288B09,
 				FE85A0040570C1273EE01FFD,
 				EEB07C82519264DB8FD4D7A7,
 				6A6FAE8298BE5028CF878AFB,

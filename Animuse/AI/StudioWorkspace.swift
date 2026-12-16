@@ -61,6 +61,10 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         return rigPoint(a.to,a.value,role:role)
     }
 
+    // ActionSpec.ease has a historical easeInOut default. A separate,
+    // explicit hint distinguishes an omitted curve from authored easing.
+    static let rigCurveContract = " Optional hint=linear|easeIn|easeOut|easeInOut|segmentSmooth|segmentStep for explicit outgoing curve only. Omit to keep an existing curve (linear on new keys)."
+
     static let rigPointContract = "target exact live instance; switchTo original vector layer, NOT its copy. to/value = zero-based original shape/path-command indices. Omit shape for 锚点; set shape=controlIn for 入柄 (quadratic control or cubic C2), controlOut for 出柄 (cubic C1). Review and inspect_rig_point at the returned address, role and frame."
 
     var hasRigStepFrame: Bool {
@@ -122,9 +126,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
         case .place: return "target existing linked wrapper by exact group name. from absolute seconds, x/y local pixel offsets ±16384, scaleX uniform scale 0.01..10, rotate ±3600 degrees, opacity 0..1. Host transform only. No source access."
         case .local: return "Explicit 引用组转本地 only. target exact existing linked wrapper name. Keep visible local snapshot, remove live association. No source access."
         case .rig: return "Explicit 新建实时角色引用 only. target is the exact unique top-level source name or UUID. Create one independently placed rig from a local group or a loaded single-rig reference wrapper. Follow its cached root only, never fetch a file. Optional text is the exact requested new wrapper name. Leave shape empty if no position is requested. shape=place requires from (absolute seconds), x and y (local offsets), scaleX (uniform scale), rotate (degrees), opacity. Exact request only, no invented settings, no file access or export."
-        case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review."
+        case .rigBoneKey: return "Explicit 角色引用骨骼键 only. target is an exact unique live instance wrapper name or group UUID; switchTo is the exact original bone name or UUID inside that instance's source. shape is rotation|x|y|scaleX|scaleY, from is a zero-based absolute frame, value is a requested track value (rotation ±180°, x/y ±800px, scale 0.1…3). Override exactly one private channel; do not move the original, other instances, or change IK/Smart controls. Always requires review." + Self.rigCurveContract
         case .rigBoneFollow: return "Explicit 角色引用骨骼恢复跟随 only. target is an exact unique live instance wrapper or group UUID, switchTo the exact original bone name or UUID, shape rotation|x|y|scaleX|scaleY. Clear all private keys of this one existing override and restore source inheritance. No other channel changes. Always requires review."
-        case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review."
+        case .rigLayerKey: return "Explicit 角色引用图层键 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact original source layer name or UUID mapped into that instance, not the copied child ID or the wrapper. shape=x|y|rotation|scaleX|scaleY|opacity. from is a zero-based absolute frame. value is parent-space pixels ±16384, rotation ±3600 degrees, scale 0.01...10, opacity 0...1. Replace just one instance layer channel, never source, siblings, wrapper placement or visibility. Always requires review." + Self.rigCurveContract
         case .rigLayerFollow: return "Explicit 角色引用图层恢复跟随 only. target is the exact live instance wrapper name or group UUID; switchTo is the exact mapped original layer name or UUID. shape=x|y|rotation|scaleX|scaleY|opacity. Clear one existing private channel and restore its inherited animation. Never edit the original, other instances or other axes. Always requires review."
         case .rigVisibilityKey: return "Explicit 角色引用显隐键 only. target is the exact live instance wrapper name or group UUID; switchTo is its exact mapped original layer name or UUID, not the copy. from is a zero-based absolute frame; shape=show|hide. Step this instance's visibility only, not opacity, wrapper placement or the original. Always requires review."
         case .rigVisibilityFollow: return "Explicit 角色引用显隐恢复跟随 only. target is the exact live instance wrapper; switchTo its unique original layer. Names or UUIDs. Clear its existing private visibility keys and resume the source's visibility. Keep opacity, other tracks and instances. Always requires review."
@@ -245,6 +249,10 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                   a.opacity == -1 || (0...1).contains(a.opacity) else { return false }
             c.shape = a.shape; c.from = a.from; c.opacity = a.opacity
         case .rigBoneKey,.rigBoneFollow:
+            if self == .rigBoneKey && !a.hint.isEmpty {
+                guard let e = Easing(rawValue:a.hint), LinkedScene.rigInterpolations.contains(e) else { return false }
+                c.hint = a.hint
+            }
             guard StudioSuite.validName(a.switchTo), let channel = BoneProperty(rawValue:a.shape)
             else { return false }
             c.switchTo = a.switchTo; c.shape = channel.rawValue
@@ -254,6 +262,10 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                 c.from = a.from; c.value = a.value
             }
         case .rigLayerKey,.rigLayerFollow:
+            if self == .rigLayerKey && !a.hint.isEmpty {
+                guard let e = Easing(rawValue:a.hint), LinkedScene.rigInterpolations.contains(e) else { return false }
+                c.hint = a.hint
+            }
             guard StudioSuite.validName(a.switchTo), let channel = LayerProperty(rawValue:a.shape)
             else { return false }
             c.switchTo = a.switchTo; c.shape = channel.rawValue
@@ -405,8 +417,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                       let channel = BoneProperty(rawValue:a.shape) else { return (t,bad) }
                 let wrapper = p.layer(link.groupID)?.name ?? a.target
                 if self == .rigBoneKey, let frame = Int(exactly:a.from) {
-                    try draft.editRigReferenceChannel(link.groupID,sourceBone:bone,channel:channel,edit:.key(frame:frame,value:a.value))
+                    try draft.editRigReferenceChannel(link.groupID,sourceBone:bone,channel:channel,edit:.key(frame:frame,value:a.value,outgoing:Easing(rawValue:a.hint)))
                     result = "仅「\(wrapper)」的源骨「\(original.name)」 · \(channel.rawValue) · 第 \(frame) 帧 = \(a.value)；保留源骨、其它实例和通道"
+                    if let ease = Easing(rawValue:a.hint) { result += "；出段：" + LinkedScene.rigInterpolationTitle(ease) }
                 } else {
                     guard link.rigBoneChannelList.contains(where:{ $0.source == bone && $0.channel == channel })
                     else { return (t,bad) }
@@ -422,8 +435,9 @@ enum StudioWorkspace: String, CaseIterable, StudioOperation {
                 if self == .rigLayerKey {
                     guard let frame = Int(exactly:a.from) else { return (t,bad) }
                     try draft.editRigReferenceLayerChannel(link.groupID,sourceLayer:layerID,channel:channel,
-                                                           edit:.key(frame:frame,value:a.value))
+                                                           edit:.key(frame:frame,value:a.value,outgoing:Easing(rawValue:a.hint)))
                     result = "仅「\(wrapper)」的源层「\(original.name)」 · \(channel.title) · 第 \(frame) 帧 = \(a.value)；保留原件、其他实例和通道"
+                    if let ease = Easing(rawValue:a.hint) { result += "；出段：" + LinkedScene.rigInterpolationTitle(ease) }
                 } else {
                     guard link.rigLayerChannelList.contains(where:{ $0.source == layerID && $0.channel == channel })
                     else { return (t,bad) }

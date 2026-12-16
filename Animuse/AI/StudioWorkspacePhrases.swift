@@ -68,7 +68,8 @@ extension StudioWorkspace {
         }
     }
     static let rigStepHelp = "例如「角色引用显隐键 《分身》 原层《围巾》 第24帧 隐藏」或「角色引用换画键 《分身》 原层《嘴形》 第24帧 子稿《张嘴》」。发送「角色引用显隐恢复跟随」或「角色引用换画恢复跟随」加实例和原层，可解除该条局部覆盖。「角色引用显隐删键」或「角色引用换画删键」加第几帧，仅移除该帧的私有键。帧号从 0 开始；子稿须是来源切换层的直接子稿。重名可用本机命令或指定工具填 UUID。"
-    static let rigLayerHelp = "例如「角色引用图层键 《分身》 原层《围巾》 第24帧 不透明度 0.5」或「角色引用图层恢复跟随 《分身》 原层《围巾》 不透明度」。支持横移、纵移、旋转、横向缩放、纵向缩放、不透明度。帧号从 0 开始，重名请填实例组和原层 UUID。"
+    static let rigCurveHelp = " 数值后可加「出段 平滑」；可选线性、缓入、缓出、缓入缓出、平滑、保持。仅影响该键到下一键。"
+    static let rigLayerHelp = "例如「角色引用图层键 《分身》 原层《围巾》 第24帧 不透明度 0.5」或「角色引用图层恢复跟随 《分身》 原层《围巾》 不透明度」。支持横移、纵移、旋转、横向缩放、纵向缩放、不透明度。帧号从 0 开始，重名请填实例组和原层 UUID。" + rigCurveHelp
 
     static func rigEditHelp(_ prompt:String, attempted:PlanSpec? = nil) -> String {
         let operations = attempted?.actions.compactMap { StudioWorkspace(rawValue:$0.preset) } ?? []
@@ -79,7 +80,7 @@ extension StudioWorkspace {
            operations.contains(.rigLayerKey) || operations.contains(.rigLayerFollow) { return rigLayerHelp }
         return rigBoneHelp
     }
-    static let rigBoneHelp = "例如「角色引用骨骼键 《分身》 原骨《前腿》 第24帧 旋转 30」或「角色引用骨骼恢复跟随 《分身》 原骨《前腿》 旋转」。通道可用旋转、横移、纵移、横向缩放、纵向缩放；时间是从 0 起的绝对帧。重名请填写 UUID。"
+    static let rigBoneHelp = "例如「角色引用骨骼键 《分身》 原骨《前腿》 第24帧 旋转 30」或「角色引用骨骼恢复跟随 《分身》 原骨《前腿》 旋转」。通道可用旋转、横移、纵移、横向缩放、纵向缩放；时间是从 0 起的绝对帧。重名请填写 UUID。" + rigCurveHelp
 
     /// These are in-document edits. A quoted name next to “引用” must not
     /// cause the app to request project-library access or forward the literal.
@@ -231,7 +232,13 @@ extension StudioPhrases {
             }
             let key:StudioWorkspace = layerOverride ? .rigLayerKey : .rigBoneKey
             let follow:StudioWorkspace = layerOverride ? .rigLayerFollow : .rigBoneFollow
-            if let m = match(key.title + wrapper + original + #"\s+第([0-9]{1,7})帧"# + axis + #"\s+"# + n,source) {
+            let curve = #"(?:\s+出段\s*(线性|缓入缓出|缓入|缓出|平滑|保持))?"#
+            if let m = match(key.title + wrapper + original + #"\s+第([0-9]{1,7})帧"# + axis + #"\s+"# + n + curve,source) {
+                if !m[6].isEmpty {
+                    guard let e = LinkedScene.rigInterpolations.first(where:{ LinkedScene.rigInterpolationTitle($0) == m[6] })
+                    else { return nil }
+                    a.hint = e.rawValue
+                }
                 a.preset = key.rawValue
                 a.target = m[1]; a.switchTo = m[2]; a.from = number(m[3])
                 a.shape = code(m[4]); a.value = number(m[5]); return a

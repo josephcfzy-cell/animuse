@@ -578,8 +578,11 @@ extension AppModel {
                   Set(assets.actorIDs).count == assets.actorIDs.count else {
                 throw DirectionFailure("请写一句不超过 4800 字节的故事，最多附三位不同的演员。")
             }
-            let voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
-            let brief = voicePlan.story
+            var voicePlan = try FilmAgentStory.VoicePlan.parse(raw)
+            let duck = FilmAgentStory.storyBody(voicePlan.story) == nil ? (voicePlan.story,false) :
+                FilmDialogueMix.directive(voicePlan.story)
+            let brief = duck.0, dialogueFirst = duck.1
+            voicePlan.story = brief
             guard !brief.isEmpty else { throw DirectionFailure("请写一句故事，再附台词。") }
             let spoken = voicePlan.line
             let offline = request.localOnly || FilmAgentStory.requiresOffline(brief)
@@ -600,6 +603,11 @@ extension AppModel {
             var slots = voicePlan.speakingBeats.isEmpty ? try voicePlan.slots(seconds:seconds) : []
             let hasSpeech = spoken != nil || !voicePlan.cues.isEmpty
             let paragraph = FilmAgentStory.storyBody(brief) != nil
+            if dialogueFirst {
+                guard !voicePlan.cues.isEmpty, FilmAgentStory.music(brief), assets.source?.audio == nil else {
+                    throw DirectionFailure("对白优先混音需要本次成片的台词和配乐，不能同时关闭配乐或使用已有主音轨。")
+                }
+            }
             if paragraph {
                 guard voicePlan.beatCount <= seconds*2 else {
                     throw DirectionFailure("每镜至少需要半秒，请延长片长或减少镜头。")
@@ -994,9 +1002,13 @@ extension AppModel {
                 }
             } else if film.audio == nil || hasSpeech {
                 let wantMusic = film.audio == nil && FilmAgentStory.music(brief)
+                guard !dialogueFirst || wantMusic else {
+                    throw DirectionFailure("对白优先混音不改写附件原声。请先移除现有主音轨。")
+                }
+                var dry = [UUID:URL]()
                 var mix = try wantMusic ? board.music(seconds) : AudioArrangement()
                 if paragraph && wantMusic && !brief.contains("无环境音") {
-                    FilmAgentStory.atmosphere(locations,cuts:board.cuts(seconds),into:&mix)
+                    FilmAgentStory.atmosphere(locations,cuts:board.cuts(seconds),includeSingle:dialogueFirst,into:&mix)
                 }
                 if let master = film.audio {
                     if var prior = film.audioArrangement, prior.isPublished(in:film), !prior.clips.isEmpty {
@@ -1160,7 +1172,9 @@ extension AppModel {
                             // addressable without storing the words in metadata.
                             track.displayName += " · 镜\(shot+1)"
                         }
-                        mix.clips.append(.init(source:track,start:film.frameClock.seconds(startFrame),pan:pan))
+                        let clip = AudioArrangement.Clip(source:track,start:film.frameClock.seconds(startFrame),pan:pan)
+                        mix.clips.append(clip)
+                        if dialogueFirst { dry[clip.id] = voice.url }
                         if let index, let target = timedSpeakers[index] {
                             let generated = drawnMouths[index] != nil || (!usesCloud && !assets.actorIDs.indices.contains(index))
                             levels = try FilmAgentStory.exposures(levels,target:target,generated:generated,in:&film)
@@ -1190,6 +1204,13 @@ extension AppModel {
                         filmAgent.preview = image
                         await worker.release()
                     }
+                }
+                if dialogueFirst {
+                    update("按干声写入对白闪避曲线",0.60)
+                    let arranged = try await worker.dialogueMix(mix,dry:dry,duration:film.duration)
+                    try check()
+                    mix = arranged.mix
+                    filmAgent.steps.append("对白优先混音 · \(arranged.phrases) 段发声 · 可编辑对白、配乐" + (arranged.hasRoom ? "及环境总线" : "总线"))
                 }
                 if !mix.clips.isEmpty {
                     update("合成 48 kHz 立体声",0.61)
@@ -1373,6 +1394,10 @@ private actor FilmAgentWorker {
 
     func placeDialogue(_ edit:FilmDialogueOverlap.Edit,dry:URL) throws -> FilmDialogueOverlap.Placement {
         try FilmDialogueOverlap.place(edit,dry:dry)
+    }
+
+    func dialogueMix(_ mix:AudioArrangement,dry:[UUID:URL],duration:Double) throws -> FilmDialogueMix.Result {
+        try FilmDialogueMix.arrange(mix,dry:dry,duration:duration)
     }
 
     func frameSpeech(_ takes: [FilmAgentStory.Phonation], cuts: [Int], overlap:FilmDialogueOverlap.Coverage,film: Project) throws

@@ -32,6 +32,8 @@
 
 未绑定共享样式的普通描边也可保留式回写。例如在课程 Cans 里发「调整轮廓 can6 形状0 描边#4632FF 宽9」。「描边保留」和「宽保留」可分别保留颜色、线宽；Agent 使用 `inspect_ink` 核对 `shape_outline` 修改前后的基色与笔宽。确认只改本机工程，不是自动覆盖原件；请在「打开 Moho 工程交换」中重选原件并检查副本。仅适用于可核对本地静态色样、全层标准压力且无点色的普通笔；[范围和回读说明](MOHO-OVERLAY.md)。
 
+对于课程 Kusi 的有压感轮廓，可以在一次审阅中同时改色与局部线宽，例如「调整轮廓 nose 形状0 描边#FF000080 宽13.5 保持压力比例」。这会改选中轮廓的基色与线宽，不会改共享线宽库；同色压力节点随之变色，节点线宽按原比例缩放。重新打开副本后，继续修改已本地化的笔触时请勾选或说「保持压力比例」。原书写权限不变，回写前仍须手选原件并复核。对于可核对的普通静态压力通道，轮廓原点、压力轨、笔刷字段与其他轮廓仍保留原件记录。
+
 依据：[官方可变线宽教程](https://www.lostmarble.com/manual/13.5/Moho%20Tutorial%20Manual.pdf#page=68)、[官方样式窗口说明](https://www.lostmarble.com/moho/manual/stylewnd.html)与[公开课程](https://moho.lostmarble.com/products/learning-moho-from-beginner-to-expert-free-course)随附的固定散列 `Kusi.moho`。字段由实际工程验证，并非厂商承诺的稳定文件 API。
 
 ## 星潮 Helio：路径、变色与局部线条

@@ -895,3 +895,41 @@ extension ProjectedMatteAcceptanceTests {
     }
 }
 #endif
+
+enum PupilRoutedInkFixture {
+    static let group = "两级窗蒙版", ink = "窗内墨线", recipient = "中间镂窗"
+    static let goal = "联动组蒙版 两级窗蒙版 外扩一像素 窗内墨线"
+    static let restore = "联动组蒙版 两级窗蒙版 取消外扩 窗内墨线"
+
+    static func make(pinhole:Bool) throws -> Project {
+        var p = try PupilGrowFixture.make(pinhole ? "pinhole" : "parallel")
+        let center = Vec2(p.canvasWidth/2,p.canvasHeight/2), z = 6.5
+        let box = Rect(minX:31.3,minY:29.25,maxX:38.7,maxY:84.75), k = pinhole ? z/10 : 1
+        let path = Rect(center:center+(box.center-center)*k,size:box.size*k)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#000000",strokeHex:"#000000",strokeWidth:3,
+                                                 commands:Shapes.rect(path))])
+        let outer = p.layers.firstIndex { $0.name == group }!, dst = p.layers.firstIndex { $0.name == recipient }!
+        let middle = p.layers[dst].order
+        // Allocate a distinct authored slot immediately before the only
+        // recipient, leaving the existing near-group reset earlier.
+        p.layers = p.layers.map { row in var r = row; if r.order >= middle { r.order += 1 }; return r }
+        var source = Layer(name:ink,kind:.vector,parentID:p.layers[outer].id,order:middle,art:art,bounds:art.bounds)
+        source.planeDistance = z
+        source.anim.opacity.setKey(time:0,value:0.82,easing:.linear)
+        p.layers[outer].childIDs.insert(source.id,at:1)
+        p.layers.append(source)
+        var policy = p.layers[outer].memberMask!
+        policy.rules.append(.init(child:source.id,role:.subtract,excludeStrokes:true))
+        try GroupCompositeEdit.routeMask(target:p.layers[outer].id,policy:policy,in:&p)
+        return p
+    }
+
+    static func toggle(_ p:inout Project,on:Bool) throws {
+        let row = p.layers.first { $0.name == group }!
+        var policy = row.memberMask!
+        let id = p.layers.first { $0.name == ink }!.id
+        let i = policy.rules.firstIndex { $0.child == id }!
+        policy.rules[i].expandPixel = on ? true : nil
+        try GroupCompositeEdit.routeMask(target:row.id,policy:policy,in:&p)
+    }
+}

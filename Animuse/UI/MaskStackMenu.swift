@@ -137,9 +137,7 @@ private struct MaskStackEditor: View {
         if row.composited == true { return true }
         guard entries.contains(where:{ $0.composited == true }),
               let source = project.layer(row.source) else { return false }
-        return source.kind == .vector && source.parentID == nil && source.boundBoneIDs.isEmpty &&
-            !source.hasCurvers && !source.hasPointRig && source.warpCage == nil &&
-            !source.hasVisualEffects && source.stageLane == nil && source.jointPatch == nil
+        return source.parentID == nil && CompositeMaskGraph.isFreeProjectedVector(source)
     }
 
     private func section(_ row: MaskStencil, index i: Int) -> some View {

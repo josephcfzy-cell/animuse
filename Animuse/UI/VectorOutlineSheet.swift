@@ -64,7 +64,7 @@ struct VectorOutlineSheet: View {
                             .accessibilityIdentifier("outline.keepPressureRatio")
                     }
                     Text(hasRelativeWidth || preservePressureRatio
-                         ? "更改此形状的线宽时，所有压力节点按比例缩放。线宽不能设为 0。"
+                         ? "改线宽时，压力节点按原比例缩放，线宽不能设为 0。改色时，导入的 Moho 单色压力笔触也随色样更新。"
                          : "宽度为 0 时隐藏这条描边，原有锚点与颜色仍保留。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let message { Text(message).foregroundStyle(.red) }
