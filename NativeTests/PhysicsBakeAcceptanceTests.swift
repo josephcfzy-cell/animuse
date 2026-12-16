@@ -25,6 +25,29 @@ final class PhysicsBakeAcceptanceTests: XCTestCase {
         return restored
     }
 
+    func testOpenBoundaryPromptAndNativeBake() async throws {
+        var p = Project(name:"Open stage")
+        p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2
+        let c = Vec2(290,80)
+        let drawing = VectorArt(shapes:[VectorShape(fillHex:"#FF0000",commands:Shapes.circle(center:c,r:10))])
+        let layer = Layer(name:"飞球",kind:.vector,art:drawing,pivot:c,bounds:drawing.bounds)
+        p.layers = [layer]
+        let base = "刚体碰撞 飞球 0到24帧 风0 重力0 反弹1 摩擦0 圆:1:120:0"
+        let open = try XCTUnwrap(StudioPhrases.plan(base+" 边界开放舞台")?.actions.first)
+        XCTAssertEqual(open.side,"open")
+        XCTAssertEqual(StudioDynamics.Arguments(.rigid,open)?.rigidBoundary,.open)
+        XCTAssertTrue(StudioDynamics.rigid.requiresExactRequest(open))
+        var forged = open; forged.side = "unknown"
+        XCTAssertNil(StudioDynamics.Arguments(.rigid,forged))
+        let result = try await review(base+" 边界开放舞台",preset:"rigid_bake",project:p)
+        let pose = Pose(project:result,time:1)
+        XCTAssertEqual(try XCTUnwrap(pose.layerTransform[layer.id]).apply(c).x,410,accuracy:1e-6)
+        let closed = try await review(base,preset:"rigid_bake",project:p)
+        XCTAssertLessThan(try XCTUnwrap(Pose(project:closed,time:1).layerTransform[layer.id]).apply(c).x,310)
+        let floor = try XCTUnwrap(StudioPhrases.plan(base+" 边界仅地面")?.actions.first)
+        XCTAssertEqual(StudioDynamics.Arguments(.rigid,floor)?.rigidBoundary,.floor)
+    }
+
     func testCollisionPromptPackAndMetal() async throws {
         var p = Project(name:"Rigid test")
         p.canvasWidth = 320; p.canvasHeight = 180; p.fps = 24; p.duration = 2

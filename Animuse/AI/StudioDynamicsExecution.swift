@@ -39,6 +39,7 @@ extension StudioDynamics {
                 var settings = RigidStage.Settings(first:Int(a.from),last:Int(a.to),wind:a.x,gravity:a.y,
                                                    restitution:a.value,friction:a.moveX)
                 settings.rolling = a.hint == "roll"
+                settings.boundary = args.rigidBoundary
                 for (name,body) in zip(args.names,args.colliders) {
                     guard let id = layer(name) else { return (t,bad) }
                     settings.bodies.append(.init(id:id,proxy:body.proxy,mass:body.mass,velocity:body.velocity,spin:body.spin))

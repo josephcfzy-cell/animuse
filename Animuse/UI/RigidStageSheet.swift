@@ -33,7 +33,7 @@ struct RigidStageSheet: View {
                                 .accessibilityIdentifier("rigidStage.preview")
                         }
                     } footer: {
-                        Text("写入可动层的 XY 键；圆体与旋转矩形的角动力学同时写入旋转键。不覆盖已有后续变换。起始包围框不能重叠，且必须在画布内。")
+                        Text("写入可动层的 XY 键；圆体与旋转矩形的角动力学同时写入旋转键。不覆盖已有后续变换。起始碰撞代理不能重叠，也不得穿过已启用的舞台边界。")
                     }
                 }
                 if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
@@ -61,6 +61,11 @@ struct RigidStageSheet: View {
             PhysicsNumber("重力 ↓",value:$settings.gravity)
             PhysicsNumber("反弹",value:$settings.restitution)
             PhysicsNumber("摩擦",value:$settings.friction)
+            Picker("舞台边界",selection:$settings.boundary) {
+                ForEach(RigidStage.Boundary.allCases,id:\.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }.accessibilityIdentifier("rigidStage.boundary")
             Toggle("圆体滚动与矩形角动力学 · 写入旋转键",isOn:Binding(get:{ settings.rolling },set:{ enabled in
                 settings.rolling = enabled
                 if !enabled {
@@ -69,9 +74,9 @@ struct RigidStageSheet: View {
             }))
             if settings.rolling { Text("移动圆体和旋转矩形的轴心需在包围盒中心。可设置初始角速度；原方形和定向矩形仍只平移。").font(.caption) }
         } header: {
-            Text("画布四边封闭")
+            Text("舞台与碰撞边界")
         } footer: {
-            Text("水平与垂直加速度：−4096…4096 px/s²。反弹和摩擦：0…1。")
+            Text("仅地面保留画布底边，开放舞台移除全部画布墙；物体之间仍发生碰撞。水平与垂直加速度：−4096…4096 px/s²。反弹和摩擦：0…1。")
         }
     }
 

@@ -62,7 +62,7 @@ extension StudioDynamics {
                     (body.explicitSpin ? " · 初始角速度 \(body.spin)°/s" : "")
             }
             return (["\(i)–\(Int(exactly:a.to) ?? 0) 帧 · \(result)",
-                     "风 \(a.x) · 重力 \(a.y) · 反弹 \(a.value) · 摩擦 \(a.moveX) · \(a.hint == "roll" ? "圆体/旋转矩形角动力学" : "仅平移") · 结束后保持末帧"] + rows).joined(separator:"\n")
+                     "风 \(a.x) · 重力 \(a.y) · 反弹 \(a.value) · 摩擦 \(a.moveX) · \(a.hint == "roll" ? "圆体/旋转矩形角动力学" : "仅平移") · 边界 \(args.rigidBoundary.title) · 结束后保持末帧"] + rows).joined(separator:"\n")
         case .follow,.editFollow:
             let mode = ["tangent":"沿切线","fixed":"保持方向","bend":"随路径弯曲"][a.shape] ?? a.shape
             return "\(result)\n引导 \(a.switchTo) · 形状 \(v) · \(mode) · 偏角 \(a.rotate)° · 法向 \(a.moveY) px · 保留原位移轨"

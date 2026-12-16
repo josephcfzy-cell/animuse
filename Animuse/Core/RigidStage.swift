@@ -44,7 +44,7 @@ enum PhysicsKeys {
     }
 }
 
-/// Closed 2D stage. Shapes are explicit collision proxies of the transformed
+/// 2D stage with optional canvas walls. Shapes are explicit collision proxies of the transformed
 /// artwork bounds, not alpha contours or polygons. Contacts transfer normal
 /// momentum with Coulomb friction and optional disk/rectangular angular impulses. All lengths are
 /// stage pixels, all velocities px/s, positive Y is down.
@@ -75,6 +75,18 @@ enum RigidStage {
             abs(spin) <= 3600 && (proxy.allowsSpin || spin == 0)
         }
     }
+    enum Boundary: String, CaseIterable {
+        case closed, floor, open
+        var title: String {
+            switch self {
+            case .closed: return "四边封闭"
+            case .floor: return "仅地面"
+            case .open: return "开放舞台"
+            }
+        }
+        var hasFloor: Bool { self != .open }
+        var hasSides: Bool { self == .closed }
+    }
     struct Settings: Equatable {
         var first = 0
         var last = 47
@@ -84,6 +96,7 @@ enum RigidStage {
         var friction = 0.2
         var bodies = [Body]()
         var rolling = false
+        var boundary: Boundary = .closed
         var valid:Bool {
             first >= 0 && first < last && last-first <= 600 &&
             abs(wind) <= 4096 && abs(gravity) <= 4096 &&
@@ -99,7 +112,7 @@ enum RigidStage {
             switch self {
             case .settings: return "请选择 1–12 个不同物体，至少一个可动；固定物体的质量和速度应为 0。"
             case .layer: return "只支持根级矢量、图片或文字层，不能有变形、深度、绑定、运动约束或时变旋转缩放。"
-            case .extent: return "碰撞体须在画布内，宽高至少 4 px；圆形直径取包围框长边。"
+            case .extent: return "碰撞体宽高至少 4 px，起始位置不得穿过启用的边界；圆形直径取包围框长边。"
             case .overlap: return "碰撞体起始位置重叠。请分开图层或改用矩形包围框。"
             }
         }
@@ -171,7 +184,7 @@ enum RigidStage {
         l.pointAnimation == nil && l.curvers == nil && l.warpCage == nil && l.smartShapes == nil
     }
 
-    private static func item(_ b: Body, in p: Project, start: Double) throws -> Item {
+    private static func item(_ b: Body, in p: Project, start: Double, boundary: Boundary) throws -> Item {
         guard let i = p.layerIndex(b.id), candidate(p.layers[i]) else { throw Problem.layer }
         let l = p.layers[i], a = l.anim
         guard !p.linkedSceneList.contains(where: { $0.layers.values.contains(b.id) }),
@@ -202,8 +215,11 @@ enum RigidStage {
         let extent = item.wallExtent
         guard w > 0, h > 0, half.x >= 2, half.y >= 2,
               abs(dx) <= 1e6, abs(dy) <= 1e6,
-              center.x >= extent.x-1e-7, center.x <= p.canvasWidth-extent.x+1e-7,
-              center.y >= extent.y-1e-7, center.y <= p.canvasHeight-extent.y+1e-7 else { throw Problem.extent }
+              abs(center.x) <= 1e6, abs(center.y) <= 1e6,
+              (!boundary.hasSides || (center.x >= extent.x-1e-7 &&
+                  center.x <= p.canvasWidth-extent.x+1e-7 && center.y >= extent.y-1e-7)),
+              (!boundary.hasFloor || center.y <= p.canvasHeight-extent.y+1e-7)
+        else { throw Problem.extent }
         return item
     }
 
@@ -327,15 +343,15 @@ enum RigidStage {
         let frames = try PhysicsKeys.window(settings.first,settings.last,in:p)
         let clock = p.frameClock, start = clock.seconds(settings.first)
         // Document order, never dictionary iteration or selection order.
-        var items = try settings.bodies.map { try item($0,in:p,start:start) }.sorted { $0.index < $1.index }
+        var items = try settings.bodies.map { try item($0,in:p,start:start,boundary:settings.boundary) }.sorted { $0.index < $1.index }
         let moving = items.indices.filter { items[$0].invMass > 0 }
         if settings.rolling {
             guard moving.contains(where:{ items[$0].circle || items[$0].rotatingBox }) else { throw Problem.settings }
             for i in moving where items[i].circle || items[i].rotatingBox {
                 let l = p.layers[items[i].index]
                 guard l.bounds.center.distance(to:l.pivot) <= 1e-6 else { throw Problem.layer }
-                if items[i].rotatingBox {
-                    // Every possible orientation must fit within the stage.
+                if items[i].rotatingBox && settings.boundary == .closed {
+                    // Every possible orientation must fit within the closed stage.
                     guard items[i].half.length*2 <= min(p.canvasWidth,p.canvasHeight) else { throw Problem.extent }
                 }
                 items[i].angular = true
@@ -388,12 +404,16 @@ enum RigidStage {
                         }
                         items[j] = right
                     }
-                    for i in moving {
+                    for i in moving where settings.boundary.hasFloor {
                         let extent = items[i].wallExtent
                         let minPos = extent, maxPos = canvas - extent
                         let c = items[i].center
-                        let faces = [(Vec2(-1,0),minPos.x-c.x),(Vec2(1,0),c.x-maxPos.x),
-                                     (Vec2(0,-1),minPos.y-c.y),(Vec2(0,1),c.y-maxPos.y)]
+                        var faces = [(Vec2,Double)]()
+                        if settings.boundary.hasSides {
+                            faces = [(Vec2(-1,0),minPos.x-c.x),(Vec2(1,0),c.x-maxPos.x),
+                                     (Vec2(0,-1),minPos.y-c.y)]
+                        }
+                        faces.append((Vec2(0,1),c.y-maxPos.y))
                         for (normal,depth) in faces where depth >= 0 {
                             penetration = max(penetration,depth)
                             var wall = items[i]; wall.invMass = 0; wall.velocity = .zero; wall.omega = 0; wall.angular = false

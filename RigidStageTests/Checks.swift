@@ -153,6 +153,38 @@ do {
     check(report.steps > 240 && report.impacts == 1 && (74...77).contains(center(p,0,1).x),"thin-wall high-speed reflection")
 }
 do {
+    // Open staging permits exits and entrances without invisible side walls.
+    let body = art("飞球",Vec2(440,220),Vec2(10,10),"#FFFFFF")
+    let original = stage([body])
+    var settings = RigidStage.Settings(first:0,last:24,wind:0,gravity:0,restitution:1,friction:0,
+        bodies:[.init(id:body.id,velocity:Vec2(120,80))])
+    var closed = original
+    _ = try RigidStage.bake(settings,in:&closed)
+    check(center(closed,0,24).x <= 470 && center(closed,0,24).y <= 260,"closed walls remain default")
+    settings.boundary = .floor
+    var floor = original
+    _ = try RigidStage.bake(settings,in:&floor)
+    check(close(center(floor,0,24).x,560) && center(floor,0,24).y < 260,"floor only reflects bottom")
+    settings.boundary = .open
+    var open = original
+    let report = try RigidStage.bake(settings,in:&open)
+    check(report.impacts == 0 && center(open,0,24).distance(to:Vec2(560,300)) < 1e-6,"open stage follows free flight")
+    check(try ProjectFile.decode(JSONEncoder().encode(open)) == open,"offscreen keys reopen")
+    let entry = art("入画",Vec2(-40,80),Vec2(10,10),"#FFFFFF")
+    let offscreen = stage([entry])
+    settings.bodies = [.init(id:entry.id,velocity:Vec2(120,0))]
+    var entered = offscreen
+    _ = try RigidStage.bake(settings,in:&entered)
+    check(close(center(entered,0,24).x,80),"open stage permits offscreen start")
+    settings.boundary = .closed
+    rejected(offscreen,settings,"closed wall rejects offscreen start")
+    settings = headOn
+    settings.boundary = .open
+    var pair = base
+    let hit = try RigidStage.bake(settings,in:&pair)
+    check(hit.impacts == 1 && close(center(pair,1,24).x,270),"open stage retains body collisions")
+}
+do {
     // With gravity the wall gives a tangential friction impulse as well.
     var a = base, b = base, s = headOn
     s.bodies = [.init(id:red.id,velocity:Vec2(100,280))]

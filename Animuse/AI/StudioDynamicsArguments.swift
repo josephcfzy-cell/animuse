@@ -40,6 +40,7 @@ extension StudioDynamics {
             }
         }
         var colliders = [Collider]()
+        var rigidBoundary: RigidStage.Boundary = .closed
         var clothSettings: ClothStage.Settings?
         var springMode: SpringFollow.Mode?
         var names: [String] = []
@@ -110,8 +111,10 @@ extension StudioDynamics {
                 c.rotate = a.rotate; c.intensity = a.intensity; c.value = a.value; c.stiffness = a.stiffness
                 c.moveY = a.moveY; c.x = a.x; c.y = a.y
             case .rigid:
-                guard ["","roll"].contains(a.hint) else { return nil }
-                c.hint = a.hint
+                guard ["","roll"].contains(a.hint),
+                      ["","floor","open"].contains(a.side) else { return nil }
+                rigidBoundary = RigidStage.Boundary(rawValue:a.side) ?? .closed
+                c.hint = a.hint; c.side = a.side
                 names = [a.target] + (a.switchTo.isEmpty ? [] : StudioSuite.names(a.switchTo))
                 let parts = a.text.split(separator:" ",omittingEmptySubsequences:false)
                 guard (1...12).contains(names.count), names.count == parts.count,
