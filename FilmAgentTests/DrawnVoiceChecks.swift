@@ -186,6 +186,63 @@ extension FilmAgentTests {
                   var pieces = json["pieces"] as? [[String:Any]], !pieces.isEmpty else {
                 throw DirectionFailure("Invalid original drawing fixture")
             }
+            // Explicit landmarks are optional, but malformed declarations
+            // must fail in both routes before the installer can create a rig.
+            var articulated = pieces
+            let sign = left ? -1 : 1
+            articulated[0]["limb"] = [40*sign,-100,55*sign,-20]
+            json["pieces"] = articulated
+            let detailed = try JSONSerialization.data(withJSONObject:json)
+            let detail = try JSONDecoder().decode(DirectorDrawing.self,from:detailed).parts()
+            let speaking = try JSONDecoder().decode(Drawing.self,from:detailed).checked()
+            check(speaking.parts[0].limb != nil && detail[0].limb != nil,"both drawing routes retain authored joints")
+            let leg = detail[0], limb = leg.limb!
+            check(abs(limb.distalWeight(at:limb.hinge,from:leg.pivot)-0.5)<1e-12 &&
+                  limb.distalWeight(at:leg.pivot,from:leg.pivot)==0 &&
+                  limb.distalWeight(at:limb.tip,from:leg.pivot)==1,"normalized joint transition")
+            let reflected = leg.lookingLeft()
+            check(reflected.limb?.hinge == Vec2(-limb.hinge.x,limb.hinge.y) &&
+                  reflected.limb?.tip == Vec2(-limb.tip.x,limb.tip.y),"mirroring preserves landmarks")
+            var articulatedProject = Project(name:"Two segment original")
+            articulatedProject.duration = 2; articulatedProject.fps = 24
+            let articulatedRig = try DirectorStage.install(.drawing(detail),name:"分件",index:0,original:Project(),into:&articulatedProject)
+            let layer = articulatedProject.layers[articulatedRig.joints[leg.joint]!]
+            check(layer.art == leg.art && layer.bindingMode == .smooth && layer.boundBoneIDs.count == 2 &&
+                  articulatedProject.bones.count == detail.count+1,"native two-bone skin preserves contours")
+            let a = articulatedProject.bone(layer.boundBoneIDs[0])!, d = articulatedProject.bone(layer.boundBoneIDs[1])!
+            let rest = Pose(project:articulatedProject,time:0)
+            check(d.parentID == a.id && rest.restHead(a).distance(to:leg.pivot)<1e-7 &&
+                  rest.restTail(a).distance(to:limb.hinge)<1e-7 &&
+                  rest.restHead(d).distance(to:limb.hinge)<1e-7 &&
+                  rest.restTail(d).distance(to:limb.tip)<1e-7,"exact native elbow/knee topology")
+            let mesh = layer.meshSpec(), weights = layer.weightOverrides ?? [:]
+            check(weights.count == (mesh.columns+1)*(mesh.rows+1) &&
+                  weights.values.allSatisfy { Set($0.keys)==Set(layer.boundBoneIDs) &&
+                      $0.values.allSatisfy { (0...1).contains($0) } &&
+                      abs($0.values.reduce(0,+)-1)<1e-12 } &&
+                  weights.values.contains { ($0[d.id] ?? 0)>0 && ($0[d.id] ?? 0)<1 },
+                  "complete normalized editable joint weights")
+            guard let restInk = VectorPointPose(layer:layer,pose:rest) else { throw DirectionFailure("missing weighted rest ink") }
+            let authoredPoints = PointEditing.points(in:leg.art).map(\.position)
+            check(zip(PointEditing.points(in:restInk.posed).map(\.position),authoredPoints).allSatisfy { $0.distance(to:$1)<1e-7 },
+                  "smooth skin leaves original artwork in rest pose")
+            articulatedProject.bones[articulatedProject.boneIndex(d.id)!].anim.rotation.setKey(time:1,value:25,easing:.linear)
+            let bent = Pose(project:articulatedProject,time:1)
+            guard let bentInk = VectorPointPose(layer:layer,pose:bent) else { throw DirectionFailure("missing bent ink") }
+            check(bent.boneHead(d).distance(to:limb.hinge)<1e-7 &&
+                  zip(PointEditing.points(in:bentInk.posed).map(\.position),authoredPoints).contains { $0.distance(to:$1)>1 },
+                  "distal rotation deforms native vector artwork")
+            try ProjectFile.validate(articulatedProject)
+            let loaded = try ProjectFile.decode(JSONEncoder().encode(articulatedProject))
+            check(loaded == articulatedProject,"two-segment weighted rig survives project reopen")
+            for invalidLimb in [[40*sign,-100,240*sign,-520],[25*sign,-171,55*sign,-20],[40*sign,-100,25*sign,-171],[1,2]] {
+                articulated[0]["limb"] = invalidLimb
+                json["pieces"] = articulated
+                let bad = try JSONSerialization.data(withJSONObject:json)
+                let plain = try JSONDecoder().decode(DirectorDrawing.self,from:bad)
+                let voice = try JSONDecoder().decode(Drawing.self,from:bad)
+                check((try? plain.parts()) == nil && (try? voice.checked()) == nil,"invalid landmark chain rejected")
+            }
             // Still within the allowed stage, but well outside the far leg.
             pieces[0]["x"] = left ? -240 : 240
             pieces[0]["y"] = -520
