@@ -1012,6 +1012,14 @@ enum AnimationAgent {
             return exact
         }
 
+        private var claimsCurveSnap:Bool { goal.hasPrefix("曲线组吸附整帧") }
+        private var literalCurveSnap:PlanSpec? {
+            guard claimsCurveSnap,let exact = StudioPhrases.plan(goal),!exact.clearFirst,
+                  exact.actions.count == 1,exact.actions.first?.preset == StudioDynamics.transform.rawValue,
+                  exact.actions.first?.shape == "snapFrames" else { return nil }
+            return exact
+        }
+
         private var literalVisibility:PlanSpec? {
             guard goal.hasPrefix("时间块 "), let exact = StudioPhrases.plan(goal), !exact.clearFirst,
                   !exact.actions.isEmpty, exact.actions.allSatisfy(Self.visibilityEdit) else { return nil }
@@ -3094,6 +3102,9 @@ enum AnimationAgent {
                       ["complete","blocked"].contains(outcome),let note = a["note"] as? String,
                       note.utf8.count <= 600 else { return error("Invalid finish.") }
                 if outcome == "complete" {
+                    guard !claimsCurveSnap || literalCurveSnap?.actions == plan.actions else {
+                        return error("Complete the exact requested frame quantization before finishing.")
+                    }
                     guard !claimsRigidBoundary || literalRigidBoundary?.actions == plan.actions else {
                         return error("Complete the exact rigid bake with the requested canvas boundary.")
                     }
@@ -3252,7 +3263,12 @@ enum AnimationAgent {
                       offered.contains("inspect_shot_camera:\(shot)") else { return nil }
             }
             let checked:PlanSpec
-            if claimsRigidBoundary {
+            if claimsCurveSnap || parsed.actions[0].shape == "snapFrames" {
+                guard plan.actions.isEmpty,let exact = literalCurveSnap,exact.actions == parsed.actions,
+                      StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
+                else { return nil }
+                checked = parsed
+            } else if claimsRigidBoundary {
                 guard plan.actions.isEmpty, let exact = literalRigidBoundary, exact.actions == parsed.actions,
                       StudioToolScope(ids:[id],body:goal).checked(exact).actions == exact.actions
                 else { return nil }

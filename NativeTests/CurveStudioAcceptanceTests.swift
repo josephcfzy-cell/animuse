@@ -6,7 +6,11 @@ final class CurveStudioAcceptanceTests: XCTestCase {
         try p.setFrameRate(numerator:24000,denominator:1001)
         p.duration = 2
         let clock = p.frameClock
-        var layer = Layer(name:"点",kind:.vector)
+        let art = VectorArt(shapes:[VectorShape(fillHex:"#FF8833",commands:Shapes.circle(center:Vec2(20,30),r:7))])
+        var layer = Layer(name:"点",kind:.vector,art:art,bounds:art.bounds)
+        XCTAssertEqual(try CurveStudio.snappedTime(clock.seconds(4)+0.01,in:p),clock.seconds(4))
+        XCTAssertThrowsError(try CurveStudio.snappedTime(-0.01,in:p))
+        XCTAssertThrowsError(try CurveStudio.snappedTime(.infinity,in:p))
         var first = Keyframe(time:clock.seconds(4)+0.01,value:15,easing:.easeOut)
         first.editorialLabel = .blue
         layer.anim.x.keys = [.init(time:0,value:0),first,.init(time:clock.seconds(12)-0.01,value:80)]

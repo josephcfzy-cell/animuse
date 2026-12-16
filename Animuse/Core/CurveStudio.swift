@@ -220,6 +220,16 @@ enum CurveStudio {
         return selected
     }
 
+    static func snappedTime(_ time: Double, in p: Project) throws -> Double {
+        guard time.isFinite, time >= 0, (1...240).contains(p.fps),
+              p.frameRate.isFinite,p.frameRate > 0 else { throw Problem.range }
+        let frame = (time*p.frameRate).rounded(.toNearestOrAwayFromZero)
+        guard let index = Int(exactly:frame),index >= 0 else { throw Problem.range }
+        let stamp = p.frameClock.seconds(index)
+        guard (0...p.duration).contains(stamp) else { throw Problem.range }
+        return stamp
+    }
+
     private static func validate(_ edit: Edit, in p: Project) throws {
         switch edit {
         case .transform(let anchor, let shift, let stretch, let gain, let offset):
@@ -288,11 +298,7 @@ enum CurveStudio {
                     // Use the rational project clock for the actual timestamp.
                     // Round half a frame toward the later frame. Never clamp,
                     // merge or reorder a key that would cross a neighbor.
-                    let frame = (k.time*p.frameRate).rounded(.toNearestOrAwayFromZero)
-                    guard let index = Int(exactly:frame), index >= 0 else { throw Problem.range }
-                    let stamp = p.frameClock.seconds(index)
-                    guard (0...p.duration).contains(stamp) else { throw Problem.range }
-                    if abs(stamp-k.time) > 1e-12 { k.time = stamp }
+                    k.time = try snappedTime(k.time,in:p)
                 case .setValue(let v): k.value = v
                 case .neighborSmooth:
                     guard i+1 < track.keys.count else { throw Problem.terminal }
