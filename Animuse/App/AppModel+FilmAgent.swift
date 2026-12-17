@@ -1132,6 +1132,18 @@ extension AppModel {
                             filmAgent.steps.append("镜 \(shot) · \(role.name) · 起跳准备、抛物线腾空、双脚落地缓冲 · \(samples) 个采样复检（二维舞台运动学）")
                         } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 原地跳跃约束不可用，保留普通动作，未证明接地") }
                     }
+                    let balancePrefix="director:balance-proxy:"
+                    for tag in root.tags where tag.hasPrefix(balancePrefix) {
+                        let fields=tag.dropFirst(balancePrefix.count).split(separator:":")
+                        guard fields.count>=2,let shot=Int(fields[0]) else { continue }
+                        if fields.count==6,let support=Int(fields[1]),let outside=Int(fields[2]),
+                           let dynamic=Int(fields[3]),let unstable=Int(fields[4]),let margin=Double(fields[5]),
+                           support>0,(0...support).contains(outside),(0...support).contains(dynamic),
+                           (0...dynamic).contains(unstable),margin.isFinite {
+                            let formatted=String(format:"%.1f",margin)
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
+                        } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
+                    }
                     let shadowPrefix = "director:foot-shadow-proof:"
                     for tag in root.tags where tag.hasPrefix(shadowPrefix) {
                         if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {

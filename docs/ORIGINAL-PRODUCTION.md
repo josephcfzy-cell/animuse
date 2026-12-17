@@ -48,3 +48,8 @@ Opt-in visual review now sends up to three interior frames per shot in chronolog
 ## Planar stationary leap follow-up
 
 - A compatible original biped with two authored three-bone legs may now use bilateral compression before launch and after landing, a stage-pixel ballistic flight arc, and a shared root displacement. The original shot clock and stationary screen position remain unchanged. Both toe goals and foot orientation are checked at integer, half-frame, default shutter and explicit takeoff/landing/apex samples. Evaluated leg contours are checked relative to their initial floor; the shadow follows height. Infeasible rigs, short shots and unsupported contacts retain the prior action and log unavailable. This is restricted planar kinematics with an effective pixel-space gravity, not SI force, true body mass or 3D collision simulation. Moving leaps are not included. Added envelope test source; no tests run.
+
+## Sampled biped balance diagnostic
+
+- After verified planted crouch or stationary leap, original six-part bipeds with explicit feet now estimate a screen-plane centre of mass using nominal fractions of actual evaluated part bounds. The support span is the ankle-to-toe proxy of each grounded leg, not a true foot polygon. Airborne frames are excluded. Centered acceleration on adjacent grounded integer frames gives a constant-height inverted-pendulum support projection using the same stage gravity.
+- The workflow reports grounded samples, static and dynamic outside counts, and worst static margin. Unsupported anatomy or sample budget is reported explicitly. Diagnostic only: no automatic lateral compensation, true mass, SI reaction force, 3D balance, or guarantee of stable motion. Added source-only numeric regression cases; no tests run.

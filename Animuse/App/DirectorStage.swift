@@ -855,6 +855,115 @@ enum DirectorStage {
         return times.count
     }
 
+    /// Approximate sagittal-plane balance diagnostic for the six visible
+    /// major parts of an original biped. Deliberately not a 3D mass model.
+    struct BalanceReport {
+        let supported:Int
+        let outside:Int
+        let dynamicSamples:Int
+        let dynamicOutside:Int
+        let worstMargin:Double
+    }
+
+    static func supportMargin(_ x:Double,low:Double,high:Double) -> Double? {
+        guard x.isFinite,low.isFinite,high.isFinite,low<=high else { return nil }
+        return min(x-low,high-x)
+    }
+
+    /// Constant-height inverted-pendulum approximation, in stage units.
+    /// Not an estimate of actual floor force or a full ZMP solver.
+    static func projectedSupportX(centreX:Double,height:Double,acceleration:Double) -> Double? {
+        guard centreX.isFinite,height.isFinite,height>0,acceleration.isFinite else { return nil }
+        let value=centreX-height*acceleration/LeapEnvelope.gravity
+        return value.isFinite ? value : nil
+    }
+
+    static func auditDrawnBalance(_ rig:Rig,cut:Range<Int>,in p:Project) throws -> BalanceReport? {
+        guard cut.count>=3,cut.count<=240,p.frameClock.rate==24,
+              p.layers.count+p.bones.count<=350_000/cut.count,
+              rig.joints["尾"]==nil else { return nil }
+        // Nominal fractions sum to 1; applied to evaluated part bounds,
+        // not to pixels, volume, actual anatomical mass or costume.
+        let weights:[(String,Double)]=[("躯干",0.50),("头",0.08),("近腿",0.16),("远腿",0.16),("近臂",0.05),("远臂",0.05)]
+        var parts:[(Layer,Double)]=[]
+        for (name,weight) in weights {
+            guard let i=rig.joints[name],p.layers.indices.contains(i) else { return nil }
+            parts.append((p.layers[i],weight))
+        }
+        var feet:[(Layer,Bone)]=[]
+        for name in ["近腿","远腿"] {
+            guard let i=rig.joints[name],let chain=rig.drawnLimbs[name],chain.count==3,
+                  p.layers.indices.contains(i),chain.allSatisfy({p.bones.indices.contains($0)}) else { return nil }
+            let bone=p.bones[chain[2]],layer=p.layers[i]
+            guard bone.tags.contains("director:foot"),layer.boundBoneIDs==chain.map({p.bones[$0].id}) else { return nil }
+            feet.append((layer,bone))
+        }
+        struct Sample {
+            let centre:Vec2
+            let support:ClosedRange<Double>?
+            let height:Double?
+        }
+        var samples:[Sample]=[]
+        var floor:[Double]=[]
+        for frame in cut {
+            try Task.checkCancellation()
+            let pose=Pose(project:p,time:p.frameClock.seconds(frame))
+            var centre=Vec2.zero
+            for (layer,weight) in parts {
+                guard let ink=VectorPointPose(layer:layer,pose:pose),!ink.canvas.bounds.isEmpty else { return nil }
+                let c=ink.canvas.bounds.center
+                guard c.x.isFinite,c.y.isFinite else { return nil }
+                centre += c*weight
+            }
+            var contactX:[Double]=[],contactY:[Double]=[]
+            for (i,entry) in feet.enumerated() {
+                let (layer,foot)=entry
+                guard let m=pose.layerTransform[layer.id],pose.boneWorld[foot.id] != nil,
+                      !pose.inactiveBoneIDs.contains(foot.id) else { return nil }
+                let heel=m.apply(pose.boneHead(foot)),toe=m.apply(pose.boneTail(foot))
+                guard [heel.x,heel.y,toe.x,toe.y].allSatisfy(\.isFinite) else { return nil }
+                if frame==cut.lowerBound { floor.append(toe.y) }
+                guard toe.y<=floor[i]+4 else { return nil }
+                if abs(toe.y-floor[i])<=4 {
+                    contactX += [heel.x,toe.x]; contactY.append(floor[i])
+                }
+            }
+            if let low=contactX.min(),let high=contactX.max(),!contactY.isEmpty,high-low>=1 {
+                let height=contactY.reduce(0,+)/Double(contactY.count)-centre.y
+                guard height>0,height.isFinite else { return nil }
+                samples.append(.init(centre:centre,support:low...high,height:height))
+            } else { samples.append(.init(centre:centre,support:nil,height:nil)) }
+        }
+        var supported=0,outside=0,dynamic=0,dynamicOutside=0
+        var worst=Double.infinity
+        for i in samples.indices {
+            let s=samples[i]
+            guard let interval=s.support,let height=s.height,
+                  let margin=supportMargin(s.centre.x,low:interval.lowerBound,high:interval.upperBound) else { continue }
+            supported += 1
+            worst=min(worst,margin)
+            if margin<0 { outside += 1 }
+            // Exclude flight and takeoff/landing transitions from the
+            // centered finite-difference acceleration diagnostic.
+            if i>0,i+1<samples.count,samples[i-1].support != nil,samples[i+1].support != nil {
+                let acceleration=(samples[i-1].centre.x-2*s.centre.x+samples[i+1].centre.x)*576
+                guard let projected=projectedSupportX(centreX:s.centre.x,height:height,acceleration:acceleration),
+                      let m=supportMargin(projected,low:interval.lowerBound,high:interval.upperBound) else { return nil }
+                dynamic += 1
+                if m<0 { dynamicOutside += 1 }
+            }
+        }
+        guard supported>0,worst.isFinite else { return nil }
+        return .init(supported:supported,outside:outside,dynamicSamples:dynamic,dynamicOutside:dynamicOutside,worstMargin:worst)
+    }
+
+    private static func tagDrawnBalance(_ rig:Rig,shot:Int,cut:Range<Int>,in p:inout Project) throws {
+        let prefix="director:balance-proxy:\(shot):"
+        if let r=try auditDrawnBalance(rig,cut:cut,in:p) {
+            p.layers[rig.base].tags.append(prefix+"\(r.supported):\(r.outside):\(r.dynamicSamples):\(r.dynamicOutside):\(r.worstMargin)")
+        } else { p.layers[rig.base].tags.append(prefix+"unavailable") }
+    }
+
     /// Find one target on the line between the two effective shoulders.
     /// Each annulus is a two-link wrist reach shifted by the palm vector.
     /// The bounded line choice is deliberately conservative, not a search
@@ -2793,6 +2902,7 @@ enum DirectorStage {
                 guard case .drawing = sources[i] else { continue }
                 if let samples = try lockDrawnCrouch(rigs[i],cut:cut,in:&p) {
                     p.layers[rigs[i].base].tags.append("director:coupled-crouch:\(k+1):\(samples)")
+                    try tagDrawnBalance(rigs[i],shot:k+1,cut:cut,in:&p)
                 } else { p.layers[rigs[i].base].tags.append("director:coupled-crouch:\(k+1):unavailable") }
             }
             for i in rigs.indices where shot.moves[i]=="扑跃" && from[i]==end[i] && passage[i]==nil && matched[k]?.actor != i {
@@ -2800,6 +2910,7 @@ enum DirectorStage {
                       !shot.moves.contains(where:{ ["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"].contains($0) }) else { continue }
                 if let samples=try lockDrawnCrouch(rigs[i],cut:cut,in:&p,leap:true) {
                     p.layers[rigs[i].base].tags.append("director:ballistic-leap:\(k+1):\(samples)")
+                    try tagDrawnBalance(rigs[i],shot:k+1,cut:cut,in:&p)
                 } else { p.layers[rigs[i].base].tags.append("director:ballistic-leap:\(k+1):unavailable") }
             }
             if shot.moves.contains("拥抱") {

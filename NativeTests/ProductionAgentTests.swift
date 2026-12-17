@@ -602,3 +602,15 @@ extension ProductionAgentTests {
         XCTAssertNil(DirectorStage.LeapEnvelope(0.5))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testSupportProjectionDistinguishesMarginAndAcceleration() throws {
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.supportMargin(5,low:0,high:10)),5,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.supportMargin(12,low:0,high:10)),-2,accuracy:1e-8)
+        XCTAssertNil(DirectorStage.supportMargin(0,low:2,high:1))
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.projectedSupportX(centreX:100,height:200,acceleration:0)),100,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(DirectorStage.projectedSupportX(centreX:100,height:200,acceleration:95)),80,accuracy:1e-8)
+        XCTAssertNil(DirectorStage.projectedSupportX(centreX:0,height:0,acceleration:5))
+    }
+}
