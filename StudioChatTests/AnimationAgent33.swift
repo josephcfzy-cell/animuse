@@ -1040,6 +1040,24 @@ extension StudioChatTests {
               !AnimationAgent.inspectionNames.contains("request_numeric_review"),"audit provider allowlist")
         check(audit.read(finishAudit)["ok"] as? Bool == false && !audit.ended,"audit cannot finish without evidence")
         _ = audit.read(try call("find_capabilities",["query":"output.mp4","page":1]))
+        let nativeIDs = AnimationAgent.nativeInspectionItems.map(\.id)
+        let expectedIDs = AnimationAgent.inspectionNames.filter { $0.hasPrefix("inspect_") }
+        check(Set(nativeIDs) == Set(expectedIDs) && nativeIDs.count == expectedIDs.count,
+              "every actual native inspection schema is discoverable once")
+        let readDiscovery = try call("find_capabilities",["query":"inspect_mask_stack","page":1])
+        let readResult = audit.read(readDiscovery)
+        _ = try StudioToolSession.Exchange(call:readDiscovery,output:readResult)
+        let readRows = readResult["items"] as? [[String:Any]]
+        check(readRows?.first?["id"] as? String == "inspect_mask_stack" &&
+              readRows?.first?["route"] as? String == "read" &&
+              readRows?.first?["read_tool"] as? String == "inspect_mask_stack",
+              "exact native inspection ID is a read-only executable route")
+        let chineseSearch = audit.read(try call("find_capabilities",["query":"精确帧地址与时间码","page":1]))
+        let chineseRows = chineseSearch["items"] as? [[String:Any]]
+        check(chineseRows?.first?["read_tool"] as? String == "inspect_frame_address",
+              "Chinese inspection discovery resolves the actual native tool")
+        check(audit.draft == native.project && audit.nativeReview == nil,
+              "inspection discovery grants no write or approval")
         check(audit.read(finishAudit)["ok"] as? Bool == false,"discovery alone is not evidence")
         check(audit.read(mohoCall)["ok"] as? Bool == true && !audit.observed && !audit.checkedAfterEdit,"audit native read without edit gate")
         check(audit.prepare(try call("apply_edit",["action_json":"{}"])) == nil,"audit cannot stage an edit")

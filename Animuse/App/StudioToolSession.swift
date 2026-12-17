@@ -975,7 +975,7 @@ enum AnimationAgent {
                ["target":["type":"string"],"comp_id":["type":"string"]]),
         schema("inspect_edit_timeline","Inspect the CURRENT staged markers or mix. Page from 1. Returns numeric times and levels only, no marker text, paths or audio. Slot indices are 1-based, frames zero-based.",["kind":["type":"string","enum":["markers","mix"]],"page":["type":"integer"]]),
         schema("inspect_track","Read staged authored scalar keys and interpolation at seconds, not a world pose. kind layer or bone with exact target and channel x/y/rotation/scaleX/scaleY (layer also opacity, switchIndex, or held visibility), or camera with empty target and x/y/zoom/focus/yaw/pitch/roll/orbitYaw/orbitPitch/dolly/fov. Page from 1.",["kind":["type":"string"],"target":["type":"string"],"channel":["type":"string"],"time":["type":"number"],"page":["type":"integer"]]),
-        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model.",["query":["type":"string"],"page":["type":"integer"]]),
+        schema("find_capabilities","Search all native capability IDs, groups and titles. Empty query lists all. Page from 1. Routes: read via the named read_tool (use its existing schema), edit via describe_tool, review via request_native_review, numeric_review via request_numeric_review with the exact template, local_only unavailable to the model. Search inspect_ to enumerate actual native inspection tools.",["query":["type":"string"],"page":["type":"integer"]]),
         schema("describe_capability","Read a native review capability's finite templates, four per page, starting at 1. Copy one exact template; only # permits a numeric substitution.",["id":["type":"string"],"page":["type":"integer"]]),
         schema("request_numeric_review","Propose one discovered template review for human confirmation. Copy a listed template exactly, replacing each # with a number explicitly requested by the user. Templates without # are literal choices. No paths, confirmation or execution.",["id":["type":"string"],"request":["type":"string"]]),
         schema("request_stereo_tiff_review","Propose a local stereo TIFF archive with the exact layout, TV standard, inclusive frame range, transparency and channel split from the current user command. Copy the entire literal request as one string. Saved optical calibration is not editable; no paths, execution or sharing.",["request":["type":"string"]]),
@@ -1022,6 +1022,31 @@ enum AnimationAgent {
     } + [schema("finish_inspection","End a read-only audit after actual native data was inspected. Report concise findings with limitations. Use blocked if the request cannot be satisfied. No changes, export or visual verification.",
                 ["outcome":["type":"string","enum":["complete","blocked"]],"note":["type":"string"]])]
     static let inspectionNames = Set(inspectionSchemas.compactMap { $0["name"] as? String })
+    /// Expose the actual provider-native inspection contracts, rather than
+    /// guessing which human-facing panel labels have an executable tool.
+    /// These IDs never grant edit, file, render or approval authority.
+    static let nativeInspectionItems: [StudioDirectory.Item] = {
+        let titles: [String:String] = [
+            "inspect_project":"工程与帧率",
+            "inspect_frame_address":"精确帧地址与时间码",
+            "inspect_layer_pose":"图层求值姿态与变换",
+            "inspect_vector_pose":"矢量控制点与蒙皮求值",
+            "inspect_geometry":"矢量几何与贝塞尔控制柄",
+            "inspect_mask_stack":"解析后的蒙版栈",
+            "inspect_layer_framing":"角色与图层安全构图",
+            "inspect_camera_motion":"镜头运动与速度",
+            "inspect_moho_exchange":"Moho 交换风险预检",
+            "inspect_master_timeline":"母片时间轴与剪辑",
+            "inspect_bone_motion_scan":"骨骼运动异常扫描",
+            "inspect_ik_range":"IK 关节范围检查",
+            "inspect_smart_channels":"智能骨通道检查"
+        ]
+        return inspectionSchemas.compactMap { row -> StudioDirectory.Item? in
+            guard let name = row["name"] as? String, name.hasPrefix("inspect_") else { return nil }
+            let description = row["description"] as? String ?? ""
+            return StudioDirectory.Item(.inspect,name,titles[name] ?? name,"",description)
+        }.sorted { $0.id < $1.id }
+    }()
     static let inspectionInstructions = """
     You are the Animuse read-only audit agent. The user explicitly selected read-only mode. Call one tool at a time.
     Inspect actual native project data and relevant precise numeric or geometry receipts, and page through relevant results.
@@ -4873,13 +4898,26 @@ enum AnimationAgent {
             case "find_capabilities":
                 guard Set(a.keys) == Set(["query","page"]), let p = page(a), let q = a["query"] as? String,
                       q.utf8.count <= 96 else { return error("Invalid directory request.") }
-                let items = StudioDirectory.items.filter {
+                let local = StudioDirectory.items.filter {
                     q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title).localizedCaseInsensitiveContains(q)
                 }
+                let reads = AnimationAgent.nativeInspectionItems.filter {
+                    q.isEmpty || ($0.id+" "+$0.group.rawValue+" "+$0.title+" "+$0.description).localizedCaseInsensitiveContains(q)
+                }
+                // Exact executable read IDs take precedence over descriptive
+                // matches, without reordering the existing local directory.
+                let exact = reads.filter { $0.id.caseInsensitiveCompare(q) == .orderedSame }
+                let items = exact + local + reads.filter { $0.id.caseInsensitiveCompare(q) != .orderedSame }
                 let slice = items.dropFirst((p-1)*5).prefix(5)
                 guard p == 1 || !slice.isEmpty else { return error("Page out of range.") }
                 var entries = [Object]()
                 for item in slice {
+                    if item.id.hasPrefix("inspect_"), AnimationAgent.inspectionNames.contains(item.id) {
+                        entries.append(["id":item.id,"group":item.group.rawValue,
+                                        "title":String(item.title.prefix(40)),
+                                        "route":"read","read_tool":item.id])
+                        continue
+                    }
                     let review = StudioDirectory.reviewable[item.id] != nil
                     let recipe = StudioDirectory.numericRecipes[item.id]
                     if review || recipe != nil { offered.insert(item.id) }

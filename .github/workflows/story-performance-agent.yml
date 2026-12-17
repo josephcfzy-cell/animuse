@@ -1,0 +1,32 @@
+name: Story performance Agent regression (no IPA)
+
+on:
+  push:
+    branches: [editing/story-performance]
+    paths:
+      - 'Animuse/**'
+      - 'StudioChatTests/**'
+      - '.github/workflows/story-performance-agent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: story-performance-agent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio-agent:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify toolchain
+        run: |
+          swiftc --version
+          bash -n StudioChatTests/run.sh
+      - name: Compile and run native Agent regression
+        run: bash StudioChatTests/run.sh
