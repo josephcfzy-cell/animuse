@@ -521,3 +521,21 @@ extension ProductionAgentTests {
         XCTAssertEqual(parts.last?["type"] as? String,"image")
     }
 }
+
+
+extension ProductionAgentTests {
+    func testCoupledSupportIntersectsBothLegs() throws {
+        XCTAssertEqual(DirectorStage.coupledSupportDrop([0...40,8...26],desired:35,limit:48),26)
+        XCTAssertEqual(DirectorStage.coupledSupportDrop([0...40,8...26],desired:2,limit:48),8)
+        XCTAssertNil(DirectorStage.coupledSupportDrop([0...4,8...26],desired:10,limit:48))
+        XCTAssertNil(DirectorStage.coupledSupportDrop([0...40],desired:20,limit:48))
+    }
+    func testCharacterReviewRequiresExplicitCastIndex() throws {
+        let decode = JSONDecoder()
+        let good = try decode.decode(DirectorVisualReview.self,from:Data(#"{"shots":[{"shot":1,"issues":["character"],"actors":[1]}]}"#.utf8))
+        XCTAssertNoThrow(try good.checked(expected:[1],castCount:2))
+        XCTAssertThrowsError(try good.checked(expected:[1],castCount:1))
+        let missing = try decode.decode(DirectorVisualReview.self,from:Data(#"{"shots":[{"shot":1,"issues":["character"]}]}"#.utf8))
+        XCTAssertThrowsError(try missing.checked(expected:[1],castCount:2))
+    }
+}

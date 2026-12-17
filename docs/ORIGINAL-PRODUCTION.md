@@ -27,3 +27,10 @@
 - The production storyboard must provide a bounded, shared artDirection; the same text conditions all original character, scenery and prop requests, including redraws.
 - Model-authored scenery may attach native editable gradients to indexed contours and add at most two foreground layers, spatially constrained to stage edges or the bottom. Cut visibility remains managed by the existing set gates. This is layered composition, not true 3D reconstruction or verified artistic excellence.
 - Added native regression cases for exact visual review coverage, consent parsing and bounded PNG wire validation. These are source-only and unexecuted.
+
+## Character repair and coupled support
+
+- Visual findings must name exact zero-based actor IDs for character faults. Both directors redraw the same character and recompile all shots using the original cast order and authored joint conventions. Conversation speaking actors regenerate all mouth art and face guides as one asset; dubbing recovery retains repaired rather than rejected art.
+- The same three-asset repair budget applies across sets, props and actors. Composition, action and global style findings still block rather than claim automatic repair.
+- Original stationary crouches with two explicit three-bone legs now attempt a coupled root-height solve. A common admissible interval constrains both ankle goals; planted toe positions and terminal orientation are independently verified at integer, half-frame and default shutter samples. Unsupported anatomy or infeasible motion keeps the prior ordinary pose and records unavailable, never a false proof. This is planar kinematics, not rigid-body mass/force simulation or full-body IK.
+- Added source-only regression checks for shared support intervals and actor-index validation. No build or tests run.

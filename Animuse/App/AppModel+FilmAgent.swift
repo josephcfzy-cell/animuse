@@ -1110,6 +1110,14 @@ extension AppModel {
                     for note in try DirectorStage.trailNotes(parts,root:root,index:i,in:film) {
                         filmAgent.steps.append(note)
                     }
+                    let crouchPrefix = "director:coupled-crouch:"
+                    for tag in root.tags where tag.hasPrefix(crouchPrefix) {
+                        let fields = tag.dropFirst(crouchPrefix.count).split(separator:":")
+                        guard fields.count==2,let shot=Int(fields[0]) else { continue }
+                        if let samples=Int(fields[1]),samples>0 {
+                            filmAgent.steps.append("镜 \(shot) · \(role.name) · 双腿共享根节点下沉、双脚锁定 · \(samples) 个时间采样复检通过（二维运动学）")
+                        } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 双脚耦合蓄力求解不可用，保留普通动作；未证明双脚锁定") }
+                    }
                     let shadowPrefix = "director:foot-shadow-proof:"
                     for tag in root.tags where tag.hasPrefix(shadowPrefix) {
                         if let count = Int(tag.dropFirst(shadowPrefix.count)),count>0 {
