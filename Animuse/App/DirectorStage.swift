@@ -2880,6 +2880,18 @@ enum DirectorStage {
     static func originalOverlapReview(_ board:DirectorBoard,in p:Project,shot:Int)->String {
         guard board.shots.indices.contains(shot) else { return "" }
         var rows=[String]()
+        if board.cast.count>=2,board.shots[shot].originalPerformance != nil {
+            let prefix="director:actor-overlap:\(shot+1):"
+            let tags=p.layers.filter{$0.parentID==nil && $0.tags.contains(where:{$0.hasPrefix(prefix)})}.flatMap(\.tags)
+            let fields=tags.first(where:{$0.hasPrefix(prefix)})?.dropFirst(prefix.count).split(separator:":") ?? []
+            if fields.count==3,let total=Int(fields[0]),let flagged=Int(fields[1]),let worst=Double(fields[2]),
+               (1...1440).contains(total),(0...total).contains(flagged),worst.isFinite,worst>=0 {
+                let pairPrefix="director:actor-overlap-pair:\(shot+1):"
+                let validPairs=Set(["1-2","1-3","2-3"])
+                let pairs=tags.filter{$0.hasPrefix(pairPrefix)}.map{String($0.dropFirst(pairPrefix.count))}.filter{validPairs.contains($0)}.sorted()
+                rows.append("inter-actor projection: \(flagged)/\(total) samples >4px; max \(String(format:"%.2f",worst))px; one-based actor pairs: \(pairs.joined(separator:", "))")
+            } else { rows.append("inter-actor projection audit unavailable") }
+        }
         for perf in board.shots[shot].originalPerformance ?? [] {
             guard board.cast.indices.contains(perf.actor),
                   let root=p.layers.first(where:{$0.parentID==nil && $0.order==30+perf.actor*50 && $0.name==board.cast[perf.actor].name}) else { continue }
@@ -2951,6 +2963,9 @@ enum DirectorStage {
             let allDrawn=sources.allSatisfy { if case .drawing = $0 { return true };return false }
             let report=allDrawn ? try auditOriginalActorOverlap(rigs,cut:cuts[i],in:p) : nil
             let prefix="director:actor-overlap:\(i+1):"
+            if shot.avoidActorOverlap==true {
+                guard let report,report.flagged==0 else { throw DirectionFailure("多角色投影分离约束未通过，或缺少完整原创骨链。未保存工程。") }
+            }
             if let report {
                 p.layers[rigs[0].base].tags.append(prefix+"\(report.samples):\(report.flagged):\(report.worst)")
                 for pair in report.pairs { p.layers[rigs[0].base].tags.append("director:actor-overlap-pair:\(i+1):"+pair) }
@@ -2967,11 +2982,13 @@ enum DirectorStage {
                 let fields=tags.first(where:{$0.hasPrefix(prefix)})?.dropFirst(prefix.count).split(separator:":") ?? []
                 if fields.count==3,let total=Int(fields[0]),let flagged=Int(fields[1]),let worst=Double(fields[2]),
                    total>0,flagged>=0,flagged<=total,worst.isFinite,worst>=0 {
+                    if item.avoidActorOverlap==true && flagged != 0 { throw DirectionFailure("多角色分离约束验证记录未通过。") }
                     let pairPrefix="director:actor-overlap-pair:\(shot+1):"
                     let pairs=tags.filter{$0.hasPrefix(pairPrefix)}.map{String($0.dropFirst(pairPrefix.count))}.sorted()
                     let detail=pairs.isEmpty ? "" : " · 角色对 "+pairs.joined(separator:",")
                     notes.append("镜 \(shot+1) · 多角色二维重叠代理 \(flagged)/\(total) · 最大重叠 \(String(format:"%.2f",worst)) px"+detail)
-                } else { notes.append("镜 \(shot+1) · 多角色重叠代理不可用（需原创四肢骨链）") }
+                } else if item.avoidActorOverlap==true { throw DirectionFailure("缺少有效多角色分离验证记录。") }
+                else { notes.append("镜 \(shot+1) · 多角色重叠代理不可用（需原创四肢骨链）") }
             }
             for perf in item.originalPerformance ?? [] {
                 guard board.cast.indices.contains(perf.actor),
@@ -3122,6 +3139,12 @@ enum DirectorStage {
         if board.shots.contains(where:{$0.originalPerformance != nil}) {
             guard walks.isEmpty,matches.isEmpty,!blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else { throw DirectionFailure("原创上肢表演不能覆盖接切或连续场景约束。") }
             for (k,shot) in board.shots.enumerated() {
+                if shot.avoidActorOverlap==true {
+                    for actor in sources.indices {
+                        guard case .drawing(let parts)=sources[actor],blocking[k].start[actor]==blocking[k].end[actor] else { throw DirectionFailure("多角色投影分离需要所有演员为原地原创骨架。") }
+                        try board.requirePerformanceArt(actor,parts:parts)
+                    }
+                }
                 for performance in shot.originalPerformance ?? [] {
                     guard case .drawing(let parts)=sources[performance.actor],blocking[k].end[performance.actor]-blocking[k].start[performance.actor]==(performance.travel ?? 0) else { throw DirectionFailure("原创表演需要原创分层演员及匹配的镜头站位。") }
                     try board.requirePerformanceArt(performance.actor,parts:parts)

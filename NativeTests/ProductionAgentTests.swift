@@ -889,3 +889,21 @@ extension ProductionAgentTests {
         XCTAssertEqual(run.pose(0).leg,0,accuracy:1e-8)
     }
 }
+
+
+extension ProductionAgentTests {
+    func testInterActorOverlapEvidenceUsesBoundedActorPairs() throws {
+        let curve=DirectorBoard.OriginalPerformance.Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:20),.init(at:100,degrees:0)])
+        var shot=DirectorBoard.Shot(beat:"两人分开站立",lens:"全景",moves:["表情","静候"],end:[19,84],weight:1)
+        shot.originalPerformance=[.init(actor:0,curves:[curve])]
+        shot.avoidActorOverlap=true
+        let board=DirectorBoard(title:"测试",setting:"庭院",cast:[.init(name:"林舟",design:"原创角色"),.init(name:"阿远",design:"原创角色")],shots:[shot])
+        var project=Project()
+        project.layers=[Layer(name:"林舟",kind:.group,order:30,tags:["director:actor-overlap:1:48:3:6.0","director:actor-overlap-pair:1:1-2","director:actor-overlap-pair:1:invalid"])]
+        let evidence=DirectorStage.originalOverlapReview(board,in:project,shot:0)
+        XCTAssertTrue(evidence.contains("3/48"))
+        XCTAssertTrue(evidence.contains("1-2"))
+        XCTAssertFalse(evidence.contains("invalid"))
+        XCTAssertThrowsError(try DirectorStage.originalPerformanceNotes(board,in:project))
+    }
+}
