@@ -564,11 +564,20 @@ struct DirectorSheet:View {
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
                     status = "视觉资产返修"
-                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps)
+                    var revisedSources = sources
+                    let revised = try await setClient.repairVisualAssets(findings,brief:visualBrief,board:b,sets:originalSets,props:originalProps,redrawActor:{ i in
+                        let art = try await setClient.redrawOriginalActor(i,board:b,speaking:false)
+                        try setClient.authorize?()
+                        revisedSources[i] = .drawing(art.parts)
+                    })
+                    sources = revisedSources
                     originalSets = revised.sets; originalProps = revised.props
                     film = try await builder.stage(b,brief:visualBrief,seconds:seconds,sources:sources,original:vm.project,originalSets:originalSets,originalProps:originalProps)
                     let second = try await inspect(film)
                     guard second.allSatisfy({ $0.issues.isEmpty }) else { throw DirectionFailure("视觉返修后仍有问题，未创建工程。") }
+                    for i in sources.indices {
+                        if case .drawing(let parts) = sources[i] { drawings[i] = parts }
+                    }
                     trace.step("视觉返修并复检通过 · 逐镜中点静帧")
                 } else { trace.step("视觉审片通过 · 逐镜中点静帧") }
             }

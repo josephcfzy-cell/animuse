@@ -975,7 +975,7 @@ extension AppModel {
 
             try check()
             phase = "编排动作"
-            let voiceScript = script
+            var voiceScript = script
             let board = voicePlan.paced(script.board)
             // Camera, markers, music, speech and mouth keys must share one clock.
             script.board = board
@@ -1042,11 +1042,25 @@ extension AppModel {
                 let findings = try await inspect(film)
                 if findings.contains(where:{ !$0.issues.isEmpty }) {
                     phase = "视觉资产返修"
-                    update(phase,0.40,"按审片结果重绘至多三件原创场景或道具，再重新编译镜头")
-                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps)
+                    update(phase,0.40,"按审片结果重绘至多三件原创角色、场景或道具，再重新编排镜头")
+                    var revisedSources = script.sources
+                    let revised = try await reviewer.repairVisualAssets(findings,brief:brief,board:board,sets:originalSets,props:originalProps,redrawActor:{ i in
+                        let art = try await reviewer.redrawOriginalActor(i,board:board,speaking:drawnMouths[i] != nil)
+                        try check()
+                        revisedSources[i] = .drawing(art.parts)
+                        drawnMouths[i] = art.mouths
+                        eyeGuides[i] = art.guide
+                        filmAgent.steps.append("角色原画返修 · "+board.cast[i].name)
+                    })
                     try check()
                     script.originalSets = revised.sets
                     script.originalProps = revised.props
+                    script.sources = revisedSources
+                    // Preserve the original unpaced clock for dubbing recovery,
+                    // but never restore rejected art or mismatched mouth shapes.
+                    voiceScript.originalSets = revised.sets
+                    voiceScript.originalProps = revised.props
+                    voiceScript.sources = revisedSources
                     film = try await worker.compile(script,brief:brief,seconds:seconds,source:source,hasBackdrop:false,deviceDraft:nil)
                     try check()
                     let second = try await inspect(film)
