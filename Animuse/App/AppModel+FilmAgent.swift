@@ -897,13 +897,14 @@ extension AppModel {
                         phase = "绘制角色 \(i+1)/\(count)"
                         let direction = i == 0 ? "right" : "left"
                         let needArm = board.needsTimedArm(i)
-                        let specification = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
+                        let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") + "\nFor travelling characters use a strict side profile, one visible eye, articulated near/far legs and arms."
                         let description = role.name + " · " + role.design + " facing " + direction + "\nShared art direction: " + board.sharedArtDirection
                         if !assets.previewOnly && (spokenRoles.contains(i) || (i == 0 && voicePlan.lead)) {
                             let acting = paragraph ? "\n" + DirectorDrawing.Speaking.actingInstructions : ""
                             let drawing = try await client.ask(DirectorDrawing.Speaking.self,
                                 system:specification + "\n" + DirectorDrawing.Speaking.instructions + acting,
                                 input:description) {
+                                    try board.requirePerformanceArt(i,parts:$0.checked().parts)
                                     if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.checked().parts) }
                                     else { try DirectorDrawing.requireArm(needArm,in:$0.checked().parts) }
                                 }
@@ -918,6 +919,7 @@ extension AppModel {
                         } else {
                             let drawing = try await client.ask(DirectorDrawing.self,
                                 system:specification,input:description) {
+                                    try board.requirePerformanceArt(i,parts:$0.parts())
                                     if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                                     else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                                 }
@@ -1143,6 +1145,10 @@ extension AppModel {
                             let formatted=String(format:"%.1f",margin)
                             filmAgent.steps.append("镜 \(shot) · \(role.name) · 估算重心越界 \(outside)/\(support) 接地帧，动态投影越界 \(unstable)/\(dynamic)，最小静态余量 \(formatted) px（二维近似诊断，非受力证明）")
                         } else { filmAgent.steps.append("镜 \(shot) · \(role.name) · 重心诊断不适用当前骨架或采样预算") }
+                    }
+                    for tag in root.tags where tag.hasPrefix("director:original-performance:") {
+                        let fields=tag.split(separator:":")
+                        if fields.count==5 { filmAgent.steps.append("镜 \(fields[2]) · \(role.name) · AI 原创 \(fields[3]) 条关节曲线 · \(fields[4]) 个时间采样回读通过") }
                     }
                     let shadowPrefix = "director:foot-shadow-proof:"
                     for tag in root.tags where tag.hasPrefix(shadowPrefix) {

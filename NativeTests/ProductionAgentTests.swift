@@ -614,3 +614,19 @@ extension ProductionAgentTests {
         XCTAssertNil(DirectorStage.projectedSupportX(centreX:0,height:0,acceleration:5))
     }
 }
+
+
+extension ProductionAgentTests {
+    func testOriginalPerformanceCurveRequiresNeutralEndsAndBoundedSpeed() throws {
+        typealias Curve=DirectorBoard.OriginalPerformance.Curve
+        let curve=Curve(joint:.nearShoulder,keys:[.init(at:0,degrees:0),.init(at:40,degrees:-65),.init(at:100,degrees:0)])
+        XCTAssertTrue(curve.valid)
+        let frames=try curve.frames(48..<97)
+        XCTAssertEqual(frames.map(\.frame),[48,67,96])
+        XCTAssertThrowsError(try curve.frames(0..<12))
+        let bad=Curve(joint:.nearWrist,keys:[.init(at:0,degrees:0),.init(at:50,degrees:56),.init(at:100,degrees:0)])
+        XCTAssertFalse(bad.valid)
+        let seam=Curve(joint:.head,keys:[.init(at:0,degrees:0),.init(at:50,degrees:20),.init(at:100,degrees:5)])
+        XCTAssertFalse(seam.valid)
+    }
+}

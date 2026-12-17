@@ -515,13 +515,15 @@ struct DirectorSheet:View {
                 } else {
                     let needArm = b.needsTimedArm(i)
                     let missingHand = b.needsPalm && drawings[i]?.contains(where:{ $0.joint == "近臂" && $0.limb?.end != nil }) != true
-                    if drawings[i] == nil || missingHand || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
+                    let performanceReady=drawings[i].map { (try? b.requirePerformanceArt(i,parts:$0)) != nil } ?? false
+                    if !performanceReady || drawings[i] == nil || missingHand || (needArm && drawings[i]?.contains(where:{ $0.joint == "近臂" }) != true) {
                         status = "绘制角色 \(i+1) / \(b.cast.count)"
                         let role = b.cast[i]
                         let client = try service()
                         let input = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+b.sharedArtDirection
-                        let spec = DirectorDrawing.instructions + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
+                        let spec = DirectorDrawing.instructions + b.performanceArtInstruction(i) + (needArm ? DirectorDrawing.timedArmInstruction : "") + (b.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : b.needsThrowArc ? DirectorStage.throwArmInstruction : "")
                         let response = try await client.ask(DirectorDrawing.self,system:spec,input:input) {
+                            try b.requirePerformanceArt(i,parts:$0.parts())
                             if b.needsPalm { try DirectorStage.requireHandshakeArm(true,in:$0.parts()) }
                             else { try DirectorDrawing.requireArm(needArm,in:$0.parts()) }
                         }

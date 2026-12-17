@@ -2527,6 +2527,79 @@ enum DirectorStage {
         return plan.notes
     }
 
+    /// Install independently authored upper-body curves into native
+    /// animation tracks. The original stationary root and leg tracks remain
+    /// untouched. Work on a copy and commit only after evaluated readback.
+    static func applyOriginalPerformance(_ performance:DirectorBoard.OriginalPerformance,rig:Rig,
+                                         cut:Range<Int>,in p:inout Project) throws -> Int {
+        let bad=DirectionFailure("原创表演的骨骼、关键帧或接地边界验证失败。")
+        guard performance.valid,rig.scale==1,p.layers.indices.contains(rig.base),
+              p.layers[rig.base].tags.contains("director:drawn-rig") else { throw bad }
+        let first=p.frameClock.seconds(cut.lowerBound),last=p.frameClock.seconds(cut.upperBound-1)
+        let root=p.layers[rig.base]
+        guard abs(root.anim.x.value(at:first)-root.anim.x.value(at:last))<1e-7 else { throw bad }
+        var candidate=p
+        var written=[(bone:Bool,index:Int,keys:[(frame:Int,angle:Double)])]()
+        var armLayers=Set<Int>()
+        for curve in performance.curves {
+            try Task.checkCancellation()
+            let keys=try curve.frames(cut)
+            guard let layerIndex=rig.joints[curve.joint.part],p.layers.indices.contains(layerIndex) else { throw bad }
+            let layer=p.layers[layerIndex]
+            let isBone=curve.joint != .head
+            let index:Int
+            if isBone {
+                guard layer.bounds.maxY < -36,let chain=rig.drawnLimbs[curve.joint.part],
+                      chain.indices.contains(curve.joint.segment),chain.allSatisfy({p.bones.indices.contains($0)}),
+                      layer.boundBoneIDs==chain.map({p.bones[$0].id}) else { throw bad }
+                index=chain[curve.joint.segment]
+                let bone=p.bones[index]
+                guard !bone.isIKTarget,bone.ikTargetID==nil,
+                      keys.allSatisfy({abs((bone.constraints?.clamp($0.angle) ?? $0.angle)-$0.angle)<1e-7}) else { throw bad }
+                armLayers.insert(layerIndex)
+            } else { index=layerIndex }
+            var track=isBone ? candidate.bones[index].anim.rotation : candidate.layers[index].anim.rotation
+            guard !track.isMuted,!track.isDiscrete,track.modifier==nil else { throw bad }
+            track.keys.removeAll { $0.time>=first && $0.time<=last }
+            for key in keys { track.setKey(time:p.frameClock.seconds(key.frame),value:key.angle,easing:.linear) }
+            if isBone { candidate.bones[index].anim.rotation=track }
+            else { candidate.layers[index].anim.rotation=track }
+            written.append((isBone,index,keys))
+        }
+        let times=try drawnWalkSampleTimes(cut,in:candidate,shutter:true)
+        guard !times.isEmpty,times.count<=1440,candidate.layers.count+candidate.bones.count<=750_000/times.count else { throw bad }
+        for t in times {
+            try Task.checkCancellation()
+            let before=Pose(project:p,time:t),after=Pose(project:candidate,time:t)
+            guard before.layerTransform[root.id]==after.layerTransform[root.id] else { throw bad }
+            for entry in written {
+                let track=entry.bone ? candidate.bones[entry.index].anim.rotation : candidate.layers[entry.index].anim.rotation
+                let keys=entry.keys
+                let right=keys.firstIndex(where:{ candidate.frameClock.seconds($0.frame)>=t }) ?? keys.count-1
+                let left=max(0,right-1),a=keys[left],b=keys[right]
+                let ta=candidate.frameClock.seconds(a.frame),tb=candidate.frameClock.seconds(b.frame)
+                let u=tb>ta ? max(0,min(1,(t-ta)/(tb-ta))) : 0
+                let expected=a.angle+(b.angle-a.angle)*u
+                guard abs(track.value(at:t)-expected)<1e-6 else { throw bad }
+                if entry.bone {
+                    let bone=candidate.bones[entry.index]
+                    guard after.boneWorld[bone.id] != nil,!after.inactiveBoneIDs.contains(bone.id),
+                          abs((bone.constraints?.clamp(expected) ?? expected)-expected)<1e-6 else { throw bad }
+                }
+            }
+            // Non-weight-bearing arms must stay above the actor's existing
+            // support plane. This is a contour/ground check, not self-collision.
+            let floor=869.0+Double(performance.actor)*11
+            for i in armLayers {
+                guard let ink=VectorPointPose(layer:candidate.layers[i],pose:after),
+                      !ink.canvas.bounds.isEmpty,ink.canvas.bounds.maxY.isFinite,
+                      ink.canvas.bounds.maxY<=floor+2 else { throw bad }
+            }
+        }
+        p=candidate
+        return times.count
+    }
+
     static func compile(_ board:DirectorBoard,brief:String,seconds:Int,sources:[Source],original:Project, includeScenery:Bool = true, originalSets:[String:DirectorScenery]? = nil, originalProps:[String:DirectorPropDrawing]? = nil, shotRepair:DirectorShotRepair? = nil) throws -> Project {
         _ = try board.checked(brief:brief)
         try board.validateClock(seconds)
@@ -2553,6 +2626,15 @@ enum DirectorStage {
         let blocking = try FilmSceneContinuity.plan(board,brief:brief,places:locations)
         let matches = try FilmActionMatch.pairs(board,brief:brief,seconds:seconds,staging:blocking)
         let walks = try FilmWalkMatch.runs(board,brief:brief,seconds:seconds,staging:blocking,places:locations)
+        if board.shots.contains(where:{$0.originalPerformance != nil}) {
+            guard walks.isEmpty,matches.isEmpty,!blocking.contains(where:{$0.recalled != nil || $0.matchCamera}) else { throw DirectionFailure("原创上肢表演不能覆盖接切或连续场景约束。") }
+            for (k,shot) in board.shots.enumerated() {
+                for performance in shot.originalPerformance ?? [] {
+                    guard case .drawing(let parts)=sources[performance.actor],blocking[k].start[performance.actor]==blocking[k].end[performance.actor] else { throw DirectionFailure("原创上肢表演需原地站立的原创分层演员。") }
+                    try board.requirePerformanceArt(performance.actor,parts:parts)
+                }
+            }
+        }
         var walked = [Int:[Int:FilmWalkMatch.Run]]()
         for walk in walks {
             switch sources[walk.actor] {
@@ -2967,6 +3049,10 @@ enum DirectorStage {
                     p.layers[index].tags.append(proof+"\(k+1):shutter")
                     contactProps[k] = p.layers[index].id
                 }
+            }
+            for performance in shot.originalPerformance ?? [] {
+                let samples=try applyOriginalPerformance(performance,rig:rigs[performance.actor],cut:cut,in:&p)
+                p.layers[rigs[performance.actor].base].tags.append("director:original-performance:\(k+1):\(performance.curves.count):\(samples)")
             }
             if k + 1 < board.shots.count {
                 // A cut marker limits shutter rays to their shot, but the

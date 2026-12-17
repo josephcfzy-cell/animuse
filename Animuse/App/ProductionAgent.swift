@@ -379,6 +379,90 @@ struct DirectorBoard: Codable, Equatable {
         }
     }
 
+    /// Shot-local, model-authored joint curves. Angles are local deltas
+    /// from the authored bind pose, not stage coordinates or executable code.
+    struct OriginalPerformance: Codable, Equatable {
+        enum Joint: String, Codable, CaseIterable {
+            case head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist
+            var part:String {
+                switch self {
+                case .head: return "头"
+                case .nearShoulder,.nearElbow,.nearWrist: return "近臂"
+                case .farShoulder,.farElbow,.farWrist: return "远臂"
+                }
+            }
+            var segment:Int {
+                switch self {
+                case .head,.nearShoulder,.farShoulder: return 0
+                case .nearElbow,.farElbow: return 1
+                case .nearWrist,.farWrist: return 2
+                }
+            }
+            var limit:Int {
+                switch self {
+                case .head: return 35
+                case .nearShoulder,.farShoulder: return 125
+                case .nearElbow,.farElbow: return 100
+                case .nearWrist,.farWrist: return 55
+                }
+            }
+        }
+        struct Key: Codable, Equatable {
+            let at:Int
+            let degrees:Int
+        }
+        struct Curve: Codable, Equatable {
+            let joint:Joint
+            let keys:[Key]
+            var valid:Bool {
+                guard (3...9).contains(keys.count),keys.first?.at==0,keys.last?.at==100,
+                      keys.first?.degrees==0,keys.last?.degrees==0,
+                      keys.allSatisfy({(0...100).contains($0.at) && (-joint.limit...joint.limit).contains($0.degrees)}),
+                      keys.contains(where:{$0.degrees != 0}) else { return false }
+                return zip(keys,keys.dropFirst()).allSatisfy { $1.at-$0.at>=8 }
+            }
+            func frames(_ cut:Range<Int>) throws -> [(frame:Int,angle:Double)] {
+                guard valid,cut.lowerBound>=0,cut.count>=12,cut.count<=1440 else {
+                    throw DirectionFailure("原创动作关键帧或镜头长度无效。")
+                }
+                let mapped=keys.map { (frame:cut.lowerBound+((cut.count-1)*$0.at+50)/100,angle:Double($0.degrees)) }
+                guard zip(mapped,mapped.dropFirst()).allSatisfy({ a,b in
+                    let dt=b.frame-a.frame
+                    return dt>=2 && abs(b.angle-a.angle)*24<=360*Double(dt)
+                }) else { throw DirectionFailure("原创动作相邻关键帧过近或旋转速度过大。") }
+                return mapped
+            }
+        }
+        let actor:Int
+        let curves:[Curve]
+        var valid:Bool {
+            (1...Joint.allCases.count).contains(curves.count) &&
+                Set(curves.map(\.joint)).count==curves.count && curves.allSatisfy(\.valid)
+        }
+    }
+
+    func performanceJoints(_ actor:Int) -> Set<OriginalPerformance.Joint> {
+        Set(shots.flatMap { ($0.originalPerformance ?? []).filter { $0.actor==actor }.flatMap { $0.curves.map(\.joint) } })
+    }
+    func performanceArtInstruction(_ actor:Int) -> String {
+        let joints=performanceJoints(actor).filter { $0 != .head }
+        guard !joints.isEmpty else { return "" }
+        return "\nFor the original upper-body animation, draw actual non-weight-bearing arm pieces (\(Set(joints.map(\.part)).sorted().joined(separator:","))). Include six limb integers per required arm for shoulder, elbow, wrist and palm articulation. Arm artwork must not be a ground-supporting limb. Do not invent landmarks."
+    }
+    func requirePerformanceArt(_ actor:Int,parts:[DirectorPart]) throws {
+        for joint in performanceJoints(actor) {
+            guard let part=parts.first(where:{$0.joint==joint.part}) else {
+                throw DirectionFailure("原创表演缺少指定部件。")
+            }
+            if joint != .head {
+                guard let limb=part.limb,part.art.bounds.maxY < -36,
+                      joint.segment<2 || limb.end != nil else {
+                    throw DirectionFailure("原创表演需要实际分层手臂及对应关节，不允许支撑地面的前肢。")
+                }
+            }
+        }
+    }
+
     struct Shot: Codable, Equatable {
         var beat:String
         var lens:String
@@ -397,6 +481,7 @@ struct DirectorBoard: Codable, Equatable {
         var cueAt:Int? = nil
         var cameraTiming:CameraTiming? = nil
         var gestureTiming:[GestureTiming]? = nil
+        var originalPerformance:[OriginalPerformance]? = nil
         var lightCue:LightCue? = nil
         // One or two shared up/down strokes *within* a paired grip. An
         // absent value preserves the original stationary handshake.
@@ -624,6 +709,15 @@ struct DirectorBoard: Codable, Equatable {
             if let j = s.moves.firstIndex(where:{ !Self.moves.contains($0) }) {
                 throw DirectionFailure("\(shot) 第 \(j+1) 位角色的动作 moves 不支持，请选用\(Self.moves.joined(separator:"、"))。")
             }
+            if let performances=s.originalPerformance {
+                let contact=["握手","拥抱","共同抬举","共同搬运","共同推拉","抛出","接住"]
+                guard (1...cast.count).contains(performances.count),Set(performances.map(\.actor)).count==performances.count,
+                      s.gestureTiming==nil,!FilmActionMatch.hasRequest(brief),!FilmSceneContinuity.requested(brief),
+                      shots.allSatisfy({$0.prop==nil && $0.carry==nil && !$0.moves.contains(where:contact.contains)}),
+                      performances.allSatisfy({ perf in perf.valid && cast.indices.contains(perf.actor) && s.moves[perf.actor]=="表情" && (Self.focusIndex(s.lens,count:cast.count) ?? perf.actor)==perf.actor }) else {
+                    throw DirectionFailure("\(shot) 的原创表演需无接触无道具的出镜原创演员，moves 为表情，关节曲线唯一且首尾为零。")
+                }
+            }
             if let cues = s.gestureTiming {
                 guard (1...cast.count).contains(cues.count), Set(cues.map(\.actor)).count == cues.count,
                       s.prop == nil, s.carry == nil, !FilmActionMatch.hasRequest(brief),
@@ -756,6 +850,7 @@ struct DirectorBoard: Codable, Equatable {
     static let instructions = """
     Plan a coherent 2D animation in Chinese. Output one strict JSON object only. Include top-level artDirection (1–360 characters) describing a single story-specific art direction: visual genre, line and shape language, color palette, material, proportions and key light. All character, scene and prop artists will receive this same direction. Do not rely on generic quality adjectives.
     {"title":"片名","setting":"原文场景名","cast":[{"name":"原文角色名","design":"具体形体服饰色彩"}],"shots":[{"beat":"镜头描述","lens":"推进","moves":["前行"],"end":[45],"weight":3}]}
+    For an original stationary upper-body performance not adequately described by the move list (e.g. explaining, hesitating, saluting, defensive arm gestures), use moves:"表情" for that actor and optional shot "originalPerformance":[{"actor":0,"curves":[{"joint":"nearShoulder","keys":[{"at":0,"degrees":0},{"at":30,"degrees":-65},{"at":65,"degrees":-35},{"at":100,"degrees":0}]}]}]. Compose story-specific curves, never copy this example mechanically. Joint names head, nearShoulder, nearElbow, nearWrist, farShoulder, farElbow, farWrist are local bind rotations in degrees. Limits respectively 35,125,100,55,125,100,55. Each unique joint has 3–9 integer percent keys, minimum gap 8, first 0%/0 degrees and last 100%/0 degrees, at least one nonzero key; max 360 degrees/sec. Keep the actor stationary and visible. Use articulated arms only; no ground-bearing arms, prop/contact or cross-shot choreography. Omit if unsuitable. Do not combine with gestureTiming.
     For staggered reactions, optional shot "gestureTiming":[{"actor":0,"start":0,"end":55,"strength":85},{"actor":1,"start":45,"end":100,"strength":65}]. Only for stationary 挥手/点头/摇头/鞠躬, zero-based original drawn cast; keep each timed actor in frame and x unchanged (initial [34], [19,84] or [16,50,84]). Integer start/end 0..100% of this shot (gap >=25, >=8 frame intervals); optional strength 40..100%. One entry per timed actor; omit for props, contact, 动作接切 and imported actors. Do not synchronize reactions unless requested.
     Only for a timed 推进 or 拉远 lens, optional "cameraTiming":{"start":25,"end":80,"curve":"easeInOut"} holds before and after zoom, without retiming action. Use integer percentages 0..100, end-start >=25; curve linear/easeIn/easeOut/easeInOut. Omit for automatic camera, horizontal moves, fixed, dialogue reverse shots or set recalls.
     Optional per-shot music above a continuous bed: cue="felt" (discovery), "pulse" (tension), "strings" (release) or "bed" (leave space under speech; not silence). For felt/strings/pulse only, optional cueAt integer 0..75 delays its entry by that percentage of the shot, e.g. "cue":"pulse","cueAt":50 for a midpoint impact. Follow the brief; omit both for automatic scoring or no music. Never request speech, audio files or permission.
@@ -1207,11 +1302,12 @@ extension DirectorService {
         -> (parts:[DirectorPart],mouths:[[VectorShape]]?,guide:DirectorDrawing.Speaking.Guide?) {
         guard board.cast.indices.contains(i) else { throw DirectionFailure("原创角色序号无效。") }
         let role = board.cast[i], arm = board.needsTimedArm(i)
-        let specification = DirectorDrawing.instructions + (arm ? DirectorDrawing.timedArmInstruction : "") +
+        let specification = DirectorDrawing.instructions + board.performanceArtInstruction(i) + (arm ? DirectorDrawing.timedArmInstruction : "") +
             (board.needsHandshakeBeat ? DirectorStage.handshakeArmInstruction : board.needsThrowArc ? DirectorStage.throwArmInstruction : "") +
             "\nVisual review rejected this actor. Redraw the SAME named character with faithful identity, proportions, silhouette, costume, anatomical joint overlaps and consistent art direction. For travelling characters use strict side profile and articulated near/far arms and legs."
         let description = role.name+" · "+role.design+(i == 0 ? " facing right" : " facing left")+"\nShared art direction: "+board.sharedArtDirection
         func validateParts(_ parts:[DirectorPart]) throws {
+            try board.requirePerformanceArt(i,parts:parts)
             if board.needsPalm { try DirectorStage.requireHandshakeArm(true,in:parts) }
             else { try DirectorDrawing.requireArm(arm,in:parts) }
         }
