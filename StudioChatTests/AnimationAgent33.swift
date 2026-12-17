@@ -922,6 +922,35 @@ extension StudioChatTests {
                 check(stage.read(try call("inspect_layer_framing",args))["ok"] as? Bool == false,
                       "framing scan rejects invalid or external input")
             }
+            // A second subject must not hide the first subject's clipped,
+            // outside, or hidden frames in an ensemble inspection.
+            var partner = layer
+            partner.id = UUID(); partner.name = "Partner"; partner.order = 1
+            partner.anim.x.keys.removeAll(); partner.anim.x.setKey(time:0,value:120)
+            partner.anim.opacity.keys.removeAll(); partner.anim.opacity.setKey(time:0,value:1)
+            var cast = p; cast.layers.append(partner)
+            var castAudit = AnimationAgent.Stage(project:cast,goal:"只读检查：多人同镜构图",at:0)
+            let castArgs:Object = ["targets":"Actor,Partner","first_frame":0,"count":4,"safe_margin_px":0]
+            let castCall = try call("inspect_cast_framing",castArgs)
+            let castReceipt = castAudit.read(castCall)
+            _ = try StudioToolSession.Exchange(call:castCall,output:castReceipt)
+            let subjects = castReceipt["subjects"] as? [Object]
+            check(subjects?.count == 2 && subjects?.first?["states"] as? String == "ICOH" &&
+                  subjects?.last?["states"] as? String == "IIII" &&
+                  castReceipt["frame_states"] as? String == "ICOH" &&
+                  castReceipt["status"] as? String == "outside_safe_frame" &&
+                  castReceipt["fps_denominator"] as? Int == 1001 &&
+                  castReceipt["pixel_verified"] as? Bool == false,
+                  "ensemble framing preserves each subject's states and never masks a crop")
+            var ordinaryCast = AnimationAgent.Stage(project:cast,goal:"检查多人同镜构图",at:0)
+            check(ordinaryCast.read(castCall)["ok"] as? Bool == true &&
+                  !ordinaryCast.observed && !ordinaryCast.checkedAfterEdit && ordinaryCast.draft == cast &&
+                  castAudit.draft == cast,"cast framing cannot verify edits or mutate the project")
+            for invalid in ["Actor,Actor","Actor,missing","Actor"] {
+                var args = castArgs; args["targets"] = invalid
+                check(castAudit.read(try call("inspect_cast_framing",args))["ok"] as? Bool == false,
+                      "cast framing rejects duplicate or invalid subjects")
+            }
             // Nested character groups use native visible descendants, not
             // the group's empty rest bounds or hidden alternate artwork.
             let group = Layer(name:"ActorGroup",kind:.group,order:10)
@@ -938,6 +967,9 @@ extension StudioChatTests {
                   groupReceipt["frame_states"] as? String == "ICOH" && groupAudit.draft == grouped &&
                   !groupAudit.observed && !groupAudit.checkedAfterEdit,
                   "nested group framing ignores hidden leaves and reports all frames without editing")
+            let nestedCast = try call("inspect_cast_framing",["targets":"ActorGroup,Actor","first_frame":0,"count":4,"safe_margin_px":0])
+            check(groupAudit.read(nestedCast)["ok"] as? Bool == false,
+                  "cast framing rejects double-counted group descendants")
             var hidden = grouped; hidden.layers[0].visible = false
             var hiddenAudit = AnimationAgent.Stage(project:hidden,goal:"只读检查：角色组构图",at:0)
             let hiddenReceipt = hiddenAudit.read(groupCall)

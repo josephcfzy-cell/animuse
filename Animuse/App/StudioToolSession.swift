@@ -867,6 +867,7 @@ enum AnimationAgent {
         schema("inspect_project","Read the CURRENT staged canvas, exact rational frame clock, time and paginated layer or bone names. Scene fps is legacy nominal; use fps_numerator/fps_denominator for frame calculations. Inspect again after edits.",
                ["kind":["type":"string","enum":["scene","layers","bones"]],"page":["type":"integer"]]),
         schema("inspect_layer_framing","Measure a drawable layer or character/switch group against the canvas safe frame over 1–120 existing frames. Groups union visible evaluated descendant geometry, at most 64 drawable leaves and 256 descendants. Reports counts, first frames, worst outside fraction and frame_states (I=inside,C=clipped,O=outside,H=hidden,U=unavailable), one character per frame. Margin in canvas pixels. Not occlusion, effects, rendered pixels or multiplane projection. Read-only diagnostic, not edit verification.",["target":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
+        schema("inspect_cast_framing","Measure 2–4 distinct drawable layers or character groups together over 1–60 existing project frames. targets is a comma-separated list of exact names or IDs. Reuses native evaluated single-subject bounds. Returns one I/C/O/H/U state per frame for each subject and aggregate: O if any outside, else C if any clipped, else U if any unavailable, else H if any hidden, else I. No pixel, occlusion, edit or contact proof.",["targets":["type":"string"],"first_frame":["type":"integer"],"count":["type":"integer"],"safe_margin_px":["type":"integer"]]),
         schema("inspect_camera_motion","Measure evaluated camera center and zoom over 3–120 consecutive existing frames. Exact project clock; pan in stage units and log2 zoom in stops. Returns sampled distance, peak speed and acceleration with absolute end frames. No pixel or 3D optical verification, and no edit authorization.",["first_frame":["type":"integer"],"count":["type":"integer"]]),
         schema("inspect_frame_address","Resolve a zero-based project frame to exact native seconds and SMPTE timecode. Does not move the playhead or verify an edit.",
                ["frame":["type":"integer"]]),
@@ -1034,6 +1035,7 @@ enum AnimationAgent {
             "inspect_geometry":"矢量几何与贝塞尔控制柄",
             "inspect_mask_stack":"解析后的蒙版栈",
             "inspect_layer_framing":"角色与图层安全构图",
+            "inspect_cast_framing":"多人同镜安全构图检查",
             "inspect_camera_motion":"镜头运动与速度",
             "inspect_moho_exchange":"Moho 交换风险预检",
             "inspect_master_timeline":"母片时间轴与剪辑",
@@ -2007,7 +2009,7 @@ enum AnimationAgent {
                         offered.insert("motion-acceptance-passed")
                     }
                 }
-                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
+                if ["inspect_ik_range","inspect_ik_group_range","inspect_ik_group_comparison","inspect_layer_framing","inspect_cast_framing","inspect_camera_motion","inspect_moho_exchange","inspect_frame_address","inspect_bone_motion","inspect_bone_motion_limits","inspect_bone_motion_comparison","inspect_bone_motion_scan","inspect_smart_channels","inspect_smart_channel","inspect_smart_shapes","inspect_smart_shape_point"].contains(call.name) { return output }
                 observed = true
                 if call.name == "inspect_curve_smoothing", output["verified"] as? Bool == true {
                     offered.insert("curve-smoothing-after")
@@ -2666,6 +2668,72 @@ enum AnimationAgent {
         private mutating func readUnchecked(_ call:StudioToolCall) -> Object {
             let a = call.arguments
             switch call.name {
+            case "inspect_cast_framing":
+                let clock = draft.frameClock
+                guard Set(a.keys) == ["targets","first_frame","count","safe_margin_px"],
+                      let literal = a["targets"] as? String,literal.utf8.count <= 512,
+                      let total = clock.count(seconds:draft.duration),total > 0,
+                      let first = number(a["first_frame"],0...(total-1)),
+                      let count = number(a["count"],1...60),count <= total-first,
+                      let margin = number(a["safe_margin_px"],0...4096) else {
+                    return error("Specify 2–4 distinct subjects, 1–60 existing frames and a safe margin.")
+                }
+                let targets = literal.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
+                guard (2...4).contains(targets.count) else { return error("Choose two to four distinct subjects.") }
+                var seen = Set<UUID>()
+                var members = [Layer]()
+                for target in targets {
+                    guard AnimationAgent.safeLabel(target,keys:keys) != nil,
+                          let layer = StudioActions.exactLayer(target,in:draft),
+                          AnimationAgent.safeLabel(layer.name,keys:keys) != nil,
+                          (layer.isRenderable || layer.isContainer),
+                          seen.insert(layer.id).inserted else {
+                        return error("Every subject must uniquely identify a different drawable layer or group.")
+                    }
+                    members.append(layer)
+                }
+                for layer in members where layer.isContainer {
+                    guard seen.isDisjoint(with:Set(draft.descendants(ofLayer:layer.id))) else {
+                        return error("Do not count a group and its descendant as separate subjects.")
+                    }
+                }
+                var rows = [Object]()
+                var tracks = [[Character]]()
+                for (index,target) in targets.enumerated() {
+                    if Task.isCancelled { return error("Cast framing inspection cancelled.") }
+                    guard let child = try? StudioToolCall(id:call.id,name:"inspect_layer_framing",
+                        arguments:["target":target,"first_frame":first,"count":count,"safe_margin_px":margin]) else {
+                        return error("Invalid native framing address.")
+                    }
+                    // Reuse the existing native evaluator without passing through
+                    // the outer read gate or recording nested audit receipts.
+                    let receipt = readUnchecked(child)
+                    guard receipt["ok"] as? Bool == true,
+                          let states = receipt["frame_states"] as? String,states.count == count,
+                          states.allSatisfy({ "ICOHU".contains($0) }) else {
+                        return error("A subject could not be inspected within the native framing budget.")
+                    }
+                    tracks.append(Array(states))
+                    var row:Object = ["id":members[index].id.uuidString,"states":states]
+                    if let loss = receipt["max_outside_fraction"] as? Double,
+                       let frame = receipt["worst_frame"] as? Int {
+                        row["max_outside_fraction"] = loss
+                        row["worst_frame"] = frame
+                    }
+                    rows.append(row)
+                }
+                let priority:[Character] = ["O","C","U","H","I"]
+                var aggregate = ""
+                for index in 0..<count {
+                    let states = tracks.map { $0[index] }
+                    aggregate.append(priority.first(where:{ states.contains($0) }) ?? "U")
+                }
+                let status = aggregate.contains("O") || aggregate.contains("C") ? "outside_safe_frame"
+                    : aggregate.contains("U") || aggregate.contains("H") ? "insufficient_evidence" : "inside_safe_frame_proxy"
+                return ["ok":true,"first_frame":first,"count":count,"safe_margin_px":margin,
+                        "fps_numerator":clock.numerator,"fps_denominator":clock.denominator,
+                        "subjects":rows,"frame_states":aggregate,"status":status,
+                        "bounds_kind":"evaluated_geometry_aabb_not_rendered","pixel_verified":false]
             case "inspect_layer_framing":
                 let clock = draft.frameClock
                 let width = draft.canvasWidth, height = draft.canvasHeight
