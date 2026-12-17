@@ -21,8 +21,9 @@ enum ImmediateEditorCommand: Equatable {
 
     static func parse(_ raw: String, previous: [ChatMessage] = []) -> Self? {
         let text = normalized(raw)
+        let allClearReplies: Set<String> = ["全部清空", "全部清空啊", "全清空", "都清空", "全部删除", "都删除", "都删掉", "全删", "全部删掉", "全都删除"]
         switch text {
-        case "清空画布", "清除画布", "清空整个画布", "清空画布啊", "把画布清空", "清空画布所有内容", "清空画布上的所有内容",
+        case "清空画板", "清除画板", "清空整个画板", "清空画板啊", "把画板清空", "清空画板所有内容", "清空画板上的所有内容", "清空舞台", "清空整个舞台", "清空画布", "清除画布", "清空整个画布", "清空画布啊", "把画布清空", "清空画布所有内容", "清空画布上的所有内容",
              "删除画布上所有角色、图层、骨骼和粒子，保留当前工程，直接执行",
              "删除所有角色和图层", "clear canvas": return .clearCanvas
         case "清空背景", "清除背景", "背景透明", "clear background": return .clearBackground
@@ -39,9 +40,10 @@ enum ImmediateEditorCommand: Equatable {
               let request = previous.dropLast().last, request.role == .user else { return nil }
         let recent = previous.suffix(6)
         guard recent.contains(where: { $0.role == .user && parse($0.text) == .clearCanvas }),
-              answer.text.contains("清空") else { return nil }
-        if ["全部清空", "全部清空啊", "全清空", "都清空", "全部删除", "都删掉"].contains(text),
-           parse(request.text) == .clearCanvas {
+              (answer.text.contains("清空") || answer.text.contains("删除")),
+              !answer.text.contains("永久删除"), !answer.text.contains("工程文件") else { return nil }
+        if allClearReplies.contains(text),
+           parse(request.text) == .clearCanvas || allClearReplies.contains(normalized(request.text)) {
             return .clearCanvas
         }
         let number = text == "第二个" || text == "选2" || text == "选第二个" ? "2" :

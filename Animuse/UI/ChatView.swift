@@ -17,6 +17,12 @@ struct ChatView: View {
     @State private var resumeFilmPlayback: UUID?
     @State private var showDirectory = false
     @State private var showTasks = false
+    @State private var moreMenuOpen = false
+    @State private var moreResumeEpoch: UUID?
+    @State private var showTraceGuide = false
+    @State private var showCelSheet = false
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @State private var receiptVisible = true
     @State private var movie: AgentMovie?
     @State private var resumeMoviePlayback: UUID?
@@ -70,9 +76,10 @@ struct ChatView: View {
     }
 
     private var workspaceAccent: Color {
+        let scheme = appearance.colorScheme ?? colorScheme
         guard let config = try? PhoneLiveConfig.decode(phoneConfig),
-              let hex = config.accentHex else { return Theme.accent }
-        return Theme.monochromeAccent(hex)
+              let hex = config.accentHex else { return Theme.controlTint(scheme) }
+        return Theme.monochromeAccent(hex, scheme: scheme)
     }
 
     // Keep the large SwiftUI modifier chain in separately type-checked views.
@@ -84,9 +91,47 @@ struct ChatView: View {
                 bottomBar(height: window.size.height)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(!moreMenuOpen)
+            .accessibilityHidden(moreMenuOpen)
         }
         .tint(workspaceAccent)
         .background(Theme.workspaceBackdrop.ignoresSafeArea())
+        .overlay {
+            if moreMenuOpen {
+                GeometryReader { geometry in
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.opacity(0.25)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { closeMoreMenu() }
+                            .accessibilityHidden(true)
+                        WorkspaceMoreMenu(showTraceGuide: $showTraceGuide, showCelSheet: $showCelSheet,
+                                          close: closeMoreMenu, dismissKeyboard: { inputFocused = false },
+                                          chatActions: chatActions)
+                            .frame(width: min(350, max(1, geometry.size.width - 24)),
+                                   height: min(640, max(1, geometry.size.height - 24)))
+                            .padding(12)
+                    }
+                }
+                .tint(Theme.controlTint(appearance.colorScheme ?? colorScheme))
+            }
+        }
+    }
+
+    private func openMoreMenu() {
+        guard !moreMenuOpen, !sending else { return }
+        inputFocused = false
+        moreResumeEpoch = vm.isPlaying ? vm.documentEpoch : nil
+        vm.pause()
+        moreMenuOpen = true
+    }
+
+    private func closeMoreMenu() {
+        guard moreMenuOpen else { return }
+        moreMenuOpen = false
+        let resume = moreResumeEpoch == vm.documentEpoch
+        moreResumeEpoch = nil
+        if resume && scenePhase == .active && !vm.filmAgent.isRunning { vm.play() }
     }
 
     // A single persistent renderer and composer. Only the proposed sizes
@@ -98,9 +143,8 @@ struct ChatView: View {
             let base = boundedCanvasHeight(CGFloat(canvasFraction) * available, available: available)
             let height = boundedCanvasHeight(base + splitDrag, available: available)
             VStack(spacing: 0) {
-                ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false }) {
-                    chatActions
-                }
+                ContentView(typing: inputFocused, locked: sending, dismissKeyboard: { inputFocused = false },
+                            openMore: openMoreMenu)
                 .frame(height: height)
                 .clipped()
                 splitHandle(height: handle, available: available, base: base)
@@ -258,6 +302,8 @@ struct ChatView: View {
 
     var body: some View {
         presentationHost
+            .sheet(isPresented: $showTraceGuide) { TraceGuideSheet().environmentObject(vm) }
+            .sheet(isPresented: $showCelSheet) { CelExposureSheet().environmentObject(vm) }
             .sheet(isPresented: $showTasks) {
                 ChatTaskSheet(block: { taskChangeBlock }, canDiscard: { canBrowseTasks }, create: startTask)
                     .environmentObject(vm)
@@ -296,6 +342,7 @@ struct ChatView: View {
     }
 
     private func openShortFilm() {
+        closeMoreMenu()
         let resume = vm.isPlaying || resumeVoicePlayback == vm.documentEpoch
         inputFocused = false
         cancelVoice()
@@ -334,6 +381,7 @@ struct ChatView: View {
     // MARK: Contextual commands
 
     private func prepareMenuAction() {
+        closeMoreMenu()
         inputFocused = false
         cancelVoice()
     }
@@ -619,6 +667,7 @@ struct ChatView: View {
     private func sendFromComposer(_ text: String, continuing: UUID? = nil, resumingDubbing: UUID? = nil) {
         guard !submitting, !showTasks, canSubmit,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
+        closeMoreMenu()
         // A return key and a tap can arrive before the async importer enters
         // its busy state. Reserve this exact draft now, not inside the Task.
         submitting = true
@@ -966,6 +1015,7 @@ struct ChatSettingsSheet: View {
     @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
     @EnvironmentObject var vm: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
@@ -1042,8 +1092,9 @@ struct ChatSettingsSheet: View {
                 } header: { Text("短片声音") }
                 .listRowBackground(Theme.card)
             }
+            .tint(Theme.controlTint(appearance.colorScheme ?? colorScheme))
             .scrollContentBackground(.hidden)
-            .background(Theme.workspaceBackdrop.ignoresSafeArea())
+            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("设置")
             .sheet(isPresented: $miMoSettings) { MiMoVoiceSettings().environmentObject(vm) }
             .navigationBarTitleDisplayMode(.inline)

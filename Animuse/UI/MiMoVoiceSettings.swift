@@ -105,7 +105,6 @@ struct MiMoVoiceSettings: View {
 
     @ViewBuilder private var observedSettings: some View {
         settingsScreen
-        .tint(Theme.accent)
         .animuseAppearance()
         .interactiveDismissDisabled(dirty || running)
         .onAppear {

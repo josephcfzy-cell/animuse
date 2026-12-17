@@ -1,11 +1,13 @@
 name: Story performance Fast Debug IPA
-# Rebuild after restoring CloudWire compatibility with StudioDispatch.
 
 on:
   push:
     branches: [editing/story-performance]
     paths:
       - '.github/workflows/story-performance-fast-debug.yml'
+      - 'Animuse/**'
+      - 'UITests/WorkspaceInteractionUITests.swift'
+      - 'NativeTests/ImmediateEditorCommandTests.swift'
   workflow_dispatch:
     inputs:
       clean:
@@ -17,7 +19,59 @@ permissions:
   contents: read
 
 jobs:
+  simulator:
+    name: iPhone simulator regression
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Generate project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Select and boot iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k,v in reversed(list(d["devices"].items())) if "iOS" in k for x in v if "iPhone" in x["name"]))')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Run model routing and simulator interaction tests
+        run: |
+          set -o pipefail
+          mkdir -p build
+          bash CloudDiagnosticsTests/run.sh
+          xcodebuild test -project Animuse.xcodeproj -scheme AnimuseAcceptance -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build/SimulatorDerivedData \
+            -resultBundlePath build/workspace-regression.xcresult -parallel-testing-enabled NO \
+            -only-testing:AnimuseNativeTests/ImmediateEditorCommandTests \
+            -only-testing:AnimuseUITests/WorkspaceInteractionUITests \
+            -only-testing:AnimuseUITests/SettingsTapsUITests \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_COMPILATION_MODE=incremental \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/workspace-regression.log
+      - name: Export simulator screenshots
+        if: always()
+        run: |
+          if test -d build/workspace-regression.xcresult; then
+            xcrun xcresulttool export attachments --path build/workspace-regression.xcresult --output-path build/attachments || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-simulator-evidence
+          path: |
+            build/workspace-regression.log
+            build/workspace-regression.xcresult
+            build/attachments
+          if-no-files-found: warn
+          retention-days: 7
   debug-ipa:
+    needs: simulator
     uses: ./.github/workflows/fast-debug.yml
     with:
       clean: ${{ inputs.clean || false }}

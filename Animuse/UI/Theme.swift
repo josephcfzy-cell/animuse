@@ -33,9 +33,12 @@ enum AnimuseAppearance: String, CaseIterable, Identifiable {
 /// the appearance unset, so live iOS appearance changes propagate normally.
 private struct AnimuseAppearanceModifier: ViewModifier {
     @AppStorage(AnimuseAppearance.storageKey) private var appearance = AnimuseAppearance.system
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        content.preferredColorScheme(appearance.colorScheme)
+        content
+            .tint(Theme.controlTint(appearance.colorScheme ?? colorScheme))
+            .preferredColorScheme(appearance.colorScheme)
     }
 }
 
@@ -61,6 +64,12 @@ enum Theme {
     static let cardHighlight = adaptive(dark: 0x303030, light: 0xDCDCDC)
     static let accent = adaptive(dark: 0xF4F4F4, light: 0x171717)
     static let onAccent = adaptive(dark: 0x111111, light: 0xFFFFFF)
+
+    /// Native UIKit-backed controls can resolve a dynamic UIColor against a
+    /// different presentation trait. Give tint a concrete color for this view.
+    static func controlTint(_ scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0xF4F4F4 : 0x171717)
+    }
     static let blue = adaptive(dark: 0xD2D2D2, light: 0x3F3F3F)
     static let green = adaptive(dark: 0xE5E5E5, light: 0x303030)
     static let red = adaptive(dark: 0xFF6961, light: 0xB42318)
@@ -87,13 +96,14 @@ enum Theme {
         startPoint: .topLeading, endPoint: .bottomTrailing)
 
     // Data-only live tint remains neutral and legible in both modes.
-    static func monochromeAccent(_ hex: String) -> Color {
+    static func monochromeAccent(_ hex: String, scheme: ColorScheme? = nil) -> Color {
         let c = HexColor.parse(hex)
         let luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
         let darkLevel = max(0.72, min(1.0, luminance))
         let lightLevel = max(0.06, min(0.28, 1 - luminance))
         let darkRGB = UInt32((darkLevel * 255).rounded()) * 0x010101
         let lightRGB = UInt32((lightLevel * 255).rounded()) * 0x010101
+        if let scheme { return Color(hex: scheme == .dark ? darkRGB : lightRGB) }
         return adaptive(dark: darkRGB, light: lightRGB)
     }
 

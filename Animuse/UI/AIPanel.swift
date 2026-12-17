@@ -3,6 +3,7 @@ import SwiftUI
 struct AIPanel: View {
     @EnvironmentObject var vm: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @State private var resumeFilmPlayback: UUID?
     @State private var showShortFilm = false
     @State private var showPerformance = false
@@ -197,7 +198,7 @@ struct AIPanel: View {
             CloudSettingsFields()
                 .padding(.top, 6)
         }
-        .tint(Theme.accent)
+        .tint(Theme.controlTint(colorScheme))
     }
 
     private func reportView(_ report: ApplyReport) -> some View {
