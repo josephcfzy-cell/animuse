@@ -1,4 +1,5 @@
 import Foundation
+#if os(iOS) && !ANIMUSE_FILM_HOST
 import UIKit
 #if canImport(BackgroundTasks)
 import BackgroundTasks
@@ -122,6 +123,8 @@ final class GenerationBackgroundLease {
 
     /// Unsigned/sideloaded builds cannot assume the background GPU entitlement.
     /// Preserve the in-memory job and wait before submitting another Metal frame.
+    static var isBackground: Bool { UIApplication.shared.applicationState == .background }
+
     static func waitForForegroundGPU() async throws {
         while UIApplication.shared.applicationState == .background {
             try Task.checkCancellation()
@@ -130,3 +133,15 @@ final class GenerationBackgroundLease {
         try Task.checkCancellation()
     }
 }
+
+#else
+@MainActor
+final class GenerationBackgroundLease {
+    init(onExpire: @escaping () -> Void) {}
+    func start() {}
+    func report(_ status: String, _ value: Double) {}
+    func finish(success: Bool) {}
+    static var isBackground: Bool { false }
+    static func waitForForegroundGPU() async throws { try Task.checkCancellation() }
+}
+#endif

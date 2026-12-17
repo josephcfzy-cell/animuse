@@ -578,7 +578,7 @@ extension AppModel {
         }
 
         func waitForRender() async throws {
-            if UIApplication.shared.applicationState == .background {
+            if GenerationBackgroundLease.isBackground {
                 let previous = filmAgent.status
                 filmAgent.status = "等待前台继续 GPU 渲染"
                 filmAgent.stageStartedAt = Date()
@@ -593,7 +593,7 @@ extension AppModel {
             if let completed { filmAgent.steps.append(completed) }
             if filmAgent.status != status {
                 filmAgent.stageStartedAt = Date()
-                trace.step("工作流 · " + status)
+                trace.step("工作流阶段更新 · 进度 \(Int(fraction * 100))%")
             }
             filmAgent.status = status
             filmAgent.progress = max(filmAgent.progress ?? 0,fraction)
@@ -792,7 +792,7 @@ extension AppModel {
                         hasBackdrop:assets.hasBackdrop,board:board,adjusted:adjusted)
                 }
                 var sources:[DirectorStage.Source] = []
-                if !assets.hasBackdrop && UIApplication.shared.applicationState != .background {
+                if !assets.hasBackdrop && !GenerationBackgroundLease.isBackground {
                     let plate = try await worker.plate(board,brief:brief,seconds:seconds)
                     try check()
                     filmAgent.preview = plate
@@ -836,7 +836,7 @@ extension AppModel {
                         }
                     }
                     phase = "角色预览"
-                    if sources.count < count && UIApplication.shared.applicationState != .background {
+                    if sources.count < count && !GenerationBackgroundLease.isBackground {
                         let pose = try await worker.castSample(board,brief:brief,seconds:seconds,sources:sources,
                                                               source:source,scenery:!assets.hasBackdrop)
                         try check()
@@ -1447,6 +1447,7 @@ extension AppModel {
                 spoken == nil ? "含音轨" : voicePlan.lead ? "含主角台词" : "含旁白"
             phase = "保存工程"
             update("保存独立工程",0.66,"预演通过 · \(count*3) 个样本 · \(sound)")
+            try await waitForRender()
             guard createDocument(film,carryingChat:true) else { throw DirectionFailure("新工程保存失败，请检查存储空间。") }
             committed = documentEpoch
             rememberTaskRequest(brief,result:.installed,destination:history)
